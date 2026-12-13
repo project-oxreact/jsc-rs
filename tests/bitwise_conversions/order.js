@@ -1,0 +1,50 @@
+function show(label, f) { try { print(label, f()); } catch (e) { print(label, e.name + ": " + e.message); } }
+var log = [];
+function rec(name, v) { return function () { log.push(name); return v; }; }
+function logged(f) { log = []; var r = f(); return r + " [" + log.join(",") + "]"; }
+function all(a, b) { return [a & b, a | b, a ^ b, a << b, a >> b, a >>> b].join(); }
+show("operands then hooks", function () { log = []; var a = {valueOf: rec("conv-a", 6)}; function g() { log.push("eval-b"); return {valueOf: rec("conv-b", 3)}; } var r = a & g(); return r + " " + log.join(); });
+show("left first for &", function () { return logged(function () { return {valueOf: rec("l", 1)} & {valueOf: rec("r", 2)}; }); });
+show("left first for |", function () { return logged(function () { return {valueOf: rec("l", 1)} | {valueOf: rec("r", 2)}; }); });
+show("left first for ^", function () { return logged(function () { return {valueOf: rec("l", 1)} ^ {valueOf: rec("r", 2)}; }); });
+show("left first for <<", function () { return logged(function () { return {valueOf: rec("l", 1)} << {valueOf: rec("r", 2)}; }); });
+show("left first for >>", function () { return logged(function () { return {valueOf: rec("l", 1)} >> {valueOf: rec("r", 2)}; }); });
+show("left first for >>>", function () { return logged(function () { return {valueOf: rec("l", 1)} >>> {valueOf: rec("r", 2)}; }); });
+show("object and primitive", function () { return logged(function () { return all({valueOf: rec("v", 6)}, 4); }); });
+show("primitive and object", function () { return logged(function () { return all(6, {valueOf: rec("v", 4)}); }); });
+show("unary not once", function () { return logged(function () { return ~{valueOf: rec("v", 6)}; }); });
+show("valueOf before toString", function () { return logged(function () { return {valueOf: rec("v", 8), toString: rec("t", "9")} | 2; }); });
+show("object result moves on", function () { return logged(function () { return ~{valueOf: rec("v", {}), toString: rec("t", "9")}; }); });
+show("toString only", function () { return all({toString: function () { return "7"; }}, 2); });
+show("same object twice", function () { return logged(function () { var a = {valueOf: rec("a", 3)}; return all(a, a); }); });
+show("number hint", function () { var h = []; var o = {[Symbol.toPrimitive]: function (x) { h.push(x); return 4; }}; var r = [o & 1, o | 1, o ^ 1, o << 1, o >> 1, o >>> 1, ~o, 1 & o]; return r.join() + " " + h.join(); });
+show("toPrimitive both sides", function () { var h = []; var a = {[Symbol.toPrimitive]: function (x) { h.push("a" + x); return 6; }}, b = {[Symbol.toPrimitive]: function (x) { h.push("b" + x); return 2; }}; var r = a << b; return r + " " + h.join(); });
+show("toPrimitive returns object", function () { return ~{[Symbol.toPrimitive]: function () { return {}; }}; });
+show("toPrimitive not callable", function () { return {[Symbol.toPrimitive]: 1} & 1; });
+show("none callable", function () { return {valueOf: 1, toString: 2} >> 1; });
+show("null prototype", function () { return Object.create(null) | 1; });
+show("getter order", function () { log = []; var a = {get valueOf() { log.push("get-a"); return function () { return 1; }; }}, b = {get valueOf() { log.push("get-b"); return function () { return 2; }; }}; var r = a ^ b; return r + " " + log.join(); });
+show("hook runs once", function () { var n = 0, o = {valueOf: function () { n++; return 2; }}; var r = (o & 3) + "," + (o | 4) + "," + (8 >> o) + "," + ~o; return r + " " + n; });
+show("strings from hooks", function () { return all({valueOf: function () { return "12"; }}, {valueOf: function () { return "4"; }}) + " " + all({valueOf: function () { return " 0x10 "; }}, "2"); });
+show("object text is zero", function () { return all({}, 1) + " " + all(1, {}) + " " + all({}, {}) + " " + ~{}; });
+show("undefined and null from hooks", function () { var u = {valueOf: function () { return undefined; }}, n = {valueOf: function () { return null; }}; return all(u, 1) + " " + all(n, 2) + " " + all(2, n) + " " + ~u + " " + ~n; });
+show("boolean from hook", function () { var t = {valueOf: function () { return true; }}; return all(t, 2) + " " + all(5, t) + " " + ~t; });
+show("doubles truncate", function () { var f = function (v) { return {valueOf: function () { return v; }}; }; return [f(3.9) | 0, f(-3.9) | 0, f(4294967296.5) | 0, f(2147483648) | 0, f(-2147483649) | 0, f(NaN) | 0, f(Infinity) | 0, f(1e20) | 0, f(-0) | 0, ~f(1.5), ~f(NaN), ~f(2 ** 31)].join(); });
+show("shift counts wrap", function () { var f = function (v) { return {valueOf: function () { return v; }}; }; return [f(1) << 32, f(1) << 33, f(1) << -1, f(-8) >> 33, f(-8) >>> 33, f(-8) >>> -1, 1 << f(31), 1 << f(32), f(1) << 31, f(1) >> 31, f(-1) >>> 0, f(-1) >>> 31].join(); });
+show("unsigned results", function () { var f = function (v) { return {valueOf: function () { return v; }}; }; return [f(-1) >>> 0, f(-1) >>> 1, f(2 ** 32) >>> 0, f(2 ** 32 + 5) >>> 0, f(-2147483648) >>> 0, typeof (f(-1) >>> 0)].join(); });
+show("hook throws", function () { return {valueOf: function () { throw new RangeError("boom"); }} & 1; });
+show("hook throws on the right", function () { return 1 << {valueOf: function () { throw new RangeError("boom"); }}; });
+show("hook throws for not", function () { return ~{valueOf: function () { throw new RangeError("boom"); }}; });
+show("left throws first", function () { log = []; try { ({valueOf: function () { log.push("l"); throw new Error("L"); }}) ^ ({valueOf: function () { log.push("r"); throw new Error("R"); }}); } catch (e) { return e.message + " " + log.join(); } });
+show("left runs before right throws", function () { log = []; try { ({valueOf: rec("l", 1)}) >>> ({valueOf: function () { log.push("r"); throw new Error("R"); }}); } catch (e) { return e.message + " " + log.join(); } });
+show("exception caught in the caller", function () { function f(o) { try { return o | 2; } catch (e) { return "caught " + e.message; } } return f({valueOf: function () { throw new Error("in hook"); }}); });
+show("hooks nest", function () { var inner = {valueOf: function () { return 2; }}; var outer = {valueOf: function () { return inner << 3 | 1; }}; return outer ^ 1; });
+show("recursion", function () { var depth = 0; var o = {valueOf: function () { return depth++ < 20 ? (o | 0) : 3; }}; return o << 2; });
+show("compound assignment", function () { var a = {valueOf: function () { return 6; }}; a &= 3; var b = {valueOf: function () { return 6; }}; b |= 3; var c = {valueOf: function () { return 6; }}; c ^= 3; var d = {valueOf: function () { return 6; }}; d <<= 3; var e = {valueOf: function () { return -64; }}; e >>= 3; var f = {valueOf: function () { return -64; }}; f >>>= 28; return [a, b, c, d, e, f].join(); });
+show("compound on members", function () { var o = {a: {valueOf: function () { return 9; }}}; o.a &= 4; var arr = [{valueOf: function () { return 9; }}]; arr[0] <<= 2; var k = {x: {valueOf: function () { return -9; }}}; k["x"] >>>= 1; return o.a + " " + arr[0] + " " + k.x; });
+show("compound hooks on both sides", function () { log = []; var a = {valueOf: rec("a", 12)}; a >>= {valueOf: rec("b", 2)}; return a + " " + log.join(); });
+show("in a loop", function () { var n = 0, o = {valueOf: function () { n++; return 2; }}, s = 0; for (var i = 0; i < 40; i++) { s += (o << 3) ^ ~o; } return s + " " + n; });
+show("parameters", function () { function and(a, b) { return a & b; } function not(a) { return ~a; } return and(5, 3) + " " + and("9", {toString: function () { return "4"; }}) + " " + and({valueOf: function () { return 7; }}, 3) + " " + not(5) + " " + not({valueOf: function () { return 5; }}); });
+show("generator", function () { function* g() { var x = yield 1; return x << 4; } var it = g(); it.next(); return it.next({valueOf: function () { return 9; }}).value; });
+show("class field", function () { class A { f = ~{valueOf: function () { return 6; }}; g = {valueOf: function () { return 6; }} >>> 1; } var a = new A(); return a.f + " " + a.g; });
+show("negation and increment are separate", function () { return [typeof ~"5", ~"5", ~~"7.9", ~~-7.9, !~-1].join(); });

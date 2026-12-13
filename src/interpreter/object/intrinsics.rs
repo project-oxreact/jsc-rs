@@ -39,6 +39,17 @@ pub(crate) enum BuiltinFrame {
     Divide,
     Remainder,
     Exponent,
+    /// `&`, `|`, `^`, `<<`, `>>` and `>>>` where an operand is an object: the
+    /// operands convert as for the arithmetic operators, then each becomes a
+    /// BigInt or a 32-bit integer.
+    BitAnd,
+    BitOr,
+    BitXor,
+    ShiftLeft,
+    ShiftRight,
+    UnsignedShiftRight,
+    /// `~a` where `a` is an object.
+    BitNot,
     /// `a * 1` and `1 * a` with an object `a`, which the pinned engine reads
     /// as a unary plus: the number hint, then a number.
     ToNumber,

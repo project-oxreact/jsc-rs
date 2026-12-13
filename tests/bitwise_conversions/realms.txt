@@ -1,0 +1,14 @@
+foreign hook 2,7,5,48,0,0 4,14,10,768,0,0 6,6,0,384,0,0 -7
+foreign and local hooks 4,6,2,96,0,0
+foreign array 0,2,2,0,0,0 -1
+foreign wrappers 0,6,6,16,1,1 2,7,5,48,0,0 1 -10
+foreign bigint hook 1,9,10,36,4,-10
+foreign bigint mix true false Invalid mix of BigInt and other type in bitwise 'or' operation.
+foreign hook throws true false far
+foreign hook throws for not true false far
+foreign hook is not callable false true
+foreign toPrimitive returns an object false true
+foreign symbol false true
+foreign symbol for not false true
+foreign proto hook 2,7,5,28,1,1 -8
+local error from a foreign hook true false

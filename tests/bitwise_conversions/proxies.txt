@@ -1,0 +1,13 @@
+proxy with valueOf 4,6,2,96,0,0 -7
+proxy get trap order 0 Symbol(Symbol.toPrimitive),valueOf
+proxy get trap order for not -7 Symbol(Symbol.toPrimitive),valueOf
+proxy toPrimitive trap 0,7,7,20,1,1 -6
+proxy both sides 3 a,b
+proxy trap throws RangeError: trap
+proxy trap throws for not RangeError: trap
+proxy of an array 2,7,5,28,1,1
+proxy of a function hook 0,10,10,32,2,2
+revoked proxy TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+revoked proxy for not TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+proxy symbol TypeError: Cannot convert a symbol to a number
+proxy bigint 2,7,-7

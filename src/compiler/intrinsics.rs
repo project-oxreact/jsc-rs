@@ -176,8 +176,20 @@ impl Compiler<'_> {
                 };
                 return Ok((self.binary(op, left, right, 0)?, 2));
             }
-            Subtract | Multiply | Divide | Remainder | Exponent => {
-                // The pinned engine takes the number or BigInt of the left
+            BitNot => {
+                let value = self.primitive(first, call, Hint::Compare)?;
+                let value = self.numeric(value)?;
+                let result = self.local()?;
+                self.emit(
+                    "op_bitnot",
+                    &[Register(result), Register(value), Unsigned(0)],
+                )?;
+                return Ok((result, 1));
+            }
+            Subtract | Multiply | Divide | Remainder | Exponent | BitAnd | BitOr | BitXor
+            | ShiftLeft | ShiftRight | UnsignedShiftRight => {
+                // The pinned engine takes the number or BigInt (or the 32-bit
+                // integer, for the bitwise family) of the left
                 // operand before it converts the right one, so a symbol or a
                 // text that is no number is read before the right hook runs.
                 let left = self.primitive(first, call, Hint::Compare)?;
@@ -189,7 +201,13 @@ impl Compiler<'_> {
                     Multiply => BinaryOp::Mul,
                     Divide => BinaryOp::Div,
                     Remainder => BinaryOp::Rem,
-                    _ => BinaryOp::Pow,
+                    Exponent => BinaryOp::Pow,
+                    BitAnd => BinaryOp::BitAnd,
+                    BitOr => BinaryOp::BitOr,
+                    BitXor => BinaryOp::BitXor,
+                    ShiftLeft => BinaryOp::Shl,
+                    ShiftRight => BinaryOp::Shr,
+                    _ => BinaryOp::UShr,
                 };
                 return Ok((self.binary(op, left, right, 0)?, 2));
             }

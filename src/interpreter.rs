@@ -505,6 +505,13 @@ impl Frame<'_> {
                     BuiltinFrame::Remainder => "op_mod",
                     BuiltinFrame::Exponent => "op_pow",
                     BuiltinFrame::ToNumber => "op_mul",
+                    BuiltinFrame::BitAnd => "op_bitand",
+                    BuiltinFrame::BitOr => "op_bitor",
+                    BuiltinFrame::BitXor => "op_bitxor",
+                    BuiltinFrame::ShiftLeft => "op_lshift",
+                    BuiltinFrame::ShiftRight => "op_rshift",
+                    BuiltinFrame::UnsignedShiftRight => "op_urshift",
+                    BuiltinFrame::BitNot => "op_bitnot",
                     _ => "op_to_string",
                 },
             }),
@@ -1368,10 +1375,9 @@ where
                     let dst = reg(0)?;
                     let a = read(1)?;
                     // These convert their operand to a number or a BigInt first.
-                    let a = if matches!(
-                        op,
-                        "negate" | "bitnot" | "to_number" | "to_numeric" | "unsigned"
-                    ) {
+                    // An object operand of `~` goes to a frame instead, which
+                    // also reads a WebAssembly global as the value it holds.
+                    let a = if matches!(op, "negate" | "to_number" | "to_numeric" | "unsigned") {
                         a.wasm_operand()?
                     } else {
                         a
@@ -1414,6 +1420,16 @@ where
                             _ => Word::from_number_purified(-a.try_to_number()?).into(),
                         },
                         "not" => Word::from_bool(!a.truthy()).into(),
+                        "bitnot" if a.is_object_like() => {
+                            return Ok(Exit::Conversion {
+                                frame: BuiltinFrame::BitNot,
+                                offset: inst.offset(),
+                                resume: pc,
+                                dst,
+                                branch: None,
+                                operands: vec![a],
+                            });
+                        }
                         "bitnot" => match &a {
                             RuntimeValue::BigInt(number) => match bigint::bitnot(number) {
                                 Ok(value) => value,
@@ -1497,6 +1513,12 @@ where
                                 "div" => Some(BuiltinFrame::Divide),
                                 "mod" => Some(BuiltinFrame::Remainder),
                                 "pow" => Some(BuiltinFrame::Exponent),
+                                "bitand" => Some(BuiltinFrame::BitAnd),
+                                "bitor" => Some(BuiltinFrame::BitOr),
+                                "bitxor" => Some(BuiltinFrame::BitXor),
+                                "lshift" => Some(BuiltinFrame::ShiftLeft),
+                                "rshift" => Some(BuiltinFrame::ShiftRight),
+                                "urshift" => Some(BuiltinFrame::UnsignedShiftRight),
                                 _ => None,
                             };
                             // The parser of the pinned engine turns a

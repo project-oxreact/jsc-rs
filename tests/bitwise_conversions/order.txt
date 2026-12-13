@@ -1,0 +1,45 @@
+operands then hooks 2 eval-b,conv-a,conv-b
+left first for & 0 [l,r]
+left first for | 3 [l,r]
+left first for ^ 3 [l,r]
+left first for << 4 [l,r]
+left first for >> 0 [l,r]
+left first for >>> 0 [l,r]
+object and primitive 4,6,2,96,0,0 [v,v,v,v,v,v]
+primitive and object 4,6,2,96,0,0 [v,v,v,v,v,v]
+unary not once -7 [v]
+valueOf before toString 10 [v]
+object result moves on -10 [v,t]
+toString only 2,7,5,28,1,1
+same object twice 3,3,0,24,0,0 [a,a,a,a,a,a,a,a,a,a,a,a]
+number hint 0,5,5,8,2,2,-5,0 number,number,number,number,number,number,number,number
+toPrimitive both sides 24 anumber,bnumber
+toPrimitive returns object TypeError: Symbol.toPrimitive returned an object
+toPrimitive not callable TypeError: Symbol.toPrimitive is not a function, undefined, or null
+none callable TypeError: No default value
+null prototype TypeError: No default value
+getter order 3 get-a,get-b
+hook runs once 2,6,2,-3 4
+strings from hooks 4,12,8,192,0,0 0,18,18,64,4,4
+object text is zero 0,1,1,0,0,0 0,1,1,1,1,1 0,0,0,0,0,0 -1
+undefined and null from hooks 0,1,1,0,0,0 0,2,2,0,0,0 0,2,2,2,2,2 -1 -1
+boolean from hook 0,3,3,4,0,0 1,5,4,10,2,2 -2
+doubles truncate 3,-3,0,-2147483648,2147483647,0,0,1661992960,0,-2,-1,2147483647
+shift counts wrap 1,2,-2147483648,-4,2147483644,1,-2147483648,1,-2147483648,0,4294967295,1
+unsigned results 4294967295,2147483647,0,5,2147483648,number
+hook throws RangeError: boom
+hook throws on the right RangeError: boom
+hook throws for not RangeError: boom
+left throws first L l
+left runs before right throws R l,r
+exception caught in the caller caught in hook
+hooks nest 16
+recursion 12
+compound assignment 2,7,5,48,-8,15
+compound on members 0 36 2147483643
+compound hooks on both sides 3 a,b
+in a loop -760 80
+parameters 1 0 3 -6 -6
+generator 144
+class field -7 3
+negation and increment are separate number,-6,7,-7,true

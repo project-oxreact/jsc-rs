@@ -288,7 +288,7 @@ fn extracted_string_iterator_requires_a_receiver() {
 fn protocols_that_need_a_script_call_name_themselves() {
     for (source, protocol) in [
         (
-            "var o = {}; o[Symbol.toPrimitive] = function () { return 1; }; o | 2",
+            "var o = {}; o[Symbol.toPrimitive] = function () { return 1; }; -o",
             "Symbol.toPrimitive",
         ),
         (

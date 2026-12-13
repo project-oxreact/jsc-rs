@@ -1,0 +1,55 @@
+number wrappers 4,6,2,96,0,0 4,6,2,96,0,0 3,3,0,24,0,0 -6
+string wrappers 4,12,8,192,0,0 0,1,1,0,0,0 -4
+boolean wrappers 0,3,3,4,0,0 0,1,1,0,0,0 -2
+wrapper valueOf replaced 1,11,10,72,1,1 -10
+wrapper toString replaced 0,10,10,32,2,2
+prototype valueOf replaced 2,42,40,168,10,10 -43
+bigint hooks 2,7,5,48,0
+bigint with a literal 2,7,5,48,0 2,7,5,48,0
+bigint signs 2,-5,-7,-48,-1 4,-1,-5,0,48 -8,-1,7,-1,-48
+bigint shifts 1267650600228229401496703205376,4,-3,2,-1,1
+bigint not -1,-6,0,-1180591620717411303425,1180591620717411303424
+bigint unsigned shift TypeError: BigInt does not support >>> operator | TypeError: BigInt does not support >>> operator | TypeError: BigInt does not support >>> operator | TypeError: BigInt does not support >>> operator
+bigint shift too large RangeError: Out of memory: BigInt generated from this operation is too big | 0
+bigint mixed with number TypeError: Invalid mix of BigInt and other type in bitwise 'and' operation. | TypeError: Invalid mix of BigInt and other type in bitwise 'or' operation. | TypeError: Invalid mix of BigInt and other type in bitwise 'xor' operation. | TypeError: Invalid mix of BigInt and other type in left shift operation. | TypeError: Invalid mix of BigInt and other type in signed right shift operation.
+bigint mixed with string TypeError: Invalid mix of BigInt and other type in bitwise 'or' operation. | TypeError: Invalid mix of BigInt and other type in bitwise 'and' operation.
+bigint mixed with nothing TypeError: Invalid mix of BigInt and other type in bitwise 'xor' operation. | TypeError: Invalid mix of BigInt and other type in left shift operation.
+bigint and a wrapper 2,7,5,48,0 2,7,5,192,0 -6
+bigint wrapper with a number TypeError: Invalid mix of BigInt and other type in bitwise 'or' operation.
+bigint from toPrimitive 1,5,4,64,-6
+bigint big values 1180591620717411303424,1180591620717411303425,-1180591620717411303423
+number that looks like a bigint 1
+symbol operand TypeError: Cannot convert a symbol to a number
+symbol operand right TypeError: Cannot convert a symbol to a number
+symbol from hook TypeError: Cannot convert a symbol to a number
+symbol from hook on the right TypeError: Cannot convert a symbol to a number
+symbol for not TypeError: Cannot convert a symbol to a number | TypeError: Cannot convert a symbol to a number | TypeError: Cannot convert a symbol to a number
+symbol wrapper TypeError: Cannot convert a symbol to a number
+symbol conversion order TypeError []
+symbol left hook first TypeError [l]
+symbol and bigint TypeError: Cannot convert a symbol to a number
+array 4,6,2,96,0,0 0,1,1,0,0,0 0,2,2,0,0,0 2,3,1,12,0,0 0,10,10,32,2,2 -6
+array element hook 1,11,10,72,1,1
+array join replaced 2,7,5,48,0,0 -7
+typed array 2,6,4,24,1,1 0,2,2,0,0,0 0,2,2,0,0,0 -6
+plain objects 0,0,0,0,0,0 0,2,2,0,0,0
+function 0,1,1,0,0,0 -1
+error 0,1,1,0,0,0 0,1,1,0,0,0
+map and set 0,1,1,0,0,0 0,1,1,0,0,0
+regexp 0,1,1,0,0,0
+date 0,14,14,160,0,0 0,14,14,160,0,0 4,20,16,320,1,1 -8
+date hook replaced 32,118,86,26214400,0,0
+date toPrimitive replaced 0,4,4,0,0,0
+global 0,1,1,0,0,0 -1
+primitive pairs 2,7,5,8,-4,15,1,1,2,1,7,6,8,-5,-6,-6,-1,-1,-1
+mixed primitives TypeError: Invalid mix of BigInt and other type in bitwise 'or' operation. | TypeError: Invalid mix of BigInt and other type in bitwise 'and' operation. | TypeError: Invalid mix of BigInt and other type in left shift operation. | TypeError: BigInt does not support >>> operator
+parameters in a hot loop 90446 9
+number loop 313015
+int boundaries 2147483647,-2147483648,-1,0,-2147483648,-2147483648,-2147483648,2147483648,4294967295,-1,4294967295,0
+negative zero true,true,true,true,true
+multiplication literal one is separate TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+gc inside the right hook 1,1267650600228229401496703205383,1267650600228229401496703205382,10141204801825835211973625643048,158456325028528675187087900672
+gc inside both hooks 4,12,8,192,0,0
+gc inside the hook of not -1208925819614629174706177
+gc with live operands -132
+wasm globals -6,1,160,5,-8,5,TypeError: Invalid mix of BigInt and other type in bitwise 'or' operation.
