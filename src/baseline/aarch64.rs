@@ -57,6 +57,7 @@
 //! All instruction words are little-endian in the byte buffer, matching AArch64
 //! little-endian (`arm64e`/`arm64-apple-darwin`) code.
 
+pub mod integer;
 pub mod lower;
 
 use std::fmt;
@@ -475,6 +476,65 @@ fn encode_add_sub_reg(
         | u32::from(rd.code()))
 }
 
+/// Encode `addSubtractShiftedRegister` with an explicit `S` (set-flags) bit.
+///
+/// This is the public form used by callers that need the checked `ADDS`/`SUBS`
+/// variants; the `S = 0` convenience form remains [`add_sub_reg_word`].
+#[allow(clippy::too_many_arguments)]
+pub fn add_sub_reg_flags_word(
+    size: DataSize,
+    op: AddOp,
+    set_flags: bool,
+    rd: Gpr,
+    rn: Gpr,
+    rm: Gpr,
+    shift: Shift,
+    amount: u8,
+) -> Result<u32, EncodeError> {
+    let max = size.max_shift();
+    if amount > max {
+        return Err(EncodeError::ShiftAmountOutOfRange { amount, max });
+    }
+    Ok(ADD_SUB_REG_BASE
+        | (size.sf() << 31)
+        | (op.bit() << 30)
+        | (u32::from(set_flags) << 29)
+        | (shift.bits() << 22)
+        | (u32::from(rm.code()) << 16)
+        | (u32::from(amount) << 10)
+        | (u32::from(rn.code()) << 5)
+        | u32::from(rd.code()))
+}
+
+/// Encode `addSubtractImmediate` with an explicit `S` (set-flags) bit.
+#[allow(clippy::too_many_arguments)]
+pub fn add_sub_imm_flags_word(
+    size: DataSize,
+    op: AddOp,
+    set_flags: bool,
+    rd: Gpr,
+    rn: Gpr,
+    imm12: u32,
+    shift: u32,
+) -> Result<u32, EncodeError> {
+    if imm12 > IMM12_MAX {
+        return Err(EncodeError::Immediate12OutOfRange(imm12));
+    }
+    let shifted = match shift {
+        0 => 0,
+        12 => 1,
+        other => return Err(EncodeError::InvalidImmediateShift(other)),
+    };
+    Ok(ADD_SUB_IMM_BASE
+        | (size.sf() << 31)
+        | (op.bit() << 30)
+        | (u32::from(set_flags) << 29)
+        | (shifted << 22)
+        | (imm12 << 10)
+        | (u32::from(rn.code()) << 5)
+        | u32::from(rd.code()))
+}
+
 /// Encode `ARM64Assembler::unconditionalBranchRegister(BranchType_RET, rn)`.
 ///
 /// Defaults to `lr` in WebKit; callers pass the return-address register
@@ -691,6 +751,15 @@ impl AArch64Encoder {
         let offset = self.bytes.len();
         self.bytes.extend_from_slice(&word.to_le_bytes());
         offset
+    }
+
+    /// Append one already-encoded instruction word and return its byte offset.
+    ///
+    /// Callers that obtained `word` from a checked `*_word` helper can use this
+    /// to control budget accounting and error ordering precisely. Passing an
+    /// arbitrary word is the caller's responsibility.
+    pub fn emit_instruction_word(&mut self, word: u32) -> usize {
+        self.emit_word(word)
     }
 
     /// Emit `add rd, rn, #imm12` (optionally `, lsl #12`) and return its offset.
@@ -976,6 +1045,9 @@ const LOGICAL_SHIFTED_REG_BASE: u32 = 0x0a00_0000;
 const LOGICAL_IMM_BASE: u32 = 0x1200_0000;
 const BITFIELD_BASE: u32 = 0x1300_0000;
 const DATA_PROC_2SOURCE_BASE: u32 = 0x1ac0_0000;
+const DATA_PROC_3SOURCE_BASE: u32 = 0x1b00_0000;
+const DATA_OP3_MADD: u32 = 0;
+const DATA_OP3_SMADDL: u32 = 2;
 const COND_BRANCH_BASE: u32 = 0x5400_0000;
 const MOVE_WIDE_BASE: u32 = 0x1280_0000;
 const LOAD_STORE_UNSIGNED_BASE: u32 = 0x3900_0000;
@@ -1215,6 +1287,59 @@ pub fn bitfield_word(
         | (imms << 10)
         | (u32::from(rn.code()) << 5)
         | u32::from(rd.code()))
+}
+
+/// Encode `ARM64Assembler::dataProcessing3Source` for `MADD`/`MSUB`-style forms:
+/// `rd = ra + rn * rm` (`MADD`) when `sub == false`, or `rd = ra - rn * rm`
+/// (`MSUB`) when `sub == true`, with the `S` field fixed to zero.
+#[allow(clippy::too_many_arguments)]
+pub fn madd_msub_word(size: DataSize, rd: Gpr, rn: Gpr, rm: Gpr, ra: Gpr, sub: bool) -> u32 {
+    let opcode = if sub {
+        DATA_OP3_MADD + 1
+    } else {
+        DATA_OP3_MADD
+    };
+    data_processing_3source(size, opcode, rd, rn, rm, ra)
+}
+
+/// `dataProcessing3Source`: `sf op54 op31 Rm op0 Ra Rn Rd`.
+fn data_processing_3source(size: DataSize, opcode: u32, rd: Gpr, rn: Gpr, rm: Gpr, ra: Gpr) -> u32 {
+    let op54 = opcode >> 4;
+    let op31 = (opcode >> 1) & 7;
+    let op0 = opcode & 1;
+    DATA_PROC_3SOURCE_BASE
+        | (size.sf() << 31)
+        | (op54 << 29)
+        | (op31 << 21)
+        | (u32::from(rm.code()) << 16)
+        | (op0 << 15)
+        | (u32::from(ra.code()) << 10)
+        | (u32::from(rn.code()) << 5)
+        | u32::from(rd.code())
+}
+
+/// Encode `madd rd, rn, rm, ra` (`rd = ra + rn * rm`).
+#[must_use]
+pub fn madd_word(size: DataSize, rd: Gpr, rn: Gpr, rm: Gpr, ra: Gpr) -> u32 {
+    madd_msub_word(size, rd, rn, rm, ra, false)
+}
+
+/// Encode `mul rd, rn, rm` (`madd rd, rn, rm, xzr`).
+#[must_use]
+pub fn mul_word(size: DataSize, rd: Gpr, rn: Gpr, rm: Gpr) -> u32 {
+    madd_word(size, rd, rn, rm, Gpr::ZR)
+}
+
+/// Encode `smull xd, wn, wm` (`smaddl xd, wn, wm, xzr`): the signed 64-bit
+/// product of two 32-bit registers.
+#[must_use]
+pub fn smull_word(rd: Gpr, rn: Gpr, rm: Gpr) -> u32 {
+    data_processing_3source(DataSize::X, DATA_OP3_SMADDL, rd, rn, rm, Gpr::ZR)
+}
+
+/// Encode `sxtw xd, wn` (`sbfm xd, xn, #0, #31`), sign-extending a 32-bit value.
+pub fn sxtw_word(rd: Gpr, rn: Gpr) -> Result<u32, EncodeError> {
+    bitfield_word(DataSize::X, 0, rd, rn, 0, 31)
 }
 
 /// Encode a shift-by-immediate (`lsl`/`lsr`/`asr`, `ARM64Assembler::lsl`/`lsr`/`asr`).
@@ -1508,6 +1633,27 @@ impl AArch64Encoder {
         rm: Gpr,
     ) -> Result<usize, EncodeError> {
         let word = shift_reg_word(size, shift, rd, rn, rm)?;
+        Ok(self.emit_word(word))
+    }
+
+    /// Emit `mul rd, rn, rm` (`madd rd, rn, rm, xzr`) and return its offset.
+    pub fn mul(&mut self, size: DataSize, rd: Gpr, rn: Gpr, rm: Gpr) -> usize {
+        self.emit_word(mul_word(size, rd, rn, rm))
+    }
+
+    /// Emit `madd rd, rn, rm, ra` and return its offset.
+    pub fn madd(&mut self, size: DataSize, rd: Gpr, rn: Gpr, rm: Gpr, ra: Gpr) -> usize {
+        self.emit_word(madd_word(size, rd, rn, rm, ra))
+    }
+
+    /// Emit `smull rd, rn, rm` and return its offset.
+    pub fn smull(&mut self, rd: Gpr, rn: Gpr, rm: Gpr) -> usize {
+        self.emit_word(smull_word(rd, rn, rm))
+    }
+
+    /// Emit `sxtw rd, rn` and return its offset.
+    pub fn sxtw(&mut self, rd: Gpr, rn: Gpr) -> Result<usize, EncodeError> {
+        let word = sxtw_word(rd, rn)?;
         Ok(self.emit_word(word))
     }
 

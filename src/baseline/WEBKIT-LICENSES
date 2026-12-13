@@ -1,4 +1,4 @@
-WebKit source notices for src/baseline.rs, src/baseline/profile.rs, src/baseline/add.rs, src/baseline/x86_64.rs, src/baseline/aarch64.rs, src/baseline/aarch64/lower.rs and src/baseline/function.rs
+WebKit source notices for src/baseline.rs, src/baseline/profile.rs, src/baseline/add.rs, src/baseline/x86_64.rs, src/baseline/aarch64.rs, src/baseline/aarch64/lower.rs, src/baseline/aarch64/integer.rs and src/baseline/function.rs
 Revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b
 
 The following terms apply to the corresponding WebKit adaptations.
