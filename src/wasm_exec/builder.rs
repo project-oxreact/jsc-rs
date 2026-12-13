@@ -580,11 +580,24 @@ impl Module {
         self.imports.push(bytes);
     }
 
-    /// An import of a table (for the refusal tests).
+    /// An import of a table of functions.
     pub fn import_table(&mut self, module: &str, name: &str, min: u32) {
+        self.import_table_of(module, name, FUNCREF, min, None);
+    }
+
+    /// An import of a table of the reference type `element`, with a maximum
+    /// if given.
+    pub fn import_table_of(
+        &mut self,
+        module: &str,
+        name: &str,
+        element: u8,
+        min: u32,
+        max: Option<u32>,
+    ) {
         let mut bytes = Module::import_header(module, name, 1);
-        bytes.push(FUNCREF);
-        bytes.extend(limits(min, None));
+        bytes.push(element);
+        bytes.extend(limits(min, max));
         self.imports.push(bytes);
     }
 

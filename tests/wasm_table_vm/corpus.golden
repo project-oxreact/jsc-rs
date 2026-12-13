@@ -1,0 +1,219 @@
+return new WebAssembly.Table({element:"externref", initial:2}).length; => 2
+var t=new WebAssembly.Table({element:"externref", initial:2}); return t.get(0); => undefined
+var t=new WebAssembly.Table({element:"externref", initial:2}); return t.get(0)===undefined; => true
+var t=new WebAssembly.Table({element:"externref", initial:2}, 7); return t.get(1); => 7
+var t=new WebAssembly.Table({element:"externref", initial:2}); return t.grow(3); => 2
+var t=new WebAssembly.Table({element:"externref", initial:2}); t.grow(3); return t.get(4); => undefined
+var t=new WebAssembly.Table({element:"externref", initial:2}); t.grow(3,"x"); return t.get(4); => "x"
+var t=new WebAssembly.Table({element:"externref", initial:2}); return t.set(0); => undefined
+var t=new WebAssembly.Table({element:"externref", initial:2}); t.set(0); return t.get(0); => undefined
+var t=new WebAssembly.Table({element:"externref", initial:2}); t.set(0,null); return t.get(0); => null
+var t=new WebAssembly.Table({element:"externref", initial:2}); t.set(0,null); return t.get(0)===null => true
+var t=new WebAssembly.Table({element:"externref", initial:2}); return t.get(2); !! RangeError: WebAssembly.Table.prototype.get expects an integer less than the length of the table
+var t=new WebAssembly.Table({element:"externref", initial:2}); return t.set(2,1); !! RangeError: WebAssembly.Table.prototype.set expects an integer less than the length of the table
+var t=new WebAssembly.Table({element:"externref", initial:2}); return t.get(-1); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+var t=new WebAssembly.Table({element:"externref", initial:2}); return t.get(1.5); => undefined
+var t=new WebAssembly.Table({element:"externref", initial:2}); return t.get("1"); => undefined
+var t=new WebAssembly.Table({element:"externref", initial:2}); return t.get(); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+var t=new WebAssembly.Table({element:"externref", initial:2}); return t.get(NaN); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+var t=new WebAssembly.Table({element:"externref", initial:2}); return t.get(Infinity); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+var t=new WebAssembly.Table({element:"externref", initial:2}); return t.get(4294967296); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+var t=new WebAssembly.Table({element:"externref", initial:2}); return t.grow(-1); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+var t=new WebAssembly.Table({element:"externref", initial:2}); return t.grow(); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+var t=new WebAssembly.Table({element:"externref", initial:2}); return t.grow(0); => 2
+var t=new WebAssembly.Table({element:"externref", initial:2, maximum:3}); return t.grow(2); !! RangeError: WebAssembly.Table.prototype.grow could not grow the table
+var t=new WebAssembly.Table({element:"externref", initial:2, maximum:3}); t.grow(1); return t.length => 3
+var t=new WebAssembly.Table({element:"externref", initial:2}); return t.grow(10000000); !! RangeError: WebAssembly.Table.prototype.grow could not grow the table
+return new WebAssembly.Table({element:"externref", initial:10000001}); !! RangeError: WebAssembly.Table 'initial' value is above the upper bound 10000000
+return new WebAssembly.Table({element:"externref", initial:3, maximum:2}); !! RangeError: 'maximum' property must be greater than or equal to the 'initial' property
+return new WebAssembly.Table({element:"externref", minimum:3, initial:2}); !! TypeError: WebAssembly.Table 'initial' and 'minimum' options are specified at the same time
+return new WebAssembly.Table({element:"externref", minimum:3}).length; => 3
+return new WebAssembly.Table({element:"externref"}); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+return new WebAssembly.Table({element:"externref", initial:-1}); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+return new WebAssembly.Table({element:"externref", initial:"3"}).length; => 3
+return new WebAssembly.Table({element:"externref", initial:1.9}).length; => 1
+return new WebAssembly.Table({element:"externref", initial:NaN}).length; !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+return new WebAssembly.Table({element:"externref", initial:0, maximum:-1}); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+return new WebAssembly.Table({element:"externref", initial:0, maximum:undefined}).length; => 0
+return new WebAssembly.Table({element:"externref", initial:0, maximum:null}).length; => 0
+return new WebAssembly.Table({element:"externref", initial:0, maximum:4294967296}); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+return new WebAssembly.Table({element:"externref", initial:0, maximum:4294967295}).length; => 0
+return new WebAssembly.Table({element:"funcref", initial:2}).length; => 2
+return new WebAssembly.Table({element:"anyfunc", initial:2}).length; => 2
+return new WebAssembly.Table({element:"anyfunc", initial:2}).get(0); => null
+return new WebAssembly.Table({element:"anyfunc", initial:2}).get(0)===null; => true
+return new WebAssembly.Table({element:"funcref", initial:2}, 5); !! TypeError: WebAssembly.Table.prototype.constructor expects the second argument to be null or an instance of WebAssembly.Function
+var t=new WebAssembly.Table({element:"funcref", initial:2}); t.set(0, 5); !! TypeError: Argument value did not match the reference type
+var t=new WebAssembly.Table({element:"funcref", initial:2}); t.set(0, null); return t.get(0); => null
+var t=new WebAssembly.Table({element:"funcref", initial:2}); return t.grow(1, 5); !! TypeError: Argument value did not match the reference type
+return new WebAssembly.Table({element:"i32", initial:2}); !! TypeError: WebAssembly.Table expects its 'element' field to be the string 'funcref' or 'externref'
+return new WebAssembly.Table({initial:2}); !! TypeError: WebAssembly.Table expects its 'element' field to be the string 'funcref' or 'externref'
+return new WebAssembly.Table(); !! TypeError: WebAssembly.Table expects its first argument to be an object
+return new WebAssembly.Table(1); !! TypeError: WebAssembly.Table expects its first argument to be an object
+return new WebAssembly.Table("x"); !! TypeError: WebAssembly.Table expects its first argument to be an object
+return new WebAssembly.Table(null); !! TypeError: WebAssembly.Table expects its first argument to be an object
+return WebAssembly.Table({element:"externref", initial:1}); !! TypeError: calling WebAssembly.Table constructor without new is invalid
+return new WebAssembly.Table({element:"externref", initial:1, address:"i32"}).length; => 1
+return new WebAssembly.Table({element:"externref", initial:1, address:"i64"}).length; !! TypeError: Invalid argument type in ToBigInt operation
+return new WebAssembly.Table({element:"externref", initial:1, address:"x"}).length; !! TypeError: WebAssembly.Table 'address' must be a string of value 'i32' or 'i64'
+return new WebAssembly.Table({element:"externref", initial:1, address:undefined}).length; => 1
+return new WebAssembly.Table({element:"externref", initial:1, address:null}).length; !! TypeError: WebAssembly.Table 'address' must be a string of value 'i32' or 'i64'
+return new WebAssembly.Table({element:"externref", initial:1, address:5}).length; !! TypeError: WebAssembly.Table 'address' must be a string of value 'i32' or 'i64'
+return new WebAssembly.Table({element:"externref", initial:1}, undefined).get(0); => undefined
+return new WebAssembly.Table({element:"externref", initial:1}, null).get(0); => null
+return new WebAssembly.Table({element:"externref", initial:1}, null).get(0)===null; => true
+return new WebAssembly.Table({element:"externref", initial:1}, undefined).get(0)===undefined; => true
+var t=new WebAssembly.Table({element:"externref", initial:1}); return t.grow(1, undefined); => 1
+var t=new WebAssembly.Table({element:"externref", initial:1}); t.grow(1, undefined); return t.get(1) => true
+var t=new WebAssembly.Table({element:"externref", initial:1}); t.grow(1); return t.get(1)===undefine => true
+var t=new WebAssembly.Table({element:"externref", initial:1}); t.grow(1,null); return t.get(1)===nul => true
+own t.length => 2
+own t.get0 => null
+own t.get0 null => true
+own same obj => true
+own same obj2 => true
+own two inst differ => false
+own size => 2
+own grow js sees => [2,5,5]
+own js grow wasm sees => [2,4,4]
+own js set wasm null? => [0,1]
+own wasm clear js sees => [null,true]
+own get oob !! RangeError: WebAssembly.Table.prototype.get expects an integer less than the length of the table
+own isnull oob !! RuntimeError: Out of bounds table access (evaluating 'inst(OWN).exports.isnull(2)')
+own string => "[object WebAssembly.Table]"
+own typeof => "object"
+own length assign => 2
+own length strict !! TypeError: Attempted to assign to readonly property.
+own keys => ["t","t2","size","grow","isnull","clear"]
+imp js table length => 3
+imp same obj => true
+imp isnull undefined init => 0
+imp isnull null init => 1
+imp wasm grow => [3,5,null]
+imp wasm grow fill is null => true
+imp wasm grow max => [-1,3,4]
+imp clear => ["a",null,"a"]
+imp shared two inst => [7,7]
+link not table !! LinkError: Table import env:t is not an instance of WebAssembly.Table (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+link number !! LinkError: Table import env:t is not an instance of WebAssembly.Table (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+link undefined !! LinkError: Table import env:t is not an instance of WebAssembly.Table (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+link small !! LinkError: Table import env:t provided an 'initial' that is too small (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+link funcref !! LinkError: Table import env:t provided a 'type' that is wrong (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+link no max !! LinkError: Table import env:t does not have a 'maximum' but the module requires that it does (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+link bigger max !! LinkError: Imported Table env:t 'maximum' is larger than the module's expected 'maximum' (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+link ok max => true
+link ok max smaller => true
+link memory for table !! LinkError: Table import env:t is not an instance of WebAssembly.Table (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+link global for table !! LinkError: Table import env:t is not an instance of WebAssembly.Table (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+link funcref wants funcref, given externref !! LinkError: Table import env:t provided a 'type' that is wrong (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+import desc => [{"module":"env","name":"t","kind":"table"}]
+export desc => [{"name":"t","kind":"table"},{"name":"t2","kind":"table"},{"name":"size","kind":"function"},{"name":"grow","kind":"function"},{"name":"isnull","kind":"function"},{"name":"clear","kind":"function"}]
+sym element !! TypeError: Cannot convert a symbol to a string
+sym address !! TypeError: Cannot convert a symbol to a string
+num element !! TypeError: WebAssembly.Table expects its 'element' field to be the string 'funcref' or 'externref'
+undefined element !! TypeError: WebAssembly.Table expects its 'element' field to be the string 'funcref' or 'externref'
+bool address !! TypeError: WebAssembly.Table 'address' must be a string of value 'i32' or 'i64'
+bigint initial !! TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+sym initial !! TypeError: Cannot convert a symbol to a number
+str initial => 2
+bool initial => 1
+null initial => 0
+neg zero => 0
+neg frac => 0
+get sym !! TypeError: Cannot convert a symbol to a number
+get bigint !! TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+get null => undefined
+get true => undefined
+get str => undefined
+get -0.9 => undefined
+set sym value => true
+set bigint value => "bigint5"
+set NaN => true
+set -0 => true
+set str ident => true
+set obj ident => [true,true,1]
+set fn => 3
+set arr => 3
+set table in itself => true
+funcref set fn !! TypeError: Argument value did not match the reference type
+funcref set obj !! TypeError: Argument value did not match the reference type
+funcref set undefined !! TypeError: Argument value did not match the reference type
+funcref set none => null
+funcref grow none => [2,null]
+funcref grow undefined !! TypeError: Argument value did not match the reference type
+funcref ctor undefined !! TypeError: WebAssembly.Table.prototype.constructor expects the second argument to be null or an instance of WebAssembly.Function
+funcref ctor oob !! RangeError: WebAssembly.Table.prototype.set expects an integer less than the length of the table
+externref set oob first !! RangeError: WebAssembly.Table.prototype.set expects an integer less than the length of the table
+funcref max !! RangeError: WebAssembly.Table.prototype.grow could not grow the table
+grow big max !! RangeError: WebAssembly.Table.prototype.grow could not grow the table
+length desc => "undefined"
+own keys => []
+in length => true
+in get => true
+in type => false
+type read => "undefined"
+table + 1 => "[object WebAssembly.Table]1"
+json => "{}"
+delete length => true
+own prop on table => 5
+shadow length => 9
+shadow get => "mine"
+desc array !! TypeError: WebAssembly.Table expects its 'element' field to be the string 'funcref' or 'externref'
+desc function => 2
+extra args => 7
+imp2 swap => [true,true]
+imp2 swap same index => true
+imp2 swap null and value => [null,true]
+imp2 swap oob !! RuntimeError: Out of bounds table access (evaluating 'e.swap(0,2)')
+imp2 swap oob traps leaves table => true
+imp2 dup => [true,null,true]
+imp2 toown moves every kind of value => [true,true,"string",true,true,true]
+imp2 dup moves -0 and undefined => [true,true,0]
+imp2 dup undefined is not null => [true,0,0]
+imp2 isnull follows script writes => [1,0,0,1]
+imp2 toown => [true,null,2]
+imp2 own starts null => [null,null,2]
+imp2 fromown => [null,true]
+imp2 own set by script seen by wasm => 0
+imp2 fillfrom => [true,true,true]
+imp2 fillfrom oob !! RuntimeError: Out of bounds table access (evaluating 'e.fillfrom(1,2)')
+imp2 fillfrom zero at end => undefined
+imp2 growown => [2,5,5]
+imp2 growown past maximum => [-1,2]
+imp2 own grown by script => [2,4,"f"]
+imp2 own grow past maximum !! RangeError: WebAssembly.Table.prototype.grow could not grow the table
+imp2 own exported once => true
+imp2 t is the import => true
+imp2 two instances share => [0,0,true,true]
+imp2 own table imported by another instance => [true,2,0,2,4,4]
+imp2 own table as its own import => [true,0,2]
+imp2 own table maximum above the importers !! LinkError: Imported Table env:t 'maximum' is larger than the module's expected 'maximum' (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+imp2 own table grown to its maximum => 6
+imp2 grow imported by wasm then script => [2,2,3,null]
+imp2 values survive collection => 50
+values survive collection => 100
+table in a table => [true,true,true]
+values overwritten and read back => true
+a value in two tables => true
+one table many indexes => 5
+grow keeps values => [true,true,12]
+grow with null => [true,null,null]
+grow zero => [3,3]
+grow by string => [1,3]
+grow failed leaves table => [1,"a"]
+set conversion order index then value => "TypeError: Cannot convert a symbol to a number"
+get returns undefined for fresh slots => [true,true]
+table length after many grows => 45
+length is not writable => 2
+length write throws in strict code !! TypeError: Attempted to assign to readonly property.
+funcref table of nulls => [3,null,3,5,null]
+funcref table set null => [null,null]
+funcref table bad value !! TypeError: Argument value did not match the reference type
+funcref table grow bad value !! TypeError: Argument value did not match the reference type
+funcref table bad index first !! RangeError: WebAssembly.Table.prototype.set expects an integer less than the length of the table
+funcref table maximum => [1,2,"WebAssembly.Table.prototype.grow could not grow the table"]
+imp null init table is null for wasm => [1,1]
+own table exports both names the same => [true,2]
+own table not shared between instances => [4,2,false]
+own table wasm and script grow => [4,4]
+own table mutation visible both ways => [0,true,null]

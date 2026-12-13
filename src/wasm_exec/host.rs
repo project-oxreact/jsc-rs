@@ -14,8 +14,8 @@
 //! count and remember), which includes any [`Memory`] or [`Global`] handle
 //! the instance also uses: those are shared, not copied.
 //!
-//! [`Imports`] also carries the memory and the numeric globals a module
-//! imports (see [`shared`](super::shared)).
+//! [`Imports`] also carries the memory, the `externref` tables and the numeric
+//! globals a module imports (see [`shared`](super::shared)).
 //!
 //! Every value that crosses is checked against the declared signature. The
 //! arguments are always of the declared parameter types. A closure that
@@ -29,11 +29,11 @@ use std::fmt;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::wasm_module::{GlobalType, Limits, ValueType};
+use crate::wasm_module::{GlobalType, Limits, TableType, ValueType};
 
 use super::Value;
 use super::interp::PAGE_SIZE;
-use super::shared::{Global, Memory};
+use super::shared::{Global, Memory, Table};
 
 /// Why a host function failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +142,7 @@ enum Entry {
     Function(HostFunction),
     Global(GlobalSource),
     Memory(Memory),
+    Table(Table),
 }
 
 /// A global import is satisfied by a global object, or, for an immutable
@@ -208,6 +209,15 @@ impl Imports {
         self.entry(module, name, Entry::Memory(memory.clone()))
     }
 
+    /// Provides `table` as `module.name`: the module shares it. Only an
+    /// `externref` table can be imported, because a `funcref` entry is an
+    /// index into one instance's functions; instantiation refuses a module
+    /// that imports a `funcref` table (after the checks that a mismatch of
+    /// the type fails first).
+    pub fn table(&mut self, module: &str, name: &str, table: &Table) -> &mut Imports {
+        self.entry(module, name, Entry::Table(table.clone()))
+    }
+
     pub(super) fn has_module(&self, module: &str) -> bool {
         self.modules.contains_key(module)
     }
@@ -249,6 +259,9 @@ pub enum LinkErrorKind {
     /// A memory import is not satisfied. The engine reports this as a
     /// `LinkError`.
     Memory,
+    /// A table import is not satisfied. The engine reports this as a
+    /// `LinkError`.
+    Table,
 }
 
 /// An import that could not be linked.
@@ -281,6 +294,8 @@ pub(super) struct Linked {
     pub globals: Vec<Rc<Cell<u64>>>,
     /// The imported memory.
     pub memory: Option<Memory>,
+    /// The imported tables, in import order.
+    pub tables: Vec<Table>,
 }
 
 impl Linked {
@@ -291,6 +306,7 @@ impl Linked {
             type_ids: Vec::new(),
             globals: Vec::new(),
             memory: None,
+            tables: Vec::new(),
         }
     }
 }
@@ -383,6 +399,13 @@ fn memory_error(module: &str, name: &str, what: &str) -> LinkError {
     LinkError {
         kind: LinkErrorKind::Memory,
         message: format!("Memory import {module}:{name} {what}"),
+    }
+}
+
+fn table_error(module: &str, name: &str, what: &str) -> LinkError {
+    LinkError {
+        kind: LinkErrorKind::Table,
+        message: format!("Table import {module}:{name} {what}"),
     }
 }
 
@@ -494,6 +517,57 @@ impl Linker {
             }
         }
         Ok(memory.clone())
+    }
+
+    /// Links the table import `module.name` that declares `declared`, with
+    /// the engine's checks in its order: that it is a table, that it is big
+    /// enough, that its maximum fits the declared one, and that the element
+    /// type is the same.
+    pub(super) fn link_table(
+        &self,
+        module: &str,
+        name: &str,
+        declared: TableType,
+    ) -> Result<Table, LinkError> {
+        self.module_exists(module, name)?;
+        let Some(Entry::Table(table)) = self.imports.get(module, name) else {
+            return Err(table_error(
+                module,
+                name,
+                "is not an instance of WebAssembly.Table",
+            ));
+        };
+        if table.len() < declared.limits.initial {
+            return Err(table_error(
+                module,
+                name,
+                "provided an 'initial' that is too small",
+            ));
+        }
+        if let Some(declared_maximum) = declared.limits.maximum {
+            match table.maximum() {
+                None => {
+                    return Err(table_error(
+                        module,
+                        name,
+                        "does not have a 'maximum' but the module requires that it does",
+                    ));
+                }
+                Some(maximum) if maximum > declared_maximum => {
+                    return Err(LinkError {
+                        kind: LinkErrorKind::Table,
+                        message: format!(
+                            "Imported Table {module}:{name} 'maximum' is larger than the module's expected 'maximum'"
+                        ),
+                    });
+                }
+                Some(_) => {}
+            }
+        }
+        if table.element() != declared.element {
+            return Err(table_error(module, name, "provided a 'type' that is wrong"));
+        }
+        Ok(table.clone())
     }
 }
 

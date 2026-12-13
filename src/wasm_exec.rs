@@ -161,9 +161,10 @@
 //!
 //! [`Instance::new`] takes only import-free modules; a module with imports is
 //! refused unless it is instantiated with [`Instance::with_imports`], which
-//! links function, numeric global and memory imports (see Host functions and
-//! Shared memory and globals below). An imported table is refused either way,
-//! and so is an imported function or global whose type mentions a reference,
+//! links function, numeric global, memory and `externref` table imports (see
+//! Host functions and Shared memory, tables and globals below). An imported
+//! `funcref` table is refused either way, and so is an imported function or
+//! global whose type mentions a reference,
 //! and a module that both imports and defines a memory. Everything
 //! [`crate::wasm_validate`] does not model (SIMD, atomics, exceptions, tail calls, GC, typed function
 //! references), fail
@@ -214,17 +215,19 @@
 //! is `import function env:f must be callable`. The signature check is this
 //! crate's own, because JavaScript functions have no signature.
 //!
-//! # Shared memory and globals
+//! # Shared memory, tables and globals
 //!
-//! A [`Memory`] or a [`Global`] is a handle, like the `WebAssembly.Memory` and
-//! `WebAssembly.Global` objects of the JavaScript API: cloning it names the
-//! same object. [`Imports::memory`] and [`Imports::global`] hand one to a
+//! A [`Memory`], a [`Table`] or a [`Global`] is a handle, like the
+//! `WebAssembly.Memory`, `WebAssembly.Table` and `WebAssembly.Global` objects
+//! of the JavaScript API: cloning it names the same object.
+//! [`Imports::memory`], [`Imports::table`] and [`Imports::global`] hand one to a
 //! module, which then uses it as its own, so the host and every instance that
 //! holds it see each other's changes at once: during a call (a host function
 //! sees what the wasm code before it wrote, and the code after it sees what
 //! the host wrote or grew), between calls, and after an instantiation that
 //! failed half way (the data segments and start function effects already
-//! made stay made). [`Instance::exported_memory`] and
+//! made stay made). [`Instance::exported_memory`],
+//! [`Instance::exported_table`] and
 //! [`Instance::exported_global`] give back the instance's own objects, which
 //! another instance can import. The sharing is `Rc`, `RefCell` and `Cell`,
 //! with no `unsafe`. Every access borrows for its own duration only, and the
@@ -239,7 +242,17 @@
 //! module copies; a mutable one accepts only a global object of its type
 //! and mutability. A memory import needs a memory at least as large (now, not
 //! as first made) as the module's initial size and, if the module declares a
-//! maximum, one that has a maximum no larger.
+//! maximum, one that has a maximum no larger. A table import needs the same of
+//! a table, and the same element type. A table is the entries of one type of
+//! reference, and only an `externref` table is shared: an entry of a
+//! `funcref` table is an index into the functions of one instance and means
+//! nothing to another, so a `funcref` [`Table`] can be made but a module that
+//! imports one is refused as unsupported (after the engine's checks, so a type
+//! that does not match is the link error first), and
+//! [`Instance::exported_table`] gives only an `externref` table. A [`Table`]
+//! has a limit on the entries it may ever hold, which its host chooses when it
+//! makes it (an instance's own tables get [`Limits::max_table_entries`]); the
+//! module cannot grow it past that, nor past the table's maximum.
 //!
 //! ```
 //! use jsc_rs::wasm_exec::{Imports, Instance, Memory, Value};
@@ -303,7 +316,7 @@
 //! another numeric type is "must be a same type", which is this crate's own.
 //! Where the engine reports a `TypeError` for a missing module and a
 //! `LinkError` for everything else, [`LinkErrorKind`] says which. Memories of
-//! 64-bit address type, shared memories, imported tables and imported
+//! 64-bit address type, shared memories, imported `funcref` tables and imported
 //! globals of reference types are not supported, and neither is more than one
 //! memory.
 //!
@@ -348,12 +361,14 @@ mod programs;
 #[cfg(test)]
 mod table_differential;
 #[cfg(test)]
+mod table_import_tests;
+#[cfg(test)]
 mod table_tests;
 #[cfg(test)]
 mod tests;
 
 pub use host::{Caller, HostError, HostErrorKind, HostFunction, Imports, LinkError, LinkErrorKind};
-pub use shared::{Global, GlobalError, Memory, MemoryError};
+pub use shared::{Global, GlobalError, Memory, MemoryError, Table, TableError};
 
 use host::{Linked, Linker};
 use interp::{State, Stop};
@@ -385,6 +400,13 @@ impl Default for Limits {
             fuel: u64::MAX,
         }
     }
+}
+
+/// The most entries a table with these limits may ever have: its own maximum
+/// if that is below `cap`, else `cap`, and never fewer than it starts with. A
+/// host that reserves room for a table asks for this much.
+pub fn table_limit(initial: u32, maximum: Option<u32>, cap: u32) -> u32 {
+    maximum.map_or(cap, |maximum| maximum.min(cap)).max(initial)
 }
 
 /// The slot of a null reference; the slot of a reference to function `f` (or
@@ -651,7 +673,6 @@ pub struct Instance {
     types: Vec<FuncType>,
     function_types: Vec<u32>,
     global_types: Vec<GlobalType>,
-    table_types: Vec<RefType>,
     exports: Vec<ExportEntry>,
     export_index: HashMap<String, usize>,
     fuel: u64,
@@ -698,10 +719,20 @@ fn link_imports(
     let mut type_ids = Vec::new();
     let mut globals = Vec::new();
     let mut memory = None;
+    let mut tables = Vec::new();
     for (position, import) in module.imports.iter().enumerate() {
         let type_index = match import.desc {
             ImportDesc::Func(type_index) => type_index as usize,
-            ImportDesc::Table(_) => return Err(unsupported("table imports")),
+            ImportDesc::Table(declared) => {
+                let table = linker
+                    .link_table(import.module, import.name, declared)
+                    .map_err(InstantiateError::Link)?;
+                if table.element() != RefType::ExternRef {
+                    return Err(unsupported("imported tables of funcref"));
+                }
+                tables.push(table);
+                continue;
+            }
             ImportDesc::Memory(declared) => {
                 memory = Some(
                     linker
@@ -751,6 +782,7 @@ fn link_imports(
         type_ids,
         globals,
         memory,
+        tables,
     })
 }
 
@@ -778,14 +810,16 @@ impl Instance {
     ///
     /// The imports are linked in the module's order, before anything else, so
     /// the first one that cannot be linked is the one reported. Functions,
-    /// numeric globals and one linear memory can be imported; a module that
-    /// imports a table is refused as unsupported, and so is an imported
-    /// function or global whose type mentions a reference type. Entries of
-    /// `imports` that the module does not import are ignored.
+    /// numeric globals, `externref` tables and one linear memory can be
+    /// imported; a module that imports a `funcref` table is refused as
+    /// unsupported, and so is an imported function or global whose type
+    /// mentions a reference type. Entries of `imports` that the module does
+    /// not import are ignored.
     ///
-    /// An imported memory or global is the host's object, not a copy. What
-    /// the instantiation did to it before it failed (data segments written,
-    /// globals set by the start function) stays done.
+    /// An imported memory, table or global is the host's object, not a copy.
+    /// What the instantiation did to it before it failed (data segments
+    /// written, elements stored, globals set by the start function) stays
+    /// done.
     pub fn with_imports_and_limits(
         bytes: &[u8],
         imports: Imports,
@@ -887,27 +921,29 @@ impl Instance {
                 .map_err(|error| InstantiateError::Limit(error.to_string()))?;
         }
 
-        // Tables.
-        for table in &module.tables {
+        // Tables, imported ones first: the host's, which are shared, then the
+        // module's own.
+        state.tables.extend(linked.tables.iter().cloned());
+        for table in module.tables.iter().skip(module.imported_table_count) {
             if table.limits.initial > limits.max_table_entries {
                 return Err(InstantiateError::Limit(format!(
                     "table of {} entries exceeds the limit of {}",
                     table.limits.initial, limits.max_table_entries
                 )));
             }
-            let mut entries: Vec<u64> = Vec::new();
-            entries
-                .try_reserve_exact(table.limits.initial as usize)
-                .map_err(|_| InstantiateError::Limit("table allocation failed".to_string()))?;
-            entries.resize(table.limits.initial as usize, NULL_REF);
-            state.tables.push(entries);
-            let declared = table
-                .limits
-                .maximum
-                .map_or(i32::MAX as u32, |maximum| maximum.min(i32::MAX as u32));
-            state
-                .table_max
-                .push(declared.min(limits.max_table_entries) as usize);
+            state.tables.push(
+                Table::declared(
+                    table.element,
+                    table.limits.initial,
+                    table.limits.maximum,
+                    table_limit(
+                        table.limits.initial,
+                        table.limits.maximum,
+                        limits.max_table_entries,
+                    ),
+                )
+                .map_err(|error| InstantiateError::Limit(error.to_string()))?,
+            );
         }
 
         // Element segments, then data segments, each checked as it is applied.
@@ -925,17 +961,20 @@ impl Instance {
                 ElementMode::Active { table, offset } => {
                     let offset =
                         u64::from(evaluate(offset, &state.globals, function_count)? as u32);
-                    let entries = state
+                    let mut entries = state
                         .tables
-                        .get_mut(table as usize)
-                        .ok_or_else(|| inconsistent("element segment table"))?;
+                        .get(table as usize)
+                        .ok_or_else(|| inconsistent("element segment table"))?
+                        .lock()
+                        .map_err(|_| inconsistent("element segment table is in use"))?;
                     let end = offset + items.len() as u64;
-                    if end > entries.len() as u64 {
+                    if end > entries.entries.len() as u64 {
                         return Err(InstantiateError::Segment(
                             "Element is trying to set an out of bounds table index".to_string(),
                         ));
                     }
                     entries
+                        .entries
                         .get_mut(offset as usize..end as usize)
                         .ok_or_else(|| inconsistent("element segment bounds"))?
                         .copy_from_slice(&items);
@@ -991,7 +1030,6 @@ impl Instance {
             types: module.types.clone(),
             function_types: module.function_types.clone(),
             global_types,
-            table_types: module.tables.iter().map(|table| table.element).collect(),
             exports,
             export_index,
             fuel: limits.fuel,
@@ -1152,7 +1190,10 @@ impl Instance {
         if entry.kind != ExternalKind::Table {
             return None;
         }
-        self.state.tables.get(entry.index as usize).map(Vec::len)
+        self.state
+            .tables
+            .get(entry.index as usize)
+            .map(|table| table.len() as usize)
     }
 
     /// The entry `index` of the exported table `name`.
@@ -1161,9 +1202,46 @@ impl Instance {
         if entry.kind != ExternalKind::Table {
             return None;
         }
-        let bits = *self.state.tables.get(entry.index as usize)?.get(index)?;
-        let element = *self.table_types.get(entry.index as usize)?;
-        Value::from_bits(ValueType::Ref(element), bits)
+        self.state
+            .tables
+            .get(entry.index as usize)?
+            .get(u32::try_from(index).ok()?)
+    }
+
+    /// The exported table `name` as a shared object: the instance and the
+    /// handle see each other's changes, and the handle can be imported by
+    /// another module. Only an `externref` table can be shared (see
+    /// [`Table`]); a `funcref` one gives `None`, as does a name that is not a
+    /// table.
+    pub fn exported_table(&self, name: &str) -> Option<Table> {
+        let entry = self.entry(name)?;
+        if entry.kind != ExternalKind::Table {
+            return None;
+        }
+        let table = self.state.tables.get(entry.index as usize)?;
+        (table.element() == RefType::ExternRef).then(|| table.clone())
+    }
+
+    /// Calls `visit` with the handle of every non-null `externref` the
+    /// instance holds: in its tables, imported or its own, and in its
+    /// `externref` globals, with repeats. A host that keeps the values behind
+    /// its handles uses this to find the ones still in use between calls:
+    /// nothing else of the instance holds an `externref` once a call has
+    /// returned (a passive element segment of `externref` items holds only
+    /// nulls).
+    pub fn visit_externrefs(&self, visit: &mut dyn FnMut(u32)) {
+        for table in &self.state.tables {
+            table.visit_externrefs(visit);
+        }
+        for (global, cell) in self.global_types.iter().zip(&self.state.globals) {
+            if global.value != ValueType::Ref(RefType::ExternRef) {
+                continue;
+            }
+            if let Some(Value::ExternRef(Some(handle))) = Value::from_bits(global.value, cell.get())
+            {
+                visit(handle);
+            }
+        }
     }
 
     /// The bytes of the exported memory `name`. The guard must be dropped

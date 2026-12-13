@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use super::compile::{Branch, Func, Op};
 use super::host::{Caller, HostError, Linked};
-use super::shared::Memory;
+use super::shared::{Memory, Table};
 use super::{Trap, Value, numeric};
 
 /// Why execution stopped before the function returned.
@@ -55,11 +55,9 @@ pub(super) struct State {
     pub page_limit: usize,
     /// Every global, imported ones first; a handle may be shared.
     pub globals: Vec<Rc<Cell<u64>>>,
-    /// The entries of each table, as reference slots (see
-    /// [`NULL_REF`](super::NULL_REF)).
-    pub tables: Vec<Vec<u64>>,
-    /// The most entries each table may reach.
-    pub table_max: Vec<usize>,
+    /// Every table, imported ones first; a handle may be shared. The entries
+    /// are reference slots (see [`NULL_REF`](super::NULL_REF)).
+    pub tables: Vec<Table>,
     /// Element segments by index as reference slots; an active, declarative
     /// or dropped one is empty.
     pub elems: Vec<Vec<u64>>,
@@ -80,7 +78,6 @@ impl State {
             page_limit: 0,
             globals: Vec::new(),
             tables: Vec::new(),
-            table_max: Vec::new(),
             elems: Vec::new(),
             data: Vec::new(),
             fuel: u64::MAX,
@@ -326,20 +323,16 @@ impl State {
         Ok(start as usize..end as usize)
     }
 
-    fn table(&self, table: u32) -> Result<&Vec<u64>, Trap> {
+    fn table(&self, table: u32) -> Result<&Table, Trap> {
         self.tables.get(table as usize).ok_or(Trap::Inconsistent)
-    }
-
-    fn table_mut(&mut self, table: u32) -> Result<&mut Vec<u64>, Trap> {
-        self.tables
-            .get_mut(table as usize)
-            .ok_or(Trap::Inconsistent)
     }
 
     fn table_get(&mut self, table: u32) -> Result<(), Trap> {
         let index = self.pop()? as u32;
         let entry = *self
             .table(table)?
+            .lock()?
+            .entries
             .get(index as usize)
             .ok_or(Trap::OutOfBoundsTable)?;
         self.push(entry);
@@ -350,14 +343,16 @@ impl State {
         let value = self.pop()?;
         let index = self.pop()? as u32;
         *self
-            .table_mut(table)?
+            .table(table)?
+            .lock()?
+            .entries
             .get_mut(index as usize)
             .ok_or(Trap::OutOfBoundsTable)? = value;
         Ok(())
     }
 
     fn table_size(&mut self, table: u32) -> Result<(), Trap> {
-        let size = self.table(table)?.len();
+        let size = self.table(table)?.lock()?.entries.len();
         self.push(size as u64);
         Ok(())
     }
@@ -365,22 +360,11 @@ impl State {
     fn table_grow(&mut self, table: u32) -> Result<(), Trap> {
         let delta = self.pop()? as u32;
         let fill = self.pop()?;
-        let max = *self
-            .table_max
-            .get(table as usize)
-            .ok_or(Trap::Inconsistent)?;
-        let entries = self.table_mut(table)?;
-        let old = entries.len();
-        let new = old.saturating_add(delta as usize);
-        let result = if delta > i32::MAX as u32
-            || new > max
-            || entries.try_reserve_exact(new - old).is_err()
-        {
-            u32::MAX
-        } else {
-            entries.resize(new, fill);
-            old as u32
-        };
+        let result = self
+            .table(table)?
+            .lock()?
+            .grow(delta, fill)
+            .unwrap_or(u32::MAX);
         self.push(u64::from(result));
         Ok(())
     }
@@ -389,9 +373,9 @@ impl State {
         let count = self.pop()? as u32;
         let value = self.pop()?;
         let start = self.pop()? as u32;
-        let entries = self.table_mut(table)?;
-        let range = Self::table_range(entries.len(), start, count)?;
-        if let Some(slots) = entries.get_mut(range) {
+        let mut data = self.table(table)?.lock()?;
+        let range = Self::table_range(data.entries.len(), start, count)?;
+        if let Some(slots) = data.entries.get_mut(range) {
             slots.fill(value);
         }
         Ok(())
@@ -401,21 +385,23 @@ impl State {
         let count = self.pop()? as u32;
         let from = self.pop()? as u32;
         let to = self.pop()? as u32;
-        let from = Self::table_range(self.table(source)?.len(), from, count)?;
-        let to = Self::table_range(self.table(destination)?.len(), to, count)?;
-        if destination == source {
-            self.table_mut(destination)?.copy_within(from, to.start);
-        } else {
-            let slots = self
-                .table(source)?
-                .get(from)
-                .ok_or(Trap::Inconsistent)?
-                .to_vec();
-            self.table_mut(destination)?
-                .get_mut(to)
-                .ok_or(Trap::Inconsistent)?
-                .copy_from_slice(&slots);
+        let (destination, source) = (self.table(destination)?, self.table(source)?);
+        if destination.same(source) {
+            let mut data = destination.lock()?;
+            let from = Self::table_range(data.entries.len(), from, count)?;
+            let to = Self::table_range(data.entries.len(), to, count)?;
+            data.entries.copy_within(from, to.start);
+            return Ok(());
         }
+        let source = source.lock()?;
+        let mut destination = destination.lock()?;
+        let from = Self::table_range(source.entries.len(), from, count)?;
+        let to = Self::table_range(destination.entries.len(), to, count)?;
+        destination
+            .entries
+            .get_mut(to)
+            .ok_or(Trap::Inconsistent)?
+            .copy_from_slice(source.entries.get(from).ok_or(Trap::Inconsistent)?);
         Ok(())
     }
 
@@ -424,13 +410,13 @@ impl State {
         let from = self.pop()? as u32;
         let to = self.pop()? as u32;
         let segment = self.elems.get(element as usize).ok_or(Trap::Inconsistent)?;
-        let to = Self::table_range(self.table(table)?.len(), to, count)?;
+        let mut data = self.table(table)?.lock()?;
+        let to = Self::table_range(data.entries.len(), to, count)?;
         let from = Self::table_range(segment.len(), from, count)?;
-        let slots = segment.get(from).ok_or(Trap::Inconsistent)?.to_vec();
-        self.table_mut(table)?
+        data.entries
             .get_mut(to)
             .ok_or(Trap::Inconsistent)?
-            .copy_from_slice(&slots);
+            .copy_from_slice(segment.get(from).ok_or(Trap::Inconsistent)?);
         Ok(())
     }
 
@@ -553,8 +539,7 @@ pub(super) fn run(
                 let entry = state
                     .tables
                     .get(table as usize)
-                    .and_then(|entries| entries.get(index as usize))
-                    .copied()
+                    .and_then(|table| table.lock().ok()?.entries.get(index as usize).copied())
                     .ok_or(Trap::OutOfBoundsCallIndirect)?;
                 let callee = match entry {
                     super::NULL_REF => return Err(Trap::BadSignature.into()),

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The calls of the synchronous `WebAssembly` interface that are resolved at
 //! compile time: `WebAssembly.validate(...)`, `new WebAssembly.Module(...)`
-//! `new WebAssembly.Instance(...)`, `new WebAssembly.Memory(...)`, `new WebAssembly.Global(...)` and
+//! `new WebAssembly.Instance(...)`, `new WebAssembly.Memory(...)`, `new WebAssembly.Table(...)`, `new WebAssembly.Global(...)` and
 //! `WebAssembly.Module.imports/exports/customSections(...)` when `WebAssembly` is the unshadowed
 //! global. Exported functions participate in ordinary member lookup and
 //! register calls, so they can be borrowed, aliased or used as callbacks.
@@ -14,6 +14,7 @@ pub(super) enum WasmHost {
     Module,
     Instance,
     Memory,
+    Table,
     Global,
     ModuleImports,
     ModuleExports,
@@ -27,6 +28,7 @@ pub(super) fn resolve(key: &str) -> Option<WasmHost> {
         "Module" => WasmHost::Module,
         "Instance" => WasmHost::Instance,
         "Memory" => WasmHost::Memory,
+        "Table" => WasmHost::Table,
         "Global" => WasmHost::Global,
         _ => return None,
     })
@@ -55,6 +57,7 @@ pub(super) fn call(
         WasmHost::Module => runtime.construct_wasm_module(args, construct, site),
         WasmHost::Instance => runtime.construct_wasm_instance(args, construct, site),
         WasmHost::Memory => runtime.construct_wasm_memory(args, construct, site),
+        WasmHost::Table => runtime.construct_wasm_table(args, construct, site),
         WasmHost::Global => runtime.construct_wasm_global(args, construct, site),
         WasmHost::ModuleImports => runtime.wasm_module_imports(args, construct, site),
         WasmHost::ModuleExports => runtime.wasm_module_exports(args, construct, site),

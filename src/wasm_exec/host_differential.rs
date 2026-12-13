@@ -291,9 +291,10 @@ fn observe(linked: &Linked) -> Result<String, InstantiateError> {
         Err(InstantiateError::Link(error)) => {
             let class = match error.kind {
                 LinkErrorKind::MissingModule => "TypeError",
-                LinkErrorKind::MissingFunction | LinkErrorKind::Global | LinkErrorKind::Memory => {
-                    "LinkError"
-                }
+                LinkErrorKind::MissingFunction
+                | LinkErrorKind::Global
+                | LinkErrorKind::Memory
+                | LinkErrorKind::Table => "LinkError",
                 LinkErrorKind::Signature => return Err(InstantiateError::Link(error)),
             };
             return Ok(format!("I:{class}:{}|{}", error.message, flush(&log)));

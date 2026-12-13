@@ -21,6 +21,10 @@
 //   Source/JavaScriptCore/wasm/js/WebAssemblyGlobalPrototype.cpp
 //   Source/JavaScriptCore/wasm/js/JSWebAssemblyGlobal.cpp
 //   Source/JavaScriptCore/wasm/WasmGlobal.cpp
+//   Source/JavaScriptCore/wasm/js/WebAssemblyTableConstructor.cpp
+//   Source/JavaScriptCore/wasm/js/WebAssemblyTablePrototype.cpp
+//   Source/JavaScriptCore/wasm/js/JSWebAssemblyTable.cpp
+//   Source/JavaScriptCore/wasm/WasmTable.cpp
 //
 // They are covered by:
 //
@@ -29,6 +33,7 @@
 // Copyright (C) 2016-2024 Apple Inc. All rights reserved.
 // Copyright (C) 2019-2021 Apple Inc. All rights reserved.
 // Copyright (C) 2019-2023 Apple Inc. All rights reserved.
+// Copyright (C) 2017-2024 Apple Inc. All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions
@@ -53,8 +58,8 @@
 
 //! The synchronous part of the `WebAssembly` namespace: `validate`,
 //! `new WebAssembly.Module`, `new WebAssembly.Instance`, `new WebAssembly.Memory`,
-//! `new WebAssembly.Global`, `WebAssembly.Module.imports`, `exports` and `customSections`,
-//! and the exported functions, memories and globals of an instance, over
+//! `new WebAssembly.Global`, `new WebAssembly.Table`, `WebAssembly.Module.imports`, `exports` and
+//! `customSections`, and the exported functions, memories, tables and globals of an instance, over
 //! [`crate::wasm_exec`].
 //!
 //! Like a typed array, each of these is an ordinary object cell with its
@@ -99,6 +104,13 @@
 //!   immutable one given as an object), one object for a mutable global however many
 //!   names export it, and one object per name for an immutable global that was
 //!   defined or copied from a number, as in the engine.
+//! * A **table** cell holds a handle on the executor's table, which the instances
+//!   that import it share and which an instance that exports its own table gives
+//!   out: `length`, `get`, `set` and `grow` act on the table the instance runs on.
+//!   An imported table is exported again as the same object, and one table is one
+//!   object however many names export it. The values of an `externref` table are
+//!   kept by the realm (see the `table` module). A table of functions holds only
+//!   null.
 //! * **`Module.imports`, `exports` and `customSections`** read the module's
 //!   bytes again, with the decoder the executor uses. `imports` and `exports`
 //!   return a new array of new objects, `{ module, name, kind }` and
@@ -130,9 +142,17 @@
 //! What cannot run is refused with `Error::Unsupported`, not run differently:
 //! * Modules over the size bound, and modules the executor does not model
 //!   (SIMD, atomics, exceptions, tail calls, a second memory, and the like).
-//! * Exports that are not functions, memories or globals of a numeric type:
-//!   this realm has no `WebAssembly.Table` objects to hand out, and none for
-//!   globals of reference types.
+//! * Exports that are not functions, memories, `externref` tables or globals of a
+//!   numeric type: a table of functions has no object to hand out, and neither
+//!   do globals of reference types.
+//! * Tables: a `funcref` table holding anything but null (an exported function
+//!   set into one, or given as its fill), importing a `funcref` table, 64-bit
+//!   tables, growth past the room reserved for the table (the most a table
+//!   without a maximum has is [`MAX_TABLE_ENTRIES`] entries, though one may be
+//!   made with up to what the buffer budget holds), and more than a fixed
+//!   number of distinct values held by tables at once. `grow` of a table by
+//!   `table.grow` inside an instance fails with `-1` past the same room, where
+//!   the engine allows ten million entries.
 //! * Globals: `funcref`, `anyfunc` and `externref` globals (constructing,
 //!   importing and exporting them), reading `valueOf` as a value, `for-in` over
 //!   a global, and anything that needs the prototype object. A global the
@@ -141,9 +161,10 @@
 //!   as an argument of builtins that read their numbers without BigInt forms.
 //! * Imports of functions, since a script function cannot be called from
 //!   inside a running wasm call. Non-callable values link as the engine links
-//!   them (a `LinkError`), and so do tables, which no script can supply, and
-//!   mutable globals given anything but a `WebAssembly.Global`. A memory import
-//!   takes a `WebAssembly.Memory` and shares it; a global import takes a
+//!   them (a `LinkError`), and so do mutable globals given anything but a
+//!   `WebAssembly.Global`. A memory import takes a `WebAssembly.Memory` and shares
+//!   it; a table import takes a `WebAssembly.Table` of the module's element type
+//!   and shares it; a global import takes a
 //!   `WebAssembly.Global` of its type and mutability and shares it; an
 //!   immutable numeric global also takes a Number (a BigInt for `i64`), which
 //!   the instance copies. Anything else is the engine's `LinkError`.
@@ -169,12 +190,14 @@
 //! * Arguments whose conversion would run script code (an object with a
 //!   `valueOf`).
 //! * Anything of the interface not named above: `compile`, `instantiate` and
-//!   the promises they return, `Table`, `Tag`, `Exception`,
+//!   the promises they return, `Tag`, `Exception`,
 //!   the error constructors.
 //!
 //! Errors carry the engine's names: `CompileError`, `LinkError` and
 //! `RuntimeError`, with its messages, including the call's source quoted the
 //! way it does where it does.
+
+mod table;
 
 use super::typed::{MAX_BUFFER_BYTES, SHARED_NAMES, Slot as TypedSlot};
 use super::*;
@@ -184,6 +207,7 @@ use crate::wasm_exec::{self, CallError, Imports, InstantiateError, Limits, LinkE
 use crate::wasm_module::{self, ExternalKind, ImportDesc, ValueType};
 use crate::wasm_validate::{self, ValidateError};
 use std::cell::{Cell, RefCell};
+use table::{ExternPool, TableData};
 
 /// The largest module a script can create, in bytes.
 pub(crate) const MAX_MODULE_BYTES: usize = 1 << 20;
@@ -209,6 +233,7 @@ pub(super) enum Slot {
     Function(Rc<FunctionData>),
     Memory(Rc<MemoryData>),
     Global(Rc<GlobalData>),
+    Table(Rc<TableData>),
 }
 
 /// A `WebAssembly.Global` of a numeric type: a handle on the executor's global,
@@ -251,10 +276,13 @@ pub(crate) struct FunctionData {
 pub(super) struct WasmStore {
     slots: RefCell<HashMap<Value, Slot>>,
     /// The private keys of the hidden edges, by position: an instance holds its
-    /// `exports` at 0 and the memory it imports at 1; an exported function
-    /// holds its instance at 0; a memory holds its instance (if it is the
-    /// instance's) at 0 and its current `buffer` at 1.
+    /// `exports` at 0, the memory it imports at 1 and the tables it imports
+    /// from 2 on; an exported function holds its instance at 0; a memory holds
+    /// its instance (if it is the instance's) at 0 and its current `buffer`
+    /// at 1; a table holds its instance (if it is the instance's) at 0.
     edges: RefCell<Vec<SymbolId>>,
+    /// The values behind the handles of `externref` table entries.
+    externs: ExternPool,
     /// The fuel the realm's wasm code has left, once any has run.
     fuel: Cell<Option<u64>>,
 }
@@ -283,6 +311,7 @@ impl WasmStore {
                     Slot::Module(module) => freed += module.reserved,
                     Slot::Instance(instance) => freed += instance.reserved,
                     Slot::Memory(memory) => freed += memory.reserved,
+                    Slot::Table(table) => freed += table.reserved,
                     Slot::Exports | Slot::Function(_) | Slot::Global(_) => {}
                 }
             }
@@ -381,6 +410,10 @@ impl Realm {
 /// only, besides `buffer`, which the object answers itself.
 const MEMORY_METHODS: [&str; 3] = ["grow", "toFixedLengthBuffer", "toResizableBuffer"];
 
+/// The names of `WebAssembly.Table.prototype` that the engine runs by name
+/// only, besides `length`, which the object answers itself.
+const TABLE_METHODS: [&str; 3] = ["grow", "get", "set"];
+
 fn unsupported_read() -> Error {
     Error::Unsupported {
         offset: 0,
@@ -432,10 +465,10 @@ impl ObjectRef {
     }
 
     /// A read the object answers itself: `exports` of an instance, `name`
-    /// and `length` of an exported function, and `buffer` of a memory. A
-    /// memory refuses the other names its prototype defines, which are
-    /// functions this engine has no values for, unless the script defined a
-    /// property of that name.
+    /// and `length` of an exported function, `buffer` of a memory and
+    /// `length` of a table. A memory or a table refuses the other names its
+    /// prototype defines, which are functions this engine has no values for,
+    /// unless the script defined a property of that name.
     pub(super) fn wasm_get(&self, key: &[u16]) -> Result<Option<R>, Error> {
         let Some(slot) = self.wasm_slot() else {
             return Ok(None);
@@ -452,6 +485,22 @@ impl ObjectRef {
             }
             if name == "buffer" {
                 return self.wasm_memory_buffer(memory).map(Some);
+            }
+            return Err(unsupported_read());
+        }
+        if let Slot::Table(table) = &slot {
+            let Some(name) = name.as_deref() else {
+                return Ok(None);
+            };
+            let virtual_name =
+                name == "length" || TABLE_METHODS.contains(&name) || SHARED_NAMES.contains(&name);
+            if !virtual_name || self.wasm_is_own(&PropertyKey::string(key))? {
+                return Ok(None);
+            }
+            if name == "length" {
+                return Ok(Some(
+                    Word::from_number_purified(f64::from(table.table.len())).into(),
+                ));
             }
             return Err(unsupported_read());
         }
@@ -523,6 +572,19 @@ impl ObjectRef {
                 }
                 Ok(true)
             }
+            (Slot::Table(_), Some("length")) => {
+                // An accessor with no setter, like `buffer`.
+                if self.wasm_is_own(key)? {
+                    return Ok(false);
+                }
+                if strict {
+                    self.0
+                        .realm
+                        .refuse("TypeError", "Attempted to assign to readonly property.");
+                    return Err(Error::Property);
+                }
+                Ok(true)
+            }
             (Slot::Global(data), Some("value")) => {
                 if self.wasm_is_own(key)? {
                     return Ok(false);
@@ -551,6 +613,10 @@ impl ObjectRef {
                     .then_some(true)
             }
             Slot::Global(_) => (name == "value" || SHARED_NAMES.contains(&name)).then_some(true),
+            Slot::Table(_) => {
+                (name == "length" || TABLE_METHODS.contains(&name) || SHARED_NAMES.contains(&name))
+                    .then_some(true)
+            }
             _ => None,
         }
     }
@@ -562,6 +628,7 @@ impl ObjectRef {
             Slot::Instance(_) => "[object WebAssembly.Instance]".to_owned(),
             Slot::Memory(_) => "[object WebAssembly.Memory]".to_owned(),
             Slot::Global(_) => "[object WebAssembly.Global]".to_owned(),
+            Slot::Table(_) => "[object WebAssembly.Table]".to_owned(),
             Slot::Exports => return None,
             Slot::Function(function) => {
                 format!("function {}() {{\n    [native code]\n}}", function.index)
@@ -593,7 +660,7 @@ impl ObjectRef {
     pub(crate) fn wasm_enumerates_prototype(&self) -> bool {
         matches!(
             self.wasm_slot(),
-            Some(Slot::Memory(_) | Slot::Global(_) | Slot::Instance(_))
+            Some(Slot::Memory(_) | Slot::Global(_) | Slot::Table(_) | Slot::Instance(_))
         )
     }
 
@@ -657,6 +724,10 @@ struct Offered {
     /// global imports. An immutable one the instance exports again is the
     /// same object, and so is a mutable one, which the instance shares.
     globals: Vec<ObjectRef>,
+    /// The `WebAssembly.Table` objects the import object gave the module's
+    /// table imports: the instance keeps them alive and exports them again
+    /// under their own identity.
+    tables: Vec<ObjectRef>,
 }
 
 impl Runtime<'_> {
@@ -1282,6 +1353,7 @@ impl Runtime<'_> {
             callable: Vec::new(),
             memory: None,
             globals: Vec::new(),
+            tables: Vec::new(),
         };
         let Some(object) = object else {
             return Ok((imports, offered));
@@ -1329,7 +1401,15 @@ impl Runtime<'_> {
                         offered.memory = Some(object.clone());
                     }
                 }
-                _ => {}
+                ImportDesc::Table(_) => {
+                    // Anything else is the engine's LinkError, from the executor.
+                    if let R::Object(object) = &value
+                        && let Some(table) = object.wasm_table_data()
+                    {
+                        imports.table(import.module, import.name, &table.table);
+                        offered.tables.push(object.clone());
+                    }
+                }
             }
         }
         Ok((imports, offered))
@@ -1397,23 +1477,28 @@ impl Runtime<'_> {
             Some(limits) if !imports_memory => limits.maximum.unwrap_or(MAX_PAGES).min(MAX_PAGES),
             _ => 0,
         };
-        // The memory and the translated code are separate requests, as no
-        // single one may pass the size of a buffer.
+        // The memory, the room of the tables and the translated code are
+        // separate requests, as no single one may pass the size of a buffer.
         let memory_bytes = memory_pages as usize * 65536;
+        let table_bytes = parsed
+            .tables
+            .iter()
+            .skip(parsed.imported_table_count)
+            .map(|table| table::table_room(table.limits.initial, table.limits.maximum) as usize * 8)
+            .fold(0usize, usize::saturating_add);
         let realm = self.realm();
-        if !realm.reserve(memory_bytes)? {
-            return Err(self.wasm_refuse(site));
+        let mut reserved = 0;
+        for bytes in [memory_bytes, table_bytes, module.bytes.len()] {
+            if !realm
+                .reserve(bytes)
+                .inspect_err(|_| realm.unreserve(reserved))?
+            {
+                realm.unreserve(reserved);
+                return Err(self.wasm_refuse(site));
+            }
+            reserved += bytes;
         }
-        if !realm
-            .reserve(module.bytes.len())
-            .inspect_err(|_| realm.unreserve(memory_bytes))?
-        {
-            realm.unreserve(memory_bytes);
-            return Err(self.wasm_refuse(site));
-        }
-        let reserved = memory_bytes + module.bytes.len();
-        let outcome =
-            self.wasm_instantiate(&module, &parsed, imports, &offered, import_object, site);
+        let outcome = self.wasm_instantiate(&module, imports, &offered, site);
         let instance = match outcome {
             Ok(instance) => instance,
             Err(error) => {
@@ -1431,10 +1516,8 @@ impl Runtime<'_> {
     fn wasm_instantiate(
         &self,
         module: &ModuleData,
-        parsed: &wasm_module::Module<'_>,
         imports: Imports,
         offered: &Offered,
-        import_object: Option<&ObjectRef>,
         site: Site<'_>,
     ) -> Result<wasm_exec::Instance, Error> {
         let realm = self.realm();
@@ -1448,13 +1531,7 @@ impl Runtime<'_> {
             match wasm_exec::Instance::with_imports_and_limits(&module.bytes, imports, limits) {
                 Ok(instance) => instance,
                 Err(error) => {
-                    return Err(self.wasm_instantiate_error(
-                        error,
-                        parsed,
-                        offered,
-                        import_object,
-                        site,
-                    ));
+                    return Err(self.wasm_instantiate_error(error, offered, site));
                 }
             };
         realm.wasm.fuel.set(Some(instance.fuel_left()));
@@ -1464,9 +1541,7 @@ impl Runtime<'_> {
     fn wasm_instantiate_error(
         &self,
         error: InstantiateError,
-        parsed: &wasm_module::Module<'_>,
         offered: &Offered,
-        import_object: Option<&ObjectRef>,
         site: Site<'_>,
     ) -> Error {
         match error {
@@ -1485,49 +1560,11 @@ impl Runtime<'_> {
             }
             InstantiateError::Segment(message) => self.wasm_error("RuntimeError", &message, site),
             InstantiateError::Start(trap) => self.wasm_trap(trap, site),
-            InstantiateError::Unsupported(what) if what.contains("table imports") => {
-                self.wasm_table_import(parsed, import_object, site)
-            }
             InstantiateError::Invalid(error) => {
                 self.wasm_error("CompileError", &error.to_string(), site)
             }
             _ => self.wasm_refuse(site),
         }
-    }
-
-    /// The failure of the first imported table: no script can provide one.
-    /// The engine checks that the import object has the module first.
-    fn wasm_table_import(
-        &self,
-        parsed: &wasm_module::Module<'_>,
-        import_object: Option<&ObjectRef>,
-        site: Site<'_>,
-    ) -> Error {
-        for import in &parsed.imports {
-            let provided = match import_object.map(|object| object.get(&units(import.module))) {
-                Some(Ok(R::Object(_))) => true,
-                Some(Err(error)) => return error,
-                _ => false,
-            };
-            if !provided {
-                return self.wasm_error(
-                    "TypeError",
-                    &format!("import {}:{} must be an object", import.module, import.name),
-                    site,
-                );
-            }
-            if matches!(import.desc, ImportDesc::Table(_)) {
-                return self.wasm_error(
-                    "LinkError",
-                    &format!(
-                        "Table import {}:{} is not an instance of WebAssembly.Table",
-                        import.module, import.name
-                    ),
-                    site,
-                );
-            }
-        }
-        self.wasm_refuse(site)
     }
 
     /// The cells of a fresh instance: the instance, its functions and its
@@ -1544,11 +1581,12 @@ impl Runtime<'_> {
             .exports()
             .map(|(name, kind)| (name.to_owned(), kind))
             .collect();
-        // Tables have no objects here, and neither do globals of reference types.
+        // A table of functions has no object here, and neither do globals of
+        // reference types.
         if exports.iter().any(|(name, kind)| match kind {
             ExternalKind::Func | ExternalKind::Memory => false,
             ExternalKind::Global => instance.exported_global(name).is_none(),
-            _ => true,
+            ExternalKind::Table => instance.exported_table(name).is_none(),
         }) {
             return Err(self.wasm_refuse(site));
         }
@@ -1564,10 +1602,50 @@ impl Runtime<'_> {
         if let Some(memory) = imported_memory {
             realm.hold_at(&instance_cell, memory, 1)?;
         }
+        // The tables it imports stay alive with it, as the room they reserved
+        // goes when their objects do.
+        for (position, table) in offered.tables.iter().enumerate() {
+            realm.hold_at(&instance_cell, table, 2 + position)?;
+        }
         let mut by_index: Vec<(u32, ObjectRef)> = Vec::new();
         let mut memory_cell: Option<ObjectRef> = imported_memory.cloned();
         let mut global_cells: Vec<ObjectRef> = Vec::new();
+        let mut table_cells: Vec<ObjectRef> = Vec::new();
         for (name, kind) in &exports {
+            if *kind == ExternalKind::Table {
+                let handle = data
+                    .instance
+                    .borrow()
+                    .exported_table(name)
+                    .ok_or(Error::Heap)?;
+                let same = |cell: &&ObjectRef| {
+                    cell.wasm_table_data()
+                        .is_some_and(|known| known.table.same(&handle))
+                };
+                // One object for a table, however many names export it: the
+                // script's own if it imported the table.
+                let cell = match offered.tables.iter().chain(&table_cells).find(same) {
+                    Some(cell) => cell.clone(),
+                    None => {
+                        let slot = Slot::Table(Rc::new(TableData {
+                            table: handle.clone(),
+                            reserved: 0,
+                        }));
+                        let cell = realm.new_wasm_cell(Some(slot), Some(roots.object))?;
+                        // The instance owns the reservation; this keeps it.
+                        realm.hold(&cell, &instance_cell)?;
+                        table_cells.push(cell.clone());
+                        cell
+                    }
+                };
+                let property =
+                    Descriptor::data(Some(cell.0.id), Some(false), Some(true), Some(false));
+                realm
+                    .space
+                    .define_own_property(exports_cell.0.id, &name.to_string().into(), &property)
+                    .map_err(|_| Error::Heap)?;
+                continue;
+            }
             if *kind == ExternalKind::Global {
                 let handle = data
                     .instance

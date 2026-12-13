@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Memories and globals that an instance shares with its host, or with other
-//! instances.
+//! Memories, tables and globals that an instance shares with its host, or with
+//! other instances.
 //!
-//! A [`Memory`] or a [`Global`] is a handle: cloning it makes another name
-//! for the same object, as `WebAssembly.Memory` and `WebAssembly.Global`
+//! A [`Memory`], a [`Table`] or a [`Global`] is a handle: cloning it makes another name
+//! for the same object, as `WebAssembly.Memory`, `WebAssembly.Table` and
+//! `WebAssembly.Global`
 //! objects are in the JavaScript API. Handing one to
 //! [`Imports`](super::Imports) makes a module use it as its own, so the module
 //! and the holder of the handle see each other's changes at once, including
@@ -22,10 +23,10 @@ use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::fmt;
 use std::rc::Rc;
 
-use crate::wasm_module::ValueType;
+use crate::wasm_module::{RefType, ValueType};
 
 use super::interp::{MAX_PAGES, PAGE_SIZE};
-use super::{Trap, Value};
+use super::{NULL_REF, Trap, Value};
 
 /// Why a [`Memory`] could not be made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,5 +303,233 @@ impl Global {
         }
         self.cell.set(value.bits());
         Ok(())
+    }
+}
+
+/// Why a [`Table`] could not be made or changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableError {
+    /// An initial size above the most entries the table may hold, or a
+    /// maximum below the initial size.
+    InvalidLimits,
+    /// The allocation failed.
+    Allocation,
+    /// The value is not a reference of the table's element type.
+    Type,
+    /// The index is not inside the table.
+    OutOfBounds,
+    /// The table cannot grow that far: past its maximum, past the most
+    /// entries it may hold, or the allocation failed.
+    Full,
+}
+
+impl fmt::Display for TableError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TableError::InvalidLimits => f.write_str("invalid table limits"),
+            TableError::Allocation => f.write_str("table allocation failed"),
+            TableError::Type => f.write_str("the value is not of the table's element type"),
+            TableError::OutOfBounds => f.write_str("the index is outside the table"),
+            TableError::Full => f.write_str("the table cannot grow that far"),
+        }
+    }
+}
+
+impl std::error::Error for TableError {}
+
+#[derive(Debug)]
+pub(super) struct TableData {
+    pub entries: Vec<u64>,
+    /// The most entries this table itself allows, if it declares a maximum.
+    pub maximum: Option<u32>,
+    /// The most entries the table may ever hold, whatever it declares: what
+    /// the host reserved room for.
+    pub limit: usize,
+}
+
+impl TableData {
+    /// The most entries `table.grow` can reach: the declared maximum, the
+    /// `2^31 - 1` that a table operand allows and the limit.
+    fn ceiling(&self) -> usize {
+        self.maximum
+            .map_or(i32::MAX as usize, |maximum| maximum as usize)
+            .min(i32::MAX as usize)
+            .min(self.limit)
+    }
+
+    /// Grows by `delta` entries of `fill`. Returns the old size, or `None`
+    /// (and changes nothing) if that passes the ceiling or the allocation
+    /// fails.
+    pub(super) fn grow(&mut self, delta: u32, fill: u64) -> Option<u32> {
+        let old = self.entries.len();
+        let new = old.checked_add(delta as usize)?;
+        if delta > i32::MAX as u32 || new > self.ceiling() {
+            return None;
+        }
+        self.entries.try_reserve_exact(new - old).ok()?;
+        self.entries.resize(new, fill);
+        u32::try_from(old).ok()
+    }
+}
+
+/// A table of references.
+///
+/// Only `externref` tables can be shared between instances and a host: a
+/// `funcref` slot is an index into the function index space of one instance
+/// and means nothing to another. An entry the host reads or writes is an
+/// [`Value::ExternRef`] whose handle the host made up.
+#[derive(Clone, Debug)]
+pub struct Table {
+    element: RefType,
+    cell: Rc<RefCell<TableData>>,
+}
+
+impl Table {
+    /// A table of `initial` entries, all `init`, that can grow to `maximum`
+    /// entries (if declared) and never past `limit` entries. `init` must be
+    /// a reference of the element type.
+    pub fn new(
+        element: RefType,
+        initial: u32,
+        maximum: Option<u32>,
+        limit: u32,
+        init: Value,
+    ) -> Result<Table, TableError> {
+        if init.ty() != ValueType::Ref(element) {
+            return Err(TableError::Type);
+        }
+        Table::with_fill(element, initial, maximum, limit, init.bits())
+    }
+
+    /// A table of `initial` null entries, as a module declares one.
+    pub(super) fn declared(
+        element: RefType,
+        initial: u32,
+        maximum: Option<u32>,
+        limit: u32,
+    ) -> Result<Table, TableError> {
+        Table::with_fill(element, initial, maximum, limit, NULL_REF)
+    }
+
+    fn with_fill(
+        element: RefType,
+        initial: u32,
+        maximum: Option<u32>,
+        limit: u32,
+        fill: u64,
+    ) -> Result<Table, TableError> {
+        if initial > limit || maximum.is_some_and(|maximum| maximum < initial) {
+            return Err(TableError::InvalidLimits);
+        }
+        let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(initial as usize)
+            .map_err(|_| TableError::Allocation)?;
+        entries.resize(initial as usize, fill);
+        Ok(Table {
+            element,
+            cell: Rc::new(RefCell::new(TableData {
+                entries,
+                maximum,
+                limit: limit as usize,
+            })),
+        })
+    }
+
+    pub(super) fn lock(&self) -> Result<RefMut<'_, TableData>, Trap> {
+        self.cell.try_borrow_mut().map_err(|_| Trap::Inconsistent)
+    }
+
+    /// The type of the entries.
+    pub fn element(&self) -> RefType {
+        self.element
+    }
+
+    /// Whether both handles are the same table.
+    pub fn same(&self, other: &Table) -> bool {
+        Rc::ptr_eq(&self.cell, &other.cell)
+    }
+
+    /// The current number of entries.
+    pub fn len(&self) -> u32 {
+        self.cell.try_borrow().map_or(0, |data| {
+            u32::try_from(data.entries.len()).unwrap_or(u32::MAX)
+        })
+    }
+
+    /// Whether the table has no entries.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The most entries the table itself allows, if it declares a maximum.
+    pub fn maximum(&self) -> Option<u32> {
+        self.cell.try_borrow().ok().and_then(|data| data.maximum)
+    }
+
+    /// The most entries the table may ever hold, whatever it declares.
+    pub fn limit(&self) -> u32 {
+        self.cell
+            .try_borrow()
+            .map_or(0, |data| u32::try_from(data.limit).unwrap_or(u32::MAX))
+    }
+
+    /// The entry at `index`, or `None` if it is outside the table.
+    pub fn get(&self, index: u32) -> Option<Value> {
+        let data = self.cell.try_borrow().ok()?;
+        let bits = *data.entries.get(index as usize)?;
+        Value::from_bits(ValueType::Ref(self.element), bits)
+    }
+
+    /// Changes the entry at `index` to `value`, a reference of the element
+    /// type.
+    pub fn set(&self, index: u32, value: Value) -> Result<(), TableError> {
+        if value.ty() != ValueType::Ref(self.element) {
+            return Err(TableError::Type);
+        }
+        let mut data = self
+            .cell
+            .try_borrow_mut()
+            .map_err(|_| TableError::OutOfBounds)?;
+        let entry = data
+            .entries
+            .get_mut(index as usize)
+            .ok_or(TableError::OutOfBounds)?;
+        *entry = value.bits();
+        Ok(())
+    }
+
+    /// Grows by `delta` entries of `fill`, returning the old size. A table
+    /// cannot grow past its maximum, past [`Table::limit`] or past the
+    /// `2^31 - 1` entries a table operand can address.
+    pub fn grow(&self, delta: u32, fill: Value) -> Result<u32, TableError> {
+        if fill.ty() != ValueType::Ref(self.element) {
+            return Err(TableError::Type);
+        }
+        self.cell
+            .try_borrow_mut()
+            .map_err(|_| TableError::Full)?
+            .grow(delta, fill.bits())
+            .ok_or(TableError::Full)
+    }
+
+    /// Calls `visit` with the handle of every non-null `externref` entry, in
+    /// order, with repeats. A host that keeps the values behind its handles
+    /// uses this to find the ones still in use. Does nothing for a `funcref`
+    /// table, or when the table is being changed.
+    pub fn visit_externrefs(&self, visit: &mut dyn FnMut(u32)) {
+        if self.element != RefType::ExternRef {
+            return;
+        }
+        let Ok(data) = self.cell.try_borrow() else {
+            return;
+        };
+        for &bits in &data.entries {
+            if let Some(Value::ExternRef(Some(handle))) =
+                Value::from_bits(ValueType::Ref(RefType::ExternRef), bits)
+            {
+                visit(handle);
+            }
+        }
     }
 }

@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use super::builder::{Code, F32, F64, I32, I64, Module, VOID, op};
+use super::builder::{Code, EXTERNREF, F32, F64, I32, I64, Module, VOID, op};
 use super::*;
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -175,14 +175,33 @@ fn a_host_function_must_have_the_imported_signature() {
 }
 
 #[test]
-fn imported_tables_are_still_refused() {
+fn imported_funcref_tables_are_refused_after_the_link_checks() {
+    // An entry of a `funcref` table is an index into one instance's functions,
+    // so the executor does not share one, even when the engine's checks pass.
     let mut m = Module::new();
     m.import_table("env", "table", 1);
     m.export_func("g", &[], &[], &[], Code::new());
+    let table = Table::new(RefType::FuncRef, 2, None, 10, Value::FuncRef(None)).unwrap();
     let mut imports = Imports::new();
-    imports.module("env");
+    imports.table("env", "table", &table);
     match Instance::with_imports(&m.build(), imports) {
-        Err(InstantiateError::Unsupported(what)) => assert!(what.contains("table"), "{what}"),
+        Err(InstantiateError::Unsupported(what)) => assert!(what.contains("funcref"), "{what}"),
+        other => panic!("{:?}", other.err()),
+    }
+    // A module that wants an `externref` table is told the type is wrong first.
+    let mut m = Module::new();
+    m.import_table_of("env", "table", EXTERNREF, 1, None);
+    m.export_func("g", &[], &[], &[], Code::new());
+    let mut imports = Imports::new();
+    imports.table("env", "table", &table);
+    match Instance::with_imports(&m.build(), imports) {
+        Err(InstantiateError::Link(error)) => {
+            assert_eq!(error.kind, LinkErrorKind::Table);
+            assert_eq!(
+                error.message,
+                "Table import env:table provided a 'type' that is wrong"
+            );
+        }
         other => panic!("{:?}", other.err()),
     }
 }

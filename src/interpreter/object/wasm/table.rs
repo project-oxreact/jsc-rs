@@ -1,0 +1,580 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+//
+// Original jsc-rs code is distributed under the BSD 3-Clause license in
+// LICENSE.
+//
+// The argument checks, their order and their messages below are adapted from
+// WebKit at revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+//
+//   Source/JavaScriptCore/wasm/js/WebAssemblyTableConstructor.cpp
+//   Source/JavaScriptCore/wasm/js/WebAssemblyTablePrototype.cpp
+//   Source/JavaScriptCore/wasm/js/JSWebAssemblyTable.cpp
+//   Source/JavaScriptCore/wasm/js/JSWebAssemblyHelpers.h
+//   Source/JavaScriptCore/wasm/WasmTable.cpp
+//   Source/JavaScriptCore/wasm/WasmLimits.h
+//
+// They are covered by:
+//
+// Copyright (C) 2016-2021 Apple Inc. All rights reserved.
+// Copyright (C) 2016-2023 Apple Inc. All rights reserved.
+// Copyright (C) 2017-2024 Apple Inc. All rights reserved.
+// Copyright (C) 2017 Apple Inc. All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+// 1. Redistributions of source code must retain the above copyright
+//    notice, this list of conditions and the following disclaimer.
+// 2. Redistributions in binary form must reproduce the above copyright
+//    notice, this list of conditions and the following disclaimer in the
+//    documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+// PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
+// CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+// OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+//! `WebAssembly.Table`: `new WebAssembly.Table(descriptor, value)`, `length`,
+//! `get`, `set` and `grow`, over the executor's [`wasm_exec::Table`].
+//!
+//! A table object is a handle on the executor's table, which the instances
+//! that import it share and which an instance that exports its own table
+//! gives out, so both sides see each other's changes at once. A table of
+//! `externref` holds any script value. The executor stores a handle for it
+//! and nothing else, so the realm keeps the values in an [`ExternPool`], a
+//! hidden object that the collector traces, with one property for each
+//! handle. A handle lives as long as some table or instance of the realm has
+//! it in a slot: the pool looks for the ones still held when enough new ones
+//! have been made, and gives the rest back. Reading an entry hands out the
+//! stored value itself, so objects keep their identity and primitives keep
+//! their bits (`NaN`, `-0`, the same string, a `BigInt`, a `Symbol`), and
+//! `undefined` is a value of its own, distinct from `null`, which is the
+//! engine's null reference.
+//!
+//! The tables of one realm hold at most [`MAX_TABLE_ENTRIES`] entries when
+//! they declare no maximum, or their own maximum when it is lower: the room
+//! a table may grow into is reserved from the realm's buffer budget when it
+//! is made, as a memory's is. A table the engine could make and this one
+//! cannot (an initial size that does not fit in a buffer's worth of
+//! entries, or growth past the reserved room) is refused as unsupported,
+//! where the engine's own limit of ten million entries is its `RangeError`.
+//!
+//! A `funcref` table can be made, but holds only `null`: setting an exported
+//! function into it, or growing it with one, is refused as unsupported,
+//! because an entry of the executor's would be an index into one instance's
+//! functions. Setting anything that is not null or such a function is the
+//! engine's `TypeError`.
+
+use super::*;
+use crate::wasm_module::RefType;
+
+/// The most entries the engine lets a table have (`Wasm::maxTableEntries`).
+const ENGINE_TABLE_ENTRIES: u32 = 10_000_000;
+/// The size of one slot, which is what a table's room is reserved by.
+const SLOT_BYTES: usize = std::mem::size_of::<u64>();
+/// How many handles are made at least before the pool looks for the ones in
+/// use.
+const SWEEP_FLOOR: usize = 4096;
+/// The most handles in use at once, which a script that holds more distinct
+/// values in its tables is refused at.
+const MAX_HANDLES: usize = 1 << 17;
+
+const NOT_A_TABLE: &str = "expected |this| value to be an instance of WebAssembly.Table";
+const MISMATCH: &str = "Argument value did not match the reference type";
+
+/// A `WebAssembly.Table`: a handle on the executor's table, which the
+/// instances that import or export it share.
+pub(in crate::interpreter) struct TableData {
+    pub(super) table: wasm_exec::Table,
+    /// The bytes this object reserved from the realm: the room of a table the
+    /// script made, none for the table of an instance, which the instance
+    /// reserved and which the object keeps alive.
+    pub(super) reserved: usize,
+}
+
+/// The values behind the handles of `externref` slots.
+#[derive(Default)]
+pub(in crate::interpreter) struct ExternPool {
+    /// The hidden object whose property `n` is the value of handle `n`.
+    object: Cell<Option<Value>>,
+    /// Handles whose value was given back, to be made again.
+    free: RefCell<Vec<u32>>,
+    /// The handles made so far, free or not.
+    next: Cell<u32>,
+    /// The handles made since the pool last looked for the ones in use.
+    fresh: Cell<usize>,
+    /// How many handles that look found in use.
+    scanned: Cell<usize>,
+}
+
+impl ExternPool {
+    /// How many handles are in use or waiting to be found unused.
+    fn held(&self) -> usize {
+        (self.next.get() as usize).saturating_sub(self.free.borrow().len())
+    }
+}
+
+/// The most entries a table of these limits may ever have here: its maximum
+/// if that is below [`MAX_TABLE_ENTRIES`], else that, and never fewer than it
+/// starts with.
+pub(super) fn table_room(initial: u32, maximum: Option<u32>) -> u32 {
+    wasm_exec::table_limit(initial, maximum, MAX_TABLE_ENTRIES)
+}
+
+impl Realm {
+    fn extern_key(handle: u32) -> PropertyKey {
+        handle.to_string().into()
+    }
+
+    /// The pool's hidden object, made on first use and kept for the realm's
+    /// life.
+    fn extern_object(&self) -> Result<Value, Error> {
+        let pool = &self.wasm.externs;
+        if let Some(object) = pool.object.get() {
+            return Ok(object);
+        }
+        let object = self.space.new_object(None).map_err(|_| Error::Heap)?;
+        self.space.vm().protect(object).map_err(|_| Error::Heap)?;
+        pool.object.set(Some(object));
+        Ok(object)
+    }
+
+    /// A handle for `value`, or `None` when [`MAX_HANDLES`] are in use. It
+    /// stays valid while a table or instance has it in a slot, and for a
+    /// while after.
+    pub(super) fn extern_alloc(self: &Rc<Self>, value: R) -> Result<Option<u32>, Error> {
+        let pool = &self.wasm.externs;
+        if pool.fresh.get() >= SWEEP_FLOOR.max(pool.scanned.get()) || pool.held() >= MAX_HANDLES {
+            self.extern_sweep()?;
+        }
+        if pool.held() >= MAX_HANDLES {
+            return Ok(None);
+        }
+        let object = self.extern_object()?;
+        let stored = self.store(value)?;
+        let handle = match pool.free.borrow_mut().pop() {
+            Some(handle) => handle,
+            None => {
+                let handle = pool.next.get();
+                pool.next.set(handle.checked_add(1).ok_or(Error::Heap)?);
+                handle
+            }
+        };
+        let property = Descriptor::data(Some(stored), Some(true), Some(false), Some(true));
+        self.space
+            .define_own_property(object, &Self::extern_key(handle), &property)
+            .map_err(|_| Error::Heap)?;
+        pool.fresh.set(pool.fresh.get() + 1);
+        Ok(Some(handle))
+    }
+
+    /// The value behind `handle`.
+    fn extern_value(self: &Rc<Self>, handle: u32) -> Result<R, Error> {
+        let object = self.extern_object()?;
+        let property = self
+            .space
+            .get_own_property(object, &Self::extern_key(handle))
+            .map_err(|_| Error::Heap)?;
+        match property.as_ref().and_then(|p| p.value()) {
+            Some(id) => self.load(*id),
+            None => Err(Error::Heap),
+        }
+    }
+
+    /// Gives back the handles that no live table or instance has in a slot.
+    fn extern_sweep(self: &Rc<Self>) -> Result<(), Error> {
+        let pool = &self.wasm.externs;
+        let made = pool.next.get() as usize;
+        let mut used = vec![false; made];
+        let mut scanned = 0usize;
+        let holders: Vec<(Value, Slot)> = self
+            .wasm
+            .slots
+            .borrow()
+            .iter()
+            .filter(|(_, slot)| matches!(slot, Slot::Table(_) | Slot::Instance(_)))
+            .map(|(id, slot)| (*id, slot.clone()))
+            .collect();
+        let vm = self.space.vm();
+        for (id, slot) in holders {
+            if !vm.is_live(id).unwrap_or(true) {
+                continue;
+            }
+            let mut mark = |handle: u32| {
+                scanned += 1;
+                if let Some(used) = used.get_mut(handle as usize) {
+                    *used = true;
+                }
+            };
+            match slot {
+                Slot::Table(table) => table.table.visit_externrefs(&mut mark),
+                Slot::Instance(instance) => match instance.instance.try_borrow() {
+                    Ok(instance) => instance.visit_externrefs(&mut mark),
+                    // Only while its code runs, which no script can be
+                    // doing: keep everything rather than guess.
+                    Err(_) => return Ok(()),
+                },
+                _ => {}
+            }
+        }
+        let object = self.extern_object()?;
+        let mut free = pool.free.borrow_mut();
+        let mut waiting = vec![false; made];
+        for &handle in free.iter() {
+            if let Some(waiting) = waiting.get_mut(handle as usize) {
+                *waiting = true;
+            }
+        }
+        for handle in 0..pool.next.get() {
+            let index = handle as usize;
+            if used[index] || waiting[index] {
+                continue;
+            }
+            self.space
+                .delete(object, &Self::extern_key(handle))
+                .map_err(|_| Error::Heap)?;
+            free.push(handle);
+        }
+        pool.fresh.set(0);
+        pool.scanned.set(scanned);
+        Ok(())
+    }
+
+    /// The script value of an entry of a table.
+    fn table_js(self: &Rc<Self>, entry: wasm_exec::Value) -> Result<R, Error> {
+        match entry {
+            wasm_exec::Value::ExternRef(Some(handle)) => self.extern_value(handle),
+            wasm_exec::Value::ExternRef(None) | wasm_exec::Value::FuncRef(None) => {
+                Ok(R::Scalar(Word::NULL))
+            }
+            _ => Err(Error::Heap),
+        }
+    }
+}
+
+impl ObjectRef {
+    pub(super) fn wasm_table_data(&self) -> Option<Rc<TableData>> {
+        match self.wasm_slot()? {
+            Slot::Table(table) => Some(table),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a `WebAssembly.Table`.
+    pub(crate) fn is_wasm_table(&self) -> bool {
+        matches!(self.wasm_slot(), Some(Slot::Table(_)))
+    }
+}
+
+/// Which method of `WebAssembly.Table.prototype` a call names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TableMethod {
+    Get,
+    Set,
+    Grow,
+}
+
+impl Runtime<'_> {
+    /// The text of a descriptor field the engine runs `ToString` on, or
+    /// `None` when it is a plain object, whose text is no type name.
+    fn wasm_table_text(&self, value: &R, site: Site<'_>) -> Result<Option<String>, Error> {
+        if let R::Symbol(_) = value {
+            return Err(self.throw_type_error("Cannot convert a symbol to a string", site));
+        }
+        self.wasm_type_text(value)
+    }
+
+    /// `ToWebAssemblyValue` for a `funcref`: null is the only value a table
+    /// here holds; an exported function is refused, anything else is the
+    /// engine's `TypeError` with `message`.
+    fn wasm_func_value(&self, value: &R, site: Site<'_>, message: &str) -> Result<(), Error> {
+        if value.as_scalar().is_some_and(Word::is_null) {
+            return Ok(());
+        }
+        if let R::Object(object) = value
+            && object.is_wasm_function()
+        {
+            return Err(self.wasm_refuse(site));
+        }
+        Err(self.throw_type_error(message, site))
+    }
+
+    /// `ToWebAssemblyValue` of `value` for the entries of a table of
+    /// `element`. A new handle is made for a value of an `externref` table
+    /// that is not null.
+    fn wasm_table_value(
+        &self,
+        element: RefType,
+        value: &R,
+        site: Site<'_>,
+    ) -> Result<wasm_exec::Value, Error> {
+        match element {
+            RefType::FuncRef => {
+                self.wasm_func_value(value, site, MISMATCH)?;
+                Ok(wasm_exec::Value::FuncRef(None))
+            }
+            RefType::ExternRef if value.as_scalar().is_some_and(Word::is_null) => {
+                Ok(wasm_exec::Value::ExternRef(None))
+            }
+            RefType::ExternRef => match self.realm().extern_alloc(value.clone())? {
+                Some(handle) => Ok(wasm_exec::Value::ExternRef(Some(handle))),
+                None => Err(self.wasm_refuse(site)),
+            },
+        }
+    }
+
+    /// The value a table of `element` is given when the call names none:
+    /// `null` for a `funcref`, `undefined` for an `externref`.
+    fn wasm_table_default(
+        &self,
+        element: RefType,
+        site: Site<'_>,
+    ) -> Result<wasm_exec::Value, Error> {
+        match element {
+            RefType::FuncRef => Ok(wasm_exec::Value::FuncRef(None)),
+            RefType::ExternRef => self.wasm_table_value(element, &UNDEFINED, site),
+        }
+    }
+
+    /// `new WebAssembly.Table(descriptor, value)`.
+    pub(crate) fn construct_wasm_table(
+        &self,
+        args: &[R],
+        construct: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.requires_new_wasm("WebAssembly.Table", construct, site)?;
+        let R::Object(descriptor) = args.first().unwrap_or(&UNDEFINED) else {
+            return Err(self.throw_type_error(
+                "WebAssembly.Table expects its first argument to be an object",
+                site,
+            ));
+        };
+        let field = |name: &str| descriptor.get(&units(name));
+        let is_undefined = |value: &R| value.as_scalar().is_some_and(Word::is_undefined);
+        // The engine reads the fields in this order, so a getter sees it.
+        let mut wide = false;
+        let address = field("address")?;
+        if !is_undefined(&address) {
+            match self.wasm_table_text(&address, site)?.as_deref() {
+                Some("i32") => {}
+                Some("i64") => wide = true,
+                _ => {
+                    return Err(self.throw_type_error(
+                        "WebAssembly.Table 'address' must be a string of value 'i32' or 'i64'",
+                        site,
+                    ));
+                }
+            }
+        }
+        let element = match self.wasm_table_text(&field("element")?, site)?.as_deref() {
+            Some("funcref" | "anyfunc") => RefType::FuncRef,
+            Some("externref") => RefType::ExternRef,
+            _ => {
+                return Err(self.throw_type_error(
+                    "WebAssembly.Table expects its 'element' field to be the string 'funcref' or 'externref'",
+                    site,
+                ));
+            }
+        };
+        let initial = field("initial")?;
+        let minimum = field("minimum")?;
+        if !is_undefined(&initial) && !is_undefined(&minimum) {
+            return Err(self.throw_type_error(
+                "WebAssembly.Table 'initial' and 'minimum' options are specified at the same time",
+                site,
+            ));
+        }
+        let size = if is_undefined(&minimum) {
+            initial
+        } else {
+            minimum
+        };
+        if wide {
+            // A 64-bit table takes BigInts, which the error below shows, and
+            // is not modelled.
+            crate::interpreter::bigint::to_bigint(&size)?;
+            return Err(self.wasm_refuse(site));
+        }
+        let initial = self.wasm_u32(&size, site)?;
+        if initial > ENGINE_TABLE_ENTRIES {
+            return Err(self.throw_range_error(
+                &format!(
+                    "WebAssembly.Table 'initial' value is above the upper bound {ENGINE_TABLE_ENTRIES}"
+                ),
+                site,
+            ));
+        }
+        let maximum = field("maximum")?;
+        let mut declared_maximum = None;
+        if !is_undefined(&maximum) {
+            let value = self.wasm_u32(&maximum, site)?;
+            if initial > value {
+                return Err(self.throw_range_error(
+                    "'maximum' property must be greater than or equal to the 'initial' property",
+                    site,
+                ));
+            }
+            declared_maximum = Some(value);
+        }
+        // What the entries are set to: the second argument if there is one.
+        let given = args.get(1);
+        if element == RefType::FuncRef
+            && let Some(value) = given
+        {
+            self.wasm_func_value(
+                value,
+                site,
+                "WebAssembly.Table.prototype.constructor expects the second argument to be null or an instance of WebAssembly.Function",
+            )?;
+        }
+        // The room the table may grow into is reserved up front, as a
+        // memory's is; a table this engine could not hold is refused.
+        let room = table_room(initial, declared_maximum);
+        let reserved = room as usize * SLOT_BYTES;
+        let realm = self.realm();
+        if !realm.reserve(reserved)? {
+            return Err(self.wasm_refuse(site));
+        }
+        let build = || {
+            self.wasm_charge(16 + u64::from(initial) / 8, site)?;
+            let init = match given {
+                Some(value) => self.wasm_table_value(element, value, site)?,
+                None => self.wasm_table_default(element, site)?,
+            };
+            wasm_exec::Table::new(element, initial, declared_maximum, room, init)
+                .map_err(|_| self.wasm_refuse(site))
+        };
+        let table = match build() {
+            Ok(table) => table,
+            Err(error) => {
+                realm.unreserve(reserved);
+                return Err(error);
+            }
+        };
+        let slot = Slot::Table(Rc::new(TableData { table, reserved }));
+        let roots = realm.prototypes()?;
+        let cell = realm
+            .new_wasm_cell(Some(slot), Some(roots.object))
+            .inspect_err(|_| realm.unreserve(reserved))?;
+        Ok(R::Object(cell))
+    }
+
+    /// `table.get(index)`: `args` follows the receiver.
+    pub(crate) fn wasm_table_get(
+        &self,
+        receiver: &ObjectRef,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.wasm_table_method(TableMethod::Get, receiver, args, site)
+    }
+
+    /// `table.set(index, value)`: `args` follows the receiver.
+    pub(crate) fn wasm_table_set(
+        &self,
+        receiver: &ObjectRef,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.wasm_table_method(TableMethod::Set, receiver, args, site)
+    }
+
+    /// `table.grow(delta, value)`: `args` follows the receiver.
+    pub(crate) fn wasm_table_grow(
+        &self,
+        receiver: &ObjectRef,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.wasm_table_method(TableMethod::Grow, receiver, args, site)
+    }
+
+    fn wasm_table_method(
+        &self,
+        method: TableMethod,
+        receiver: &ObjectRef,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let Some(data) = receiver.wasm_table_data() else {
+            return Err(self.throw_type_error(NOT_A_TABLE, site));
+        };
+        // A property the script gave the table under the method's name would
+        // run instead, which the call here cannot do.
+        let name = match method {
+            TableMethod::Get => "get",
+            TableMethod::Set => "set",
+            TableMethod::Grow => "grow",
+        };
+        if receiver.wasm_is_own(&PropertyKey::string(units(name)))? {
+            return Err(self.wasm_refuse(site));
+        }
+        let table = &data.table;
+        let realm = self.realm();
+        let first = args.first().unwrap_or(&UNDEFINED);
+        let length = table.len();
+        match method {
+            TableMethod::Get => {
+                let index = self.wasm_u32(first, site)?;
+                if index >= length {
+                    return Err(self.throw_range_error(
+                        "WebAssembly.Table.prototype.get expects an integer less than the length of the table",
+                        site,
+                    ));
+                }
+                let entry = table.get(index).ok_or(Error::Heap)?;
+                realm.table_js(entry)
+            }
+            TableMethod::Set => {
+                let index = self.wasm_u32(first, site)?;
+                if index >= length {
+                    return Err(self.throw_range_error(
+                        "WebAssembly.Table.prototype.set expects an integer less than the length of the table",
+                        site,
+                    ));
+                }
+                let value = match args.get(1) {
+                    Some(value) => self.wasm_table_value(table.element(), value, site)?,
+                    None => self.wasm_table_default(table.element(), site)?,
+                };
+                table.set(index, value).map_err(|_| Error::Heap)?;
+                Ok(UNDEFINED)
+            }
+            TableMethod::Grow => {
+                let delta = self.wasm_u32(first, site)?;
+                let fill = match args.get(1) {
+                    Some(value) => self.wasm_table_value(table.element(), value, site)?,
+                    None => self.wasm_table_default(table.element(), site)?,
+                };
+                // The engine's ceiling is the table's own maximum or its own
+                // limit; this one's room is what was reserved.
+                let wanted = u64::from(length) + u64::from(delta);
+                let ceiling = table.maximum().map_or(ENGINE_TABLE_ENTRIES, |maximum| {
+                    maximum.min(ENGINE_TABLE_ENTRIES)
+                });
+                if wanted > u64::from(ceiling) {
+                    return Err(self.throw_range_error(
+                        "WebAssembly.Table.prototype.grow could not grow the table",
+                        site,
+                    ));
+                }
+                if wanted > u64::from(table.limit()) {
+                    return Err(self.wasm_refuse(site));
+                }
+                self.wasm_charge(u64::from(delta) / 8, site)?;
+                let Ok(old) = table.grow(delta, fill) else {
+                    return Err(self.wasm_refuse(site));
+                };
+                Ok(Word::from_number_purified(f64::from(old)).into())
+            }
+        }
+    }
+}

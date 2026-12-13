@@ -49,7 +49,7 @@ pub(super) struct Builtin {
 pub(super) enum Host {
     WebAssembly(super::wasm_builtins::WasmHost),
     /// `memory.grow(delta)`, a method of `WebAssembly.Memory` objects.
-    WasmMemoryGrow,
+    WasmGrow,
     Print,
     CollectGarbage,
     Shell(super::shell::Intrinsic),
@@ -196,7 +196,7 @@ impl Host {
             Self::BufferResize
             | Self::DataViewAccess { .. }
             | Self::TypedSubarray
-            | Self::WasmMemoryGrow => true,
+            | Self::WasmGrow => true,
             Self::Date(date) => date.takes_receiver(),
             _ => false,
         }
@@ -540,7 +540,7 @@ impl Compiler<'_> {
             return Some(Host::BufferResize);
         }
         if key == "grow" {
-            return Some(Host::WasmMemoryGrow);
+            return Some(Host::WasmGrow);
         }
         if key == "subarray" {
             return Some(Host::TypedSubarray);
@@ -668,13 +668,15 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
                 .collection_kind()
                 .is_some_and(|kind| method.applies_to(kind))
                 || (method == CollectionMethod::Set && typed)
+                || (matches!(method, CollectionMethod::Get | CollectionMethod::Set)
+                    && object.is_some_and(|o| o.is_wasm_table()))
         }
         Host::CollectionIterator(method) => {
             matches!(method.receiver(receiver), Receiver::Valid)
         }
         Host::Date(_) => object.is_some_and(|o| o.date_value().is_some()),
         Host::RegExpMethod(_) => object.is_some_and(|o| o.is_regexp()),
-        Host::WasmMemoryGrow => object.is_some_and(|o| o.is_wasm_memory()),
+        Host::WasmGrow => object.is_some_and(|o| o.is_wasm_memory() || o.is_wasm_table()),
         Host::BufferResize => object.is_some_and(|o| o.is_array_buffer()),
         Host::TypedSubarray => typed,
         Host::DataViewAccess { .. } => object.is_some_and(|o| o.is_data_view()),
@@ -1487,6 +1489,17 @@ impl Builtin {
                     .map(|()| Word::UNDEFINED.into());
             }
             Host::CollectionMethod(method) => {
+                // `get` and `set` of a `WebAssembly.Table`.
+                if let RuntimeValue::Object(table) = first
+                    && table.is_wasm_table()
+                    && matches!(method, CollectionMethod::Get | CollectionMethod::Set)
+                {
+                    return if method == CollectionMethod::Get {
+                        runtime.wasm_table_get(table, &args[1..], site)
+                    } else {
+                        runtime.wasm_table_set(table, &args[1..], site)
+                    };
+                }
                 // A method of the other collection, or of anything else, is
                 // not a function there.
                 if !first
@@ -1500,15 +1513,19 @@ impl Builtin {
             Host::WebAssembly(host) => {
                 return super::wasm_builtins::call(host, args, self.construct, &runtime, site);
             }
-            Host::WasmMemoryGrow => {
-                // Only a memory has the method; elsewhere it is not a function.
-                let RuntimeValue::Object(memory) = first else {
+            Host::WasmGrow => {
+                // Only a memory or a table has the method; elsewhere it is not
+                // a function.
+                let RuntimeValue::Object(object) = first else {
                     return Err(number_receiver_error(first, &runtime, site));
                 };
-                if !memory.is_wasm_memory() {
+                if object.is_wasm_table() {
+                    return runtime.wasm_table_grow(object, &args[1..], site);
+                }
+                if !object.is_wasm_memory() {
                     return Err(number_receiver_error(first, &runtime, site));
                 }
-                return runtime.wasm_memory_grow(memory, &args[1..], site);
+                return runtime.wasm_memory_grow(object, &args[1..], site);
             }
             Host::WellKnownSymbol(kind) => return runtime.well_known_symbol(kind),
             Host::SymbolObject => return runtime.symbol_object(),
