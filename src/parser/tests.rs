@@ -1475,26 +1475,23 @@ fn spread_has_an_operand_and_does_not_consume_list_separators() {
 }
 
 #[test]
-fn extended_syntax_stops_at_the_scalar_compiler_boundary() {
+fn native_collection_subclasses_compile_but_print_spread_is_unsupported() {
     use crate::compiler::{Error, compile};
-    assert!(compile(&"class C { static {} }".encode_utf16().collect::<Vec<_>>()).is_ok());
-    assert!(
-        compile(
-            &"(class extends Array {})"
-                .encode_utf16()
-                .collect::<Vec<_>>()
-        )
-        .is_ok()
-    );
-    for src in ["(class extends Map {})", "print(...xs)"] {
+    for src in [
+        "class C { static {} }",
+        "(class extends Array {})",
+        "(class extends Map {})",
+        "(class extends Set {})",
+    ] {
         assert!(
-            matches!(
-                compile(&src.encode_utf16().collect::<Vec<_>>()),
-                Err(Error::Unsupported { .. })
-            ),
+            compile(&src.encode_utf16().collect::<Vec<_>>()).is_ok(),
             "{src}"
         );
     }
+    assert!(matches!(
+        compile(&"print(...xs)".encode_utf16().collect::<Vec<_>>()),
+        Err(Error::Unsupported { .. })
+    ));
 }
 
 #[test]
