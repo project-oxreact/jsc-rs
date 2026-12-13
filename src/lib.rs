@@ -5,6 +5,8 @@ pub mod api_string;
 pub mod array;
 pub mod array_methods;
 pub mod array_sort;
+#[cfg(feature = "baseline-jit")]
+pub mod auto_tier;
 pub mod b3;
 pub mod baseline;
 pub mod bigint;

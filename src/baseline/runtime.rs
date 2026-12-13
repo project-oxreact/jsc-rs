@@ -761,6 +761,15 @@ impl<'a> BaselineTier<'a> {
         budget: usize,
         print: impl FnMut(&[RuntimeValue]) -> Result<(), interpreter::Error>,
     ) -> Result<RuntimeValue, interpreter::Error> {
+        self.begin_session();
+        let result = self.script.run_with_baseline(budget, print, self);
+        self.finish_session();
+        result
+    }
+
+    /// Start one VM run with the same bounded compilation budget as a manual
+    /// Baseline session. Used by a composite hook that owns the single VM run.
+    pub(crate) fn begin_session(&mut self) {
         // Each execution has a new realm. Guard identities are not
         // transferable, even when shapes or frame indices happen to match.
         // Count discarded guards here instead of waiting for a later
@@ -808,10 +817,14 @@ impl<'a> BaselineTier<'a> {
             .entries
             .saturating_mul(2)
             .clamp(32, super::capacity::MAX_ENTRIES);
-        let result = self.script.run_with_baseline(budget, print, self);
+    }
+
+    /// Drop run-local weak state after the VM returns. Generated code and
+    /// transition counters stay resident for the next run, matching a manual
+    /// Baseline session.
+    pub(crate) fn finish_session(&mut self) {
         self.weak = Default::default();
         self.retire_revoked();
-        result
     }
 }
 

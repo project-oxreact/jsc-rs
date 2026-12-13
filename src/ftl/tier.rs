@@ -135,10 +135,14 @@ impl<'a> FtlTier<'a> {
         budget: usize,
         print: impl FnMut(&[RuntimeValue]) -> Result<(), interpreter::Error>,
     ) -> Result<RuntimeValue, interpreter::Error> {
+        self.begin_session();
+        self.script.run_with_baseline(budget, print, self)
+    }
+
+    pub(crate) fn begin_session(&mut self) {
         if let Some(cache) = &mut self.inline {
             cache.begin_execution(&mut self.stats);
         }
-        self.script.run_with_baseline(budget, print, self)
     }
 
     fn dispatch(

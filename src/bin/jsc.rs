@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
+#[path = "jsc/auto_jit.rs"]
+mod auto_jit;
 #[path = "jsc/ftl.rs"]
 mod ftl;
 #[path = "jsc/resources.rs"]
@@ -27,17 +29,18 @@ const HELP: &str =
   --dfg-tier-stats  Print DFG tier execution stats on stderr (requires --dfg-tier)
   --ftl-jit       Execute eligible hot scalar functions and loops with the Linux x86-64 FTL JIT
   --ftl-jit-stats  Print FTL execution stats on stderr (requires --ftl-jit)
+  --auto-jit      Select Baseline or FTL automatically (Linux x86-64 Baseline JIT build)
+  --auto-jit-stats  Print automatic tier selection stats on stderr (requires --auto-jit)
   -               Read UTF-8 source from stdin";
 
 fn validate_tier_options(
     ftl: &ftl::Options,
     dfg: (bool, bool),
-    baseline_jit: bool,
-    baseline_stats: bool,
-    baseline_report: bool,
-    baseline_profile: bool,
+    baseline: (bool, bool, bool, bool),
     requests: &[String],
+    auto: auto_jit::Options,
 ) -> Result<(), String> {
+    let (baseline_jit, baseline_stats, baseline_report, baseline_profile) = baseline;
     let baseline_selected = baseline_jit
         || baseline_stats
         || baseline_report
@@ -46,6 +49,7 @@ fn validate_tier_options(
     if (dfg.0 || dfg.1) && (ftl.enabled || ftl.stats || baseline_selected) {
         return Err("--dfg-tier cannot be combined with --baseline-jit or --ftl-jit".into());
     }
+    auto.validate(baseline_selected, ftl.enabled || ftl.stats, dfg.0 || dfg.1)?;
     ftl.validate(baseline_selected)?;
     validate_dfg_options(dfg.0, dfg.1)?;
     if baseline_stats && !baseline_jit {
@@ -454,6 +458,8 @@ fn run() -> Result<(), String> {
     let mut baseline_requests = Vec::new();
     let mut dfg_tier = false;
     let mut dfg_stats = false;
+    let mut auto_jit = false;
+    let mut auto_stats = false;
     let mut budget = 10_000_000usize;
     let mut args = std::env::args().skip(1);
     let source = loop {
@@ -467,6 +473,8 @@ fn run() -> Result<(), String> {
             Some("--baseline-report") => baseline_report = true,
             Some("--dfg-tier") => dfg_tier = true,
             Some("--dfg-tier-stats") => dfg_stats = true,
+            Some("--auto-jit") => auto_jit = true,
+            Some("--auto-jit-stats") => auto_stats = true,
             Some("--baseline-profile") => baseline_profile = true,
             Some(arg) if arg.starts_with("--baseline-request=") => {
                 baseline_requests.push(arg["--baseline-request=".len()..].to_owned());
@@ -495,11 +503,17 @@ fn run() -> Result<(), String> {
                 validate_tier_options(
                     &ftl,
                     (dfg_tier, dfg_stats),
-                    baseline_jit,
-                    baseline_stats,
-                    baseline_report,
-                    baseline_profile,
+                    (
+                        baseline_jit,
+                        baseline_stats,
+                        baseline_report,
+                        baseline_profile,
+                    ),
                     &baseline_requests,
+                    auto_jit::Options {
+                        enabled: auto_jit,
+                        stats: auto_stats,
+                    },
                 )?;
                 let file = &arg["--module-file=".len()..];
                 module = true;
@@ -523,11 +537,17 @@ fn run() -> Result<(), String> {
                 validate_tier_options(
                     &ftl,
                     (dfg_tier, dfg_stats),
-                    baseline_jit,
-                    baseline_stats,
-                    baseline_report,
-                    baseline_profile,
+                    (
+                        baseline_jit,
+                        baseline_stats,
+                        baseline_report,
+                        baseline_profile,
+                    ),
                     &baseline_requests,
+                    auto_jit::Options {
+                        enabled: auto_jit,
+                        stats: auto_stats,
+                    },
                 )?;
                 break args.next().ok_or("missing script after -e")?;
             }
@@ -535,11 +555,17 @@ fn run() -> Result<(), String> {
                 validate_tier_options(
                     &ftl,
                     (dfg_tier, dfg_stats),
-                    baseline_jit,
-                    baseline_stats,
-                    baseline_report,
-                    baseline_profile,
+                    (
+                        baseline_jit,
+                        baseline_stats,
+                        baseline_report,
+                        baseline_profile,
+                    ),
                     &baseline_requests,
+                    auto_jit::Options {
+                        enabled: auto_jit,
+                        stats: auto_stats,
+                    },
                 )?;
                 let mut text = String::new();
                 io::stdin()
@@ -551,11 +577,17 @@ fn run() -> Result<(), String> {
                 validate_tier_options(
                     &ftl,
                     (dfg_tier, dfg_stats),
-                    baseline_jit,
-                    baseline_stats,
-                    baseline_report,
-                    baseline_profile,
+                    (
+                        baseline_jit,
+                        baseline_stats,
+                        baseline_report,
+                        baseline_profile,
+                    ),
                     &baseline_requests,
+                    auto_jit::Options {
+                        enabled: auto_jit,
+                        stats: auto_stats,
+                    },
                 )?;
                 if module {
                     if dfg_tier {
@@ -578,11 +610,17 @@ fn run() -> Result<(), String> {
     validate_tier_options(
         &ftl,
         (dfg_tier, dfg_stats),
-        baseline_jit,
-        baseline_stats,
-        baseline_report,
-        baseline_profile,
+        (
+            baseline_jit,
+            baseline_stats,
+            baseline_report,
+            baseline_profile,
+        ),
         &baseline_requests,
+        auto_jit::Options {
+            enabled: auto_jit,
+            stats: auto_stats,
+        },
     )?;
     if args.next().is_some() {
         return Err("only one input is supported".into());
@@ -617,7 +655,13 @@ fn run() -> Result<(), String> {
             dump_code(&graph.bytecode().bytes)?;
         }
         let requests = resolve_baseline_requests(graph.function_count(), &baseline_requests)?;
-        let outcome = if baseline_jit {
+        let outcome = if auto_jit {
+            auto_jit::Options {
+                enabled: auto_jit,
+                stats: auto_stats,
+            }
+            .module(&graph, budget, print)
+        } else if baseline_jit {
             execute_module_baseline(
                 &graph,
                 budget,
@@ -673,7 +717,13 @@ fn run() -> Result<(), String> {
         dump_code(&script.bytecode().bytes)?;
     }
     let requests = resolve_baseline_requests(script.function_count(), &baseline_requests)?;
-    let outcome = if dfg_tier {
+    let outcome = if auto_jit {
+        auto_jit::Options {
+            enabled: auto_jit,
+            stats: auto_stats,
+        }
+        .script(&script, budget, print)
+    } else if dfg_tier {
         execute_script_dfg(&script, budget, print, dfg_stats)
     } else if baseline_jit {
         execute_script_baseline(
