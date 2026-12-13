@@ -1891,3 +1891,135 @@ fn compiler_emits_op_to_string() {
         "compiler emitted op_to_string with dst,operand shape"
     );
 }
+
+#[test]
+fn graph_to_primitive_and_property_key_def_use_and_predictions() {
+    use jsc_rs::bytecode::{Value, Width, decode_at};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::{ConvKind, build_graph};
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    for (name, kind, expect_bits) in [
+        (
+            "op_to_primitive",
+            ConvKind::ToPrimitive,
+            SpeculatedType::STRING
+                | SpeculatedType::SYMBOL
+                | SpeculatedType::BYTECODE_NUMBER
+                | SpeculatedType::MISC
+                | SpeculatedType::HEAP_BIGINT,
+        ),
+        (
+            "op_to_property_key",
+            ConvKind::ToPropertyKey,
+            SpeculatedType::STRING | SpeculatedType::SYMBOL,
+        ),
+    ] {
+        let enter = encode(opcode_id("op_enter").unwrap(), &[], Width::Narrow).unwrap();
+        let mov = encode(
+            opcode_id("op_mov").unwrap(),
+            &[Value::Register(-2), Value::Register(6)],
+            Width::Narrow,
+        )
+        .unwrap();
+        let c_start = enter.len() + mov.len();
+        let conv = encode(
+            opcode_id(name).unwrap(),
+            &[Value::Register(-3), Value::Register(-2)],
+            Width::Narrow,
+        )
+        .unwrap();
+        let ret = encode(
+            opcode_id("op_ret").unwrap(),
+            &[Value::Register(-3)],
+            Width::Narrow,
+        )
+        .unwrap();
+        let code = Bytecode {
+            bytes: [enter, mov, conv, ret].concat(),
+            out_of_line: Default::default(),
+            metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+        };
+        let block = BlockView::new(&code, &[], 4, 0, &[]);
+        let graph = build_graph(&block).unwrap();
+        let idx = graph
+            .nodes
+            .iter()
+            .position(|n| matches!(n.kind, NodeKind::ToPrimitive(k) if k == kind))
+            .expect("conversion node");
+        let node = &graph.nodes[idx];
+        assert_eq!(node.children.len(), 1, "{name}");
+        assert_eq!(graph.nodes[graph.return_node].children[0], idx, "{name}");
+        assert!(graph.uses_of(idx).contains(&graph.return_node), "{name}");
+        let inst = decode_at(&code.bytes, c_start).unwrap();
+        assert_eq!(inst.opcode().name, name);
+        assert_eq!(inst.operands().count(), 2, "schema: dst, src");
+        assert_eq!(node.origin.offset, c_start);
+        let Prediction::ToPrimitive(pred) = node.prediction.unwrap() else {
+            panic!("conversion prediction")
+        };
+        assert_eq!(pred.kind, ResultKind::Value, "{name}");
+        assert_eq!(pred.result.bits(), expect_bits, "{name}");
+        assert!(!pred.speculates_int32(), "{name}");
+    }
+}
+
+#[test]
+fn graph_to_primitive_rejects_undefined_operand() {
+    use jsc_rs::bytecode::{Value, Width};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    let conv = encode(
+        opcode_id("op_to_primitive").unwrap(),
+        &[Value::Register(-3), Value::Register(-9)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ret = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(-3)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = Bytecode {
+        bytes: [conv, ret].concat(),
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 4, 0, &[]);
+    let err = build_graph(&block).unwrap_err();
+    assert!(
+        matches!(err, GraphError::UndefinedRegister { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn compiler_emits_op_to_property_key() {
+    use jsc_rs::bytecode::instructions;
+    // Computed class members emit op_to_property_key (compiler/direct.rs
+    // property_key); scan entry and function streams.
+    let program = script("class C { [Symbol.iterator]() { return 1 } } new C()");
+    let streams: Vec<_> = std::iter::once(program.bytecode().bytes.clone())
+        .chain(
+            program
+                .function_arithmetic_profiles()
+                .map(|(c, _)| c.bytes.clone()),
+        )
+        .collect();
+    let found = streams
+        .iter()
+        .flat_map(|bytes| instructions(bytes))
+        .any(|item| {
+            let inst = item.unwrap();
+            if inst.opcode().name == "op_to_property_key" {
+                assert_eq!(inst.operands().count(), 2);
+                return true;
+            }
+            false
+        });
+    assert!(
+        found,
+        "compiler emitted op_to_property_key with dst,src shape"
+    );
+}

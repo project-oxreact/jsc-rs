@@ -8,7 +8,7 @@
 
 //! Minimal straight-line DFG graph built from interpreter bytecode.
 //!
-//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`), non-strict equality (`op_eq`/`op_neq`), `op_to_number`, `op_typeof`, `op_to_numeric`, `op_to_string`, and `op_ret` are supported,
+//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`), non-strict equality (`op_eq`/`op_neq`), `op_to_number`, `op_typeof`, `op_to_numeric`, `op_to_string`, `op_to_primitive`/`op_to_property_key`, and `op_ret` are supported,
 //! which covers a function body of moves, arithmetic over arguments/constants
 //! and a single return value. Everything else is a structured
 //! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
@@ -75,6 +75,8 @@ pub const OP_TO_NUMBER: u8 = 191;
 pub const OP_TYPEOF: u8 = 188;
 pub const OP_TO_NUMERIC: u8 = 192;
 pub const OP_TO_STRING: u8 = 172;
+pub const OP_TO_PRIMITIVE: u8 = 109;
+pub const OP_TO_PROPERTY_KEY: u8 = 110;
 pub const OP_RET: u8 = 107;
 
 /// Whether the node is `op_eq` (CompareEq) or `op_neq` (LogicalNot of it).
@@ -93,6 +95,15 @@ pub enum RelOp {
     Less,
     /// `op_lesseq` -> `CompareLessEq`.
     LessEq,
+}
+
+/// Which conversion bytecode produced a `ToPrimitive`-family node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConvKind {
+    /// `op_to_primitive` -> `ToPrimitive` (result: primitive).
+    ToPrimitive,
+    /// `op_to_property_key` -> `ToPropertyKey` (result: String|Symbol).
+    ToPropertyKey,
 }
 
 /// Which type-test bytecode produced the node.
@@ -200,6 +211,13 @@ pub enum NodeKind {
     /// always effectful (toString/valueOf can run user code; Symbol throws).
     /// Result prediction is always `SpecString`.
     ToString,
+    /// `ToPrimitive` from op_to_primitive /
+    /// `ToPropertyKey` from op_to_property_key; both `NodeResultJS |
+    /// NodeMustGenerate` — always effectful (valueOf/toString/Symbol.toPrimitive
+    /// can run user code). Predictions: ToPrimitive of a primitive passes
+    /// through, of an object is SpecPrimitive; ToPropertyKey is always
+    /// SpecString|SpecSymbol.
+    ToPrimitive(ConvKind),
     /// Terminal `Return` (`DFGNodeType.h` `Return`).
     Return,
 }
@@ -241,6 +259,7 @@ pub enum Prediction {
     TypeOf(AddResultPrediction),
     ToNumeric(AddResultPrediction),
     ToString(AddResultPrediction),
+    ToPrimitive(AddResultPrediction),
 }
 
 /// The built graph: nodes in creation order plus the definition map
@@ -1306,6 +1325,63 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     kind: NodeKind::ToString,
                     origin: CodeOrigin::new(offset),
                     children: vec![operand_node],
+                    def: Some(dst_reg),
+                    prediction: Some(prediction),
+                });
+            }
+            OP_TO_PRIMITIVE | OP_TO_PROPERTY_KEY => {
+                // dst, src — no profile operands. Both lower ToPrimitive /
+                // ToPropertyKey: NodeResultJS | NodeMustGenerate (effectful).
+                let kind = if id == OP_TO_PRIMITIVE {
+                    ConvKind::ToPrimitive
+                } else {
+                    ConvKind::ToPropertyKey
+                };
+                let mut operands = inst.operands();
+                let mismatch = || GraphError::SchemaMismatch {
+                    offset,
+                    opcode: inst.opcode(),
+                };
+                let Value::Register(dst) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(src) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                if operands.next().is_some() {
+                    return Err(mismatch());
+                }
+                let src_reg =
+                    VirtualRegister::from_offset(src).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let src_node = builder.get(offset, src_reg)?;
+                // Conservative predictions per the pinned resultOf* helpers:
+                // ToPrimitive of an object is SpecPrimitive (string|symbol|
+                // number|misc|bigint); ToPropertyKey is SpecString|SpecSymbol.
+                let result_bits = match kind {
+                    ConvKind::ToPrimitive => {
+                        SpeculatedType::STRING
+                            | SpeculatedType::SYMBOL
+                            | SpeculatedType::BYTECODE_NUMBER
+                            | SpeculatedType::MISC
+                            | SpeculatedType::HEAP_BIGINT
+                    }
+                    ConvKind::ToPropertyKey => SpeculatedType::STRING | SpeculatedType::SYMBOL,
+                };
+                let prediction = Prediction::ToPrimitive(AddResultPrediction {
+                    kind: ResultKind::Value,
+                    arith_mode: ArithMode::NotSet,
+                    result: SpeculatedType::from_bits(result_bits),
+                    flags: super::NodeFlags::empty(),
+                    operand_speculation: AddOperandSpeculation::DontSpeculateInt32,
+                });
+                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
+                builder.push(Node {
+                    kind: NodeKind::ToPrimitive(kind),
+                    origin: CodeOrigin::new(offset),
+                    children: vec![src_node],
                     def: Some(dst_reg),
                     prediction: Some(prediction),
                 });
