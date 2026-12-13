@@ -14,6 +14,7 @@ use parser::Property;
 enum Borrowed {
     Slice,
     At,
+    Includes,
 }
 
 impl Compiler<'_> {
@@ -98,13 +99,19 @@ impl Compiler<'_> {
         } else if matches!(host, Some(Host::Forward(false))) {
             if let Some((shadow, args)) = self.slice_shadow(p, *object, depth, call)? {
                 Some((Borrowed::Slice, shadow, args))
+            } else if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
+                Some((Borrowed::At, shadow, args))
             } else {
-                self.at_shadow(p, *object, depth, call)?
-                    .map(|(shadow, args)| (Borrowed::At, shadow, args))
+                self.includes_shadow(p, *object, depth, call)?
+                    .map(|(shadow, args)| (Borrowed::Includes, shadow, args))
             }
         } else if matches!(host, Some(Host::Forward(true))) {
-            self.at_shadow(p, *object, depth, call)?
-                .map(|(shadow, args)| (Borrowed::At, shadow, args))
+            if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
+                Some((Borrowed::At, shadow, args))
+            } else {
+                self.includes_shadow(p, *object, depth, call)?
+                    .map(|(shadow, args)| (Borrowed::Includes, shadow, args))
+            }
         } else {
             None
         };
@@ -272,6 +279,26 @@ impl Compiler<'_> {
                 self.out.bind(done)?;
                 value
             }
+            Host::StringMethod(StringMethod::Includes) => {
+                // Arrays use the generic algorithm so length and fromIndex
+                // conversions, holes and prototype indexed properties stay
+                // observable. Strings and typed arrays keep their own paths.
+                let array =
+                    self.emit_call(Callee::Host(Host::IsArray), &[inputs[0]], call, false)?;
+                let generic = self.out.new_label();
+                let done = self.out.new_label();
+                let value = self.local()?;
+                self.out
+                    .branch(opcode("op_jtrue"), &[Register(array)], generic)?;
+                let intrinsic = self.emit_call(Callee::Host(host), &inputs, call, false)?;
+                self.mov(value, intrinsic)?;
+                self.out.branch(opcode("op_jmp"), &[], done)?;
+                self.out.bind(generic)?;
+                let includes = self.borrowed_includes(&inputs, false, call)?;
+                self.mov(value, includes)?;
+                self.out.bind(done)?;
+                value
+            }
             Host::ArrayMethod(ArrayMethod::Join) => self.array_join(&inputs, call)?,
             Host::ArrayMethod(ArrayMethod::ToLocaleString) => {
                 self.array_to_locale_string(&inputs, call)?
@@ -289,6 +316,9 @@ impl Compiler<'_> {
                 Some((Borrowed::Slice, _, _)) => self.borrowed_slice(&inputs[1..], call)?,
                 Some((Borrowed::At, _, _)) => {
                     self.borrowed_at(&inputs[1..], matches!(host, Host::Forward(true)), call)?
+                }
+                Some((Borrowed::Includes, _, _)) => {
+                    self.borrowed_includes(&inputs[1..], matches!(host, Host::Forward(true)), call)?
                 }
                 None => unreachable!("intrinsic path has a borrowed method"),
             };

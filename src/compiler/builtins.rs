@@ -144,6 +144,13 @@ pub(super) enum Host {
     ArrayAtReceiver,
     ArrayAtLength,
     ArrayAtIndex,
+    /// Steps used by the bytecode lowering of `Array.prototype.includes`.
+    ArrayIncludesReceiver,
+    ArrayIncludesLength,
+    ArrayIncludesFromIndex,
+    SameValueZero,
+    /// One element of an explicit `.apply` argument list.
+    ApplyArgument,
     ToStringValue,
     ToStringSymbolCheck,
     IsUndefined,
@@ -1197,6 +1204,11 @@ impl Builtin {
                     | Host::ArrayAtReceiver
                     | Host::ArrayAtLength
                     | Host::ArrayAtIndex
+                    | Host::ArrayIncludesReceiver
+                    | Host::ArrayIncludesLength
+                    | Host::ArrayIncludesFromIndex
+                    | Host::SameValueZero
+                    | Host::ApplyArgument
                     | Host::ToStringValue
                     | Host::ToStringSymbolCheck
                     | Host::IsUndefined
@@ -1623,6 +1635,56 @@ impl Builtin {
                 let length = argument(args, 1).try_to_number()?;
                 let relative = if index < 0.0 { length + index } else { index };
                 Word::from_number_purified(relative)
+            }
+            Host::ArrayIncludesReceiver => {
+                if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                    return Err(runtime.throw_type_error(
+                        "Array.prototype.includes requires that |this| not be null or undefined",
+                        site,
+                    ));
+                }
+                return Ok(first.clone());
+            }
+            Host::ArrayIncludesLength => {
+                let length = to_length(first.try_to_number()?);
+                Word::from_number_purified(length)
+            }
+            Host::ArrayIncludesFromIndex => {
+                let index = to_integer_or_infinity(argument(args, 0).try_to_number()?);
+                let length = argument(args, 1).try_to_number()?;
+                let start = if index < 0.0 {
+                    (length + index).max(0.0)
+                } else {
+                    index.min(length)
+                };
+                Word::from_number_purified(start)
+            }
+            Host::SameValueZero => {
+                Word::from_bool(same_value_zero(argument(args, 0), argument(args, 1)))
+            }
+            Host::ApplyArgument => {
+                let list = argument(args, 0);
+                let index = argument(args, 1).try_to_number()?;
+                let RuntimeValue::Object(object) = list else {
+                    if list.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                        return Ok(Word::UNDEFINED.into());
+                    }
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    });
+                };
+                if !object.has_array_storage() {
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    });
+                }
+                let length = object.array_length()?;
+                if index < 0.0 || index >= f64::from(length) {
+                    return Ok(Word::UNDEFINED.into());
+                }
+                return object.array_get(index as u32);
             }
             Host::ToStringSymbolCheck => {
                 if matches!(first, RuntimeValue::Symbol(_)) {
@@ -2558,6 +2620,22 @@ pub(super) fn to_length(value: f64) -> f64 {
         0.0
     } else {
         value.min(MAX_SAFE_INTEGER)
+    }
+}
+
+/// SameValueZero for the values the compiler can compare without user code.
+/// Numbers compare by value, so `NaN` matches `NaN` and either zero matches
+/// the other. Strings compare by content, BigInts by value, and objects and
+/// symbols by identity, which is also their strict equality.
+fn same_value_zero(left: &RuntimeValue, right: &RuntimeValue) -> bool {
+    match (left, right) {
+        (RuntimeValue::Scalar(left), RuntimeValue::Scalar(right)) => {
+            match (left.as_number(), right.as_number()) {
+                (Some(left), Some(right)) => left == right || (left.is_nan() && right.is_nan()),
+                _ => left == right,
+            }
+        }
+        _ => left == right,
     }
 }
 
