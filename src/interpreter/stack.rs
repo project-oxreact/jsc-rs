@@ -246,7 +246,10 @@ enum Code<'a, B> {
 }
 
 impl<B> Code<'_, B> {
-    fn file(&self) -> Option<Rc<str>> {
+    fn file(&self, pc: usize) -> Option<Rc<str>> {
+        if let Some(source) = self.module_source(pc) {
+            return Some(source.id.clone());
+        }
         match self {
             Self::Script(_) | Self::Owned(_) => None,
             Self::Eval(unit) => unit.2.file.clone(),
@@ -381,8 +384,28 @@ pub(crate) struct FunctionInfo {
     pub span: std::ops::Range<usize>,
 }
 
+/// One immutable slice of a graph's combined UTF-16 source. All closures
+/// and callbacks for a module share its line index.
+pub(crate) struct ModuleSource {
+    pub id: Rc<str>,
+    pub range: std::ops::Range<usize>,
+    pub lines: std::cell::OnceCell<Vec<usize>>,
+}
+
+impl<B> Block<B> {
+    pub(crate) fn module_source(&self, pc: usize) -> Option<&ModuleSource> {
+        let index = self
+            .module_sources
+            .partition_point(|&(start, _)| start <= pc);
+        self.module_sources[..index]
+            .last()
+            .map(|(_, source)| source.as_ref())
+    }
+}
+
 /// Immutable after emission. Each block owns its call sites and constants.
 pub(crate) struct Block<B> {
+    pub module_sources: Vec<(usize, Rc<ModuleSource>)>,
     pub module_plan: Option<Box<crate::modules::ModulePlan<B>>>,
     pub code: Bytecode,
     pub level: u32,
@@ -515,6 +538,14 @@ impl<'a, B> Activation<'a, B> {
         self.builtin_origin
             .clone()
             .unwrap_or_else(|| (self.block.clone(), offset))
+    }
+
+    fn caller_file(&self, offset: usize) -> Option<Rc<str>>
+    where
+        B: Copy,
+    {
+        let (code, pc) = self.call_origin(offset);
+        code.file(pc)
     }
 
     fn call_text<'s>(&'s self, offset: usize, script: &'s [u16]) -> &'s [u16] {
@@ -2775,7 +2806,7 @@ fn drive<'a, B: ScriptHost>(
                             )?;
                             continue;
                         }
-                        let caller = active.call_origin(offset).0.file();
+                        let caller = active.caller_file(offset);
                         let request = dynamic::Request {
                             loader: loader.ok_or(Error::Heap)?,
                             caller: caller.as_deref().unwrap_or(source_url),
@@ -2880,7 +2911,7 @@ fn drive<'a, B: ScriptHost>(
                     });
                     let code = match dynamic.compile(
                         compiler,
-                        (input, active.call_origin(offset).0.file()),
+                        (input, active.caller_file(offset)),
                         &mut functions,
                         Runtime::new(&realm),
                         offset,

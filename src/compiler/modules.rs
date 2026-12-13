@@ -18,7 +18,7 @@ struct Plan<'a> {
     tree: &'a Program,
     references: arguments::References,
     names: block_functions::BlockNames<'a>,
-    start: usize,
+    source: std::rc::Rc<interpreter::ModuleSource>,
 }
 
 impl Graph {
@@ -85,6 +85,10 @@ impl Graph {
         let mut source = Vec::new();
         let mut plans = Vec::new();
         for unit in &self.units {
+            // Keep approximate one-line diagnostics within the originating unit.
+            if !source.is_empty() {
+                source.push(b'\n' as u16);
+            }
             let tree = &unit.syntax.program;
             let mut references = arguments::references(tree);
             // Modules need real lexical slots even for const function
@@ -94,7 +98,11 @@ impl Graph {
                 tree,
                 references,
                 names: block_functions::block_names(tree),
-                start: source.len(),
+                source: std::rc::Rc::new(interpreter::ModuleSource {
+                    id: unit.id.as_str().into(),
+                    range: source.len()..source.len() + unit.source.len(),
+                    lines: Default::default(),
+                }),
             });
             source.extend_from_slice(&unit.source);
         }
@@ -212,7 +220,7 @@ impl Graph {
                     root.argument_references = &plan.references;
                     root.block_names = &plan.names;
                     std::mem::swap(&mut root.scopes[1], &mut environments[index]);
-                    origins.push((root.out.position(), plan.start));
+                    origins.push((root.out.position(), plan.source.clone()));
                     let first = root.functions.blocks.len();
                     match phase {
                         Phase::Instantiate => root.module_functions(plan.tree)?,
@@ -249,7 +257,20 @@ impl Graph {
                         }
                     }
                     for block in root.functions.blocks[first..].iter_mut().flatten() {
-                        relocate(block, |_| plan.start);
+                        let start = plan.source.range.start;
+                        relocate(block, |_| start);
+                        if let Some(info) = &mut block.function_info {
+                            info.span.start += start;
+                            info.span.end += start;
+                        }
+                        if let FunctionKind::FieldInitializer(
+                            interpreter::FieldSite::Base(Some(at))
+                            | interpreter::FieldSite::Static(at),
+                        ) = &mut block.kind
+                        {
+                            *at += start;
+                        }
+                        block.module_sources.push((0, plan.source.clone()));
                     }
                     std::mem::swap(&mut root.scopes[1], &mut environments[index]);
                 }
@@ -278,8 +299,13 @@ impl Graph {
         }
         relocate(&mut main, |pc| {
             let n = origins.partition_point(|&(start, _)| start <= pc);
-            if n == 0 { 0 } else { origins[n - 1].1 }
+            if n == 0 {
+                0
+            } else {
+                origins[n - 1].1.range.start
+            }
         });
+        main.module_sources = origins;
         Ok(Script {
             main,
             functions: functions.finish(),

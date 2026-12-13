@@ -128,6 +128,7 @@ mod tests {
             global_eval: None,
             shell_eval: None,
             module_plan: None,
+            module_sources: Vec::new(),
             constants: vec![],
             handlers: vec![],
             environments: vec![],

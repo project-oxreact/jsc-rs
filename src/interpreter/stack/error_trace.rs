@@ -92,6 +92,20 @@ impl<'a> Sources<'a> {
         if pos > source.len() {
             return Ok(None);
         }
+        if let Some(module) = frame.block.module_source(frame.call_site) {
+            // The linker relocates expression spans into a shared buffer,
+            // but sourceURL, lines and columns belong to the defining unit.
+            let units = source.get(module.range.clone()).ok_or(Error::Heap)?;
+            let Some(position) = pos
+                .checked_sub(module.range.start)
+                .filter(|&p| p <= units.len())
+            else {
+                return Ok(None);
+            };
+            let starts = module.lines.get_or_init(|| line_starts(units));
+            let line = starts.partition_point(|&n| n <= position);
+            return Ok(Some((&module.id, line, 1 + position - starts[line - 1])));
+        }
         let local;
         let (label, lines) = match frame.block {
             Code::Script(_) | Code::Owned(_) => (
@@ -263,6 +277,7 @@ impl<'a> Sources<'a> {
                     inferred.as_deref().unwrap_or_default()
                 }
                 (_, Some(info)) => info.name.as_deref().unwrap_or_default(),
+                (_, None) if !frame.block.module_sources.is_empty() => "module code",
                 (_, None) if matches!(&frame.block, Code::Eval(unit) if unit.2.entry || unit.2.script) => {
                     "global code"
                 }

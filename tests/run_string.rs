@@ -191,3 +191,16 @@ fn isolated_capabilities_and_origin() {
     test.set_source_url("entry");
     assert_eq!(test.execute_value(50_000).unwrap().to_string(), "true");
 }
+
+#[test]
+fn worker_restrictions_survive_realm_creation() {
+    use jsc_rs::interpreter::Error;
+    let worker = script(r#"$.agent.start("runString('print(1)')")"#);
+    assert!(matches!(
+        worker.execute_value(100_000),
+        Err(Error::Unsupported {
+            opcode: "agent worker output",
+            ..
+        })
+    ));
+}

@@ -543,3 +543,77 @@ fn module_errors_keep_the_offending_utf16_range() {
         );
     }
 }
+
+#[test]
+fn module_code_uses_defining_source_ranges() {
+    let main = "import {probe,meta} from './lib/code.js'; gc(); print(probe.toString());print(meta().url);let e=probe();print(e.line,e.sourceURL);print(e.stack.split('\\n')[0]);";
+    let dep = "\n\nexport function probe(){return new Error('x')}\nexport function meta(){return import.meta}";
+    assert_eq!(
+        output(&[("main", main), ("lib/code.js", dep)]),
+        "function probe(){return new Error('x')}\nlib/code.js\n3 lib/code.js\nprobe@lib/code.js:3:41"
+    );
+    let main = "import('./lib/code.js').then(m=>{gc();print(m.probe.toString());let e=m.probe();print(e.line,e.sourceURL)})";
+    assert_eq!(
+        output(&[("main", main), ("lib/code.js", dep)]),
+        "function probe(){return new Error('x')}\n3 lib/code.js"
+    );
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_SOURCE"]
+fn pinned_module_resources() {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
+            .join("JSTests/stress/resources");
+    let dep = |name: &str| {
+        let text = std::fs::read_to_string(root.join(name)).unwrap();
+        assert!(text.len() < 2048);
+        text
+    };
+    let barrel = dep("module-namespace-access-transitive-exports.js");
+    let state = dep("module-namespace-access-transitive-exports-2.js");
+    let value = dep("value-of-module.js");
+    let string = dep("to-string-module.js");
+    let files = [
+        (
+            "main",
+            r#"import * as ns from './lib/barrel.js';
+        import {test as live} from './lib/module-namespace-access-transitive-exports-2.js';
+        import {valueOf as read} from './lib/value.js';
+        import {toString as text} from './lib/string.js';
+        print(live,ns.test,ns.cocoa(),read(),text());
+        ns.change(); gc(); print(live,ns.cocoa(),ns.change.toString());"#,
+        ),
+        ("lib/barrel.js", barrel.as_str()),
+        (
+            "lib/module-namespace-access-transitive-exports-2.js",
+            state.as_str(),
+        ),
+        ("lib/value.js", value.as_str()),
+        ("lib/string.js", string.as_str()),
+    ];
+    let result = fixture::native(47, &files);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        output(&files),
+        String::from_utf8(result.stdout).unwrap().trim_end()
+    );
+}
+
+#[test]
+fn module_origins_for_top_level_and_nested_evaluations() {
+    let files = [
+        (
+            "main",
+            "import 'lib';let e=new Error();print(e.sourceURL,e.line,e.stack.split('@')[0]);",
+        ),
+        (
+            "lib",
+            "\n\nlet e=new Error();print(e.sourceURL,e.line,e.stack.split('@')[0]);function nested(){return eval('new Error()')}let inner=nested();print(inner.sourceURL,inner.line,inner.stack.includes('nested@lib:3:'))",
+        ),
+    ];
+    assert_eq!(
+        output(&files),
+        "lib 3 module code\nundefined 1 true\nmain 1 module code"
+    );
+}

@@ -883,6 +883,7 @@ impl<'a> Compiler<'a> {
         Ok(Block {
             level: self.level,
             module_plan: None,
+            module_sources: Vec::new(),
             warm_up: crate::tiering::WarmUp::for_bytecode(&code.bytes),
             code,
             constants: self.constants,
