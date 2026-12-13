@@ -2,9 +2,9 @@
 //! `Map` and `Set` for compiled scripts: construction from an array, string,
 //! `Map`, `Set` or one of their iterators, and the `get`, `set`, `getOrInsert`,
 //! `has`, `add`, `delete` and `clear` methods. `getOrInsertComputed` is lowered
-//! by the compiler because its callback runs before the insertion. `size` is a real accessor on the realm's `Map.prototype` and
-//! `Set.prototype` objects (see `prototypes.rs`). Iteration is in
-//! `collection_iterators.rs`.
+//! by the compiler because its callback runs before the insertion.
+//! The size accessor lives on the realm's Map and Set prototypes.
+//! Iterator methods live in `collection_iterators.rs`, grouping in `group_by.rs`.
 //!
 //! The storage is [`crate::objects::ObjectSpace`]'s traced collection cell, so
 //! keys and values the program stores are kept alive by the collection and by
@@ -20,12 +20,8 @@
 //!
 //! A collection holds at most [`MAX_COLLECTION_ENTRIES`] entries and a source
 //! array at most [`MAX_SOURCE_ITEMS`] elements; going over throws a
-//! `RangeError`. The constructors accept only the sources listed above because
-//! general iteration needs `Symbol.iterator` and callable values, which this
-//! engine does not have; any other source throws the `TypeError` JavaScriptCore
-//! gives a non-iterable. Iterators are in `collection_iterators.rs`. There is no
-//! `forEach`, `getOrInsertComputed` extraction, `groupBy`, `WeakMap` or
-//! species.
+//! `RangeError`. Custom iterator protocols, extracting `getOrInsertComputed`,
+//! WeakMap and species are unsupported.
 
 use super::*;
 use crate::interpreter::HOST_STRING_LIMIT;

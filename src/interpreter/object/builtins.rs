@@ -3,8 +3,9 @@
 //! `keys`, `values`, `entries`, `assign`, `freeze`, `seal`, `preventExtensions`,
 //! `isFrozen`, `isSealed`, `isExtensible`, `hasOwn`, `is`, `getPrototypeOf`,
 //! `setPrototypeOf`, `defineProperty`, `defineProperties`,
-//! `getOwnPropertyDescriptor`, `getOwnPropertyDescriptors` and
-//! `getOwnPropertyNames`.
+//! `getOwnPropertyDescriptor`, `getOwnPropertyDescriptors`,
+//! `getOwnPropertyNames` and `getOwnPropertySymbols`. `Object.groupBy` lives
+//! in `group_by.rs` because its callback runs as bytecode.
 //!
 //! The behaviour, argument coercions and error messages were checked against
 //! `Source/JavaScriptCore/runtime/ObjectConstructor.cpp` in the pinned WebKit

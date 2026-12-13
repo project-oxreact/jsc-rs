@@ -63,6 +63,7 @@ mod destructuring;
 mod direct;
 mod enumeration;
 mod finally;
+mod group_by;
 mod json_builtins;
 mod map_upsert;
 mod math_builtins;
@@ -83,7 +84,7 @@ use crate::bytecode::{
 };
 use crate::emitter::{Bytecode, EmitError, Emitter, Label};
 pub use crate::interpreter::RuntimeValue;
-use crate::interpreter::{self, Block, Callee, FIRST_ARGUMENT, FunctionKind};
+use crate::interpreter::{self, Block, Callee, FIRST_ARGUMENT, FunctionKind, GroupByKind};
 use crate::parser::{
     self, AssignOp, BinaryOp, DeclKind, Declaration, ExprId, ExprKind, ForInit, Program, StmtId,
     StmtKind, UnaryOp, UpdateOp,

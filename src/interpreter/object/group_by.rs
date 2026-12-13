@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+//
+// Original jsc-rs code is distributed under the BSD 3-Clause license in
+// LICENSE.
+//
+// The validation order, key conversion and group insertion below are adapted
+// from WebKit at revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+//
+//   Source/JavaScriptCore/builtins/ObjectConstructor.js
+//     groupBy
+//   Source/JavaScriptCore/builtins/MapConstructor.js
+//     groupBy
+//
+// Both files are covered by the BSD 2-Clause license below. The BSD 3-Clause
+// license above applies to the original jsc-rs work in this file; it does not
+// replace or override the WebKit license terms.
+//
+// ---------------------------------------------------------------------------
+// Source/JavaScriptCore/builtins/ObjectConstructor.js and
+// Source/JavaScriptCore/builtins/MapConstructor.js
+// ---------------------------------------------------------------------------
+/*
+ * Copyright (C) 2016 Oleksandr Skachkov (gskachkov@gmail.com).
+ * Copyright (C) 2015 Jordan Harband. All rights reserved.
+ * Copyright (C) 2018 Yusuke Suzuki <yusukesuzuki@slowstart.org>.
+ * Copyright (C) 2023 Devin Rousso <webkit@devinrousso.com>.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
+ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+//! `Object.groupBy` and `Map.groupBy`: validation, null-prototype object
+//! creation, key conversion and appending to each group's array. The callback
+//! loop itself is emitted as bytecode by `compiler/group_by.rs`, so a script
+//! callback runs in the enclosing VM frame and its exceptions unwind normally.
+//!
+//! # Limits
+//!
+//! A group key whose string form needs a user `toString`/`valueOf` call, or an
+//! object tag this host path does not produce, is reported as unsupported
+//! instead of using a default string. Map keys use the same collection keys as
+//! `Map`, so BigInt keys are not available yet. Supported intrinsic iterators
+//! have no `return` method, so abrupt completion simply unwinds without an
+//! observable close hook.
+
+use super::*;
+use crate::objects::CollectionKind;
+
+fn unsupported(site: Site<'_>) -> Error {
+    Error::Unsupported {
+        offset: site.offset,
+        opcode: "op_call",
+    }
+}
+
+fn is_nullish(value: &R) -> bool {
+    value.as_scalar().is_some_and(Word::is_undefined_or_null)
+}
+
+impl Runtime<'_> {
+    /// `ToPropertyKey` for an `Object.groupBy` result. String-hint conversion
+    /// tries `toString` before `valueOf`, so an ordinary object with only
+    /// `valueOf` still becomes the intrinsic `"[object Object]"`. A user
+    /// `toString` or `valueOf` would need a script call, which this host path
+    /// cannot make.
+    fn group_key(&self, value: &R, site: Site<'_>) -> Result<PropertyKey, Error> {
+        let R::Object(object) = value else {
+            if matches!(value, R::RegExp { .. }) {
+                return Err(unsupported(site));
+            }
+            return value.in_key().map_err(|_| unsupported(site));
+        };
+        if object.date_value().is_some() || object.has("toString".into())? {
+            return Err(unsupported(site));
+        }
+        if let Some(text) = value.intrinsic_string()? {
+            let units = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+            return Ok(PropertyKey::string(units.into_owned()));
+        }
+        // Objects whose string form is not the intrinsic object tag need the
+        // property or builtin machinery this host path cannot enter.
+        if value.is_array()
+            || object.is_callback()
+            || object.is_arguments()
+            || object.is_typed()
+            || object.collection_kind().is_some()
+        {
+            return Err(unsupported(site));
+        }
+        if self.inherits_object_prototype(object)? {
+            return Ok(PropertyKey::from(value.to_string()));
+        }
+        // With no `toString` in the chain, `ToPrimitive` would try `valueOf`.
+        // Calling it needs script code; with neither method it has no default.
+        if object.has("valueOf".into())? {
+            return Err(unsupported(site));
+        }
+        Err(self.throw_type_error("No default value", site))
+    }
+
+    fn inherits_object_prototype(&self, object: &ObjectRef) -> Result<bool, Error> {
+        let object_prototype = self.realm().prototypes()?.object;
+        let mut current = Some(object.0.id);
+        while let Some(id) = current {
+            if id == object_prototype {
+                return Ok(true);
+            }
+            current = self
+                .realm()
+                .space
+                .get_prototype_of(id)
+                .map_err(|_| Error::Heap)?;
+        }
+        Ok(false)
+    }
+}
+
+/// Which group container a `groupBy` call creates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GroupByKind {
+    Object,
+    Map,
+}
+
+impl GroupByKind {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Object => "Object",
+            Self::Map => "Map",
+        }
+    }
+}
+
+impl Runtime<'_> {
+    /// Validate the two `groupBy` arguments and make the result container.
+    ///
+    /// The source is checked with the same intrinsic iterator resolution as
+    /// `for-of`. A source that is not iterable gets the `groupBy`-specific
+    /// message natively produced before iterator creation.
+    pub(crate) fn group_by_prepare(
+        &self,
+        kind: GroupByKind,
+        items: &R,
+        callback: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let name = kind.name();
+        if is_nullish(items) {
+            return Err(self.throw_type_error(
+                &format!(
+                    "{name}.groupBy requires that the first argument not be null or undefined"
+                ),
+                site,
+            ));
+        }
+        if !matches!(callback, R::Object(object) if object.is_callback()) {
+            return Err(self.throw_type_error(
+                &format!("{name}.groupBy requires that the second argument must be a function"),
+                site,
+            ));
+        }
+        // Typed arrays are iterable even when their view is detached; opening
+        // the iterator reports that later, as the native builtin does.
+        let typed_array = matches!(items, R::Object(object) if object.is_typed_array());
+        if !typed_array {
+            match self.realm().open_iteration(items, site.offset, false) {
+                Ok(_) => {}
+                Err(Error::Unsupported { .. }) => return Err(unsupported(site)),
+                Err(Error::Thrown { .. }) => {
+                    return Err(self.throw_type_error(
+                        &format!(
+                            "{name}.groupBy requires that the property of the first argument, items[Symbol.iterator] be a function"
+                        ),
+                        site,
+                    ));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        match kind {
+            GroupByKind::Object => {
+                let realm = self.realm();
+                realm.collect()?;
+                let id = realm.space.new_object(None).map_err(|_| Error::Heap)?;
+                Ok(R::Object(realm.root(id)?))
+            }
+            GroupByKind::Map => self.realm().create_collection(CollectionKind::Map),
+        }
+    }
+
+    /// Append `item` to the group identified by the callback result `key`.
+    pub(crate) fn group_by_add(
+        &self,
+        kind: GroupByKind,
+        target: &R,
+        key: &R,
+        item: &R,
+        site: Site<'_>,
+    ) -> Result<(), Error> {
+        let R::Object(target) = target else {
+            return Err(Error::Property);
+        };
+        let realm = self.realm();
+        let group = match kind {
+            GroupByKind::Object => {
+                let key = self.group_key(key, site)?;
+                let group = target.get_symbol(&key)?;
+                if matches!(group, R::Scalar(word) if word.is_undefined()) {
+                    let group = realm.create_dense_array(0)?;
+                    target.put(key, group.clone(), true, true)?;
+                    group
+                } else {
+                    group
+                }
+            }
+            GroupByKind::Map => {
+                let collection_key = realm.collection_key(key, site)?;
+                let current = realm
+                    .space
+                    .collection_get(target.0.id, &collection_key)
+                    .map_err(|_| Error::Heap)?;
+                match current {
+                    Some(value) => realm.load(value)?,
+                    None => {
+                        let group = realm.create_dense_array(0)?;
+                        if !realm.collection_put(target, key, Some(&group), site)? {
+                            return Err(self.throw_range_error("Out of memory", site));
+                        }
+                        group
+                    }
+                }
+            }
+        };
+        let R::Object(group) = group else {
+            return Err(Error::Property);
+        };
+        // `putByValDirect` appends at the current length without consulting a
+        // prototype setter.
+        let length = group.array_length()?;
+        group.put(
+            PropertyKey::from(length.to_string()),
+            item.clone(),
+            true,
+            true,
+        )
+    }
+}

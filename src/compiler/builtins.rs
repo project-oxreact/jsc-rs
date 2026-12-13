@@ -27,9 +27,9 @@ use crate::objects::CollectionKind;
 use crate::{
     buffers::ElementType,
     interpreter::{
-        CollectionMethod, Error, IteratorMethod, JsonMethod, ObjectMethod, ObjectPrototypeMethod,
-        PrototypeKind, Receiver, ReflectMethod, Runtime, Site, SymbolMethod, TypedMethod,
-        reflect_call,
+        CollectionMethod, Error, GroupByKind, IteratorMethod, JsonMethod, ObjectMethod,
+        ObjectPrototypeMethod, PrototypeKind, Receiver, ReflectMethod, Runtime, Site, SymbolMethod,
+        TypedMethod, reflect_call,
     },
     number, number_format, numeric, string_replace, strings,
 };
@@ -108,6 +108,11 @@ pub(super) enum Host {
     CollectionMethod(CollectionMethod),
     MapGetOrInsertComputed,
     MapGetOrInsertComputedKey,
+    /// The static `Object.groupBy` and `Map.groupBy` marker, lowered to a
+    /// callback loop, plus the host calls that loop makes.
+    GroupBy(GroupByKind),
+    GroupByPrepare(GroupByKind),
+    GroupByAdd(GroupByKind),
     /// `subarray`, which only the typed arrays have. The other typed array methods
     /// share the names of `Map.set`, `Array.fill`, `Array.copyWithin` and `slice`.
     TypedSubarray,
@@ -317,6 +322,12 @@ impl Compiler<'_> {
                 "Array" if key == "from" => return Some(Host::ArrayFrom),
                 "Array" if key == "isArray" => return Some(Host::IsArray),
                 "ArrayBuffer" if key == "isView" => return Some(Host::IsView),
+                "Object" if key == "groupBy" => {
+                    return Some(Host::GroupBy(GroupByKind::Object));
+                }
+                "Map" if key == "groupBy" => {
+                    return Some(Host::GroupBy(GroupByKind::Map));
+                }
                 "Object" => return object_builtins::resolve(key).map(Host::Object),
                 "Date" => return Some(Host::Date(Date::static_method(key)?)),
                 "JSON" => return json_builtins::resolve(key).map(Host::Json),
@@ -1175,6 +1186,26 @@ impl Builtin {
                     }
                     _ => key.clone(),
                 });
+            }
+            Host::GroupBy(_) => {
+                return Err(Error::Unsupported {
+                    offset: self.offset,
+                    opcode: "op_call",
+                });
+            }
+            Host::GroupByPrepare(kind) => {
+                return runtime.group_by_prepare(kind, argument(args, 0), argument(args, 1), site);
+            }
+            Host::GroupByAdd(kind) => {
+                return runtime
+                    .group_by_add(
+                        kind,
+                        argument(args, 0),
+                        argument(args, 1),
+                        argument(args, 2),
+                        site,
+                    )
+                    .map(|()| Word::UNDEFINED.into());
             }
             Host::CollectionMethod(method) => {
                 // A method of the other collection, or of anything else, is

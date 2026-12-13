@@ -293,6 +293,12 @@ impl Compiler<'_> {
         if let Callee::Host(Host::MapGetOrInsertComputed) = callee {
             return self.map_get_or_insert_computed(&inputs, call);
         }
+        if let Callee::Host(Host::GroupBy(kind)) = callee {
+            if construct {
+                return Err(unsupported());
+            }
+            return self.group_by(kind, &inputs, call);
+        }
         if let Callee::Host(Host::CollectionConstructor(kind)) = callee
             && construct
             && let Some(&source) = inputs.first()

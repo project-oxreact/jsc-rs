@@ -39,11 +39,13 @@ use std::{
 };
 
 mod builtins;
+mod group_by;
 mod json;
 pub(crate) use builtins::{ObjectMethod, Runtime, Site};
 pub(crate) use collection_iterators::{IteratorMethod, Receiver};
 pub(crate) use collections::CollectionMethod;
 pub(crate) use constructors::HostConstructor;
+pub(crate) use group_by::GroupByKind;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::interpreter) enum CollectionFunction {
