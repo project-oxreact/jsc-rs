@@ -10,6 +10,7 @@ pub(crate) enum ArrayBuiltin {
     ToString,
     JoinElement,
     Slice,
+    At,
     Construct,
     From,
     Of,

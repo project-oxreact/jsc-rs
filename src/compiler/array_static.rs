@@ -18,6 +18,7 @@ impl Compiler<'_> {
                 0,
             ),
             ArrayBuiltin::ToString => (self.array_to_string(first - 1)?, 0),
+            ArrayBuiltin::At => (self.borrowed_at(&[first - 1, first], false, (0, 0))?, 1),
             ArrayBuiltin::Construct => {
                 let prototype = self.iterator_member(first - 1, "prototype")?;
                 let items = self.local()?;

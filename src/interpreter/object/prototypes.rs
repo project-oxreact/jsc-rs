@@ -495,6 +495,18 @@ impl Realm {
             ),
         )?;
         self.define_tag(regexp_string_iterator, "RegExp String Iterator")?;
+        // `Array.prototype.at` is a first-class builtin so its length, call
+        // and shadowing behavior match the pinned script builtin.
+        let at = self.dynamic_intrinsic(
+            function_prototype,
+            "at",
+            HostConstructor::Builtin(BuiltinFrame::Array(ArrayBuiltin::At)),
+        )?;
+        space.define_own_property(
+            array,
+            &"at".into(),
+            &Descriptor::data(Some(at), Some(true), Some(false), Some(true)),
+        )?;
         // The names a `with` statement must not capture from an array.
         let unscopables = space.new_object(None)?;
         for name in ARRAY_UNSCOPABLES {

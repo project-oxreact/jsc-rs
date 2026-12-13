@@ -64,6 +64,12 @@ show("proxy", () => { let log=[]; let p=new Proxy({0:"a",length:1},{get(t,k,r){l
 show("apply", () => Array.prototype.at.apply({0:"a",1:"b",length:2},[-1]));
 show("apply-extra", () => Array.prototype.at.apply({0:"a",1:"b",length:2},[0,"ignored"]));
 show("apply-nullish", () => Array.prototype.at.apply({0:"a",length:1},null));
+show("at-length", () => Array.prototype.at.length);
+show("at-name", () => Array.prototype.at.name);
+show("at-descriptor", () => { let d = Object.getOwnPropertyDescriptor(Array.prototype, "at"); return [d.writable, d.enumerable, d.configurable, typeof d.value, d.value.length, d.value.name]; });
+show("detached", () => [Array.prototype.at.call({0:"a",1:"b",length:2},-1), Array.prototype.at.call("abc",-1), Array.prototype.at.apply({0:"a",length:1},[0])]);
+show("detached-order", () => { let log=[]; let o={}; Object.defineProperty(o,"length",{get(){log.push("length");return {valueOf(){log.push("length-valueOf");return 2}}}}); Object.defineProperty(o,"1",{get(){log.push("get1");return "one"}}); let index={valueOf(){log.push("index");return -1}}; return [Array.prototype.at.call(o,index),log]; });
+show("shadow-undefined", () => { let old=Array.prototype.at; Array.prototype.at=undefined; try { return attempt(()=>[1,2].at(1)); } finally { Array.prototype.at=old; } });
 show("shadow-binding", () => { function f(Array){ return Array.prototype.at.call({0:"x",length:1},0); } return f({prototype:{at:function(i){return "fake:"+i}}}); });
 show("large", () => Array.prototype.at.call({length:4294967297,4294967296:"x"},-1));
 show("array-direct", () => [[1,2,3].at(-1),[1,,3].at(1),"abc".at(-1)]);
@@ -97,6 +103,12 @@ proxy:["a",["length","0"]]
 apply:"b"
 apply-extra:"a"
 apply-nullish:"a"
+at-length:1
+at-name:"at"
+at-descriptor:[true,false,true,"function",1,"at"]
+detached:["b","c","a"]
+detached-order:["one",["length","length-valueOf","index","get1"]]
+shadow-undefined:"TypeError:[1,2].at is not a function. (In '[1,2].at(1)', '[1,2].at' is undefined)"
 shadow-binding:"fake:0"
 large:"x"
 array-direct:[3,null,"c"]
