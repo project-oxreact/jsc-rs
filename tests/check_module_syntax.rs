@@ -117,3 +117,38 @@ fn native_syntax_and_errors() {
     assert_eq!(native(SOURCE), EXPECTED);
     assert_eq!(output(SOURCE), EXPECTED);
 }
+
+fn pinned(name: &str) {
+    let root = std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE");
+    let path = std::path::PathBuf::from(root)
+        .join("JSTests/stress")
+        .join(name);
+    let s = std::fs::read_to_string(path).unwrap();
+    assert!(s.len() < 24 * 1024);
+    assert_eq!(output(&s), native(&s), "{name}");
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_SOURCE"]
+fn pinned_module_forms() {
+    for name in [
+        "modules-syntax.js",
+        "modules-syntax-import-assertion.js",
+        "modules-syntax-import-assertion-error.js",
+        "modules-syntax-import-defer.js",
+        "modules-syntax-import-defer-error.js",
+        "modules-syntax-error-import-and-export-declarations-after-var.js",
+    ] {
+        eprintln!("{name}");
+        pinned(name);
+    }
+}
+
+#[test]
+fn attribute_analysis_and_duplicate_keys() {
+    let source = r#"for(let s of ['import "x" with {type:"text"}','export * as ns from "x" with {type:"css"}','import "x" with {type:"webassembly"}','import "x" with {type:"js"}','import "x" with {a:"b"}','import "x" with {type:3}','import "x" with {type:"json",type:"text"}']){try{print(typeof checkModuleSyntax(s))}catch(e){print(e)}}"#;
+    assert_eq!(
+        output(source),
+        "number\nnumber\nnumber\nSyntaxError: :-1\nSyntaxError: :-1\nSyntaxError: Unexpected number '3'. Expected an attribute value.:1\nSyntaxError: Unexpected identifier 'type'. A duplicate key for import attributes 'type'.:1"
+    );
+}

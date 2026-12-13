@@ -85,7 +85,9 @@ fn module_early_errors() {
         "import * from 'a'",
         "import()",
         "import.other",
-        "export * from 'x' with {type:'json'}",
+        "export * from 'x' with {type:'json', 'type':'text'}",
+        "import a from 'x' with {type:json}",
+        "export * from 'x' with {other:'json'}",
         "if(1) import 'x'",
         "{ export let x }",
         "function f(){export {f}}",
@@ -488,4 +490,35 @@ fn await_is_scoped_to_the_module_body() {
     let graph = modules::link("main", &sources).unwrap();
     assert!(graph.is_async());
     assert!(matches!(graph.compile(),Err(Error::AsyncRequired {module}) if module=="dep"));
+}
+
+#[test]
+fn request_phase_type_and_spans_survive_syntax_analysis() {
+    let text =
+        "import defer * as ns from 'dep';\r\nexport {default} from 'mod' with {'type':'json',};";
+    let m = parse(text);
+    assert_eq!(m.requests, ["dep", "mod"]);
+    let info = &m.request_info;
+    assert!(info[0].deferred);
+    assert!(!info[1].deferred);
+    assert_eq!(&text[info[1].span.range()], "'mod'");
+    assert_eq!(info[1].span.start.line, 2);
+    assert_eq!(info[1].attributes[0].value, "json");
+    assert_eq!(&text[info[1].attributes[0].span.range()], "'type':'json'");
+    for s in [
+        "import defer * as ns from 'dep'",
+        "import 'dep' with {type:'json'}",
+    ] {
+        let files = HashMap::from([("main", s), ("dep", "throw 'must not execute'")]);
+        assert!(
+            matches!(modules::link("main",&files),Err(Error::UnsupportedRequest{specifier,..}) if specifier=="dep")
+        );
+    }
+    assert_eq!(
+        output(&[
+            ("main", "import {x} from 'dep' with {};print(x)"),
+            ("dep", "export let x=42")
+        ]),
+        "42"
+    );
 }

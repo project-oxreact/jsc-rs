@@ -42,6 +42,9 @@ impl ParseError {
                 .kind
         };
         let message = match self.message.as_str() {
+            // The pinned analyzer fails after the parser has returned,
+            // leaving the shell ParserError unset.
+            "invalid import attribute" => return "SyntaxError: :-1".into(),
             "return requires an enclosing function" => {
                 "Return statements are only valid inside functions.".into()
             }

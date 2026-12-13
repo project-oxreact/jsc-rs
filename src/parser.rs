@@ -42,7 +42,9 @@ pub(crate) fn check_module_syntax(source: &[u16]) -> Result<(), ParseError> {
 }
 
 mod module_diagnostic;
-pub use module::{Export, ExportSource, Import, ImportName, Module, parse_module};
+pub use module::{
+    Export, ExportSource, Import, ImportAttribute, ImportName, Module, RequestInfo, parse_module,
+};
 mod pattern;
 mod statement;
 #[cfg(test)]

@@ -85,8 +85,9 @@
 //! Its writable, enumerable and configurable `filename` and `url` properties
 //! both start as the normalized virtual ID. They expose no host location.
 //! Mutating them does not change the module ID used for resolution.
-//! Only JavaScript sources are supported. Import options and attributes are
-//! rejected at parse time. Conversion uses the interpreter's existing subset
+//! Only JavaScript sources are supported. Static import attributes and
+//! deferred namespaces are parsed, but non-JavaScript requests and deferred
+//! evaluation fail at link time. Dynamic import options remain unsupported. Conversion uses the interpreter's existing subset
 //! of object hooks and intrinsic string conversions.
 //! Source text and module identifiers must be representable in UTF-8.
 //! Linking bounds the reachable graph to 1,024 modules, 4 MiB of source,
@@ -120,6 +121,11 @@ pub enum Error {
         specifier: String,
         referrer: Option<String>,
     },
+    UnsupportedRequest {
+        module: String,
+        specifier: String,
+        span: parser::Span,
+    },
     InvalidSpecifier(String),
     Parse {
         module: String,
@@ -152,6 +158,16 @@ impl std::fmt::Display for Error {
                 specifier,
                 referrer: None,
             } => write!(f, "missing entry module {specifier:?}"),
+            Self::UnsupportedRequest {
+                module,
+                specifier,
+                span,
+            } => write!(
+                f,
+                "unsupported module request {specifier:?} from {module:?} at {}:{}",
+                span.start.line,
+                span.start.column + 1
+            ),
             Self::InvalidSpecifier(specifier) => {
                 write!(f, "invalid virtual module ID {specifier:?}")
             }
@@ -213,6 +229,7 @@ impl Unit {
             program: Default::default(),
             top_level_await: syntax.top_level_await,
             requests: syntax.requests.clone(),
+            request_info: syntax.request_info.clone(),
             imports: syntax.imports.clone(),
             exports: syntax.exports.clone(),
             star_exports: syntax.star_exports.clone(),
@@ -398,7 +415,15 @@ where
             .checked_sub(syntax.requests.len())
             .ok_or(Error::Limit)?;
         let mut dependencies = Vec::with_capacity(syntax.requests.len());
-        for request in &syntax.requests {
+        for (request, info) in syntax.requests.iter().zip(&syntax.request_info) {
+            if info.deferred || !info.attributes.is_empty() {
+                return Err(Error::UnsupportedRequest {
+                    module: id.clone(),
+                    specifier: request.clone(),
+                    span: info.span,
+                }
+                .into());
+            }
             let key = resolve(Some(&id), request)?;
             if pending.len() >= 1024 && !ids.contains_key(&key) {
                 return Err(Error::Limit.into());

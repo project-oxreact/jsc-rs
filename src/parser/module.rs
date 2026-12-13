@@ -14,9 +14,26 @@ pub struct Module {
     /// Includes statically unreachable awaits, but excludes nested functions.
     pub top_level_await: bool,
     pub requests: Vec<String>,
+    /// Parallel to requests. Do not merge references with different phases or types.
+    pub request_info: Vec<RequestInfo>,
     pub imports: Vec<Import>,
     pub exports: Vec<Export>,
     pub star_exports: Vec<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestInfo {
+    /// The quoted module specifier, in UTF-16 source units.
+    pub span: Span,
+    pub deferred: bool,
+    pub attributes: Vec<ImportAttribute>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportAttribute {
+    pub key: String,
+    pub value: String,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +69,7 @@ pub enum ExportSource {
 #[derive(Default)]
 struct Record {
     requests: Vec<String>,
+    request_info: Vec<RequestInfo>,
     imports: Vec<Import>,
     exports: Vec<Export>,
     stars: Vec<usize>,
@@ -98,6 +116,7 @@ pub(super) fn parse(source: &[u16], shell_diagnostic: bool) -> Parsed<Module> {
         program: p.program,
         top_level_await: p.top_level_await,
         requests: record.requests,
+        request_info: record.request_info,
         imports: record.imports,
         exports: record.exports,
         star_exports: record.stars,
@@ -136,7 +155,29 @@ fn module_items(p: &mut Parser<'_>) -> Parsed<Record> {
             });
         }
     }
+    // Analysis follows parsing so an invalid attribute cannot mask a
+    // syntax error later in the same source.
+    for attribute in record.request_info.iter().flat_map(|r| &r.attributes) {
+        if attribute.key != "type"
+            || !matches!(
+                attribute.value.as_str(),
+                "json" | "text" | "css" | "webassembly"
+            )
+        {
+            return Err(ParseError {
+                span: attribute.span,
+                message: "invalid import attribute".into(),
+            });
+        }
+    }
     Ok(record)
+}
+
+enum RequestKind {
+    SideEffect,
+    Import,
+    Deferred,
+    Export,
 }
 
 impl Parser<'_> {
@@ -158,25 +199,96 @@ impl Parser<'_> {
         }
     }
 
-    fn module_word(&mut self, name: &str) -> Parsed<()> {
-        if !self.contextual(name) {
-            return Err(self.error(&format!("expected '{name}'")));
+    fn attributes(&mut self) -> Parsed<Vec<ImportAttribute>> {
+        let mut attributes = Vec::new();
+        if !self.word("with") {
+            return Ok(attributes);
         }
         self.bump();
-        Ok(())
+        if !self.eat("{") {
+            return Err(
+                self.module_expected("Expected opening '{' at the start of import attribute.")
+            );
+        }
+        let mut keys = HashSet::new();
+        while !self.at("}") {
+            let start = self.token.span.start;
+            let key = match &self.token.kind {
+                TokenKind::Identifier(k) => k.clone(),
+                TokenKind::Keyword(k) => k.to_string(),
+                TokenKind::String(k) => String::from_utf16_lossy(k),
+                _ => return Err(self.module_expected("Expected an attribute key.")),
+            };
+            if !keys.insert(key.clone()) {
+                return Err(self
+                    .module_expected(&format!("A duplicate key for import attributes '{key}'.")));
+            }
+            self.bump();
+            if !self.eat(":") {
+                return Err(self.module_expected("Expected ':' after attribute key."));
+            }
+            let TokenKind::String(value) = &self.token.kind else {
+                return Err(self.module_expected("Expected an attribute value."));
+            };
+            let value = String::from_utf16_lossy(value);
+            self.bump();
+            attributes.push(ImportAttribute {
+                key,
+                value,
+                span: self.span_since(start),
+            });
+            if !self.eat(",") {
+                break;
+            }
+        }
+        if !self.eat("}") {
+            return Err(self.module_expected("Expected '}' at the end of import attribute."));
+        }
+        Ok(attributes)
     }
 
-    fn request(&mut self, record: &mut Record, from: bool) -> Parsed<usize> {
-        if from {
-            self.module_word("from")?;
+    fn request(&mut self, record: &mut Record, kind: RequestKind) -> Parsed<usize> {
+        if !matches!(kind, RequestKind::SideEffect) {
+            if !self.contextual("from") {
+                return Err(
+                    self.module_expected(if matches!(kind, RequestKind::Export) {
+                        "Expected 'from' before exported module name."
+                    } else {
+                        "Expected 'from' before imported module name."
+                    }),
+                );
+            }
+            self.bump();
         }
         let index = record.requests.len();
-        record.requests.push(self.module_string()?);
-        if self.word("with") {
-            return Err(self.error("import attributes are unsupported"));
+        let span = self.token.span;
+        if !matches!(self.token.kind, TokenKind::String(_)) {
+            return Err(self.module_expected("Imported modules names must be string literals."));
         }
-        self.semicolon()?;
+        record.requests.push(self.module_string()?);
+        let attributes = self.attributes()?;
+        record.request_info.push(RequestInfo {
+            span,
+            deferred: matches!(kind, RequestKind::Deferred),
+            attributes,
+        });
+        self.semicolon().map_err(|_| {
+            self.module_expected(if matches!(kind, RequestKind::Export) {
+                "Expected a ';' following a targeted export declaration."
+            } else {
+                "Expected a ';' following a targeted import declaration."
+            })
+        })?;
         Ok(index)
+    }
+
+    fn import_identifier(&mut self) -> Parsed<String> {
+        if matches!(self.token.kind, TokenKind::Keyword("await")) {
+            return Err(self.error("Cannot use 'await' as an imported binding name."));
+        }
+        self.identifier().map_err(|_| {
+            self.module_expected("Expected a variable name for the import declaration.")
+        })
     }
 
     fn import_binding(
@@ -206,37 +318,62 @@ impl Parser<'_> {
 
     fn import_clause(&mut self, record: &mut Record) -> Parsed<()> {
         if matches!(self.token.kind, TokenKind::String(_)) {
-            self.request(record, false)?;
+            self.request(record, RequestKind::SideEffect)?;
             return Ok(());
         }
-        if !self.at("*") && !self.at("{") {
+        let deferred = self.contextual("defer")
+            && self.lexer.clone().next_token().kind == TokenKind::Punctuator("*");
+        if deferred {
+            self.bump();
+        } else if !self.at("*") && !self.at("{") {
+            if !matches!(
+                self.token.kind,
+                TokenKind::Identifier(_) | TokenKind::Keyword("await")
+            ) {
+                return Err(self.module_expected("Expected namespace import or import list."));
+            }
             let span = self.token.span;
-            let local = self.identifier()?;
+            let local = self.import_identifier()?;
             self.import_binding(record, ImportName::Name("default".into()), local, span)?;
             if !self.eat(",") {
-                self.request(record, true)?;
+                self.request(record, RequestKind::Import)?;
                 return Ok(());
             }
         }
         if self.eat("*") {
-            self.module_word("as")?;
+            if !self.contextual("as") {
+                return Err(self.module_expected("Expected 'as' before imported binding name."));
+            }
+            self.bump();
             let span = self.token.span;
-            let local = self.identifier()?;
+            let local = self.import_identifier()?;
             self.import_binding(record, ImportName::Namespace, local, span)?;
         } else {
-            self.expect("{")?;
+            if !self.eat("{") {
+                return Err(self.module_expected("Expected namespace import or import list."));
+            }
             while !self.at("}") {
                 let span = self.token.span;
                 let shorthand = matches!(self.token.kind, TokenKind::Identifier(_));
+                let string = matches!(self.token.kind, TokenKind::String(_));
+                if !(shorthand || string || matches!(self.token.kind, TokenKind::Keyword(_))) {
+                    return Err(self.module_expected("Expected an imported name or a module export name string for the import declaration."));
+                }
                 let name = self.export_name()?;
                 let (local, span) = if self.contextual("as") {
                     self.bump();
                     let span = self.token.span;
-                    (self.identifier()?, span)
+                    (self.import_identifier()?, span)
                 } else if shorthand {
                     (name.clone(), span)
                 } else {
-                    return Err(self.error("import requires a local alias"));
+                    return Err(if string {
+                        self.module_expected("Expected 'as' after the module export name string.")
+                    } else if name == "await" {
+                        self.error("Cannot use 'await' as an imported binding name.")
+                    } else {
+                        self.error("Cannot use keyword as imported binding name.")
+                    });
                 };
                 self.import_binding(record, ImportName::Name(name), local, span)?;
                 if !self.eat(",") {
@@ -245,7 +382,14 @@ impl Parser<'_> {
             }
             self.expect("}")?;
         }
-        self.request(record, true)?;
+        self.request(
+            record,
+            if deferred {
+                RequestKind::Deferred
+            } else {
+                RequestKind::Import
+            },
+        )?;
         Ok(())
     }
 
@@ -262,7 +406,7 @@ impl Parser<'_> {
             } else {
                 None
             };
-            let request = self.request(record, true)?;
+            let request = self.request(record, RequestKind::Export)?;
             if let Some(name) = alias {
                 record.export(
                     name,
@@ -296,7 +440,7 @@ impl Parser<'_> {
             }
             self.expect("}")?;
             let request = if self.contextual("from") {
-                Some(self.request(record, true)?)
+                Some(self.request(record, RequestKind::Export)?)
             } else {
                 self.semicolon()?;
                 None
