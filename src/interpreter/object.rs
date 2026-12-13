@@ -16,6 +16,7 @@ mod collection_iterators;
 mod collections;
 mod dates;
 mod define_property;
+mod function_source;
 mod generator;
 mod intrinsics;
 mod iterator_helpers;

@@ -41,6 +41,7 @@ pub(super) struct Bound {
 impl Realm {
     pub(super) fn install_bind(self: &Rc<Self>, function: Value) -> Result<(), ObjError> {
         for (name, method) in [
+            ("toString", BuiltinFrame::FunctionToString),
             ("call", BuiltinFrame::FunctionCall),
             ("apply", BuiltinFrame::FunctionApply),
         ] {

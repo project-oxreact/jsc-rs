@@ -28,6 +28,7 @@ pub(crate) enum BuiltinFrame {
     ErrorToString,
     CaptureStackTrace,
     Bind,
+    FunctionToString,
     FunctionCall,
     FunctionApply,
     ForwardBound {
@@ -105,6 +106,7 @@ impl BuiltinFrame {
                 0
             }
             Self::CaptureStackTrace
+            | Self::FunctionToString
             | Self::ErrorToString
             | Self::TypedOf
             | Self::Math("random") => 0,
@@ -438,6 +440,7 @@ impl HostConstructor {
                 | Self::Builtin(
                     IsError
                         | CaptureStackTrace
+                        | FunctionToString
                         | ErrorToString
                         | Object(_)
                         | ObjectDefineGetter
