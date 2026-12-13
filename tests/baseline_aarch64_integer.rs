@@ -857,3 +857,324 @@ fn integer_checked_relocation_boundaries() {
         })
     );
 }
+
+use jsc_rs::baseline::aarch64::integer::{
+    Aapcs64, AbiError, AbiRegClass, ParallelMoveError, SpillFrame, SpillKind, SpillSlot,
+    compute_live_ranges, lower_integer_ops_with_frame, lower_parallel_moves, plan_spills,
+    schedule_parallel_moves,
+};
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn integer_spill_and_reload_match_clang() {
+    let frame = SpillFrame::new(16).unwrap();
+    let instrs = [
+        Instr::Move {
+            site: SiteId(0),
+            dst: Gpr::X0,
+            src: Operand::imm(0x1234),
+        },
+        Instr::Spill {
+            site: SiteId(1),
+            reg: Gpr::X0,
+            slot: SpillSlot::new(0),
+        },
+        Instr::Reload {
+            site: SiteId(2),
+            reg: Gpr::X1,
+            slot: SpillSlot::new(0),
+        },
+    ];
+    let block = lower_integer_ops_with_frame(
+        &instrs,
+        IntContract::BASELINE,
+        BudgetLimit::per_words(16),
+        frame,
+    )
+    .expect("lower spill block");
+    assert_eq!(block.spills().len(), 2);
+    assert_eq!(block.spills()[0].kind, SpillKind::Spill);
+    assert_eq!(block.spills()[0].slot, SpillSlot::new(0));
+    assert_eq!(block.spills()[0].byte_offset, 4);
+    assert_eq!(block.spills()[1].kind, SpillKind::Reload);
+    assert_eq!(block.spills()[1].byte_offset, 8);
+
+    let f = Fixture::new("spill");
+    let expected = f.assemble("movz w0, #0x1234\nstr x0, [sp, #0]\nldr x1, [sp, #0]\n");
+    assert_eq!(block.bytes(), expected);
+}
+
+#[test]
+fn integer_spill_frame_is_checked() {
+    let frame = SpillFrame::new(16).unwrap();
+    let out_of_frame = [Instr::Spill {
+        site: SiteId(0),
+        reg: Gpr::X0,
+        slot: SpillSlot::new(16),
+    }];
+    assert_eq!(
+        lower_integer_ops_with_frame(
+            &out_of_frame,
+            IntContract::BASELINE,
+            BudgetLimit::per_words(16),
+            frame
+        ),
+        Err(IntegerError::SpillSlotOutOfFrame {
+            offset: 16,
+            frame_bytes: 16
+        })
+    );
+    let unaligned = [Instr::Reload {
+        site: SiteId(0),
+        reg: Gpr::X0,
+        slot: SpillSlot::new(4),
+    }];
+    assert_eq!(
+        lower_integer_ops_with_frame(
+            &unaligned,
+            IntContract::BASELINE,
+            BudgetLimit::per_words(16),
+            frame
+        ),
+        Err(IntegerError::SpillSlotOutOfFrame {
+            offset: 4,
+            frame_bytes: 16
+        })
+    );
+    // Without a frame, spills are rejected.
+    assert!(matches!(
+        lower_integer_ops(&out_of_frame, BudgetLimit::per_words(16)),
+        Err(IntegerError::SpillSlotOutOfFrame { .. })
+    ));
+    // Frame sizes must be 8-byte multiples.
+    assert!(matches!(
+        SpillFrame::new(12),
+        Err(IntegerError::Malformed(_))
+    ));
+}
+
+#[test]
+fn integer_live_ranges_are_conservative() {
+    let instrs = [
+        Instr::Move {
+            site: SiteId(0),
+            dst: Gpr::X0,
+            src: Operand::imm(1),
+        },
+        Instr::Move {
+            site: SiteId(1),
+            dst: Gpr::X1,
+            src: Operand::imm(2),
+        },
+        Instr::Binary {
+            site: SiteId(2),
+            op: BinOp::Add,
+            dst: Gpr::X2,
+            lhs: Operand::reg(Gpr::X0),
+            rhs: Operand::reg(Gpr::X1),
+            checked: false,
+        },
+        Instr::Compare {
+            site: SiteId(3),
+            mode: CompareMode::Compare,
+            lhs: Gpr::X2,
+            rhs: Operand::imm(0),
+        },
+    ];
+    let ranges = compute_live_ranges(&instrs).unwrap();
+    let get = |reg: Gpr| {
+        ranges
+            .iter()
+            .find(|range| range.reg.code() == reg.code())
+            .copied()
+            .unwrap()
+    };
+    assert_eq!(
+        get(Gpr::X0),
+        jsc_rs::baseline::aarch64::integer::LiveRange {
+            reg: Gpr::X0,
+            first: 0,
+            last: 2
+        }
+    );
+    assert_eq!(get(Gpr::X1).first, 1);
+    assert_eq!(get(Gpr::X1).last, 2);
+    assert_eq!(get(Gpr::X2).first, 2);
+    assert_eq!(get(Gpr::X2).last, 3);
+}
+
+#[test]
+fn integer_spill_planning_meets_frame_budget() {
+    let instrs = [
+        Instr::Move {
+            site: SiteId(0),
+            dst: Gpr::X0,
+            src: Operand::imm(1),
+        },
+        Instr::Move {
+            site: SiteId(1),
+            dst: Gpr::X1,
+            src: Operand::imm(2),
+        },
+        Instr::Binary {
+            site: SiteId(2),
+            op: BinOp::Add,
+            dst: Gpr::X2,
+            lhs: Operand::reg(Gpr::X0),
+            rhs: Operand::reg(Gpr::X1),
+            checked: false,
+        },
+        Instr::Compare {
+            site: SiteId(3),
+            mode: CompareMode::Compare,
+            lhs: Gpr::X2,
+            rhs: Operand::imm(0),
+        },
+    ];
+    let ranges = compute_live_ranges(&instrs).unwrap();
+    let frame = SpillFrame::new(8).unwrap();
+
+    // Room for all three: no spills.
+    let plan = plan_spills(&ranges, 4, frame).unwrap();
+    assert_eq!(plan.peak_live, 3);
+    assert!(plan.assignments.is_empty());
+
+    // One register too many: spill the longest-lived (x0) into slot 0.
+    let plan = plan_spills(&ranges, 2, frame).unwrap();
+    assert_eq!(plan.peak_live, 3);
+    assert_eq!(plan.assignments, vec![(Gpr::X0, SpillSlot::new(0))]);
+
+    // A frame too small for the required spill is rejected.
+    assert_eq!(
+        plan_spills(&ranges, 2, SpillFrame::none()),
+        Err(IntegerError::SpillFrameExceeded {
+            needed_bytes: 8,
+            frame_bytes: 0
+        })
+    );
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn integer_parallel_move_cycle_matches_clang() {
+    let moves = [(Gpr::X1, Gpr::X2), (Gpr::X2, Gpr::X1)];
+    let schedule = schedule_parallel_moves(&moves, Some(Gpr::X16)).unwrap();
+    assert_eq!(
+        schedule,
+        vec![(Gpr::X16, Gpr::X1), (Gpr::X1, Gpr::X2), (Gpr::X2, Gpr::X16)]
+    );
+    let block = lower_parallel_moves(&moves, Some(Gpr::X16), BudgetLimit::per_words(8)).unwrap();
+    assert_eq!(block.schedule, schedule);
+
+    let f = Fixture::new("pmove");
+    let expected = f.assemble("mov x16, x1\nmov x1, x2\nmov x2, x16\n");
+    assert_eq!(block.bytes(), expected);
+}
+
+#[test]
+fn integer_parallel_move_errors_and_chains() {
+    // A chain schedules in dependency order.
+    let chain = [(Gpr::X1, Gpr::X2), (Gpr::X2, Gpr::X3)];
+    assert_eq!(
+        schedule_parallel_moves(&chain, None).unwrap(),
+        vec![(Gpr::X1, Gpr::X2), (Gpr::X2, Gpr::X3)]
+    );
+    // Identity moves are dropped.
+    assert!(
+        schedule_parallel_moves(&[(Gpr::X1, Gpr::X1)], None)
+            .unwrap()
+            .is_empty()
+    );
+    // Cycles need a scratch register.
+    let cycle = [(Gpr::X1, Gpr::X2), (Gpr::X2, Gpr::X1)];
+    assert_eq!(
+        schedule_parallel_moves(&cycle, None),
+        Err(ParallelMoveError::CycleWithoutScratch)
+    );
+    // Duplicate destinations are rejected.
+    assert_eq!(
+        schedule_parallel_moves(&[(Gpr::X1, Gpr::X2), (Gpr::X1, Gpr::X3)], None),
+        Err(ParallelMoveError::DuplicateDestination(Gpr::X1))
+    );
+    // Scratch must not be an operand.
+    assert_eq!(
+        schedule_parallel_moves(&cycle, Some(Gpr::X1)),
+        Err(ParallelMoveError::ScratchConflict(Gpr::X1))
+    );
+    // Reserved registers are rejected.
+    assert_eq!(
+        schedule_parallel_moves(&[(Gpr::X1, Gpr::SP)], None),
+        Err(ParallelMoveError::ReservedRegister(Gpr::SP))
+    );
+}
+
+#[test]
+fn integer_abi_boundary_model() {
+    assert_eq!(Aapcs64::class(Gpr::X0), AbiRegClass::Argument);
+    assert_eq!(Aapcs64::class(Gpr::X7), AbiRegClass::Argument);
+    assert_eq!(Aapcs64::class(Gpr::X8), AbiRegClass::CallerSaved);
+    assert_eq!(Aapcs64::class(Gpr::X16), AbiRegClass::CallerSaved);
+    assert_eq!(Aapcs64::class(Gpr::X18), AbiRegClass::Reserved);
+    assert_eq!(Aapcs64::class(Gpr::X19), AbiRegClass::CalleeSaved);
+    assert_eq!(Aapcs64::class(Gpr::X28), AbiRegClass::CalleeSaved);
+    assert_eq!(Aapcs64::class(Gpr::FP), AbiRegClass::CalleeSaved);
+    assert_eq!(Aapcs64::class(Gpr::LR), AbiRegClass::CalleeSaved);
+    assert_eq!(Aapcs64::class(Gpr::SP), AbiRegClass::Reserved);
+    assert_eq!(Aapcs64::class(Gpr::ZR), AbiRegClass::Reserved);
+
+    assert_eq!(Aapcs64::argument_index(Gpr::X0), Some(0));
+    assert_eq!(Aapcs64::argument_index(Gpr::X7), Some(7));
+    assert_eq!(Aapcs64::argument_index(Gpr::X8), None);
+
+    assert!(Aapcs64::check_call_boundary(&[Gpr::X0, Gpr::X7, Gpr::X8, Gpr::X9, Gpr::X16]).is_ok());
+    assert_eq!(
+        Aapcs64::check_call_boundary(&[Gpr::X19]),
+        Err(AbiError::ClobbersCalleeSaved(vec![19]))
+    );
+    assert_eq!(
+        Aapcs64::check_call_boundary(&[Gpr::X18]),
+        Err(AbiError::ReservedRegister(Gpr::X18))
+    );
+    assert_eq!(
+        Aapcs64::check_call_boundary(&[Gpr::X20, Gpr::X19, Gpr::X20]),
+        Err(AbiError::ClobbersCalleeSaved(vec![19, 20]))
+    );
+    assert_eq!(
+        Aapcs64::check_call_boundary(&[Gpr::SP]),
+        Err(AbiError::ReservedRegister(Gpr::SP))
+    );
+}
+
+#[test]
+fn integer_reference_model_models_spill_memory() {
+    let instrs = [
+        Instr::Move {
+            site: SiteId(0),
+            dst: Gpr::X0,
+            src: Operand::imm(7),
+        },
+        Instr::Spill {
+            site: SiteId(1),
+            reg: Gpr::X0,
+            slot: SpillSlot::new(0),
+        },
+        Instr::Move {
+            site: SiteId(2),
+            dst: Gpr::X0,
+            src: Operand::imm(9),
+        },
+        Instr::Reload {
+            site: SiteId(3),
+            reg: Gpr::X0,
+            slot: SpillSlot::new(0),
+        },
+    ];
+    let outcome = reference_eval(&instrs, &[]).unwrap();
+    let x0 = outcome
+        .registers
+        .iter()
+        .find(|(code, _)| *code == Gpr::X0.code())
+        .map(|(_, value)| *value)
+        .unwrap();
+    assert_eq!(x0, 7);
+}

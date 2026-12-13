@@ -30,18 +30,27 @@
 //! alignment and the signed `imm26`/`imm19` range without patching or publishing
 //! anything; `b`/`bl` resolve through `imm26` and `b.cond` through `imm19`.
 //!
+//! Live-register and spill discipline is modelled explicitly:
+//! [`compute_live_ranges`] derives conservative textual live ranges,
+//! [`plan_spills`] assigns 8-byte [`SpillSlot`]s when peak pressure exceeds the
+//! available registers and checks the [`SpillFrame`] budget, and explicit
+//! `Spill`/`Reload` instructions emit checked `str`/`ldr` with per-site
+//! [`SpillRecord`] metadata. [`schedule_parallel_moves`] orders register moves
+//! and rotates cycles through a scratch register, while [`Aapcs64`] enforces
+//! argument/callee-saved/reserved boundaries at a call edge.
+//!
 //! Nothing here allocates executable memory, publishes code, or runs native
 //! code; only data buffers and metadata are produced.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use super::{
     AArch64Encoder, AddOp, BranchForm, Condition, DataSize, EncodeError, Gpr, Label, LabelError,
-    LogicalImmediate, LogicalOp, Shift, ShiftedImm, add_sub_imm_flags_word, add_sub_reg_flags_word,
-    compare_imm_word, compare_reg_word, cond_branch_word, logical_imm_word,
-    logical_shifted_reg_word, mov_reg_word, mul_word, shift_imm_word, shift_reg_word, smull_word,
-    sxtw_word,
+    LogicalImmediate, LogicalOp, MemOp, MemSize, Shift, ShiftedImm, add_sub_imm_flags_word,
+    add_sub_reg_flags_word, compare_imm_word, compare_reg_word, cond_branch_word,
+    load_store_unsigned_word, logical_imm_word, logical_shifted_reg_word, mov_reg_word, mul_word,
+    shift_imm_word, shift_reg_word, smull_word, sxtw_word,
 };
 
 /// A stable per-instruction identity used to key emitted metadata.
@@ -244,6 +253,212 @@ pub enum CompareMode {
     Test,
 }
 
+/// A spill slot identified by its byte offset from the spill base (`sp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SpillSlot(pub u32);
+
+impl SpillSlot {
+    #[must_use]
+    pub const fn new(offset_bytes: u32) -> Self {
+        Self(offset_bytes)
+    }
+
+    #[must_use]
+    pub const fn offset(self) -> u32 {
+        self.0
+    }
+}
+
+/// A bounded spill frame: `bytes` of guaranteed stack space above the base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpillFrame {
+    pub bytes: u32,
+}
+
+impl SpillFrame {
+    /// No spill space; spill and reload instructions are rejected.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self { bytes: 0 }
+    }
+
+    /// A frame of `bytes`, which must be a multiple of 8.
+    pub fn new(bytes: u32) -> Result<Self, IntegerError> {
+        if !bytes.is_multiple_of(8) {
+            return Err(IntegerError::Malformed(
+                "spill frame size must be a multiple of 8",
+            ));
+        }
+        Ok(Self { bytes })
+    }
+
+    /// Check that `slot` is 8-byte aligned and inside the frame.
+    pub fn check_slot(self, slot: SpillSlot) -> Result<(), IntegerError> {
+        if !slot.offset().is_multiple_of(8) || slot.offset().saturating_add(8) > self.bytes {
+            return Err(IntegerError::SpillSlotOutOfFrame {
+                offset: slot.offset(),
+                frame_bytes: self.bytes,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Direction of a spill metadata record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SpillKind {
+    Spill,
+    Reload,
+}
+
+/// Metadata for an emitted spill or reload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpillRecord {
+    pub site: SiteId,
+    pub reg: Gpr,
+    pub slot: SpillSlot,
+    pub kind: SpillKind,
+    pub byte_offset: usize,
+}
+
+/// Errors from parallel-move scheduling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParallelMoveError {
+    /// Two moves write the same destination register.
+    DuplicateDestination(Gpr),
+    /// The move graph contains a cycle and no scratch register was supplied.
+    CycleWithoutScratch,
+    /// The supplied scratch register is also a source or destination.
+    ScratchConflict(Gpr),
+    /// A move names `sp` or `zr`, which are not general move operands here.
+    ReservedRegister(Gpr),
+}
+
+impl fmt::Display for ParallelMoveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::DuplicateDestination(reg) => {
+                write!(f, "parallel moves write {reg} more than once")
+            }
+            Self::CycleWithoutScratch => {
+                write!(
+                    f,
+                    "parallel moves contain a cycle and no scratch register is free"
+                )
+            }
+            Self::ScratchConflict(reg) => {
+                write!(f, "parallel-move scratch register {reg} is a move operand")
+            }
+            Self::ReservedRegister(reg) => {
+                write!(f, "parallel move may not name reserved register {reg}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ParallelMoveError {}
+
+/// AAPCS64 register class, with the Darwin platform register treated as reserved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AbiRegClass {
+    /// `x0..x7`: argument/result registers (caller-saved).
+    Argument,
+    /// Other caller-saved registers (`x8..x17`).
+    CallerSaved,
+    /// `x19..x28`, `fp`, `lr`: callee-saved or otherwise preserved.
+    CalleeSaved,
+    /// `x18` (Darwin platform), `sp`, `zr`.
+    Reserved,
+}
+
+/// Errors from ABI boundary checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AbiError {
+    /// A clobber list names a reserved register.
+    ReservedRegister(Gpr),
+    /// A call boundary would clobber callee-saved registers.
+    ClobbersCalleeSaved(Vec<u8>),
+    /// An argument index outside `0..8` was requested.
+    ArgumentIndexOutOfRange(u8),
+}
+
+impl fmt::Display for AbiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReservedRegister(reg) => {
+                write!(f, "reserved register {reg} may not be clobbered")
+            }
+            Self::ClobbersCalleeSaved(regs) => {
+                write!(f, "call boundary clobbers callee-saved registers {regs:?}")
+            }
+            Self::ArgumentIndexOutOfRange(index) => {
+                write!(f, "argument index {index} is outside 0..=7")
+            }
+        }
+    }
+}
+
+impl std::error::Error for AbiError {}
+
+/// Minimal AAPCS64 boundary model for macOS ARM64.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Aapcs64;
+
+impl Aapcs64 {
+    /// Number of argument/result registers (`x0..x7`).
+    pub const ARGUMENT_COUNT: u8 = 8;
+
+    /// Classify a general-purpose register.
+    #[must_use]
+    pub fn class(reg: Gpr) -> AbiRegClass {
+        if reg.is_sp() || reg.is_zr() {
+            return AbiRegClass::Reserved;
+        }
+        match reg.code() {
+            0..=7 => AbiRegClass::Argument,
+            18 => AbiRegClass::Reserved,
+            19..=28 => AbiRegClass::CalleeSaved,
+            29 | 30 => AbiRegClass::CalleeSaved,
+            _ => AbiRegClass::CallerSaved,
+        }
+    }
+
+    /// Position of an argument register in `x0..x7`.
+    #[must_use]
+    pub fn argument_index(reg: Gpr) -> Option<u8> {
+        match Self::class(reg) {
+            AbiRegClass::Argument => Some(reg.code()),
+            _ => None,
+        }
+    }
+
+    /// Validate a call boundary given the registers a callee would clobber.
+    ///
+    /// Reserved registers and any callee-saved register are rejected; caller
+    /// and argument registers are permitted because the caller owns them.
+    pub fn check_call_boundary(clobbers: &[Gpr]) -> Result<(), AbiError> {
+        let mut callee_saved = Vec::new();
+        for &reg in clobbers {
+            match Self::class(reg) {
+                AbiRegClass::Reserved => return Err(AbiError::ReservedRegister(reg)),
+                AbiRegClass::CalleeSaved => {
+                    let code = reg.code();
+                    if !callee_saved.contains(&code) {
+                        callee_saved.push(code);
+                    }
+                }
+                AbiRegClass::Argument | AbiRegClass::CallerSaved => {}
+            }
+        }
+        if callee_saved.is_empty() {
+            Ok(())
+        } else {
+            callee_saved.sort_unstable();
+            Err(AbiError::ClobbersCalleeSaved(callee_saved))
+        }
+    }
+}
+
 /// One instruction in the bounded integer IR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instr {
@@ -277,6 +492,18 @@ pub enum Instr {
     },
     /// Bind `label` to the current offset.
     Bind { site: SiteId, label: LabelId },
+    /// Store a 64-bit register to a spill slot (`str xreg, [sp, #slot]`).
+    Spill {
+        site: SiteId,
+        reg: Gpr,
+        slot: SpillSlot,
+    },
+    /// Load a 64-bit register from a spill slot (`ldr xreg, [sp, #slot]`).
+    Reload {
+        site: SiteId,
+        reg: Gpr,
+        slot: SpillSlot,
+    },
 }
 
 impl Instr {
@@ -289,7 +516,9 @@ impl Instr {
             | Self::Compare { site, .. }
             | Self::Branch { site, .. }
             | Self::CondBranch { site, .. }
-            | Self::Bind { site, .. } => site,
+            | Self::Bind { site, .. }
+            | Self::Spill { site, .. }
+            | Self::Reload { site, .. } => site,
         }
     }
 }
@@ -461,6 +690,7 @@ pub struct LoweredIntegerBlock {
     pub sites: Vec<SiteRecord>,
     pub slow_exits: Vec<IntegerSlowExit>,
     pub relocations: Vec<Relocation>,
+    pub spills: Vec<SpillRecord>,
     pub slow_path_offset: usize,
     pub budget: Budget,
 }
@@ -485,6 +715,12 @@ impl LoweredIntegerBlock {
     #[must_use]
     pub fn relocations(&self) -> &[Relocation] {
         &self.relocations
+    }
+
+    /// Emitted spill/reload metadata in emission order.
+    #[must_use]
+    pub fn spills(&self) -> &[SpillRecord] {
+        &self.spills
     }
 
     /// Whether each slow exit targets the shared slow-path entry.
@@ -523,6 +759,18 @@ pub enum IntegerError {
     ReferenceStepLimit {
         steps: usize,
     },
+    /// A spill slot is unaligned or outside the declared frame.
+    SpillSlotOutOfFrame {
+        offset: u32,
+        frame_bytes: u32,
+    },
+    /// Spill planning needs more frame bytes than were declared.
+    SpillFrameExceeded {
+        needed_bytes: u32,
+        frame_bytes: u32,
+    },
+    /// Parallel-move scheduling failed.
+    ParallelMove(ParallelMoveError),
 }
 
 impl fmt::Display for IntegerError {
@@ -556,6 +804,21 @@ impl fmt::Display for IntegerError {
             Self::ReferenceStepLimit { steps } => {
                 write!(f, "ARM64 reference model exceeded {steps} steps")
             }
+            Self::SpillSlotOutOfFrame {
+                offset,
+                frame_bytes,
+            } => write!(
+                f,
+                "ARM64 spill slot at {offset} is unaligned or beyond the {frame_bytes}-byte frame"
+            ),
+            Self::SpillFrameExceeded {
+                needed_bytes,
+                frame_bytes,
+            } => write!(
+                f,
+                "ARM64 spill plan needs {needed_bytes} bytes but the frame has {frame_bytes}"
+            ),
+            Self::ParallelMove(error) => write!(f, "ARM64 parallel move error: {error}"),
         }
     }
 }
@@ -577,6 +840,12 @@ impl From<LabelError> for IntegerError {
 impl From<RelocError> for IntegerError {
     fn from(error: RelocError) -> Self {
         Self::Relocation(error)
+    }
+}
+
+impl From<ParallelMoveError> for IntegerError {
+    fn from(error: ParallelMoveError) -> Self {
+        Self::ParallelMove(error)
     }
 }
 
@@ -676,24 +945,38 @@ fn flip(op: AddOp) -> AddOp {
     }
 }
 
-/// Lower a bounded integer block with the pinned [`IntContract::BASELINE`].
+/// Lower a bounded integer block with the pinned [`IntContract::BASELINE`] and
+/// no spill frame (spill/reload instructions are rejected).
 pub fn lower_integer_ops(
     instrs: &[Instr],
     limit: BudgetLimit,
 ) -> Result<LoweredIntegerBlock, IntegerError> {
-    lower_integer_ops_with_contract(instrs, IntContract::BASELINE, limit)
+    lower_integer_ops_with_frame(instrs, IntContract::BASELINE, limit, SpillFrame::none())
 }
 
-/// Lower a bounded integer block with an explicit scratch contract.
+/// Lower a bounded integer block with an explicit scratch contract and no spill
+/// frame.
 pub fn lower_integer_ops_with_contract(
     instrs: &[Instr],
     contract: IntContract,
     limit: BudgetLimit,
 ) -> Result<LoweredIntegerBlock, IntegerError> {
+    lower_integer_ops_with_frame(instrs, contract, limit, SpillFrame::none())
+}
+
+/// Lower a bounded integer block with an explicit scratch contract and spill
+/// frame. `Spill`/`Reload` instructions outside the frame are rejected.
+pub fn lower_integer_ops_with_frame(
+    instrs: &[Instr],
+    contract: IntContract,
+    limit: BudgetLimit,
+    frame: SpillFrame,
+) -> Result<LoweredIntegerBlock, IntegerError> {
     contract.validate()?;
     let mut em = BoundedEmitter::new(limit);
     let mut site_map: BTreeMap<u32, SiteRecord> = BTreeMap::new();
     let mut pending_slow: Vec<PendingSlow> = Vec::new();
+    let mut spills: Vec<SpillRecord> = Vec::new();
     let mut label_map: BTreeMap<u32, Label> = BTreeMap::new();
     let mut pending_relocs: Vec<PendingReloc> = Vec::new();
 
@@ -734,6 +1017,43 @@ pub fn lower_integer_ops_with_contract(
                     }
                     None => return Err(IntegerError::UnboundLabel(label)),
                 }
+            }
+            Instr::Spill { reg, slot, .. } => {
+                // Validate the slot before charging so range errors win.
+                frame.check_slot(slot)?;
+                let word = load_store_unsigned_word(
+                    MemSize::X,
+                    MemOp::Store,
+                    reg,
+                    Gpr::SP,
+                    i64::from(slot.offset()),
+                )?;
+                let byte_offset = em.emit(Ok(word))?;
+                spills.push(SpillRecord {
+                    site,
+                    reg,
+                    slot,
+                    kind: SpillKind::Spill,
+                    byte_offset,
+                });
+            }
+            Instr::Reload { reg, slot, .. } => {
+                frame.check_slot(slot)?;
+                let word = load_store_unsigned_word(
+                    MemSize::X,
+                    MemOp::Load,
+                    reg,
+                    Gpr::SP,
+                    i64::from(slot.offset()),
+                )?;
+                let byte_offset = em.emit(Ok(word))?;
+                spills.push(SpillRecord {
+                    site,
+                    reg,
+                    slot,
+                    kind: SpillKind::Reload,
+                    byte_offset,
+                });
             }
             other => lower_instr(&mut em, contract, other, &mut pending_slow)?,
         }
@@ -804,6 +1124,7 @@ pub fn lower_integer_ops_with_contract(
         sites: site_map.into_values().collect(),
         slow_exits,
         relocations,
+        spills,
         slow_path_offset,
         budget,
     })
@@ -862,9 +1183,13 @@ fn lower_instr(
             lhs,
             rhs,
         } => lower_compare(em, contract, mode, lhs, rhs)?,
-        Instr::Branch { .. } | Instr::CondBranch { .. } | Instr::Bind { .. } => {
+        Instr::Branch { .. }
+        | Instr::CondBranch { .. }
+        | Instr::Bind { .. }
+        | Instr::Spill { .. }
+        | Instr::Reload { .. } => {
             return Err(IntegerError::Malformed(
-                "control-flow instruction reached the non-control lowerer",
+                "control-flow or spill instruction reached the scalar lowerer",
             ));
         }
     }
@@ -1275,6 +1600,7 @@ pub fn reference_eval(
         }
     }
 
+    let mut spill_memory: BTreeMap<u32, u32> = BTreeMap::new();
     let mut flags = Flags::default();
     let mut pc = 0usize;
     let mut steps = 0usize;
@@ -1398,11 +1724,317 @@ pub fn reference_eval(
                 }
             }
             Instr::Bind { .. } => pc += 1,
+            Instr::Spill { reg, slot, .. } => {
+                let value = *regs.get(&reg.code()).unwrap_or(&0);
+                spill_memory.insert(slot.offset(), value);
+                pc += 1;
+            }
+            Instr::Reload { reg, slot, .. } => {
+                let value = *spill_memory.get(&slot.offset()).unwrap_or(&0);
+                regs.insert(reg.code(), value);
+                pc += 1;
+            }
         }
     }
 
     Ok(ReferenceOutcome {
         registers: regs.into_iter().collect(),
         overflowed: false,
+    })
+}
+
+/// A conservative textual live range for one register, in instruction indices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveRange {
+    pub reg: Gpr,
+    pub first: usize,
+    pub last: usize,
+}
+
+fn uses_defs(instr: &Instr) -> (Vec<Gpr>, Vec<Gpr>) {
+    match *instr {
+        Instr::Move { dst, src, .. } => {
+            let uses = match src {
+                Operand::Reg(reg) => vec![reg],
+                Operand::Imm(_) => Vec::new(),
+            };
+            (uses, vec![dst])
+        }
+        Instr::Binary { dst, lhs, rhs, .. } => {
+            let mut uses = Vec::new();
+            if let Operand::Reg(reg) = lhs {
+                uses.push(reg);
+            }
+            if let Operand::Reg(reg) = rhs {
+                uses.push(reg);
+            }
+            (uses, vec![dst])
+        }
+        Instr::Compare { lhs, rhs, .. } => {
+            let mut uses = vec![lhs];
+            if let Operand::Reg(reg) = rhs {
+                uses.push(reg);
+            }
+            (uses, Vec::new())
+        }
+        Instr::Spill { reg, .. } => (vec![reg], Vec::new()),
+        Instr::Reload { reg, .. } => (Vec::new(), vec![reg]),
+        Instr::Branch { .. } | Instr::CondBranch { .. } | Instr::Bind { .. } => {
+            (Vec::new(), Vec::new())
+        }
+    }
+}
+
+fn register_code(reg: Gpr) -> Option<u8> {
+    if reg.is_sp() || reg.is_zr() {
+        None
+    } else {
+        Some(reg.code())
+    }
+}
+
+/// Compute conservative live ranges over the instruction sequence.
+///
+/// Liveness is computed textually (backward over instruction order) and ignores
+/// control-flow edges, so it over-approximates around branches and loops. That is
+/// safe for spill planning and is deliberately bounded.
+pub fn compute_live_ranges(instrs: &[Instr]) -> Result<Vec<LiveRange>, IntegerError> {
+    let count = instrs.len();
+    let mut uses = Vec::with_capacity(count);
+    let mut defs = Vec::with_capacity(count);
+    let mut all: BTreeSet<u8> = BTreeSet::new();
+    for instr in instrs {
+        let (use_regs, def_regs) = uses_defs(instr);
+        let use_set: BTreeSet<u8> = use_regs.iter().filter_map(|&r| register_code(r)).collect();
+        let def_set: BTreeSet<u8> = def_regs.iter().filter_map(|&r| register_code(r)).collect();
+        all.extend(use_set.iter().copied());
+        all.extend(def_set.iter().copied());
+        uses.push(use_set);
+        defs.push(def_set);
+    }
+
+    let mut live: BTreeSet<u8> = BTreeSet::new();
+    let mut live_in = vec![BTreeSet::new(); count];
+    let mut live_out = vec![BTreeSet::new(); count];
+    for index in (0..count).rev() {
+        live_out[index] = live.clone();
+        let mut current = live.clone();
+        for code in &defs[index] {
+            current.remove(code);
+        }
+        for code in &uses[index] {
+            current.insert(*code);
+        }
+        live_in[index] = current.clone();
+        live = current;
+    }
+
+    let mut ranges = Vec::new();
+    for code in all {
+        let mut first: Option<usize> = None;
+        let mut last: Option<usize> = None;
+        for index in 0..count {
+            if defs[index].contains(&code) || live_in[index].contains(&code) {
+                first = Some(first.map_or(index, |value: usize| value.min(index)));
+            }
+            if uses[index].contains(&code) || live_out[index].contains(&code) {
+                last = Some(last.map_or(index, |value: usize| value.max(index)));
+            }
+        }
+        if let (Some(first), Some(last), Some(reg)) = (first, last, Gpr::new(code)) {
+            ranges.push(LiveRange { reg, first, last });
+        }
+    }
+    ranges.sort_by_key(|range| (range.first, range.last, range.reg.code()));
+    Ok(ranges)
+}
+
+/// A spill assignment produced by [`plan_spills`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpillPlan {
+    pub frame: SpillFrame,
+    pub peak_live: u32,
+    pub available: u32,
+    pub assignments: Vec<(Gpr, SpillSlot)>,
+}
+
+/// Plan spill slots when peak register pressure exceeds `available`.
+///
+/// The longest-lived registers at the peak are assigned 8-byte slots from the
+/// frame base. The plan is a recommendation only; it emits nothing and never
+/// touches a stack.
+pub fn plan_spills(
+    live_ranges: &[LiveRange],
+    available: u32,
+    frame: SpillFrame,
+) -> Result<SpillPlan, IntegerError> {
+    if live_ranges.is_empty() {
+        return Ok(SpillPlan {
+            frame,
+            peak_live: 0,
+            available,
+            assignments: Vec::new(),
+        });
+    }
+
+    let mut events: Vec<(usize, i32)> = Vec::with_capacity(live_ranges.len() * 2);
+    for range in live_ranges {
+        events.push((range.first, 1));
+        events.push((range.last + 1, -1));
+    }
+    events.sort_by_key(|event| event.0);
+    let mut current = 0i32;
+    let mut peak = 0i32;
+    let mut peak_index = 0usize;
+    let mut cursor = 0usize;
+    while cursor < events.len() {
+        let index = events[cursor].0;
+        while cursor < events.len() && events[cursor].0 == index {
+            current += events[cursor].1;
+            cursor += 1;
+        }
+        if current > peak {
+            peak = current;
+            peak_index = index;
+        }
+    }
+
+    let peak_live = u32::try_from(peak).unwrap_or(u32::MAX);
+    if peak_live <= available {
+        return Ok(SpillPlan {
+            frame,
+            peak_live,
+            available,
+            assignments: Vec::new(),
+        });
+    }
+
+    let excess = peak_live - available;
+    let needed_bytes = excess.saturating_mul(8);
+    if needed_bytes > frame.bytes {
+        return Err(IntegerError::SpillFrameExceeded {
+            needed_bytes,
+            frame_bytes: frame.bytes,
+        });
+    }
+
+    let mut candidates: Vec<&LiveRange> = live_ranges
+        .iter()
+        .filter(|range| range.first <= peak_index && range.last >= peak_index)
+        .collect();
+    candidates.sort_by_key(|range| std::cmp::Reverse(range.last - range.first));
+    if u32::try_from(candidates.len()).unwrap_or(u32::MAX) < excess {
+        return Err(IntegerError::Malformed(
+            "fewer live ranges than peak pressure at the spill point",
+        ));
+    }
+
+    let assignments = candidates
+        .into_iter()
+        .take(excess as usize)
+        .enumerate()
+        .map(|(index, range)| (range.reg, SpillSlot::new((index as u32) * 8)))
+        .collect();
+    Ok(SpillPlan {
+        frame,
+        peak_live,
+        available,
+        assignments,
+    })
+}
+
+/// Schedule parallel register moves, using `scratch` to break cycles.
+///
+/// Identity moves are dropped. Without a scratch register a cycle returns
+/// [`ParallelMoveError::CycleWithoutScratch`]; with one, the cycle is rotated
+/// through it. The returned order is safe to emit sequentially.
+pub fn schedule_parallel_moves(
+    moves: &[(Gpr, Gpr)],
+    scratch: Option<Gpr>,
+) -> Result<Vec<(Gpr, Gpr)>, ParallelMoveError> {
+    let mut pending: Vec<(Gpr, Gpr)> = Vec::with_capacity(moves.len());
+    let mut destinations: BTreeSet<u8> = BTreeSet::new();
+    for &(dst, src) in moves {
+        if dst.is_sp() || dst.is_zr() || src.is_sp() || src.is_zr() {
+            return Err(ParallelMoveError::ReservedRegister(
+                if dst.is_sp() || dst.is_zr() { dst } else { src },
+            ));
+        }
+        if dst.code() == src.code() {
+            continue;
+        }
+        if !destinations.insert(dst.code()) {
+            return Err(ParallelMoveError::DuplicateDestination(dst));
+        }
+        pending.push((dst, src));
+    }
+    if let Some(scratch) = scratch {
+        if scratch.is_sp() || scratch.is_zr() {
+            return Err(ParallelMoveError::ReservedRegister(scratch));
+        }
+        if pending
+            .iter()
+            .any(|(dst, src)| dst.code() == scratch.code() || src.code() == scratch.code())
+        {
+            return Err(ParallelMoveError::ScratchConflict(scratch));
+        }
+    }
+
+    let mut schedule = Vec::with_capacity(pending.len());
+    while !pending.is_empty() {
+        let sources: BTreeSet<u8> = pending.iter().map(|(_, src)| src.code()).collect();
+        if let Some(position) = pending
+            .iter()
+            .position(|(dst, _)| !sources.contains(&dst.code()))
+        {
+            schedule.push(pending.remove(position));
+            continue;
+        }
+        // Every remaining destination is also a source: rotate one through scratch.
+        let Some(scratch) = scratch else {
+            return Err(ParallelMoveError::CycleWithoutScratch);
+        };
+        let (dst, _) = pending[0];
+        schedule.push((scratch, dst));
+        for (_, src) in pending.iter_mut() {
+            if src.code() == dst.code() {
+                *src = scratch;
+            }
+        }
+    }
+    Ok(schedule)
+}
+
+/// A lowered parallel-move sequence plus its scheduled order and budget.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParallelMoveBlock {
+    pub bytes: Vec<u8>,
+    pub schedule: Vec<(Gpr, Gpr)>,
+    pub budget: Budget,
+}
+
+impl ParallelMoveBlock {
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+/// Schedule and emit parallel 64-bit register moves.
+pub fn lower_parallel_moves(
+    moves: &[(Gpr, Gpr)],
+    scratch: Option<Gpr>,
+    limit: BudgetLimit,
+) -> Result<ParallelMoveBlock, IntegerError> {
+    let schedule = schedule_parallel_moves(moves, scratch)?;
+    let mut em = BoundedEmitter::new(limit);
+    for &(dst, src) in &schedule {
+        em.emit(Ok(mov_reg_word(DataSize::X, dst, src)))?;
+    }
+    let (bytes, budget) = em.finish();
+    Ok(ParallelMoveBlock {
+        bytes,
+        schedule,
+        budget,
     })
 }
