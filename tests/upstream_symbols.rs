@@ -184,7 +184,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "megamorphic-get-private-field-different-symbols.js",
-        Fails("Unsupported class declaration"),
+        Fails("Unsupported private field access"),
     ),
     (
         "set-iterator-fast-watchpoint-invalidate-symbol-iterator.js",

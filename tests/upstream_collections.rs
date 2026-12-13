@@ -50,8 +50,8 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("set-add-check-failure.js", Passes),
     // `Math.random`.
     ("map-rehash.js", Fails("Unsupported call target")),
-    // `instanceof RangeError`.
-    ("map-rehash-oom.js", Fails("Invalid or unsupported binding")),
+    // The oversized string exceeds the host string budget before insertion.
+    ("map-rehash-oom.js", Fails("StringLimit")),
     // A million calls, which exceeds the instruction budget.
     ("map-b3-licm-infinite-loop.js", Fails("BudgetExceeded")),
     // Destructuring the arrays returned by the test helpers.
