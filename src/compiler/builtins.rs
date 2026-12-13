@@ -107,6 +107,7 @@ pub(super) enum Host {
     Object(ObjectMethod),
     ObjectPrototype(ObjectPrototypeMethod),
     Reflect(ReflectMethod),
+    ReflectSetNeedsNumber,
     /// Validate the target before observable key conversion.
     ReflectKeyTarget(ReflectMethod),
     ReflectConstruct,
@@ -2028,6 +2029,7 @@ impl Builtin {
                 return runtime.object_method(method, args, site);
             }
             Host::Reflect(method) => return reflect_call(method, args, &runtime, site),
+            Host::ReflectSetNeedsNumber => return runtime.reflect_set_needs_number(args),
             Host::ReflectKeyTarget(method) => {
                 return runtime.reflect_key_target(method, first, site);
             }

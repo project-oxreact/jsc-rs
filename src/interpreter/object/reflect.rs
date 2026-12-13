@@ -14,6 +14,7 @@
 use super::define_property;
 use super::{ObjectRef, Runtime, Site};
 use crate::interpreter::{Error, RuntimeValue as R, Word};
+use crate::objects::Value;
 use crate::property::PropertyKey;
 
 /// A function of the `Reflect` object that a script can call directly.
@@ -427,5 +428,101 @@ pub(crate) fn call(
         ReflectMethod::OwnKeys
         | ReflectMethod::GetOwnPropertyDescriptor
         | ReflectMethod::DefineProperty => unreachable!(),
+    }
+}
+
+impl Runtime<'_> {
+    /// Whether `Reflect.set` must convert an object value before an array
+    /// length write. The compiler runs that ToNumber in the VM so valueOf and
+    /// toString hooks and their side effects remain observable.
+    pub(crate) fn reflect_set_needs_number(&self, args: &[R]) -> Result<R, Error> {
+        let Some(R::Object(target)) = args.first() else {
+            return Ok(Word::FALSE.into());
+        };
+        let mut current = target.clone();
+        loop {
+            if current.is_proxy() {
+                let Some(slots) = self
+                    .realm
+                    .space
+                    .proxy_slots(current.identity())
+                    .map_err(|_| Error::Heap)?
+                else {
+                    break;
+                };
+                if slots.handler == Value::NULL {
+                    return Ok(Word::FALSE.into());
+                }
+                if self
+                    .realm
+                    .space
+                    .has_property(slots.handler, &"set".into())
+                    .unwrap_or(true)
+                {
+                    return Ok(Word::FALSE.into());
+                }
+                let R::Object(inner) = self.realm.load(slots.target)? else {
+                    return Ok(Word::FALSE.into());
+                };
+                current = inner;
+                continue;
+            }
+            break;
+        }
+        if !current.is_array().map_err(|_| Error::Heap)? {
+            return Ok(Word::FALSE.into());
+        }
+        let Some(key) = args.get(1).and_then(R::as_utf16) else {
+            return Ok(Word::FALSE.into());
+        };
+        if !key.iter().copied().eq("length".encode_utf16()) {
+            return Ok(Word::FALSE.into());
+        }
+        let mut receiver_is_target = match args.get(3) {
+            None => true,
+            Some(R::Object(receiver)) => receiver == target,
+            Some(_) => false,
+        };
+        if !receiver_is_target {
+            // The receiver may be a proxy whose own-definition path forwards
+            // to the same array. Its defineProperty trap, when present, still
+            // observes the original value, so only an untrapped chain counts.
+            if let Some(R::Object(mut receiver)) = args.get(3).cloned() {
+                loop {
+                    if receiver == *target {
+                        receiver_is_target = true;
+                        break;
+                    }
+                    if !receiver.is_proxy() {
+                        break;
+                    }
+                    let Some(slots) = self
+                        .realm
+                        .space
+                        .proxy_slots(receiver.identity())
+                        .map_err(|_| Error::Heap)?
+                    else {
+                        break;
+                    };
+                    if slots.handler == Value::NULL
+                        || self
+                            .realm
+                            .space
+                            .has_property(slots.handler, &"defineProperty".into())
+                            .unwrap_or(true)
+                    {
+                        break;
+                    }
+                    let R::Object(inner) = self.realm.load(slots.target)? else {
+                        break;
+                    };
+                    receiver = inner;
+                }
+            }
+        }
+        if !receiver_is_target {
+            return Ok(Word::FALSE.into());
+        }
+        Ok(Word::from_bool(matches!(args.get(2), Some(R::Object(_) | R::RegExp { .. }))).into())
     }
 }

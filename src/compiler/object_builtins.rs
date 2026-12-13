@@ -32,6 +32,48 @@ impl Compiler<'_> {
             )?;
             inputs[1] = self.property_key_with_hooks(first + 1, call)?;
         }
+        if method == Set {
+            let needs = self.emit_call(
+                Callee::Host(Host::ReflectSetNeedsNumber),
+                inputs,
+                call,
+                false,
+            )?;
+            let fast = self.out.new_label();
+            let done = self.out.new_label();
+            let result = self.local()?;
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(needs)], fast)?;
+            let first_primitive =
+                self.primitive(first + 2, call, super::conversion::Hint::Number)?;
+            let first_number = self.local()?;
+            self.emit(
+                "op_to_number",
+                &[
+                    Register(first_number),
+                    Register(first_primitive),
+                    Unsigned(0),
+                ],
+            )?;
+            // Array length conversion runs the object's hooks twice: once in
+            // Reflect.set and again in the array length write.
+            let primitive = self.primitive(first + 2, call, super::conversion::Hint::Number)?;
+            let number = self.local()?;
+            self.emit(
+                "op_to_number",
+                &[Register(number), Register(primitive), Unsigned(0)],
+            )?;
+            let mut slow = inputs.to_vec();
+            slow[2] = number;
+            let value = self.emit_call(Callee::Host(Host::Reflect(Set)), &slow, call, false)?;
+            self.mov(result, value)?;
+            self.out.branch(opcode("op_jmp"), &[], done)?;
+            self.out.bind(fast)?;
+            let value = self.emit_call(Callee::Host(Host::Reflect(Set)), inputs, call, false)?;
+            self.mov(result, value)?;
+            self.out.bind(done)?;
+            return Ok((result, arity));
+        }
         Ok((
             self.emit_call(Callee::Host(Host::Reflect(method)), inputs, call, false)?,
             arity,

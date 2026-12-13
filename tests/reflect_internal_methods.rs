@@ -36,6 +36,15 @@ show('regexp-multiline', function(){ var a=Reflect.set(RegExp,'multiline','Cappu
 show('regexp-get-receiver', function(){ return Reflect.get(RegExp,'multiline',{}); });
 show('regexp-set-receiver', function(){ return Reflect.set(RegExp,'multiline','x',{}); });
 show('regexp-set-own-receiver', function(){ return Reflect.set(RegExp,'multiline','x',RegExp); });
+show('array-len-object', function(){ var a=[]; var ok=Reflect.set(a,'length',{valueOf(){return 3}}); return ok+','+a.length; });
+show('array-len-object-str', function(){ var a=[]; var ok=Reflect.set(a,'length',{toString(){return '4'}}); return ok+','+a.length; });
+show('array-len-object-bad', function(){ var a=[]; return Reflect.set(a,'length',{valueOf(){return 'Cappuccino'}}); });
+show('array-len-object-side', function(){ var log=[]; var a=[]; var ok=Reflect.set(a,'length',{valueOf(){log.push('v'); return 2}}); return ok+','+a.length+','+log.join(','); });
+show('array-len-object-throw', function(){ var a=[]; return Reflect.set(a,'length',{valueOf(){throw new Error('x')}}); });
+show('array-len-object-receiver', function(){ var a=[]; var r={}; var ok=Reflect.set(a,'length',{valueOf(){return 5}},r); return ok+','+r.length+','+a.length; });
+show('array-len-proxy', function(){ var t=[]; var p=new Proxy(t,{}); var ok=Reflect.set(p,'length',{valueOf(){return 7}}); return ok+','+t.length; });
+show('array-len-proxy-trap', function(){ var t=[]; var seen; var p=new Proxy(t,{set(t,k,v,r){seen=v; return Reflect.set(t,k,v,r)}}); var log=[]; var v={valueOf(){log.push('v'); return 8}}; var ok=Reflect.set(p,'length',v); return ok+','+t.length+','+log.join(',')+','+(seen===v); });
+show('array-len-nested-proxy', function(){ var t=[]; var p=new Proxy(new Proxy(t,{}),{}); var ok=Reflect.set(p,'length',{valueOf(){return 9}}); return ok+','+t.length; });
 "#;
 
 const EXPECTED: &str = "\
@@ -63,6 +72,15 @@ regexp-multiline:true,true,true,false
 regexp-get-receiver:TypeError|RegExp.multiline getter require RegExp constructor as |this|
 regexp-set-receiver:TypeError|RegExp.multiline setters require RegExp constructor as |this|
 regexp-set-own-receiver:true
+array-len-object:true,3
+array-len-object-str:true,4
+array-len-object-bad:RangeError|Invalid array length
+array-len-object-side:true,2,v,v
+array-len-object-throw:Error|x
+array-len-object-receiver:true,5,0
+array-len-proxy:true,7
+array-len-proxy-trap:true,8,v,v,true
+array-len-nested-proxy:true,9
 ";
 
 fn native_shell() -> (std::ffi::OsString, PathBuf) {

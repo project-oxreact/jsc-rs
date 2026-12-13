@@ -106,16 +106,19 @@ impl ObjectSpace {
     // Only its data branch requests [[GetOwnProperty]] and [[DefineOwnProperty]]
     // on the receiver. Forward these two steps only in the absence of overrides.
     pub(super) fn data_receiver(&self, receiver: Value) -> Result<Value, ObjError> {
-        if self.proxy_slots(receiver)?.is_none() {
-            return Ok(receiver);
-        }
-        let slots = self.live_proxy(receiver)?;
-        for name in ["getOwnPropertyDescriptor", "defineProperty"] {
-            if self.has_property(slots.handler, &name.into())? {
-                return Err(ObjError::ProxyReceiver);
+        let mut receiver = receiver;
+        loop {
+            if self.proxy_slots(receiver)?.is_none() {
+                return Ok(receiver);
             }
+            let slots = self.live_proxy(receiver)?;
+            for name in ["getOwnPropertyDescriptor", "defineProperty"] {
+                if self.has_property(slots.handler, &name.into())? {
+                    return Err(ObjError::ProxyReceiver);
+                }
+            }
+            receiver = slots.target;
         }
-        Ok(slots.target)
     }
 }
 
