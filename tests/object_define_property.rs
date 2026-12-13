@@ -609,7 +609,6 @@ fn get_own_property_names_and_descriptors_keep_order() {
 #[test]
 fn new_descriptor_builtins_reject_accessors_explicitly() {
     for source in [
-        "Object.defineProperties({}, {x: {get: undefined}})",
         "Object.create(null, {x: {set: undefined}})",
         "Object.getOwnPropertyDescriptors(Object.getPrototypeOf({}))",
     ] {

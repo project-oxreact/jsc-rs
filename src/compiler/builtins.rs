@@ -186,6 +186,13 @@ pub(super) enum Host {
     DescriptorCheckGetter,
     DescriptorCheckSetter,
     DefinePropertyFinish(bool),
+    /// `Object.defineProperties` target and property-list validation, the
+    /// per-descriptor record pass, and the deferred definition pass.
+    DefinePropertiesTarget,
+    DefinePropertiesPlan,
+    DefinePropertiesKeyAllowed,
+    DescriptorRecord,
+    DefinePropertiesCommit,
     /// `subarray`, which only the typed arrays have. The other typed array methods
     /// share the names of `Map.set`, `Array.fill`, `Array.copyWithin` and `slice`.
     TypedSubarray,
@@ -1795,6 +1802,37 @@ impl Builtin {
             }
             Host::DefinePropertyFinish(reflect) => {
                 return runtime.define_property_finish(args, reflect, site);
+            }
+            Host::DefinePropertiesTarget => {
+                return runtime.define_properties_target(
+                    argument(args, 0),
+                    argument(args, 1),
+                    site,
+                );
+            }
+            Host::DefinePropertiesPlan => {
+                return runtime.define_properties_plan(argument(args, 0), site);
+            }
+            Host::DefinePropertiesKeyAllowed => {
+                return runtime.define_properties_key_allowed(
+                    argument(args, 0),
+                    argument(args, 1),
+                    argument(args, 2),
+                    site,
+                );
+            }
+            Host::DescriptorRecord => {
+                return runtime.descriptor_record(args, site);
+            }
+            Host::DefinePropertiesCommit => {
+                return runtime
+                    .define_properties_commit(
+                        argument(args, 0),
+                        argument(args, 1),
+                        argument(args, 2),
+                        site,
+                    )
+                    .map(|()| Word::UNDEFINED.into());
             }
             Host::CollectionMethod(method) => {
                 // `get` and `set` of a `WebAssembly.Table`.

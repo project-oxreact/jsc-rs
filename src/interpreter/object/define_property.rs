@@ -142,6 +142,53 @@ fn descriptor_callable(runtime: &Runtime<'_>, value: &R) -> bool {
         || object.callback_info().is_some()
 }
 
+/// Build a descriptor from the interleaved field values and presence flags
+/// emitted by `ToPropertyDescriptor`, in the order enumerable, configurable,
+/// value, writable, get, set.
+fn descriptor_from_args(
+    runtime: &Runtime<'_>,
+    args: &[R],
+    site: Site<'_>,
+) -> Result<Descriptor<Value>, Error> {
+    let present = |value_index: usize| -> bool { args.get(value_index + 1).is_some_and(R::truthy) };
+    let boolean = |value_index: usize| -> TriState {
+        present(value_index).then(|| args[value_index].truthy())
+    };
+    runtime.realm().collect()?;
+    let stored = |value_index: usize| -> Result<Option<Value>, Error> {
+        if !present(value_index) {
+            return Ok(None);
+        }
+        runtime
+            .realm()
+            .store_with(args[value_index].clone(), false)
+            .map(Some)
+    };
+    let enumerable = boolean(0);
+    let configurable = boolean(2);
+    let value = stored(4)?;
+    let writable = boolean(6);
+    let get = stored(8)?;
+    let set = stored(10)?;
+    let realm = runtime.realm();
+    to_property_descriptor(
+        Some(DescriptorFields {
+            value,
+            writable,
+            enumerable,
+            configurable,
+            get,
+            set,
+        }),
+        |value| *value == Value::UNDEFINED,
+        |value| {
+            realm.space.is_callable(*value).unwrap_or(false)
+                || matches!(realm.load(*value), Ok(R::Object(f)) if f.callback_info().is_some())
+        },
+    )
+    .map_err(|error| descriptor_error(runtime, error, site))
+}
+
 impl Runtime<'_> {
     /// Validate the target before the property key or descriptor is touched.
     pub(crate) fn define_property_target(
@@ -241,43 +288,8 @@ impl Runtime<'_> {
             return Err(Error::Property);
         };
         let property = key(argument(args, 1), site)?;
-        let present =
-            |value_index: usize| -> bool { args.get(value_index + 1).is_some_and(R::truthy) };
-        let boolean = |value_index: usize| -> TriState {
-            present(value_index).then(|| args[value_index].truthy())
-        };
-        self.realm().collect()?;
-        let stored = |value_index: usize| -> Result<Option<Value>, Error> {
-            if !present(value_index) {
-                return Ok(None);
-            }
-            self.realm()
-                .store_with(args[value_index].clone(), false)
-                .map(Some)
-        };
-        let enumerable = boolean(2);
-        let configurable = boolean(4);
-        let value = stored(6)?;
-        let writable = boolean(8);
-        let get = stored(10)?;
-        let set = stored(12)?;
-        let realm = self.realm();
-        let descriptor = to_property_descriptor(
-            Some(DescriptorFields {
-                value,
-                writable,
-                enumerable,
-                configurable,
-                get,
-                set,
-            }),
-            |value| *value == Value::UNDEFINED,
-            |value| {
-                realm.space.is_callable(*value).unwrap_or(false)
-                    || matches!(realm.load(*value), Ok(R::Object(f)) if f.callback_info().is_some())
-            },
-        )
-        .map_err(|error| descriptor_error(self, error, site))?;
+        let fields = args.get(2..).unwrap_or_default();
+        let descriptor = descriptor_from_args(self, fields, site)?;
         let forwarded;
         let destination = if object.is_proxy() {
             forwarded = object.proxy_definition_target(property.clone(), &descriptor, reflect)?;
@@ -298,6 +310,227 @@ impl Runtime<'_> {
         } else {
             target.clone()
         })
+    }
+
+    /// Validate the target and property-list argument before any key is read.
+    pub(crate) fn define_properties_target(
+        &self,
+        target: &R,
+        properties: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let proxy = |value: &R| matches!(value, R::Object(object) if object.is_proxy());
+        if proxy(target) || proxy(properties) {
+            return Err(super::proxy::unsupported());
+        }
+        if [target, properties]
+            .iter()
+            .any(|value| matches!(value, R::Object(object) if object.is_typed()))
+        {
+            return Err(self.unsupported(site));
+        }
+        if matches!(target, R::Object(_)) {
+            return Ok(target.clone());
+        }
+        Err(self.throw_type_error("Properties can only be defined on Objects.", site))
+    }
+
+    /// Build the key-list plan for `Object.defineProperties`. An ordinary data
+    /// property list uses the fast shape: the enumerable own string and symbol
+    /// keys are fixed at snapshot time. Objects with indexed storage, own
+    /// accessors or an own `__proto__` use the slower shape: all own keys are
+    /// listed and each is rechecked when its turn arrives. The flag selects
+    /// which rule [`Runtime::define_properties_key_allowed`] applies.
+    pub(crate) fn define_properties_plan(
+        &self,
+        properties: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let realm = self.realm();
+        let space = &realm.space;
+        let (keys, recheck) = match properties {
+            R::Object(object) => {
+                let all = realm.script_keys(
+                    space
+                        .own_keys(object.0.id)
+                        .map_err(|error| fail(self, error, site))?,
+                );
+                let mut enumerable = Vec::new();
+                let mut accessor = false;
+                let mut proto = false;
+                for key in &all {
+                    if *key == PropertyKey::from("__proto__") {
+                        proto = true;
+                    }
+                    let property = space
+                        .get_own_property(object.0.id, key)
+                        .map_err(|error| fail(self, error, site))?;
+                    if property.as_ref().is_some_and(Property::is_accessor) {
+                        accessor = true;
+                    }
+                    if property.is_some_and(|property| property.enumerable()) {
+                        enumerable.push(key.clone());
+                    }
+                }
+                let fast = !object.is_array().map_err(|_| Error::Heap)? && !accessor && !proto;
+                (if fast { enumerable } else { all }, !fast)
+            }
+            R::String(_) | R::Rope(_) => {
+                if properties.string_len().unwrap_or(0) != 0 {
+                    return Err(descriptor_error(self, DescriptorError::NotAnObject, site));
+                }
+                (Vec::new(), true)
+            }
+            R::Scalar(word) if word.is_undefined_or_null() => {
+                return Err(self.throw_type_error(&not_object_message(properties, site), site));
+            }
+            R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => (Vec::new(), true),
+            R::RegExp { .. } => {
+                return Err(Error::Unsupported {
+                    offset: site.offset,
+                    opcode: "op_call",
+                });
+            }
+        };
+        let keys = array_of_keys(self, &keys, site)?;
+        self.array(vec![keys, Word::from_bool(recheck).into()])
+    }
+
+    /// Whether the key is still an enumerable own property when its turn
+    /// arrives. Fast property-list shapes keep the snapshot decision; indexed,
+    /// accessor or `__proto__` shapes recheck.
+    pub(crate) fn define_properties_key_allowed(
+        &self,
+        properties: &R,
+        key: &R,
+        recheck: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        if !recheck.truthy() {
+            return Ok(Word::TRUE.into());
+        }
+        let R::Object(object) = properties else {
+            return Ok(Word::FALSE.into());
+        };
+        let key = key.key().map_err(|_| self.unsupported(site))?;
+        let enumerable = self
+            .realm()
+            .space
+            .get_own_property(object.0.id, &key)
+            .map_err(|error| fail(self, error, site))?
+            .is_some_and(|property| property.enumerable());
+        Ok(Word::from_bool(enumerable).into())
+    }
+
+    /// Convert one descriptor object and return an internal record array. The
+    /// record is only read by [`Runtime::define_properties_commit`], after the
+    /// whole first pass has succeeded.
+    pub(crate) fn descriptor_record(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let descriptor = descriptor_from_args(self, args, site)?;
+        let kind = if descriptor.is_accessor() {
+            2
+        } else if descriptor.is_data() {
+            1
+        } else {
+            0
+        };
+        let realm = self.realm();
+        let space = &realm.space;
+        let result = realm.create(Some(13))?;
+        let R::Object(object) = &result else {
+            unreachable!("array creation yields an object");
+        };
+        let boolean = |value: bool| Value::Scalar(Word::from_bool(value));
+        let optional = |value: Option<bool>| value.map_or(Value::UNDEFINED, boolean);
+        let record = [
+            Value::Scalar(Word::from_u32(kind)),
+            boolean(descriptor.value().is_some()),
+            descriptor.value().cloned().unwrap_or(Value::UNDEFINED),
+            boolean(descriptor.writable_state().is_some()),
+            optional(descriptor.writable_state()),
+            boolean(descriptor.enumerable_state().is_some()),
+            optional(descriptor.enumerable_state()),
+            boolean(descriptor.configurable_state().is_some()),
+            optional(descriptor.configurable_state()),
+            boolean(descriptor.getter().is_some()),
+            descriptor.getter().cloned().unwrap_or(Value::UNDEFINED),
+            boolean(descriptor.setter().is_some()),
+            descriptor.setter().cloned().unwrap_or(Value::UNDEFINED),
+        ];
+        for (index, value) in record.into_iter().enumerate() {
+            space
+                .create_data_property(object.0.id, &PropertyKey::from(index.to_string()), value)
+                .map_err(|error| fail(self, error, site))?;
+        }
+        Ok(result)
+    }
+
+    /// Define every converted descriptor in key order. The first pass has
+    /// already validated all descriptors, so a failure here leaves the
+    /// definitions made before it in place.
+    pub(crate) fn define_properties_commit(
+        &self,
+        target: &R,
+        keys: &R,
+        records: &R,
+        site: Site<'_>,
+    ) -> Result<(), Error> {
+        let R::Object(target) = target else {
+            return Err(Error::Property);
+        };
+        let (R::Object(keys), R::Object(records)) = (keys, records) else {
+            return Err(Error::Property);
+        };
+        let realm = self.realm();
+        let space = &realm.space;
+        let count = space
+            .array_length(keys.0.id)
+            .map_err(|_| Error::Heap)?
+            .ok_or(Error::Heap)?;
+        for index in 0..count {
+            let index_key = PropertyKey::from(index.to_string());
+            let Some(record) = space
+                .get_own_property(records.0.id, &index_key)
+                .map_err(|_| Error::Heap)?
+                .and_then(|property| property.value().copied())
+            else {
+                continue;
+            };
+            let slot = |index: usize| -> Result<Value, Error> {
+                space
+                    .get_own_property(record, &PropertyKey::from(index.to_string()))
+                    .map_err(|_| Error::Heap)?
+                    .and_then(|property| property.value().copied())
+                    .ok_or(Error::Heap)
+            };
+            let flag = |index: usize| -> Result<bool, Error> {
+                slot(index)?
+                    .bits()
+                    .and_then(Word::as_bool)
+                    .ok_or(Error::Heap)
+            };
+            let kind = slot(0)?.bits().and_then(Word::as_u32).ok_or(Error::Heap)?;
+            let value = flag(1)?.then(|| slot(2)).transpose()?;
+            let writable = flag(3)?.then(|| flag(4)).transpose()?;
+            let enumerable = flag(5)?.then(|| flag(6)).transpose()?;
+            let configurable = flag(7)?.then(|| flag(8)).transpose()?;
+            let get = flag(9)?.then(|| slot(10)).transpose()?;
+            let set = flag(11)?.then(|| slot(12)).transpose()?;
+            let descriptor = match kind {
+                0 => Descriptor::generic(enumerable, configurable),
+                1 => Descriptor::data(value, writable, enumerable, configurable),
+                2 => Descriptor::accessor(get, set, enumerable, configurable),
+                _ => return Err(Error::Heap),
+            };
+            let property_value = space
+                .get_own_property(keys.0.id, &index_key)
+                .map_err(|_| Error::Heap)?
+                .and_then(|property| property.value().copied())
+                .ok_or(Error::Heap)?;
+            let property = key(&realm.load(property_value)?, site)?;
+            define_one(self, target.0.id, &property, &descriptor, site, false)?;
+        }
+        Ok(())
     }
 }
 
