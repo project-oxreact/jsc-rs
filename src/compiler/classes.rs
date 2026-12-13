@@ -109,31 +109,7 @@ impl Compiler<'_> {
         // Heritage sees the enclosing private scope. The entire body,
         // including forward references in keys and constructors, sees
         // fresh identities for this evaluation of the class.
-        for element in &class.elements {
-            match &element.kind {
-                ClassElementKind::Field {
-                    key: ClassKey::Private(name),
-                    ..
-                } => {
-                    let identity = self.local()?;
-                    self.emit("op_new_object", &[Register(identity), Unsigned(0)])?;
-                    self.scopes
-                        .last_mut()
-                        .unwrap()
-                        .insert(name.clone(), Entry::local(self.level, identity, false));
-                }
-                ClassElementKind::Method {
-                    key: ClassKey::Private(_),
-                    ..
-                } => {
-                    return Err(Error::Unsupported {
-                        offset: element.span.start.offset,
-                        feature: "private class method",
-                    });
-                }
-                _ => {}
-            }
-        }
+        let brands = self.reserve_private_names(class)?;
         let prototype = self.local()?;
         self.scopes.last_mut().unwrap().insert(
             "class.prototype".into(),
@@ -141,11 +117,12 @@ impl Compiler<'_> {
         );
         // Reserve the initializer before compiling super calls. Its body
         // needs the complete list of computed keys, available only later.
-        let instance_fields = class
-            .elements
-            .iter()
-            .any(|e| !e.is_static && matches!(e.kind, ClassElementKind::Field { .. }))
-            .then(|| self.reserve_function());
+        let instance_fields = (brands.instance.is_some()
+            || class
+                .elements
+                .iter()
+                .any(|e| !e.is_static && matches!(e.kind, ClassElementKind::Field { .. })))
+        .then(|| self.reserve_function());
         let constructor = class
             .elements
             .iter()
@@ -166,6 +143,9 @@ impl Compiler<'_> {
             _ => self.constant(RuntimeValue::text(name.unwrap_or_default()))?,
         };
         let function = self.class_function(p, constructor, index, class_name)?;
+        if let Some(brand) = brands.constructor {
+            self.mov(brand, function)?;
+        }
         self.scopes.last_mut().unwrap().insert(
             "class.constructor".into(),
             Entry::local(self.level, function, false),
@@ -189,10 +169,6 @@ impl Compiler<'_> {
         let mut instance = Vec::new();
         let mut statics = Vec::new();
         for element in &class.elements {
-            let unsupported = |feature| Error::Unsupported {
-                offset: element.span.start.offset,
-                feature,
-            };
             let (key, id, kind) = match &element.kind {
                 ClassElementKind::Constructor(_) => continue,
                 ClassElementKind::Method {
@@ -201,9 +177,20 @@ impl Compiler<'_> {
                     function,
                 } => (key, *function, *kind),
                 ClassElementKind::Method {
-                    key: ClassKey::Private(_),
-                    ..
-                } => return Err(unsupported("private class method")),
+                    key: ClassKey::Private(name),
+                    kind,
+                    function,
+                } => {
+                    let index = self.direct_function(p, *function, None, depth)?;
+                    let value = if *kind == MethodKind::Ordinary {
+                        let label = self.constant(RuntimeValue::text(name))?;
+                        self.class_function(p, Some(*function), index, label)?
+                    } else {
+                        self.function_value(index, false)?
+                    };
+                    self.initialize_private_method(name, *kind, value)?;
+                    continue;
+                }
                 ClassElementKind::Field { key, initializer } => {
                     if let ClassKey::Public(computed @ ObjectKey::Computed(id)) = key {
                         let reg = self.literal_key(p, computed, depth)?;
@@ -266,11 +253,11 @@ impl Compiler<'_> {
             } else {
                 FieldSite::Base(constructor.map(|id| p.function(id).span.end.offset))
             };
-            self.compile_initializers(p, index, &instance, site, depth)?;
+            self.compile_initializers(p, index, &instance, site, brands.instance.is_some(), depth)?;
         }
         if !statics.is_empty() {
             let index = self.reserve_function();
-            self.compile_initializers(p, index, &statics, FieldSite::Static(offset), depth)?;
+            self.compile_initializers(p, index, &statics, FieldSite::Static(offset), false, depth)?;
             self.emit_call_with_receiver(
                 Callee::Function(index),
                 &[],
@@ -569,6 +556,7 @@ impl Compiler<'_> {
         index: usize,
         initializers: &[Initializer<'_>],
         site: FieldSite,
+        install_brand: bool,
         depth: u16,
     ) -> Result<()> {
         let mut child = Compiler::new(
@@ -584,6 +572,13 @@ impl Compiler<'_> {
         child.field_initializer = true;
         child.emit("op_enter", &[])?;
         let receiver = child.snapshot(FIRST_ARGUMENT as i32 - 1)?;
+        if install_brand {
+            let brand = child.identifier("class.brand", 0)?;
+            child.emit(
+                "op_set_private_brand",
+                &[Register(receiver), Register(brand)],
+            )?;
+        }
         let home = match site {
             FieldSite::Static(_) => "class.constructor",
             _ => "class.prototype",

@@ -35,8 +35,8 @@
 //! and accessors. Derived constructors forward new.target and initialize this
 //! on a successful super call. Field keys are evaluated during definition.
 //! Static fields and blocks run in source order. Super operations use the
-//! defining home object. Native subclassing and private methods remain unsupported.
-//! Private data fields use per-evaluation identities and own-receiver brand checks.
+//! defining home object. Native subclassing remains unsupported. Private
+//! methods and accessors share a class brand, data fields have individual slots.
 //! Only ordinary instanceof is supported, without custom Symbol.hasInstance.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!
@@ -80,6 +80,7 @@ mod methods;
 mod object_builtins;
 mod object_enumerable;
 mod object_spread;
+mod private;
 mod properties;
 mod regex_literal;
 mod shell;
@@ -931,12 +932,7 @@ impl<'a> Compiler<'a> {
             ExprKind::PrivateIn { name, object } => {
                 let base = self.expr(p, *object, next)?;
                 let key = self.identifier(name, offset)?;
-                let dst = self.local()?;
-                self.emit(
-                    "op_has_private_name",
-                    &[Register(dst), Register(base), Register(key)],
-                )?;
-                Ok(dst)
+                self.has_private(name, base, key)
             }
             ExprKind::OptionalChain(inner) => self.optional_chain(p, *inner, next, false),
             ExprKind::Unary {

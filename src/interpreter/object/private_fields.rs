@@ -3,13 +3,17 @@
 // from WebKit Source/JavaScriptCore/runtime/ErrorInstance.cpp. See
 // ../WEBKIT-LICENSES and ../COPYING.LIB.
 //! Private names are opaque heap identities held in class lexical slots.
-//! Private operations never coerce keys or consult prototypes or accessors.
+//! Private slots never coerce keys or consult the prototype chain.
+//! A method brand occupies a single traced slot with an undefined payload.
+//! The compiler resolves methods and accessor pairs in the class scope.
 
 use super::*;
 use crate::interpreter::{FieldSite, SourceText, in_error_message, trim_in_whitespace};
 use crate::property::DefineError;
 
 pub(in crate::interpreter) enum PrivateAccess {
+    InstallBrand,
+    CheckBrand,
     Has,
     Get,
     Set(R),
@@ -34,6 +38,8 @@ impl Realm {
             append_location(&mut message, source, offset);
             throw(message)
         };
+        // Preserve the spelling in the pinned ExceptionHelpers.cpp.
+        const INVALID_BRAND: &str = "Cannot access private method or acessor";
         let R::Object(object) = base else {
             if matches!(access, PrivateAccess::Has) {
                 return throw(in_error_message(&base, &[], None)?);
@@ -41,6 +47,7 @@ impl Realm {
             let message = match base.as_scalar() {
                 Some(w) if w.is_null() => "null is not an object",
                 Some(w) if w.is_undefined() => "undefined is not an object",
+                _ if matches!(access, PrivateAccess::CheckBrand) => INVALID_BRAND,
                 _ => "Cannot access invalid private field",
             };
             return invalid(message);
@@ -49,7 +56,24 @@ impl Realm {
         let identity = name.object()?.identity();
         let define = matches!(access, PrivateAccess::Define(_));
         match access {
-            PrivateAccess::Has | PrivateAccess::Get => {
+            PrivateAccess::InstallBrand => {
+                match self
+                    .space
+                    .put_private_field(owner, identity, Value::UNDEFINED, true)
+                {
+                    Ok(()) => Ok(Word::UNDEFINED.into()),
+                    Err(ObjError::TypeError(_)) => {
+                        invalid("Cannot install same private methods on object more than once")
+                    }
+                    Err(ObjError::Define(DefineError::NotExtensible)) => throw(
+                        "Attempting to define private method on object that is not extensible."
+                            .encode_utf16()
+                            .collect(),
+                    ),
+                    Err(_) => Err(Error::Heap),
+                }
+            }
+            PrivateAccess::Has | PrivateAccess::Get | PrivateAccess::CheckBrand => {
                 let value = self
                     .space
                     .private_field(owner, identity)
@@ -59,6 +83,7 @@ impl Realm {
                 }
                 match value {
                     Some(value) => self.load(value),
+                    None if matches!(access, PrivateAccess::CheckBrand) => invalid(INVALID_BRAND),
                     None => invalid("Cannot access invalid private field"),
                 }
             }

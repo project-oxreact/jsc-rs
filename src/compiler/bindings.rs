@@ -32,6 +32,7 @@ pub(super) struct Entry {
     captured: bool,
     captured_ready: Option<i32>,
     private_function: bool,
+    pub(super) private_member: Option<private::PrivateMember>,
     parameter: bool,
     // Deferred constant for a local store compiled before its initializer.
     skip_rhs: Option<i32>,
@@ -61,6 +62,7 @@ impl Entry {
             captured: false,
             captured_ready: None,
             private_function: false,
+            private_member: None,
             parameter: false,
             skip_rhs: None,
         }
@@ -90,6 +92,7 @@ impl Entry {
             captured: false,
             captured_ready: None,
             private_function: false,
+            private_member: None,
             parameter: false,
             skip_rhs: None,
         }
@@ -109,6 +112,7 @@ impl Entry {
             captured: false,
             captured_ready: None,
             private_function: false,
+            private_member: None,
             parameter: false,
             skip_rhs: None,
         }
@@ -383,6 +387,8 @@ impl Compiler<'_> {
                 }
             }
             slots.sort_unstable();
+            // Several private names can reference the same class brand.
+            slots.dedup();
         }
         for entry in scope.into_values() {
             if let Some(reg) = entry.skip_rhs {
@@ -392,7 +398,7 @@ impl Compiler<'_> {
         }
     }
 
-    fn scope_index(&self, name: &str) -> Option<usize> {
+    pub(super) fn scope_index(&self, name: &str) -> Option<usize> {
         // Ordinary functions install their own arguments binding. Arrows
         // use the nearest surrounding binding, including explicit shadows.
         self.scopes.iter().rposition(|s| s.contains_key(name))
@@ -564,7 +570,7 @@ impl Compiler<'_> {
 enum Target<'a> {
     Name(&'a str, usize),
     Member((i32, i32)),
-    Private((i32, i32), (usize, usize)),
+    Private(&'a str, (i32, i32), (usize, usize)),
     Super(classes::SuperReference),
 }
 
@@ -580,9 +586,10 @@ impl Compiler<'_> {
                 self.super_reference(p, property, offset, depth)?,
             )),
             ExprKind::Member {
-                property: parser::Property::Private(_),
+                property: parser::Property::Private(name),
                 ..
             } => Ok(Target::Private(
+                name,
                 self.member(p, id, depth)?,
                 (offset, e.span.end.offset),
             )),
@@ -640,7 +647,7 @@ impl Compiler<'_> {
         match target {
             Target::Name(name, offset) => self.identifier(name, offset),
             Target::Member(pair) => self.get_member(pair),
-            Target::Private(pair, span) => self.get_private(pair, span),
+            Target::Private(name, pair, span) => self.get_private(name, pair, span),
             Target::Super(reference) => self.read_super(reference),
         }
     }
@@ -648,10 +655,7 @@ impl Compiler<'_> {
     fn write_target(&mut self, target: Target<'_>, value: i32) -> Result<()> {
         match target {
             Target::Member(pair) => self.set_member(pair, value, false),
-            Target::Private((base, key), span) => {
-                self.expression_spans.insert(self.out.position(), span);
-                self.put_private(base, key, value, interpreter::PRIVATE_SET)
-            }
+            Target::Private(name, pair, span) => self.set_private(name, pair, span, value),
             Target::Super(reference) => self.write_super(reference, value),
             Target::Name(name, offset) => match self.binding(name) {
                 Some(Binding::Local {
@@ -742,8 +746,8 @@ impl Compiler<'_> {
         if op == AssignOp::Assign {
             let rhs = self.assignment_rhs(p, target, value, depth)?;
             let target = match target {
-                Target::Private(pair, (start, _)) => {
-                    Target::Private(pair, (start, p.expr(value).span.end.offset))
+                Target::Private(name, pair, (start, _)) => {
+                    Target::Private(name, pair, (start, p.expr(value).span.end.offset))
                 }
                 other => other,
             };

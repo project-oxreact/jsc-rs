@@ -35,6 +35,22 @@ fn shell_collection_preserves_live_objects_and_shadowing() {
 }
 
 #[test]
+fn private_method_brands_and_callbacks_survive_collection() {
+    let out = run("function make(n){
+          class C { #m(){return ++n} static has(o){return #m in o}
+             static #s(){return n} static get value(){return this.#s()}
+             ref(){return this.#m} }
+          return new C
+        }
+        let a=make(40),b=make(5),m=a.ref(); fullGC();
+        print(a.constructor.has(a),a.constructor.has(b),m===a.ref(),m());
+        gc(); print(a.ref()(),a.constructor.value,b.ref()())");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"true false true 41\n42 42 6\n");
+    assert!(out.stderr.is_empty());
+}
+
+#[test]
 fn private_fields_retain_closures_across_collection() {
     let out = run("function make(n){return ()=>++n}
         class C {

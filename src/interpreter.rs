@@ -854,7 +854,17 @@ where
                     let result = realm.instance_of(&read(1)?, &read(2)?, offset, text, budget)?;
                     self.write(reg(0)?, Word::from_bool(result).into())?;
                 }
-                "get_private_name" | "has_private_name" | "put_private_name" => {
+                "set_private_brand" | "check_private_brand" => {
+                    use object::PrivateAccess;
+                    let access = if op == "set_private_brand" {
+                        PrivateAccess::InstallBrand
+                    } else {
+                        PrivateAccess::CheckBrand
+                    };
+                    realm.private_access(read(0)?, read(1)?, access, inst.offset(), source)?;
+                }
+                "get_private_name" | "has_private_name" | "put_private_name"
+                | "has_private_brand" => {
                     use object::PrivateAccess;
                     let offset = inst.offset();
                     if op == "put_private_name" {
@@ -865,7 +875,7 @@ where
                         };
                         realm.private_access(read(0)?, read(1)?, access, offset, source)?;
                     } else {
-                        let access = if op == "has_private_name" {
+                        let access = if matches!(op, "has_private_name" | "has_private_brand") {
                             PrivateAccess::Has
                         } else {
                             PrivateAccess::Get
@@ -1131,6 +1141,7 @@ where
                             Word::from_bool(!a.as_scalar().is_some_and(Word::is_undefined_or_null))
                                 .into()
                         }
+                        "is_object" => Word::from_bool(matches!(a, RuntimeValue::Object(_))).into(),
                         "is_boolean" => {
                             Word::from_bool(a.as_scalar().is_some_and(Word::is_boolean)).into()
                         }

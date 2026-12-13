@@ -134,7 +134,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "private-method-invalidate-compiled-with-constant-symbol.js",
-        Fails("Unsupported private class method"),
+        Passes,
     ),
     (
         "put-private-name-invalidate-compiled-with-constant-symbol.js",
@@ -259,7 +259,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "private-method-polymorphic-with-constant-symbol.js",
-        Fails("Unsupported private class method"),
+        Fails("Invalid or unsupported binding count"),
     ),
     ("symbol-instanceof.js", Passes),
     (

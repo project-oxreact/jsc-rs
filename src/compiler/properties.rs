@@ -82,30 +82,14 @@ impl Compiler<'_> {
 
     pub(super) fn read_member(&mut self, p: &Program, id: ExprId, pair: (i32, i32)) -> Result<i32> {
         let expr = p.expr(id);
-        if matches!(
-            expr.kind,
-            ExprKind::Member {
-                property: Property::Private(_),
-                ..
-            }
-        ) {
-            return self.get_private(pair, (expr.span.start.offset, expr.span.end.offset));
+        if let ExprKind::Member {
+            property: Property::Private(name),
+            ..
+        } = &expr.kind
+        {
+            return self.get_private(name, pair, (expr.span.start.offset, expr.span.end.offset));
         }
         self.get_member(pair)
-    }
-
-    pub(super) fn get_private(
-        &mut self,
-        (base, key): (i32, i32),
-        span: (usize, usize),
-    ) -> Result<i32> {
-        let dst = self.local()?;
-        self.expression_spans.insert(self.out.position(), span);
-        self.emit(
-            "op_get_private_name",
-            &[Register(dst), Register(base), Register(key), Unsigned(0)],
-        )?;
-        Ok(dst)
     }
 
     pub(super) fn put_private(&mut self, base: i32, key: i32, value: i32, kind: u32) -> Result<()> {

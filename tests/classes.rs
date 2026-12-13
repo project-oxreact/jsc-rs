@@ -869,6 +869,152 @@ fn class_accessors() {
     }
 }
 
+const PRIVATE_METHODS: &[(&str, &str)] = &[
+    (
+        "class C {
+           before=[#m in this,this.#m(1)]; #x=2;
+           constructor(v=this.#m(3)){this.v=v}
+           #m(x,y=4){return x+y}
+           ref(){return this.#m}
+           static has(o){return #m in o}
+         }
+         let a=new C,b=new C,m=a.ref();
+         print(a.before.join(),a.v,m===b.ref(),m.name,m.length,Object.hasOwn(m,'prototype'));
+         print(C.has(a),C.has(C),C.has(C.prototype),C.has(Object.create(a)),C.has({...a}));
+         print(Reflect.ownKeys(a).join(),Reflect.ownKeys(C.prototype).join());
+         try{new m}catch(e){print(e.name)}",
+        "true,5 7 true #m 1 false\ntrue false false false false\nbefore,v constructor,ref\nTypeError",
+    ),
+    (
+        "class A { #m(){return this} read(){return this.#m}
+           direct(){return this.#m()===this && (this.#m)()===this}
+           static check(o){return #m in o}
+           static call(o){return o?.#m?.()}
+         }
+         class B extends A {#m(){return 8} run(){return this.#m()} static here(o){return #m in o}}
+         let a=new A,b=new B,m=b.read();
+         print(m()===undefined,m.call(a)===a,A.call(b)===b,b.direct(),b.run(),A.call(null));
+         print(A.check(b),B.here(a),m===a.read(),B.here(b))",
+        "true true true true 8 undefined\ntrue false true true",
+    ),
+    (
+        "class A {
+           static {print(this.#s()===this,#s in A)}
+           static f=this.#s; static #s(){return this}
+           static has(o){return #s in o}
+           static call(){return this.#s()}
+           static own(){return A.#s()}
+         }
+         class B extends A {}
+         print(A.f.name,A.call()===A,B.own()===A,A.has(B),B.has(A),A.has(new A));
+         try{B.call()}catch(e){print(e.name,e.message)}
+         try{A.has(1)}catch(e){print(e.name,e.message)}",
+        "true true\n#s true true false true false\nTypeError Cannot access static private method or accessor\nTypeError Cannot access static private method or accessor of a non-Object",
+    ),
+    (
+        "let list=[];
+         for(let i=0;i<3;i++){
+           let C=class {
+             #m(){return i} static #s(){return i+10}
+             static test(o){return #m in o && #s in o.constructor}
+             static read(o){return o.#m}
+             static {this.closure=()=>this.#s()}
+             escape(){return ()=>this.#m()}
+           };
+           list.push(new C)
+         }
+         let a=list[0],b=list[1],c=list[2],A=a.constructor,B=b.constructor;
+         print(a.escape()(),b.escape()(),c.escape()(),A.closure(),B.closure());
+         print(A.test(a),A.test(b),A.read(a)===B.read(b));
+         try{A.read(b)}catch(e){print(e.name,e.message)}",
+        "0 1 2 10 11\ntrue false false\nTypeError Cannot access private method or acessor (evaluating 'o.#m')",
+    ),
+    (
+        "let n=0;class C {
+           #m(){} static run(o){
+             for(let f of [()=>o.#m(++n),()=>o.#m = ++n,()=>o.#m&&=++n,()=>#m in o])
+               try{f()}catch(e){print(e.name,e.message)}
+             print(n)
+           }
+         } C.run({}); C.run(null); C.run(new C)",
+        "TypeError Cannot access private method or acessor (evaluating 'o.#m')\n\
+         TypeError Cannot access private method or acessor (evaluating 'o.#m = ++n')\n\
+         TypeError Cannot access private method or acessor (evaluating 'o.#m')\n1\n\
+         TypeError null is not an object (evaluating 'o.#m')\n\
+         TypeError null is not an object (evaluating 'o.#m = ++n')\n\
+         TypeError null is not an object (evaluating 'o.#m')\nTypeError null is not an Object.\n2\n\
+         TypeError Trying to access an undefined private setter\nTypeError Trying to access an undefined private setter\n5",
+    ),
+    (
+        "class B {constructor(o){return o}}
+         let count=0;
+         class C extends B {
+           x=++count; #m(){return this}
+           static has(o){return #m in o}
+           static run(o){return o.#m()}
+         }
+         let a={},b=Object.freeze({}); new C(a);
+         for(let o of [a,b])try{new C(o)}catch(e){print(e.name,e.message)}
+         print(C.has(a),C.has(b),C.run(a)===a,count)",
+        "TypeError Cannot install same private methods on object more than once (evaluating 'super(...args)')\n\
+         TypeError Attempting to define private method on object that is not extensible.\ntrue false true 1",
+    ),
+    (
+        "class A {get x(){return this.n} set x(v){this.n=v} static f(){return this.n}}
+         class B extends A {
+           n=2; static n=42;
+           #m(v){super.x+=v; return ()=>super.x}
+           static #s(){return super.f()}
+           static f(){return this.#s()}
+           run(){return this.#m(...[3])}
+         }
+         let b=new B,read=b.run(); print(b.n,read(),B.f())",
+        "5 5 42",
+    ),
+    (
+        "let log='';
+         class C {
+           n=2; check=#p in this;
+           set #p(v){log+='s';this.n=v}
+           get #p(){log+='g';return this.n}
+           run(){print(this.check,this.#p++,this.#p+=3,this.#p,log)}
+           static {this.#x=9;print(#x in this,this.#x)}
+           static get #x(){return this.x}
+           static set #x(v){this.x=v}
+         } new C().run()",
+        "true 9\ntrue 2 6 6 gsgsg",
+    ),
+    (
+        "class A {
+           get #x(){return 1} set #y(v){}
+           static run(o){for(let f of [()=>o.#x=3,()=>o.#y])try{f()}catch(e){print(e.name,e.message)}}
+           static nested(){return class {set #x(v){} read(){return this.#x}}}
+         }
+         A.run(new A); A.run({});
+         let B=A.nested(); try{new B().read()}catch(e){print(e.message)}",
+        "TypeError Trying to access an undefined private setter\nTypeError Trying to access an undefined private getter\n\
+         TypeError Cannot access private method or acessor (evaluating 'o.#x=3')\n\
+         TypeError Cannot access private method or acessor (evaluating 'o.#y')\nTrying to access an undefined private getter",
+    ),
+    (
+        "class Outer {
+           #m(){return 7}
+           static nested(){return class {read(o){return o.#m()} #other(){return 1}}}
+           static #make(){return class {v=6}}
+           static derived(){return class extends this.#make(){#make(){}}}
+         }
+         let Inner=Outer.nested(),D=Outer.derived();print(new Inner().read(new Outer),new D().v)",
+        "7 6",
+    ),
+];
+
+#[test]
+fn private_methods_and_accessors() {
+    for &(source, expected) in PRIVATE_METHODS {
+        assert_eq!(output(source), expected, "{source}");
+    }
+}
+
 const PRIVATE_FIELDS: &[(&str, &str)] = &[
     (
         "class C {
@@ -1038,6 +1184,11 @@ const PRIVATE_FIELDS: &[(&str, &str)] = &[
 ];
 
 const INVALID_PRIVATE_FIELDS: &[&str] = &[
+    "class C {#m(){} static #m(){}}",
+    "class C {#m(){} get #m(){}}",
+    "class C {#m(){} #m}",
+    "class C {#m(){} f(){delete this.#m}}",
+    "class C {static get #x(){} set #x(v){}}",
     "class C {#x; #x}",
     "class C {static #x; #x}",
     "class C {#constructor}",
@@ -1162,12 +1313,6 @@ fn unsupported_class_features() {
             "let C=class extends Array{}",
             "class heritage from a native constructor",
         ),
-        ("class C { #f(){} }", "private class method"),
-        ("class C { get #x(){} }", "private class method"),
-        ("class C { static set #x(v){} }", "private class method"),
-        ("class C { m(){this.#f()} #f(){} }", "private class method"),
-        ("class C { static #f(){} }", "private class method"),
-        ("class C { set #x(v){} }", "private class method"),
     ] {
         assert!(
             matches!(
@@ -1247,6 +1392,7 @@ fn native_classes() {
         .chain(STATIC_BLOCKS)
         .chain(ACCESSORS)
         .chain(PRIVATE_FIELDS)
+        .chain(PRIVATE_METHODS)
     {
         compare(source);
     }
