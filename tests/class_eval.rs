@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: BSD-3-Clause
+use jsc_rs::compiler;
+use std::process::Command;
+
+const CASES: &[(&str, &str)] = &[
+    (
+        "class C { #v=3; f(){return eval('this.#v')} } print(new C().f())",
+        "3",
+    ),
+    (
+        "function make(v){class C{get #n(){return this.#x}set #n(n){this.#x=n} #inc(){return ++this.#x} read(){return eval(\"o=>{o.#n+=2;return [#x in o,o.#inc(),o.#n].join()}\")} #x=v}return new C}let a=make(1),b=make(8),read=a.read();gc();print(read(a));try{read(b)}catch(e){print(e.name)}",
+        "true,4,4\nTypeError",
+    ),
+    (
+        "class A{#x=1;#y=3;run(){let a=this;return eval(\"(class { value(){return eval('this.#x+a.#y')} #x=20 })\")}}let B=new A().run();gc();print(new B().value())",
+        "23",
+    ),
+    (
+        "class C{static #m(){return this} static run(){return ()=>eval(\"eval('this.#m()')\")}}let f=C.run();gc();print(f()===C)",
+        "true",
+    ),
+    (
+        "class C{#x=5;test(){let s='this.#x';for(let f of [()=>eval(\"print(1);if(false)this.#y\"),()=>eval('delete this.#x'),()=>eval('var arguments'),()=>(0,eval)(s),()=>Function('return '+s),()=>eval.call(null,s),()=>eval('super.#x')])try{f()}catch(e){print(e.name)}return function(o){return eval('o.#x')}}}let c=new C;print(c.test()(c))",
+        "SyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\n5",
+    ),
+    (
+        "class C{#x;run(){try{eval(\"this.#y\")}catch(e){print(e.message)}try{eval(\"delete this.#x\")}catch(e){print(e.message)}}}new C().run()",
+        "Cannot reference undeclared private names: \"#y\"\nCannot delete private field #x.",
+    ),
+];
+
+fn script(source: &str) -> compiler::Script {
+    compiler::compile(&source.encode_utf16().collect::<Vec<_>>())
+        .unwrap_or_else(|e| panic!("{source}\n{e:?}"))
+}
+
+fn output(source: &str) -> String {
+    let mut lines = vec![];
+    script(source)
+        .execute_value_with_output(100_000, |args| {
+            lines.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .unwrap_or_else(|e| panic!("{source}\n{lines:?} {e:?}"));
+    lines.join("\n")
+}
+
+#[test]
+fn class_eval() {
+    for &(source, expected) in CASES {
+        assert_eq!(output(source), expected, "{source}");
+    }
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and timeout"]
+fn native_class_eval() {
+    for &(source, expected) in CASES {
+        compare(source, expected);
+    }
+}
+
+fn compare(source: &str, expected: &str) {
+    let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+    let result = Command::new("timeout")
+        .arg("20s")
+        .arg(&native)
+        .args(["-e", source])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success() && result.stderr.is_empty(),
+        "{source}\n{result:?}"
+    );
+    assert_eq!(output(source), expected, "{source}");
+    assert_eq!(
+        expected,
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .trim_end_matches('\n'),
+        "{source}"
+    );
+}
+
+fn stress(name: &str) -> String {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
+            .join("JSTests/stress");
+    eprintln!("{name}");
+    std::fs::read_to_string(root.join(format!("{name}.js"))).unwrap()
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_SOURCE"]
+fn native_class_eval_stress() {
+    compare(&stress("private-names-available-on-direct-eval"), "");
+}
+
+#[test]
+fn evaluated_closure_shares_the_instruction_budget() {
+    let code = script(
+        "class C{#x=0;run(){return eval('()=>{for(let i=0;i<12;i++)this.#x++}')}}new C().run()()",
+    );
+    assert!(matches!(
+        code.execute_value_with_output(300, |_| {}),
+        Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+    ));
+    code.execute_value_with_output(100_000, |_| {}).unwrap();
+}

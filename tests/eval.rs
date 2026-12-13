@@ -264,10 +264,6 @@ fn dynamic_execution_limits() {
         ("eval(' '.repeat(17000))", "eval source limit"),
         ("Function(' '.repeat(17000))", "eval source limit"),
         ("eval('('.repeat(70)+'1'+')'.repeat(70))", "eval syntax"),
-        (
-            "class C { #v=3; f(){return eval('this.#v')} } new C().f()",
-            "eval syntax",
-        ),
     ] {
         assert!(
             matches!(script(source).execute_value(100_000),Err(Error::Unsupported{opcode,..}) if opcode==expected),

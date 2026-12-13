@@ -140,7 +140,7 @@ impl Context {
             DynamicGoal::Function(end) => parser::parse_dynamic_function(source, *end)
                 .map(|(tree, id)| (tree, Goal::Function(id))),
             DynamicGoal::Load(_) | DynamicGoal::Script => {
-                parser::parse_script(source, false, false, false).map(|tree| (tree, Goal::Load))
+                parser::parse(source).map(|tree| (tree, Goal::Load))
             }
             DynamicGoal::Eval => {
                 // Arrows inherit the nearest ordinary function's super
@@ -154,7 +154,23 @@ impl Context {
                         scope.contains_key("super.home") || scope.contains_key("new.target")
                     })
                     .is_some_and(|scope| scope.contains_key("super.home"));
-                parser::parse_script(source, self.strict, new_target, super_property)
+                let context = if super_property {
+                    parser::Context::Method
+                } else if new_target {
+                    parser::Context::Function
+                } else {
+                    parser::Context::Script
+                };
+                // Only expose spellings to the parser. Lowering resolves each
+                // use to the nearest captured field, method or accessor slot.
+                let private_names = self
+                    .scopes
+                    .iter()
+                    .flat_map(|scope| scope.keys())
+                    .filter(|name| name.starts_with('#'))
+                    .map(String::as_str)
+                    .collect();
+                parser::parse_script(source, self.strict, context, private_names)
                     .map(|tree| (tree, Goal::Eval))
             }
         }
@@ -164,9 +180,7 @@ impl Context {
                 .iter()
                 .any(|scope| scope.contains_key("class.prototype"));
             if parser::unsupported_dynamic_syntax(source, &err)
-                || (class_scope
-                    && (err.message.starts_with("private name ")
-                        || err.message.starts_with("super ")))
+                || (class_scope && err.message.starts_with("super "))
             {
                 return VmError::Unsupported {
                     offset,

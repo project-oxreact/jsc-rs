@@ -365,17 +365,14 @@ impl Parser<'_> {
                 _ => argument,
             };
             if op == UnaryOp::Delete
-                && matches!(
-                    self.program.expr(target).kind,
-                    ExprKind::Member {
-                        property: Property::Private(_),
-                        ..
-                    }
-                )
+                && let ExprKind::Member {
+                    property: Property::Private(name),
+                    ..
+                } = &self.program.expr(target).kind
             {
                 return Err(ParseError {
                     span: self.span_since(start),
-                    message: "cannot delete a private member".into(),
+                    message: format!("Cannot delete private field {name}."),
                 });
             }
             if op == UnaryOp::Delete

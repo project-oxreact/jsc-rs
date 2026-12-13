@@ -69,25 +69,33 @@ impl std::error::Error for ParseError {}
 /// assert!(matches!(program.stmt(program.body[0]).kind, StmtKind::Declaration(_)));
 /// ```
 pub fn parse(source: &[u16]) -> Result<Program, ParseError> {
-    parse_script(source, false, false, false)
+    parse_script(source, false, Context::Script, HashSet::new())
 }
 
 /// Direct eval inherits strictness before the first token is lexed.
 pub(crate) fn parse_script(
     source: &[u16],
     inherited_strict: bool,
-    new_target: bool,
-    super_property: bool,
+    context: Context,
+    private_names: HashSet<&str>,
 ) -> Result<Program, ParseError> {
-    let mut parser = script_parser(source, inherited_strict, new_target);
-    if super_property {
-        parser.context = Context::Method;
+    let mut parser = script_parser(source, inherited_strict, context != Context::Script);
+    parser.context = context;
+    if !private_names.is_empty() {
+        // Collect references left unresolved by classes in the eval source.
+        // This outer scope predates the caller's function boundary, so it
+        // cannot itself make super legal inside an ordinary function.
+        parser.private_scopes.push(class::PrivateScope::default());
+        parser.scopes[0].enclosing_classes = 1;
     }
     parser.program.body = parser.statement_list()?;
     if parser.token.kind != TokenKind::Eof {
         return Err(parser.error("unexpected closing brace"));
     }
     parser.cover.finish()?;
+    if let Some(scope) = parser.private_scopes.pop() {
+        scope.check_inherited(&private_names)?;
+    }
     parser.finish_hoists(None, &[]);
     Ok(parser.program)
 }
@@ -226,7 +234,7 @@ struct Scope {
 
 // Arrows capture the nearest non-arrow super and new.target bindings.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Context {
+pub(crate) enum Context {
     Script,
     Function,
     Method,

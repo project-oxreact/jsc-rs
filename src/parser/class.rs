@@ -21,7 +21,23 @@ pub(super) struct PrivateScope {
     uses: Vec<(String, Span)>,
 }
 
+fn undeclared(name: &str, span: Span) -> ParseError {
+    ParseError {
+        span,
+        message: format!("Cannot reference undeclared private names: \"{name}\""),
+    }
+}
+
 impl PrivateScope {
+    pub(super) fn check_inherited(self, names: &HashSet<&str>) -> Parsed<()> {
+        for (name, span) in self.uses {
+            if !names.contains(name.as_str()) {
+                return Err(undeclared(&name, span));
+            }
+        }
+        Ok(())
+    }
+
     fn declare(&mut self, name: &str, kind: MethodKind, is_static: bool, span: Span) -> Parsed<()> {
         if name == "#constructor" {
             return Err(ParseError {
@@ -71,10 +87,7 @@ impl Parser<'_> {
             unreachable!()
         };
         let Some(scope) = self.private_scopes.last_mut() else {
-            return Err(ParseError {
-                span,
-                message: format!("private name '{name}' outside a class"),
-            });
+            return Err(undeclared(&name, span));
         };
         scope.uses.push((name.clone(), span));
         Ok(name)
@@ -91,10 +104,7 @@ impl Parser<'_> {
             if let Some(outer) = self.private_scopes.last_mut() {
                 outer.uses.push((name, span));
             } else {
-                return Err(ParseError {
-                    span,
-                    message: format!("undeclared private name '{name}'"),
-                });
+                return Err(undeclared(&name, span));
             }
         }
         Ok(())
