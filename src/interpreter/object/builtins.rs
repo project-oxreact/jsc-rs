@@ -597,9 +597,6 @@ impl Runtime<'_> {
                     .clone()
                     .any(|object| bare && object.is_wasm_cell())
             }
-            ObjectMethod::SetPrototypeOf => {
-                proto_args.clone().any(|object| object.has_wasm_prototype())
-            }
             // The lists of own properties of the namespace and of the
             // prototypes are shorter than the engine's.
             ObjectMethod::GetOwnPropertyNames

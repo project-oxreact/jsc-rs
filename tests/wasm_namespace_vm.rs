@@ -139,7 +139,6 @@ const REFUSED: &[&str] = &[
     r#"t('Object.keys', function(){ return Object.keys(WebAssembly).join() });"#,
     #[cfg(not(feature = "system-icu"))]
     r#"t('cs date', function(){ var m = new WebAssembly.Module(B); return WebAssembly.Module.customSections(m, new Date(0)).length });"#,
-    r#"t('Instance.prototype.exports', function(){ return WebAssembly.Instance.prototype.exports });"#,
     r#"t('Namespace Tag', function(){ return typeof WebAssembly.Tag });"#,
     r#"t('Namespace Exception', function(){ return typeof WebAssembly.Exception });"#,
     r#"t('f assign', function(){ var f = WebAssembly.Module.imports; WebAssembly.Module.imports = function(){ return 'x' }; var r = WebAssembly.Module.imports(); WebAssembly.Module.imports = f; return r });"#,

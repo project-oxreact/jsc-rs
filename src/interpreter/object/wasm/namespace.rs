@@ -108,6 +108,8 @@ pub(crate) enum WasmFunction {
     /// The checks of the setter that come before the value is converted,
     /// which only the frame of the setter runs.
     GlobalSetCheck,
+    /// The `get exports` accessor of `WebAssembly.Instance.prototype`.
+    InstanceExports,
 }
 
 impl WasmFunction {
@@ -120,7 +122,8 @@ impl WasmFunction {
             | Self::MemoryToResizableBuffer
             | Self::TableLength
             | Self::GlobalValueOf
-            | Self::GlobalGetValue => 0,
+            | Self::GlobalGetValue
+            | Self::InstanceExports => 0,
             _ => 1,
         }
     }
@@ -130,7 +133,11 @@ impl WasmFunction {
     pub(crate) fn is_accessor(self) -> bool {
         matches!(
             self,
-            Self::MemoryBuffer | Self::TableLength | Self::GlobalGetValue | Self::GlobalSetValue
+            Self::MemoryBuffer
+                | Self::TableLength
+                | Self::GlobalGetValue
+                | Self::GlobalSetValue
+                | Self::InstanceExports
         )
     }
 
@@ -158,6 +165,7 @@ impl WasmFunction {
             Self::GlobalValueOf => "valueOf",
             Self::GlobalGetValue => "get value",
             Self::GlobalSetValue | Self::GlobalSetCheck => "set value",
+            Self::InstanceExports => "get exports",
         }
     }
 
@@ -197,21 +205,6 @@ const ABSENT: [&str; 6] = [
     "Suspending",
     "SuspendError",
 ];
-
-/// What the prototype of each constructor has beyond what this engine
-/// installs: the names its instances answer themselves.
-fn prototype_members(kind: Prototype) -> &'static [&'static str] {
-    match kind {
-        Prototype::Instance => &["exports"],
-    }
-}
-
-/// A prototype object of the constructors that have members this engine
-/// answers on the objects themselves.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::interpreter::object) enum Prototype {
-    Instance,
-}
 
 /// The objects every global with the namespace keeps: the prototype each kind
 /// of cell has.
@@ -297,9 +290,8 @@ impl Realm {
         self.wasm.insert(namespace, Slot::Namespace);
 
         // A prototype object holds its members, then `constructor` and the
-        // tag of what it makes, in the engine's order; `kind` says which Slot
-        // answers for the members this engine does not install.
-        let prototype = |constructor: Value, tag: &str, kind: Option<Prototype>, object: Value| {
+        // tag of what it makes, in the engine's order.
+        let prototype = |constructor: Value, tag: &str, object: Value| {
             space.define_own_property(
                 constructor,
                 &"prototype".into(),
@@ -307,9 +299,6 @@ impl Realm {
             )?;
             define(object, "constructor", constructor, false)?;
             self.define_tag(object, tag)?;
-            if let Some(kind) = kind {
-                self.wasm.insert(object, Slot::Prototype(kind));
-            }
             Ok::<_, ObjError>(object)
         };
         // An accessor property of a prototype: function objects for the
@@ -356,16 +345,17 @@ impl Realm {
         let module_prototype = prototype(
             module,
             "WebAssembly.Module",
-            None,
             space.new_object(Some(roots.object))?,
         )?;
         let instance = function(WasmFunction::Instance)?;
-        let instance_prototype = prototype(
-            instance,
-            "WebAssembly.Instance",
-            Some(Prototype::Instance),
-            space.new_object(Some(roots.object))?,
+        let instance_object = space.new_object(Some(roots.object))?;
+        accessor(
+            instance_object,
+            "exports",
+            function(WasmFunction::InstanceExports)?,
+            None,
         )?;
+        let instance_prototype = prototype(instance, "WebAssembly.Instance", instance_object)?;
         let memory = function(WasmFunction::Memory)?;
         let memory_object = space.new_object(Some(roots.object))?;
         define(
@@ -386,7 +376,7 @@ impl Realm {
         ] {
             define(memory_object, kind.name(), function(kind)?, true)?;
         }
-        let memory_prototype = prototype(memory, "WebAssembly.Memory", None, memory_object)?;
+        let memory_prototype = prototype(memory, "WebAssembly.Memory", memory_object)?;
         let table = function(WasmFunction::Table)?;
         let table_object = space.new_object(Some(roots.object))?;
         accessor(
@@ -402,7 +392,7 @@ impl Realm {
         ] {
             define(table_object, kind.name(), function(kind)?, true)?;
         }
-        let table_prototype = prototype(table, "WebAssembly.Table", None, table_object)?;
+        let table_prototype = prototype(table, "WebAssembly.Table", table_object)?;
         let global = function(WasmFunction::Global)?;
         let global_object = space.new_object(Some(roots.object))?;
         define(
@@ -414,7 +404,7 @@ impl Realm {
         let getter = function(WasmFunction::GlobalGetValue)?;
         let setter = function(WasmFunction::GlobalSetValue)?;
         accessor(global_object, "value", getter, Some(setter))?;
-        let global_prototype = prototype(global, "WebAssembly.Global", None, global_object)?;
+        let global_prototype = prototype(global, "WebAssembly.Global", global_object)?;
 
         // The order of the engine's own listing.
         let wasm_error = |index: usize| roots.error_constructors[ERROR_NAMES.len() + index];
@@ -529,11 +519,7 @@ impl ObjectRef {
     /// names the engine has there and this engine does not model are
     /// refused, unless the script defined a property of that name.
     pub(super) fn wasm_modelled_read(&self, slot: &Slot, name: &str) -> Result<bool, Error> {
-        let listed = match slot {
-            Slot::Namespace => ABSENT.contains(&name),
-            Slot::Prototype(kind) => prototype_members(*kind).contains(&name),
-            _ => false,
-        };
+        let listed = matches!(slot, Slot::Namespace) && ABSENT.contains(&name);
         if !listed || self.wasm_is_own(&PropertyKey::from(name))? {
             return Ok(false);
         }
@@ -542,17 +528,13 @@ impl ObjectRef {
 
     /// The names listed above, for `in`.
     pub(super) fn wasm_modelled_has(slot: &Slot, name: &str) -> bool {
-        match slot {
-            Slot::Namespace => ABSENT.contains(&name),
-            Slot::Prototype(kind) => prototype_members(*kind).contains(&name),
-            _ => false,
-        }
+        matches!(slot, Slot::Namespace) && ABSENT.contains(&name)
     }
 
-    /// Whether this is the namespace or a prototype whose list of own
-    /// properties is shorter here than in the engine.
+    /// Whether this is the namespace, whose list of own properties is
+    /// shorter here than in the engine.
     pub(crate) fn wasm_is_partial(&self) -> bool {
-        matches!(self.wasm_slot(), Some(Slot::Namespace | Slot::Prototype(_)))
+        matches!(self.wasm_slot(), Some(Slot::Namespace))
     }
 }
 
@@ -637,6 +619,7 @@ impl Runtime<'_> {
             | WasmFunction::GlobalSetCheck => {
                 self.wasm_global_function(function, this, args, construct, site)?
             }
+            WasmFunction::InstanceExports => self.wasm_instance_function(this, construct, site)?,
         };
         if let (Some(prototype), R::Object(cell)) = (derived, &value) {
             let realm = self.realm();

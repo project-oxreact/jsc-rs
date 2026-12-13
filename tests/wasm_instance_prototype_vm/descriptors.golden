@@ -1,0 +1,8 @@
+exports,constructor,Symbol(Symbol.toStringTag)
+exports
+exports,constructor
+exports v:undefined w:undefined e:true c:true get:get exports/0
+constructor v:function w:true e:false c:true
+v:string w:false e:false c:true
+function get exports 0 v:number w:false e:false c:true v:string w:false e:false c:true length,name false
+false true false

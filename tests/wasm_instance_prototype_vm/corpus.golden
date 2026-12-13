@@ -1,0 +1,56 @@
+call apply => true
+extracted => function
+extracted plain call !! TypeError: expected |this| value to be an instance of WebAssembly.Instance
+bind => true
+bad receivers => TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError
+bad message => expected |this| value to be an instance of WebAssembly.Instance
+own override => mine:function
+own override accessor => accfunction
+own assign => object
+own assign strict !! TypeError: Attempted to assign to readonly property.
+own define then delete => function
+proto override => pe:function
+proto delete => undefined:object
+proto data => dv
+proto setter => w
+subclass => function:true:true
+subclass plain => 7:true
+subclass fields => f17
+reflect construct => hi:7:true:true
+reflect construct null proto => true:object
+setPrototypeOf null => undefined:function
+setPrototypeOf obj => pe:function
+setPrototypeOf back => function
+create !! TypeError: expected |this| value to be an instance of WebAssembly.Instance
+create from instance !! TypeError: expected |this| value to be an instance of WebAssembly.Instance
+reflect get receiver => function
+reflect get bad receiver !! TypeError: expected |this| value to be an instance of WebAssembly.Instance
+reflect get no receiver !! TypeError: expected |this| value to be an instance of WebAssembly.Instance
+reflect set => false
+reflect set plain receiver => false:
+reflect set no receiver => false
+reflect has => true:true:true
+own keys => constructor,exports,Symbol(Symbol.toStringTag)
+descriptors => function,,true,true,get exports,0,length,name,undefined
+getter name length desc => get exports,false,false,true,0,false,false,true
+new getter !! TypeError: function is not a constructor (evaluating 'new iget()')
+getter define !! TypeError: expected |this| value to be an instance of WebAssembly.Instance
+getter define ok => function
+getter define setter => ok
+proto chain => true:true:true
+tag => [object WebAssembly.Instance]:[object WebAssembly.Instance]:[object WebAssembly.Instance]:[object WebAssembly.Instance]
+tag proto override => [object Z]
+exports object => true,,seven,true
+exports after gc => 7
+exports many => 240
+for in => exports
+keys => 0:exports
+foreign get => true:true:true:true
+foreign identity => true:false:true
+foreign errors => true,false,false,true
+foreign implicit error => true:false
+foreign fn realm => true:true
+foreign class => true:7
+foreign reflect construct => true:7
+foreign borrowed => TypeError
+instance of other module => false:false

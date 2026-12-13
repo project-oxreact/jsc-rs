@@ -325,10 +325,9 @@ impl Realm {
             // null and undefined, have no enumerable keys in this VM.
             return Ok(Word::UNDEFINED.into());
         };
-        // A WebAssembly object's prototype defines virtual members that this
-        // enumerator cannot name. Typed array indices are virtual too, and
-        // are emitted from the view length instead of being materialized.
-        if object.is_proxy() || object.wasm_enumerates_prototype() {
+        // Proxies still require trap-aware key enumeration. Typed array
+        // indices are emitted from the view length below.
+        if object.is_proxy() {
             return Err(Error::Unsupported {
                 offset,
                 opcode: "op_get_property_enumerator",

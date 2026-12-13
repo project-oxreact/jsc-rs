@@ -287,9 +287,9 @@ mod table;
 mod tests;
 
 pub(in crate::interpreter) use deferred::DeferredWasm;
+use namespace::CellKind;
 pub(in crate::interpreter::object) use namespace::Roots;
 pub(crate) use namespace::WasmFunction;
-use namespace::{CellKind, Prototype};
 
 use super::typed::{MAX_BUFFER_BYTES, SHARED_NAMES, Slot as TypedSlot};
 use super::*;
@@ -323,9 +323,6 @@ const NOT_A_BUFFER: &str = "first argument must be an ArrayBufferView or an Arra
 pub(super) enum Slot {
     /// The `WebAssembly` object of a global.
     Namespace,
-    /// The prototype of the constructor of a kind of cell whose own members
-    /// this engine answers on the cells.
-    Prototype(Prototype),
     /// The `exports` object of an instance.
     Exports,
     Module(Rc<ModuleData>),
@@ -504,11 +501,7 @@ impl WasmStore {
                     }
                     Slot::Memory(memory) => freed += memory.reserved,
                     Slot::Table(table) => freed += table.reserved,
-                    Slot::Namespace
-                    | Slot::Prototype(_)
-                    | Slot::Exports
-                    | Slot::Function(_)
-                    | Slot::Global(_) => {}
+                    Slot::Namespace | Slot::Exports | Slot::Function(_) | Slot::Global(_) => {}
                 }
             }
             live
@@ -702,9 +695,11 @@ impl Realm {
 const NOT_A_MEMORY: &str =
     "WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value";
 
-/// What the members of `WebAssembly.Global.prototype` throw for a receiver
-/// that is no global, in the engine's words.
+/// What the members of `WebAssembly.Global.prototype` and the getter of
+/// `WebAssembly.Instance.prototype` throw for a receiver that is no such
+/// object, in the engine's words.
 const NOT_A_GLOBAL: &str = "expected |this| value to be an instance of WebAssembly.Global";
+const NOT_AN_INSTANCE: &str = "expected |this| value to be an instance of WebAssembly.Instance";
 
 /// The members of `Object.prototype` that converting an object to a primitive
 /// looks for.
@@ -754,13 +749,6 @@ impl ObjectRef {
         matches!(self.wasm_slot(), Some(Slot::Function(_)))
     }
 
-    /// Whether this is a WebAssembly object whose prototype in the engine
-    /// has members this one lacks: an instance, whose `exports` the prototype
-    /// defines.
-    pub(crate) fn has_wasm_prototype(&self) -> bool {
-        matches!(self.wasm_slot(), Some(Slot::Instance(_)))
-    }
-
     /// Whether this is a `WebAssembly.Memory`.
     pub(crate) fn is_wasm_memory(&self) -> bool {
         matches!(self.wasm_slot(), Some(Slot::Memory(_)))
@@ -799,7 +787,7 @@ impl ObjectRef {
             return Ok(None);
         };
         let name = String::from_utf16(key).ok();
-        if matches!(slot, Slot::Namespace | Slot::Prototype(_)) {
+        if matches!(slot, Slot::Namespace) {
             let Some(name) = name.as_deref() else {
                 return Ok(None);
             };
@@ -824,15 +812,7 @@ impl ObjectRef {
             }
             return Err(unsupported_read());
         }
-        Ok(match (&slot, name.as_deref()) {
-            (Slot::Instance(_), Some("exports")) => Some(
-                self.0
-                    .realm
-                    .held_at(self.0.id, EDGE_EXPORTS)?
-                    .ok_or(Error::Heap)?,
-            ),
-            _ => None,
-        })
+        Ok(None)
     }
 
     /// The `buffer` of a memory: one object until the memory grows, then a
@@ -863,9 +843,7 @@ impl ObjectRef {
             Slot::Memory(_) | Slot::Table(_) | Slot::Global(_) => {
                 (self.wasm_shared_name(name) && !is_conversion_name(name)).then_some(true)
             }
-            Slot::Namespace | Slot::Prototype(_) => {
-                Self::wasm_modelled_has(&slot, name).then_some(true)
-            }
+            Slot::Namespace => Self::wasm_modelled_has(&slot, name).then_some(true),
             _ => None,
         }
     }
@@ -878,7 +856,7 @@ impl ObjectRef {
             Slot::Memory(_) => "[object WebAssembly.Memory]".to_owned(),
             Slot::Global(_) => "[object WebAssembly.Global]".to_owned(),
             Slot::Table(_) => "[object WebAssembly.Table]".to_owned(),
-            Slot::Namespace | Slot::Prototype(_) | Slot::Exports => return None,
+            Slot::Namespace | Slot::Exports => return None,
             Slot::Function(function) => {
                 format!("function {}() {{\n    [native code]\n}}", function.index)
             }
@@ -902,17 +880,6 @@ impl ObjectRef {
     /// Whether this is a `WebAssembly.Global`.
     pub(crate) fn is_wasm_global(&self) -> bool {
         matches!(self.wasm_slot(), Some(Slot::Global(_)))
-    }
-
-    /// Whether `for (k in object)` would list members of the object's
-    /// prototype that this engine does not model. The namespace's prototype
-    /// is the ordinary object prototype, so its enumerable members are
-    /// already represented.
-    pub(crate) fn wasm_enumerates_prototype(&self) -> bool {
-        matches!(
-            self.wasm_slot(),
-            Some(Slot::Instance(_) | Slot::Prototype(_))
-        )
     }
 
     /// `ToPrimitive` of a `WebAssembly.Global`: the value its `valueOf`
@@ -1832,6 +1799,26 @@ impl Runtime<'_> {
             }
             _ => realm.global_js(receiver, &data),
         }
+    }
+
+    /// `get exports` of `WebAssembly.Instance.prototype`.
+    pub(crate) fn wasm_instance_function(
+        &self,
+        this: &R,
+        construct: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.wasm_not_constructor(construct, site)?;
+        let Some(receiver) = this
+            .object()
+            .ok()
+            .filter(|object| matches!(object.wasm_slot(), Some(Slot::Instance(_))))
+        else {
+            return Err(self.throw_type_error(NOT_AN_INSTANCE, site));
+        };
+        self.realm()
+            .held_at(receiver.0.id, EDGE_EXPORTS)?
+            .ok_or(Error::Heap)
     }
 
     /// A failure of a conversion as the exception the engine throws.

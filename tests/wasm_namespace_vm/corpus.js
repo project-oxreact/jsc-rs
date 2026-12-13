@@ -93,3 +93,4 @@ t('table get', function(){ var e = E(), tb = new WebAssembly.Table({ element: 'a
 t('Reflect.construct nt', function(){ var y = Reflect.construct(WebAssembly.Module, [B], Object); return Object.getPrototypeOf(y)===Object.prototype });
 t('Table.prototype.length', function(){ return WebAssembly.Table.prototype.length });
 t('Global.prototype.value', function(){ return WebAssembly.Global.prototype.value });
+t('Instance.prototype.exports', function(){ return WebAssembly.Instance.prototype.exports });
