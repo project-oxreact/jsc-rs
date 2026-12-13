@@ -4,7 +4,7 @@
 //! Iterator builtins run in ordinary strict VM frames. Only internal
 //! slots are host operations. Property lookups and calls can run script.
 use super::*;
-use crate::interpreter::{IteratorBuiltin, IteratorOp};
+use crate::interpreter::{IteratorBuiltin, IteratorOp, ReflectMethod};
 
 impl Compiler<'_> {
     fn helper_op(&mut self, op: IteratorOp, args: &[i32]) -> Result<i32> {
@@ -52,6 +52,9 @@ impl Compiler<'_> {
             }
             Map | Filter | FlatMap | Take | Drop => self.create_helper(method, this, first)?,
             HelperNext | HelperReturn => self.resume_helper(this, method == HelperReturn)?,
+            Getter { tag: true } => self.constant(RuntimeValue::text("Iterator"))?,
+            Getter { tag: false } => self.helper_op(Constructor, &[])?,
+            Setter { tag } => self.set_iterator_property(this, first, tag)?,
             Construct => {
                 let ctor = self.helper_op(Constructor, &[])?;
                 let derived = self.out.new_label();
@@ -67,23 +70,27 @@ impl Compiler<'_> {
             }
             From => {
                 let (iter, next) = self.flattenable(first, false)?;
-                let ctor = self.helper_op(Constructor, &[])?;
-                let test = self.local()?;
-                let scratch = self.local()?;
-                self.emit(
-                    "op_instanceof",
-                    &[
-                        Register(test),
-                        Register(iter),
-                        Register(ctor),
-                        Register(scratch),
-                        Unsigned(0),
-                        Unsigned(0),
-                    ],
-                )?;
+                // OrdinaryHasInstance uses the intrinsic prototype even if
+                // Iterator or its Symbol.hasInstance method was replaced.
+                let proto = self.helper_op(Prototype, &[])?;
+                let cursor = self.snapshot(iter)?;
+                let walk = self.out.new_label();
                 let wrap = self.out.new_label();
+                self.out.bind(walk)?;
+                let parent = self.emit_call(
+                    Callee::Host(Host::Reflect(ReflectMethod::GetPrototypeOf)),
+                    &[cursor],
+                    (0, 0),
+                    false,
+                )?;
+                self.mov(cursor, parent)?;
                 self.out
-                    .branch(opcode("op_jfalse"), &[Register(test)], wrap)?;
+                    .branch(opcode("op_jundefined_or_null"), &[Register(cursor)], wrap)?;
+                self.out.branch(
+                    opcode("op_jnstricteq"),
+                    &[Register(cursor), Register(proto)],
+                    walk,
+                )?;
                 self.emit("op_ret", &[Register(iter)])?;
                 self.out.bind(wrap)?;
                 self.helper_op(Wrap, &[iter, next])?
@@ -425,5 +432,81 @@ impl Compiler<'_> {
         let result = self.helper_result(regs.item, false)?;
         self.helper_op(Suspend, &[owner])?;
         self.emit("op_ret", &[Register(result)])
+    }
+}
+impl Compiler<'_> {
+    // The two inherited setters ignore properties above the receiver.
+    // Check the own descriptor before choosing Set or CreateDataProperty.
+    fn set_iterator_property(&mut self, receiver: i32, value: i32, tag: bool) -> Result<i32> {
+        let object = self.conversion_test("op_is_object", receiver)?;
+        let valid = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(object)], valid)?;
+        self.iterator_error(
+            "SetterThatIgnoresPrototypeProperties expected |this| to be an object.",
+            (0, 0),
+        )?;
+        self.out.bind(valid)?;
+        let proto = self.helper_op(IteratorOp::Prototype, &[])?;
+        let allowed = self.out.new_label();
+        self.out.branch(
+            opcode("op_jnstricteq"),
+            &[Register(receiver), Register(proto)],
+            allowed,
+        )?;
+        self.iterator_error(
+            "SetterThatIgnoresPrototypeProperties was called on a home object.",
+            (0, 0),
+        )?;
+        self.out.bind(allowed)?;
+        let key = if tag {
+            self.emit_call(
+                Callee::Host(Host::WellKnownSymbol(interpreter::WellKnown::ToStringTag)),
+                &[],
+                (0, 0),
+                false,
+            )?
+        } else {
+            self.constant(RuntimeValue::text("constructor"))?
+        };
+        let own = self.emit_call(
+            Callee::Host(Host::Reflect(ReflectMethod::GetOwnPropertyDescriptor)),
+            &[receiver, key],
+            (0, 0),
+            false,
+        )?;
+        let create = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(own)], create)?;
+        self.set_member((receiver, key), value, false)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(create)?;
+        let desc = self.local()?;
+        self.emit("op_new_object", &[Register(desc), Unsigned(0)])?;
+        let yes = self.constant(Word::TRUE)?;
+        for (name, v) in [
+            ("value", value),
+            ("writable", yes),
+            ("enumerable", yes),
+            ("configurable", yes),
+        ] {
+            let field = self.constant(RuntimeValue::text(name))?;
+            self.set_member((desc, field), v, true)?;
+        }
+        let defined = self.emit_call(
+            Callee::Host(Host::Reflect(ReflectMethod::DefineProperty)),
+            &[receiver, key, desc],
+            (0, 0),
+            false,
+        )?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(defined)], done)?;
+        self.iterator_error(
+            "Attempting to define property on object that is not extensible.",
+            (0, 0),
+        )?;
+        self.out.bind(done)?;
+        self.constant(Word::UNDEFINED)
     }
 }

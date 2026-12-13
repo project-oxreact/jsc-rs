@@ -837,6 +837,7 @@ fn own_descriptor(
                         *id != Value::UNDEFINED
                             && !callbacks.contains_key(id)
                             && !realm.collection_functions.borrow().contains_key(id)
+                            && !realm.is_iterator_accessor(*id)
                     }) {
                         return Err(Error::Unsupported {
                             offset: site.offset,

@@ -23,11 +23,14 @@ pub(crate) enum IteratorBuiltin {
     Drop,
     HelperNext,
     HelperReturn,
+    Getter { tag: bool },
+    Setter { tag: bool },
 }
 impl IteratorBuiltin {
     pub(crate) fn length(self) -> u32 {
         match self {
-            Self::FlatMap
+            Self::Setter { .. }
+            | Self::FlatMap
             | Self::Map
             | Self::Filter
             | Self::Take
@@ -46,6 +49,7 @@ impl IteratorBuiltin {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IteratorOp {
     Constructor,
+    Prototype,
     Instance,
     Flattenable { reject_strings: bool },
     Inner,
@@ -126,6 +130,32 @@ impl Slot {
 }
 
 impl Realm {
+    pub(super) fn is_iterator_accessor(&self, id: Value) -> bool {
+        matches!(
+            self.host_constructors.borrow().get(&id),
+            Some(HostConstructor::Builtin(BuiltinFrame::Iterator(
+                IteratorBuiltin::Getter { .. } | IteratorBuiltin::Setter { .. }
+            )))
+        )
+    }
+
+    // This is used only after an ordinary lookup missed. Walk the
+    // concrete links without invoking any proxy traps a second time.
+    pub(super) fn inherits_iterator(&self, id: Value) -> Result<bool, Error> {
+        let globals = self.globals.roots.borrow();
+        let mut link = Some(id);
+        while let Some(current) = link {
+            if globals.iter().any(|g| g.iterator_prototype == current) {
+                return Ok(true);
+            }
+            link = self
+                .space
+                .get_prototype_of(current)
+                .map_err(|_| Error::Heap)?;
+        }
+        Ok(false)
+    }
+
     pub(super) fn install_iterator(
         self: &Rc<Self>,
         global: Value,
@@ -147,31 +177,10 @@ impl Realm {
         };
         define(global, "Iterator", constructor, true)?;
         define(constructor, "prototype", proto, false)?;
-        for (owner, name, method) in [
-            (constructor, "from", From),
-            (wrapper, "next", WrapperNext),
-            (wrapper, "return", WrapperReturn),
-            (proto, "toArray", ToArray),
-            (proto, "forEach", ForEach),
-            (proto, "reduce", Reduce),
-            (proto, "some", SomeMatch),
-            (proto, "every", Every),
-            (proto, "find", Find),
-            (proto, "map", Map),
-            (proto, "filter", Filter),
-            (proto, "flatMap", FlatMap),
-            (proto, "take", Take),
-            (proto, "drop", Drop),
-            (helper, "next", HelperNext),
-            (helper, "return", HelperReturn),
-        ] {
-            let f = self.dynamic_intrinsic(
-                function,
-                name,
-                HostConstructor::Builtin(BuiltinFrame::Iterator(method)),
-            )?;
-            define(owner, name, f, true)?;
-        }
+        let identity = self
+            .space
+            .get(proto, &self.well_known_key(WellKnown::Iterator)?, proto)?;
+        self.name_intrinsic(identity, function, "[Symbol.iterator]", 0.)?;
         for (key, value) in [
             (PropertyKey::from("constructor"), constructor),
             (
@@ -188,7 +197,7 @@ impl Realm {
                     let receiver = call.this;
                     if receiver == call.captures[0] {
                         return Err(ObjError::TypeError(
-                            "Cannot set property on Iterator.prototype",
+                            "SetterThatIgnoresPrototypeProperties was called on a home object.",
                         ));
                     }
                     let v = call.args.first().copied().unwrap_or(Value::UNDEFINED);
@@ -204,11 +213,53 @@ impl Realm {
                 }),
                 vec![proto],
             )?;
+            // ObjectSpace handles inherited property reads and writes.
+            // Extracted accessors are first-class calls, which may in
+            // turn run a user setter or proxy trap in a VM frame.
+            let tag = value != constructor;
+            let name = if tag { "" } else { "constructor" };
+            for (id, prefix, method) in [(get, "get", Getter { tag }), (set, "set", Setter { tag })]
+            {
+                self.name_intrinsic(
+                    id,
+                    function,
+                    &format!("{prefix} {name}"),
+                    f64::from(method.length()),
+                )?;
+                self.host_constructors
+                    .borrow_mut()
+                    .insert(id, HostConstructor::Builtin(BuiltinFrame::Iterator(method)));
+            }
             self.space.define_own_property(
                 proto,
                 &key,
                 &Descriptor::accessor(Some(get), Some(set), Some(false), Some(true)),
             )?;
+        }
+        for (owner, name, method) in [
+            (constructor, "from", From),
+            (wrapper, "next", WrapperNext),
+            (wrapper, "return", WrapperReturn),
+            (proto, "toArray", ToArray),
+            (proto, "forEach", ForEach),
+            (proto, "some", SomeMatch),
+            (proto, "every", Every),
+            (proto, "find", Find),
+            (proto, "reduce", Reduce),
+            (proto, "map", Map),
+            (proto, "filter", Filter),
+            (proto, "take", Take),
+            (proto, "drop", Drop),
+            (proto, "flatMap", FlatMap),
+            (helper, "next", HelperNext),
+            (helper, "return", HelperReturn),
+        ] {
+            let f = self.dynamic_intrinsic(
+                function,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::Iterator(method)),
+            )?;
+            define(owner, name, f, true)?;
         }
         Ok(Roots {
             constructor,
@@ -245,6 +296,7 @@ impl Runtime<'_> {
         let realm = self.realm();
         let roots = realm.prototypes()?;
         match op {
+            Prototype => realm.load(roots.iterator_prototype),
             Constructor => realm.load(roots.iterator.constructor),
             Instance => {
                 let proto = args[0]
@@ -343,10 +395,21 @@ impl Runtime<'_> {
                     .object()
                     .ok()
                     .and_then(|o| realm.iterator_slots.borrow().get(&o.identity()).cloned());
-                match slot.as_deref().map(RefCell::borrow).as_deref(){
-                    Some(Slot::Wrapper{iterator,next})=>realm.load(if op==WrappedIterator{*iterator}else{*next}),
-                    _=>Err(self.throw_type_error("%WrapForValidIteratorPrototype%.next requires that |this| be a WrapForValidIteratorPrototype object",site))
-                }
+                let value = slot.and_then(|slot| match *slot.borrow() {
+                    Slot::Wrapper { iterator, next } => Some(if op == WrappedIterator {
+                        iterator
+                    } else {
+                        next
+                    }),
+                    _ => None,
+                });
+                let Some(value) = value else {
+                    return Err(self.throw_type_error(
+                        "%WrapForValidIteratorPrototype%.next requires that |this| be a WrapForValidIteratorPrototype object",
+                        site,
+                    ));
+                };
+                realm.load(value)
             }
         }
     }
@@ -429,5 +492,33 @@ impl Slot {
             }
             _ => unreachable!(),
         })
+    }
+}
+impl ObjectRef {
+    // These optional proposals are outside the synchronous helper set.
+    // In particular, treating iterator.join as Array.prototype.join can
+    // silently return an empty string without advancing the iterator.
+    pub(super) fn check_iterator_proposal(&self, key: &[u16]) -> Result<(), Error> {
+        if !(3..=8).contains(&key.len()) {
+            return Ok(());
+        }
+        let realm = &self.0.realm;
+        let named = |name: &str| key.iter().copied().eq(name.encode_utf16());
+        let reserved = if ["join", "includes", "chunks", "windows"]
+            .into_iter()
+            .any(named)
+        {
+            realm.inherits_iterator(self.identity())?
+        } else {
+            ["concat", "zip", "zipKeyed"].into_iter().any(named)
+                && self.host_constructor() == Some(HostConstructor::Iterator)
+        };
+        if reserved && !self.has(PropertyKey::string(key))? {
+            return Err(Error::Unsupported {
+                offset: 0,
+                opcode: "iterator proposal",
+            });
+        }
+        Ok(())
     }
 }

@@ -575,6 +575,7 @@ impl ObjectRef {
             })?;
         if value == Value::UNDEFINED {
             self.check_buffer_prototype(key)?;
+            self.check_iterator_proposal(key)?;
         }
         realm.load(value)
     }

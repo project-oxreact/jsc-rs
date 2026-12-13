@@ -51,6 +51,30 @@ fn check(cases: &[(&str, &str)], live: bool) {
 }
 const FROM: &[(&str, &str)] = &[
     (
+        "let x=[2].values();delete Iterator.prototype.map;try{x.map(v=>v)}catch(e){print(e instanceof TypeError)}x.map=()=>4;print(x.map());x.join=()=>3;print(x.join())",
+        "true\n4\n3",
+    ),
+    (
+        "let p=Iterator.prototype;let d=Object.getOwnPropertyDescriptor(p,'constructor');let a=new Proxy({},{getOwnPropertyDescriptor(t,k){print('get',k)},defineProperty(t,k,v){print('define',k,v.value,v.enumerable);return true}});d.set.call(a,7);let w=Iterator.from({next(){return {done:true}}});print(Object.prototype.toString.call(w));",
+        "get constructor\ndefine constructor 7 true\n[object Iterator]",
+    ),
+    (
+        "let p=Iterator.prototype; print(p[Symbol.iterator].name,p[Symbol.iterator].length);let a=[1].values();for(let k of ['constructor',Symbol.toStringTag]){let d=Object.getOwnPropertyDescriptor(p,k);print(d.get.length,d.set.length,d.get.call({})===p[k]);try{d.set.call(p,2)}catch(e){print(e instanceof TypeError)}d.set.call(a,42);print(a[k],Object.getOwnPropertyDescriptor(a,k).enumerable)}",
+        "[Symbol.iterator] 0\n0 1 true\ntrue\n42 true\n0 1 true\ntrue\n42 true",
+    ),
+    (
+        "let d=Object.getOwnPropertyDescriptor(Iterator.prototype,'constructor');for(let x of [1,Object.preventExtensions({}),{set constructor(v){throw v}}])try{d.set.call(x,4)}catch(e){print(e===4||e instanceof TypeError)};let o=Object.create(Iterator.prototype);o.constructor=5;print(o.constructor,o instanceof Iterator);",
+        "true\ntrue\ntrue\n5 true",
+    ),
+    (
+        "let I=Iterator;let p=I.prototype;let f=I.from;let x=new Proxy({get next(){print('next');return ()=>({done:true})}},{getPrototypeOf(){print('proto');return p}});Iterator=1;print(f(x)===x,p.constructor===I,Iterator);",
+        "next\nproto\ntrue true 1",
+    ),
+    (
+        "let mapped;for(let i=0;i<2;i++)mapped=new Array(20).fill(0).values().map((_,c)=>c).toArray();print(mapped.length,mapped.every((x,i)=>x===i))",
+        "20 true",
+    ),
+    (
         "print(typeof Iterator,Iterator.length,Iterator.from.name,Iterator.from.length,Iterator.prototype.constructor===Iterator);try{new Iterator()}catch(e){print(e instanceof TypeError)} class I extends Iterator{} let i=new I(); print(i instanceof Iterator,i[Symbol.iterator]()===i,Iterator.from(i)===i);",
         "function 0 from 1 true\ntrue\ntrue true true",
     ),
@@ -234,5 +258,20 @@ fn opt_in_baseline_preserves_suspensions_and_limits() {
             Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
         ));
         assert!((1..12).contains(&observed), "{observed}");
+    }
+}
+#[test]
+fn unsupported_proposals_do_not_fall_through_to_array_methods() {
+    for source in [
+        "[1].values().join()",
+        "[1].values().includes(1)",
+        "Iterator.prototype.windows",
+        "Iterator.zip",
+    ] {
+        let result = script(source).execute_value_with_output(2000, |_| {});
+        assert!(
+            matches!(result, Err(jsc_rs::interpreter::Error::Unsupported { .. })),
+            "{source} {result:?}"
+        );
     }
 }

@@ -217,10 +217,6 @@ impl Realm {
         let function = self
             .space
             .new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
-        self.space.set_prototype_of(function, Some(parent))?;
-        let label = self
-            .store(R::text(name))
-            .map_err(|_| ObjError::NotAnObject)?;
         let length = match kind {
             HostConstructor::Builtin(frame) => f64::from(frame.length()),
             HostConstructor::TypedArray(Some(_)) => 3.0,
@@ -231,6 +227,22 @@ impl Realm {
             | HostConstructor::CreateGlobalObject => 0.0,
             _ => 1.0,
         };
+        self.name_intrinsic(function, parent, name, length)?;
+        self.host_constructors.borrow_mut().insert(function, kind);
+        Ok(function)
+    }
+
+    pub(super) fn name_intrinsic(
+        self: &Rc<Self>,
+        function: Value,
+        parent: Value,
+        name: &str,
+        length: f64,
+    ) -> Result<(), ObjError> {
+        self.space.set_prototype_of(function, Some(parent))?;
+        let label = self
+            .store(R::text(name))
+            .map_err(|_| ObjError::NotAnObject)?;
         for (key, value) in [("length", Value::number(length)), ("name", label)] {
             self.space.define_own_property(
                 function,
@@ -238,8 +250,7 @@ impl Realm {
                 &Descriptor::data(Some(value), Some(false), Some(false), Some(true)),
             )?;
         }
-        self.host_constructors.borrow_mut().insert(function, kind);
-        Ok(function)
+        Ok(())
     }
 
     pub(super) fn install_species(

@@ -222,9 +222,15 @@ impl Runtime<'_> {
             Some(PrototypeKind::Object) => self.realm.prototypes()?.object,
             Some(PrototypeKind::Array) if receiver.is_array() => self.realm.prototypes()?.array,
             _ => {
-                return space
+                let found = space
                     .has_property(start, &key)
-                    .map_err(|error| self.fail(error, site));
+                    .map_err(|error| self.fail(error, site))?;
+                // A deleted iterator method must not dispatch to an
+                // unrelated virtual Array method with the same name.
+                return Ok(found
+                    || (home == Some(PrototypeKind::Array)
+                        && matches!(receiver, R::Object(_))
+                        && self.realm.inherits_iterator(start)?));
             }
         };
         let mut cursor = Some(start);

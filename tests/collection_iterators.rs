@@ -178,6 +178,12 @@ fn helpers_drain_the_remainder_of_a_set_iterator() {
 }
 
 #[test]
+fn helpers_consume_collection_iterators() {
+    let source = "new Set([1,2]).values().map((v,i)=>v+i).toArray().join()";
+    assert_eq!(eval(source).unwrap().to_string(), "1,3");
+}
+
+#[test]
 fn overridden_iterators_and_non_callable_callbacks() {
     for source in [
         "let it=new Set([1]).values();it.next=()=>({done:true});[...it].length",
