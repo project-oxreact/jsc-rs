@@ -572,7 +572,8 @@ impl DateCache {
     /// # Errors
     ///
     /// [`ZoneError::IcuUnavailable`] if the system ICU cannot be loaded,
-    /// [`ZoneError::UnknownTimeZone`] if it does not know the identifier.
+    /// [`ZoneError::UnknownTimeZone`] if it does not know the identifier, including ICU's
+    /// `Etc/Unknown` sentinel, which `ucal_open` would otherwise accept as GMT.
     pub fn new(time_zone_id: &str) -> Result<Self, ZoneError> {
         Ok(Self {
             zone_id: time_zone_id.to_owned(),
@@ -589,7 +590,9 @@ impl DateCache {
     ///
     /// # Errors
     ///
-    /// As [`Self::new`], and [`ZoneError::Icu`] if ICU reports no host zone.
+    /// As [`Self::new`], and [`ZoneError::Icu`] if ICU reports no host zone. A host setting
+    /// that ICU cannot resolve, including its `Etc/Unknown` sentinel, is
+    /// [`ZoneError::UnknownTimeZone`] rather than a silent GMT.
     pub fn host() -> Result<Self, ZoneError> {
         Self::new(&host_time_zone_id()?)
     }

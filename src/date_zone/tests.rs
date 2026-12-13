@@ -92,6 +92,12 @@ fn unknown_and_malformed_zone_identifiers_are_rejected() {
         DateCache::new("Mars/Olympus_Mons"),
         Err(ZoneError::UnknownTimeZone(_))
     ));
+    // ICU's own sentinel for an unknown zone canonicalizes to itself and would open as GMT;
+    // it must be an error like any other missing zone, on both platforms.
+    assert_eq!(
+        DateCache::new("Etc/Unknown").unwrap_err(),
+        ZoneError::UnknownTimeZone("Etc/Unknown".to_owned())
+    );
     assert_eq!(
         DateCache::new("").unwrap_err(),
         ZoneError::InvalidIdentifier

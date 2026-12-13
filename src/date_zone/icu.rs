@@ -65,6 +65,10 @@ const UCAL_DST: c_int = 2;
 /// the offset in effect before the transition; for one that exists twice (an overlap) use the
 /// first occurrence's, the offset before the transition.
 const UCAL_TZ_LOCAL_FORMER: c_int = 0x04;
+/// `UCAL_UNKNOWN_ZONE_ID`: ICU's sentinel for a zone it does not know. `ucal_open` accepts it
+/// without an error and treats it as GMT, and canonicalization returns the sentinel unchanged,
+/// so the identifier has to be rejected explicitly to keep a missing zone an error.
+const UNKNOWN_ZONE_ID: &str = "Etc/Unknown";
 /// `RTLD_NOW`, 2 on Linux (glibc/musl) and macOS (`dlfcn.h`).
 const RTLD_NOW: c_int = 2;
 
@@ -324,8 +328,8 @@ impl Calendar {
     /// # Errors
     ///
     /// [`ZoneError::InvalidIdentifier`], [`ZoneError::UnknownTimeZone`] (ICU would otherwise
-    /// quietly open `Etc/Unknown`, which is GMT), [`ZoneError::IcuUnavailable`] or
-    /// [`ZoneError::Icu`].
+    /// quietly open its `UCAL_UNKNOWN_ZONE_ID`, `Etc/Unknown`, as GMT), [`ZoneError::IcuUnavailable`]
+    /// or [`ZoneError::Icu`].
     pub fn open(id: &str) -> Result<Self, ZoneError> {
         let f = functions()?;
         let units = utf16(id)?;
@@ -337,7 +341,7 @@ impl Calendar {
         let mut status = U_ZERO_ERROR;
         // SAFETY: `units` holds `length` UChars; `canonical` is `canonical.len()` writable
         // UChars and its length is passed; `is_system` and `status` are valid out-parameters.
-        unsafe {
+        let canonical_length = unsafe {
             (f.canonical_id)(
                 units.as_ptr(),
                 length,
@@ -348,6 +352,18 @@ impl Calendar {
             )
         };
         if status > U_ZERO_ERROR {
+            return Err(ZoneError::UnknownTimeZone(id.to_owned()));
+        }
+        // Canonicalization reports the sentinel as a success and leaves it unchanged, so a
+        // missing zone would otherwise open `Etc/Unknown` as GMT. Reject it by name.
+        let canonical_length = usize::try_from(canonical_length).unwrap_or(0);
+        let canonical_units = canonical
+            .get(..canonical_length.min(canonical.len()))
+            .unwrap_or_default();
+        if UNKNOWN_ZONE_ID
+            .encode_utf16()
+            .eq(canonical_units.iter().copied())
+        {
             return Err(ZoneError::UnknownTimeZone(id.to_owned()));
         }
 
