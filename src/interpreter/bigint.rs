@@ -134,7 +134,7 @@ pub(super) fn compare_other_bigint(left: &R, op: &str, right: &BigInt) -> Result
 /// Exact ordering between a BigInt and a finite, infinite or NaN `f64`.
 /// The float is decomposed into its exact integer mantissa and binary
 /// exponent, so no BigInt value is rounded through `f64`.
-fn compare_magnitude(left: &BigInt, right: f64) -> Option<Ordering> {
+pub(crate) fn compare_magnitude(left: &BigInt, right: f64) -> Option<Ordering> {
     if right.is_nan() {
         return None;
     }

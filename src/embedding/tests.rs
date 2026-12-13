@@ -578,6 +578,7 @@ fn native_client() {
                 "src/embedding/client.c",
                 "src/embedding/contexts.c",
                 "src/embedding/keys.c",
+                "src/embedding/compare.c",
                 "src/embedding/values.c",
                 "src/embedding/objects.c",
                 "src/embedding/dates.c",
@@ -632,6 +633,7 @@ fn compare_client(reference: &str, actual: &str, tz: &str) {
     const GROUP_CASES: usize = 1;
     const CONTEXT_CASES: usize = 10;
     const KEY_CASES: usize = 23 + 3; // String aliases, conversion failure, indices and symbols.
+    const RELATION_CASES: usize = 24 + 30; // Both operand orders, then all three C numeric types.
     // Numeric, primitive, string, wrapper, component and snapshot cases.
     const DATE_CASES: usize =
         10 + 4 + 8 + 1 + 5 + 4 + if cfg!(feature = "system-icu") { 2 } else { 0 };
@@ -714,6 +716,13 @@ fn compare_client(reference: &str, actual: &str, tz: &str) {
         KEY_CASES
     );
     assert_eq!(
+        reference
+            .lines()
+            .filter(|s| s.starts_with("compare "))
+            .count(),
+        RELATION_CASES
+    );
+    assert_eq!(
         reference.lines().filter(|s| s.starts_with("date ")).count(),
         DATE_CASES
     );
@@ -742,6 +751,7 @@ fn compare_client(reference: &str, actual: &str, tz: &str) {
             + GROUP_CASES
             + CONTEXT_CASES
             + KEY_CASES
+            + RELATION_CASES
             + WRITE_CASES
             + NAME_CASES
             + JSON_CASES

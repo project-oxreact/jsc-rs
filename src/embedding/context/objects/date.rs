@@ -229,7 +229,7 @@ impl OpaqueJSContext {
 
     pub(in crate::embedding) fn numeric_input(&self, id: usize) -> Result<Value, Failure> {
         let values = self.values.lock().map_err(|_| Failure::Execution)?;
-        primitive(&values, id, Hint::Number)
+        numeric_input(&values, id)
     }
 
     pub(in crate::embedding) fn string_input(&self, id: usize) -> Result<Value, Failure> {
@@ -239,13 +239,21 @@ impl OpaqueJSContext {
 
     pub(in crate::embedding) fn equal(&self, a: usize, b: usize) -> Result<bool, Failure> {
         let values = self.values.lock().map_err(|_| Failure::Execution)?;
-        let (left, right) = (value(&values, a)?, value(&values, b)?);
-        if left.ty() == right.ty()
-            || matches!(left, Value::Null | Value::Undefined)
-            || matches!(right, Value::Null | Value::Undefined)
-        {
-            return left.equal(right);
-        }
-        primitive(&values, a, Hint::String)?.equal(&primitive(&values, b, Hint::String)?)
+        equal(&values, a, b)
     }
+}
+
+pub(super) fn numeric_input(values: &Values, id: usize) -> Result<Value, Failure> {
+    primitive(values, id, Hint::Number)
+}
+
+pub(super) fn equal(values: &Values, a: usize, b: usize) -> Result<bool, Failure> {
+    let (left, right) = (value(values, a)?, value(values, b)?);
+    if left.ty() == right.ty()
+        || matches!(left, Value::Null | Value::Undefined)
+        || matches!(right, Value::Null | Value::Undefined)
+    {
+        return left.equal(right);
+    }
+    primitive(values, a, Hint::String)?.equal(&primitive(values, b, Hint::String)?)
 }

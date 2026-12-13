@@ -12,6 +12,7 @@ use std::{
     sync::Arc,
 };
 
+mod compare;
 mod date;
 mod json;
 mod mutation;

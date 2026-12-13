@@ -51,6 +51,15 @@
 //! rounds to binary64. Implicit numeric conversion and JSON serialization
 //! of a BigInt fail, including when the BigInt is boxed.
 //!
+//! JSValueCompare tests loose equality first, then orders unequal operands
+//! with the number hint. Two strings compare by UTF-16 code unit. The numeric
+//! comparison APIs instead apply ToNumeric to the left operand, preserving
+//! BigInts and comparing against the exact C integer or double. Unordered
+//! results leave the exception slot untouched. A failed conversion returns
+//! the same Undefined relation and reports an opaque exception. Identity
+//! comparisons can succeed without conversion. General object and array
+//! coercion, user code and coercion of exception markers are unsupported.
+//!
 //! Dates retain their millisecond time value independently of own properties.
 //! JSObjectMakeDate accepts up to 16,383 group values. It handles primitive,
 //! boxed primitive and Date arguments without invoking user code. The C API
@@ -177,6 +186,17 @@ pub enum JSType {
     Object = 5,
     Symbol = 6,
     BigInt = 7,
+}
+
+/// Comparison results from JSValueRef.h. Undefined includes unordered pairs
+/// and failures reported through the optional exception slot.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JSRelationCondition {
+    Undefined = 0,
+    Equal = 1,
+    GreaterThan = 2,
+    LessThan = 3,
 }
 
 #[derive(Clone, Debug)]

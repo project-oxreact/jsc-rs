@@ -6,7 +6,7 @@ use super::{
     JSContextRef, JSStringRef, JSType, JSValueRef, OpaqueJSContext, Value, decode, finish,
     value_ref,
 };
-use crate::embedding::{Failure, bigint};
+use crate::embedding::{Failure, JSRelationCondition, bigint};
 use crate::{api_string::JSStringCreateWithCharacters, bigint::BigInt, values::ValueBits};
 use std::{ptr, sync::Arc};
 
@@ -179,6 +179,51 @@ pub unsafe extern "C" fn JSValueIsEqual(
     // SAFETY: The caller guarantees exclusive slot access or null.
     unsafe { finish(&ctx, exception, result) }.unwrap_or(false)
 }
+
+macro_rules! comparison {
+    ($(#[$doc:meta])* $name:ident, $ty:ty, $method:ident, $convert:path) => {
+        $(#[$doc])*
+        ///
+        /// Unordered comparisons leave the exception slot untouched. A failed
+        /// conversion reports an exception and returns the Undefined relation.
+        ///
+        /// # Safety
+        /// A non-null exception slot must be aligned and exclusively writable
+        /// for one JSValueRef, disjoint from the inputs.
+        // SAFETY: Each invocation defines a distinct JSValueRef.h export with its declared types.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name(
+            ctx: JSContextRef,
+            left: JSValueRef,
+            right: $ty,
+            exception: *mut JSValueRef,
+        ) -> JSRelationCondition {
+            let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
+                return JSRelationCondition::Undefined;
+            };
+            let result = ctx.$method(left.addr(), $convert(right));
+            // SAFETY: The caller guarantees exclusive slot access or null.
+            unsafe { finish(&ctx, exception, result) }.unwrap_or(JSRelationCondition::Undefined)
+        }
+    };
+}
+
+comparison!(
+    /// Test loose equality, then relational order for two values in this group.
+    JSValueCompare, JSValueRef, compare, JSValueRef::addr
+);
+comparison!(
+    /// Compare the numeric value of the left operand with an exact signed integer.
+    JSValueCompareInt64, i64, compare_integer, BigInt::from_i64
+);
+comparison!(
+    /// Compare the numeric value of the left operand with an exact unsigned integer.
+    JSValueCompareUInt64, u64, compare_integer, BigInt::from_u64
+);
+comparison!(
+    /// Compare the numeric value of the left operand with a binary64 number.
+    JSValueCompareDouble, f64, compare_double, std::convert::identity
+);
 
 /// Convert to a number, signaling an exception for unsupported coercions.
 ///
