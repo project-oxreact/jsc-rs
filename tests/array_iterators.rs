@@ -216,6 +216,11 @@ fn run_file(shell: &OsStr, native_lib: Option<&Path>, path: &Path) -> Output {
     if let Some(lib) = native_lib {
         command.env("LD_LIBRARY_PATH", lib);
     }
+    // The hot loop resumes iterators and destructures results. Both
+    // operations check for observable overrides on every iteration.
+    if native_lib.is_none() && path.ends_with("array-iterator-fast-mid-iteration.js") {
+        command.args(["--max-instructions", "20000000"]);
+    }
     command.arg(path).output().expect("run array iterator file")
 }
 

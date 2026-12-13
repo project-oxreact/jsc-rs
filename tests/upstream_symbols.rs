@@ -96,7 +96,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("symbol-define-property.js", Passes),
     (
         "symbol-description.js",
-        Fails("Execution error: Unsupported { offset: 1481, opcode: \"op_call\" }"),
+        Fails("Execution error: Unsupported { offset: 8082, opcode: \"op_call\" }"),
     ),
     ("symbol-get-own-property.js", Passes),
     (

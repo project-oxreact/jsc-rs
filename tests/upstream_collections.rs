@@ -43,15 +43,8 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // `Symbol` values.
     ("map-untyped-normalize.js", Passes),
     ("map-untyped-normalize-cse.js", Passes),
-    // Building a map from a symbol is not supported.
-    (
-        "map-constructor.js",
-        Fails("Unsupported { offset: 258, opcode: \"op_call\" }"),
-    ),
-    (
-        "set-constructor.js",
-        Fails("Unsupported { offset: 236, opcode: \"op_call\" }"),
-    ),
+    ("map-constructor.js", Passes),
+    ("set-constructor.js", Passes),
     ("map-set-check-failure.js", Passes),
     ("set-add-check-failure.js", Passes),
     // `Math.random`.

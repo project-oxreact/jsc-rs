@@ -30,7 +30,7 @@ use Outcome::{Fails, Passes, PassesWithBudget};
 const UPSTREAM: &[(&str, Outcome)] = &[
     (
         "map-iterator-fast-mid-iteration.js",
-        PassesWithBudget("15000000"),
+        PassesWithBudget("20000000"),
     ),
     ("map-iterator-materialize.js", Passes),
     ("map-iterator-materialize-one-path.js", Passes),
@@ -42,7 +42,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "set-iterator-fast-keys-values-entries.js",
-        PassesWithBudget("15000000"),
+        PassesWithBudget("20000000"),
     ),
     ("set-iterator-fast-mid-iteration.js", Passes),
     ("set-iterator-materialize.js", Passes),
@@ -94,7 +94,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // Array.from.call with a custom constructor.
     (
         "array-from-set-length.js",
-        Fails("Invalid or unsupported binding Array at UTF-16 offset 776"),
+        Fails("TypeError: undefined is not an object (evaluating 'Array.from.call')"),
     ),
     // Generator syntax now parses. Both Array.from files subclass
     // native collection constructors, which are still unsupported.

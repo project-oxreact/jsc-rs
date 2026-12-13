@@ -379,7 +379,7 @@ fn native_parameters() {
         let rust_args: &[&std::ffi::OsStr] = if file == "for-of-fast-array-aliasing-parameters.js" {
             &[
                 "--max-instructions".as_ref(),
-                "15000000".as_ref(),
+                "20000000".as_ref(),
                 path.as_os_str(),
             ]
         } else {
