@@ -1164,6 +1164,7 @@ impl<'a> Compiler<'a> {
                         name,
                         "createGlobalObject"
                             | "setTimeout"
+                            | "quit"
                             | "Math"
                             | "WebAssembly"
                             | "parseInt"
@@ -1429,7 +1430,7 @@ impl<'a> Compiler<'a> {
                         None => match name.as_str() {
                             "Math" | "globalThis" | "WebAssembly" | "JSON" => Some("object"),
                             "Date" | "Promise" => Some("function"),
-                            "drainMicrotasks" | "createGlobalObject" | "setTimeout"
+                            "drainMicrotasks" | "createGlobalObject" | "setTimeout" | "quit"
                                 if self.shell =>
                             {
                                 Some("function")
@@ -1637,6 +1638,7 @@ impl<'a> Compiler<'a> {
                             | "globalThis"
                             | "createGlobalObject"
                             | "setTimeout"
+                            | "quit"
                             | "Promise"
                             | "Array"
                             | "Proxy"

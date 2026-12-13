@@ -1061,3 +1061,19 @@ fn timers_are_shell_only() {
         );
     }
 }
+
+#[test]
+fn quit_is_shell_only() {
+    for script in [
+        "typeof quit === 'undefined'",
+        "typeof globalThis.quit === 'undefined'",
+        "eval('typeof quit') === 'undefined'",
+        "Function('return typeof globalThis.quit')() === 'undefined'",
+    ] {
+        assert_eq!(
+            evaluate(&source(script), 10_000),
+            Ok(Completion::Normal(ValueBits::TRUE.into())),
+            "{script}"
+        );
+    }
+}

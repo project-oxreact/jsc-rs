@@ -1422,6 +1422,11 @@ fn execute_script_inner<B: ScriptHost>(
         completion: None,
     };
     loop {
+        // `quit` ends the run where it was called: no instruction, job or
+        // timer runs after it, and dropping the stack cancels what was queued.
+        if stack.tasks.quit {
+            return Err(Error::Quit);
+        }
         // Promise jobs can create rejection reasons without unwinding.
         stack.capture_pending(None)?;
         if stack.retired_words >= MAX_STACK_WORDS / 16 {

@@ -190,8 +190,15 @@ impl Realm {
                 "setTimeout",
                 2,
             )?;
+            let quit = self.promise_function(
+                roots.function_prototype,
+                crate::objects::promise::Function::Quit,
+                "quit",
+                0,
+            )?;
             for (key, value) in [
                 (name, function),
+                ("quit", quit),
                 ("print", roots.print),
                 ("drainMicrotasks", roots.drain),
                 ("setTimeout", timeout),

@@ -2,7 +2,8 @@
 //
 // Original jsc-rs code is BSD 3-Clause (see LICENSE). The behavior of the
 // shell's `setTimeout` (the callback check and its message, that only a number
-// is a delay, and that each task is followed by a microtask drain) is adapted
+// is a delay, and that each task is followed by a microtask drain) and `quit`
+// (that it ignores its arguments and ends the run) is adapted
 // from WebKit at revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
 //
 //   Source/JavaScriptCore/jsc.cpp
@@ -190,6 +191,8 @@ pub(super) struct Tasks {
     timer_count: u64,
     /// What a timer's callback threw. The event loop ends with it.
     pub(super) uncaught: Option<R>,
+    /// The script called `quit`. The run ends before anything else runs.
+    pub(super) quit: bool,
     next: Option<Step>,
     after: Vec<After>,
 }
@@ -787,6 +790,11 @@ impl Tasks {
             }
             Function::Drain => {
                 self.next = Some(Step::Drain);
+                Ok(())
+            }
+            Function::Quit => {
+                self.quit = true;
+                self.finish(Ok(UNDEFINED));
                 Ok(())
             }
             Function::SetTimeout => {

@@ -153,10 +153,13 @@ fn run() -> Result<(), String> {
         if dump {
             dump_code(&graph.bytecode().bytes)?;
         }
-        match graph
-            .execute_with_output_result(budget, print)
-            .map_err(execution_error)?
-        {
+        let evaluation = match graph.execute_with_output_result(budget, print) {
+            Ok(evaluation) => evaluation,
+            // `quit` ends the shell with success, whatever else was queued.
+            Err(interpreter::Error::Quit) => return status.map_err(|e| e.to_string()),
+            Err(error) => return Err(execution_error(error)),
+        };
+        match evaluation {
             modules::Evaluation::Rejected(value) => return Err(format!("Exception: {value}")),
             modules::Evaluation::Fulfilled(_) if result && status.is_ok() => {
                 status = writeln!(out, "undefined");
@@ -194,9 +197,12 @@ fn run() -> Result<(), String> {
     if dump {
         dump_code(&script.bytecode().bytes)?;
     }
-    let value = script
-        .execute_value_with_output_result(budget, print)
-        .map_err(execution_error)?;
+    let value = match script.execute_value_with_output_result(budget, print) {
+        Ok(value) => value,
+        // `quit` ends the shell with success, and prints no result.
+        Err(interpreter::Error::Quit) => return status.map_err(|e| e.to_string()),
+        Err(error) => return Err(execution_error(error)),
+    };
     if result && status.is_ok() {
         match value.try_display(jsc_rs::interpreter::HOST_STRING_LIMIT) {
             Ok(text) => status = writeln!(out, "{text}"),

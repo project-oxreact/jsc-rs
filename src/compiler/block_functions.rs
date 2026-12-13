@@ -124,6 +124,7 @@ impl Compiler<'_> {
                         | "drainMicrotasks"
                         | "createGlobalObject"
                         | "setTimeout"
+                        | "quit"
                         | "testLoopCount"
                         | "noInline"
                         | "neverInlineFunction"

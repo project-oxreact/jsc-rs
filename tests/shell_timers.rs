@@ -465,17 +465,14 @@ fn a_callback_that_cannot_be_called_here_is_refused_by_name() {
 }
 
 #[test]
-fn quit_is_not_available_to_stop_the_timers() {
-    // The native shell's `quit` ends the run and every timer with it; a
-    // script that loops on a timer until it quits, as the upstream stress test
-    // ftl-uint32-array-out-of-bounds.js does, relies on it. Here `quit` is
-    // not a function of the shell yet: a call is refused by name when the
-    // script compiles, and the timer loop alone ends only with the budget.
-    let (stdout, stderr, success) =
-        shell("print('start'); setTimeout(function () { quit(0); }, 0);");
-    assert!(!success);
-    assert_eq!(stdout, "");
-    assert!(stderr.contains("Unsupported call target"), "{stderr}");
+fn quit_stops_the_timers_that_would_otherwise_use_up_the_budget() {
+    // A script that loops on a timer until it quits, as the upstream stress
+    // test ftl-uint32-array-out-of-bounds.js does, ends with the call.
+    let (stdout, stderr, success) = shell(
+        "var n = 0; function iter() { print('tick ' + n); if (++n == 3) quit(0); setTimeout(iter, 16); } setTimeout(iter, 16);",
+    );
+    assert!(success, "{stderr}");
+    assert_eq!(stdout, "tick 0\ntick 1\ntick 2\n");
     assert!(exhausts(
         "function iter() { setTimeout(iter, 16); } setTimeout(iter, 16);",
         50_000

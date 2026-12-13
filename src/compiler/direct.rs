@@ -318,7 +318,7 @@ impl Compiler<'_> {
                     || (self.shell
                         && (matches!(
                             name.as_str(),
-                            "drainMicrotasks" | "createGlobalObject" | "setTimeout"
+                            "drainMicrotasks" | "createGlobalObject" | "setTimeout" | "quit"
                         ) || (self.argument_references.dynamic
                             && matches!(
                                 name.as_str(),

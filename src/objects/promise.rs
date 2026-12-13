@@ -61,6 +61,8 @@ pub(crate) enum Function {
     Print,
     /// The shell's `setTimeout`: queues a task of the event loop.
     SetTimeout,
+    /// The shell's `quit`: ends the run at once.
+    Quit,
 }
 
 #[derive(Default)]

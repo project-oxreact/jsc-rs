@@ -131,6 +131,10 @@ pub enum Error {
         offset: usize,
         value: RuntimeValue,
     },
+    /// The script called the shell's `quit`. The run ended at that call and
+    /// nothing after it ran: no job, timer or `finally` block. The host decides
+    /// what to do with it; the library never exits the process.
+    Quit,
     /// A string reached a scalar-only result or output boundary.
     NonScalar,
     /// Concatenation would exceed JavaScriptCore's JSString::MaxLength.

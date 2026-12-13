@@ -1,0 +1,467 @@
+shape function,0,quit,true,false,true,true,false,true
+not a constructor TypeError
+before
+a
+function
+in h
+1
+in eval
+in function
+try
+try
+1
+return
+get
+set
+trap
+hook
+cmp
+executor
+static
+ctor
+0
+1
+2
+main
+in a promise job undefined
+job
+main
+jobs queued before are dropped undefined
+job 0
+job 1
+main
+in a then chain undefined
+a
+b
+main
+in an async function undefined
+a1
+main
+in an async function with finally undefined
+main
+in a catch handler undefined
+catch
+a
+before
+job
+main
+in a timer undefined
+micro
+t1
+timers queued before are dropped undefined
+t0
+t1
+t2
+timer with the function itself undefined
+first
+a timer queued by a timer undefined
+outer
+inner
+microtasks of the timer are dropped undefined
+timer
+tick 0
+a chain of timers undefined
+tick 1
+tick 2
+an interval that quits undefined
+iter 1
+iter 2
+iter 3
+iter 4
+timer and job race undefined
+job
+in a bound timer callback undefined
+a throwing timer before quit does not quit undefined
+a
+handled
+a
+1
+other realm function in a timer undefined
+main
+other realm function as a job undefined
+f
+two realms and timers undefined
+near
+mine
+5
+undefined
+shadow
+param
+local
+local
+end
+shadowed quit undefined
+last
+line 0 
+line 1 x
+line 2 xx
+line 3 xxx
+line 4 xxxx
+line 5 xxxxx
+line 6 xxxxxx
+line 7 xxxxxxx
+line 8 xxxxxxxx
+line 9 xxxxxxxxx
+line 10 xxxxxxxxxx
+line 11 xxxxxxxxxxx
+line 12 xxxxxxxxxxxx
+line 13 xxxxxxxxxxxxx
+line 14 xxxxxxxxxxxxxx
+line 15 xxxxxxxxxxxxxxx
+line 16 xxxxxxxxxxxxxxxx
+line 17 xxxxxxxxxxxxxxxxx
+line 18 xxxxxxxxxxxxxxxxxx
+line 19 xxxxxxxxxxxxxxxxxxx
+line 20 xxxxxxxxxxxxxxxxxxxx
+line 21 xxxxxxxxxxxxxxxxxxxxx
+line 22 xxxxxxxxxxxxxxxxxxxxxx
+line 23 xxxxxxxxxxxxxxxxxxxxxxx
+line 24 xxxxxxxxxxxxxxxxxxxxxxxx
+line 25 xxxxxxxxxxxxxxxxxxxxxxxxx
+line 26 xxxxxxxxxxxxxxxxxxxxxxxxxx
+line 27 xxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 28 xxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 29 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 30 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 31 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 32 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 33 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 34 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 35 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 36 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 37 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 38 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 39 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 40 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 41 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 42 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 43 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 44 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 45 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 46 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 47 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 48 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 49 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 50 
+line 51 x
+line 52 xx
+line 53 xxx
+line 54 xxxx
+line 55 xxxxx
+line 56 xxxxxx
+line 57 xxxxxxx
+line 58 xxxxxxxx
+line 59 xxxxxxxxx
+line 60 xxxxxxxxxx
+line 61 xxxxxxxxxxx
+line 62 xxxxxxxxxxxx
+line 63 xxxxxxxxxxxxx
+line 64 xxxxxxxxxxxxxx
+line 65 xxxxxxxxxxxxxxx
+line 66 xxxxxxxxxxxxxxxx
+line 67 xxxxxxxxxxxxxxxxx
+line 68 xxxxxxxxxxxxxxxxxx
+line 69 xxxxxxxxxxxxxxxxxxx
+line 70 xxxxxxxxxxxxxxxxxxxx
+line 71 xxxxxxxxxxxxxxxxxxxxx
+line 72 xxxxxxxxxxxxxxxxxxxxxx
+line 73 xxxxxxxxxxxxxxxxxxxxxxx
+line 74 xxxxxxxxxxxxxxxxxxxxxxxx
+line 75 xxxxxxxxxxxxxxxxxxxxxxxxx
+line 76 xxxxxxxxxxxxxxxxxxxxxxxxxx
+line 77 xxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 78 xxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 79 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 80 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 81 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 82 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 83 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 84 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 85 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 86 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 87 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 88 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 89 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 90 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 91 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 92 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 93 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 94 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 95 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 96 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 97 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 98 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 99 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 100 
+line 101 x
+line 102 xx
+line 103 xxx
+line 104 xxxx
+line 105 xxxxx
+line 106 xxxxxx
+line 107 xxxxxxx
+line 108 xxxxxxxx
+line 109 xxxxxxxxx
+line 110 xxxxxxxxxx
+line 111 xxxxxxxxxxx
+line 112 xxxxxxxxxxxx
+line 113 xxxxxxxxxxxxx
+line 114 xxxxxxxxxxxxxx
+line 115 xxxxxxxxxxxxxxx
+line 116 xxxxxxxxxxxxxxxx
+line 117 xxxxxxxxxxxxxxxxx
+line 118 xxxxxxxxxxxxxxxxxx
+line 119 xxxxxxxxxxxxxxxxxxx
+line 120 xxxxxxxxxxxxxxxxxxxx
+line 121 xxxxxxxxxxxxxxxxxxxxx
+line 122 xxxxxxxxxxxxxxxxxxxxxx
+line 123 xxxxxxxxxxxxxxxxxxxxxxx
+line 124 xxxxxxxxxxxxxxxxxxxxxxxx
+line 125 xxxxxxxxxxxxxxxxxxxxxxxxx
+line 126 xxxxxxxxxxxxxxxxxxxxxxxxxx
+line 127 xxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 128 xxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 129 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 130 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 131 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 132 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 133 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 134 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 135 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 136 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 137 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 138 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 139 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 140 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 141 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 142 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 143 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 144 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 145 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 146 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 147 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 148 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 149 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 150 
+line 151 x
+line 152 xx
+line 153 xxx
+line 154 xxxx
+line 155 xxxxx
+line 156 xxxxxx
+line 157 xxxxxxx
+line 158 xxxxxxxx
+line 159 xxxxxxxxx
+line 160 xxxxxxxxxx
+line 161 xxxxxxxxxxx
+line 162 xxxxxxxxxxxx
+line 163 xxxxxxxxxxxxx
+line 164 xxxxxxxxxxxxxx
+line 165 xxxxxxxxxxxxxxx
+line 166 xxxxxxxxxxxxxxxx
+line 167 xxxxxxxxxxxxxxxxx
+line 168 xxxxxxxxxxxxxxxxxx
+line 169 xxxxxxxxxxxxxxxxxxx
+line 170 xxxxxxxxxxxxxxxxxxxx
+line 171 xxxxxxxxxxxxxxxxxxxxx
+line 172 xxxxxxxxxxxxxxxxxxxxxx
+line 173 xxxxxxxxxxxxxxxxxxxxxxx
+line 174 xxxxxxxxxxxxxxxxxxxxxxxx
+line 175 xxxxxxxxxxxxxxxxxxxxxxxxx
+line 176 xxxxxxxxxxxxxxxxxxxxxxxxxx
+line 177 xxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 178 xxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 179 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 180 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 181 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 182 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 183 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 184 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 185 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 186 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 187 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 188 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 189 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 190 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 191 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 192 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 193 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 194 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 195 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 196 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 197 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 198 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 199 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+quit with many pending timers undefined
+t0
+t9
+t18
+t27
+t36
+t45
+t54
+t63
+t72
+t81
+t90
+t99
+t108
+t117
+t126
+t135
+t144
+t153
+t162
+t171
+t180
+t189
+t198
+t207
+t216
+t225
+t234
+t243
+t252
+t261
+t270
+t279
+t288
+t297
+t1
+t10
+t19
+t28
+t37
+t46
+t55
+t64
+t73
+t82
+t91
+t100
+t109
+t118
+t127
+t136
+t145
+t154
+t163
+t172
+t181
+t190
+t199
+t208
+t217
+t226
+t235
+t244
+t253
+t262
+t271
+t280
+t289
+t298
+t2
+t11
+t20
+t29
+t38
+t47
+t56
+t65
+t74
+t83
+t92
+t101
+t110
+t119
+t128
+t137
+t146
+t155
+t164
+t173
+t182
+t191
+t200
+t209
+t218
+t227
+t236
+t245
+t254
+t263
+t272
+t281
+t290
+t299
+t3
+t12
+t21
+t30
+t39
+t48
+t57
+t66
+t75
+t84
+t93
+t102
+t111
+t120
+t129
+t138
+t147
+t156
+t165
+t174
+t183
+t192
+t201
+t210
+t219
+t228
+t237
+t246
+t255
+t264
+t273
+t282
+t291
+t4
+t13
+t22
+t31
+t40
+t49
+t58
+t67
+t76
+t85
+t94
+t103
+t112
+t121
+t130
+t139
+t148
+t157
+t166
+t175
+t184
+t193
+t202
+t211
+t220
+t229
+t238
+t247
+t256
+t265
+t274
+t283
+t292
+quit
+main
+quit with many pending jobs undefined
+quit
