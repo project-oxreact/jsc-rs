@@ -200,3 +200,92 @@ fn for_await_async_protocol() {
 fn native_async_protocol() {
     check(ASYNC_PROTOCOL, true)
 }
+
+const SYNC_FALLBACK: &[(&str, &str)] = &[
+    (
+        "async function f(){let a=[];for await(const x of [1,Promise.resolve(2),{then(ok){ok(3)}}])a.push(x);return a.join(',')}
+         f().then(print);print('sync')",
+        "sync\n1,2,3",
+    ),
+    (
+        "async function f(xs){let out=[];for await(let x of xs)out.push(x);print(out.join(','))}
+         async function all(){await f('a😀b');await f(new Uint8Array([1,3]));await f(new Set([4,5]));
+         await f((function(){return arguments})(6,Promise.resolve(7)))}all().catch(e=>print(e.name))",
+        "a,😀,b\n1,3\n4,5\n6,7",
+    ),
+    (
+        "function* g(){try{yield Promise.resolve(2);yield 3;yield 4}finally{print('closed')}}
+         let f=async()=>{for await(const x of g()){if(x===2)continue;return x}};f().then(print)",
+        "closed\n3",
+    ),
+    (
+        "let n=0;let it={get next(){print('lookup');return function(){
+         let i=++n;print('step',arguments.length,this===it);return {get done(){print('d',i);return i>1},
+         get value(){print('v',i);return {then(ok){print('unwrap');ok(i)}}}}}}};
+         let o={get [Symbol.asyncIterator](){print('async');return null},get [Symbol.iterator](){print('sync');return function(){print(this===o);return it}}};
+         async function f(){for await (var x of o)print('item',x);print('end')}f()",
+        "async\nsync\ntrue\nlookup\nstep 0 true\nd 1\nv 1\nunwrap\nitem 1\nstep 0 true\nd 2\nv 2\nunwrap\nend",
+    ),
+    (
+        "let it={[Symbol.iterator](){return this},next(){return {value:1}},return(){print('ret',arguments.length,this===it);return {get done(){print('d');return false},value:{then(ok){print('unwrap');ok(2)}}}}};
+         async function f(){try{for await (let x of it){print(x);break}}finally{print('finally')}}f()",
+        "1\nret 0 true\nd\nunwrap\nfinally",
+    ),
+    (
+        "function* g(){try{yield Promise.reject(7)}finally{print('cleanup');throw 4}}
+         async function run(){try{for await(const x of g())break}catch(e){print('caught',e)}}run();print('sync')",
+        "sync\ncleanup\ncaught 7",
+    ),
+    (
+        "let it={[Symbol.iterator](){return this},next(){return {done:true,value:Promise.reject(7)}},return(){print('unexpected')}};
+         async function run(){try{for await(let x of it)break}catch(e){print(e)}}run()",
+        "7",
+    ),
+    (
+        "async function f(mode){let it={[Symbol.iterator](){return this},next(){return {value:3}},
+         return(){print('return');return {value:Promise.reject(9)}}};
+         try{for await(const x of it){if(mode)throw 4;break}}catch(e){print('caught',e)}}
+         async function all(){await f(false);await f(true)}all()",
+        "return\ncaught 9\nreturn\ncaught 4",
+    ),
+    (
+        "async function f(o){try{for await(const x of o)break}catch(e){print(e.name,e.message)}}
+         let k=Symbol.iterator;
+         f({});f({[k]:1});f({[k](){return 3}});f({[k](){return {next:2}}});f({[k](){return this},next(){return 4}});print('sync')",
+        "TypeError iterable should have an iterator symbol\nTypeError iterable should have an iterator symbol\nTypeError iterator method should return an object\nsync\nTypeError Iterator method is not callable.\nTypeError Iterator result interface is not an object.",
+    ),
+    (
+        "async function f(o){try{for await(let x of o)break}catch(e){print(e)}}
+         let k=Symbol.iterator;let it={[k](){return this},return(){print('unexpected')}};
+         it.next=()=>{throw 1};f(it);it.next=()=>({get done(){throw 2}});f(it);it.next=()=>({get value(){throw 3}});f(it);print('sync')",
+        "sync\n1\n2\n3",
+    ),
+    (
+        "async function ticks(){for(let i=1;i<=4;i++){await 0;print('tick',i)}}ticks();
+         async function f(o,n){for await(let x of o){print(n,x);break}print(n,'done')}
+         f([Promise.resolve(1)],'array');
+         f({[Symbol.iterator](){return this},next(){return {value:3}},return(){print('s.ret');return {value:4}}},'sync');print('start')",
+        "start\ntick 1\ntick 2\narray 1\nsync 3\ns.ret\ntick 3\narray done\ntick 4\nsync done",
+    ),
+    (
+        "async function f(){let out=[];for await (const [k,v] of new Map([['x',1],['y',2]])){out.push(k+v)}print(out.join(','))}
+         f()",
+        "x1,y2",
+    ),
+    (
+        "async function f(){try{for await(const x of null)break}catch(e){print(e.name)}}
+         f()",
+        "TypeError",
+    ),
+];
+
+#[test]
+fn for_await_sync_fallback() {
+    check(SYNC_FALLBACK, false)
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_sync_fallback() {
+    check(SYNC_FALLBACK, true)
+}

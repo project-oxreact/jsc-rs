@@ -8,6 +8,9 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) struct AsyncIterator {
     call: (usize, usize),
+    sync: i32,
+    intrinsic: i32,
+    adapter: usize,
 }
 
 impl Compiler<'_> {
@@ -23,20 +26,32 @@ impl Compiler<'_> {
             false,
         )?;
         let method = self.get_member((source, symbol))?;
-        let direct = self.out.new_label();
-        self.out.branch(
-            opcode("op_jnundefined_or_null"),
-            &[Register(method)],
-            direct,
-        )?;
-        self.emit_call(Callee::Host(Host::AsyncFromSync), &[source], call, false)?;
-        self.out.bind(direct)?;
+        let sync = self.conversion_test("op_is_undefined_or_null", method)?;
+        let state = self.local()?;
+        let cursor = self.local()?;
+        let fallback = self.out.new_label();
+        let ready = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(sync)], fallback)?;
         // Opening is synchronous. Cache next before entering the loop,
         // but defer the return lookup until an abrupt exit.
-        let state = self.iterator_call(source, method, &[], call)?;
-        let cursor = self.iterator_member(state, "next")?;
+        let iterator = self.iterator_call(source, method, &[], call)?;
+        self.mov(state, iterator)?;
+        let next = self.iterator_member(iterator, "next")?;
+        self.mov(cursor, next)?;
+        self.out.branch(opcode("op_jmp"), &[], ready)?;
+
+        self.out.bind(fallback)?;
+        let intrinsic = self.open_sync_source(source, state, cursor, call)?;
+        self.out.bind(ready)?;
+        let adapter = self.async_from_sync_adapter(cursor, call)?;
         Ok(IteratorRegs {
-            asynchronous: Some(AsyncIterator { call }),
+            asynchronous: Some(AsyncIterator {
+                call,
+                sync,
+                intrinsic,
+                adapter,
+            }),
             script: self.constant(Word::TRUE)?,
             source,
             state,
@@ -48,20 +63,47 @@ impl Compiler<'_> {
 
     fn await_iteration_result(
         &mut self,
-        iterator: i32,
-        method: i32,
-        call: (usize, usize),
+        regs: &IteratorRegs,
+        protocol: AsyncIterator,
+        closing: bool,
+        missing: Label,
     ) -> Result<i32> {
-        let raw = self.emit_call_with_receiver(
+        let raw = self.local()?;
+        let direct = self.out.new_label();
+        let wait = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(protocol.sync)], direct)?;
+        let mode = self.constant(Word::from_bool(closing))?;
+        let adapted = self.emit_call(
+            Callee::Function(protocol.adapter),
+            &[regs.state, regs.cursor, protocol.intrinsic, mode],
+            protocol.call,
+            false,
+        )?;
+        self.mov(raw, adapted)?;
+        self.out.branch(opcode("op_jmp"), &[], wait)?;
+
+        self.out.bind(direct)?;
+        let method = if closing {
+            let close = self.iterator_member(regs.state, "return")?;
+            self.out
+                .branch(opcode("op_jundefined_or_null"), &[Register(close)], missing)?;
+            close
+        } else {
+            regs.cursor
+        };
+        let direct_result = self.emit_call_with_receiver(
             Callee::Register(method),
             &[],
-            call,
+            protocol.call,
             false,
-            Some(iterator),
+            Some(regs.state),
         )?;
+        self.mov(raw, direct_result)?;
+        self.out.bind(wait)?;
         let result = self.local()?;
         self.await_into(result, raw)?;
-        self.require_iterator_result(result, call)?;
+        self.require_iterator_result(result, protocol.call)?;
         Ok(result)
     }
 
@@ -70,10 +112,10 @@ impl Compiler<'_> {
         regs: &IteratorRegs,
         protocol: AsyncIterator,
     ) -> Result<()> {
-        let result = self.await_iteration_result(regs.state, regs.cursor, protocol.call)?;
+        let exhausted = self.out.new_label();
+        let result = self.await_iteration_result(regs, protocol, false, exhausted)?;
         let done = self.iterator_member(result, "done")?;
         self.mov(regs.done, done)?;
-        let exhausted = self.out.new_label();
         self.out
             .branch(opcode("op_jtrue"), &[Register(done)], exhausted)?;
         // A true async iterator owns unwrapping its values. Only the
@@ -89,14 +131,8 @@ impl Compiler<'_> {
         regs: &IteratorRegs,
         protocol: AsyncIterator,
     ) -> Result<()> {
-        let method = self.iterator_member(regs.state, "return")?;
         let missing = self.out.new_label();
-        self.out.branch(
-            opcode("op_jundefined_or_null"),
-            &[Register(method)],
-            missing,
-        )?;
-        self.await_iteration_result(regs.state, method, protocol.call)?;
+        self.await_iteration_result(regs, protocol, true, missing)?;
         self.out.bind(missing)?;
         Ok(())
     }

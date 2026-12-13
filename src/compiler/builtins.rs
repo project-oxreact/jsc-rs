@@ -89,7 +89,7 @@ pub(super) enum Host {
     ArrayOf,
     ArrayFrom,
     IntrinsicDelegate,
-    AsyncFromSync,
+    NeedsIteratorCursor,
     GeneratorIterable,
     IteratorError(&'static str),
     ArraySpreadLimit,
@@ -1507,12 +1507,13 @@ impl Builtin {
             Host::GeneratorIterable => {
                 Word::from_bool(matches!(first,RuntimeValue::Object(o) if o.generator_iterable()?))
             }
-            Host::AsyncFromSync => {
-                return Err(Error::Unsupported {
-                    offset: self.offset,
-                    opcode: "AsyncFromSync iterator",
-                });
-            }
+            Host::NeedsIteratorCursor => Word::from_bool(match first {
+                RuntimeValue::Object(object) => {
+                    object.is_string_wrapper() || object.requires_intrinsic_iteration()?
+                }
+                RuntimeValue::String(_) | RuntimeValue::Rope(_) => true,
+                _ => false,
+            }),
             Host::IntrinsicDelegate => Word::from_bool(match first {
                 RuntimeValue::Object(object) => object.requires_intrinsic_iteration()?,
                 RuntimeValue::String(_) | RuntimeValue::Rope(_) => true,

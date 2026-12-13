@@ -3,6 +3,7 @@
 // (ForInNode and ForOfNode) and BytecodeGenerator.cpp (iterator emission).
 // See WEBKIT-LICENSES and ../interpreter/COPYING.LIB.
 
+mod async_from_sync;
 mod asynchronous;
 
 use super::*;
@@ -70,11 +71,24 @@ impl Compiler<'_> {
         {
             *site = self.out.position();
         }
+        self.open_cursor(regs.state, regs.cursor, source, undefined, immediate)?;
+        self.out.bind(ready)?;
+        Ok(regs)
+    }
+
+    fn open_cursor(
+        &mut self,
+        state: i32,
+        cursor: i32,
+        source: i32,
+        undefined: i32,
+        immediate: bool,
+    ) -> Result<()> {
         self.emit(
             "op_iterator_open",
             &[
-                Register(regs.state),
-                Register(regs.cursor),
+                Register(state),
+                Register(cursor),
                 Register(undefined),
                 Register(source),
                 Unsigned(0),
@@ -83,9 +97,7 @@ impl Compiler<'_> {
                 Unsigned(0),
                 Value::Bool(immediate),
             ],
-        )?;
-        self.out.bind(ready)?;
-        Ok(regs)
+        )
     }
 
     pub(super) fn iterator_next(&mut self, regs: &IteratorRegs) -> Result<()> {
@@ -108,22 +120,33 @@ impl Compiler<'_> {
         }
         self.out.branch(opcode("op_jmp"), &[], ready)?;
         self.out.bind(intrinsic)?;
+        self.advance_cursor(regs.done, regs.item, regs.source, regs.cursor, regs.state)?;
+        self.out.bind(ready)?;
+        Ok(())
+    }
+
+    fn advance_cursor(
+        &mut self,
+        done: i32,
+        item: i32,
+        source: i32,
+        cursor: i32,
+        state: i32,
+    ) -> Result<()> {
         self.emit(
             "op_iterator_next",
             &[
-                Register(regs.done),
-                Register(regs.item),
-                Register(regs.source),
-                Register(regs.cursor),
-                Register(regs.state),
+                Register(done),
+                Register(item),
+                Register(source),
+                Register(cursor),
+                Register(state),
                 Unsigned(0),
                 Unsigned(0),
                 Unsigned(0),
                 Unsigned(0),
             ],
-        )?;
-        self.out.bind(ready)?;
-        Ok(())
+        )
     }
 
     pub(super) fn open_keys(&mut self, source: i32) -> Result<KeyRegs> {

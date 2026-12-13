@@ -19,6 +19,17 @@ pub(super) struct Slot {
     module_cell: bool,
 }
 
+impl Slot {
+    pub(super) fn local(level: u32, reg: i32) -> Self {
+        Self {
+            level,
+            reg,
+            argument: None,
+            module_cell: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Binding {
     Local { slot: Slot, mutable: bool },
@@ -62,12 +73,7 @@ impl Entry {
     pub(super) fn local(level: u32, reg: i32, mutable: bool) -> Self {
         Self {
             binding: Binding::Local {
-                slot: Slot {
-                    level,
-                    reg,
-                    argument: None,
-                    module_cell: false,
-                },
+                slot: Slot::local(level, reg),
                 mutable,
             },
             ready: None,
