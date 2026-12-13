@@ -485,7 +485,14 @@ impl Realm {
             let next = if let Some(target) = object.bound_target() {
                 target
             } else if object.is_proxy() {
-                object.live_slots()?.0
+                match self.space.live_proxy(object.identity()) {
+                    Ok(slots) => slots.target,
+                    Err(ObjError::TypeError(_)) => {
+                        self.refuse("TypeError", "Cannot get function realm from revoked Proxy");
+                        return Err(Error::Property);
+                    }
+                    Err(_) => return Err(Error::Heap),
+                }
             } else {
                 break;
             };

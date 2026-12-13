@@ -994,20 +994,56 @@ impl Compiler<'_> {
                 let radix = self.numeric_input(first)?;
                 return Ok((self.forward_intrinsic(number, &[radix], false)?, 1));
             }
-            Number { construct } | String { construct } => {
-                // A Symbol returned by an object's hook is an implicit
-                // ToString and throws even for a plain String(...) call.
-                let value = if matches!(method, String { .. }) {
-                    let primitive = self.primitive(first, call, Hint::Join)?;
+            Number {
+                construct,
+                supplied,
+            } => {
+                // Convert the argument (ToNumeric) before reading newTarget.prototype,
+                // preserving the 0-argument (+0) vs explicit-undefined (NaN) distinction.
+                let value = if supplied {
+                    let primitive = self.primitive(first, call, Hint::Number)?;
+                    self.emit_call(Callee::Host(Host::NumberCoerce), &[primitive], call, false)?
+                } else {
+                    self.constant(Word::from_number_purified(0.0))?
+                };
+                if !construct {
+                    return Ok((value, 1));
+                }
+                let new_target = first - 1;
+                let prototype = self.iterator_member(new_target, "prototype")?;
+                return Ok((
                     self.emit_call(
-                        Callee::Host(Host::FunctionString),
-                        &[primitive],
+                        Callee::Host(Host::BoxNumber),
+                        &[value, new_target, prototype],
                         call,
                         false,
-                    )?
-                } else {
-                    self.primitive(first, call, Hint::Number)?
-                };
+                    )?,
+                    1,
+                ));
+            }
+            BooleanConstruct => {
+                let new_target = first - 1;
+                let prototype = self.iterator_member(new_target, "prototype")?;
+                return Ok((
+                    self.emit_call(
+                        Callee::Host(Host::BoxBoolean),
+                        &[first, new_target, prototype],
+                        call,
+                        false,
+                    )?,
+                    1,
+                ));
+            }
+            String { construct } => {
+                // A Symbol returned by an object's hook is an implicit
+                // ToString and throws even for a plain String(...) call.
+                let primitive = self.primitive(first, call, Hint::Join)?;
+                let value = self.emit_call(
+                    Callee::Host(Host::FunctionString),
+                    &[primitive],
+                    call,
+                    false,
+                )?;
                 return Ok((self.forward_intrinsic(first - 1, &[value], construct)?, 1));
             }
             StringRaw => return self.string_raw(first),

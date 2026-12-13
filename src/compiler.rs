@@ -1888,7 +1888,7 @@ impl<'a> Compiler<'a> {
                     if (matches!(name.as_str(), "RegExp" | "BigInt" | "Symbol"
                         | "Number" | "Boolean" | "String")
                         || builtins::is_buffer_constructor(name) && !(self.shell && builtins::constructs_by_frame(name)))
-                        && !(spread::contains(p, arguments) && matches!(name.as_str(), "Number" | "BigInt"))
+                        && !(spread::contains(p, arguments) && matches!(name.as_str(), "Number" | "Boolean" | "BigInt"))
                         && self.binding(name).is_none() && !self.dynamic_name(name)) =>
             {
                 self.call(p, id, next)
@@ -1922,6 +1922,7 @@ impl<'a> Compiler<'a> {
                             | "Array"
                             | "Proxy"
                             | "Number"
+                            | "Boolean"
                             | "BigInt"
                             | "parseInt"
                             | "parseFloat"

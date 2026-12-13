@@ -401,8 +401,7 @@ impl Realm {
         let number = space.new_object(Some(object))?;
         let boolean = space.new_object(Some(object))?;
         let number_constructor = self.vm_function(object)?;
-        let boolean_constructor =
-            space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
+        let boolean_constructor = self.vm_function(object)?;
         let string_constructor =
             space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
         self.init_string_objects(object, global, (string, string_constructor))?;

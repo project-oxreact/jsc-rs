@@ -203,7 +203,9 @@ pub(crate) enum BuiltinFrame {
     NumberToPrecision,
     Number {
         construct: bool,
+        supplied: bool,
     },
+    BooleanConstruct,
     String {
         construct: bool,
     },
@@ -404,8 +406,27 @@ impl BuiltinFrame {
             {
                 return Some(Self::DerivedObject);
             }
-            Some(HostConstructor::Number) if input_object => {
-                return Some(Self::Number { construct });
+            Some(HostConstructor::Number)
+                if construct
+                    && (input_object
+                        || matches!(new_target, Some(R::Object(target)) if target.identity() != object.identity())) =>
+            {
+                return Some(Self::Number {
+                    construct: true,
+                    supplied: !args.is_empty(),
+                });
+            }
+            Some(HostConstructor::Number) if !construct && input_object => {
+                return Some(Self::Number {
+                    construct: false,
+                    supplied: true,
+                });
+            }
+            Some(HostConstructor::Boolean)
+                if construct
+                    && matches!(new_target, Some(R::Object(target)) if target.identity() != object.identity()) =>
+            {
+                return Some(Self::BooleanConstruct);
             }
             Some(HostConstructor::BigInt) if !construct && input_object => {
                 return Some(Self::BigInt);
@@ -927,6 +948,7 @@ impl HostConstructor {
             self,
             Self::Object
                 | Self::Number
+                | Self::Boolean
                 | Self::BigInt
                 | Self::Error(_)
                 | Self::SharedArrayBuffer

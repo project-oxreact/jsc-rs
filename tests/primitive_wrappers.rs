@@ -305,12 +305,32 @@ fn a_constructor_called_through_reflect_uses_the_prototype_of_new_target() {
 }
 
 #[test]
-fn a_proxy_new_target_is_refused_because_its_prototype_runs_a_trap() {
-    let error = eval(
-        "var p = new Proxy(function () {}, { get: function () { return {}; } }); Reflect.construct(Number, [1], p)",
-    )
-    .unwrap_err();
-    assert!(error.contains("constructor prototype accessor"), "{error}");
+fn a_proxy_new_target_runs_its_prototype_trap() {
+    assert_eq!(
+        text(
+            r#"
+            let log = [];
+            let proto = { marker: 9 };
+            let p = new Proxy(function () {}, {
+                get(t, k, r) {
+                    log.push(String(k));
+                    return k === "prototype" ? proto : Reflect.get(t, k, r);
+                }
+            });
+            let n = Reflect.construct(Number, [{ valueOf() { log.push("val"); return 4; } }], p);
+            let b = Reflect.construct(Boolean, [false], p);
+            [
+                log.join(","),
+                Object.getPrototypeOf(n) === proto,
+                n.marker,
+                Number.prototype.valueOf.call(n),
+                Object.getPrototypeOf(b) === proto,
+                Boolean.prototype.valueOf.call(b),
+            ].join("|")
+            "#
+        ),
+        "val,prototype,prototype|true|9|4|true|false"
+    );
 }
 
 #[test]

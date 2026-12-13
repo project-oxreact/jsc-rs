@@ -82,11 +82,6 @@ impl ObjectRef {
         )
     }
 
-    /// Whether this is the built-in `Number` constructor.
-    pub(crate) fn is_number_constructor(&self) -> bool {
-        matches!(self.host_constructor(), Some(HostConstructor::Number))
-    }
-
     /// Whether this is the built-in `String` constructor.
     pub(crate) fn is_string_constructor(&self) -> bool {
         matches!(self.host_constructor(), Some(HostConstructor::String))

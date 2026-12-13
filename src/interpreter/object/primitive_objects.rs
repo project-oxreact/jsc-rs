@@ -178,9 +178,13 @@ impl PrimitiveMethod {
         }
     }
 
-    /// Whether this prototype member belongs to `Number` or `BigInt`.
+    /// Whether this prototype member belongs to `Number`, `Boolean`, or `BigInt`
+    /// and should use a first-class `vm_function`.
     pub(super) fn is_numeric(self) -> bool {
-        matches!(self.primitive(), Primitive::Number | Primitive::BigInt)
+        matches!(
+            self.primitive(),
+            Primitive::Number | Primitive::Boolean | Primitive::BigInt
+        )
     }
 }
 
@@ -895,6 +899,37 @@ impl Runtime<'_> {
             None => value.to_js_string(),
         };
         Ok(text.try_string_units(HOST_STRING_LIMIT)?.into_owned())
+    }
+
+    /// Convert an already-primitive value to a purified `f64` for `Number(value)`:
+    /// BigInt converts via `BigInt::to_f64`, Symbol throws `TypeError`.
+    pub(crate) fn number_value(&self, value: &R) -> Result<R, Error> {
+        let number = match value {
+            R::BigInt(value) => crate::interpreter::bigint::to_f64(value),
+            value => value.try_to_number()?,
+        };
+        Ok(Word::from_number_purified(number).into())
+    }
+
+    /// Box a number or boolean using an already-evaluated `newTarget.prototype`
+    /// (from an observable VM `Get`), falling back to `GetFunctionRealm(newTarget)`'s
+    /// intrinsic prototype when `prototype` is not an Object.
+    pub(crate) fn box_derived_scalar(
+        &self,
+        word: Word,
+        new_target: &R,
+        prototype: &R,
+        boolean: bool,
+    ) -> Result<R, Error> {
+        let derived = match prototype {
+            R::Object(object) => object.clone(),
+            _ => {
+                let roots = self.realm().constructor_roots(new_target)?;
+                self.realm()
+                    .root(if boolean { roots.boolean } else { roots.number })?
+            }
+        };
+        self.realm().box_scalar(word, Some(&derived))
     }
 
     /// `Number(value)` and `new Number(value)`.

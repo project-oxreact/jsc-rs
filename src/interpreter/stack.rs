@@ -1012,6 +1012,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                         Some(
                             HostConstructor::Builtin(_)
                             | HostConstructor::Number
+                            | HostConstructor::Boolean
                             | HostConstructor::BigInt
                             | HostConstructor::Error(_)
                             | HostConstructor::WeakReference(_)
@@ -1050,6 +1051,9 @@ impl<'a, B: Copy> Stack<'a, B> {
             let result = match call.function.host_constructor() {
                 Some(HostConstructor::Number) => {
                     runtime.construct_number(args, construct, construct.then_some(&call.receiver))
+                }
+                Some(HostConstructor::Boolean) => {
+                    runtime.construct_boolean(args, construct, construct.then_some(&call.receiver))
                 }
                 Some(HostConstructor::BigInt) if !construct => runtime.construct_bigint(args, site),
                 Some(HostConstructor::BigInt) => Err(Error::Thrown {

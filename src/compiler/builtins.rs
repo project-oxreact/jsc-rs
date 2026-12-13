@@ -266,9 +266,14 @@ pub(super) enum Host {
     ToStringValue,
     ToStringSymbolCheck,
     IsUndefined,
-    /// Whether the value is a Date, which reads the default hint as a string.
-    /// 1 for the built-in `Number`, 2 for `String`, else 0: the super
-    /// constructors whose argument has to be converted before the call.
+    /// Convert a primitive argument to a purified f64 for `Number(...)`.
+    NumberCoerce,
+    /// Box a number using an observably read `newTarget.prototype`.
+    BoxNumber,
+    /// Box a boolean using an observably read `newTarget.prototype`.
+    BoxBoolean,
+    /// 2 for `String`, else 0: super constructors whose argument must still
+    /// be pre-converted before the call.
     BoxingKind,
     ApplyFirstArgument,
     RegExpMethod(RegExpMethod),
@@ -1219,6 +1224,17 @@ impl Builtin {
         if let Host::BorrowedSlice(step) = self.host {
             return step.run(args, &runtime, site);
         }
+        if let Host::NumberCoerce = self.host {
+            return runtime.number_value(first);
+        }
+        if let Host::BoxNumber = self.host {
+            let word = first.as_scalar().ok_or(Error::Heap)?;
+            return runtime.box_derived_scalar(word, argument(args, 1), argument(args, 2), false);
+        }
+        if let Host::BoxBoolean = self.host {
+            let word = Word::from_bool(first.truthy());
+            return runtime.box_derived_scalar(word, argument(args, 1), argument(args, 2), true);
+        }
         if let Host::ClassHeritage = self.host {
             return runtime.class_heritage(first, argument(args, 1), argument(args, 2), site);
         }
@@ -1805,6 +1821,8 @@ impl Builtin {
                     | Host::ToStringValue
                     | Host::ToStringSymbolCheck
                     | Host::IsUndefined
+                    | Host::BoxNumber
+                    | Host::BoxBoolean
                     | Host::BoxingKind
                     | Host::ApplyFirstArgument
                     | Host::BigInt
@@ -2283,6 +2301,9 @@ impl Builtin {
             | Host::FunctionString
             | Host::BorrowedSlice(_)
             | Host::ClassHeritage
+            | Host::NumberCoerce
+            | Host::BoxNumber
+            | Host::BoxBoolean
             | Host::CheckVirtualMethod
             | Host::StringMethodReceiver
             | Host::PadReceiver(_)
@@ -2671,7 +2692,6 @@ impl Builtin {
             }
             Host::IsUndefined => Word::from_bool(first.as_scalar().is_some_and(Word::is_undefined)),
             Host::BoxingKind => Word::from_i32(match first {
-                RuntimeValue::Object(o) if o.is_number_constructor() => 1,
                 RuntimeValue::Object(o) if o.is_string_constructor() => 2,
                 _ => 0,
             }),

@@ -229,14 +229,160 @@ fn subclass_wrappers_are_collected_when_dropped() {
 
 #[test]
 fn what_needs_script_inside_construction_is_refused_by_name() {
-    // `prototype` of a proxy new.target is read through a script trap.
-    refused(
-        "var p = new Proxy(function () {}, { get: function () { return {}; } }); Reflect.construct(Number, [1], p)",
-        "constructor prototype accessor",
-    );
     refused(
         "class S extends String {} new S('x'.repeat(20000))",
         "string wrapper",
+    );
+}
+
+#[test]
+fn number_and_boolean_subclassing_runs_observable_prototype_getters_and_traps() {
+    assert_eq!(
+        text(
+            r#"
+            let out = [];
+            // 1. Proxy get trap + ToNumeric ordering.
+            {
+                let log = [];
+                let proto = { tag: "P" };
+                let p = new Proxy(function () {}, {
+                    get(t, k, r) {
+                        log.push(String(k) + ":" + (r === p));
+                        return k === "prototype" ? proto : Reflect.get(t, k, r);
+                    }
+                });
+                let n = Reflect.construct(Number, [{ valueOf() { log.push("val"); return 7; } }], p);
+                out.push(log.join(",") + "|" + (Object.getPrototypeOf(n) === proto) + "|" + Number.prototype.valueOf.call(n));
+            }
+            // 2. Bound function with configurable prototype getter.
+            {
+                let log = [];
+                let proto = { tag: "B" };
+                let T = (function () {}).bind(null);
+                Object.defineProperty(T, "prototype", { get() { log.push("get"); return proto; } });
+                let n = Reflect.construct(Number, [{ valueOf() { log.push("val"); return 9; } }], T);
+                let b = Reflect.construct(Boolean, [0], T);
+                out.push(log.join(",") + "|" + n.tag + "|" + Number.prototype.valueOf.call(n) + "|" + b.tag + "|" + Boolean.prototype.valueOf.call(b));
+            }
+            // 3. Error ordering: argument conversion fails before prototype lookup.
+            {
+                let log = [];
+                let p = new Proxy(function () {}, { get(t, k) { log.push("get:" + String(k)); return {}; } });
+                try { Reflect.construct(Number, [{ valueOf() { log.push("val"); throw new RangeError("x"); } }], p); }
+                catch (e) { log.push(e.name); }
+                try { Reflect.construct(Number, [Symbol()], p); }
+                catch (e) { log.push(e.name); }
+                out.push(log.join(","));
+            }
+            // 4. 0-arg (+0) vs explicit undefined (NaN), and valueOf mutating newTarget.prototype.
+            {
+                let p1 = { m: 1 }, p2 = { m: 2 };
+                function T() {}
+                T.prototype = p1;
+                let a = Reflect.construct(Number, [{ valueOf() { T.prototype = p2; return 5; } }], T);
+                let p = new Proxy(function () {}, { get() { return p1; } });
+                let z = Reflect.construct(Number, [], p);
+                let u = Reflect.construct(Number, [undefined], p);
+                out.push([a.m, Number.prototype.valueOf.call(a), Number.prototype.valueOf.call(z), Number.isNaN(Number.prototype.valueOf.call(u))].join(","));
+            }
+            // 5. Dynamic new.target through class extends Number and Boolean.
+            {
+                class SubN extends Number { constructor(v) { super(v); } }
+                class SubB extends Boolean { constructor(v) { super(v); } }
+                let log = [];
+                let proto = { k: 11 };
+                let p = new Proxy(function () {}, {
+                    get(t, k) { log.push(String(k)); return k === "prototype" ? proto : t[k]; }
+                });
+                let xn = Reflect.construct(SubN, [{ valueOf() { log.push("val"); return 4; } }], p);
+                let xb = Reflect.construct(SubB, [true], p);
+                out.push([log.join(","), Object.getPrototypeOf(xn) === proto, xn.k, Number.prototype.valueOf.call(xn), Object.getPrototypeOf(xb) === proto, Boolean.prototype.valueOf.call(xb)].join("|"));
+            }
+            // 6. Revoking Proxy inside prototype getter when returning non-object.
+            {
+                let rev = Proxy.revocable(function () {}, {
+                    get(t, k) { if (k === "prototype") { rev.revoke(); return null; } return t[k]; }
+                });
+                try { Reflect.construct(Number, [1], rev.proxy); out.push("ok"); }
+                catch (e) { out.push(e.name + ":" + e.message); }
+            }
+            // 7. Proxy over Number/Boolean constructors + spread new Boolean.
+            {
+                let PB = new Proxy(Boolean, {});
+                let b1 = new PB(false);
+                let b2 = new Boolean(...[1]);
+                let invErr = "ok";
+                let PN = new Proxy(Number, { get(t, k) { return k === "prototype" ? {} : t[k]; } });
+                try { new PN(1); } catch (e) { invErr = e.name; }
+                out.push([b1 instanceof Boolean, b1.valueOf(), PB(1), b2 instanceof Boolean, b2.valueOf(), invErr].join(","));
+            }
+            out.join(" || ")
+            "#
+        ),
+        "val,prototype:true|true|7 || val,get,get|B|9|B|false || val,RangeError,TypeError || \
+         2,5,0,true || val,prototype,prototype|true|11|4|true|true || \
+         TypeError:Cannot get function realm from revoked Proxy || \
+         true,false,true,true,true,TypeError"
+    );
+
+    // Budget exhaustion stops a looping newTarget.prototype getter cleanly.
+    for source in [
+        "let p = new Proxy(function () {}, { get() { while (true) {} } }); Reflect.construct(Number, [1], p)",
+        "let p = new Proxy(function () {}, { get() { while (true) {} } }); Reflect.construct(Boolean, [1], p)",
+    ] {
+        let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+        assert!(
+            matches!(
+                code.execute(500),
+                Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+            ),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn number_and_boolean_subclassing_selects_foreign_realm_and_survives_gc() {
+    let out = run_ours(
+        r#"
+        let g = createGlobalObject();
+        let F = g.eval("function F() {} F");
+        let pN = new Proxy(F, { get(t, k) { if (k === "prototype") { gc(); return 42; } return t[k]; } });
+        let pB = new Proxy(F, { get(t, k) { if (k === "prototype") { gc(); return null; } return t[k]; } });
+        let xn = Reflect.construct(Number, [{ valueOf() { gc(); return 13n; } }], pN);
+        let xb = Reflect.construct(Boolean, [1], pB);
+
+        class SubGN extends g.Number {}
+        class SubGB extends g.Boolean {}
+        let sgn = new SubGN(8);
+        let sgb = new SubGB(true);
+
+        let foreignSymErr = false;
+        try { new SubGN(Symbol()); } catch (e) { foreignSymErr = e instanceof g.TypeError && !(e instanceof TypeError); }
+        let foreignHookErr = false;
+        try { new SubGN({ [Symbol.toPrimitive]() { return {}; } }); } catch (e) { foreignHookErr = e instanceof g.TypeError && !(e instanceof TypeError); }
+
+        print([
+            Object.getPrototypeOf(xn) === g.Number.prototype,
+            Object.getPrototypeOf(xn) === Number.prototype,
+            Number.prototype.valueOf.call(xn),
+            Object.getPrototypeOf(xb) === g.Boolean.prototype,
+            Object.getPrototypeOf(xb) === Boolean.prototype,
+            Boolean.prototype.valueOf.call(xb),
+            Object.getPrototypeOf(SubGN.prototype) === g.Number.prototype,
+            sgn instanceof g.Number,
+            sgn.valueOf(),
+            Object.getPrototypeOf(SubGB.prototype) === g.Boolean.prototype,
+            sgb instanceof g.Boolean,
+            sgb.valueOf(),
+            foreignSymErr,
+            foreignHookErr,
+        ].join("|"));
+        "#,
+    );
+    assert_eq!(
+        out.trim(),
+        "true|false|13|true|false|true|true|true|8|true|true|true|true|true"
     );
 }
 
