@@ -18,6 +18,29 @@ use crate::emitter::Bytecode;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
+/// Whether this call is the default typed `set` storing an array-like object
+/// into a typed-array receiver. Such a call needs the VM frame so length and
+/// element Gets stay observable; typed-array sources keep the native path.
+fn typed_set_array_like(
+    method: (
+        crate::objects::CollectionKind,
+        super::object::CollectionFunction,
+    ),
+    receiver: &RuntimeValue,
+    args: &[RuntimeValue],
+) -> bool {
+    matches!(
+        method,
+        (
+            _,
+            super::object::CollectionFunction::TypedMethod(TypedMethod::Set)
+        )
+    ) && matches!(receiver, RuntimeValue::Object(target) if target.is_typed_array())
+        && args.first().is_some_and(
+            |source| matches!(source, RuntimeValue::Object(object) if !object.is_typed_array()),
+        )
+}
+
 mod dynamic;
 mod imports;
 pub(crate) use dynamic::{DynamicCode, DynamicGoal, DynamicSource, EvalCompiler};
@@ -566,26 +589,34 @@ impl<'a, B: Copy> Stack<'a, B> {
             let args = call.proxy.as_ref().map(|trap| trap.arguments());
             let args = args.as_deref().unwrap_or(call.argument.as_slice());
             let construct = call.proxy.as_ref().is_some_and(|t| t.forwards_construct());
-            let frame = match call.function.host_constructor() {
-                Some(HostConstructor::Collection(kind)) if construct => {
-                    Some(BuiltinFrame::Collection(kind))
+            let frame = if call
+                .function
+                .collection_function()
+                .is_some_and(|method| typed_set_array_like(method, &call.receiver, args))
+            {
+                Some(BuiltinFrame::TypedSetArrayLike)
+            } else {
+                match call.function.host_constructor() {
+                    Some(HostConstructor::Collection(kind)) if construct => {
+                        Some(BuiltinFrame::Collection(kind))
+                    }
+                    Some(HostConstructor::Object) => Some(
+                        BuiltinFrame::for_call(
+                            &call.function,
+                            args,
+                            construct.then_some(&call.receiver),
+                        )
+                        .unwrap_or(BuiltinFrame::ObjectValue),
+                    ),
+                    Some(HostConstructor::Builtin(_) | HostConstructor::Error(_)) => {
+                        BuiltinFrame::for_call(
+                            &call.function,
+                            args,
+                            construct.then_some(&call.receiver),
+                        )
+                    }
+                    _ => None,
                 }
-                Some(HostConstructor::Object) => Some(
-                    BuiltinFrame::for_call(
-                        &call.function,
-                        args,
-                        construct.then_some(&call.receiver),
-                    )
-                    .unwrap_or(BuiltinFrame::ObjectValue),
-                ),
-                Some(HostConstructor::Builtin(_) | HostConstructor::Error(_)) => {
-                    BuiltinFrame::for_call(
-                        &call.function,
-                        args,
-                        construct.then_some(&call.receiver),
-                    )
-                }
-                _ => None,
             };
             if let Some(method) = frame {
                 let code = builtin_code(&mut self.builtins, method)?;
@@ -1992,24 +2023,7 @@ fn execute_script_inner<B: ScriptHost>(
                                         .ok()
                                         .and_then(|obj| obj.collection_function())
                                 {
-                                    if matches!(
-                                        method,
-                                        (
-                                            _,
-                                            super::object::CollectionFunction::TypedMethod(
-                                                TypedMethod::Set
-                                            )
-                                        )
-                                    ) && let RuntimeValue::Object(target) = &receiver
-                                        && target.is_typed_array()
-                                        && args.first().is_some_and(|source| {
-                                            matches!(
-                                                source,
-                                                RuntimeValue::Object(object)
-                                                    if !object.is_typed_array()
-                                            )
-                                        })
-                                    {
+                                    if typed_set_array_like(method, &receiver, &args) {
                                         active.pc = resume;
                                         active.call_site = offset;
                                         active.dst = Destination::Register(dst);

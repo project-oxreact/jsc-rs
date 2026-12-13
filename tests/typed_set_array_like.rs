@@ -41,6 +41,41 @@ const EXPECTED: &[&str] = &[
     "offset-object-negative:RangeError|Offset should not be negative",
 ];
 
+const BORROWED: &str = r#"function show(n,f){try{print(n+':'+f())}catch(e){print(n+':'+e.name+'|'+e.message)}}
+var forms=[
+ ['call', function(a,o,off){ Uint8Array.prototype.set.call(a,o,off); }],
+ ['apply', function(a,o,off){ Uint8Array.prototype.set.apply(a,[o,off]); }],
+ ['bound', function(a,o,off){ var f=Uint8Array.prototype.set.bind(a); f(o,off); }],
+ ['bound-method', function(a,o,off){ var f=a.set.bind(a); f(o,off); }],
+ ['reflect-proto', function(a,o,off){ Reflect.apply(Uint8Array.prototype.set,a,[o,off]); }],
+ ['reflect-method', function(a,o,off){ Reflect.apply(a.set,a,[o,off]); }],
+ ['call-method', function(a,o,off){ a.set.call(a,o,off); }],
+ ['apply-method', function(a,o,off){ a.set.apply(a,[o,off]); }],
+];
+for(var i=0;i<forms.length;i++){
+  (function(name,form){
+    show('form-'+name,function(){
+      var log=[]; var a=new Uint8Array(2); var o={get length(){log.push('l');return 1},get 0(){log.push('g');return 9}}; form(a,o); var getter=[a[0],log.join('')].join(',');
+      var b=new ArrayBuffer(2,{maxByteLength:4}); var c=new Uint8Array(b); var o2={length:2,0:{valueOf(){b.resize(1);return 1}},1:{valueOf(){return 2}}}; form(c,o2); var resize=[c.length,c[0],c[1]].join(',');
+      var d=new Uint8Array([1,2,3,4]); var o3={length:3,0:d[1],1:d[2],2:d[3]}; form(d,o3,1); var alias=d.join('');
+      var e=new Uint8Array(4); var offLog=[]; var o4={length:1,0:5}; form(e,o4,{valueOf(){offLog.push('o');return 2}}); var offset=[e[2],offLog.join('')].join(',');
+      var t=new Uint8Array([1,2,3,4]); form(t,t.subarray(0,3),1); var typed=t.join('');
+      return [getter,resize,alias,offset,typed].join('|');
+    });
+  })(forms[i][0],forms[i][1]);
+}"#;
+
+const BORROWED_EXPECTED: &[&str] = &[
+    "form-call:9,lg|1,1,|1234|5,o|1123",
+    "form-apply:9,lg|1,1,|1234|5,o|1123",
+    "form-bound:9,lg|1,1,|1234|5,o|1123",
+    "form-bound-method:9,lg|1,1,|1234|5,o|1123",
+    "form-reflect-proto:9,lg|1,1,|1234|5,o|1123",
+    "form-reflect-method:9,lg|1,1,|1234|5,o|1123",
+    "form-call-method:9,lg|1,1,|1234|5,o|1123",
+    "form-apply-method:9,lg|1,1,|1234|5,o|1123",
+];
+
 fn run_script(shell: &OsStr, native_lib: Option<&Path>, script: &str) -> Output {
     let mut command = Command::new("timeout");
     command.arg(TIMEOUT).arg(shell);
@@ -77,6 +112,25 @@ fn array_like_set_reads_and_converts_observably() {
     assert_success("rust", &output);
     let actual = String::from_utf8(output.stdout).unwrap();
     assert_eq!(actual.lines().collect::<Vec<_>>(), EXPECTED);
+}
+
+#[test]
+fn borrowed_forms_share_array_like_set_dispatch() {
+    let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, BORROWED);
+    assert_success("rust", &output);
+    let actual = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(actual.lines().collect::<Vec<_>>(), BORROWED_EXPECTED);
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn borrowed_forms_match_native() {
+    let (native, lib) = native_shell();
+    let expected = run_script(&native, Some(&lib), BORROWED);
+    let actual = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, BORROWED);
+    assert_success("native", &expected);
+    assert_success("rust", &actual);
+    assert_eq!(actual.stdout, expected.stdout);
 }
 
 #[test]
