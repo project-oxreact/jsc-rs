@@ -7,6 +7,71 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let d=Object.getOwnPropertyDescriptor(Promise,Symbol.species);
+         print(Promise[Symbol.species]===Promise,d.get.name,d.get.length,d.enumerable,d.configurable,d.set===undefined,d.get.call(7))",
+        "true get [Symbol.species] 0 false true true 7",
+    ),
+    (
+        "let p=Promise.resolve(4);
+         function C(e){print('new');e(function(x){'use strict';print('pass',this===undefined,x)},x=>print('fail',x));return {flag:9}}
+         Object.defineProperty(p,'constructor',{get(){print('ctor');return {get [Symbol.species](){gc();print('species');return C}}}});
+         let x=p.then(n=>n+2);print(x.flag);p.then(()=>{throw 3});print('sync');fullGC()",
+        "ctor\nspecies\nnew\n9\nctor\nspecies\nnew\nsync\npass true 6\nfail 3",
+    ),
+    (
+        "let p=Promise.reject('x');function C(e){e(x=>print('ok',x),x=>print('bad',x))}
+         p.constructor={[Symbol.species]:C};print(p.catch(x=>x+'!') instanceof C);p.then();
+         p.constructor={};print(p.catch(()=>0) instanceof Promise);p.constructor={[Symbol.species]:null};print(p.catch(()=>1) instanceof Promise)",
+        "true\ntrue\ntrue\nok x!\nbad x",
+    ),
+    (
+        "let p=Promise.resolve();
+         for(let c of [null,3,{[Symbol.species]:false},{[Symbol.species]:()=>1},{get [Symbol.species](){throw 'species'}}]){
+         p.constructor=c;try{p.then()}catch(e){print(e.message||e)}}
+         p.constructor={[Symbol.species]:function(){}};try{p.then()}catch(e){print(e.message)}
+         Object.defineProperty(p,'constructor',{get(){throw 'ctor'}});try{p.catch(print)}catch(e){print(e)}",
+        "|this|.constructor is not an Object or undefined\n|this|.constructor is not an Object or undefined\n|this|.constructor[Symbol.species] is not a constructor\n|this|.constructor[Symbol.species] is not a constructor\nspecies\nexecutor did not take a resolve function\nctor",
+    ),
+    (
+        "let x={get constructor(){print('constructor');return {}},get then(){print('get');return function(a,b){print(this===x,a===undefined,b===42);return 8}}};
+         print(Promise.prototype.catch.call(x,42));print(Promise.prototype.finally.call(x,42));
+         let y={get then(){throw 5}};try{Promise.prototype.catch.call(y)}catch(e){print(e)}",
+        "get\ntrue true true\n8\nconstructor\nget\ntrue false true\n8\n5",
+    ),
+    (
+        "let p=Promise.resolve(4);
+         function C(e){print('new');e(x=>print('ok',x),x=>print('bad',x));return {then(f){print('restore',arguments.length,f.length);return f()}}}
+         C.resolve=()=>print('wrong');p.constructor={get [Symbol.species](){print('species');return C}};
+         let q=p.finally(()=>{print('cleanup');return 6});print(typeof q.then);gc()",
+        "species\nspecies\nnew\nfunction\ncleanup\nnew\nok 6\nrestore 2 0\nok 4",
+    ),
+    (
+        "let a,b,obj={then(r,j){a=r;b=j;return 9}};
+         print(Promise.prototype.finally.call(obj,()=>{print('f');return 2}));gc();
+         print(a.length,b.length);a(4).then(print);b(7).catch(print)",
+        "9\n1 1\nf\nf\n4\n7",
+    ),
+    (
+        "let p=Promise.resolve(4), count=0;
+         p.constructor={get [Symbol.species](){print('job',++count);throw 6}};
+         new Promise(r=>r(p)).catch(x=>print('rejected',x));
+         async function run(){try{await p}catch(x){print('await',x)}}run();print('sync')",
+        "sync\njob 1\njob 2\nrejected 6\nawait 6",
+    ),
+    (
+        "function C(e){e(x=>print('ok',x),print)}
+         let cap=Promise.withResolvers();function start(n){let x={n};function D(e){e(v=>print(x.n+v),print)}
+         cap.promise.constructor={[Symbol.species]:D};cap.promise.then(v=>v+1);cap.promise.constructor=null}
+         start(9);function retire(x){return ()=>x}let args=new Array(1200);for(let i=0;i<56;i++)retire.apply(null,args);
+         fullGC();cap.resolve(3);gc()",
+        "13",
+    ),
+    (
+        "let n=0;Object.defineProperty(Promise,Symbol.species,{get(){print(++n);return null}});
+         let p=Promise.resolve(9);let q=p.finally(()=>{throw 6});q.catch(print);p.then(print);print('sync')",
+        "1\n2\n3\n4\nsync\n9\n6",
+    ),
+    (
         "function C(e){print('new');e(v=>print('ok',v.join(',')),v=>print('bad',v))}
          Object.defineProperty(C,'resolve',{get(){print('lookup');return function(x){print(this===C,x);return {then(r){r(x);r(0)}}}}});
          let src={get [Symbol.iterator](){print('iter');return function(){return [4,5].values()}}};
@@ -418,7 +483,6 @@ fn unsupported_promise_operations_are_explicit() {
     for source in [
         "let Base=Promise;class P extends Base{}",
         "Reflect.construct(Promise, [r=>r(1)], function F(){})",
-        "let p=Promise.resolve(1); p.constructor={}; p.then(print)",
     ] {
         assert!(
             matches!(

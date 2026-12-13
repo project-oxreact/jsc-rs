@@ -8,6 +8,7 @@ mod capability;
 mod combinators;
 mod iteration;
 mod modules;
+mod species;
 use super::*;
 use crate::handles::Value;
 use crate::objects::promise::{Function, Reaction};
@@ -15,6 +16,7 @@ use RuntimeValue as R;
 use capability::Purpose;
 use iteration::{Iteration, Phase};
 pub(super) use modules::Modules;
+use species::{Chain, Chaining};
 use std::{cell::Cell, collections::VecDeque, rc::Rc};
 
 type Outcome = Result<R, R>;
@@ -43,8 +45,7 @@ enum Step {
 enum ConstructorUse {
     Await(usize, R),
     Resolve(R),
-    Chain(Function, R, R),
-    Adopt(R),
+    Chain(Chain),
 }
 
 enum After {
@@ -53,6 +54,7 @@ enum After {
     Module(usize),
     Iterate(Box<Iteration>, Phase),
     Try(R),
+    Chaining(Chaining),
     RejectOnError(R),
     Capability(R, Purpose),
     Constructor {
@@ -137,6 +139,7 @@ impl Tasks {
                     purpose.trace(&mut mark);
                 }
                 After::Iterate(walk, phase) => walk.trace(phase, &mut mark),
+                After::Chaining(c) => c.trace(&mut mark),
                 After::Constructor { source, action } => {
                     mark(source);
                     match action {
@@ -145,11 +148,7 @@ impl Tasks {
                             mark(outer);
                         }
                         ConstructorUse::Resolve(receiver) => mark(receiver),
-                        ConstructorUse::Chain(_, first, second) => {
-                            mark(first);
-                            mark(second);
-                        }
-                        ConstructorUse::Adopt(target) => mark(target),
+                        ConstructorUse::Chain(chain) => chain.trace(&mut mark),
                     }
                 }
                 After::Pump(v)
@@ -306,9 +305,22 @@ impl Tasks {
         let result = source
             .object()?
             .get(&"constructor".encode_utf16().collect::<Vec<_>>());
-        let after = After::Constructor { source, action };
+        self.read_property(realm, result, After::Constructor { source, action })
+    }
+
+    fn read_property(
+        &mut self,
+        realm: &Rc<Realm>,
+        result: Result<R, Error>,
+        after: After,
+    ) -> Result<(), Error> {
         match result {
             Ok(value) => self.complete(realm, after, Ok(value)),
+            Err(Error::Accessor(call)) if call.proxy.is_some() => Err(Error::Unsupported {
+                offset: 0,
+                opcode: "proxy promise property",
+            }),
+            Err(Error::Property) => self.complete(realm, after, Err(realm.property_error()?)),
             Err(Error::Accessor(call)) => {
                 self.call(R::Object(call.function), call.receiver, vec![], after);
                 Ok(())
@@ -332,82 +344,28 @@ impl Tasks {
                     // PromiseResolve failed before scheduling the reaction.
                     // Re-enter the await in this turn, before returning to its caller.
                     ConstructorUse::Await(id, _) => self.next = Some(Step::Resume(id, Err(reason))),
-                    ConstructorUse::Adopt(target) => {
-                        return self.settle(realm, target, true, reason);
-                    }
                     _ => self.finish(Err(reason)),
                 }
                 return Ok(());
             }
         };
-        let intrinsic = matches!(
-            constructor.object().ok().and_then(|o| o.promise_function()),
-            Some(Function::Constructor)
-        );
         match action {
             ConstructorUse::Await(id, outer) => {
-                if !intrinsic {
+                if !capability::intrinsic(&constructor) {
                     return self.await_wrapped(realm, id, source, outer);
                 }
                 self.attach(realm, source, Reaction::Await(id))?;
                 self.finish(Ok(outer));
-                return Ok(());
+                Ok(())
             }
             ConstructorUse::Resolve(receiver) => {
                 if constructor == receiver {
                     self.finish(Ok(source));
                     return Ok(());
                 }
-                return self.static_result(realm, receiver, Ok(source));
+                self.static_result(realm, receiver, Ok(source))
             }
-            _ => {}
-        }
-        if !constructor.as_scalar().is_some_and(Word::is_undefined)
-            && (!intrinsic
-                || constructor
-                    .object()?
-                    .has_well_known(crate::interpreter::object::WellKnown::Species)?)
-        {
-            return Err(Error::Unsupported {
-                offset: 0,
-                opcode: "custom promise constructor",
-            });
-        }
-        match action {
-            ConstructorUse::Chain(kind, first, second) => {
-                let child = realm.new_promise()?;
-                let target = child.object()?.identity();
-                let reaction = match kind {
-                    Function::Finally if callable(&first) => Reaction::Finally {
-                        target,
-                        callback: handler_id(&first),
-                    },
-                    Function::Finally => Reaction::Forward(target),
-                    Function::Catch => Reaction::Then {
-                        target,
-                        fulfilled: Value::UNDEFINED,
-                        rejected: handler_id(&first),
-                    },
-                    _ => Reaction::Then {
-                        target,
-                        fulfilled: handler_id(&first),
-                        rejected: handler_id(&second),
-                    },
-                };
-                self.attach(realm, source, reaction)?;
-                self.finish(Ok(child));
-                Ok(())
-            }
-            ConstructorUse::Adopt(target) => {
-                self.attach(
-                    realm,
-                    source,
-                    Reaction::Forward(target.object()?.identity()),
-                )?;
-                self.finish(Ok(UNDEFINED));
-                Ok(())
-            }
-            _ => unreachable!(),
+            ConstructorUse::Chain(chain) => self.species(realm, source, chain, constructor),
         }
     }
 
@@ -624,47 +582,30 @@ impl Tasks {
                 self.finish(Ok(UNDEFINED));
                 Ok(())
             }
-            Function::Then | Function::Catch | Function::Finally => {
-                if !matches!(kind, Function::Then) {
-                    let Ok(object) = receiver.object() else {
-                        return self.fail(realm, "|this| is not an object");
-                    };
-                    let then = object
-                        .get(&"then".encode_utf16().collect::<Vec<_>>())
-                        .map_err(|e| match e {
-                            Error::Accessor(_) => Error::Unsupported {
-                                offset: 0,
-                                opcode: "custom then accessor",
-                            },
-                            error => error,
-                        })?;
-                    if !callable(&then) {
-                        return self.fail(realm, "|this|.then is not a function");
-                    }
-                    if !matches!(then.object()?.promise_function(), Some(Function::Then)) {
-                        if matches!(kind, Function::Finally) {
-                            return Err(Error::Unsupported {
-                                offset: 0,
-                                opcode: "custom then in finally",
-                            });
-                        }
-                        self.next = Some(Step::Call {
-                            function: then,
-                            receiver,
-                            args: vec![UNDEFINED, first],
-                            construct: false,
-                        });
-                        return Ok(());
-                    }
-                }
-                if !receiver.object().is_ok_and(|o| o.is_promise()) {
-                    return self.fail(realm, "|this| is not a Promise");
-                }
-                self.constructor(
-                    realm,
-                    receiver,
-                    ConstructorUse::Chain(kind, first, argument(args, 1)),
-                )
+            Function::Then => self.chain(realm, receiver, Chain::Then(first, argument(args, 1))),
+            Function::Finally => self.chain(realm, receiver, Chain::Finally(first)),
+            Function::Catch => self.invoke_then(realm, receiver, vec![UNDEFINED, first]),
+            Function::Cleanup {
+                constructor,
+                callback,
+                rejected,
+            } => {
+                let original = if rejected { Err(first) } else { Ok(first) };
+                self.call(
+                    realm.promise_value(callback)?,
+                    UNDEFINED,
+                    vec![],
+                    After::Chaining(Chaining::Cleaned(
+                        realm.promise_value(constructor)?,
+                        original,
+                    )),
+                );
+                Ok(())
+            }
+            Function::Restore { result, rejected } => {
+                let value = realm.promise_value(result)?;
+                self.finish(if rejected { Err(value) } else { Ok(value) });
+                Ok(())
             }
             Function::Drain
                 if self.modules.is_some()
@@ -693,11 +634,8 @@ impl Tasks {
                 object,
                 then,
             } => {
-                if object.object()?.is_promise()
-                    && matches!(then.object()?.promise_function(), Some(Function::Then))
-                {
-                    return self.constructor(realm, object, ConstructorUse::Adopt(target));
-                }
+                // Invoke even an intrinsic then. An adopted promise can
+                // have an observable species constructor at job time.
                 return self.executor(realm, target, then, object);
             }
             Job::Reaction(source) => source,
@@ -722,22 +660,30 @@ impl Tasks {
             }
             Reaction::Then {
                 target,
+                pair,
                 fulfilled,
                 rejected: on_error,
             } => {
                 let callback = if rejected { on_error } else { fulfilled };
-                let target = realm.promise_value(target)?;
+                let after = match pair {
+                    Some([resolve, reject]) => After::Chaining(Chaining::Dispatch(
+                        realm.promise_value(resolve)?,
+                        realm.promise_value(reject)?,
+                    )),
+                    None => After::Handler(realm.promise_value(target)?),
+                };
                 if callback == Value::UNDEFINED {
-                    if rejected {
-                        return self.settle(realm, target, true, value);
-                    }
-                    return self.resolve(realm, target, value);
+                    return self.complete(
+                        realm,
+                        after,
+                        if rejected { Err(value) } else { Ok(value) },
+                    );
                 }
                 self.call(
                     realm.promise_value(callback)?,
                     UNDEFINED,
                     vec![value],
-                    After::Handler(target),
+                    after,
                 );
                 Ok(())
             }
@@ -799,6 +745,7 @@ impl Tasks {
                     Ok(())
                 }
             },
+            After::Chaining(action) => self.chaining(realm, action, result),
             After::Module(id) => self.module_return(realm, id, result),
             After::Constructor { source, action } => {
                 self.use_constructor(realm, source, action, result)

@@ -98,13 +98,36 @@ impl Realm {
         self: &Rc<Self>,
         object: Value,
         global: Value,
+        function: Value,
     ) -> Result<[Value; 4], ObjError> {
         let prototype = self.space.new_object(Some(object))?;
-        let constructor = self.promise_function(object, Function::Constructor, "Promise", 1)?;
+        let constructor = self.promise_function(function, Function::Constructor, "Promise", 1)?;
         self.promise_property(global, "Promise", constructor, true, true)?;
         self.promise_property(constructor, "prototype", prototype, false, false)?;
         self.promise_property(prototype, "constructor", constructor, true, true)?;
         self.define_tag(prototype, "Promise")?;
+        // The getter is also a first-class function when borrowed through
+        // getOwnPropertyDescriptor. Its receiver may be a subclass.
+        let getter = self
+            .space
+            .new_function(Rc::new(|_, call| Ok(call.this)), vec![])?;
+        self.space.set_prototype_of(getter, Some(function))?;
+        self.collection_functions
+            .borrow_mut()
+            .insert(getter, iteration::IDENTITY);
+        self.promise_property(
+            getter,
+            "name",
+            self.prototype_string("get [Symbol.species]")?,
+            false,
+            true,
+        )?;
+        self.promise_property(getter, "length", Value::int32(0), false, true)?;
+        self.space.define_own_property(
+            constructor,
+            &self.well_known_key(WellKnown::Species)?,
+            &Descriptor::accessor(Some(getter), None, Some(false), Some(true)),
+        )?;
         for (owner, name, kind, length) in [
             (constructor, "all", Function::Combine(Combinator::All), 1),
             (constructor, "race", Function::Combine(Combinator::Race), 1),
@@ -123,12 +146,61 @@ impl Realm {
             (prototype, "catch", Function::Catch, 1),
             (prototype, "finally", Function::Finally, 1),
         ] {
-            let f = self.promise_function(object, kind, name, length)?;
+            let f = self.promise_function(function, kind, name, length)?;
             self.promise_property(owner, name, f, true, true)?;
         }
-        let drain = self.promise_function(object, Function::Drain, "drainMicrotasks", 0)?;
-        let print = self.promise_function(object, Function::Print, "print", 1)?;
+        let drain = self.promise_function(function, Function::Drain, "drainMicrotasks", 0)?;
+        let print = self.promise_function(function, Function::Print, "print", 1)?;
         Ok([constructor, prototype, drain, print])
+    }
+
+    // JSC has a shorter job sequence for finally on an unmodified
+    // intrinsic promise. Inspect descriptors without running a getter.
+    pub(in crate::interpreter) fn plain_promise(
+        self: &Rc<Self>,
+        source: &R,
+    ) -> Result<bool, Error> {
+        let Ok(object) = source.object() else {
+            return Ok(false);
+        };
+        if !object.is_promise() {
+            return Ok(false);
+        }
+        let roots = self.prototypes()?;
+        let id = object.identity();
+        let proto = roots.promise_prototype;
+        let own = |object, key| {
+            self.space
+                .get_own_property(object, &key)
+                .map_err(|_| Error::Heap)
+        };
+        if self.space.get_prototype_of(id).map_err(|_| Error::Heap)? != Some(proto)
+            || own(id, "constructor".into())?.is_some()
+            || own(id, "then".into())?.is_some()
+            || own(proto, "constructor".into())?.and_then(|p| p.value().copied())
+                != Some(roots.promise)
+        {
+            return Ok(false);
+        }
+        let Some(then) = own(proto, "then".into())?.and_then(|p| p.value().copied()) else {
+            return Ok(false);
+        };
+        let key = self
+            .well_known_key(WellKnown::Species)
+            .map_err(|_| Error::Heap)?;
+        let Some(getter) = own(roots.promise, key)?.and_then(|p| p.getter().copied()) else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            self.load(then)?
+                .object()
+                .ok()
+                .and_then(|o| o.promise_function()),
+            Some(Function::Then)
+        ) && matches!(
+            self.collection_functions.borrow().get(&getter),
+            Some((_, CollectionFunction::Identity))
+        ))
     }
 
     pub(in crate::interpreter) fn new_promise(self: &Rc<Self>) -> Result<R, Error> {
@@ -146,10 +218,10 @@ impl Realm {
         self: &Rc<Self>,
         function: Function,
     ) -> Result<R, Error> {
-        let length = if matches!(function, Function::CapabilityExecutor(_)) {
-            2
-        } else {
-            1
+        let length = match function {
+            Function::CapabilityExecutor(_) => 2,
+            Function::Restore { .. } => 0,
+            _ => 1,
         };
         let id = self
             .promise_function(self.prototypes()?.function_prototype, function, "", length)

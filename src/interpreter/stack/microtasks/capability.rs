@@ -8,6 +8,7 @@ use crate::objects::promise::Combinator;
 
 pub(super) enum Purpose {
     Record,
+    Then(R, R, R),
     Combine(Combinator, R, R),
     Settle(Outcome),
 }
@@ -16,6 +17,11 @@ impl Purpose {
     pub(super) fn trace(&self, mark: &mut impl FnMut(&R)) {
         match self {
             Self::Record => {}
+            Self::Then(source, fulfilled, rejected) => {
+                mark(source);
+                mark(fulfilled);
+                mark(rejected);
+            }
             Self::Combine(_, constructor, source) => {
                 mark(constructor);
                 mark(source);
@@ -132,6 +138,10 @@ impl Tasks {
         match purpose {
             Purpose::Combine(kind, constructor, source) => {
                 return Iteration::combine(self, realm, kind, constructor, source, target, pair);
+            }
+            Purpose::Then(source, fulfilled, rejected) => {
+                let pair = [pair[0].object()?.identity(), pair[1].object()?.identity()];
+                return self.attach_then(realm, source, target, Some(pair), fulfilled, rejected);
             }
             Purpose::Record => {
                 let record = realm.create(None)?;

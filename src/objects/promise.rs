@@ -28,6 +28,15 @@ pub(crate) struct Group {
 pub(crate) enum Function {
     AsyncGenerator(ResumeMode),
     Constructor,
+    Cleanup {
+        constructor: Value,
+        callback: Value,
+        rejected: bool,
+    },
+    Restore {
+        result: Value,
+        rejected: bool,
+    },
     CapabilityExecutor(Rc<Cell<[Value; 2]>>),
     AggregateError,
     Combine(Combinator),
@@ -97,6 +106,7 @@ pub(crate) enum Reaction {
     Module(usize),
     Then {
         target: Value,
+        pair: Option<[Value; 2]>,
         fulfilled: Value,
         rejected: Value,
     },
@@ -126,6 +136,15 @@ impl Slot {
                     visit(value);
                 }
             }
+            Slot::Function(Function::Cleanup {
+                constructor,
+                callback,
+                ..
+            }) => {
+                visit(*constructor);
+                visit(*callback);
+            }
+            Slot::Function(Function::Restore { result, .. }) => visit(*result),
             Slot::Function(Function::Resolver { promise, .. }) => visit(*promise),
             Slot::Function(Function::Element { group, .. }) => {
                 group.pair.into_iter().for_each(&mut *visit);
@@ -138,10 +157,14 @@ impl Slot {
                     match *reaction {
                         Reaction::Then {
                             target,
+                            pair,
                             fulfilled,
                             rejected,
                         } => {
                             visit(target);
+                            if let Some(pair) = pair {
+                                pair.into_iter().for_each(&mut *visit);
+                            }
                             visit(fulfilled);
                             visit(rejected);
                         }

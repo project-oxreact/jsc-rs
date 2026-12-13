@@ -762,9 +762,10 @@ impl Realm {
         }
         let symbol_prototype = space.new_object(Some(object))?;
         self.init_symbol_prototype(symbol_prototype, symbol, object)?;
-        let [promise, promise_prototype, drain, print] = self.promise_intrinsics(object, global)?;
         let function_prototype =
             self.dynamic_intrinsic(object, "", HostConstructor::FunctionPrototype)?;
+        let [promise, promise_prototype, drain, print] =
+            self.promise_intrinsics(object, global, function_prototype)?;
         let function =
             self.dynamic_intrinsic(function_prototype, "Function", HostConstructor::Function)?;
         let eval = self.dynamic_intrinsic(function_prototype, "eval", HostConstructor::Eval)?;
