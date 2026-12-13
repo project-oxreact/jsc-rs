@@ -1147,6 +1147,56 @@ struct PendingBudget {
     pc: usize,
 }
 
+/// A computed member copies the converted key into the temporary for
+/// the nullish-base join. Keep integer keys unboxed only when every read
+/// of that temporary is an indexed access. Object rest, for example,
+/// compares excluded keys to actual strings.
+fn index_key_copies(bytes: &[u8]) -> Result<BTreeSet<usize>, CompileError> {
+    let mut other_reads = BTreeSet::new();
+    let mut index_reads = BTreeSet::new();
+    let mut copies = Vec::new();
+    let mut conversion = None;
+    for item in instructions(bytes) {
+        let inst = item.map_err(|e| CompileError::Refused(RefusalReason::Decode(e)))?;
+        let name = inst.opcode().name;
+        if let Some((pc, key)) = conversion.take()
+            && name == "op_mov"
+            && inst.register(1) == Some(key)
+            && let Some(dst) = inst.register(0)
+            && dst < 0
+        {
+            copies.push((pc, key, dst));
+            continue;
+        }
+        if name == "op_to_property_key" {
+            conversion = inst.register(0).map(|dst| (inst.offset(), dst));
+        }
+        for (i, operand) in inst.operands().enumerate() {
+            let Value::Register(raw) = operand.value else {
+                continue;
+            };
+            match (name, i) {
+                ("op_to_property_key" | "op_mov", 0) => {}
+                ("op_get_by_val", 2) | ("op_put_by_val", 1) => {
+                    index_reads.insert(raw);
+                }
+                _ => {
+                    other_reads.insert(raw);
+                }
+            }
+        }
+    }
+    Ok(copies
+        .into_iter()
+        .filter_map(|(pc, key, dst)| {
+            (index_reads.contains(&dst)
+                && !other_reads.contains(&key)
+                && !other_reads.contains(&dst))
+            .then_some(pc)
+        })
+        .collect())
+}
+
 fn compile_validated_block(
     function_index: Option<usize>,
     block: BlockView<'_>,
@@ -1223,6 +1273,7 @@ fn compile_validated_block(
     // Entry 0: standard System V AMD64 prologue.
     emit_prologue(&mut enc);
 
+    let mut index_keys = None;
     for item in instructions(bytes) {
         if enc.len() > MAX_CODE_BYTES {
             return Err(CompileError::Platform(PlatformError::CodeTooLarge {
@@ -3211,7 +3262,19 @@ fn compile_validated_block(
                 let src = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
                 let resume_pc = pc + inst.size();
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
-                let site = enc.jmp_rel32();
+                let keys = match &index_keys {
+                    Some(keys) => keys,
+                    None => index_keys.insert(index_key_copies(bytes)?),
+                };
+                let site = if !keys.contains(&pc) {
+                    enc.jmp_rel32()
+                } else {
+                    emit_load_vreg(&mut enc, src, Gpr::Rax)?;
+                    let site = enc.branch_if_not_int32(Gpr::Rax, Gpr::R14);
+                    enc.decq_r(Gpr::R13);
+                    emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                    site
+                };
                 property_sites.insert(
                     pc,
                     PropertySite {

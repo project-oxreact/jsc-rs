@@ -54,6 +54,12 @@ pub enum TypedMiss {
     Detached,
     /// The index is not inside the view, which is where a shrunk buffer leaves it.
     OutOfBounds,
+    /// The realm does not give views the real accessors of the prototype chain.
+    NoAccessors,
+    /// The script replaced what the lookup of the member would find: an own property of the
+    /// view or of a prototype in front of the accessor, a different accessor, or a chain that
+    /// does not reach one.
+    Shadowed,
 }
 
 /// The answer to a typed access.
@@ -109,6 +115,97 @@ fn outside(view: &crate::buffers::TypedArray) -> TypedMiss {
         TypedMiss::Detached
     } else {
         TypedMiss::OutOfBounds
+    }
+}
+
+/// The members of a view that its prototype's accessors answer with a Number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewMember {
+    Length,
+    ByteLength,
+    ByteOffset,
+}
+
+impl ViewMember {
+    /// The member a property name selects.
+    pub fn named(units: &[u16]) -> Option<Self> {
+        match String::from_utf16(units).ok()?.as_str() {
+            "length" => Some(Self::Length),
+            "byteLength" => Some(Self::ByteLength),
+            "byteOffset" => Some(Self::ByteOffset),
+            _ => None,
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Length => "length",
+            Self::ByteLength => "byteLength",
+            Self::ByteOffset => "byteOffset",
+        }
+    }
+}
+
+/// The most prototypes a lookup of a view member walks before it gives up.
+const MAX_CHAIN: usize = 8;
+
+/// `base.length`, `base.byteLength` and `base.byteOffset` for a typed array view, answered when
+/// the lookup would find the realm's own accessor: no own property of the view or of a prototype
+/// in front of it has the name, and the first one that does is the accessor the realm installed.
+/// The walk is made on every access, so a property the script defines afterwards, a prototype it
+/// swaps or an accessor it redefines is seen by the next one, with nothing cached that could go
+/// stale. The answer is what the accessor's own body gives, over the live buffer.
+pub fn view_member_load(base: &R, member: ViewMember) -> Typed<R> {
+    use crate::property::{Property, PropertyKey};
+    let Some(view) = view_of(base) else {
+        return Typed::Miss(TypedMiss::NotView);
+    };
+    // The members do not depend on the element type, so a site that reads them does not
+    // specialize on it.
+    let kind = ViewKind {
+        element: ElementType::Uint8,
+        ..kind_of(&view)
+    };
+    let R::Object(object) = base else {
+        return Typed::Miss(TypedMiss::NotView);
+    };
+    let realm = &object.0.realm;
+    if !realm
+        .prototypes()
+        .is_ok_and(|roots| roots.buffers.is_some())
+    {
+        return Typed::Miss(TypedMiss::NoAccessors);
+    }
+    let key = PropertyKey::string(member.name().encode_utf16().collect::<Vec<_>>());
+    let mut cursor = object.0.id;
+    for step in 0..=MAX_CHAIN {
+        match realm.space.get_own_property(cursor, &key) {
+            Ok(None) => {}
+            Ok(Some(Property::Accessor { get, .. }))
+                if step > 0 && realm.is_view_getter(get, member.name()) =>
+            {
+                return match realm.typed_getter(base, member.name()) {
+                    Some(value) => Typed::Hit(value, kind),
+                    None => Typed::Miss(TypedMiss::Shadowed),
+                };
+            }
+            _ => return Typed::Miss(TypedMiss::Shadowed),
+        }
+        match realm.space.get_prototype_of(cursor) {
+            Ok(Some(next)) => cursor = next,
+            _ => return Typed::Miss(TypedMiss::Shadowed),
+        }
+    }
+    Typed::Miss(TypedMiss::Shadowed)
+}
+
+impl crate::interpreter::Realm {
+    /// Whether `function` is the accessor this realm installed for the view member `name`.
+    fn is_view_getter(&self, function: crate::objects::Value, name: &str) -> bool {
+        matches!(
+            self.collection_functions.borrow().get(&function),
+            Some((_, super::super::CollectionFunction::TypedGetter(installed))) if *installed == name
+        )
     }
 }
 

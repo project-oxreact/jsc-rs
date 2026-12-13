@@ -98,7 +98,7 @@ fn ensure_baseline_supported() -> Result<(), String> {
 #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
 fn write_baseline_stats(stats: &jsc_rs::baseline::BaselineStats) {
     eprintln!(
-        "baseline-jit: compiled={} refused={} jettisons={} recompilations={} entries={} osr={} returns={} call_handoffs={} call_resumes={} call_ic_hits={} call_ic_poly_hits={} call_ic_misses={} call_ic_invalidations={} construct_ic_hits={} construct_ic_misses={} construct_ic_invalidations={} varargs_hits={} varargs_misses={} bound_hits={} bound_misses={} property_handoffs={} property_resumes={} ic_hits={} ic_misses={} ic_invalidations={} array_hits={} array_misses={} array_invalidations={} scope_handoffs={} scope_resumes={} scope_hits={} scope_misses={} scope_invalidations={} slow_exits={} slow_resumes={} abrupt={} budget_exits={}",
+        "baseline-jit: compiled={} refused={} jettisons={} recompilations={} entries={} osr={} returns={} call_handoffs={} call_resumes={} call_ic_hits={} call_ic_poly_hits={} call_ic_misses={} call_ic_invalidations={} construct_ic_hits={} construct_ic_misses={} construct_ic_invalidations={} varargs_hits={} varargs_misses={} bound_hits={} bound_misses={} property_handoffs={} property_resumes={} ic_hits={} ic_misses={} ic_invalidations={} array_hits={} array_misses={} array_invalidations={} key_conversions={} typed_loads={} typed_stores={} typed_members={} typed_misses={} typed_invalidations={} typed_megamorphic={} scope_handoffs={} scope_resumes={} scope_hits={} scope_misses={} scope_invalidations={} slow_exits={} slow_resumes={} abrupt={} budget_exits={}",
         stats.compiled_blocks,
         stats.refused_blocks,
         stats.jettisons,
@@ -127,6 +127,13 @@ fn write_baseline_stats(stats: &jsc_rs::baseline::BaselineStats) {
         stats.array_index_hits,
         stats.array_index_misses,
         stats.array_index_invalidations,
+        stats.property_key_conversions,
+        stats.typed_load_hits,
+        stats.typed_store_hits,
+        stats.typed_member_hits,
+        stats.typed_misses,
+        stats.typed_invalidations,
+        stats.typed_megamorphic_sites,
         stats.native_scope_handoffs,
         stats.native_scope_resumes,
         stats.scope_cache_hits,

@@ -90,12 +90,45 @@ const MEMBERS: &str = "
 ";
 
 #[test]
-fn computed_member_sites_compile_and_the_host_converts_their_keys() {
+fn computed_member_sites_compile_and_integer_keys_are_converted_natively() {
     let run = both(MEMBERS);
     assert_eq!(run.stats.compiled_blocks, 3, "{:?}", run.stats);
     assert_eq!(run.stats.refused_blocks, 0);
-    // One conversion per compiled load; the store and the named access need none.
-    assert!(run.stats.property_key_conversions >= 50, "{:?}", run.stats);
+    // An Int32 key is its own property key, so no load leaves for the host to convert it.
+    assert_eq!(run.stats.property_key_conversions, 0, "{:?}", run.stats);
+    assert!(run.stats.typed_load_hits >= 50, "{:?}", run.stats);
+}
+
+#[test]
+fn keys_that_are_not_int32_are_still_converted_by_the_host() {
+    let source = "
+        function ld(a, i) { return a[i]; }
+        const a = new Float64Array(8);
+        for (let i = 0; i < 8; i++) a[i] = i * 1.5;
+        let t = 0;
+        for (let r = 0; r < 80; r++) t += ld(a, r & 7) + ld(a, (r & 7) + 0.0) + ld(a, String(r & 7)) + ld(a, -1 + (r & 1) * 0.5);
+        t;
+    ";
+    let run = both(source);
+    // The fractional keys are not Int32, so they take the host's conversion; the string keys
+    // leave at the type test before they reach it.
+    assert!(run.stats.property_key_conversions >= 30, "{:?}", run.stats);
+    assert!(run.stats.slow_exits >= 30, "{:?}", run.stats);
+}
+
+#[test]
+fn negative_and_extreme_int32_keys_read_the_way_the_interpreter_reads_them() {
+    let source = "
+        function ld(a, i) { return a[i]; }
+        function st(a, i, v) { a[i] = v; return a[i]; }
+        const a = new Int16Array(4);
+        const o = { '-1': 'minus one', '2147483647': 'max', '-2147483648': 'min' };
+        const keys = [0, 3, 4, -1, 2147483647, -2147483648, 2147483646];
+        const out = [];
+        for (let r = 0; r < 40; r++) for (const k of keys) { out.push(ld(a, k), st(a, k, r), ld(o, k)); }
+        print(out.slice(0, 60).join(), out.length);
+    ";
+    both(source);
 }
 
 #[test]
@@ -158,9 +191,8 @@ fn program(body: &str) -> String {
     )
 }
 
-#[test]
-fn numeric_elements_of_every_view_type_are_loaded_and_stored_by_the_host() {
-    let source = program(
+fn numeric_elements_of_every_view_type_are_loaded_and_stored_by_the_host_source() -> String {
+    program(
         "
         const types = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array,
                        Uint32Array, Float32Array, Float64Array];
@@ -176,7 +208,12 @@ fn numeric_elements_of_every_view_type_are_loaded_and_stored_by_the_host() {
         }
         print(out.join('|'));
         ",
-    );
+    )
+}
+
+#[test]
+fn numeric_elements_of_every_view_type_are_loaded_and_stored_by_the_host() {
+    let source = numeric_elements_of_every_view_type_are_loaded_and_stored_by_the_host_source();
     let run = both(&source);
     // The sites meet nine view kinds, so they answer four of them and then stop specializing.
     assert!(run.stats.typed_store_hits >= 40, "{:?}", run.stats);
@@ -184,9 +221,8 @@ fn numeric_elements_of_every_view_type_are_loaded_and_stored_by_the_host() {
     assert!(run.stats.typed_megamorphic_sites >= 1, "{:?}", run.stats);
 }
 
-#[test]
-fn values_that_convert_in_script_and_odd_keys_are_left_to_the_interpreter() {
-    let source = program(
+fn values_that_convert_in_script_and_odd_keys_are_left_to_the_interpreter_source() -> String {
+    program(
         "
         const a = new Int16Array(8);
         let log = [];
@@ -201,14 +237,18 @@ fn values_that_convert_in_script_and_odd_keys_are_left_to_the_interpreter() {
         st(big, 0, 3n); print(String(ld(big, 0)), String(ld(big, 1)));
         try { st(big, 1, 3); } catch (e) { print(e.name); }
         ",
-    );
+    )
+}
+
+#[test]
+fn values_that_convert_in_script_and_odd_keys_are_left_to_the_interpreter() {
+    let source = values_that_convert_in_script_and_odd_keys_are_left_to_the_interpreter_source();
     let run = both(&source);
     assert!(run.stats.typed_misses >= 8, "{:?}", run.stats);
 }
 
-#[test]
-fn detach_shrink_and_grow_are_seen_by_the_next_access() {
-    let source = program(
+fn detach_shrink_and_grow_are_seen_by_the_next_access_source() -> String {
+    program(
         "
         const buffer = new ArrayBuffer(8, { maxByteLength: 16 });
         const fixed = new Uint8Array(buffer, 2, 4);
@@ -231,15 +271,19 @@ fn detach_shrink_and_grow_are_seen_by_the_next_access() {
         log.push(doomed.length, doomed.byteLength);
         print(log.join());
         ",
-    );
+    )
+}
+
+#[test]
+fn detach_shrink_and_grow_are_seen_by_the_next_access() {
+    let source = detach_shrink_and_grow_are_seen_by_the_next_access_source();
     let run = both(&source);
     assert!(run.stats.typed_invalidations >= 2, "{:?}", run.stats);
     assert!(run.stats.typed_load_hits > 0 && run.stats.typed_store_hits > 0);
 }
 
-#[test]
-fn shared_buffers_answer_through_their_locked_storage() {
-    let source = program(
+fn shared_buffers_answer_through_their_locked_storage_source() -> String {
+    program(
         "
         const shared = new SharedArrayBuffer(16, { maxByteLength: 32 });
         const view = new Int32Array(shared);
@@ -255,14 +299,18 @@ fn shared_buffers_answer_through_their_locked_storage() {
         log.push(Array.from(other).join());
         print(log.join());
         ",
-    );
+    )
+}
+
+#[test]
+fn shared_buffers_answer_through_their_locked_storage() {
+    let source = shared_buffers_answer_through_their_locked_storage_source();
     let run = both(&source);
     assert!(run.stats.typed_load_hits > 0 && run.stats.typed_store_hits > 0);
 }
 
-#[test]
-fn a_site_that_meets_too_many_view_kinds_stops_specializing() {
-    let source = program(
+fn a_site_that_meets_too_many_view_kinds_stops_specializing_source() -> String {
+    program(
         "
         const kinds = [new Int8Array(4), new Uint16Array(4), new Int32Array(4), new Float32Array(4),
                        new Float64Array(4), new Uint8ClampedArray(4)];
@@ -270,15 +318,19 @@ fn a_site_that_meets_too_many_view_kinds_stops_specializing() {
         for (let r = 0; r < 12; r++) { const v = kinds[r % kinds.length]; st(v, r & 3, r); t += ld(v, r & 3); }
         print(t);
         ",
-    );
+    )
+}
+
+#[test]
+fn a_site_that_meets_too_many_view_kinds_stops_specializing() {
+    let source = a_site_that_meets_too_many_view_kinds_stops_specializing_source();
     let run = both(&source);
     assert!(run.stats.typed_megamorphic_sites >= 1, "{:?}", run.stats);
     assert!(run.stats.typed_invalidations >= 1);
 }
 
-#[test]
-fn collections_between_accesses_do_not_disturb_typed_sites() {
-    let source = program(
+fn collections_between_accesses_do_not_disturb_typed_sites_source() -> String {
+    program(
         "
         const a = new Float64Array(64);
         let keep = [];
@@ -291,7 +343,12 @@ fn collections_between_accesses_do_not_disturb_typed_sites() {
         for (let i = 0; i < 64; i++) t += ld(a, i);
         print(t, keep.length);
         ",
-    );
+    )
+}
+
+#[test]
+fn collections_between_accesses_do_not_disturb_typed_sites() {
+    let source = collections_between_accesses_do_not_disturb_typed_sites_source();
     let run = both(&source);
     assert!(run.stats.typed_store_hits >= 1000, "{:?}", run.stats);
 }
@@ -322,4 +379,269 @@ fn typed_sites_charge_the_instructions_the_interpreter_charges() {
             Err(Error::BudgetExceeded(_))
         ));
     }
+}
+
+const MEMBER_HELPERS: &str = "
+    function len(a) { return a.length; }
+    function bytes(a) { return a.byteLength; }
+    function offset(a) { return a.byteOffset; }
+";
+
+fn member_program(body: &str) -> String {
+    format!(
+        "{MEMBER_HELPERS}
+        const warm = new Uint16Array(4);
+        for (let w = 0; w < 30; w++) {{ len(warm); bytes(warm); offset(warm); len([1, 2]); len('abc'); }}
+        {body}"
+    )
+}
+
+fn length_byte_length_and_byte_offset_are_read_by_the_host_source() -> String {
+    member_program(
+        "
+        const buffer = new ArrayBuffer(64);
+        const views = [new Int8Array(buffer, 3, 10), new Float64Array(buffer, 8, 4), new Uint32Array(5),
+                       new Uint8ClampedArray(buffer), new BigInt64Array(2)];
+        let out = [];
+        for (let r = 0; r < 20; r++) for (const v of views) out.push(len(v), bytes(v), offset(v));
+        out.push(len({ length: 7 }), len([1, 2, 3]), len('hello'), len(function (a, b) {}), bytes(buffer));
+        print(out.join());
+        ",
+    )
+}
+
+#[test]
+fn length_byte_length_and_byte_offset_are_read_by_the_host() {
+    let source = length_byte_length_and_byte_offset_are_read_by_the_host_source();
+    let run = both(&source);
+    assert!(run.stats.typed_member_hits >= 200, "{:?}", run.stats);
+}
+
+fn a_script_that_changes_what_the_lookup_finds_is_seen_by_the_next_read_source() -> String {
+    member_program(
+        "
+        const proto = Object.getPrototypeOf(Uint8Array.prototype);
+        const a = new Uint8Array(6), b = new Uint8Array(6), c = new Uint8Array(6), d = new Uint8Array(6);
+        let out = [];
+        const read = () => out.push(len(a), len(b), len(c), len(d), bytes(a), offset(a));
+        read();
+        Object.defineProperty(a, 'length', { value: 99 });
+        read();
+        const saved = Object.getOwnPropertyDescriptor(proto, 'length');
+        Object.defineProperty(proto, 'length', { get() { return -1; }, configurable: true });
+        read();
+        Object.defineProperty(proto, 'length', saved);
+        read();
+        delete a.length;
+        Object.setPrototypeOf(b, { length: 'plain' });
+        Object.setPrototypeOf(c, null);
+        class Sub extends Uint8Array { get length() { return 'sub'; } }
+        Object.setPrototypeOf(d, Sub.prototype);
+        read();
+        Object.setPrototypeOf(b, Uint8Array.prototype);
+        Object.setPrototypeOf(c, Uint8Array.prototype);
+        Object.setPrototypeOf(d, Uint8Array.prototype);
+        Object.defineProperty(Uint8Array.prototype, 'length', { value: 'shadow', configurable: true });
+        read();
+        delete Uint8Array.prototype.length;
+        read();
+        print(out.join());
+        ",
+    )
+}
+
+#[test]
+fn a_script_that_changes_what_the_lookup_finds_is_seen_by_the_next_read() {
+    let source = a_script_that_changes_what_the_lookup_finds_is_seen_by_the_next_read_source();
+    let run = both(&source);
+    assert!(run.stats.typed_invalidations >= 1, "{:?}", run.stats);
+    assert!(run.stats.typed_member_hits > 0);
+}
+
+fn members_follow_the_live_buffer_through_detach_shrink_and_growth_source() -> String {
+    member_program(
+        "
+        const resizable = new ArrayBuffer(8, { maxByteLength: 32 });
+        const tracking = new Uint16Array(resizable, 2);
+        const fixed = new Uint16Array(resizable, 2, 3);
+        const shared = new SharedArrayBuffer(8, { maxByteLength: 32 });
+        const grown = new Int32Array(shared);
+        const doomed = new Float32Array(4);
+        let out = [];
+        const read = () => out.push(len(tracking), bytes(tracking), offset(tracking), len(fixed), bytes(fixed),
+                                    offset(fixed), len(grown), bytes(grown), len(doomed), bytes(doomed), offset(doomed));
+        read();
+        resizable.resize(32); shared.grow(24);
+        read();
+        resizable.resize(5);
+        read();
+        resizable.resize(1);
+        read();
+        resizable.resize(20);
+        doomed.buffer.transfer();
+        read();
+        print(out.join());
+        ",
+    )
+}
+
+#[test]
+fn members_follow_the_live_buffer_through_detach_shrink_and_growth() {
+    let source = members_follow_the_live_buffer_through_detach_shrink_and_growth_source();
+    let run = both(&source);
+    assert!(run.stats.typed_member_hits >= 60, "{:?}", run.stats);
+}
+
+const MEMBERS_LOOP: &str = "
+    function len(a) { return a.length; }
+    function bytes(a) { return a.byteLength; }
+    const a = new Int16Array(10);
+    let t = 0;
+    for (let r = 0; r < 100; r++) t += len(a) + bytes(a);
+    t;
+";
+
+#[test]
+fn member_sites_charge_the_instructions_the_interpreter_charges() {
+    let interpreter = least_budget(MEMBERS_LOOP, |s, b| interpreted(s, b).is_ok());
+    let tier = least_budget(MEMBERS_LOOP, |s, b| baseline(s, b).is_ok());
+    assert_eq!(tier, interpreter);
+    let run = baseline(MEMBERS_LOOP, interpreter).unwrap();
+    assert!(run.stats.typed_member_hits >= 100, "{:?}", run.stats);
+}
+
+/// Every program above that prints, which the native shell must print the same for.
+fn live_programs() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "numeric_elements_of_every_view_type_are_loaded_and_stored_by_the_host",
+            numeric_elements_of_every_view_type_are_loaded_and_stored_by_the_host_source(),
+        ),
+        (
+            "values_that_convert_in_script_and_odd_keys_are_left_to_the_interpreter",
+            values_that_convert_in_script_and_odd_keys_are_left_to_the_interpreter_source(),
+        ),
+        (
+            "detach_shrink_and_grow_are_seen_by_the_next_access",
+            detach_shrink_and_grow_are_seen_by_the_next_access_source(),
+        ),
+        (
+            "shared_buffers_answer_through_their_locked_storage",
+            shared_buffers_answer_through_their_locked_storage_source(),
+        ),
+        (
+            "a_site_that_meets_too_many_view_kinds_stops_specializing",
+            a_site_that_meets_too_many_view_kinds_stops_specializing_source(),
+        ),
+        (
+            "collections_between_accesses_do_not_disturb_typed_sites",
+            collections_between_accesses_do_not_disturb_typed_sites_source(),
+        ),
+        (
+            "length_byte_length_and_byte_offset_are_read_by_the_host",
+            length_byte_length_and_byte_offset_are_read_by_the_host_source(),
+        ),
+        (
+            "a_script_that_changes_what_the_lookup_finds_is_seen_by_the_next_read",
+            a_script_that_changes_what_the_lookup_finds_is_seen_by_the_next_read_source(),
+        ),
+        (
+            "members_follow_the_live_buffer_through_detach_shrink_and_growth",
+            members_follow_the_live_buffer_through_detach_shrink_and_growth_source(),
+        ),
+    ]
+}
+
+/// The programs through the pinned native shell, by its bounded wrapper:
+///
+/// ```text
+/// NATIVE_JSC=<bounded jsc> WEBKIT_RELEASE=<release> cargo test --features baseline-jit \
+///     --test baseline_typed_memory -- --ignored
+/// ```
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn the_tier_prints_what_the_native_shell_prints() {
+    use std::process::Command;
+    let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC to the native jsc shell");
+    let release = std::path::PathBuf::from(
+        std::env::var_os("WEBKIT_RELEASE").expect("set WEBKIT_RELEASE to the WebKit release"),
+    )
+    .join("lib");
+    for (name, source) in live_programs() {
+        let output = Command::new(&native)
+            .args(["-e", &source])
+            .env("LD_LIBRARY_PATH", &release)
+            .output()
+            .expect("the native shell starts");
+        assert!(output.status.success(), "{name}: {output:?}");
+        let native_lines: Vec<String> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let run = baseline(&source, 50_000_000).expect("baseline runs");
+        assert_eq!(run.printed, native_lines, "{name}");
+    }
+}
+
+#[test]
+fn hot_loops_over_typed_arrays_enter_natively_by_osr_and_answer_at_their_sites() {
+    let source = "
+        function work(a, n) {
+            let s = 0;
+            for (let i = 0; i < n; i++) { a[i % a.length] = i; s += a[(i * 7) % a.length]; }
+            return s;
+        }
+        const a = new Int32Array(64);
+        print(work(a, 3000), a[0], a[63], a.length);
+        const b = new Float64Array(8);
+        let t = 0;
+        for (let i = 0; i < 2000; i++) { b[i & 7] = i / 4; t += b[(i + 3) & 7]; }
+        print(t, b[5]);
+    ";
+    let run = both(source);
+    assert!(run.stats.native_osr_entries >= 1, "{:?}", run.stats);
+    assert!(run.stats.typed_load_hits >= 1000, "{:?}", run.stats);
+    assert!(run.stats.typed_store_hits >= 1000, "{:?}", run.stats);
+    assert!(run.stats.typed_member_hits >= 1000, "{:?}", run.stats);
+    let interpreter = least_budget(source, |s, b| interpreted(s, b).is_ok());
+    let tier = least_budget(source, |s, b| baseline(s, b).is_ok());
+    assert_eq!(tier, interpreter);
+}
+
+#[test]
+fn a_detach_in_the_middle_of_a_hot_loop_leaves_the_tier_at_that_access() {
+    let source = "
+        function sweep(a, n, cut) {
+            let s = 0;
+            for (let i = 0; i < n; i++) {
+                if (i === cut) a.buffer.transfer();
+                s += a[i & 15] === undefined ? 1000 : a[i & 15];
+                a[i & 15] = i;
+            }
+            return s + a.length;
+        }
+        let results = [];
+        for (let round = 0; round < 6; round++) results.push(sweep(new Uint8Array(16), 400, round * 70 + 30));
+        results.push(sweep(new Uint8Array(16), 400, 100000));
+        print(results.join());
+    ";
+    let run = both(source);
+    assert!(run.stats.typed_invalidations >= 1, "{:?}", run.stats);
+}
+
+#[test]
+fn integer_keys_do_not_escape_into_object_rest_or_proxy_traps() {
+    let run = both(
+        "
+        function rest(o, k){let {[k]:v,...r}=o;return v+':'+Object.keys(r).join();}
+        function load(o, k){return o[k]}
+        let seen = '';
+        let a = new Proxy({2:7},{get(t,k){seen=typeof k;return t[k]}});
+        let result = '';
+        for(let i=0;i<64;i++){result=rest({2:7,x:8},2); load(a,2)}
+        print(result,seen); 0;
+    ",
+    );
+    assert_eq!(run.printed, ["7:x string"]);
 }

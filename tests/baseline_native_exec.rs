@@ -2353,7 +2353,7 @@ fn native_scope_handoff_tdz_and_continuation_preserve_state_and_budgets() {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn native_indexed_array_read_and_write_loops_compile_with_to_property_key_handoffs() {
+fn native_indexed_array_loops_keep_integer_keys_in_the_compiled_frame() {
     use jsc_rs::baseline::PropertyAccessKind;
     use jsc_rs::bytecode::{Value, decode_at};
 
@@ -2375,15 +2375,13 @@ fn native_indexed_array_read_and_write_loops_compile_with_to_property_key_handof
     let bytes = &script.function_block(0).unwrap().bytecode().bytes;
 
     // Drive `sum_and_bump(arr, 3)` natively with a synthetic non-scalar array marker and
-    // verify `op_is_object` takes the fast path (0 slow exits!) while `op_to_property_key`,
-    // `op_get_by_val`, and `op_put_by_val` hand off and resume cleanly.
+    // verify numeric keys stay in native code through the get and put handoffs.
     let mut backing = vec![10i32, 20, 30];
     let arr_marker = RuntimeValue::String(std::sync::Arc::from(
         "synthetic-array".encode_utf16().collect::<Vec<u16>>(),
     ));
     let args = [arr_marker, i32_val(3)];
     let mut locals = vec![RuntimeValue::Scalar(ValueBits::UNDEFINED); compiled.locals()];
-    let mut to_key_handoffs = 0usize;
     let mut get_val_handoffs = 0usize;
     let mut put_val_handoffs = 0usize;
 
@@ -2400,23 +2398,6 @@ fn native_indexed_array_read_and_write_loops_compile_with_to_property_key_handof
             } => {
                 let inst = decode_at(bytes, pc).unwrap();
                 match kind {
-                    PropertyAccessKind::ToPropertyKey => {
-                        to_key_handoffs += 1;
-                        let Value::Register(dst) = inst.operands().next().unwrap().value else {
-                            panic!("expected dst local");
-                        };
-                        let Value::Register(src) = inst.operands().nth(1).unwrap().value else {
-                            panic!("expected src vreg");
-                        };
-                        let idx = locals[(!src) as usize]
-                            .as_scalar()
-                            .unwrap()
-                            .as_i32()
-                            .unwrap();
-                        locals[(!dst) as usize] = RuntimeValue::String(std::sync::Arc::from(
-                            idx.to_string().encode_utf16().collect::<Vec<u16>>(),
-                        ));
-                    }
                     PropertyAccessKind::GetByVal => {
                         get_val_handoffs += 1;
                         let Value::Register(dst) = inst.operands().next().unwrap().value else {
@@ -2425,8 +2406,11 @@ fn native_indexed_array_read_and_write_loops_compile_with_to_property_key_handof
                         let Value::Register(key_reg) = inst.operands().nth(2).unwrap().value else {
                             panic!("expected key vreg");
                         };
-                        let key_str = locals[(!key_reg) as usize].as_utf16().unwrap();
-                        let idx = String::from_utf16_lossy(key_str).parse::<usize>().unwrap();
+                        let idx = locals[(!key_reg) as usize]
+                            .as_scalar()
+                            .unwrap()
+                            .as_i32()
+                            .unwrap() as usize;
                         locals[(!dst) as usize] = i32_val(backing[idx]);
                     }
                     PropertyAccessKind::PutByVal => {
@@ -2464,7 +2448,6 @@ fn native_indexed_array_read_and_write_loops_compile_with_to_property_key_handof
             other => panic!("unexpected exit in indexed loop: {other:?}"),
         }
     };
-    assert_eq!(to_key_handoffs, 3);
     assert_eq!(get_val_handoffs, 3);
     assert_eq!(put_val_handoffs, 3);
     assert_eq!(final_val, i32_val(60));

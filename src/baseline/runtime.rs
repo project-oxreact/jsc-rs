@@ -20,7 +20,9 @@ use super::function::{
 use super::typed_memory::TypedSiteCache;
 use crate::compiler::Script;
 use crate::inline_cache::{AccessKind, PropertyInlineCache};
-use crate::interpreter::typed_access::{Typed, TypedMiss, element_load, element_store};
+use crate::interpreter::typed_access::{
+    Typed, TypedMiss, ViewMember, element_load, element_store, view_member_load,
+};
 use crate::interpreter::{
     self, BaselineHook, CallSiteInfo, ObservedCallCallee, Realm, RuntimeValue, ScopeAccess,
     ScopeIdentity,
@@ -144,6 +146,8 @@ pub struct BaselineStats {
     /// `op_put_by_val` sites.
     pub typed_load_hits: usize,
     pub typed_store_hits: usize,
+    /// `length`, `byteLength` and `byteOffset` reads of typed array views the host answered.
+    pub typed_member_hits: usize,
     /// Typed array accesses left to the interpreter, and the sites whose guard stopped holding
     /// after they had answered (a detach, a shrink, a different view kind, a non-index key).
     pub typed_misses: usize,
@@ -1655,8 +1659,13 @@ impl BaselineTier<'_> {
         if cache.is_megamorphic() {
             return false;
         }
+        let member = site.kind == PropertyAccessKind::GetByVal
+            && key.as_utf16().and_then(ViewMember::named).is_some();
         let (recorded, touched, answer) = if site.kind == PropertyAccessKind::GetByVal {
-            let answer = element_load(base, key);
+            let answer = match key.as_utf16().and_then(ViewMember::named) {
+                Some(member) => view_member_load(base, member),
+                None => element_load(base, key),
+            };
             let touched = !matches!(answer, Typed::Miss(TypedMiss::NotView));
             let recorded = cache.record(&answer);
             let value = match answer {
@@ -1695,7 +1704,11 @@ impl BaselineTier<'_> {
                 return false;
             };
             *slot = value;
-            self.stats.typed_load_hits += 1;
+            if member {
+                self.stats.typed_member_hits += 1;
+            } else {
+                self.stats.typed_load_hits += 1;
+            }
         } else {
             self.stats.typed_store_hits += 1;
         }
