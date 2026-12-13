@@ -96,9 +96,8 @@ function classify(pattern) {
     }
 }
 for (const pattern of [
-    "\\p{Lu}", "\\p{Ll}", "\\p{L}", "\\p{Letter}", "\\p{General_Category=Lu}",
-    "\\p{gc=Lu}", "\\p{Script=Greek}", "\\p{sc=Grek}", "\\p{Script_Extensions=Greek}",
-    "\\p{scx=Grek}", "\\p{Cn}", "\\p{Unassigned}", "\\p{Script=Unknown}", "\\p{sc=Zzzz}"
+    "\\p{Script=Greek}", "\\p{sc=Grek}", "\\p{Script_Extensions=Greek}",
+    "\\p{scx=Grek}", "\\p{Script=Unknown}", "\\p{sc=Zzzz}"
 ]) classify(pattern);
 "#;
 

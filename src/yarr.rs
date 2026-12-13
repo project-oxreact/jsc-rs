@@ -3252,8 +3252,9 @@ mod tests {
         }
         assert!(Regex::new(r"[\d-]", "u").is_ok());
         assert!(Regex::new(r"[-\d]", "u").is_ok());
+        assert!(Regex::new(r"\p{Letter}", "u").is_ok());
         assert!(matches!(
-            Regex::new(r"\p{Letter}", "u"),
+            Regex::new(r"\p{Script=Greek}", "u"),
             Err(CompileError::Unsupported(_))
         ));
         assert_eq!(
@@ -3339,6 +3340,70 @@ mod tests {
     }
 
     #[test]
+    fn unicode_general_category_properties_match_aliases_groups_and_astral() {
+        assert!(matches(r"\p{Lu}", "u", "A"));
+        assert!(!matches(r"\p{Lu}", "u", "a"));
+        assert!(matches(r"\p{Uppercase_Letter}", "u", "A"));
+        assert!(matches(r"\p{gc=Lu}", "u", "A"));
+        assert!(matches(r"\p{General_Category=L}", "u", "a"));
+        assert!(matches(r"\p{Letter}", "u", "𐐀"));
+        assert!(matches(r"\p{L}", "u", "𐐀"));
+        assert!(matches(r"\p{LC}", "u", "ǅ"));
+        assert!(matches(r"\p{Lt}", "u", "ǅ"));
+        assert!(matches(r"\p{Titlecase_Letter}", "u", "ǅ"));
+        assert!(!matches(r"\p{Lt}", "u", "A"));
+        assert!(matches(r"\p{Nd}", "u", "𝟘"));
+        assert!(matches(r"\p{Decimal_Number}", "u", "٠"));
+        assert!(matches(r"\p{Nl}", "u", "Ⅷ"));
+        assert!(matches(r"\p{No}", "u", "½"));
+        assert!(matches(r"\p{Cn}", "u", "\u{0378}"));
+        assert!(matches(r"\p{Unassigned}", "u", "\u{e0000}"));
+        assert!(!matches(r"\p{Cn}", "u", "A"));
+        assert!(matches(r"\p{C}", "u", "\u{0}"));
+        assert!(matches(r"\p{Cc}", "u", "\u{7f}"));
+        assert!(matches(r"\p{Cf}", "u", "\u{ad}"));
+        assert!(
+            exec_units(
+                &r"\p{Cs}".encode_utf16().collect::<Vec<_>>(),
+                "u",
+                &[0xd800]
+            )
+            .is_some()
+        );
+        assert!(matches(r"\p{Co}", "u", "\u{e000}"));
+        assert!(matches(r"\p{Zs}", "u", "\u{3000}"));
+        assert!(matches(r"\p{P}", "u", "！"));
+        assert!(matches(r"\p{S}", "u", "😀"));
+        assert!(matches(r"\p{So}", "u", "😀"));
+        assert!(matches(r"\p{Assigned}", "u", "𐐀"));
+        assert!(!matches(r"\p{Assigned}", "u", "\u{e0000}"));
+
+        assert!(matches(r"\P{Lu}", "u", "a"));
+        assert!(!matches(r"\P{Lu}", "u", "A"));
+        assert!(matches(r"\P{Lu}", "u", "𐐨"));
+        assert!(matches(r"\P{Cn}", "u", "A"));
+        assert!(!matches(r"\P{Cn}", "u", "\u{0378}"));
+        assert!(matches(r"\P{Assigned}", "u", "\u{e0000}"));
+
+        assert!(matches(r"[\p{Lu}]", "u", "A"));
+        assert!(!matches(r"[^\p{Lu}]", "u", "A"));
+        assert!(matches(r"[^\p{Lu}]", "u", "a"));
+        assert!(matches(r"[\P{Cn}]", "u", "A"));
+        assert!(matches(r"[^\P{Cn}]", "u", "\u{0378}"));
+
+        assert!(matches(r"\p{Lu}", "iu", "a"));
+        assert!(matches(r"\p{Ll}", "iu", "A"));
+        assert!(matches(r"\p{Lt}", "iu", "\u{01c4}"));
+        assert!(matches(r"\p{Lt}", "iu", "\u{01c6}"));
+        assert!(matches(r"\p{Lu}", "iu", "𐐨"));
+        assert!(matches(r"\p{Ll}", "iu", "𐐀"));
+        assert!(matches(r"\P{Lu}", "iu", "A"));
+        assert!(matches(r"\P{Lu}", "iu", "a"));
+        assert!(matches(r"\P{Lu}", "iu", "1"));
+        assert!(!matches(r"\P{Nd}", "iu", "1"));
+    }
+
+    #[test]
     fn unicode_property_escape_diagnostics() {
         for pattern in [
             r"\p",
@@ -3363,16 +3428,40 @@ mod tests {
             );
         }
         for pattern in [
-            r"\p{Lu}",
-            r"\p{gc=Lu}",
-            r"\p{General_Category=Letter}",
             r"\p{Script=Greek}",
             r"\p{scx=Grek}",
-            r"\p{Cn}",
-            r"\p{Unassigned}",
+            r"\p{Script=Latin}",
+            r"\p{scx=Latn}",
         ] {
             assert!(
                 matches!(Regex::new(pattern, "u"), Err(CompileError::Unsupported(_))),
+                "{pattern:?}"
+            );
+        }
+        for pattern in [
+            r"\p{Lu}",
+            r"\p{gc=Lu}",
+            r"\p{General_Category=Letter}",
+            r"\p{Cn}",
+            r"\p{Unassigned}",
+            r"\p{L}",
+            r"\p{LC}",
+            r"\p{cntrl}",
+            r"\p{digit}",
+            r"\p{punct}",
+        ] {
+            assert!(Regex::new(pattern, "u").is_ok(), "{pattern:?}");
+        }
+        for pattern in [
+            r"\p{gc=Greek}",
+            r"\p{General_Category=Bogus}",
+            r"\p{gc=Bogus}",
+            r"\p{Greek}",
+            r"\p{Latn}",
+        ] {
+            assert_eq!(
+                Regex::new(pattern, "u").unwrap_err(),
+                CompileError::InvalidUnicodePropertyExpression,
                 "{pattern:?}"
             );
         }
