@@ -144,6 +144,8 @@ pub(super) enum Host {
     /// Coerce a borrowed string method receiver: reject nullish, unbox a
     /// string wrapper, and leave other values for ToString.
     StringMethodReceiver,
+    /// `repeat` has its own nullish-receiver message.
+    StringRepeatReceiver,
     /// ToNumber for an already-primitive search position.
     ToNumber,
     CheckConstructorMember,
@@ -326,7 +328,7 @@ pub(super) enum Host {
 /// Number of virtual string methods the dynamic-key dispatcher recognizes.
 /// Native codes occupy `0..COUNT`; explicit-undefined shadows use
 /// `COUNT..2*COUNT`.
-pub(super) const DYNAMIC_STRING_METHOD_COUNT: i32 = 12;
+pub(super) const DYNAMIC_STRING_METHOD_COUNT: i32 = 13;
 
 impl Host {
     // A virtual builtin wins over a property farther up the chain, but
@@ -1269,6 +1271,7 @@ impl Builtin {
                         [115, 116, 97, 114, 116, 115, 87, 105, 116, 104] => Some(9),
                         [101, 110, 100, 115, 87, 105, 116, 104] => Some(10),
                         [105, 110, 99, 108, 117, 100, 101, 115] => Some(11),
+                        [114, 101, 112, 101, 97, 116] => Some(12),
                         _ => None,
                     })
             } else {
@@ -1302,6 +1305,21 @@ impl Builtin {
         }
         if let Host::ToNumber = self.host {
             return Ok(Word::from_number_purified(first.try_to_number()?).into());
+        }
+        if let Host::StringRepeatReceiver = self.host {
+            if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                return Err(runtime.throw_type_error(
+                    "String.prototype.repeat requires that |this| not be null or undefined",
+                    site,
+                ));
+            }
+            if let RuntimeValue::Object(object) = first
+                && object.is_string_wrapper()
+                && let Some(text) = object.boxed_primitive()?
+            {
+                return Ok(text);
+            }
+            return Ok(first.clone());
         }
         if let Host::StringMethodReceiver = self.host {
             if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
@@ -1434,6 +1452,7 @@ impl Builtin {
                     | Host::PredicateCallbackCheck(_)
                     | Host::DynamicStringMethodCheck
                     | Host::StringMethodReceiver
+                    | Host::StringRepeatReceiver
                     | Host::ToNumber
                     | Host::ToStringValue
                     | Host::ToStringSymbolCheck
@@ -1764,6 +1783,7 @@ impl Builtin {
             | Host::CheckVirtualMethod
             | Host::DynamicStringMethodCheck
             | Host::StringMethodReceiver
+            | Host::StringRepeatReceiver
             | Host::ToNumber
             | Host::CheckConstructorMember
             | Host::Forward(_)

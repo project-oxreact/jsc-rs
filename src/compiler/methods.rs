@@ -49,6 +49,7 @@ enum Borrowed {
     StringStartsWith,
     StringEndsWith,
     StringIncludes,
+    StringRepeat,
 }
 
 impl Compiler<'_> {
@@ -245,9 +246,13 @@ impl Compiler<'_> {
                 self.string_at_shadow(p, *object, depth, call, "endsWith")?
             {
                 Some((Borrowed::StringEndsWith, shadow, args))
-            } else {
+            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "includes")?
-                    .map(|(shadow, args)| (Borrowed::StringIncludes, shadow, args))
+            {
+                Some((Borrowed::StringIncludes, shadow, args))
+            } else {
+                self.string_at_shadow(p, *object, depth, call, "repeat")?
+                    .map(|(shadow, args)| (Borrowed::StringRepeat, shadow, args))
             }
         } else if matches!(host, Some(Host::Forward(true))) {
             if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
@@ -314,9 +319,13 @@ impl Compiler<'_> {
                 self.string_at_shadow(p, *object, depth, call, "endsWith")?
             {
                 Some((Borrowed::StringEndsWith, shadow, args))
-            } else {
+            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "includes")?
-                    .map(|(shadow, args)| (Borrowed::StringIncludes, shadow, args))
+            {
+                Some((Borrowed::StringIncludes, shadow, args))
+            } else {
+                self.string_at_shadow(p, *object, depth, call, "repeat")?
+                    .map(|(shadow, args)| (Borrowed::StringRepeat, shadow, args))
             }
         } else {
             None
@@ -704,6 +713,11 @@ impl Compiler<'_> {
                 )?,
                 Some((Borrowed::StringIncludes, _, _)) => self.borrowed_string_pattern(
                     StringMethod::Includes,
+                    &inputs[1..],
+                    matches!(host, Host::Forward(true)),
+                    call,
+                )?,
+                Some((Borrowed::StringRepeat, _, _)) => self.borrowed_string_repeat(
                     &inputs[1..],
                     matches!(host, Host::Forward(true)),
                     call,
@@ -1586,6 +1600,7 @@ impl Compiler<'_> {
         let native_starts_with = self.out.new_label();
         let native_ends_with = self.out.new_label();
         let native_includes = self.out.new_label();
+        let native_repeat = self.out.new_label();
         let done = self.out.new_label();
         let result = self.local()?;
         let zero = self.constant(Word::from_i32(0))?;
@@ -1600,6 +1615,7 @@ impl Compiler<'_> {
         let nine = self.constant(Word::from_i32(9))?;
         let ten = self.constant(Word::from_i32(10))?;
         let eleven = self.constant(Word::from_i32(11))?;
+        let twelve = self.constant(Word::from_i32(12))?;
         let count = self.constant(Word::from_i32(DYNAMIC_STRING_METHOD_COUNT))?;
         let not_applicable = self.binary(BinaryOp::Lt, mode, zero, call.0)?;
         self.out
@@ -1655,6 +1671,9 @@ impl Compiler<'_> {
         let includes = self.binary(BinaryOp::StrictEq, mode, eleven, call.0)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(includes)], native_includes)?;
+        let repeat = self.binary(BinaryOp::StrictEq, mode, twelve, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(repeat)], native_repeat)?;
         self.out.branch(opcode("op_jmp"), &[], native_substr)?;
 
         self.out.bind(native_slice)?;
@@ -1781,6 +1800,17 @@ impl Compiler<'_> {
         let value = self.emit_call(
             Callee::Host(Host::StringMethod(StringMethod::Includes)),
             &includes_inputs,
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(native_repeat)?;
+        let repeat_inputs = self.string_at_inputs(inputs, call)?;
+        let value = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::Repeat)),
+            &repeat_inputs,
             call,
             false,
         )?;

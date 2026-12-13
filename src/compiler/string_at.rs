@@ -283,6 +283,51 @@ impl Compiler<'_> {
         Ok(result)
     }
 
+    /// `repeat` uses its own nullish-receiver message, then the common
+    /// ToString and observable count conversion.
+    pub(super) fn borrowed_string_repeat(
+        &mut self,
+        inputs: &[i32],
+        apply: bool,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let count = if apply {
+            let list = inputs.get(1).copied().unwrap_or(undefined);
+            let zero = self.constant(Word::from_i32(0))?;
+            self.emit_call(
+                Callee::Host(Host::ApplyArgument),
+                &[list, zero],
+                call,
+                false,
+            )?
+        } else {
+            inputs.get(1).copied().unwrap_or(undefined)
+        };
+        let receiver = self.emit_call(
+            Callee::Host(Host::StringRepeatReceiver),
+            &[inputs.first().copied().unwrap_or(undefined)],
+            call,
+            false,
+        )?;
+        let receiver = self.primitive(receiver, call, Hint::String)?;
+        self.emit_call(
+            Callee::Host(Host::ToStringSymbolCheck),
+            &[receiver],
+            call,
+            false,
+        )?;
+        let receiver =
+            self.emit_call(Callee::Host(Host::ToStringValue), &[receiver], call, false)?;
+        let count = self.primitive(count, call, Hint::Number)?;
+        self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::Repeat)),
+            &[receiver, count],
+            call,
+            false,
+        )
+    }
+
     fn string_receiver(&mut self, value: i32, call: (usize, usize)) -> Result<i32> {
         let receiver = self.emit_call(
             Callee::Host(Host::StringMethodReceiver),
