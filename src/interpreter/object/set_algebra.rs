@@ -29,14 +29,15 @@
 //! `symmetricDifference`, `isSubsetOf`, `isSupersetOf` and `isDisjointFrom`.
 //!
 //! The storage path handles realm Sets and Maps. For other objects,
-//! `isSupersetOf` uses a VM frame to observe set-like properties and iterate
-//! keys. Other methods can still refuse generic set-like arguments.
+//! `isSupersetOf` and `isDisjointFrom` use VM frames to observe set-like
+//! properties and iterate keys. Other methods can still refuse generic
+//! set-like arguments.
 //!
 //! Results are new `Set`s subject to [`MAX_COLLECTION_ENTRIES`]; an operation
 //! whose result would exceed that limit throws the collection `RangeError`.
 
 use super::*;
-use crate::objects::CollectionKind;
+use crate::objects::{CollectionKind, IterationKind};
 
 const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
 
@@ -102,14 +103,27 @@ impl Runtime<'_> {
         Ok(Word::from_number_purified(self.algebra_size(object)? as f64).into())
     }
 
-    pub(crate) fn set_internal_keys(&self, receiver: &R, site: Site<'_>) -> Result<R, Error> {
+    /// A live internal keys iterator over the receiver Set, for the size
+    /// branch that calls `other.has` while the receiver may be mutated.
+    pub(crate) fn set_internal_keys_iterator(
+        &self,
+        receiver: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
         let R::Object(object) = receiver else {
             return Err(self.throw_type_error("Set operation called on non-Set object", site));
         };
         if object.collection_kind() != Some(CollectionKind::Set) {
             return Err(self.throw_type_error("Set operation called on non-Set object", site));
         }
-        self.array(self.algebra_keys(object)?)
+        let realm = self.realm();
+        realm.collect()?;
+        let proto = realm.prototypes()?.set_iterator;
+        let id = realm
+            .space
+            .new_collection_iterator(Some(proto), object.0.id, IterationKind::Keys)
+            .map_err(|_| Error::Heap)?;
+        realm.load(id)
     }
 
     /// The real-Set/Map fast path, or `undefined` when the argument needs the

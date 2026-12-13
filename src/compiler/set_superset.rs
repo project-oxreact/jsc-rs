@@ -142,27 +142,29 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jtrue"), &[Register(larger)], other_path)?;
 
-        // thisSize <= otherSize: walk this Set's storage and call other.has.
-        let keys_array = self.emit_call(
-            Callee::Host(Host::SetInternalKeys),
+        // thisSize <= otherSize: walk this Set's live storage and call other.has.
+        let own_iterator = self.emit_call(
+            Callee::Host(Host::SetInternalKeysIterator),
             &[receiver],
             call,
             false,
         )?;
-        let length = self.iterator_member(keys_array, "length")?;
-        let zero = self.constant(Word::from_i32(0))?;
-        let index = self.snapshot(zero)?;
+        let own_next = self.iterator_member(own_iterator, "next")?;
+        let own_iter = self.direct_iterator(own_iterator, own_next)?;
         let own_loop = self.out.new_label();
         self.out.bind(own_loop)?;
-        let exhausted = self.binary(BinaryOp::Ge, index, length, call.0)?;
+        self.iterator_next(&own_iter)?;
         self.out
-            .branch(opcode("op_jtrue"), &[Register(exhausted)], true_done)?;
-        let key = self.get_member((keys_array, index))?;
-        let other_has =
-            self.emit_call_with_receiver(Callee::Register(has), &[key], call, false, Some(first))?;
+            .branch(opcode("op_jtrue"), &[Register(own_iter.done)], true_done)?;
+        let other_has = self.emit_call_with_receiver(
+            Callee::Register(has),
+            &[own_iter.item],
+            call,
+            false,
+            Some(first),
+        )?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(other_has)], own_false)?;
-        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
         self.out.branch(opcode("op_jmp"), &[], own_loop)?;
 
         // thisSize > otherSize: walk other.keys and check this Set's storage.

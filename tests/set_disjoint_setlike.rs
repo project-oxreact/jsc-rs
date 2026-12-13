@@ -83,6 +83,25 @@ show("proto-has-getter", () => {
     try { return [new Set([1]).isDisjointFrom(new Set([2])), log]; }
     finally { Object.defineProperty(Set.prototype, "has", saved); }
 });
+function runLive(label, mutate) {
+    let set = new Set([1, 2, 3, 4]);
+    let log = [];
+    let first = true;
+    let other = {
+        size: 4,
+        has(key) { log.push("has:" + key); if (first) { first = false; mutate(set); } return false; },
+        keys() { throw new Error("keys"); }
+    };
+    let result = set.isDisjointFrom(other);
+    return [label, result, log, Array.from(set)];
+}
+show("live-delete-upcoming", () => runLive("delete-upcoming", s => s.delete(2)));
+show("live-delete-current", () => runLive("delete-current", s => s.delete(1)));
+show("live-append", () => runLive("append", s => s.add(5)));
+show("live-delete-reinsert", () => runLive("delete-reinsert", s => { s.delete(2); s.add(2); }));
+show("live-reinsert-visited", () => runLive("reinsert-visited", s => { s.delete(1); s.add(1); }));
+show("live-clear-add", () => runLive("clear-add", s => { s.clear(); s.add(9); }));
+show("live-delete-all-add", () => runLive("delete-all-add", s => { s.delete(1); s.delete(2); s.delete(3); s.delete(4); s.add(9); }));
 show("pristine-set", () => [new Set([1]).isDisjointFrom(new Set([2])), new Set([1]).isDisjointFrom(new Set([1]))]);
 show("pristine-map", () => [new Set([1]).isDisjointFrom(new Map([[2, "x"]])), new Set([1]).isDisjointFrom(new Map([[1, "x"]]))]);
 "#;
@@ -98,6 +117,13 @@ set-own-has-override:[false,["has-get","has:1"]]
 set-own-keys-override:[false,["keys-get","keys-call","next","return"]]
 map-own-size:[true,["size-get"]]
 proto-has-getter:[true,["has-get","has:1"]]
+live-delete-upcoming:["delete-upcoming",true,["has:1","has:3","has:4"],[1,3,4]]
+live-delete-current:["delete-current",true,["has:1","has:2","has:3","has:4"],[2,3,4]]
+live-append:["append",true,["has:1","has:2","has:3","has:4","has:5"],[1,2,3,4,5]]
+live-delete-reinsert:["delete-reinsert",true,["has:1","has:3","has:4","has:2"],[1,3,4,2]]
+live-reinsert-visited:["reinsert-visited",true,["has:1","has:2","has:3","has:4","has:1"],[2,3,4,1]]
+live-clear-add:["clear-add",true,["has:1","has:9"],[9]]
+live-delete-all-add:["delete-all-add",true,["has:1","has:9"],[9]]
 pristine-set:[true,false]
 pristine-map:[true,false]
 "#;
