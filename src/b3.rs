@@ -83,6 +83,8 @@ pub mod procedure;
 pub mod ssa;
 pub mod validate;
 pub mod value;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub mod x86_64_adapter;
 
 pub use air_select::{
     AirAbiCall, AirAbiCallSpec, AirAddress, AirCompileError, AirCondition, AirIntWidth, AirOp,
@@ -137,6 +139,13 @@ pub use value::{
     BlockId, COMPARE_OPCODES, Effects, GPR_COUNT, GraphOrder, HandleId, HeapRange, Kind,
     MemoryMeta, Mutability, Opcode, Origin, PatchpointMeta, ProcedureId, Reg, Type, Value,
     ValueError, ValueId, VariableId, WorkBudget,
+};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use x86_64_adapter::{
+    X86AdapterCounters, X86IntValue, X86LowerError, X86LoweredProcedure, X86ModelError,
+    X86ModelOutcome, X86ParityMismatch, X86ParityReport, compile_b3_to_x86_64,
+    lower_compiled_air_to_x86_64, lower_compiled_air_to_x86_64_with_budget, run_x86_64_model,
+    verify_x86_64_parity,
 };
 
 #[cfg(test)]
