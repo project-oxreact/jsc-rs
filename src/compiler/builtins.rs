@@ -2610,6 +2610,17 @@ impl Builtin {
             Host::MapGetOrInsertComputedKey => {
                 let receiver = argument(args, 0);
                 if receiver.collection_kind() != Some(CollectionKind::Map) {
+                    // JavaScriptCore's getMap reports the receivers that are
+                    // not cells as a failed object conversion, quoting the
+                    // call, and the cells that are not Maps (objects,
+                    // strings, symbols and BigInts) as a non-Map receiver.
+                    if matches!(receiver, RuntimeValue::Scalar(_)) {
+                        let text = String::from_utf16_lossy(site.text);
+                        return Err(runtime.throw_type_error(
+                            &format!("{receiver} is not an object (evaluating '{text}')"),
+                            site,
+                        ));
+                    }
                     return Err(
                         runtime.throw_type_error("Map operation called on non-Map object", site)
                     );
