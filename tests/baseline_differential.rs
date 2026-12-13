@@ -1126,6 +1126,166 @@ const CASES: &[DifferentialCase] = &[
         expect_slow_exit: false,
         expect_refusal: false,
     },
+    DifferentialCase {
+        name: "scope_closures_mixed_property_outer_helpers_and_osr",
+        source: "
+            function makeEngine(start, cfg) {
+                let acc = start;
+                const scale = 3;
+                function outerHelper(v) {
+                    return v * scale + 1;
+                }
+                function step(x) {
+                    acc = acc + outerHelper(x) + cfg.bias;
+                    cfg.count = cfg.count + 1;
+                    return acc + cfg.count;
+                }
+                function runOsr(n) {
+                    let total = 0;
+                    for (let i = 0; i < n; i++) {
+                        acc = acc + 1;
+                        cfg.count = cfg.count + 1;
+                        total = total + acc + cfg.bias;
+                    }
+                    return total;
+                }
+                return { step: step, runOsr: runOsr };
+            }
+
+            function makeChain(a) {
+                let x = a;
+                return function mid(b) {
+                    let y = b;
+                    return function leaf(c) {
+                        x = x + 1;
+                        y = y + 2;
+                        return x + y + c;
+                    };
+                };
+            }
+
+            let cfg1 = { bias: 2, count: 0 };
+            let cfg2 = { bias: 5, count: 0 };
+            let e1 = makeEngine(10, cfg1);
+            let e2 = makeEngine(100, cfg2);
+            let s1 = 0;
+            let s2 = 0;
+            for (let i = 0; i < 60; i++) {
+                s1 = e1.step(2);
+                s2 = e2.step(3);
+            }
+            let osr = e1.runOsr(620);
+
+            let leaf1 = makeChain(1)(10);
+            let leaf2 = makeChain(30)(100);
+            let c1 = 0;
+            let c2 = 0;
+            for (let i = 0; i < 55; i++) {
+                c1 = leaf1(i);
+                c2 = leaf2(i);
+            }
+
+            __emit('engine', s1, s2, osr, cfg1.count, cfg2.count);
+            __emit('chain', c1, c2);
+            s1 + s2 + osr + c1 + c2;
+        ",
+        budget: 3_500_000,
+        expect_osr: true,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "scope_tdz_const_aliased_args_reenter_megamorphic_and_eval",
+        source: "
+            function tdzFlow() {
+                function readLater() { return later + 2; }
+                let err = 'none';
+                try { readLater(); } catch (e) { err = e.name; }
+                let later = 40;
+                let out = 0;
+                for (let i = 0; i < 55; i++) out = readLater();
+                return err + ':' + out;
+            }
+
+            function constFlow() {
+                const limit = 15;
+                function check(v) {
+                    if (v > 0) return limit + v;
+                    limit = 99;
+                    return limit;
+                }
+                let acc = 0;
+                for (let i = 1; i <= 55; i++) acc = acc + check(i);
+                let err = 'none';
+                try { check(0); } catch (e) { err = e.name; }
+                return err + ':' + acc;
+            }
+
+            function aliasedFlow(a) {
+                function addToA(d) {
+                    a = a + d;
+                    return a;
+                }
+                let r = 0;
+                for (let i = 0; i < 55; i++) r = addToA(2);
+                arguments[0] = 300;
+                let after = addToA(7);
+                return r + ':' + after + ':' + arguments[0];
+            }
+
+            function liveReenterFlow() {
+                let fns = [];
+                let out = [];
+                for (let i = 0; i < 4; i++) {
+                    function readI() {
+                        let s = 0;
+                        for (let j = 0; j < 15; j++) s = s + i;
+                        return s;
+                    }
+                    fns.push(readI);
+                    if (i === 0) {
+                        for (let w = 0; w < 55; w++) readI();
+                    }
+                    out.push(fns[0]());
+                }
+                for (let k = 0; k < fns.length; k++) out.push(fns[k]());
+                return out.join(',');
+            }
+
+            function makeSlot(seed) {
+                let n = seed;
+                return function bump(d) {
+                    n = n + d;
+                    return n;
+                };
+            }
+            let slots = [];
+            for (let k = 0; k < 6; k++) slots.push(makeSlot(k * 10));
+            let mega = 0;
+            for (let round = 0; round < 80; round++) {
+                mega = mega + slots[round % 6](1);
+            }
+
+            var dynVal = 11;
+            function readDyn(x) { return dynVal + x; }
+            for (let i = 0; i < 55; i++) readDyn(i);
+            let before = readDyn(4);
+            (0, eval)('var dynVal = 88;');
+            let after = readDyn(4);
+
+            __emit('tdz', tdzFlow());
+            __emit('const', constFlow());
+            __emit('aliased', aliasedFlow(10));
+            __emit('reenter', liveReenterFlow());
+            __emit('mega', mega);
+            __emit('eval', before, after);
+            mega + before + after;
+        ",
+        budget: 3_500_000,
+        expect_osr: false,
+        expect_slow_exit: true,
+        expect_refusal: false,
+    },
 ];
 
 fn full_source(case: &DifferentialCase) -> String {
@@ -1260,6 +1420,40 @@ fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, Bas
                 stats
             );
         }
+        if case.name.starts_with("scope_") {
+            assert!(
+                stats.native_scope_handoffs >= 100 && stats.native_scope_resumes >= 100,
+                "expected native scope handoffs and resumes in case {}: {:?}, refusals={:?}",
+                case.name,
+                stats,
+                refusals
+            );
+            assert!(
+                stats.scope_cache_hits >= 100,
+                "expected guarded scope cache hits in case {}: {:?}, refusals={:?}",
+                case.name,
+                stats,
+                refusals
+            );
+        }
+        if case.name == "scope_closures_mixed_property_outer_helpers_and_osr" {
+            assert!(
+                stats.native_call_handoffs >= 20
+                    && stats.native_call_resumes >= 20
+                    && stats.property_cache_hits >= 50,
+                "expected outer helper calls and property IC hits inside closures in {}: {:?}",
+                case.name,
+                stats
+            );
+        }
+        if case.name == "scope_tdz_const_aliased_args_reenter_megamorphic_and_eval" {
+            assert!(
+                stats.scope_cache_invalidations >= 2 && stats.scope_cache_misses >= 10,
+                "expected megamorphic + reenter invalidations and misses in {}: {:?}",
+                case.name,
+                stats
+            );
+        }
     }
 
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
@@ -1275,6 +1469,11 @@ fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, Bas
         assert_eq!(stats.property_cache_hits, 0);
         assert_eq!(stats.property_cache_misses, 0);
         assert_eq!(stats.property_cache_invalidations, 0);
+        assert_eq!(stats.native_scope_handoffs, 0);
+        assert_eq!(stats.native_scope_resumes, 0);
+        assert_eq!(stats.scope_cache_hits, 0);
+        assert_eq!(stats.scope_cache_misses, 0);
+        assert_eq!(stats.scope_cache_invalidations, 0);
     }
 
     (interp_out, jit_out, stats)
@@ -1570,6 +1769,112 @@ fn differential_exact_budget_sweeps_across_property_access_and_ic() {
                     assert_eq!(
                         stats.native_property_resumes, stats.native_property_handoffs,
                         "{name}: every property handoff must resume: {stats:?}"
+                    );
+                }
+                (e, a) => panic!("{name}: mismatch at budget={budget}: interp={e:?}, jit={a:?}"),
+            }
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn differential_exact_budget_sweeps_across_captured_scopes_and_closures() {
+    use jsc_rs::interpreter;
+
+    let scripts = [
+        (
+            "closure_osr_outer_helper_and_property_ic",
+            "
+            function makeRunner(seed, cfg) {
+                let acc = seed;
+                function helper(x) { return x * 2 + 1; }
+                return function run(n) {
+                    let sum = 0;
+                    for (let i = 0; i < n; i++) {
+                        acc = acc + helper(1) + cfg.step;
+                        cfg.count = cfg.count + 1;
+                        sum = sum + acc;
+                    }
+                    return sum;
+                };
+            }
+            let r = makeRunner(3, { step: 2, count: 0 });
+            r(540);
+            ",
+        ),
+        (
+            "closure_tdz_reenter_and_megamorphic",
+            "
+            function makeSlot(seed) {
+                let v = seed;
+                return function inc(d) { v = v + d; return v; };
+            }
+            let list = [];
+            for (let k = 0; k < 5; k++) list.push(makeSlot(k));
+            let total = 0;
+            for (let i = 0; i < 70; i++) {
+                total = total + list[i % 5](1);
+            }
+            total;
+            ",
+        ),
+    ];
+
+    for (name, source) in scripts {
+        let utf16: Vec<u16> = source.encode_utf16().collect();
+        let probe = compile(&utf16).unwrap();
+        let mut low = 0usize;
+        let mut high = 500_000usize;
+        let expected = probe.execute_value(high).unwrap();
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            match probe.execute_value(mid) {
+                Ok(_) => high = mid,
+                Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
+                Err(err) => panic!("{name}: unexpected error {err:?}"),
+            }
+        }
+        let min_budget = high;
+        let mut checkpoints: Vec<usize> = (0..=25).collect();
+        for frac in [4usize, 2, 12] {
+            let center = if frac == 12 {
+                (min_budget * 3) / 4
+            } else {
+                min_budget / frac
+            };
+            checkpoints.extend(center.saturating_sub(10)..=center.saturating_add(10));
+        }
+        checkpoints.extend(min_budget.saturating_sub(30)..=min_budget);
+        checkpoints.sort_unstable();
+        checkpoints.dedup();
+
+        for budget in checkpoints {
+            let interp = compile(&utf16).unwrap().execute_value(budget);
+            let jit_script = compile(&utf16).unwrap();
+            let mut tier = BaselineTier::new(&jit_script);
+            let jit = tier.execute_value(budget);
+            match (interp, jit) {
+                (
+                    Err(interpreter::Error::BudgetExceeded(epc)),
+                    Err(interpreter::Error::BudgetExceeded(apc)),
+                ) => {
+                    assert_eq!(
+                        apc, epc,
+                        "{name}: budget exhaustion pc diverged at budget={budget} (min={min_budget})"
+                    );
+                }
+                (Ok(ev), Ok(av)) => {
+                    assert_values_bit_identical(name, &ev, &av);
+                    assert_values_bit_identical(name, &expected, &av);
+                    let stats = tier.stats();
+                    assert!(
+                        stats.scope_cache_hits >= 12,
+                        "{name}: expected guarded scope hits: {stats:?}"
+                    );
+                    assert_eq!(
+                        stats.native_scope_resumes, stats.native_scope_handoffs,
+                        "{name}: every scope handoff must resume: {stats:?}"
                     );
                 }
                 (e, a) => panic!("{name}: mismatch at budget={budget}: interp={e:?}, jit={a:?}"),

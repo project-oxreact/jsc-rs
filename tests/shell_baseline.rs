@@ -550,6 +550,49 @@ mod linux_x86_64 {
                 setTimeout(function() { print('timer', job(20)); }, 0);
                 ",
             ),
+            (
+                "captured_closures_mixed_property_and_outer_helpers",
+                "
+                function makeEngine(seed, cfg) {
+                    let acc = seed;
+                    const factor = 3;
+                    function helper(x) { return x * factor + 1; }
+                    function step(n) {
+                        acc = acc + helper(n) + cfg.bias;
+                        cfg.hits = cfg.hits + 1;
+                        return acc + cfg.hits;
+                    }
+                    function loopOsr(limit) {
+                        let s = 0;
+                        for (let i = 0; i < limit; i++) {
+                            acc = acc + 1;
+                            s = s + acc + cfg.bias;
+                        }
+                        return s;
+                    }
+                    return { step: step, loopOsr: loopOsr };
+                }
+                function aliasedTest(a) {
+                    function inc(d) { a = a + d; return a; }
+                    let r = 0;
+                    for (let i = 0; i < 55; i++) r = inc(2);
+                    arguments[0] = 200;
+                    return r + ':' + inc(5) + ':' + arguments[0];
+                }
+                let cfg = { bias: 4, hits: 0 };
+                let eng = makeEngine(10, cfg);
+                let last = 0;
+                for (let i = 0; i < 55; i++) last = eng.step(2);
+                let osr = eng.loopOsr(610);
+                var dynG = 5;
+                function readG(k) { return dynG + k; }
+                for (let i = 0; i < 55; i++) readG(i);
+                let g1 = readG(3);
+                (0, eval)('var dynG = 42;');
+                let g2 = readG(3);
+                print('closures', last, osr, cfg.hits, aliasedTest(7), g1, g2);
+                ",
+            ),
         ];
 
         for (name, source) in cases {
@@ -658,5 +701,113 @@ mod linux_x86_64 {
         assert!(stat(&stats, "compiled") >= 2, "{stats:?}");
         assert!(stat(&stats, "call_handoffs") >= 10, "{stats:?}");
         assert!(stat(&stats, "call_resumes") >= 10, "{stats:?}");
+    }
+
+    #[test]
+    fn cli_captured_closures_scope_stats_and_exact_budget_parity() {
+        let script = "
+            function makeAcc(seed, cfg) {
+                let acc = seed;
+                const mul = 2;
+                function helper(x) { return x * mul + 1; }
+                function step(v) {
+                    acc = acc + helper(v) + cfg.bias;
+                    cfg.count = cfg.count + 1;
+                    return acc + cfg.count;
+                }
+                return step;
+            }
+            let cfg = { bias: 3, count: 0 };
+            let fns = [];
+            for (let k = 0; k < 6; k++) fns.push(makeAcc(k * 5, cfg));
+            let sum = 0;
+            for (let i = 0; i < 80; i++) sum = sum + fns[i % 6](2);
+
+            let other = createGlobalObject();
+            let cross = other.Function('fn', 'return fn(3) + fn(4);')(fns[0]);
+            print('cli_scope', sum, cfg.count, cross);
+        ";
+
+        let interp = run_cli(&["-e", script]);
+        assert!(
+            interp.status.success() && interp.stderr.is_empty(),
+            "{interp:?}"
+        );
+
+        let jit = run_cli(&["--baseline-jit", "-e", script]);
+        assert!(jit.status.success() && jit.stderr.is_empty(), "{jit:?}");
+        assert_eq!(jit.stdout, interp.stdout);
+
+        let jit_stats = run_cli(&["--baseline-jit", "--baseline-jit-stats", "-e", script]);
+        assert!(jit_stats.status.success(), "{jit_stats:?}");
+        assert_eq!(jit_stats.stdout, interp.stdout);
+        let stats = parse_baseline_stats(&jit_stats.stderr);
+        assert!(stat(&stats, "compiled") >= 2, "{stats:?}");
+        assert!(stat(&stats, "scope_handoffs") >= 100, "{stats:?}");
+        assert!(stat(&stats, "scope_resumes") >= 100, "{stats:?}");
+        assert!(stat(&stats, "scope_hits") >= 50, "{stats:?}");
+        assert!(stat(&stats, "scope_misses") >= 10, "{stats:?}");
+        assert!(stat(&stats, "scope_invalidations") >= 1, "{stats:?}");
+        assert!(stat(&stats, "ic_hits") >= 50, "{stats:?}");
+        assert!(stat(&stats, "call_handoffs") >= 20, "{stats:?}");
+
+        // Exact CLI `--max-instructions` sweep on a hot OSR closure with outer helper + property IC.
+        let budget_script = "
+            function makeLoop(seed, cfg) {
+                let acc = seed;
+                function helper(x) { return x + 2; }
+                return function run(n) {
+                    let s = 0;
+                    for (let i = 0; i < n; i++) {
+                        acc = acc + helper(1) + cfg.step;
+                        s = s + acc;
+                    }
+                    return s;
+                };
+            }
+            let r = makeLoop(1, { step: 3 });
+            print(r(600));
+        ";
+        let run_budget = |jit: bool, budget: usize| -> Output {
+            let b = budget.to_string();
+            if jit {
+                run_cli(&[
+                    "--baseline-jit",
+                    "--max-instructions",
+                    &b,
+                    "-e",
+                    budget_script,
+                ])
+            } else {
+                run_cli(&["--max-instructions", &b, "-e", budget_script])
+            }
+        };
+        let mut low = 1usize;
+        let mut high = 300_000usize;
+        assert!(run_budget(false, high).status.success());
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            if run_budget(false, mid).status.success() {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        let min_budget = high;
+        let mut checkpoints = vec![1, 10, 50, min_budget / 2, (min_budget * 3) / 4];
+        checkpoints.extend(min_budget.saturating_sub(5)..=min_budget + 1);
+        checkpoints.sort_unstable();
+        checkpoints.dedup();
+        for budget in checkpoints {
+            let i_out = run_budget(false, budget);
+            let j_out = run_budget(true, budget);
+            assert_eq!(
+                j_out.status.success(),
+                i_out.status.success(),
+                "budget={budget}"
+            );
+            assert_eq!(j_out.stdout, i_out.stdout, "budget={budget}");
+            assert_eq!(j_out.stderr, i_out.stderr, "budget={budget}");
+        }
     }
 }
