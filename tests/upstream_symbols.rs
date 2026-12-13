@@ -214,7 +214,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "has-own-property-name-cache-symbol-keys.js",
-        Fails("Unsupported call target"),
+        Fails("BudgetExceeded"),
     ),
     (
         "object-get-own-property-symbols.js",
