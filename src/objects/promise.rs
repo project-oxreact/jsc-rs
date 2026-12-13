@@ -6,10 +6,35 @@ use super::Value;
 use crate::jobs::PromiseStatus;
 use std::{cell::Cell, collections::VecDeque, rc::Rc};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Combinator {
+    All,
+    Race,
+    AllSettled,
+    Any,
+}
+
+// Only heap handles here. A user then method can retain either callback
+// beyond iteration, or store one on the promise it eventually settles.
+pub(crate) struct Group {
+    pub kind: Combinator,
+    pub promise: Value,
+    pub list: Value,
+    pub remaining: Cell<u32>,
+    pub settled: Rc<Cell<bool>>,
+}
+
 #[derive(Clone)]
 pub(crate) enum Function {
     Constructor,
     AggregateError,
+    Combine(Combinator),
+    Element {
+        group: Rc<Group>,
+        index: u32,
+        called: Rc<Cell<bool>>,
+        rejected: bool,
+    },
     WithResolvers,
     Try,
     Resolve,
@@ -72,6 +97,10 @@ impl Slot {
     pub(super) fn visit(&self, visit: &mut impl FnMut(Value)) {
         match self {
             Slot::Function(Function::Resolver { promise, .. }) => visit(*promise),
+            Slot::Function(Function::Element { group, .. }) => {
+                visit(group.promise);
+                visit(group.list);
+            }
             Slot::Function(_) => {}
             Slot::Promise(state) => {
                 visit(state.result);

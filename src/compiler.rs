@@ -45,7 +45,8 @@
 //! instruction budget. Async calls start synchronously. Await suspends the
 //! lexical frame and resumes it at the yield site from a promise reaction.
 //! The script checkpoint drains the FIFO on return or uncaught throw.
-//! Promise combinators and custom species constructors are unsupported.
+//! Promise combinators use synchronous iterator callbacks, retaining input
+//! order for results and rejection reasons. Custom species are unsupported.
 //! Only ordinary instanceof is supported, without custom Symbol.hasInstance.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!

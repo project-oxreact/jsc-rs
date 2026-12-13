@@ -3,6 +3,7 @@
 //! stand-alone jobs module, queued handlers can capture live lexical frames.
 //! Keep calls and completions iterative, including nested thenable getters.
 
+mod combinators;
 mod iteration;
 use super::*;
 use crate::handles::Value;
@@ -530,7 +531,17 @@ impl Tasks {
                     self.resolve(realm, target, first)
                 }
             }
-            Function::Resolve | Function::Reject | Function::WithResolvers | Function::Try => {
+            Function::Element {
+                group,
+                index,
+                called,
+                rejected,
+            } => self.element(realm, &group, index, &called, rejected, first),
+            Function::Resolve
+            | Function::Reject
+            | Function::WithResolvers
+            | Function::Try
+            | Function::Combine(_) => {
                 if !matches!(kind, Function::WithResolvers) && !matches!(receiver, R::Object(_)) {
                     return self.fail(realm, "|this| is not an object");
                 }
@@ -548,6 +559,9 @@ impl Tasks {
                         });
                     }
                     return self.fail(realm, "argument is not a constructor");
+                }
+                if let Function::Combine(kind) = kind {
+                    return Iteration::combine(self, realm, kind, receiver, first);
                 }
                 if matches!(kind, Function::WithResolvers) {
                     let promise = realm.new_promise()?;

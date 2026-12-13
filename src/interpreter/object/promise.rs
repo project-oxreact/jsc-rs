@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::jobs::PromiseStatus;
-use crate::objects::promise::{Function, Reaction, Slot, State};
+use crate::objects::promise::{Combinator, Function, Reaction, Slot, State};
 use crate::property::Descriptor;
 
 impl ObjectRef {
@@ -93,6 +93,15 @@ impl Realm {
         self.promise_property(prototype, "constructor", constructor, true, true)?;
         self.define_tag(prototype, "Promise")?;
         for (owner, name, kind, length) in [
+            (constructor, "all", Function::Combine(Combinator::All), 1),
+            (constructor, "race", Function::Combine(Combinator::Race), 1),
+            (
+                constructor,
+                "allSettled",
+                Function::Combine(Combinator::AllSettled),
+                1,
+            ),
+            (constructor, "any", Function::Combine(Combinator::Any), 1),
             (constructor, "withResolvers", Function::WithResolvers, 0),
             (constructor, "try", Function::Try, 1),
             (constructor, "resolve", Function::Resolve, 1),
@@ -120,13 +129,22 @@ impl Realm {
         Ok(p)
     }
 
+    pub(in crate::interpreter) fn promise_callback(
+        self: &Rc<Self>,
+        function: Function,
+    ) -> Result<R, Error> {
+        let id = self
+            .promise_function(self.prototypes()?.object, function, "", 1)
+            .map_err(|_| Error::Heap)?;
+        self.load(id)
+    }
+
     pub(in crate::interpreter) fn resolvers(
         self: &Rc<Self>,
         promise: &R,
         called: &Rc<Cell<bool>>,
     ) -> Result<Vec<R>, Error> {
         let promise = promise.object()?.identity();
-        let proto = self.prototypes()?.object;
         [false, true]
             .into_iter()
             .map(|reject| {
@@ -135,10 +153,7 @@ impl Realm {
                     called: called.clone(),
                     reject,
                 };
-                let id = self
-                    .promise_function(proto, f, "", 1)
-                    .map_err(|_| Error::Heap)?;
-                self.load(id)
+                self.promise_callback(f)
             })
             .collect()
     }

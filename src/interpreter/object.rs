@@ -491,20 +491,6 @@ impl ObjectRef {
 
     /// Read a string-keyed property of a result, preserving object identity.
     pub fn get(&self, key: &[u16]) -> Result<R, Error> {
-        if ["all", "allSettled", "any", "race"]
-            .iter()
-            .any(|name| key.iter().copied().eq(name.encode_utf16()))
-            && matches!(
-                self.promise_function(),
-                Some(crate::objects::promise::Function::Constructor)
-            )
-            && !self.has(PropertyKey::string(key))?
-        {
-            return Err(Error::Unsupported {
-                offset: 0,
-                opcode: "promise static method",
-            });
-        }
         if self.is_callback()
             && (["arguments", "caller"]
                 .iter()

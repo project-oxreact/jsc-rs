@@ -7,6 +7,143 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let gate=Promise.withResolvers();
+         function make(n){let obj={x:n};return ()=>obj.x}
+         function start(){Promise.all([make(8),gate.promise]).then(a=>print(a[0](),a[1]))}
+         start();drainMicrotasks();
+         function retire(x){return ()=>x}
+         let args=new Array(1200);for(let i=0;i<56;i++)retire.apply(null,args);
+         fullGC();gate.resolve(2);gc()",
+        "8 2",
+    ),
+    (
+        "let saved;Promise.resolve=x=>({then(a,b){if(x===1)saved=b;else b({n:x})}});
+         Promise.any([1,2]).catch(e=>print(e.errors[0].n,e.errors[1].n));
+         fullGC();saved({n:7});saved({n:8});gc()",
+        "7 2",
+    ),
+    (
+        "let orig=Promise.resolve;
+         Promise.resolve=function(x){print('resolve',x);drainMicrotasks();gc();return orig.call(this,x)};
+         Promise.all([1,2]).then(a=>print('done',a.join(',')));
+         print('sync');drainMicrotasks();print('end')",
+        "resolve 1\nresolve 2\nsync\ndone 1,2\nend",
+    ),
+    (
+        "let p=Promise.resolve(1);
+         Object.defineProperty(p,'then',{get(){print('then');return function(r){print(this===p);r(4)}}});
+         Promise.all([p,{get then(){throw 'bad'}}]).catch(print);
+         Promise.any([p]).then(print);print('sync')",
+        "then\ntrue\nthen\ntrue\nsync\n4\nbad",
+    ),
+    (
+        "let c=Promise.withResolvers();
+         let p=Promise.race([c.promise,Promise.reject('second')]);
+         c.resolve({then(r){r(3)}});p.catch(print);
+         Promise.allSettled([{then(r,j){j('reject');r('late')}}, {then(){throw 6}}]).then(a=>print(a[0].reason,a[1].reason))",
+        "second\nreject 6",
+    ),
+    (
+        "let input={get [Symbol.iterator](){print('unexpected');throw 'iterator'}};
+         Object.defineProperty(Promise,'resolve',{get(){throw 'lookup'}});
+         Promise.all(input).catch(print);Promise.any(input).catch(print);print('sync')",
+        "sync\nlookup\nlookup",
+    ),
+    (
+        "let input={ [Symbol.iterator](){let n=0;return {next(){return {done:n++>0,value:1}},return(){print('close');return {}}}}};
+         Promise.resolve=x=>({get then(){throw 5}});
+         Promise.allSettled(input).catch(print);print('sync')",
+        "close\nsync\n5",
+    ),
+    (
+        "function run(n){let f=eval('x=>x+n');return Promise.all([Promise.try(f,1),Promise.resolve(n)])}
+         run(5).then(x=>print(x.join(',')));gc()",
+        "6,5",
+    ),
+    (
+        "print(Promise.all.length,Promise.any.name,Promise.race.name,Promise.allSettled.length);
+         Promise.all([]).then(a=>print('all',a.length));
+         Promise.race([]).then(()=>print('wrong'),()=>print('wrong'));
+         Promise.any([]).catch(e=>print(e instanceof AggregateError,e instanceof Error,e.name,Object.hasOwn(e,'message'),e.errors.length));
+         Promise.allSettled([]).then(a=>print('settled',a.length));Promise.resolve(1).then(print);print('sync')",
+        "1 any race 1\nsync\nall 0\ntrue true AggregateError false 0\nsettled 0\n1",
+    ),
+    (
+        "let a=Promise.withResolvers(), b=Promise.withResolvers();
+         Promise.all([a.promise,b.promise,3]).then(x=>print('all',x.join(',')));
+         Promise.race([a.promise,b.promise]).then(x=>print('race',x));
+         Promise.any([a.promise,b.promise]).then(x=>print('any',x));
+         b.resolve(2);drainMicrotasks();print('release');a.resolve(1);gc()",
+        "race 2\nany 2\nrelease\nall 1,2,3",
+    ),
+    (
+        "let a=Promise.withResolvers(), b=Promise.withResolvers();
+         Promise.any([a.promise,b.promise]).catch(e=>print('any',e.errors.join(','),Object.keys(e).length));
+         Promise.all([a.promise,b.promise]).catch(e=>print('all',e));
+         Promise.race([a.promise,b.promise]).catch(e=>print('race',e));
+         b.reject('second');drainMicrotasks();print('release');a.reject('first')",
+        "all second\nrace second\nrelease\nany first,second 0",
+    ),
+    (
+        "Promise.allSettled([1,Promise.reject('bad'),{then(r,j){r(3);j(4);throw 1}}]).then(a=>print(JSON.stringify(a)));
+         Promise.race([{then(r){r(1)}},2]).then(print);
+         Promise.any([Promise.reject(1),Promise.resolve(4)]).then(print);
+         Promise.resolve('peer').then(print);print('sync')",
+        "sync\npeer\n2\n4\n[{\"status\":\"fulfilled\",\"value\":1},{\"status\":\"rejected\",\"reason\":\"bad\"},{\"status\":\"fulfilled\",\"value\":3}]",
+    ),
+    (
+        "let src={get [Symbol.iterator](){print('open');return function(){let i=0;return {get next(){
+         print('lookup');return function(){print('step',i);return {get done(){return i===2},get value(){return ++i}}}}}}}};
+         let old=Promise.resolve;Object.defineProperty(Promise,'resolve',{get(){print('resolve');return function(n){
+         print('item',n,this===Promise);return old.call(this,n*3)}}});
+         Promise.all(src).then(a=>print(a.join(',')));print('done')",
+        "resolve\nopen\nlookup\nstep 0\nitem 1 true\nstep 1\nitem 2 true\nstep 2\ndone\n3,6",
+    ),
+    (
+        "let input={ [Symbol.iterator](){let i=0;return {next(){return {value:1,done:i++>0}},
+         get return(){print('closing');return function(){print('close');throw 'secondary'}}}}};
+         Promise.resolve=()=>{throw 'failed'};Promise.all(input).catch(print);print('done')",
+        "closing\nclose\ndone\nfailed",
+    ),
+    (
+        "let input={ [Symbol.iterator](){let i=0;return {next(){return {done:i++>0,get value(){throw 4}}},return(){print('bad')}}}};
+         Promise.race(input).catch(print);
+         Promise.allSettled({[Symbol.iterator](){return {next(){throw 'step'},return(){print('bad')}}}}).catch(print);
+         Promise.any({}).catch(e=>print(e.name));print('sync')",
+        "sync\n4\nstep\nTypeError",
+    ),
+    (
+        "Promise.resolve=x=>({then(g,b){g(x);g(9);b(10)}});
+         Promise.allSettled([1,2]).then(a=>print(a[0].value,a[1].value));
+         Promise.all([1,2]).then(print,e=>print('reject',e));Promise.any([3,4]).then(print);print('sync')",
+        "sync\n1 2\nreject 10\n3",
+    ),
+    (
+        "let calls=[];Promise.resolve=x=>({get then(){return function(g,b){calls.push(x);g(x);if(x===2)throw 'late'}}});
+         Promise.race([1,2,3]).then(print);print(calls.join(','));",
+        "1,2\n1",
+    ),
+    (
+        "let a=[1,,3];Object.defineProperty(a,'0',{get(){a.push(4);return {get then(){print('get');return resolve=>resolve(1)}}}});
+         Promise.all(a).then(v=>print(v.length,v[0],v[1],v[3]));print('after');
+         Promise.all('a😀').then(v=>print(v.length,v.join(',')))",
+        "get\nafter\n2 a,😀\n4 1 undefined 4",
+    ),
+    (
+        "let s=new Set([1,2]);let base=Promise.resolve;
+         Promise.resolve=function(x){if(x===1)s.add(3);return base.call(this,x)};
+         Promise.all(s).then(a=>print(a.join(',')));Promise.all(new Uint8Array([4,5])).then(a=>print(a.join(',')));
+         Promise.all([8,9].entries()).then(a=>print(a[1].join(',')))",
+        "1,2,3\n4,5\n1,9",
+    ),
+    (
+        "async function work(x){await 0;return x*2}
+         async function f(){try{let a=await Promise.all([work(2),work(3)]);print(a.join(','));
+         await Promise.any([Promise.reject('a'),Promise.reject('b')])}catch(e){print(e.name,e.errors.join(','))}finally{await 0;print('finally')}}
+         f().then(print);print('start')",
+        "start\n4,6\nAggregateError a,b\nfinally\nundefined",
+    ),
+    (
         "let x={v:4};let e=new AggregateError([x,1],'many',{cause:x});
          print(typeof AggregateError,AggregateError.length,globalThis.AggregateError===AggregateError);
          print(e instanceof Error,e instanceof AggregateError,e.name,e.message,e.cause===x);
@@ -168,7 +305,7 @@ fn script_promises() {
 #[test]
 fn unsupported_promise_operations_are_explicit() {
     for source in [
-        "Promise.all([])",
+        "function Other(){} Promise.all.call(Other,[])",
         "let Base=Promise;class P extends Base{}",
         "Reflect.construct(Promise, [r=>r(1)], function F(){})",
         "let p=Promise.resolve(1); p.constructor={}; p.then(print)",
@@ -181,6 +318,49 @@ fn unsupported_promise_operations_are_explicit() {
             "{source}"
         );
     }
+}
+
+#[test]
+fn combinators_share_the_script_budget() {
+    // Synchronous iterator steps must be charged even if no promises settle.
+    let iteration = script(
+        "let n=0;let it={ [Symbol.iterator](){return this},
+        next(){return {done:++n>20,value:n}}};
+        try{Promise.race(it)}catch(e){print('caught')} n",
+    );
+    assert!(matches!(
+        iteration.execute(200),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert_eq!(iteration.execute(10000).unwrap().get_u32(), Some(21));
+
+    // Measure setup and then verify that the checkpoint needs more budget.
+    let code = script("Promise.allSettled(new Array(16)); print(1); 42");
+    let mut saw_setup = false;
+    let result = code.execute_value_with_output(172, |_| saw_setup = true);
+    assert!(
+        matches!(result, Err(Error::BudgetExceeded(_))),
+        "{result:?}"
+    );
+    assert!(saw_setup);
+    assert_eq!(code.execute(10000).unwrap().get_u32(), Some(42));
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn combinators_with_opt_in_baseline() {
+    let code = script(
+        "function add(a,b){return a+b}
+        async function run(){let a=await Promise.all([2,3]);print(add(a[0],a[1]))}
+        run();17",
+    );
+    let mut lines = Vec::new();
+    let result = jsc_rs::baseline::execute_script_with_baseline_and_output(&code, 10000, |args| {
+        lines.push(args[0].to_number())
+    })
+    .unwrap();
+    assert_eq!(result.value.to_number(), 17.);
+    assert_eq!(lines, [5.]);
 }
 
 #[test]

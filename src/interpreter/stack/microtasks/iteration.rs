@@ -3,13 +3,21 @@
 //! Resume on the VM's continuation stack, without draining the job queue or
 //! recursively calling Rust. Each transition consumes the shared budget.
 
+use super::combinators::Combination;
 use super::*;
 use crate::interpreter::{
     AGGREGATE_ERROR, FIELD_ATTRIBUTES, METHOD_ATTRIBUTES, WellKnown, object::CollectionFunction,
 };
+use crate::objects::promise::Combinator;
 
 pub(super) enum Phase {
     Cause,
+    ResolveMethod,
+    Resolved,
+    Then(R),
+    Chained,
+    ReturnMethod(R),
+    Closed(R),
     Method,
     Iterator,
     Next,
@@ -20,6 +28,7 @@ pub(super) enum Phase {
 }
 
 pub(super) struct Iteration {
+    combination: Option<Combination>,
     target: R,
     list: R,
     source: R,
@@ -48,9 +57,51 @@ impl Iteration {
         ] {
             mark(v)
         }
-        if let Phase::Done(result) = phase {
+        if let Some(combination) = &self.combination {
+            combination.trace(mark);
+        }
+        if let Phase::Done(result)
+        | Phase::Then(result)
+        | Phase::ReturnMethod(result)
+        | Phase::Closed(result) = phase
+        {
             mark(result)
         }
+    }
+
+    fn new(source: R, target: R, list: R) -> Box<Self> {
+        Box::new(Self {
+            combination: None,
+            source,
+            target,
+            list,
+            iterator: UNDEFINED,
+            next: UNDEFINED,
+            index: 0,
+            cursor: None,
+        })
+    }
+
+    pub(super) fn combine(
+        tasks: &mut Tasks,
+        realm: &Rc<Realm>,
+        kind: Combinator,
+        constructor: R,
+        source: R,
+    ) -> Result<(), Error> {
+        let target = realm.new_promise()?;
+        tasks.after.push(After::Return(target.clone()));
+        let mut walk = Self::new(source, target, realm.create(Some(0))?);
+        // GetPromiseResolve is observable once, before GetIterator.
+        let method = constructor.get(&R::text("resolve"));
+        walk.combination = Some(Combination::new(
+            realm,
+            kind,
+            constructor,
+            &walk.target,
+            &walk.list,
+        )?);
+        walk.read(tasks, realm, method, Phase::ResolveMethod)
     }
 
     pub(super) fn aggregate(tasks: &mut Tasks, realm: &Rc<Realm>, args: &[R]) -> Result<(), Error> {
@@ -60,15 +111,7 @@ impl Iteration {
             value => Some(value.to_js_string()),
         };
         let target = realm.error_object(AGGREGATE_ERROR, message, None)?;
-        let walk = Box::new(Self {
-            target,
-            list: realm.create(Some(0))?,
-            source: argument(args, 0),
-            iterator: UNDEFINED,
-            next: UNDEFINED,
-            index: 0,
-            cursor: None,
-        });
+        let walk = Self::new(argument(args, 0), target, realm.create(Some(0))?);
         if let Some(options @ R::Object(obj)) = args.get(2)
             && obj.has("cause".into())?
         {
@@ -157,15 +200,29 @@ impl Iteration {
     }
 
     fn invalid(&self, tasks: &mut Tasks, realm: &Rc<Realm>, message: &str) -> Result<(), Error> {
-        self.fail(tasks, realm.exception("TypeError", R::text(message))?)
+        self.fail(
+            tasks,
+            realm,
+            realm.exception("TypeError", R::text(message))?,
+        )
     }
 
-    fn fail(&self, tasks: &mut Tasks, reason: R) -> Result<(), Error> {
+    fn fail(&self, tasks: &mut Tasks, realm: &Rc<Realm>, reason: R) -> Result<(), Error> {
+        if let Some(combination) = &self.combination {
+            if !combination.group.settled.replace(true) {
+                return tasks.settle(realm, self.target.clone(), true, reason);
+            }
+            tasks.finish(Ok(UNDEFINED));
+            return Ok(());
+        }
         tasks.finish(Err(reason));
         Ok(())
     }
 
     fn done(&self, tasks: &mut Tasks, realm: &Rc<Realm>) -> Result<(), Error> {
+        if let Some(combination) = &self.combination {
+            return tasks.count_down(realm, &combination.group);
+        }
         realm.define_data(
             &self.target,
             R::text("errors"),
@@ -177,6 +234,21 @@ impl Iteration {
         Ok(())
     }
 
+    // IteratorClose is required for an abrupt completion while processing
+    // an item. An exception from the iterator's own step just propagates.
+    fn close(
+        self: Box<Self>,
+        tasks: &mut Tasks,
+        realm: &Rc<Realm>,
+        reason: R,
+    ) -> Result<(), Error> {
+        if self.cursor.is_some() {
+            return self.fail(tasks, realm, reason);
+        }
+        let method = self.iterator.get(&R::text("return"));
+        self.read(tasks, realm, method, Phase::ReturnMethod(reason))
+    }
+
     pub(super) fn resume(
         mut self: Box<Self>,
         tasks: &mut Tasks,
@@ -184,11 +256,76 @@ impl Iteration {
         phase: Phase,
         result: Outcome,
     ) -> Result<(), Error> {
+        // Preserve the original exception even if looking up or invoking
+        // return also throws.
+        match phase {
+            Phase::ReturnMethod(reason) => {
+                if let Ok(method) = result
+                    && callable(&method)
+                {
+                    tasks.call(
+                        method,
+                        self.iterator.clone(),
+                        vec![],
+                        After::Iterate(self, Phase::Closed(reason)),
+                    );
+                    return Ok(());
+                }
+                return self.fail(tasks, realm, reason);
+            }
+            Phase::Closed(reason) => return self.fail(tasks, realm, reason),
+            _ => {}
+        }
         let value = match result {
             Ok(v) => v,
-            Err(reason) => return self.fail(tasks, reason),
+            Err(reason) if matches!(phase, Phase::Resolved | Phase::Then(_) | Phase::Chained) => {
+                return self.close(tasks, realm, reason);
+            }
+            Err(reason) => return self.fail(tasks, realm, reason),
         };
         match phase {
+            Phase::Closed(_) | Phase::ReturnMethod(_) => unreachable!(),
+            Phase::ResolveMethod => {
+                if !callable(&value) {
+                    return self.invalid(tasks, realm, "Promise resolve is not a function");
+                }
+                self.combination.as_mut().ok_or(Error::Heap)?.resolve = value;
+                self.open(tasks, realm)
+            }
+            Phase::Resolved => {
+                if value.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                    return self.close(
+                        tasks,
+                        realm,
+                        realm.exception("TypeError", R::text("then is not a function"))?,
+                    );
+                }
+                let then = value.get(&R::text("then"));
+                self.read(tasks, realm, then, Phase::Then(value))
+            }
+            Phase::Then(receiver) => {
+                if !callable(&value) {
+                    return self.close(
+                        tasks,
+                        realm,
+                        realm.exception("TypeError", R::text("then is not a function"))?,
+                    );
+                }
+                let handlers = self
+                    .combination
+                    .as_ref()
+                    .ok_or(Error::Heap)?
+                    .handlers(realm, self.index)?;
+                self.index = self.index.checked_add(1).ok_or(Error::Heap)?;
+                tasks.call(
+                    value,
+                    receiver,
+                    handlers,
+                    After::Iterate(self, Phase::Chained),
+                );
+                Ok(())
+            }
+            Phase::Chained => self.advance(tasks, realm),
             Phase::Cause => {
                 realm.define_data(&self.target, R::text("cause"), value, METHOD_ATTRIBUTES, 0)?;
                 self.open(tasks, realm)
@@ -201,7 +338,7 @@ impl Iteration {
                 {
                     self.iterator = match realm.open_iteration(&self.source, 0, false) {
                         Ok(v) => v,
-                        Err(Error::Thrown { value, .. }) => return self.fail(tasks, value),
+                        Err(Error::Thrown { value, .. }) => return self.fail(tasks, realm, value),
                         Err(e) => return Err(e),
                     };
                     self.cursor = Some(0);
@@ -264,6 +401,15 @@ impl Iteration {
                 } else {
                     value
                 };
+                if let Some(combination) = &self.combination {
+                    tasks.call(
+                        combination.resolve.clone(),
+                        combination.constructor.clone(),
+                        vec![item],
+                        After::Iterate(self, Phase::Resolved),
+                    );
+                    return Ok(());
+                }
                 put(realm, &self.list, Word::from_u32(self.index).into(), item)?;
                 self.index = self.index.checked_add(1).ok_or(Error::Heap)?;
                 self.advance(tasks, realm)
