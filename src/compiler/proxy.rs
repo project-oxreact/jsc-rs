@@ -31,6 +31,9 @@ impl Compiler<'_> {
         Ok(result)
     }
 
+    /// `Object.getOwnPropertyDescriptors` follows the `ownKeys` order, asks
+    /// the descriptor trap once per key, skips absent descriptors, preserves
+    /// symbol keys in the result, and lets an abrupt trap end the call.
     fn proxy_descriptors(
         &mut self,
         method: ObjectMethod,

@@ -754,6 +754,198 @@ fn native_object_keys_and_names_proxies() {
     differential(OBJECT_KEYS);
 }
 
+const OBJECT_DESCRIPTORS: &[(&str, &str)] = &[
+    (
+        r"
+        let log = [];
+        let src = new Proxy({a:1, b:2}, {
+            ownKeys(){ log.push('keys'); return ['b','a'] },
+            getOwnPropertyDescriptor(t,k){ log.push('desc:'+k); return {value:t[k],writable:true,enumerable:true,configurable:true} }
+        });
+        let d = Object.getOwnPropertyDescriptors(src);
+        print([Object.getOwnPropertyNames(d).join(','), d.a.value, d.b.value, log.join(',')].join('|'));
+    ",
+        "b,a|1|2|keys,desc:b,desc:a",
+    ),
+    (
+        r"
+        let k = Symbol('k'), log = [];
+        let src = new Proxy({a:1}, {
+            ownKeys(){ log.push('keys'); return [k,'a'] },
+            getOwnPropertyDescriptor(t,key){ log.push('desc:'+String(key)); return {value:key===k?2:t[key],writable:true,enumerable:true,configurable:true} }
+        });
+        let d = Object.getOwnPropertyDescriptors(src), syms = Object.getOwnPropertySymbols(d);
+        print([Object.getOwnPropertyNames(d).join(','), syms.length, syms[0]===k, d[k].value, log.join(',')].join('|'));
+    ",
+        "a|1|true|2|keys,desc:Symbol(k),desc:a",
+    ),
+    (
+        r"
+        let src = new Proxy({}, {
+            ownKeys(){ return ['a','b'] },
+            getOwnPropertyDescriptor(t,k){ return {value:k,writable:false,enumerable:k==='a',configurable:true} }
+        });
+        let d = Object.getOwnPropertyDescriptors(src);
+        print([d.a.value,d.a.writable,d.a.enumerable,d.a.configurable,
+            d.b.value,d.b.writable,d.b.enumerable,d.b.configurable].join('|'));
+    ",
+        "a|false|true|true|b|false|false|true",
+    ),
+    (
+        r"
+        let log = [];
+        let src = new Proxy({a:1, b:2}, {
+            ownKeys(){ log.push('keys'); return ['a','b'] },
+            getOwnPropertyDescriptor(t,k){ log.push('desc:'+k); return k==='a' ? {value:1,writable:true,enumerable:true,configurable:true} : undefined }
+        });
+        let d = Object.getOwnPropertyDescriptors(src);
+        print([Object.getOwnPropertyNames(d).join(','), d.a.value, log.join(',')].join('|'));
+    ",
+        "a|1|keys,desc:a,desc:b",
+    ),
+    (
+        r"
+        let get = function(){ return 7 }, set = function(){}, log = [];
+        let src = new Proxy({}, {
+            ownKeys(){ log.push('keys'); return ['a'] },
+            getOwnPropertyDescriptor(){ log.push('desc'); return {get:get,set:set,enumerable:true,configurable:true} }
+        });
+        let d = Object.getOwnPropertyDescriptors(src);
+        print([d.a.get===get,d.a.set===set,d.a.enumerable,d.a.configurable,log.join(',')].join('|'));
+    ",
+        "true|true|true|true|keys,desc",
+    ),
+    (
+        r"
+        let log = [];
+        let src = new Proxy({}, {
+            ownKeys(){ log.push('keys'); return ['3','1','b','a'] },
+            getOwnPropertyDescriptor(t,k){ log.push('desc:'+k); return {value:k,writable:true,enumerable:true,configurable:true} }
+        });
+        let d = Object.getOwnPropertyDescriptors(src);
+        print([Object.getOwnPropertyNames(d).join(','), log.join(',')].join('|'));
+    ",
+        "1,3,b,a|keys,desc:3,desc:1,desc:b,desc:a",
+    ),
+    (
+        r"
+        let log = [];
+        let src = new Proxy({a:1, b:2, c:3}, {
+            ownKeys(){ log.push('keys'); return ['a','b','c'] },
+            getOwnPropertyDescriptor(t,k){ log.push('desc:'+k); if(k==='b') throw new RangeError('desc'); return {value:t[k],writable:true,enumerable:true,configurable:true} }
+        });
+        try { Object.getOwnPropertyDescriptors(src); print('no') }
+        catch (e) { print([e.name,e.message,log.join(',')].join('|')) }
+    ",
+        "RangeError|desc|keys,desc:a,desc:b",
+    ),
+    (
+        r"
+        let log = [];
+        let src = new Proxy({}, {ownKeys(){ log.push('keys'); throw new SyntaxError('keys') }});
+        try { Object.getOwnPropertyDescriptors(src); print('no') }
+        catch (e) { print([e.name,e.message,log.join(',')].join('|')) }
+    ",
+        "SyntaxError|keys|keys",
+    ),
+    (
+        r"
+        let p = Proxy.revocable({a:1}, {});
+        p.revoke();
+        try { Object.getOwnPropertyDescriptors(p.proxy); print('no') }
+        catch (e) { print([e.name,e.message].join('|')) }
+    ",
+        "TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it",
+    ),
+    (
+        r"
+        let log = [];
+        let p = Proxy.revocable({a:1}, {ownKeys(){ log.push('keys'); p.revoke(); return ['a'] }});
+        try { Object.getOwnPropertyDescriptors(p.proxy); print('no') }
+        catch (e) { print([e.name,e.message,log.join(',')].join('|')) }
+    ",
+        "TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it|keys",
+    ),
+    (
+        r"
+        let log = [];
+        let p = Proxy.revocable({a:1}, {getOwnPropertyDescriptor(){ log.push('desc'); p.revoke(); return {value:1,writable:true,enumerable:true,configurable:true} }});
+        let d = Object.getOwnPropertyDescriptors(p.proxy);
+        print([d.a.value,log.join(',')].join('|'));
+    ",
+        "1|desc",
+    ),
+    (
+        r"
+        let a = Symbol('a'), b = Symbol('b');
+        let src = new Proxy({}, {
+            ownKeys(){ return [b,'x',a] },
+            getOwnPropertyDescriptor(t,k){ return {value:String(k),writable:true,enumerable:true,configurable:true} }
+        });
+        let d = Object.getOwnPropertyDescriptors(src), syms = Object.getOwnPropertySymbols(d);
+        print([Object.getOwnPropertyNames(d).join(','),syms.length,syms[0]===b,syms[1]===a,d[a].value,d[b].value].join('|'));
+    ",
+        "x|2|true|true|Symbol(a)|Symbol(b)",
+    ),
+    (
+        r"
+        let d = Object.getOwnPropertyDescriptors(new Proxy({a:1}, {}));
+        print([Object.getPrototypeOf(d)===Object.prototype,
+            Object.getOwnPropertyDescriptor(d,'a').writable,
+            Object.getOwnPropertyDescriptor(d,'a').enumerable,
+            Object.getOwnPropertyDescriptor(d,'a').configurable].join('|'));
+    ",
+        "true|true|true|true",
+    ),
+    (
+        r"
+        let t = {};
+        Object.defineProperty(t, 'a', {value:1, configurable:false});
+        let p = new Proxy(t, {getOwnPropertyDescriptor(){ return undefined }});
+        try { Object.getOwnPropertyDescriptors(p); print('no') }
+        catch (e) { print([e.name,e.message].join('|')) }
+    ",
+        "TypeError|When the result of 'getOwnPropertyDescriptor' is undefined the target must be configurable",
+    ),
+    (
+        r"
+        let src = new Proxy({}, {
+            ownKeys(){ return ['__proto__','a'] },
+            getOwnPropertyDescriptor(t,k){ return {value:k,writable:true,enumerable:true,configurable:true} }
+        });
+        let d = Object.getOwnPropertyDescriptors(src);
+        let own = Object.getOwnPropertyDescriptor(d, '__proto__');
+        print([Object.getOwnPropertyNames(d).join(','), own ? own.value : 'none',
+            Object.getPrototypeOf(d)===Object.prototype, d.a.value].join('|'));
+    ",
+        "__proto__,a|[object Object]|true|a",
+    ),
+    (
+        r"
+        let log = [], get = function(){ log.push('get'); return 1 };
+        let src = new Proxy({}, {
+            ownKeys(){ log.push('keys'); return ['a'] },
+            getOwnPropertyDescriptor(){ log.push('desc'); return {get:get,set:undefined,enumerable:true,configurable:true} },
+            get(){ log.push('proxy-get'); return 1 }
+        });
+        let d = Object.getOwnPropertyDescriptors(src);
+        print([d.a.get===get,log.join(',')].join('|'));
+    ",
+        "true|keys,desc",
+    ),
+];
+
+#[test]
+fn object_get_own_property_descriptors_proxies() {
+    check(OBJECT_DESCRIPTORS);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_object_get_own_property_descriptors_proxies() {
+    differential(OBJECT_DESCRIPTORS);
+}
+
 const QUERIES: &[(&str, &str)] = &[
     (
         r#"
