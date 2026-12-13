@@ -92,7 +92,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     ("string-symbol-customization.js", Passes),
     ("symbol-and-string-constructor.js", Passes),
-    ("symbol-array-from.js", Fails("Unsupported call target")),
+    ("symbol-array-from.js", Passes),
     ("symbol-define-property.js", Passes),
     ("symbol-description.js", Passes),
     ("symbol-get-own-property.js", Passes),
