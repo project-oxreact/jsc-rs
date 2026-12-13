@@ -447,14 +447,15 @@ impl Compiler<'_> {
         &mut self,
         p: &Program,
         specifier: ExprId,
-        options: Option<ExprId>,
+        options: Option<&parser::ImportOptions>,
         depth: u16,
         call: (usize, usize),
     ) -> Result<i32> {
         // GetValue of the argument can throw synchronously. Conversion
         // exceptions instead become the new promise's rejection reason.
         let mut input = self.expr(p, specifier, depth)?;
-        let options = if let Some(id) = options {
+        let deferred = options.is_some_and(|opt| opt.deferred);
+        let options = if let Some(id) = options.and_then(|opt| opt.options) {
             input = self.snapshot(input)?;
             let arg = self.expr(p, id, depth)?;
             Some(self.snapshot(arg)?)
@@ -481,8 +482,15 @@ impl Compiler<'_> {
             arguments.push(self.load(slot)?);
             arguments.extend(kind);
         }
-        let promise =
-            self.emit_call(Callee::Import { rejected: false }, &arguments, call, false)?;
+        let promise = self.emit_call(
+            Callee::Import {
+                rejected: false,
+                deferred,
+            },
+            &arguments,
+            call,
+            false,
+        )?;
         self.mov(result, promise)?;
         let done = self.out.new_label();
         self.out.branch(opcode("op_jmp"), &[], done)?;
@@ -492,7 +500,15 @@ impl Compiler<'_> {
             binding: reason,
             temporaries: first..self.locals as usize,
         });
-        let promise = self.emit_call(Callee::Import { rejected: true }, &[reason], call, false)?;
+        let promise = self.emit_call(
+            Callee::Import {
+                rejected: true,
+                deferred,
+            },
+            &[reason],
+            call,
+            false,
+        )?;
         self.mov(result, promise)?;
         self.out.bind(done)?;
         Ok(result)

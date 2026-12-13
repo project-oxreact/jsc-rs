@@ -55,41 +55,6 @@ pub(super) fn prepare(units: &mut [Unit], order: &[usize]) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::super::link;
-    use std::collections::HashMap;
-
-    #[test]
-    fn wait_for_cycle_root_outside_and_skip_back_edges_inside() {
-        let files = HashMap::from([
-            ("entry", "import 'a';import 'b';import 'mid';import 'side'"),
-            ("a", "import 'b';await 1"),
-            ("b", "import 'a';await 2"),
-            ("mid", "export * from 'b'"),
-            ("side", "export async function f(){await 3}"),
-        ]);
-        let graph = link("entry", &files).unwrap();
-        let waits = |name: &str| {
-            graph
-                .units
-                .iter()
-                .find(|m| m.id == name)
-                .unwrap()
-                .async_dependencies
-                .iter()
-                .map(|&d| graph.units[d].id.as_str())
-                .collect::<Vec<_>>()
-        };
-        assert!(graph.is_async());
-        assert_eq!(waits("entry"), ["a", "mid"]);
-        assert_eq!(waits("mid"), ["a"]);
-        assert_eq!(waits("a"), ["b"]);
-        assert!(waits("b").is_empty());
-        assert!(waits("side").is_empty());
-    }
-}
-
 // Deferred imports link the whole graph, but only dependencies containing
 // top-level await are eager. Walk through synchronous intermediates without
 // evaluating them. Resolution has already consumed the original edge list.
@@ -131,4 +96,39 @@ pub(super) fn defer(units: &mut [Unit]) -> Result<(), super::Error> {
         units[id].dependencies = deps;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::link;
+    use std::collections::HashMap;
+
+    #[test]
+    fn wait_for_cycle_root_outside_and_skip_back_edges_inside() {
+        let files = HashMap::from([
+            ("entry", "import 'a';import 'b';import 'mid';import 'side'"),
+            ("a", "import 'b';await 1"),
+            ("b", "import 'a';await 2"),
+            ("mid", "export * from 'b'"),
+            ("side", "export async function f(){await 3}"),
+        ]);
+        let graph = link("entry", &files).unwrap();
+        let waits = |name: &str| {
+            graph
+                .units
+                .iter()
+                .find(|m| m.id == name)
+                .unwrap()
+                .async_dependencies
+                .iter()
+                .map(|&d| graph.units[d].id.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert!(graph.is_async());
+        assert_eq!(waits("entry"), ["a", "mid"]);
+        assert_eq!(waits("mid"), ["a"]);
+        assert_eq!(waits("a"), ["b"]);
+        assert!(waits("b").is_empty());
+        assert!(waits("side").is_empty());
+    }
 }

@@ -39,10 +39,29 @@ impl<'a, B: Copy> Stack<'a, B> {
             _ => return Err(Error::Heap),
         };
         let graph = self.tasks.modules.as_mut().ok_or(Error::Heap)?;
-        let loaded = match loader(&key, &graph.registry, functions.len(), &mut self.budget) {
+        let ordinary = key.strip_prefix('d').unwrap_or(&key);
+        if let Some(regular) = key.strip_prefix('d') {
+            if graph.registry.instances.contains_key(regular) {
+                graph.install_phase(regular, &mut self.budget)?;
+                return self.tasks.request_module(realm, key, target);
+            }
+            if let Some(reason) = graph
+                .registry
+                .failures
+                .get(regular)
+                .or_else(|| graph.registry.syntax_errors.get(regular))
+                .cloned()
+            {
+                return self.tasks.settle(realm, target, true, reason);
+            }
+        }
+        let loaded = match loader(ordinary, &graph.registry, functions.len(), &mut self.budget) {
             Ok(unit) => unit,
             Err(LoadError::Cached(reason)) => {
-                graph.registry.failures.insert(key, reason.clone());
+                graph
+                    .registry
+                    .failures
+                    .insert(ordinary.into(), reason.clone());
                 return self.tasks.settle(realm, target, true, reason);
             }
             Err(LoadError::Budget) => return Err(Error::BudgetExceeded(0)),
@@ -83,7 +102,10 @@ impl<'a, B: Copy> Stack<'a, B> {
                 // A missing entry is an arbitrary user-supplied key. Only
                 // retain failures for IDs in the bounded source map.
                 if !matches!(error, LinkError::MissingModule { referrer: None, .. }) {
-                    graph.registry.failures.insert(key, reason.clone());
+                    graph
+                        .registry
+                        .failures
+                        .insert(ordinary.into(), reason.clone());
                 }
                 return self.tasks.settle(realm, target, true, reason);
             }

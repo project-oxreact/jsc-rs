@@ -16,7 +16,7 @@ enum State {
 
 struct Body {
     deferred: Option<crate::objects::Value>,
-    function: R,
+    function: Option<R>,
     has_await: bool,
     dependencies: Vec<usize>,
     pending: usize,
@@ -101,7 +101,7 @@ impl Modules {
             );
             self.bodies.push(Body {
                 deferred: handle,
-                function: frame.read(module.register)?,
+                function: Some(frame.read(module.register)?),
                 has_await: module.linkage.top_level_await,
                 dependencies: Vec::new(),
                 pending: 0,
@@ -154,7 +154,9 @@ impl Modules {
             }
         }
         for body in &self.bodies {
-            mark(&body.function);
+            if let Some(function) = &body.function {
+                mark(function);
+            }
             if let Some(promise) = &body.promise {
                 mark(promise);
             }
@@ -348,6 +350,7 @@ impl Tasks {
         realm: &Rc<Realm>,
         args: Vec<R>,
         rejected: bool,
+        deferred: bool,
         budget: &mut usize,
     ) -> Result<R, Error> {
         let promise = realm.new_promise()?;
@@ -374,7 +377,10 @@ impl Tasks {
                     },
                     _ => return Err(Error::Heap),
                 };
-                let key = kind.key(&key);
+                let mut key = kind.key(&key);
+                if deferred {
+                    key.insert(0, 'd');
+                }
                 self.imports.push_back(Job::Import(key, promise.clone()));
                 return Ok(promise);
             }
@@ -408,6 +414,15 @@ impl Tasks {
         promise: R,
     ) -> Result<(), Error> {
         let graph = self.modules.as_mut().ok_or(Error::Heap)?;
+        // A settled phase may have published before the first synchronous
+        // observation failed. Subsequent imports see the same failure.
+        if let Some(regular) = key.strip_prefix('d')
+            && let Some(instance) = graph.registry.instances.get(regular)
+            && let State::Failed(reason) = &graph.bodies[instance.body].state
+        {
+            let reason = reason.clone();
+            return self.settle(realm, promise, true, reason);
+        }
         if let Some(instance) = graph.registry.instances.get(&key) {
             graph.observe(
                 instance.body,
@@ -432,12 +447,16 @@ impl Tasks {
 
     fn run_modules(&mut self, realm: &Rc<Realm>) -> Result<(), Error> {
         let graph = self.modules.as_mut().ok_or(Error::Heap)?;
-        if let Some(id) = graph.next_body(realm, &mut self.queue)? {
-            let function = graph.bodies[id].function.clone();
-            self.call(function, UNDEFINED, Vec::new(), After::Module(id));
-        } else {
-            self.finish(Ok(UNDEFINED));
+        while let Some(id) = graph.next_body(realm, &mut self.queue)? {
+            if let Some(function) = graph.bodies[id].function.clone() {
+                self.call(function, UNDEFINED, Vec::new(), After::Module(id));
+                return Ok(());
+            }
+            // A deferred request joins its async prerequisites without
+            // invoking the synchronous root or entering script.
+            graph.complete(realm, id, Ok(UNDEFINED), &mut self.queue)?;
         }
+        self.finish(Ok(UNDEFINED));
         Ok(())
     }
 
@@ -510,7 +529,7 @@ impl Modules {
                     continue 'walk;
                 }
             }
-            return Ok((id, body.function.clone()));
+            return Ok((id, body.function.clone().ok_or(Error::Heap)?));
         }
     }
     pub(in crate::interpreter::stack) fn begin_inline(&mut self, id: usize) {
@@ -526,5 +545,59 @@ impl Modules {
                 self.deferred.0.remove(&handle);
             }
         }
+    }
+}
+
+impl Modules {
+    // A second observation record for the deferred phase. Its namespace
+    // aliases the normal instance's live cells. The synchronous body
+    // remains fresh until some caller requests ordinary evaluation.
+    pub(in crate::interpreter::stack) fn install_phase(
+        &mut self,
+        key: &str,
+        budget: &mut usize,
+    ) -> Result<(), Error> {
+        let instance = self.registry.instances.get(key).ok_or(Error::Heap)?;
+        let namespace = instance.deferred.clone().ok_or(Error::Heap)?;
+        let linkage = instance.linkage.clone();
+        let mut stack = vec![instance.body];
+        let mut seen = std::collections::HashSet::new();
+        let mut dependencies = Vec::new();
+        while let Some(id) = stack.pop() {
+            *budget = budget.checked_sub(1).ok_or(Error::BudgetExceeded(0))?;
+            if !seen.insert(id) {
+                continue;
+            }
+            let body = &self.bodies[id];
+            if body.has_await {
+                dependencies.push(body.cycle_root);
+            } else {
+                stack.extend(body.dependencies.iter().rev());
+            }
+        }
+        let body = self.bodies.len();
+        self.bodies.push(Body {
+            function: None,
+            has_await: false,
+            deferred: None,
+            dependencies,
+            pending: 0,
+            cycle_root: body,
+            state: State::Fresh,
+            parents: Vec::new(),
+            promise: None,
+            observers: Vec::new(),
+        });
+        self.registry.instances.insert(
+            format!("d{key}"),
+            Instance {
+                namespace,
+                linkage,
+                body,
+                deferred: None,
+                cells: Default::default(),
+            },
+        );
+        Ok(())
     }
 }

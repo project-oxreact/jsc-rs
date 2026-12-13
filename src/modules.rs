@@ -88,8 +88,8 @@
 //! JSON and text imports each expose a single default binding. CSS, binary
 //! WebAssembly requests fail explicitly at link time. Deferred namespace
 //! imports evaluate synchronous code on first observation. Dynamic import options
-//! follow the same type policy. Calls to `import.defer`
-//! are valid syntax but rejected by the bytecode compiler. Conversion uses
+//! follow the same type policy. `import.defer` joins the asynchronous
+//! prerequisites before publishing a distinct namespace. Conversion uses
 //! the interpreter's existing subset of object hooks and string conversions.
 //! Source text and module identifiers must be representable in UTF-8.
 //! Linking bounds the reachable graph to 1,024 modules, 4 MiB of source,

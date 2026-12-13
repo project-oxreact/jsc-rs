@@ -867,7 +867,7 @@ impl Compiler<'_> {
             Callee::CheckSourceSyntax(goal) => Callee::CheckSourceSyntax(goal),
             Callee::RunStringGlobal => Callee::RunStringGlobal,
             Callee::Template(index) => Callee::Template(index),
-            Callee::Import { rejected } => Callee::Import { rejected },
+            Callee::Import { rejected, deferred } => Callee::Import { rejected, deferred },
             Callee::Host(host) => Callee::Host(Builtin {
                 host,
                 offset: site.offset(),

@@ -317,7 +317,7 @@ pub(crate) enum Callee<B> {
     Template(usize),
     RunStringGlobal,
     CheckSourceSyntax(crate::parser::ParseGoal),
-    Import { rejected: bool },
+    Import { rejected: bool, deferred: bool },
     CaptureStack { explicit: bool },
     Array(ArrayBuiltin),
     Host(B),
@@ -2864,6 +2864,9 @@ fn drive_in_place<B: ScriptHost>(
                     if let Some((key, target)) = importing {
                         let graph = stack.tasks.modules.as_mut().ok_or(Error::Heap)?;
                         graph.install(bodies, &frame, &mut stack.budget)?;
+                        if let Some(ordinary) = key.strip_prefix('d') {
+                            graph.install_phase(ordinary, &mut stack.budget)?;
+                        }
                         stack.pop(&mut available);
                         stack.tasks.request_module(&realm, key, target)?;
                     } else {
@@ -3145,10 +3148,11 @@ fn drive_in_place<B: ScriptHost>(
                     }
                     continue;
                 }
-                if let Callee::Import { rejected } = target {
-                    let promise = stack
-                        .tasks
-                        .import(&realm, args, rejected, &mut stack.budget)?;
+                if let Callee::Import { rejected, deferred } = target {
+                    let promise =
+                        stack
+                            .tasks
+                            .import(&realm, args, rejected, deferred, &mut stack.budget)?;
                     stack.frame(id).frame().0.write(dst, promise)?;
                     continue;
                 }

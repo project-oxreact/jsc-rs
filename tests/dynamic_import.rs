@@ -69,7 +69,7 @@ fn import_options_and_phase_are_retained() {
     for (src, deferred, options) in [
         ("import('a',{with:{type:'json'}})", false, true),
         ("import.defer('a')", true, false),
-        ("import.defer('a',opts,)", true, true),
+        ("const opts={};import.defer('a',opts,)", true, true),
     ] {
         let text = units(src);
         for tree in [
@@ -84,17 +84,7 @@ fn import_options_and_phase_are_retained() {
             ));
             assert_eq!((info.deferred, info.options.is_some()), (deferred, options));
         }
-        if !deferred {
-            jsc_rs::compiler::compile(&text).unwrap();
-            continue;
-        }
-        assert!(matches!(
-            jsc_rs::compiler::compile(&text),
-            Err(jsc_rs::compiler::Error::Unsupported {
-                feature: "deferred import phase",
-                ..
-            })
-        ));
+        jsc_rs::compiler::compile(&text).unwrap();
     }
 }
 

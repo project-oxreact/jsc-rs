@@ -1977,16 +1977,10 @@ impl<'a> Compiler<'a> {
             ExprKind::This => self.identifier("this", offset),
             ExprKind::NewTarget => self.identifier("new.target", offset),
             ExprKind::ImportMeta => self.static_identifier("import.meta", offset),
-            ExprKind::DynamicImport(_) if p.import_options.get(&id).is_some_and(|o| o.deferred) => {
-                Err(Error::Unsupported {
-                    offset,
-                    feature: "deferred import phase",
-                })
-            }
             ExprKind::DynamicImport(specifier) => self.dynamic_import(
                 p,
                 *specifier,
-                p.import_options.get(&id).and_then(|o| o.options),
+                p.import_options.get(&id),
                 next,
                 (offset, e.span.end.offset),
             ),
