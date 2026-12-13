@@ -203,12 +203,18 @@ impl Runtime<'_> {
         // Expandos such as constructor and @@iterator are ordinary
         // descriptors. Canonical numeric keys need the exotic index path.
         let typed = |value: &R| matches!(value,R::Object(o) if o.is_typed());
+        // A DataView's prototype accessors are ordinary own properties of the
+        // instance when script defines them, so the target check only refuses
+        // typed arrays' exotic index path and other typed objects.
         let ordinary_key = matches!(target,R::Object(o) if o.is_typed_array())
             && (matches!(property, R::Symbol(_))
                 || property
                     .as_utf16()
                     .is_some_and(|key| super::typed::canonical_numeric(key).is_none()));
-        if !reflect && (typed(property) || typed(descriptor) || (typed(target) && !ordinary_key)) {
+        let target_refused = matches!(target,R::Object(o)
+            if o.is_typed() && !o.is_data_view())
+            && !ordinary_key;
+        if !reflect && (typed(property) || typed(descriptor) || target_refused) {
             return Err(self.unsupported(site));
         }
         if matches!(target, R::Object(_)) {

@@ -995,12 +995,19 @@ impl ObjectRef {
                     _ => return self.typed_reserved(key, name, &VIEW_METHODS),
                 }
             }
-            Slot::DataView(view) => match name {
-                Some("byteLength") => number(self.data_view_bounds(view.byte_length())?),
-                Some("byteOffset") => number(self.data_view_bounds(view.byte_offset())?),
-                Some("buffer") => self.0.realm.buffer_object_of(self.0.id)?,
-                _ => return self.typed_reserved(key, name, &[]),
-            },
+            Slot::DataView(view) => {
+                // An own script property shadows the prototype accessor, as
+                // Object.defineProperty just installed.
+                if name.is_some_and(|n| DATA_VIEW_READ_ONLY.contains(&n)) && self.is_own(key)? {
+                    return Ok(None);
+                }
+                match name {
+                    Some("byteLength") => number(self.data_view_bounds(view.byte_length())?),
+                    Some("byteOffset") => number(self.data_view_bounds(view.byte_offset())?),
+                    Some("buffer") => self.0.realm.buffer_object_of(self.0.id)?,
+                    _ => return self.typed_reserved(key, name, &[]),
+                }
+            }
             Slot::Buffer { buffer, .. } => match name {
                 Some("byteLength") => number(buffer.byte_length()),
                 Some("maxByteLength") => {
@@ -1062,7 +1069,11 @@ impl ObjectRef {
                 || methods.contains(&n)
                 || (self.is_data_view() && is_data_view_method(n))
                 || (UINT8_METHODS.contains(&n) && self.is_uint8_array())
-        });
+            // The DataView accessor names are prototype accessors, not own
+            // properties: defining or reading one falls through to the
+            // ordinary property space, as natively.
+        }) && !(self.is_data_view()
+            && name.is_some_and(|n| DATA_VIEW_READ_ONLY.contains(&n)));
         if (name == Some("constructor")
             || self.is_typed_array() && name.is_some_and(|n| VIEW_METHODS.contains(&n)))
             && self.0.realm.prototypes()?.buffers.is_some()
@@ -1200,8 +1211,23 @@ impl ObjectRef {
         Some(valid_index(index, view.length()).is_some())
     }
 
-    /// `[[Delete]]` of an element: a valid one cannot be deleted.
+    /// `[[Delete]]` of an element: a valid one cannot be deleted. The
+    /// DataView accessors are prototype accessors, not own properties, so
+    /// deleting their names reports true, as the pinned shell does.
     pub(super) fn typed_delete(&self, key: &PropertyKey) -> Option<bool> {
+        // An own script property of a DataView (e.g. one Object.defineProperty
+        // installed over "byteLength") is deleted by the ordinary path, which
+        // honors its configurable flag; the bare accessor names are not own
+        // properties and report true.
+        if matches!(self.typed_slot(), Some(Slot::DataView(_)))
+            && key
+                .as_string()
+                .and_then(name_of)
+                .is_some_and(|name| DATA_VIEW_READ_ONLY.contains(&name.as_str()))
+            && !self.is_own(key.as_string()?).unwrap_or(false)
+        {
+            return Some(true);
+        }
         let Some(Slot::View(view)) = self.typed_slot() else {
             return None;
         };

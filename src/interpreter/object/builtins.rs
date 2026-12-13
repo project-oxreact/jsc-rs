@@ -537,8 +537,15 @@ impl Runtime<'_> {
             | ObjectMethod::Assign
             | ObjectMethod::GetOwnPropertyDescriptor
             | ObjectMethod::GetOwnPropertyDescriptors => false,
+            // A DataView's accessor names are prototype accessors, so its own
+            // keys are ordinary properties; the other typed objects' virtual
+            // members are not own properties and stay refused.
             _ => true,
         };
+        let typed_guard = typed_guard
+            && !args
+                .iter()
+                .any(|value| matches!(value, R::Object(object) if object.is_data_view()));
         if typed_guard
             && args
                 .iter()
