@@ -159,6 +159,100 @@ impl super::Runtime<'_> {
         self.throw_type_error(not_iterable_message(items), site)
     }
 
+    /// Whether `for-in` must use the proxy-aware slow path. A proxy stops the
+    /// walk before its own `getPrototypeOf` trap can run, so the ordinary
+    /// chain check adds no observable operation.
+    pub(crate) fn for_in_has_proxy(&self, source: &R) -> Result<R, Error> {
+        let R::Object(object) = source else {
+            return Ok(Word::FALSE.into());
+        };
+        let realm = &object.0.realm;
+        let mut current = object.0.id;
+        loop {
+            if realm
+                .space
+                .proxy_slots(current)
+                .map_err(|_| Error::Heap)?
+                .is_some()
+            {
+                return Ok(Word::TRUE.into());
+            }
+            let Some(prototype) = realm
+                .space
+                .get_prototype_of(current)
+                .map_err(|_| Error::Heap)?
+            else {
+                return Ok(Word::FALSE.into());
+            };
+            current = prototype;
+        }
+    }
+
+    /// Append the string keys of one `Reflect.ownKeys` snapshot to the raw
+    /// for-in key list. A proxy contributes every own string key, matching its
+    /// `getOwnPropertyNames` snapshot; an ordinary object contributes only
+    /// enumerable keys, as its structure can decide without a trap.
+    pub(crate) fn for_in_append_keys(&self, raw: &R, own: &R, object: &R) -> Result<R, Error> {
+        let R::Object(raw) = raw else {
+            return Err(Error::Heap);
+        };
+        let R::Object(own) = own else {
+            return Err(Error::Heap);
+        };
+        let R::Object(object) = object else {
+            return Err(Error::Heap);
+        };
+        let space = &self.realm.space;
+        let count = space
+            .array_length(own.0.id)
+            .map_err(|_| Error::Heap)?
+            .ok_or(Error::Heap)?;
+        let proxy = object.is_proxy();
+        for index in 0..count {
+            let value = own.array_get(index)?;
+            if !value.is_string_like() {
+                continue;
+            }
+            if !proxy {
+                let key = value.key()?;
+                let enumerable = space
+                    .get_own_property(object.0.id, &key)
+                    .map_err(|_| Error::Heap)?
+                    .is_some_and(|property| property.enumerable());
+                if !enumerable {
+                    continue;
+                }
+            }
+            R::Object(raw.clone()).array_push(std::slice::from_ref(&value))?;
+        }
+        Ok(R::Object(raw.clone()))
+    }
+
+    /// Keep the first occurrence of every string key in `raw`, in order.
+    pub(crate) fn for_in_unique_keys(&self, raw: &R) -> Result<R, Error> {
+        let R::Object(raw) = raw else {
+            return Err(Error::Heap);
+        };
+        let space = &self.realm.space;
+        let count = space
+            .array_length(raw.0.id)
+            .map_err(|_| Error::Heap)?
+            .ok_or(Error::Heap)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut keys = Vec::new();
+        for index in 0..count {
+            let value = raw.array_get(index)?;
+            let Some(text) = value.intrinsic_string()? else {
+                continue;
+            };
+            let units = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+            if seen.insert(units.to_vec()) {
+                keys.push(text);
+            }
+        }
+        self.array(keys)
+    }
+
     // A missing mode means call the cached next method. A boolean mode
     // steps the real heap cursor directly, wrapping an indexed read in an
     // entry pair only after any suspended getter has returned.
@@ -325,14 +419,8 @@ impl Realm {
             // null and undefined, have no enumerable keys in this VM.
             return Ok(Word::UNDEFINED.into());
         };
-        // Proxies still require trap-aware key enumeration. Typed array
-        // indices are emitted from the view length below.
-        if object.is_proxy() {
-            return Err(Error::Unsupported {
-                offset,
-                opcode: "op_get_property_enumerator",
-            });
-        }
+        // Proxy-aware key collection runs in the compiler's slow for-in path.
+        // This snapshot is reached only for ordinary sources.
         let typed_indices = match object.typed_array_length() {
             Some(length) => u32::try_from(length).unwrap_or(u32::MAX),
             None => 0,

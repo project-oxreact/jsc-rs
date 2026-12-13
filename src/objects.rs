@@ -603,10 +603,15 @@ impl ObjectSpace {
         function: Option<Function>,
         array: Option<Elements>,
     ) -> Result<Value, ObjError> {
-        let proto = proto.map(|value| self.object(value)).transpose()?;
-        if let Some(proto) = proto {
-            self.require_live(Value::Cell(proto))?;
-        }
+        // A proxy is a valid prototype; ordinary code that walks the chain
+        // still dispatches its internal methods through the interpreter.
+        let proto = proto
+            .map(|value| {
+                let handle = value.handle().ok_or(ObjError::NotAnObject)?;
+                self.require_live(value)?;
+                Ok::<Handle, ObjError>(handle)
+            })
+            .transpose()?;
         if let Some(function) = &function {
             for capture in &function.captures {
                 self.require_live(*capture)?;

@@ -7,6 +7,7 @@ mod async_from_sync;
 mod asynchronous;
 
 use super::*;
+use crate::interpreter::ReflectMethod;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -46,6 +47,9 @@ pub(super) struct KeyRegs {
     mode: i32,
     pub state: i32,
     pub key: i32,
+    slow: i32,
+    keys: i32,
+    slow_index: i32,
 }
 
 impl Compiler<'_> {
@@ -328,15 +332,125 @@ impl Compiler<'_> {
             cursor: self.snapshot(zero)?,
             key: self.local()?,
             mode: self.snapshot(zero)?,
+            slow: self.local()?,
+            keys: self.local()?,
+            slow_index: self.snapshot(zero)?,
         };
+        let slow = self.emit_call(Callee::Host(Host::ForInHasProxy), &[source], (0, 0), false)?;
+        self.mov(regs.slow, slow)?;
+        let fast = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(regs.slow)], fast)?;
+        // Proxy-aware snapshot: own string keys of the source and each
+        // prototype, in chain order, through the suspendable Reflect calls.
+        let raw = self.local()?;
+        self.emit("op_new_array_with_size", &[Register(raw), Register(zero)])?;
+        let current = self.snapshot(source)?;
+        let chain_step = self.out.new_label();
+        let chain_done = self.out.new_label();
+        self.out.bind(chain_step)?;
+        self.out.branch(
+            opcode("op_jundefined_or_null"),
+            &[Register(current)],
+            chain_done,
+        )?;
+        let own = self.emit_call(
+            Callee::Host(Host::Reflect(ReflectMethod::OwnKeys)),
+            &[current],
+            (0, 0),
+            false,
+        )?;
+        let appended = self.emit_call(
+            Callee::Host(Host::ForInAppendKeys),
+            &[raw, own, current],
+            (0, 0),
+            false,
+        )?;
+        self.mov(raw, appended)?;
+        let prototype = self.emit_call(
+            Callee::Host(Host::Reflect(ReflectMethod::GetPrototypeOf)),
+            &[current],
+            (0, 0),
+            false,
+        )?;
+        self.mov(current, prototype)?;
+        self.out.branch(opcode("op_jmp"), &[], chain_step)?;
+        self.out.bind(chain_done)?;
+        let unique = self.emit_call(Callee::Host(Host::ForInUniqueKeys), &[raw], (0, 0), false)?;
+        self.mov(regs.keys, unique)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(fast)?;
         self.emit(
             "op_get_property_enumerator",
             &[Register(regs.state), Register(source)],
         )?;
+        self.out.bind(done)?;
         Ok(regs)
     }
 
     pub(super) fn next_key(&mut self, regs: &KeyRegs, stop: Label) -> Result<()> {
+        let fast = self.out.new_label();
+        let done = self.out.new_label();
+        let recheck = self.out.new_label();
+        let missing = self.out.new_label();
+        let rejected = self.out.new_label();
+        let have = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(regs.slow)], fast)?;
+        // Find the next snapshot key that remains enumerable on the source.
+        let slow_step = self.out.new_label();
+        let enumerable = self.constant(RuntimeValue::text("enumerable"))?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        self.out.bind(slow_step)?;
+        let length_key = self.constant(RuntimeValue::text("length"))?;
+        let length = self.get_member((regs.keys, length_key))?;
+        let more = self.binary(BinaryOp::Lt, regs.slow_index, length, 0)?;
+        let exhausted = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(more)], exhausted)?;
+        let key = self.get_member((regs.keys, regs.slow_index))?;
+        self.mov(regs.key, key)?;
+        self.emit("op_inc", &[Register(regs.slow_index), Unsigned(0)])?;
+        let object = self.snapshot(regs.source)?;
+        self.out.bind(recheck)?;
+        self.out.branch(
+            opcode("op_jundefined_or_null"),
+            &[Register(object)],
+            rejected,
+        )?;
+        let descriptor = self.emit_call(
+            Callee::Host(Host::Reflect(ReflectMethod::GetOwnPropertyDescriptor)),
+            &[object, key],
+            (0, 0),
+            false,
+        )?;
+        self.out.branch(
+            opcode("op_jundefined_or_null"),
+            &[Register(descriptor)],
+            missing,
+        )?;
+        let present = self.get_member((descriptor, enumerable))?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(present)], have)?;
+        self.out.branch(opcode("op_jmp"), &[], rejected)?;
+        self.out.bind(missing)?;
+        let prototype = self.emit_call(
+            Callee::Host(Host::Reflect(ReflectMethod::GetPrototypeOf)),
+            &[object],
+            (0, 0),
+            false,
+        )?;
+        self.mov(object, prototype)?;
+        self.out.branch(opcode("op_jmp"), &[], recheck)?;
+        self.out.bind(rejected)?;
+        self.out.branch(opcode("op_jmp"), &[], slow_step)?;
+        self.out.bind(exhausted)?;
+        self.mov(regs.key, undefined)?;
+        self.out.branch(opcode("op_jmp"), &[], stop)?;
+        self.out.bind(have)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(fast)?;
         self.emit(
             "op_enumerator_next",
             &[
@@ -347,7 +461,7 @@ impl Compiler<'_> {
                 Register(regs.state),
             ],
         )?;
-        // Undefined is distinct from every string key, including "".
+        self.out.bind(done)?;
         self.out
             .branch(opcode("op_jundefined_or_null"), &[Register(regs.key)], stop)?;
         Ok(())

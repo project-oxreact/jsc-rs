@@ -330,7 +330,7 @@ impl Runtime<'_> {
         site: Site<'_>,
     ) -> Result<R, Error> {
         let proxy = |value: &R| matches!(value, R::Object(object) if object.is_proxy());
-        if proxy(proto) || proxy(properties) {
+        if proxy(properties) {
             return Err(super::proxy::unsupported());
         }
         if [proto, properties]

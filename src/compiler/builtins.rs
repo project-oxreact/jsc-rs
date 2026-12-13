@@ -369,6 +369,10 @@ pub(super) enum Host {
     DescriptorRecord,
     DefinePropertiesCommit,
     DefinePropertiesCommitAt,
+    /// Proxy-aware for-in key collection and deduplication.
+    ForInHasProxy,
+    ForInAppendKeys,
+    ForInUniqueKeys,
     /// `Object.create` prototype validation and object creation, followed by
     /// the shared `defineProperties` conversion when a property list is given.
     ObjectCreateTarget,
@@ -2981,6 +2985,15 @@ impl Builtin {
                     site,
                 );
             }
+            Host::ForInHasProxy => return runtime.for_in_has_proxy(argument(args, 0)),
+            Host::ForInAppendKeys => {
+                return runtime.for_in_append_keys(
+                    argument(args, 0),
+                    argument(args, 1),
+                    argument(args, 2),
+                );
+            }
+            Host::ForInUniqueKeys => return runtime.for_in_unique_keys(argument(args, 0)),
             Host::ObjectCreateTarget => {
                 return runtime.object_create_target(argument(args, 0), argument(args, 1), site);
             }
