@@ -113,7 +113,18 @@ impl Runtime<'_> {
                 ) {
                     return Err(self.throw_type_error(message, site));
                 }
-                if object.is_array_constructor()
+                // Symbol and BigInt have throwing construct entries. They
+                // pass IsConstructor, so an invalid list or newTarget wins
+                // before the eventual call to that entry.
+                if object.host_constructor() == Some(super::HostConstructor::BigInt)
+                    || matches!(
+                        object.collection_function(),
+                        Some((
+                            _,
+                            super::CollectionFunction::Symbol(super::SymbolMethod::Create)
+                        ))
+                    )
+                    || object.is_array_constructor()
                     || matches!(
                         object.host_constructor(),
                         Some(

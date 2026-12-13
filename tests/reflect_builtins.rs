@@ -425,3 +425,31 @@ fn native_reflect() -> String {
 fn reflect_matches_native_jsc() {
     assert!(native_reflect().lines().count() >= 14);
 }
+
+#[test]
+fn throwing_constructors_validate_before_dispatch() {
+    let source = r#"
+        let log = [];
+        function F() {}
+        for (let f of [Symbol, BigInt]) {
+            let a = { get length() { log.push('length'); return 0; } };
+            try { Reflect.construct(f, a, null); } catch (e) { log.push(e.message); }
+            try { Reflect.construct(f, 0); } catch (e) { log.push(e.message); }
+            try { Reflect.construct(f, a); } catch (e) { log.push(e.message); }
+            log.push(Object.getPrototypeOf(Reflect.construct(F, [], f)) === f.prototype);
+        }
+        log.join('|')
+    "#;
+    let expected = [
+        "Reflect.construct requires the third argument be a constructor if present",
+        "Reflect.construct requires the second argument be an object",
+        "length",
+        "function is not a constructor (evaluating 'Reflect.construct(f, a)')",
+        "true",
+    ]
+    .join("|");
+    assert_eq!(
+        String::from_utf16(&text(source)).unwrap(),
+        [expected.as_str(); 2].join("|")
+    );
+}
