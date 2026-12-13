@@ -65,6 +65,7 @@
 //! little-endian (`arm64e`/`arm64-apple-darwin`) code.
 
 pub mod double;
+pub mod frame;
 pub mod integer;
 pub mod lower;
 
