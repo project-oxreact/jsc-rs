@@ -114,6 +114,10 @@ pub(crate) enum BuiltinFrame {
     DateConstruct(u8),
     DateCall,
     DateMethod(&'static str, u8),
+    IntlGetCanonicalLocales,
+    IntlLocaleConstruct,
+    IntlLocaleCall,
+    IntlLocaleMethod(&'static str),
     TypedConstruct,
     /// `new DataView(...)` through a function object, with the number of
     /// arguments the call made (at most three).
@@ -285,6 +289,8 @@ impl BuiltinFrame {
             ) => 0,
             Self::RegExpStringNext | Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
             Self::DateMethod(name, _) => dates::arity(name),
+            Self::IntlGetCanonicalLocales | Self::IntlLocaleConstruct | Self::IntlLocaleCall => 1,
+            Self::IntlLocaleMethod(_) => 0,
             Self::Atomic(method) => method.length(),
             Self::Agent(method) => method.length(),
             Self::Buffer(method) => method.length(),
@@ -385,6 +391,13 @@ impl BuiltinFrame {
                     Self::DateConstruct(args.len().min(7) as u8)
                 } else {
                     Self::DateCall
+                });
+            }
+            Some(HostConstructor::IntlLocale) => {
+                return Some(if construct {
+                    Self::IntlLocaleConstruct
+                } else {
+                    Self::IntlLocaleCall
                 });
             }
             Some(HostConstructor::Builtin(Self::DateMethod(name, _))) if !construct => {
@@ -962,6 +975,7 @@ impl HostConstructor {
                 | Self::SharedArrayBuffer
                 | Self::WeakReference(_)
                 | Self::Disposable(_)
+                | Self::IntlLocale
                 | Self::Builtin(
                     JsonParse
                         | JsonStringify
@@ -1005,6 +1019,10 @@ impl HostConstructor {
                         | IsNaN
                         | ParseInt
                         | ParseFloat
+                        | IntlGetCanonicalLocales
+                        | IntlLocaleConstruct
+                        | IntlLocaleCall
+                        | IntlLocaleMethod(_)
                 )
         ) || self.dynamic_function_prefix().is_some()
             || matches!(self, Self::Wasm(function) if function.is_accessor())
@@ -1072,7 +1090,10 @@ impl HostConstructor {
                 let this = if construct { &undefined } else { receiver };
                 runtime.wasm_function(function, this, args, construct, target, site)
             }
+            Self::IntlLocale if !construct => Err(runtime
+                .throw_type_error("Intl.Locale constructor can't be called without new", site)),
             Self::Date
+            | Self::IntlLocale
             | Self::Function
             | Self::GeneratorFunction
             | Self::AsyncFunction

@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+//! Realm-owned `Intl` namespace and `Intl.Locale`.
+//!
+//! The namespace and the `Locale` constructor/prototype are installed per realm, so their
+//! identity, `new.target` handling and branding are realm-local. The locale itself is a
+//! [`crate::intl::Locale`] kept in a side table keyed by the object, like a Date's time slot;
+//! the table is pruned with the heap. Behavior and messages follow WebKit's
+//! `IntlObject.cpp`, `IntlLocale.cpp`, `IntlLocaleConstructor.cpp` and
+//! `IntlLocalePrototype.cpp` at the pinned revision; the notices are in `src/intl.rs`.
+
+use super::*;
+use crate::intl::{Locale, LocaleOptions};
+use crate::property::Descriptor;
+use std::rc::Rc;
+
+/// The `Intl.Locale` data behind each branded object.
+#[derive(Default)]
+pub(super) struct LocaleSlots(std::cell::RefCell<std::collections::HashMap<Value, Rc<Locale>>>);
+
+impl LocaleSlots {
+    pub(super) fn get(&self, id: Value) -> Option<Rc<Locale>> {
+        self.0.borrow().get(&id).cloned()
+    }
+
+    pub(super) fn set(&self, id: Value, locale: Rc<Locale>) {
+        self.0.borrow_mut().insert(id, locale);
+    }
+
+    pub(super) fn retain(&self, mut live: impl FnMut(Value) -> bool) {
+        self.0.borrow_mut().retain(|id, _| live(*id));
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+}
+
+/// The realm roots the `Intl` namespace owns.
+pub(super) struct IntlRoots {
+    pub(super) namespace: Value,
+    pub(super) locale_prototype: Value,
+    pub(super) locale_constructor: Value,
+}
+
+impl Realm {
+    pub(super) fn install_intl(
+        self: &Rc<Self>,
+        global: Value,
+        object: Value,
+        function: Value,
+    ) -> Result<IntlRoots, ObjError> {
+        let namespace = self.space.new_object(Some(object))?;
+        let define = |owner: Value, name: &str, value: Value, mutable: bool| {
+            self.space.define_own_property(
+                owner,
+                &name.into(),
+                &Descriptor::data(Some(value), Some(mutable), Some(false), Some(mutable)),
+            )
+        };
+        define(global, "Intl", namespace, true)?;
+
+        let get_canonical_locales = self.dynamic_intrinsic(
+            function,
+            "getCanonicalLocales",
+            HostConstructor::Builtin(BuiltinFrame::IntlGetCanonicalLocales),
+        )?;
+        define(
+            namespace,
+            "getCanonicalLocales",
+            get_canonical_locales,
+            true,
+        )?;
+
+        let prototype = self.space.new_object(Some(object))?;
+        let constructor =
+            self.dynamic_intrinsic(function, "Locale", HostConstructor::IntlLocale)?;
+        define(namespace, "Locale", constructor, true)?;
+        define(constructor, "prototype", prototype, false)?;
+        define(prototype, "constructor", constructor, true)?;
+
+        for name in ["toString"] {
+            let method = self.dynamic_intrinsic(
+                function,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::IntlLocaleMethod(name)),
+            )?;
+            define(prototype, name, method, true)?;
+        }
+        for name in [
+            "baseName",
+            "language",
+            "script",
+            "region",
+            "variants",
+            "calendar",
+            "collation",
+            "hourCycle",
+            "caseFirst",
+            "numeric",
+            "numberingSystem",
+        ] {
+            let label = format!("get {name}");
+            let getter = self.dynamic_intrinsic(
+                function,
+                &label,
+                HostConstructor::Builtin(BuiltinFrame::IntlLocaleMethod(name)),
+            )?;
+            self.space.define_own_property(
+                prototype,
+                &name.into(),
+                &Descriptor::accessor(Some(getter), None, Some(false), Some(true)),
+            )?;
+        }
+
+        Ok(IntlRoots {
+            namespace,
+            locale_prototype: prototype,
+            locale_constructor: constructor,
+        })
+    }
+}
+
+/// ECMA-262 `ToLength`.
+fn to_length(value: f64) -> f64 {
+    if value.is_nan() {
+        return 0.0;
+    }
+    value.trunc().clamp(0.0, 9_007_199_254_740_991.0)
+}
+
+fn argument(args: &[R], index: usize) -> R {
+    args.get(index)
+        .cloned()
+        .unwrap_or(R::Scalar(Word::UNDEFINED))
+}
+
+impl Runtime<'_> {
+    pub(crate) fn intl_is_string(&self, value: &R) -> bool {
+        value.is_string_like()
+    }
+
+    pub(crate) fn intl_is_object(&self, value: &R) -> bool {
+        matches!(value, R::Object(_) | R::RegExp { .. })
+    }
+
+    pub(crate) fn intl_is_string_or_object(&self, value: &R) -> bool {
+        self.intl_is_string(value) || self.intl_is_object(value)
+    }
+
+    pub(crate) fn intl_is_locale(&self, value: &R) -> bool {
+        matches!(value, R::Object(object) if self.realm.locales.get(object.identity()).is_some())
+    }
+
+    /// The string or `Intl.Locale` locale that `CanonicalizeLocaleList` handles as one entry.
+    pub(crate) fn intl_single_locale(&self, value: &R) -> Result<Option<String>, Error> {
+        if value.is_string_like() {
+            let units = value.try_string_units(HOST_STRING_LIMIT)?;
+            return Ok(Some(String::from_utf16_lossy(&units)));
+        }
+        if let R::Object(object) = value
+            && let Some(locale) = self.realm.locales.get(object.identity())
+        {
+            return Ok(Some(locale.to_string()));
+        }
+        Ok(None)
+    }
+
+    /// `ToObject`, with the nullish TypeError that `Object(value)` does not throw.
+    pub(crate) fn intl_to_object(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
+        match value {
+            R::Object(_) | R::RegExp { .. } => Ok(value.clone()),
+            R::Scalar(word) if word.is_undefined_or_null() => {
+                Err(self.throw_type_error("Cannot convert undefined or null to object", site))
+            }
+            R::Scalar(word) if word.is_number() || word.is_boolean() => {
+                self.realm.box_scalar(*word, None)
+            }
+            R::String(_) | R::Rope(_) => self.realm.box_text(value, site.offset, None),
+            R::Symbol(symbol) => self.realm.symbol_wrapper(symbol),
+            R::BigInt(bigint) => self.realm.box_bigint(bigint),
+            R::Scalar(_) => Err(Error::Unsupported {
+                offset: site.offset,
+                opcode: "Intl ToObject",
+            }),
+        }
+    }
+
+    /// `ToLength(Get(object, "length"))` with the locale-list bound.
+    pub(crate) fn intl_list_length(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
+        let length = to_length(value.try_to_number()?);
+        if length > crate::intl::MAX_LOCALE_LIST_LENGTH as f64 {
+            return Err(self.throw_range_error("locale list has too many entries", site));
+        }
+        Ok(Word::from_number_purified(length).into())
+    }
+
+    /// Canonicalizes a string locale, throwing the `Intl.getCanonicalLocales` RangeError.
+    pub(crate) fn intl_canonicalize(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
+        let units = value.try_string_units(HOST_STRING_LIMIT)?;
+        let tag = String::from_utf16_lossy(&units);
+        match crate::intl::canonicalize_language_tag(&tag) {
+            Some(canonical) => Ok(R::text(&canonical)),
+            None => Err(self.throw_range_error(&format!("invalid language tag: {tag}"), site)),
+        }
+    }
+
+    /// Allocates the branded `Intl.Locale` with the new target's prototype.
+    fn create_intl_locale(
+        &self,
+        target: &R,
+        prototype: &R,
+        locale: Rc<Locale>,
+    ) -> Result<R, Error> {
+        let parent = match prototype {
+            R::Object(object) if object.is_proxy() => return Err(proxy::unsupported()),
+            R::Object(object) => object.identity(),
+            _ => self.realm.constructor_roots(target)?.intl_locale,
+        };
+        self.realm.collect()?;
+        let id = self
+            .realm
+            .space
+            .new_object(Some(parent))
+            .map_err(|_| Error::Heap)?;
+        self.realm.locales.set(id, locale);
+        Ok(R::Object(self.realm.root(id)?))
+    }
+
+    /// `new Intl.Locale(tag, options)`: the frame already converted the tag and each string
+    /// option; `args` is target, prototype, tag, then the options in constructor order.
+    pub(crate) fn intl_locale_create(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let target = argument(args, 0);
+        let prototype = argument(args, 1);
+        let tag = argument(args, 2);
+        let units = tag.try_string_units(HOST_STRING_LIMIT)?;
+        let tag = String::from_utf16_lossy(&units);
+        let text = |index: usize| -> Result<Option<String>, Error> {
+            let value = argument(args, index);
+            if value.as_scalar().is_some_and(Word::is_undefined) {
+                return Ok(None);
+            }
+            let units = value.try_string_units(HOST_STRING_LIMIT)?;
+            Ok(Some(String::from_utf16_lossy(&units)))
+        };
+        let numeric_value = argument(args, 9);
+        let numeric = if numeric_value.as_scalar().is_some_and(Word::is_undefined) {
+            None
+        } else {
+            Some(numeric_value.truthy())
+        };
+        let options = LocaleOptions {
+            language: text(3)?,
+            script: text(4)?,
+            region: text(5)?,
+            variants: text(6)?,
+            calendar: text(7)?,
+            collation: text(8)?,
+            hour_cycle: text(10)?,
+            case_first: text(11)?,
+            numeric,
+            numbering_system: text(12)?,
+        };
+        let locale = Locale::new(&tag, options)
+            .map_err(|error| self.throw_range_error(error.message(), site))?;
+        self.create_intl_locale(&target, &prototype, Rc::new(locale))
+    }
+
+    /// One `Intl.Locale.prototype` getter or `toString`/`baseName`.
+    pub(crate) fn intl_locale_get(
+        &self,
+        name: &str,
+        receiver: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let locale = match receiver {
+            R::Object(object) => self.realm.locales.get(object.identity()),
+            _ => None,
+        };
+        let Some(locale) = locale else {
+            return Err(self.throw_type_error(
+                &format!("Intl.Locale.prototype.{name} called on value that's not a Locale"),
+                site,
+            ));
+        };
+        let option = |value: Option<String>| match value {
+            Some(text) => R::text(&text),
+            None => Word::UNDEFINED.into(),
+        };
+        Ok(match name {
+            "toString" => R::text(&locale.to_string()),
+            "baseName" => R::text(&locale.base_name()),
+            "language" => R::text(locale.language()),
+            "script" => option(locale.script().map(str::to_owned)),
+            "region" => option(locale.region().map(str::to_owned)),
+            "variants" => option(locale.variants()),
+            "calendar" => option(locale.calendar()),
+            "collation" => option(locale.collation()),
+            "hourCycle" => option(locale.hour_cycle()),
+            "caseFirst" => option(locale.case_first()),
+            "numberingSystem" => option(locale.numbering_system()),
+            "numeric" => Word::from_bool(locale.numeric()).into(),
+            _ => {
+                return Err(Error::Unsupported {
+                    offset: site.offset,
+                    opcode: "Intl.Locale method",
+                });
+            }
+        })
+    }
+}

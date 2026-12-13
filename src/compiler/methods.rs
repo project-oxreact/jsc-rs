@@ -1119,6 +1119,7 @@ impl Compiler<'_> {
                     | "Promise"
                     | "Proxy"
                     | "JSON"
+                    | "Intl"
                     | "Number"
                     | "Boolean"
                     | "String"

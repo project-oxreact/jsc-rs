@@ -141,6 +141,7 @@ mod from_entries;
 mod generator;
 mod group_by;
 mod hot_blocks;
+mod intl;
 mod intrinsics;
 mod iterator_helpers;
 mod set_superset;
@@ -1408,6 +1409,7 @@ impl<'a> Compiler<'a> {
                 name,
                 "Proxy"
                     | "JSON"
+                    | "Intl"
                     | "encodeURI"
                     | "encodeURIComponent"
                     | "decodeURI"
@@ -1702,7 +1704,9 @@ impl<'a> Compiler<'a> {
                         Some(_) => None,
                         None if self.builtin(name).is_some() => Some("function"),
                         None => match name.as_str() {
-                            "Math" | "globalThis" | "WebAssembly" | "JSON" => Some("object"),
+                            "Math" | "globalThis" | "WebAssembly" | "JSON" | "Intl" => {
+                                Some("object")
+                            }
                             "Date" | "Promise" => Some("function"),
                             "drainMicrotasks" | "createGlobalObject" | "runString"
                             | "checkModuleSyntax" | "checkScriptSyntax" | "setTimeout" | "quit"

@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+//! `Intl` intrinsic frames use the caller's stack, budget and exception handlers.
+
+use crate::compiler::builtins::Host;
+use crate::compiler::conversion::Hint;
+use crate::compiler::*;
+use crate::compiler::{Compiler, Register, RuntimeValue, Word, opcode};
+use crate::interpreter::{Callee, FIRST_ARGUMENT};
+
+impl Compiler<'_> {
+    fn intl_host(&mut self, host: Host, args: &[i32]) -> Result<i32> {
+        self.emit_call(Callee::Host(host), args, (0, 0), false)
+    }
+
+    /// Reads `Get(options, name)` and, when it is not undefined, `ToString`s it.
+    fn intl_option_text(&mut self, options: i32, name: &str) -> Result<i32> {
+        let key = self.constant(RuntimeValue::text(name))?;
+        let raw = self.get_member((options, key))?;
+        let undefined = self.intl_host(Host::IsUndefined, &[raw])?;
+        let result = self.local()?;
+        self.mov(result, raw)?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(undefined)], done)?;
+        let primitive = self.primitive(raw, (0, 0), Hint::String)?;
+        let text = self.intl_host(Host::ToStringValue, &[primitive])?;
+        self.mov(result, text)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    /// `Intl.getCanonicalLocales(locales)`.
+    pub(in crate::compiler) fn intl_get_canonical_locales(
+        &mut self,
+        first: i32,
+    ) -> Result<(i32, usize)> {
+        let result = self.intl_host(Host::Array, &[])?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let one = self.constant(Word::from_i32(1))?;
+        let count = self.local()?;
+        self.mov(count, zero)?;
+        let done = self.out.new_label();
+
+        // undefined is an empty list, before any conversion.
+        let undefined = self.intl_host(Host::IsUndefined, &[first])?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(undefined)], done)?;
+
+        // A string or Intl.Locale is one entry and never goes through ToObject.
+        let single = self.intl_host(Host::IntlSingleLocale, &[first])?;
+        let single_undefined = self.intl_host(Host::IsUndefined, &[single])?;
+        let object_path = self.out.new_label();
+        self.out.branch(
+            opcode("op_jtrue"),
+            &[Register(single_undefined)],
+            object_path,
+        )?;
+        let canonical = self.intl_host(Host::IntlCanonicalize, &[single])?;
+        self.set_member((result, zero), canonical, false)?;
+        self.mov(count, one)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        // ToObject(locales), then ToLength(Get(locales, "length")).
+        self.out.bind(object_path)?;
+        let object = self.intl_host(Host::IntlToObject, &[first])?;
+        let length_key = self.constant(RuntimeValue::text("length"))?;
+        let raw_length = self.get_member((object, length_key))?;
+        let primitive_length = self.primitive(raw_length, (0, 0), Hint::Number)?;
+        let length = self.intl_host(Host::IntlListLength, &[primitive_length])?;
+
+        let index = self.local()?;
+        self.mov(index, zero)?;
+        let next = self.out.new_label();
+        let loop_head = self.out.new_label();
+        self.out.bind(loop_head)?;
+        let more = self.binary(BinaryOp::Lt, index, length, 0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(more)], done)?;
+
+        // HasProperty(object, index): a hole is skipped.
+        let present = self.local()?;
+        self.emit(
+            "op_in_by_val",
+            &[Register(present), Register(object), Register(index)],
+        )?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(present)], next)?;
+
+        let value = self.get_member((object, index))?;
+        let string_or_object = self.intl_host(Host::IntlIsStringOrObject, &[value])?;
+        let invalid = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(string_or_object)], invalid)?;
+        let primitive_value = self.primitive(value, (0, 0), Hint::String)?;
+        let text = self.intl_host(Host::ToStringValue, &[primitive_value])?;
+        let canonical = self.intl_host(Host::IntlCanonicalize, &[text])?;
+
+        // Deduplicate against the entries already appended, in first-seen order.
+        let seen = self.local()?;
+        self.mov(seen, zero)?;
+        let append = self.out.new_label();
+        let scan = self.out.new_label();
+        self.out.bind(scan)?;
+        let more_seen = self.binary(BinaryOp::Lt, seen, count, 0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(more_seen)], append)?;
+        let existing = self.get_member((result, seen))?;
+        let equal = self.binary(BinaryOp::StrictEq, existing, canonical, 0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(equal)], next)?;
+        self.emit("op_inc", &[Register(seen), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], scan)?;
+
+        self.out.bind(append)?;
+        self.set_member((result, count), canonical, false)?;
+        self.emit("op_inc", &[Register(count), Unsigned(0)])?;
+
+        self.out.bind(next)?;
+        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], loop_head)?;
+
+        self.out.bind(invalid)?;
+        self.throw_error("TypeError", "locale value must be a string or object")?;
+
+        self.out.bind(done)?;
+        Ok((result, 1))
+    }
+
+    /// `new Intl.Locale(tag, options)`.
+    pub(in crate::compiler) fn intl_locale_construct(&mut self) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        let target = first - 1;
+
+        // The tag must be a string or an object before ToString may run.
+        let is_string = self.intl_host(Host::IntlIsString, &[first])?;
+        let is_object = self.intl_host(Host::IntlIsObject, &[first])?;
+        let valid = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(is_string)], valid)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(is_object)], valid)?;
+        self.throw_error(
+            "TypeError",
+            "First argument to Intl.Locale must be a string or an object",
+        )?;
+        self.out.bind(valid)?;
+
+        // An Intl.Locale argument uses its internal string; anything else is ToString.
+        let tag = self.local()?;
+        let single = self.intl_host(Host::IntlSingleLocale, &[first])?;
+        let single_undefined = self.intl_host(Host::IsUndefined, &[single])?;
+        let string_path = self.out.new_label();
+        let tag_done = self.out.new_label();
+        self.out.branch(
+            opcode("op_jtrue"),
+            &[Register(single_undefined)],
+            string_path,
+        )?;
+        self.mov(tag, single)?;
+        self.out.branch(opcode("op_jmp"), &[], tag_done)?;
+        self.out.bind(string_path)?;
+        let primitive_tag = self.primitive(first, (0, 0), Hint::String)?;
+        let text = self.intl_host(Host::ToStringValue, &[primitive_tag])?;
+        self.mov(tag, text)?;
+        self.out.bind(tag_done)?;
+
+        // undefined options become a fresh empty object; null throws in ToObject.
+        let options = first + 1;
+        let options_undefined = self.intl_host(Host::IsUndefined, &[options])?;
+        let options_object = self.local()?;
+        let provided = self.out.new_label();
+        let options_done = self.out.new_label();
+        self.out.branch(
+            opcode("op_jfalse"),
+            &[Register(options_undefined)],
+            provided,
+        )?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let empty = self.intl_host(Host::ObjectValue, &[undefined])?;
+        self.mov(options_object, empty)?;
+        self.out.branch(opcode("op_jmp"), &[], options_done)?;
+        self.out.bind(provided)?;
+        let object = self.intl_host(Host::IntlToObject, &[options])?;
+        self.mov(options_object, object)?;
+        self.out.bind(options_done)?;
+
+        // Get each option in the pinned order; strings are ToString'd, numeric stays raw for
+        // ToBoolean in the host.
+        let language = self.intl_option_text(options_object, "language")?;
+        let script = self.intl_option_text(options_object, "script")?;
+        let region = self.intl_option_text(options_object, "region")?;
+        let variants = self.intl_option_text(options_object, "variants")?;
+        let calendar = self.intl_option_text(options_object, "calendar")?;
+        let collation = self.intl_option_text(options_object, "collation")?;
+        let hour_cycle = self.intl_option_text(options_object, "hourCycle")?;
+        let case_first = self.intl_option_text(options_object, "caseFirst")?;
+        let numeric_key = self.constant(RuntimeValue::text("numeric"))?;
+        let numeric = self.get_member((options_object, numeric_key))?;
+        let numbering_system = self.intl_option_text(options_object, "numberingSystem")?;
+
+        let prototype = self.iterator_member(target, "prototype")?;
+        let object = self.intl_host(
+            Host::IntlLocaleCreate,
+            &[
+                target,
+                prototype,
+                tag,
+                language,
+                script,
+                region,
+                variants,
+                calendar,
+                collation,
+                numeric,
+                hour_cycle,
+                case_first,
+                numbering_system,
+            ],
+        )?;
+        Ok((object, 2))
+    }
+
+    /// `Intl.Locale(...)` without `new`.
+    pub(in crate::compiler) fn intl_locale_call(&mut self) -> Result<(i32, usize)> {
+        self.throw_error(
+            "TypeError",
+            "Intl.Locale constructor can't be called without new",
+        )?;
+        Ok((self.constant(Word::UNDEFINED)?, 0))
+    }
+
+    /// One `Intl.Locale.prototype` method or getter; the host performs the brand check.
+    pub(in crate::compiler) fn intl_locale_method(
+        &mut self,
+        name: &'static str,
+        first: i32,
+    ) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        let value = self.intl_host(Host::IntlLocaleGet(name), &[receiver])?;
+        Ok((value, 0))
+    }
+}

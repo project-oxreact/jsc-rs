@@ -20,6 +20,7 @@ mod define_property;
 mod disposables;
 mod function_source;
 mod generator;
+mod intl;
 mod intrinsics;
 pub(crate) use disposables::{StackMethod, StackOp};
 mod iterator_helpers;
@@ -209,6 +210,8 @@ pub(crate) struct Realm {
     refusal: Cell<Option<(&'static str, &'static str)>>,
     // The time value of each Date object, in milliseconds or NaN.
     dates: DateSlots,
+    // The parsed locale behind each branded Intl.Locale object.
+    locales: intl::LocaleSlots,
     // The last successful match's legacy RegExp static values.
     legacy_regexp: RefCell<regex_legacy::LegacyRegExpState>,
     weak_random: Cell<Option<weak_random::WeakRandom>>,
@@ -399,6 +402,7 @@ impl Realm {
         self.regexes.retain_live(&self.space);
         self.regex_match_all.retain_live(&self.space);
         self.dates.retain(|id| vm.is_live(id).unwrap_or(true));
+        self.locales.retain(|id| vm.is_live(id).unwrap_or(true));
         self.typed.retain_live(&self.space);
         self.wasm.retain_live(self);
     }

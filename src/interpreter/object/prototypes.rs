@@ -61,6 +61,9 @@ pub(super) struct Prototypes {
     pub(super) object: Value,
     pub(super) date: Value,
     date_constructor: Value,
+    pub(super) intl: Value,
+    pub(super) intl_locale: Value,
+    intl_locale_constructor: Value,
     object_constructor: Value,
     // Compare original identities when taking a data-only context snapshot.
     proto_accessors: (Value, Value),
@@ -168,6 +171,9 @@ impl Prototypes {
             self.define_setter,
             self.date,
             self.date_constructor,
+            self.intl,
+            self.intl_locale,
+            self.intl_locale_constructor,
             self.lookup_getter,
             self.lookup_setter,
             self.reflect,
@@ -1486,10 +1492,14 @@ impl Realm {
         let object_constructor = self.install_object(global, object, function_prototype)?;
         let reflect = self.install_reflect(global, object, function_prototype)?;
         let (date, date_constructor) = self.install_date(global, object, function_prototype)?;
+        let intl = self.install_intl(global, object, function_prototype)?;
         let mut roots = Prototypes {
             script_lexicals: None,
             date,
             date_constructor,
+            intl: intl.namespace,
+            intl_locale: intl.locale_prototype,
+            intl_locale_constructor: intl.locale_constructor,
             proto_accessors: (getter, setter),
             define_getter,
             define_setter,

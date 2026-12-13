@@ -857,6 +857,14 @@ impl Compiler<'_> {
             DateConstruct(n) => return self.date_constructor(n),
             DateCall => return self.date_call(),
             DateMethod(name, n) => return self.date_method(name, n),
+            IntlGetCanonicalLocales => {
+                return self.intl_get_canonical_locales(FIRST_ARGUMENT as i32);
+            }
+            IntlLocaleConstruct => return self.intl_locale_construct(),
+            IntlLocaleCall => return self.intl_locale_call(),
+            IntlLocaleMethod(name) => {
+                return self.intl_locale_method(name, FIRST_ARGUMENT as i32);
+            }
             TypedConstruct => return Ok((self.typed_construct()?, 3)),
             DataViewConstruct(count) => return Ok((self.data_view_construct(count)?, 3)),
             MapGroupBy => {

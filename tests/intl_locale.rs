@@ -2,10 +2,88 @@
 //! `Intl.getCanonicalLocales` through the public locale-list seam. This is not a script run;
 //! it drives the same operations a realm frame would, including a `toString` that throws.
 
+use jsc_rs::compiler::{Script, compile};
 use jsc_rs::intl::{
     IntlNamespace, LocaleListError, LocaleListSource, MatcherResult, best_available_locale,
     canonicalize_language_tag, lookup_matcher,
 };
+
+fn script(source: &str) -> Script {
+    compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap()
+}
+
+fn lines(source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    script(source)
+        .execute_value_with_output(1_000_000, |args| {
+            out.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        })
+        .unwrap();
+    out
+}
+
+#[test]
+fn intl_locale_constructs_and_brands_in_a_script() {
+    let out = lines(
+        r"let l = new Intl.Locale('EN-latn-us', { calendar: 'buddhist', numeric: true, language: 'fr' });
+          print(l.toString(), l.baseName, l.language, l.script, l.region, l.calendar, l.numeric, l.numberingSystem);
+          print(l instanceof Intl.Locale, Object.getPrototypeOf(l) === Intl.Locale.prototype,
+                Intl.Locale.prototype.constructor === Intl.Locale, Intl.Locale.length);
+          try { Intl.Locale('en') } catch (e) { print(e.name) }
+          try { Intl.Locale.prototype.toString.call({}) } catch (e) { print(e.name, e.message) }
+          try { new Intl.Locale('en-!') } catch (e) { print(e.name, e.message) }
+          try { new Intl.Locale('en', { hourCycle: 'h25' }) } catch (e) { print(e.name, e.message) }
+          class MyLocale extends Intl.Locale {}
+          let m = new MyLocale('de-DE');
+          print(m instanceof MyLocale, Object.getPrototypeOf(m) === MyLocale.prototype,
+                m.toString());",
+    );
+    assert_eq!(
+        out,
+        [
+            "fr-Latn-US-u-ca-buddhist-kn fr-Latn-US fr Latn US buddhist true undefined",
+            "true true true 1",
+            "TypeError",
+            "TypeError Intl.Locale.prototype.toString called on value that's not a Locale",
+            "RangeError invalid language tag",
+            "RangeError hourCycle must be \"h11\", \"h12\", \"h23\", or \"h24\"",
+            "true true de-DE",
+        ]
+    );
+}
+
+#[test]
+fn intl_namespace_runs_get_canonical_locales_in_a_script() {
+    let out = lines(
+        r"print(typeof Intl, typeof Intl.getCanonicalLocales,
+                 Intl.getCanonicalLocales('IW').join(','));
+          print(Intl.getCanonicalLocales(['EN-us', 'en-US', 'iw']).join(','));
+          print(Intl.getCanonicalLocales().length);
+          let log = [];
+          let list = { length: 2 };
+          Object.defineProperty(list, 0, { get: function () { log.push('get0'); return 'fr'; } });
+          Object.defineProperty(list, 1, { get: function () { log.push('get1'); return 'de'; } });
+          print(Intl.getCanonicalLocales(list).join(','), log.join(','));
+          try { Intl.getCanonicalLocales('en-!') } catch (e) { print(e.name, e.message) }
+          try { Intl.getCanonicalLocales([1]) } catch (e) { print(e.name, e.message) }",
+    );
+    assert_eq!(
+        out,
+        [
+            "object function he",
+            "en-US,he",
+            "0",
+            "fr,de get0,get1",
+            "RangeError invalid language tag: en-!",
+            "TypeError locale value must be a string or object",
+        ]
+    );
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Value {

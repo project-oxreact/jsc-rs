@@ -248,6 +248,159 @@ fn the_namespace_owns_the_same_operation() {
 }
 
 #[test]
+fn locale_builds_canonical_tags_and_reads_its_getters() {
+    let plain = Locale::from_tag("EN-latn-us").unwrap();
+    assert_eq!(plain.to_string(), "en-Latn-US");
+    assert_eq!(plain.base_name(), "en-Latn-US");
+    assert_eq!(plain.language(), "en");
+    assert_eq!(plain.script(), Some("Latn"));
+    assert_eq!(plain.region(), Some("US"));
+    assert_eq!(plain.variants(), None);
+    assert_eq!(plain.calendar(), None);
+    assert!(!plain.numeric());
+
+    let options = LocaleOptions {
+        calendar: Some("buddhist".to_owned()),
+        numeric: Some(true),
+        numbering_system: Some("arab".to_owned()),
+        ..LocaleOptions::default()
+    };
+    let locale = Locale::new("en-US", options).unwrap();
+    assert_eq!(locale.to_string(), "en-US-u-ca-buddhist-kn-nu-arab");
+    assert_eq!(locale.calendar().as_deref(), Some("buddhist"));
+    assert!(locale.numeric());
+    assert_eq!(locale.numbering_system().as_deref(), Some("arab"));
+
+    let options = LocaleOptions {
+        numeric: Some(false),
+        hour_cycle: Some("h12".to_owned()),
+        case_first: Some("upper".to_owned()),
+        collation: Some("phonebk".to_owned()),
+        ..LocaleOptions::default()
+    };
+    let locale = Locale::new("de-DE", options).unwrap();
+    assert_eq!(
+        locale.to_string(),
+        "de-DE-u-co-phonebk-hc-h12-kf-upper-kn-false"
+    );
+    assert!(!locale.numeric());
+    assert_eq!(locale.hour_cycle().as_deref(), Some("h12"));
+    assert_eq!(locale.case_first().as_deref(), Some("upper"));
+    assert_eq!(locale.collation().as_deref(), Some("phonebk"));
+
+    let options = LocaleOptions {
+        language: Some("fr".to_owned()),
+        script: Some("Latn".to_owned()),
+        region: Some("CA".to_owned()),
+        variants: Some("1901".to_owned()),
+        ..LocaleOptions::default()
+    };
+    let locale = Locale::new("en-US", options).unwrap();
+    assert_eq!(locale.to_string(), "fr-Latn-CA-1901");
+    assert_eq!(locale.language(), "fr");
+    assert_eq!(locale.script(), Some("Latn"));
+    assert_eq!(locale.region(), Some("CA"));
+    assert_eq!(locale.variants().as_deref(), Some("1901"));
+
+    // An option replaces the same key already present in the tag.
+    let options = LocaleOptions {
+        calendar: Some("buddhist".to_owned()),
+        ..LocaleOptions::default()
+    };
+    assert_eq!(
+        Locale::new("en-u-ca-gregory", options).unwrap().to_string(),
+        "en-u-ca-buddhist"
+    );
+}
+
+#[test]
+fn locale_rejects_invalid_options_with_webkit_messages() {
+    assert_eq!(
+        Locale::from_tag("en-!").unwrap_err(),
+        LocaleOptionError::InvalidTag
+    );
+    for (options, expected) in [
+        (
+            LocaleOptions {
+                language: Some("e".to_owned()),
+                ..LocaleOptions::default()
+            },
+            LocaleOptionError::InvalidLanguage,
+        ),
+        (
+            LocaleOptions {
+                script: Some("Lat".to_owned()),
+                ..LocaleOptions::default()
+            },
+            LocaleOptionError::InvalidScript,
+        ),
+        (
+            LocaleOptions {
+                region: Some("USA".to_owned()),
+                ..LocaleOptions::default()
+            },
+            LocaleOptionError::InvalidRegion,
+        ),
+        (
+            LocaleOptions {
+                variants: Some("1901-1901".to_owned()),
+                ..LocaleOptions::default()
+            },
+            LocaleOptionError::InvalidVariants,
+        ),
+        (
+            LocaleOptions {
+                calendar: Some("ab".to_owned()),
+                ..LocaleOptions::default()
+            },
+            LocaleOptionError::InvalidCalendar,
+        ),
+        (
+            LocaleOptions {
+                collation: Some("a".to_owned()),
+                ..LocaleOptions::default()
+            },
+            LocaleOptionError::InvalidCollation,
+        ),
+        (
+            LocaleOptions {
+                hour_cycle: Some("h25".to_owned()),
+                ..LocaleOptions::default()
+            },
+            LocaleOptionError::InvalidHourCycle,
+        ),
+        (
+            LocaleOptions {
+                case_first: Some("title".to_owned()),
+                ..LocaleOptions::default()
+            },
+            LocaleOptionError::InvalidCaseFirst,
+        ),
+        (
+            LocaleOptions {
+                numbering_system: Some("a".to_owned()),
+                ..LocaleOptions::default()
+            },
+            LocaleOptionError::InvalidNumberingSystem,
+        ),
+    ] {
+        assert_eq!(
+            Locale::new("en-US", options).unwrap_err(),
+            expected,
+            "{expected:?}"
+        );
+    }
+    assert_eq!(
+        LocaleOptionError::InvalidTag.message(),
+        "invalid language tag"
+    );
+    assert_eq!(
+        LocaleOptionError::InvalidHourCycle.message(),
+        "hourCycle must be \"h11\", \"h12\", \"h23\", or \"h24\""
+    );
+}
+
+#[test]
 fn unicode_extension_components_and_supported_locales_match_webkit() {
     assert_eq!(
         unicode_extension_components("-u-attr1-attr2-ca-islamic-civil"),

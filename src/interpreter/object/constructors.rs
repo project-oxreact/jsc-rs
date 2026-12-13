@@ -11,6 +11,7 @@ use crate::property::{Descriptor, Property};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HostConstructor {
     Date,
+    IntlLocale,
     Iterator,
     WeakReference(WeakClass),
     Disposable(bool),
@@ -212,6 +213,7 @@ impl Runtime<'_> {
                                 | HostConstructor::Iterator
                                 | HostConstructor::Date
                                 | HostConstructor::RegExp
+                                | HostConstructor::IntlLocale
                                 | HostConstructor::SharedArrayBuffer
                                 | HostConstructor::ArrayBuffer
                                 | HostConstructor::TypedArray(_)

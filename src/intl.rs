@@ -550,6 +550,113 @@ impl LanguageTag {
             extension.subtags.push(value.to_owned());
         }
     }
+
+    /// The value of Unicode extension `key` in the canonical tag, or `None` when the tag has no
+    /// such key. A key with no type returns `Some("")`, as ICU's keyword lookup does.
+    #[must_use]
+    pub fn keyword_value(&self, key: &str) -> Option<String> {
+        let extension = self
+            .extensions
+            .iter()
+            .find(|extension| extension.singleton == b'u')?;
+        let mut index = 0;
+        while index < extension.subtags.len() && extension.subtags[index].len() != 2 {
+            index += 1;
+        }
+        while index < extension.subtags.len() {
+            let found = extension.subtags[index].clone();
+            index += 1;
+            let value_start = index;
+            while index < extension.subtags.len() && extension.subtags[index].len() != 2 {
+                index += 1;
+            }
+            if found == key {
+                return Some(extension.subtags[value_start..index].join("-"));
+            }
+        }
+        None
+    }
+
+    /// Replaces Unicode extension `key` with `value`, adding the extension when absent. A
+    /// `None` value leaves the key without a type, which is how `numeric: true` is encoded.
+    pub fn set_keyword(&mut self, key: &str, value: Option<&str>) {
+        let Some(extension) = self
+            .extensions
+            .iter_mut()
+            .find(|extension| extension.singleton == b'u')
+        else {
+            let mut subtags = vec![key.to_owned()];
+            if let Some(value) = value {
+                subtags.extend(value.split('-').map(str::to_owned));
+            }
+            self.extensions.push(Extension {
+                singleton: b'u',
+                subtags,
+            });
+            return;
+        };
+        let subtags = &mut extension.subtags;
+        let mut rebuilt = Vec::with_capacity(subtags.len() + 2);
+        let mut index = 0;
+        while index < subtags.len() && subtags[index].len() != 2 {
+            rebuilt.push(subtags[index].clone());
+            index += 1;
+        }
+        let mut replaced = false;
+        while index < subtags.len() {
+            let found = subtags[index].clone();
+            index += 1;
+            let value_start = index;
+            while index < subtags.len() && subtags[index].len() != 2 {
+                index += 1;
+            }
+            if found == key {
+                if !replaced {
+                    rebuilt.push(found);
+                    if let Some(value) = value {
+                        rebuilt.extend(value.split('-').map(str::to_owned));
+                    }
+                    replaced = true;
+                }
+            } else {
+                rebuilt.extend(subtags[value_start - 1..index].iter().cloned());
+            }
+        }
+        if !replaced {
+            rebuilt.push(key.to_owned());
+            if let Some(value) = value {
+                rebuilt.extend(value.split('-').map(str::to_owned));
+            }
+        }
+        *subtags = rebuilt;
+    }
+
+    /// Replaces the language, script, region and variants that the corresponding `Intl.Locale`
+    /// options name, keeping the extensions. A `None` field is left as it is.
+    pub fn override_base(
+        &mut self,
+        language: Option<&str>,
+        script: Option<&str>,
+        region: Option<&str>,
+        variants: Option<&str>,
+    ) {
+        if let Some(language) = language {
+            self.language = language.to_owned();
+        }
+        if let Some(script) = script {
+            self.script = Some(script.to_owned());
+        }
+        if let Some(region) = region {
+            self.region = Some(region.to_owned());
+        }
+        if let Some(variants) = variants {
+            self.variants = if variants.is_empty() {
+                Vec::new()
+            } else {
+                variants.split('-').map(str::to_owned).collect()
+            };
+        }
+    }
 }
 
 impl fmt::Display for LanguageTag {
@@ -607,6 +714,279 @@ pub fn is_unicode_locale_identifier_type(value: &str) -> bool {
             (3..=8).contains(&component.len())
                 && component.bytes().all(|b| b.is_ascii_alphanumeric())
         })
+}
+
+/// The validated options of an `Intl.Locale`. `None` is an absent option; `numeric` is a
+/// tri-state so that an absent option leaves the tag's own `kn` keyword alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocaleOptions {
+    /// `language`, a Unicode language subtag.
+    pub language: Option<String>,
+    /// `script`, a Unicode script subtag.
+    pub script: Option<String>,
+    /// `region`, a Unicode region subtag.
+    pub region: Option<String>,
+    /// `variants`, a `-`-joined list of Unicode variant subtags.
+    pub variants: Option<String>,
+    /// `calendar`, a Unicode locale identifier type.
+    pub calendar: Option<String>,
+    /// `collation`, a Unicode locale identifier type.
+    pub collation: Option<String>,
+    /// `hourCycle`, one of `h11`, `h12`, `h23` or `h24`.
+    pub hour_cycle: Option<String>,
+    /// `caseFirst`, one of `upper`, `lower` or `false`.
+    pub case_first: Option<String>,
+    /// `numeric`, which becomes the `kn` keyword.
+    pub numeric: Option<bool>,
+    /// `numberingSystem`, a Unicode locale identifier type.
+    pub numbering_system: Option<String>,
+}
+
+/// Why an `Intl.Locale` option was rejected. Every variant is a RangeError in WebKit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocaleOptionError {
+    /// The tag is not structurally valid.
+    InvalidTag,
+    /// `language` is not a Unicode language subtag.
+    InvalidLanguage,
+    /// `script` is not a Unicode script subtag.
+    InvalidScript,
+    /// `region` is not a Unicode region subtag.
+    InvalidRegion,
+    /// `variants` is empty, malformed, or repeats a variant.
+    InvalidVariants,
+    /// `calendar` is not a Unicode locale identifier type.
+    InvalidCalendar,
+    /// `collation` is not a Unicode locale identifier type.
+    InvalidCollation,
+    /// `hourCycle` is not one of `h11`, `h12`, `h23`, `h24`.
+    InvalidHourCycle,
+    /// `caseFirst` is not one of `upper`, `lower`, `false`.
+    InvalidCaseFirst,
+    /// `numberingSystem` is not a Unicode locale identifier type.
+    InvalidNumberingSystem,
+}
+
+impl LocaleOptionError {
+    /// The message WebKit gives for this error.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::InvalidTag => "invalid language tag",
+            Self::InvalidLanguage => "language is not a well-formed language value",
+            Self::InvalidScript => "script is not a well-formed script value",
+            Self::InvalidRegion => "region is not a well-formed region value",
+            Self::InvalidVariants => "variants is not a well-formed variants value",
+            Self::InvalidCalendar => "calendar is not a well-formed calendar value",
+            Self::InvalidCollation => "collation is not a well-formed collation value",
+            Self::InvalidHourCycle => "hourCycle must be \"h11\", \"h12\", \"h23\", or \"h24\"",
+            Self::InvalidCaseFirst => "caseFirst must be either \"upper\", \"lower\", or \"false\"",
+            Self::InvalidNumberingSystem => {
+                "numberingSystem is not a well-formed numbering system value"
+            }
+        }
+    }
+}
+
+impl fmt::Display for LocaleOptionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for LocaleOptionError {}
+
+/// A canonical `Intl.Locale`: the base language tag with the options applied to its `u`
+/// extension. The getters read the resulting tag, so they need no locale-data defaults.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Locale {
+    tag: LanguageTag,
+}
+
+impl Locale {
+    /// Builds a locale from a tag and validated options.
+    ///
+    /// # Errors
+    ///
+    /// [`LocaleOptionError::InvalidTag`] for a malformed tag, or the option's variant when a
+    /// value is not in the shape `Intl.Locale` requires.
+    pub fn new(tag: &str, options: LocaleOptions) -> Result<Self, LocaleOptionError> {
+        let mut tag = LanguageTag::parse(tag).ok_or(LocaleOptionError::InvalidTag)?;
+        tag.canonicalize();
+
+        if let Some(language) = &options.language
+            && !is_language_subtag(language)
+        {
+            return Err(LocaleOptionError::InvalidLanguage);
+        }
+        if let Some(script) = &options.script
+            && !is_script_subtag(script)
+        {
+            return Err(LocaleOptionError::InvalidScript);
+        }
+        if let Some(region) = &options.region
+            && !is_region_subtag(region)
+        {
+            return Err(LocaleOptionError::InvalidRegion);
+        }
+        if let Some(variants) = &options.variants {
+            if variants.is_empty()
+                || variants.starts_with('-')
+                || variants.ends_with('-')
+                || variants.contains("--")
+            {
+                return Err(LocaleOptionError::InvalidVariants);
+            }
+            let mut seen = Vec::new();
+            for variant in variants.split('-') {
+                if !is_variant_subtag(variant) {
+                    return Err(LocaleOptionError::InvalidVariants);
+                }
+                let lowercase = variant.to_ascii_lowercase();
+                if seen.contains(&lowercase) {
+                    return Err(LocaleOptionError::InvalidVariants);
+                }
+                seen.push(lowercase);
+            }
+        }
+        if let Some(calendar) = &options.calendar
+            && !is_unicode_locale_identifier_type(calendar)
+        {
+            return Err(LocaleOptionError::InvalidCalendar);
+        }
+        if let Some(collation) = &options.collation
+            && !is_unicode_locale_identifier_type(collation)
+        {
+            return Err(LocaleOptionError::InvalidCollation);
+        }
+        if let Some(hour_cycle) = &options.hour_cycle
+            && !matches!(hour_cycle.as_str(), "h11" | "h12" | "h23" | "h24")
+        {
+            return Err(LocaleOptionError::InvalidHourCycle);
+        }
+        if let Some(case_first) = &options.case_first
+            && !matches!(case_first.as_str(), "upper" | "lower" | "false")
+        {
+            return Err(LocaleOptionError::InvalidCaseFirst);
+        }
+        if let Some(numbering_system) = &options.numbering_system
+            && !is_unicode_locale_identifier_type(numbering_system)
+        {
+            return Err(LocaleOptionError::InvalidNumberingSystem);
+        }
+
+        tag.override_base(
+            options.language.as_deref(),
+            options.script.as_deref(),
+            options.region.as_deref(),
+            options.variants.as_deref(),
+        );
+        if let Some(calendar) = &options.calendar {
+            tag.set_keyword("ca", Some(calendar));
+        }
+        if let Some(collation) = &options.collation {
+            tag.set_keyword("co", Some(collation));
+        }
+        if let Some(hour_cycle) = &options.hour_cycle {
+            tag.set_keyword("hc", Some(hour_cycle));
+        }
+        if let Some(case_first) = &options.case_first {
+            tag.set_keyword("kf", Some(case_first));
+        }
+        if let Some(numeric) = options.numeric {
+            tag.set_keyword("kn", if numeric { None } else { Some("false") });
+        }
+        if let Some(numbering_system) = &options.numbering_system {
+            tag.set_keyword("nu", Some(numbering_system));
+        }
+        tag.canonicalize();
+        Ok(Self { tag })
+    }
+
+    /// Builds a locale from a tag with no options.
+    ///
+    /// # Errors
+    ///
+    /// [`LocaleOptionError::InvalidTag`] for a malformed tag.
+    pub fn from_tag(tag: &str) -> Result<Self, LocaleOptionError> {
+        Self::new(tag, LocaleOptions::default())
+    }
+
+    /// The canonical tag, extensions included.
+    #[must_use]
+    pub fn to_string(&self) -> String {
+        self.tag.to_string()
+    }
+
+    /// The canonical base name, without extensions.
+    #[must_use]
+    pub fn base_name(&self) -> String {
+        self.tag.base_name()
+    }
+
+    /// The canonical language subtag.
+    #[must_use]
+    pub fn language(&self) -> &str {
+        self.tag.language()
+    }
+
+    /// The canonical script subtag.
+    #[must_use]
+    pub fn script(&self) -> Option<&str> {
+        self.tag.script()
+    }
+
+    /// The canonical region subtag.
+    #[must_use]
+    pub fn region(&self) -> Option<&str> {
+        self.tag.region()
+    }
+
+    /// The `-`-joined variants, or `None` when the tag has none.
+    #[must_use]
+    pub fn variants(&self) -> Option<String> {
+        let variants = self.tag.variants();
+        (!variants.is_empty()).then(|| variants.join("-"))
+    }
+
+    /// The `ca` keyword value, or `None`.
+    #[must_use]
+    pub fn calendar(&self) -> Option<String> {
+        self.tag.keyword_value("ca")
+    }
+
+    /// The `co` keyword value, or `None`.
+    #[must_use]
+    pub fn collation(&self) -> Option<String> {
+        self.tag.keyword_value("co")
+    }
+
+    /// The `hc` keyword value, or `None`.
+    #[must_use]
+    pub fn hour_cycle(&self) -> Option<String> {
+        self.tag.keyword_value("hc")
+    }
+
+    /// The `kf` keyword value, or `None`.
+    #[must_use]
+    pub fn case_first(&self) -> Option<String> {
+        self.tag.keyword_value("kf")
+    }
+
+    /// The `nu` keyword value, or `None`.
+    #[must_use]
+    pub fn numbering_system(&self) -> Option<String> {
+        self.tag.keyword_value("nu")
+    }
+
+    /// `numeric`: the `kn` keyword, where a key without a type means true.
+    #[must_use]
+    pub fn numeric(&self) -> bool {
+        matches!(
+            self.tag.keyword_value("kn").as_deref(),
+            Some("") | Some("true")
+        )
+    }
 }
 
 struct Cursor<'a> {

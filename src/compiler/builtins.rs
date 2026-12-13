@@ -334,6 +334,16 @@ pub(super) enum Host {
     StringValue,
     BigIntValue,
     Date(Date),
+    IntlIsString,
+    IntlIsObject,
+    IntlIsLocale,
+    IntlSingleLocale,
+    IntlToObject,
+    IntlListLength,
+    IntlCanonicalize,
+    IntlIsStringOrObject,
+    IntlLocaleCreate,
+    IntlLocaleGet(&'static str),
     ArrayBuffer,
     IsView,
     BufferResize,
@@ -1860,6 +1870,16 @@ impl Builtin {
                     | Host::ToIndex
                     | Host::BigIntDefaultString
                     | Host::ToBigInt
+                    | Host::IntlIsString
+                    | Host::IntlIsObject
+                    | Host::IntlIsLocale
+                    | Host::IntlSingleLocale
+                    | Host::IntlToObject
+                    | Host::IntlListLength
+                    | Host::IntlCanonicalize
+                    | Host::IntlIsStringOrObject
+                    | Host::IntlLocaleCreate
+                    | Host::IntlLocaleGet(_)
             )
             && args.iter().any(RuntimeValue::is_rope)
         {
@@ -2246,6 +2266,21 @@ impl Builtin {
                 return runtime.object_prototype_method(method, args, site);
             }
             Host::ObjectValue => return runtime.construct_object(args.first(), self.offset),
+            Host::IntlIsString => Word::from_bool(runtime.intl_is_string(first)),
+            Host::IntlIsObject => Word::from_bool(runtime.intl_is_object(first)),
+            Host::IntlIsLocale => Word::from_bool(runtime.intl_is_locale(first)),
+            Host::IntlSingleLocale => {
+                return Ok(match runtime.intl_single_locale(first)? {
+                    Some(text) => RuntimeValue::text(&text),
+                    None => Word::UNDEFINED.into(),
+                });
+            }
+            Host::IntlToObject => return runtime.intl_to_object(first, site),
+            Host::IntlListLength => return runtime.intl_list_length(first, site),
+            Host::IntlCanonicalize => return runtime.intl_canonicalize(first, site),
+            Host::IntlIsStringOrObject => Word::from_bool(runtime.intl_is_string_or_object(first)),
+            Host::IntlLocaleCreate => return runtime.intl_locale_create(args, site),
+            Host::IntlLocaleGet(name) => return runtime.intl_locale_get(name, first, site),
             Host::DerivedObject => return runtime.derived_object(first, argument(args, 1)),
             Host::FinishNamespace => return runtime.finish_namespace(first),
             Host::ScriptBinding => return runtime.script_binding(first),

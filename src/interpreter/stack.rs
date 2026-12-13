@@ -1017,6 +1017,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                             | HostConstructor::Error(_)
                             | HostConstructor::WeakReference(_)
                             | HostConstructor::Disposable(_)
+                            | HostConstructor::IntlLocale
                             | HostConstructor::Wasm(_),
                         )
                         | None => BuiltinFrame::for_call(
