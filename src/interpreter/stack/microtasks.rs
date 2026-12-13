@@ -1251,6 +1251,12 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 // Cleanup callbacks may be proxies with an apply trap.
                 let needs_forwarding = object.needs_call_forwarding()
                     || object.is_wasm_function()
+                    || matches!(
+                        object.host_constructor(),
+                        Some(HostConstructor::Wasm(
+                            super::super::object::WasmFunction::Instantiate
+                        ))
+                    )
                     || matches!(self.tasks.after.last(), Some(After::Cleanup(_)));
                 let owner = if let Some(info) = object.callback_info() {
                     self.frame(info.parent.frame).global

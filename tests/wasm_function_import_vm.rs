@@ -186,6 +186,30 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "var m=new WebAssembly.Memory({initial:[1],maximum:[3]});var old=m.buffer;var d=c(CSEVEN,function(){return m.grow({valueOf:function(){gc();return 1}})});print(d.call(),old.byteLength,m.buffer.byteLength)",
+        &["1 0 131072"],
+    ),
+    (
+        "var b=mod(typesec([[[],[I32]]]),sec(2,vec([imp('env','f',[0,0]),imp('env','f',[0,0])])),funcs([0]),exports([exp('call',0,2)]),code([body([16,0,16,1,106])]));var m=new WebAssembly.Module(b);var i=0;var o={get env(){print('env');return {get f(){var n=++i;gc();print('f',n);return function(){return n}}}}};var d=new WebAssembly.Instance(m,o);print(d.exports.call());try{new WebAssembly.Instance(m,{get env(){print('bad');return {f:3}}})}catch(e){print(e.name)}",
+        &["env", "f 1", "env", "f 2", "3", "bad", "LinkError"],
+    ),
+    (
+        "var tag={};try{inst(CNEG,{get env(){print('env');return {get f(){throw tag}}}})}catch(e){print(e===tag)}",
+        &["env", "true"],
+    ),
+    (
+        "var tag={};var m=new WebAssembly.Module(CSEVEN);WebAssembly.instantiate(m,{get env(){print('env');throw tag}}).catch(function(e){print(e===tag)});print('sync')",
+        &["env", "sync", "true"],
+    ),
+    (
+        "var tag={}; WebAssembly.instantiate(CSEVEN,{get env(){print('env');return {get f(){throw tag}}}}).catch(function(e){print(e===tag)});print('sync');Promise.resolve().then(function(){print('job')})",
+        &["sync", "job", "env", "true"],
+    ),
+    (
+        "var m=new WebAssembly.Module(STARTI);var o={get env(){print('env');return {get f(){print('f');return function(){print('start')}}}}};WebAssembly.instantiate(m,o).then(function(){print('done')});print('sync')",
+        &["env", "f", "sync", "start", "done"],
+    ),
+    (
         "var n=0;var d=c(CNEG,function(x){gc();n++;return x+3});var e=c(CNEG,d.call);print(e.call(4),n,e.re===d.call)",
         &["7 1 true"],
     ),

@@ -25,7 +25,7 @@ struct Caller {
     call: Box<Suspension>,
 }
 
-pub(in crate::interpreter) struct WasmWork {
+pub(in crate::interpreter) struct Invocation {
     callers: Vec<Caller>,
     pub(super) start_result: Option<R>,
     realm: Rc<Realm>,
@@ -39,7 +39,7 @@ pub(in crate::interpreter) struct WasmWork {
     roots: Vec<R>,
 }
 
-impl Drop for WasmWork {
+impl Drop for Invocation {
     fn drop(&mut self) {
         self.realm.extern_unpin(&self.pins);
         let depth = &self.realm.wasm.active;
@@ -47,7 +47,7 @@ impl Drop for WasmWork {
     }
 }
 
-impl WasmWork {
+impl Invocation {
     pub(in crate::interpreter) fn new(
         realm: &Rc<Realm>,
         cell: &ObjectRef,
@@ -334,11 +334,5 @@ impl WasmWork {
             target,
             args,
         ))
-    }
-}
-
-impl Realm {
-    pub(in crate::interpreter) fn take_wasm_work(&self) -> Option<Box<WasmWork>> {
-        self.wasm.pending.take()
     }
 }

@@ -493,7 +493,7 @@ struct Activation<'a, B> {
     constructing: bool,
     trap: Option<Box<super::object::proxy::Trap>>,
     job_callback: bool,
-    wasm: Option<Box<WasmWork>>,
+    wasm: Option<WasmWork>,
     // A running generator roots its iterator. While suspended the link
     // points the other way, from the iterator to this activation.
     generator: Option<RuntimeValue>,
@@ -1240,7 +1240,7 @@ impl<'a, B: Copy> Stack<'a, B> {
 
     fn enter_wasm(
         &mut self,
-        work: Box<WasmWork>,
+        work: WasmWork,
         realm: &Rc<Realm>,
         available: &mut usize,
     ) -> Result<(), Error>
@@ -2279,7 +2279,12 @@ fn drive<'a, B: ScriptHost>(
                         text: active.call_text(0, script_source),
                     };
                     match work.advance(value, site) {
-                        Ok(WasmStep::Done(result)) => result,
+                        Ok(WasmStep::Done(result)) => {
+                            if let Some(task) = realm.wasm_take_deferred() {
+                                stack.tasks.defer_wasm(task);
+                            }
+                            result
+                        }
                         Ok(WasmStep::Run(frame, receiver, args)) => {
                             active.global = work.global();
                             active.pc = 0;
@@ -2298,6 +2303,7 @@ fn drive<'a, B: ScriptHost>(
                         }
                         Err(error) => {
                             let reason = realm.builtin_exception(error)?;
+                            active.wasm = Some(work);
                             stack.raise(&mut available, 0, reason)?;
                             continue;
                         }
@@ -3282,6 +3288,14 @@ fn unwind<B: Copy>(
 ) -> Result<Option<RuntimeValue>, Error> {
     stack.capture_pending(Some(site))?;
     while let Some(frame) = stack.last_mut() {
+        if let Some((realm, promise)) = frame.wasm.as_ref().and_then(WasmWork::rejection) {
+            realm.settle(&promise, true, value)?;
+            stack.pop(available);
+            let caller = stack.last_mut().ok_or(Error::Heap)?;
+            realm.enter_global(caller.global);
+            caller.receive(promise, &realm)?;
+            return Ok(None);
+        }
         if let Some(handler) = frame
             .block
             .handlers

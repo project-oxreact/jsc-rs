@@ -286,7 +286,11 @@
 //! way it does where it does.
 
 mod calls;
-pub(in crate::interpreter) use calls::{WasmStep, WasmWork};
+mod construct;
+mod linking;
+pub(in crate::interpreter) use calls::WasmStep;
+pub(in crate::interpreter) use linking::WasmWork;
+use linking::{Destination, Plan};
 mod deferred;
 mod globals;
 mod namespace;
@@ -365,6 +369,7 @@ pub(super) struct MemoryData {
 }
 
 pub(super) struct ModuleData {
+    plan: Plan,
     bytes: Vec<u8>,
     reserved: usize,
 }
@@ -440,7 +445,7 @@ pub(super) struct WasmStore {
     /// The fuel the realm's wasm code has left, once any has run.
     fuel: Cell<Option<u64>>,
     active: Cell<usize>,
-    pending: RefCell<Option<Box<WasmWork>>>,
+    pending: RefCell<Option<WasmWork>>,
     /// The request of `compile` or `instantiate` that the call being made
     /// leaves for the event loop, which takes it when the call returns.
     deferred: RefCell<Option<Box<DeferredWasm>>>,
@@ -1295,7 +1300,12 @@ impl Runtime<'_> {
             return Err(self.wasm_refuse(site));
         }
         let reserved = bytes.len();
-        let slot = Slot::Module(Rc::new(ModuleData { bytes, reserved }));
+        let plan = Plan::new(&bytes).inspect_err(|_| realm.unreserve(reserved))?;
+        let slot = Slot::Module(Rc::new(ModuleData {
+            plan,
+            bytes,
+            reserved,
+        }));
         let roots = realm.prototypes()?;
         realm
             .new_wasm_cell(Some(slot), Some(roots.wasm_prototype(CellKind::Module)))
@@ -1607,15 +1617,38 @@ impl Runtime<'_> {
             crate::interpreter::bigint::to_bigint(&size)?;
             return Err(self.wasm_refuse(site));
         }
-        let initial = self.wasm_u32(&size, site)?;
+        if matches!(size, R::Object(_)) {
+            return self.wasm_convert(construct::Target::Initial(descriptor.clone()), size);
+        }
+        self.memory_initial(descriptor, &size, site)
+    }
+
+    fn memory_initial(&self, descriptor: &ObjectRef, size: &R, site: Site<'_>) -> Result<R, Error> {
+        let initial = self.wasm_u32(size, site)?;
         if initial > WASM_MAX_DECLARABLE_PAGES {
             return Err(self
                 .throw_range_error("WebAssembly.Memory 'initial' page count is too large", site));
         }
-        let maximum = field("maximum")?;
+        let maximum = descriptor.get(&units("maximum"))?;
+        if matches!(maximum, R::Object(_)) {
+            return self.wasm_convert(
+                construct::Target::Maximum(descriptor.clone(), initial),
+                maximum,
+            );
+        }
+        self.memory_maximum(descriptor, initial, &maximum, site)
+    }
+
+    fn memory_maximum(
+        &self,
+        descriptor: &ObjectRef,
+        initial: u32,
+        maximum: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
         let mut declared_maximum = None;
-        if !is_undefined(&maximum) {
-            let value = self.wasm_u32(&maximum, site)?;
+        if !maximum.as_scalar().is_some_and(Word::is_undefined) {
+            let value = self.wasm_u32(maximum, site)?;
             if value > WASM_MAX_DECLARABLE_PAGES {
                 return Err(self.throw_range_error(
                     "WebAssembly.Memory 'maximum' page count is too large",
@@ -1630,7 +1663,7 @@ impl Runtime<'_> {
             }
             declared_maximum = Some(value);
         }
-        let shared = field("shared")?.truthy();
+        let shared = descriptor.get(&units("shared"))?.truthy();
         if shared && declared_maximum.is_none() {
             return Err(self.throw_type_error(
                 "'maximum' page count must be defined if 'shared' is true",
@@ -1734,6 +1767,9 @@ impl Runtime<'_> {
             }
         };
         let initial = args.get(1).unwrap_or(&UNDEFINED);
+        if !matches!(ty, ValueType::Ref(_)) && matches!(initial, R::Object(_)) {
+            return self.wasm_convert(construct::Target::Global(ty, mutable), initial.clone());
+        }
         let missing = initial.as_scalar().is_some_and(Word::is_undefined);
         let realm = self.realm();
         let value = match ty {
@@ -1763,6 +1799,12 @@ impl Runtime<'_> {
             },
             _ => global_argument(initial, ty)?,
         };
+        self.wasm_global_cell(value, mutable)
+    }
+
+    fn wasm_global_cell(&self, value: wasm_exec::Value, mutable: bool) -> Result<R, Error> {
+        let realm = self.realm();
+        let ty = value.ty();
         let global = wasm_exec::Global::new(value, mutable);
         let roots = realm.prototypes()?;
         let edges = realm.wasm.externs.global_edges(global.clone());
@@ -1928,6 +1970,9 @@ impl Runtime<'_> {
         let Some(memory) = receiver.wasm_memory_data() else {
             return Err(self.throw_type_error(NOT_A_MEMORY, site));
         };
+        if let Some(value @ R::Object(_)) = args.first() {
+            return self.wasm_convert(construct::Target::Grow(receiver.clone()), value.clone());
+        }
         let delta = self.wasm_u32(args.first().unwrap_or(&UNDEFINED), site)?;
         if delta > WASM_MAX_DECLARABLE_PAGES {
             return Err(self.throw_range_error(
@@ -1985,7 +2030,7 @@ impl Runtime<'_> {
     fn wasm_imports(
         &self,
         module: &wasm_module::Module<'_>,
-        object: Option<&ObjectRef>,
+        values: &[R],
         site: Site<'_>,
     ) -> Result<(Imports, Offered), Error> {
         let mut imports = Imports::new();
@@ -1997,17 +2042,14 @@ impl Runtime<'_> {
             held_functions: Vec::new(),
             tables: Vec::new(),
         };
-        let Some(object) = object else {
-            return Ok((imports, offered));
-        };
-        let mut function_index = 0u32;
-        let mut global_index = 0u32;
-        for (position, import) in module.imports.iter().enumerate() {
-            let R::Object(provided) = object.get(&units(import.module))? else {
-                continue;
-            };
+        if values.len() != module.imports.len() {
+            return Err(Error::Heap);
+        }
+        let mut function_index = 0;
+        let mut global_index = 0;
+        for (position, (import, value)) in module.imports.iter().zip(values).enumerate() {
             imports.module(import.module);
-            let value = provided.get(&units(import.name))?;
+            let value = value.clone();
             match import.desc {
                 ImportDesc::Func(type_index) => {
                     let index = function_index;
@@ -2224,9 +2266,8 @@ impl Runtime<'_> {
                 ));
             }
         };
-        let result = self
-            .wasm_link(&module, import_object, site)
-            .and_then(|linking| self.wasm_complete(&module, linking, site));
+        let result =
+            self.wasm_read_imports(module, import_object.cloned(), Destination::Sync, site);
         // What the call made for the plain values of its imports is held by
         // the instance, or not wanted.
         self.realm().extern_settle();
@@ -2239,17 +2280,11 @@ impl Runtime<'_> {
     fn wasm_link(
         &self,
         module: &ModuleData,
-        import_object: Option<&ObjectRef>,
+        values: &[R],
         site: Site<'_>,
     ) -> Result<Linking, Error> {
         let parsed = wasm_module::parse(&module.bytes).map_err(|_| self.wasm_refuse(site))?;
-        if !parsed.imports.is_empty() && import_object.is_none() {
-            return Err(self.throw_type_error(
-                "can't make WebAssembly.Instance because there is no imports Object and the WebAssembly.Module requires imports",
-                site,
-            ));
-        }
-        let (imports, offered) = self.wasm_imports(&parsed, import_object, site)?;
+        let (imports, offered) = self.wasm_imports(&parsed, values, site)?;
         // What the memory may grow to is reserved up front.
         // An imported memory is the importer's, and reserved by it.
         let imports_memory = parsed
@@ -2324,8 +2359,8 @@ impl Runtime<'_> {
         }
         let result = result?;
         if let Some(index) = start {
-            let work = WasmWork::start(realm, result.clone(), index, site)?;
-            realm.wasm.pending.replace(Some(work));
+            let work = calls::Invocation::start(realm, result.clone(), index, site)?;
+            realm.wasm.pending.replace(Some(WasmWork::Call(work)));
         }
         Ok(result)
     }

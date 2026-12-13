@@ -603,7 +603,12 @@ impl Runtime<'_> {
             }
             WasmFunction::InstanceExports => self.wasm_instance_function(this, construct, site)?,
         };
-        if let (Some(prototype), R::Object(cell)) = (derived, &value) {
+        let mut pending = self.realm().wasm.pending.borrow_mut();
+        if let Some(WasmWork::Construct(work)) = pending.as_mut() {
+            work.prototype = derived;
+        } else if let Some(WasmWork::Imports(reads)) = pending.as_mut() {
+            reads.prototype = derived;
+        } else if let (Some(prototype), R::Object(cell)) = (derived, &value) {
             let realm = self.realm();
             realm
                 .space

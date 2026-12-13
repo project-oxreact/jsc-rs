@@ -222,6 +222,7 @@ pub(crate) enum BuiltinFrame {
     /// is an object, whose conversion runs after the receiver is checked.
     WasmGlobalSet,
     WasmDrive,
+    WasmGet,
     WasmPrimitive,
     WasmResults,
 }

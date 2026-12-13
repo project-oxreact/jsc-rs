@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Ordered import initialization. A validated module shares a lookup plan,
+//! never the values returned by getters. A getter may recursively instantiate
+//! the same module, throw, or replace any later property.
+
+use super::calls::Invocation;
+use super::*;
+use crate::wasm_module::FuncType;
+
+pub(super) struct Plan {
+    types: Vec<FuncType>,
+    reads: Vec<Read>,
+}
+
+struct Read {
+    module: String,
+    name: String,
+    desc: ImportDesc,
+}
+
+impl Plan {
+    pub(super) fn new(bytes: &[u8]) -> Result<Self, Error> {
+        let module = wasm_module::parse(bytes).map_err(|_| Error::Heap)?;
+        let reads = module
+            .imports
+            .into_iter()
+            .map(|import| Read {
+                module: import.module.to_owned(),
+                name: import.name.to_owned(),
+                desc: import.desc,
+            })
+            .collect();
+        Ok(Self {
+            types: module.types,
+            reads,
+        })
+    }
+}
+
+pub(super) enum Destination {
+    Sync,
+    Deferred(R),
+    Bytes(ObjectRef),
+}
+
+enum Phase {
+    Initial,
+    Module,
+    Member,
+}
+
+pub(in crate::interpreter) struct Reads {
+    realm: Rc<Realm>,
+    global: usize,
+    source: Vec<u16>,
+    module: Rc<ModuleData>,
+    object: ObjectRef,
+    values: Vec<R>,
+    phase: Phase,
+    destination: Destination,
+    pub(super) prototype: Option<ObjectRef>,
+}
+
+pub(in crate::interpreter) enum WasmWork {
+    Call(Box<Invocation>),
+    Imports(Box<Reads>),
+    Construct(Box<construct::Construct>),
+}
+
+impl Realm {
+    pub(in crate::interpreter) fn take_wasm_work(&self) -> Option<WasmWork> {
+        self.wasm.pending.take()
+    }
+}
+
+impl WasmWork {
+    pub(in crate::interpreter) fn new(
+        realm: &Rc<Realm>,
+        cell: &ObjectRef,
+        args: Vec<R>,
+    ) -> Result<Self, Error> {
+        Invocation::new(realm, cell, args).map(Self::Call)
+    }
+
+    pub(in crate::interpreter) fn global(&self) -> usize {
+        match self {
+            Self::Call(call) => call.global(),
+            Self::Construct(c) => c.global,
+            Self::Imports(work) => work.global,
+        }
+    }
+
+    pub(in crate::interpreter) fn trace(&self, trace: &mut ClosureTrace<'_>) {
+        match self {
+            Self::Call(call) => call.trace(trace),
+            Self::Construct(c) => c.trace(trace),
+            Self::Imports(work) => {
+                trace.register(&R::Object(work.object.clone()));
+                for input in &work.values {
+                    trace.register(input);
+                }
+                if let Some(proto) = &work.prototype {
+                    trace.register(&R::Object(proto.clone()));
+                }
+                match &work.destination {
+                    Destination::Deferred(promise) => trace.register(promise),
+                    Destination::Bytes(module) => trace.register(&R::Object(module.clone())),
+                    Destination::Sync => {}
+                }
+            }
+        }
+    }
+
+    // Module-form instantiate performs observable Gets now, but still
+    // returns a rejected promise for an abrupt completion in a child frame.
+    pub(in crate::interpreter) fn rejection(&self) -> Option<(Rc<Realm>, R)> {
+        if let Self::Imports(work) = self
+            && let Destination::Deferred(promise) = &work.destination
+        {
+            return Some((Rc::clone(&work.realm), promise.clone()));
+        }
+        None
+    }
+
+    pub(in crate::interpreter) fn advance(
+        &mut self,
+        value: R,
+        site: Site<'_>,
+    ) -> Result<WasmStep, Error> {
+        let work = match self {
+            Self::Call(call) => return call.advance(value, site),
+            Self::Construct(c) => return c.advance(value, site),
+            Self::Imports(work) => work,
+        };
+        let result = work.advance(value, site);
+        if let Some(next) = work.realm.take_wasm_work() {
+            result?;
+            let Self::Call(mut start) = next else {
+                return Err(Error::Heap);
+            };
+            let result = start.advance(UNDEFINED, site);
+            *self = Self::Call(start);
+            return result;
+        }
+        result
+    }
+}
+
+impl Reads {
+    fn advance(&mut self, value: R, site: Site<'_>) -> Result<WasmStep, Error> {
+        let site = Site {
+            offset: site.offset,
+            text: &self.source,
+        };
+        let runtime = Runtime::new(&self.realm);
+        let plan = &self.module.plan;
+        let read = plan.reads.get(self.values.len()).ok_or(Error::Heap)?;
+        let get = |object: R, key: &str| {
+            Ok(WasmStep::Run(
+                BuiltinFrame::WasmGet,
+                UNDEFINED,
+                vec![object, R::text(key)],
+            ))
+        };
+        match self.phase {
+            Phase::Initial => {}
+            Phase::Module => {
+                if !matches!(value, R::Object(_)) {
+                    return Err(runtime.wasm_error(
+                        "TypeError",
+                        &format!("import {}:{} must be an object", read.module, read.name),
+                        site,
+                    ));
+                }
+                self.phase = Phase::Member;
+                return get(value, &read.name);
+            }
+            Phase::Member => {
+                if let ImportDesc::Func(index) = read.desc {
+                    let ty = plan.types.get(index as usize).ok_or(Error::Heap)?;
+                    let callable = match &value {
+                        R::Object(o) if o.is_callable()? => o,
+                        _ => {
+                            return Err(runtime.wasm_error(
+                                "LinkError",
+                                &format!(
+                                    "import function {}:{} must be callable",
+                                    read.module, read.name
+                                ),
+                                site,
+                            ));
+                        }
+                    };
+                    if let Some(function) = callable.wasm_function()
+                        && (function.params != ty.params || function.results != ty.results)
+                    {
+                        return Err(runtime.wasm_error("LinkError",&format!("imported function {}:{} signature doesn't match the provided WebAssembly function's signature",read.module,read.name),site));
+                    }
+                }
+                self.values.push(value);
+            }
+        }
+        if let Some(next) = plan.reads.get(self.values.len()) {
+            self.phase = Phase::Module;
+            return get(R::Object(self.object.clone()), &next.module);
+        }
+        let result = runtime.wasm_link_values(&self.module, &self.values, &self.destination, site);
+        self.realm.extern_settle();
+        let result = result?;
+        if let Some(prototype) = &self.prototype {
+            self.realm
+                .space
+                .set_prototype_of(result.object()?.identity(), Some(prototype.identity()))
+                .map_err(|_| Error::Heap)?;
+        }
+        Ok(WasmStep::Done(result))
+    }
+}
+
+impl Runtime<'_> {
+    pub(super) fn wasm_read_imports(
+        &self,
+        module: Rc<ModuleData>,
+        object: Option<ObjectRef>,
+        destination: Destination,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        if module.plan.reads.is_empty() {
+            return self.wasm_link_values(&module, &[], &destination, site);
+        }
+        let object=object.ok_or_else(||self.throw_type_error(
+            "can't make WebAssembly.Instance because there is no imports Object and the WebAssembly.Module requires imports",site))?;
+        let realm = self.realm();
+        let reads = Reads {
+            realm: Rc::clone(realm),
+            global: realm.current_global(),
+            source: site.text.to_vec(),
+            module,
+            object,
+            values: vec![],
+            phase: Phase::Initial,
+            destination,
+            prototype: None,
+        };
+        realm
+            .wasm
+            .pending
+            .replace(Some(WasmWork::Imports(Box::new(reads))));
+        Ok(UNDEFINED)
+    }
+
+    fn wasm_link_values(
+        &self,
+        module: &Rc<ModuleData>,
+        values: &[R],
+        destination: &Destination,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let linking = self.wasm_link(module, values, site)?;
+        match destination {
+            Destination::Deferred(promise) => {
+                self.wasm_queue_linked(promise.clone(), Rc::clone(module), linking, site)
+            }
+            Destination::Sync => self.wasm_complete(module, linking, site),
+            Destination::Bytes(cell) => {
+                let instance = self.wasm_complete(module, linking, site)?;
+                self.wasm_pair(cell, instance)
+            }
+        }
+    }
+}

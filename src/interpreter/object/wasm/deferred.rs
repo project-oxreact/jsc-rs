@@ -279,8 +279,8 @@ impl Runtime<'_> {
     ) -> Result<R, Error> {
         self.wasm_not_constructor(construct, site)?;
         let promise = self.realm().new_promise()?;
-        let result = match self.wasm_instantiate_request(args, site) {
-            Ok(work) => self.wasm_defer(promise, work, site),
+        let result = match self.wasm_instantiate_request(promise.clone(), args, site) {
+            Ok(result) => Ok(result),
             Err(error) => self.wasm_rejected(promise, error, site),
         };
         // What the call made for the plain values of its imports is pinned
@@ -291,7 +291,7 @@ impl Runtime<'_> {
 
     /// The checks of the arguments of `instantiate`, in the engine's order,
     /// and for a module the linking of its imports.
-    fn wasm_instantiate_request(&self, args: &[R], site: Site<'_>) -> Result<Work, Error> {
+    fn wasm_instantiate_request(&self, promise: R, args: &[R], site: Site<'_>) -> Result<R, Error> {
         let imports = match args.get(1) {
             None => None,
             Some(value) if value.as_scalar().is_some_and(Word::is_undefined) => None,
@@ -310,19 +310,31 @@ impl Runtime<'_> {
             && let Some(Slot::Module(module)) = object.wasm_slot()
         {
             // A module is not compiled, so the options are not read.
-            let linking = self.wasm_link(&module, imports.as_ref(), site)?;
-            let linking = Box::new(linking);
-            let pins = self.realm().extern_pin();
-            return Ok(Work::Finish {
-                module,
-                linking,
-                pins,
-            });
+            return self.wasm_read_imports(module, imports, Destination::Deferred(promise), site);
         }
         // The options are read before the bytes are, as the engine does.
         self.wasm_options_read(options.as_ref(), site)?;
         let bytes = self.wasm_source(first, site)?;
-        Ok(Work::Instantiate { bytes, imports })
+        self.wasm_defer(promise, Work::Instantiate { bytes, imports }, site)
+    }
+
+    pub(super) fn wasm_queue_linked(
+        &self,
+        promise: R,
+        module: Rc<ModuleData>,
+        linking: Linking,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let pins = self.realm().extern_pin();
+        self.wasm_defer(
+            promise,
+            Work::Finish {
+                module,
+                linking: Box::new(linking),
+                pins,
+            },
+            site,
+        )
     }
 
     /// Validates `bytes` and makes a module of them.
@@ -344,8 +356,10 @@ impl Runtime<'_> {
         let Some(Slot::Module(data)) = module.wasm_slot() else {
             return Err(Error::Heap);
         };
-        let linking = self.wasm_link(&data, imports, site)?;
-        let instance = self.wasm_complete(&data, linking, site)?;
+        self.wasm_read_imports(data, imports.cloned(), Destination::Bytes(module), site)
+    }
+
+    pub(super) fn wasm_pair(&self, module: &ObjectRef, instance: R) -> Result<R, Error> {
         let realm = self.realm();
         let result = realm.create(None)?;
         let id = result.object()?.0.id;
@@ -362,7 +376,7 @@ impl Runtime<'_> {
                 return Err(Error::Heap);
             }
         }
-        if let Some(work) = realm.wasm.pending.borrow_mut().as_mut() {
+        if let Some(WasmWork::Call(work)) = realm.wasm.pending.borrow_mut().as_mut() {
             work.start_result = Some(result.clone());
         }
         Ok(result)
