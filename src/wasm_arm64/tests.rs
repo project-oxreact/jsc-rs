@@ -292,8 +292,8 @@ fn deep_expression_spills_to_the_frame() {
 
 #[test]
 fn unsupported_instructions_are_reported() {
-    // Saturating truncation is outside the implemented numeric subset.
-    let bytes = module_for(&[], &[], &[0], &[0x43, 0, 0, 0, 0, 0xfc, 0, 0x1a, 0x0b]);
+    // Extern references are outside the implemented scalar subset.
+    let bytes = module_for(&[], &[], &[0], &[0xd0, 0x6f, 0x1a, 0x0b]);
     let module = wasm_module::parse(&bytes).unwrap();
     crate::wasm_validate::validate_bodies(&module, &bytes).unwrap();
     assert!(matches!(
@@ -2643,6 +2643,7 @@ fn call_indirect_table() -> super::emulate::IndirectTable {
             None,
         ],
         imports: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -2799,6 +2800,7 @@ fn call_indirect_checks_bounds_null_signature_and_table_changes() {
         result: Some(ValType::I32),
         results: vec![ValType::I32],
         value: 99,
+        values: Vec::new(),
     });
     assert_eq!(
         super::emulate::run_module_memory_table(
@@ -2873,6 +2875,7 @@ fn nested_call_indirect_handles_same_and_different_return_types() {
             Some(super::emulate::TableFunction::Defined(3)),
         ],
         imports: Vec::new(),
+        ..Default::default()
     };
     let mut memory = vec![0u8; 65536];
     let emulation = super::emulate::run_module_memory_table(
@@ -2922,6 +2925,7 @@ fn nested_call_indirect_trap_reconstructs_both_frames() {
             Some(super::emulate::TableFunction::Defined(3)),
         ],
         imports: Vec::new(),
+        ..Default::default()
     };
     let mut memory = vec![0u8; 65536];
     let error = super::emulate::run_module_memory_table(
@@ -3864,6 +3868,7 @@ fn call_indirect_transfers_mixed_integer_and_float_arguments() {
     let table = super::emulate::IndirectTable {
         entries: vec![Some(super::emulate::TableFunction::Defined(1))],
         imports: Vec::new(),
+        ..Default::default()
     };
     let args = [3, i64::from(1.5f32.to_bits()), 2.25f64.to_bits() as i64];
     let mut memory = vec![0u8; 65536];
@@ -3895,6 +3900,7 @@ fn call_indirect_mixed_fp_recovery_records_original_arguments() {
     let table = super::emulate::IndirectTable {
         entries: vec![Some(super::emulate::TableFunction::Defined(1))],
         imports: Vec::new(),
+        ..Default::default()
     };
     let args = [7, i64::from(1.5f32.to_bits()), 2.25f64.to_bits() as i64];
     let mut memory = vec![0u8; 65536];
@@ -4201,6 +4207,7 @@ fn multi_value_call_indirect_transfers_all_results() {
     let table = super::emulate::IndirectTable {
         entries: vec![Some(super::emulate::TableFunction::Defined(1))],
         imports: Vec::new(),
+        ..Default::default()
     };
     let mut memory = vec![0u8; 65536];
     let emulation = super::emulate::run_module_memory_table(
@@ -4549,7 +4556,7 @@ fn too_many_br_table_targets_fail_explicitly() {
 }
 
 #[test]
-fn imported_multi_value_call_indirect_fails_explicitly() {
+fn imported_multi_value_call_indirect_transfers_all_results() {
     let bytes = module_for_multi_value_call_indirect();
     let module = wasm_module::parse(&bytes).unwrap();
     crate::wasm_validate::validate_bodies(&module, &bytes).unwrap();
@@ -4560,11 +4567,13 @@ fn imported_multi_value_call_indirect_fails_explicitly() {
             params: Vec::new(),
             result: Some(ValType::I32),
             results: vec![ValType::I32, ValType::F64],
-            value: 7,
+            value: 0,
+            values: vec![7, 2.5f64.to_bits() as i64],
         }],
+        ..Default::default()
     };
     let mut memory = vec![0u8; 65536];
-    let error = super::emulate::run_module_memory_table(
+    let emulation = super::emulate::run_module_memory_table(
         &plan,
         "f",
         &table,
@@ -4573,11 +4582,12 @@ fn imported_multi_value_call_indirect_fails_explicitly() {
         &[],
         super::emulate::DEFAULT_STEP_LIMIT,
     )
-    .unwrap_err();
-    assert!(matches!(
-        error,
-        super::emulate::EmuError::UnsupportedImportedResults { results: 2, .. }
-    ));
+    .unwrap();
+    assert_eq!(emulation.dispatch.calls, 1);
+    assert_eq!(
+        emulation.results,
+        [(ValType::I32, 7), (ValType::F64, 2.5f64.to_bits() as i64)]
+    );
 }
 
 #[test]
@@ -4629,6 +4639,7 @@ fn multi_value_call_indirect_mixes_integer_and_float_arguments() {
     let table = super::emulate::IndirectTable {
         entries: vec![Some(super::emulate::TableFunction::Defined(1))],
         imports: Vec::new(),
+        ..Default::default()
     };
     let args = [3, i64::from(1.5f32.to_bits()), 2.25f64.to_bits() as i64];
     let mut memory = vec![0u8; 65536];
@@ -4684,4 +4695,605 @@ fn mixed_multi_value_direct_call_recovers_all_caller_arguments() {
         }
         other => panic!("expected a trap, got {other:?}"),
     }
+}
+
+fn global_entry(ty: u8, mutable: bool, init: &[u8]) -> Vec<u8> {
+    let mut out = vec![ty, u8::from(mutable)];
+    out.extend_from_slice(init);
+    out.push(0x0b);
+    out
+}
+
+#[test]
+fn scalar_globals_initialize_read_write_and_isolate_per_run() {
+    let mut globals = vec![
+        global_entry(0x7f, false, &[0x41, 7]),
+        global_entry(0x7c, true, &{
+            let mut init = vec![0x44];
+            init.extend(1.5f64.to_bits().to_le_bytes());
+            init
+        }),
+    ];
+    let _ = &mut globals;
+    let code = [
+        0x23, 0, // global.get 0
+        0x23, 1, // global.get 1
+        0x44, 0, 0, 0, 0, 0, 0, 4, 0x40, // f64 2.5
+        0xa0, // f64.add
+        0x22, 0, // local.tee 0
+        0x24, 1, // global.set 1
+        0x20, 0, // local.get 0
+        0x0b,
+    ];
+    let mut out = HEADER.to_vec();
+    out.extend(section(1, &vector(&[func_type(&[], &[0x7f, 0x7c])])));
+    out.extend(section(3, &vector(&[vec![0]])));
+    out.extend(section(6, &vector(&globals)));
+    out.extend(section(7, &vector(&[vec![1, b'f', 0, 0]])));
+    out.extend(section(10, &vector(&[body(&[1, 1, 0x7c], &code)])));
+    let bytes = out;
+    let module = wasm_module::parse(&bytes).unwrap();
+    crate::wasm_validate::validate_bodies(&module, &bytes).unwrap();
+    let plan = super::lower::lower_module(&module, &bytes).unwrap();
+    assert_eq!(plan.globals.len(), 2);
+    assert_eq!(plan.globals[0].ty, ValType::I32);
+    assert!(!plan.globals[0].mutable);
+    assert_eq!(plan.globals[1].ty, ValType::F64);
+    assert!(plan.globals[1].mutable);
+
+    let mut memory = vec![0u8; 65536];
+    for _ in 0..2 {
+        let emulation = super::emulate::run_module(
+            &plan,
+            "f",
+            &mut memory,
+            &[],
+            super::emulate::DEFAULT_STEP_LIMIT,
+        )
+        .unwrap();
+        assert_eq!(
+            emulation.results,
+            [(ValType::I32, 7), (ValType::F64, 4.0f64.to_bits() as i64)]
+        );
+        assert_eq!(
+            interpreter(&bytes, &[]).unwrap(),
+            [Value::I32(7), Value::F64(4.0)]
+        );
+    }
+
+    let lowered = &plan.functions[0];
+    let mut reference_globals = [7, 1.5f64.to_bits() as i64];
+    assert_eq!(
+        super::reference::evaluate_with_globals(
+            &lowered.instructions,
+            &[0],
+            &mut reference_globals
+        )
+        .unwrap(),
+        [7, 4.0f64.to_bits() as i64]
+    );
+    assert_eq!(reference_globals[1], 4.0f64.to_bits() as i64);
+}
+
+#[test]
+fn immutable_global_set_fails_explicitly() {
+    let globals = [global_entry(0x7f, false, &[0x41, 1])];
+    let code = [0x41, 2, 0x24, 0, 0x0b];
+    let mut out = HEADER.to_vec();
+    out.extend(section(1, &vector(&[func_type(&[], &[])])));
+    out.extend(section(3, &vector(&[vec![0]])));
+    out.extend(section(6, &vector(&globals)));
+    out.extend(section(7, &vector(&[vec![1, b'f', 0, 0]])));
+    out.extend(section(10, &vector(&[body(&[0], &code)])));
+    let bytes = out;
+    let module = wasm_module::parse(&bytes).unwrap();
+    assert!(matches!(
+        lower_function(&module, &bytes, 0),
+        Err(LowerError::Unsupported("immutable global set"))
+    ));
+}
+
+#[test]
+fn mutable_global_persists_across_a_direct_call() {
+    let globals = [global_entry(0x7f, true, &[0x41, 1])];
+    let callee = [
+        0x23, 0, 0x41, 1, 0x6a, // global.get 0; i32 1; add
+        0x24, 0, // global.set 0
+        0x23, 0, 0x0b, // global.get 0
+    ];
+    let caller = [0x23, 0, 0x10, 1, 0x6a, 0x0b];
+    let mut out = HEADER.to_vec();
+    out.extend(section(1, &vector(&[func_type(&[], &[0x7f])])));
+    out.extend(section(3, &vector(&[vec![0], vec![0]])));
+    out.extend(section(6, &vector(&globals)));
+    out.extend(section(7, &vector(&[vec![1, b'f', 0, 0]])));
+    out.extend(section(
+        10,
+        &vector(&[body(&[0], &caller), body(&[0], &callee)]),
+    ));
+    let bytes = out;
+    let module = wasm_module::parse(&bytes).unwrap();
+    crate::wasm_validate::validate_bodies(&module, &bytes).unwrap();
+    let plan = super::lower::lower_module(&module, &bytes).unwrap();
+    let mut memory = vec![0u8; 65536];
+    for _ in 0..2 {
+        let emulation = super::emulate::run_module(
+            &plan,
+            "f",
+            &mut memory,
+            &[],
+            super::emulate::DEFAULT_STEP_LIMIT,
+        )
+        .unwrap();
+        assert_eq!(emulation.results, [(ValType::I32, 3)]);
+        assert_eq!(interpreter(&bytes, &[]).unwrap(), [Value::I32(3)]);
+    }
+}
+
+#[test]
+fn saturating_scalar_conversions_match_reference_and_interpreter() {
+    let f32_nan = f32::NAN.to_bits();
+    let f32_neg_zero = (-0.0f32).to_bits();
+    let f32_zero = 0.0f32.to_bits();
+    let f64_nan = f64::NAN.to_bits();
+    let f64_neg_zero = (-0.0f64).to_bits();
+    let f64_zero = 0.0f64.to_bits();
+    let cases: [(u8, u8, u8, &[i64]); 8] = [
+        (
+            0,
+            0x7d,
+            0x7f,
+            &[
+                i64::from(f32_nan),
+                i64::from(f32_neg_zero),
+                i64::from(f32_zero),
+                i64::from(f32::from_bits(0x4eff_ffff).to_bits()),
+                i64::from(2_147_483_648.0f32.to_bits()),
+                i64::from((-2_147_483_648.0f32).to_bits()),
+                i64::from((-2_147_483_904.0f32).to_bits()),
+            ],
+        ),
+        (
+            1,
+            0x7d,
+            0x7f,
+            &[
+                i64::from(f32_nan),
+                i64::from(f32_neg_zero),
+                i64::from(1.9f32.to_bits()),
+                i64::from(f32::from_bits(0x4f7f_ffff).to_bits()),
+                i64::from(4_294_967_296.0f32.to_bits()),
+                i64::from((-1.0f32).to_bits()),
+            ],
+        ),
+        (
+            2,
+            0x7c,
+            0x7f,
+            &[
+                f64_nan as i64,
+                f64_neg_zero as i64,
+                f64_zero as i64,
+                2_147_483_647.0f64.to_bits() as i64,
+                2_147_483_648.0f64.to_bits() as i64,
+                (-2_147_483_648.0f64).to_bits() as i64,
+                f64::from_bits(0xc1e0_0000_0000_0001).to_bits() as i64,
+            ],
+        ),
+        (
+            3,
+            0x7c,
+            0x7f,
+            &[
+                f64_nan as i64,
+                f64_neg_zero as i64,
+                4_294_967_295.0f64.to_bits() as i64,
+                4_294_967_296.0f64.to_bits() as i64,
+                (-1.0f64).to_bits() as i64,
+            ],
+        ),
+        (
+            4,
+            0x7d,
+            0x7e,
+            &[
+                i64::from(f32_nan),
+                i64::from(f32_neg_zero),
+                i64::from(f32::from_bits(0x5eff_ffff).to_bits()),
+                i64::from(9_223_372_036_854_775_808.0f32.to_bits()),
+                i64::from((-9_223_372_036_854_775_808.0f32).to_bits()),
+            ],
+        ),
+        (
+            5,
+            0x7d,
+            0x7e,
+            &[
+                i64::from(f32_nan),
+                i64::from(f32_neg_zero),
+                i64::from(f32::from_bits(0x5f7f_ffff).to_bits()),
+                i64::from(18_446_744_073_709_551_616.0f32.to_bits()),
+                i64::from((-1.0f32).to_bits()),
+            ],
+        ),
+        (
+            6,
+            0x7c,
+            0x7e,
+            &[
+                f64_nan as i64,
+                f64_neg_zero as i64,
+                f64::from_bits(0x43df_ffff_ffff_ffff).to_bits() as i64,
+                9_223_372_036_854_775_808.0f64.to_bits() as i64,
+                (-9_223_372_036_854_775_808.0f64).to_bits() as i64,
+                f64::from_bits(0xc3e0_0000_0000_0001).to_bits() as i64,
+            ],
+        ),
+        (
+            7,
+            0x7c,
+            0x7e,
+            &[
+                f64_nan as i64,
+                f64_neg_zero as i64,
+                f64::from_bits(0x43ef_ffff_ffff_ffff).to_bits() as i64,
+                18_446_744_073_709_551_616.0f64.to_bits() as i64,
+                (-1.0f64).to_bits() as i64,
+            ],
+        ),
+    ];
+    let mut memory = vec![0u8; 65536];
+    for (sub, param, result, values) in cases {
+        let bytes = module_for(&[param], &[result], &[0], &[0x20, 0, 0xfc, sub, 0x0b]);
+        let lowered = lower(&bytes);
+        assert_eq!(lowered.saturations.len(), 1);
+        for &value in values {
+            let emulation = emulate_full(&lowered, &mut memory, &[value]).unwrap();
+            let interpreted = interpreter(&bytes, &[value_value(param, value)]).unwrap();
+            assert_eq!(
+                emulation.results,
+                [(type_of(result), value_to_i64(interpreted[0]))],
+                "subopcode {sub} value {value:#x}"
+            );
+            assert_eq!(
+                evaluate(&lowered.instructions, &[value]).unwrap(),
+                [value_to_i64(interpreted[0])],
+                "reference subopcode {sub} value {value:#x}"
+            );
+        }
+    }
+}
+
+fn import_function_entry(module: &str, name: &str, type_index: u32) -> Vec<u8> {
+    let mut out = leb(module.len() as u32);
+    out.extend_from_slice(module.as_bytes());
+    out.extend(leb(name.len() as u32));
+    out.extend_from_slice(name.as_bytes());
+    out.push(0x00);
+    out.extend(leb(type_index));
+    out
+}
+
+fn module_for_imported_call(params: &[u8], results: &[u8], caller: &[u8]) -> Vec<u8> {
+    let mut out = HEADER.to_vec();
+    out.extend(section(1, &vector(&[func_type(params, results)])));
+    out.extend(section(
+        2,
+        &vector(&[import_function_entry("host", "f", 0)]),
+    ));
+    out.extend(section(3, &vector(&[vec![0]])));
+    out.extend(section(7, &vector(&[vec![1, b'f', 0, 1]])));
+    out.extend(section(10, &vector(&[body(&[0], caller)])));
+    out
+}
+
+#[test]
+fn direct_imported_multi_value_call_transfers_all_results() {
+    let bytes = module_for_imported_call(
+        &[0x7f, 0x7d],
+        &[0x7f, 0x7c],
+        &[0x20, 0, 0x20, 1, 0x10, 0, 0x0b],
+    );
+    let module = wasm_module::parse(&bytes).unwrap();
+    crate::wasm_validate::validate_bodies(&module, &bytes).unwrap();
+    let plan = super::lower::lower_module(&module, &bytes).unwrap();
+    let table = super::emulate::IndirectTable {
+        imports: vec![super::emulate::ImportedFunction {
+            params: vec![ValType::I32, ValType::F32],
+            result: Some(ValType::I32),
+            results: vec![ValType::I32, ValType::F64],
+            value: 0,
+            values: vec![4, 3.75f64.to_bits() as i64],
+        }],
+        ..Default::default()
+    };
+    let mut memory = vec![0u8; 65536];
+    let args = [3, i64::from(1.5f32.to_bits())];
+    let emulation = super::emulate::run_module_memory_table(
+        &plan,
+        "f",
+        &table,
+        &mut memory,
+        65536,
+        &args,
+        super::emulate::DEFAULT_STEP_LIMIT,
+    )
+    .unwrap();
+    assert_eq!(emulation.dispatch.calls, 1);
+    assert_eq!(
+        emulation.results,
+        [(ValType::I32, 4), (ValType::F64, 3.75f64.to_bits() as i64)]
+    );
+}
+
+#[test]
+fn direct_imported_signature_failure_recovers_call_operands() {
+    let bytes = module_for_imported_call(
+        &[0x7f, 0x7d],
+        &[0x7f, 0x7c],
+        &[0x20, 0, 0x20, 1, 0x10, 0, 0x0b],
+    );
+    let module = wasm_module::parse(&bytes).unwrap();
+    crate::wasm_validate::validate_bodies(&module, &bytes).unwrap();
+    let plan = super::lower::lower_module(&module, &bytes).unwrap();
+    let table = super::emulate::IndirectTable {
+        imports: vec![super::emulate::ImportedFunction {
+            params: vec![ValType::I32, ValType::F32],
+            result: Some(ValType::I32),
+            results: vec![ValType::I32],
+            value: 0,
+            values: vec![4],
+        }],
+        ..Default::default()
+    };
+    let mut memory = vec![0u8; 65536];
+    let args = [3, i64::from(1.5f32.to_bits())];
+    let error = super::emulate::run_module_memory_table(
+        &plan,
+        "f",
+        &table,
+        &mut memory,
+        65536,
+        &args,
+        super::emulate::DEFAULT_STEP_LIMIT,
+    )
+    .unwrap_err();
+    match error {
+        super::emulate::EmuError::HostCallFailure {
+            kind, recovered, ..
+        } => {
+            assert_eq!(kind, super::emulate::HostCallFailureKind::Signature);
+            assert_eq!(
+                recovered.operands,
+                [
+                    (ValType::I32, 3),
+                    (ValType::F32, i64::from(1.5f32.to_bits())),
+                ]
+            );
+        }
+        other => panic!("expected a host failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn table_ops_mutate_grow_and_isolate_per_run() {
+    let f = [
+        0x41, 0, 0x11, 0, 0, 0x1a, // call and drop the initial target
+        0x41, 0, // index 0
+        0xd2, 3, // ref.func 3
+        0x26, 0, // table.set 0
+        0x41, 0, // call_indirect table index
+        0x11, 0, 0, // call_indirect type 0 table 0
+        0x0b,
+    ];
+    let g = [0x41, 0, 0x11, 0, 0, 0x0b];
+    let first = [0x41, 10, 0x0b];
+    let second = [0x41, 20, 0x0b];
+    let grow = [
+        0xd0, 0x70, // ref.null func
+        0x41, 2, // delta 2
+        0xfc, 15, 0, // table.grow 0
+        0x21, 0, // local.set 0
+        0xfc, 16, 0, // table.size 0
+        0x20, 0, 0x6a, 0x0b,
+    ];
+    let null = [
+        0x41, 0, 0xd0, 0x70, 0x26, 0, // i32 0; ref.null; table.set 0
+        0x41, 0, 0x25, 0, // i32 0; table.get 0
+        0xd1, 0x0b, // ref.is_null
+    ];
+    let too_big = [0xd0, 0x70, 0x41, 10, 0xfc, 15, 0, 0x0b];
+    let out_of_bounds = [0x41, 5, 0x25, 0, 0x1a, 0x41, 0, 0x0b];
+
+    let mut out = HEADER.to_vec();
+    out.extend(section(1, &vector(&[func_type(&[], &[0x7f])])));
+    out.extend(section(3, &vector(&vec![vec![0]; 8])));
+    out.extend(section(4, &vector(&[vec![0x70, 0x01, 2, 4]])));
+    out.extend(section(
+        7,
+        &vector(&[
+            vec![1, b'f', 0, 0],
+            vec![1, b'g', 0, 1],
+            vec![1, b'h', 0, 4],
+            vec![1, b'i', 0, 5],
+            vec![1, b'j', 0, 6],
+            vec![1, b'k', 0, 7],
+        ]),
+    ));
+    out.extend(section(9, &vector(&[vec![0, 0x41, 0, 0x0b, 2, 2, 3]])));
+    out.extend(section(
+        10,
+        &vector(&[
+            body(&[0], &f),
+            body(&[0], &g),
+            body(&[0], &first),
+            body(&[0], &second),
+            body(&[1, 1, 0x7f], &grow),
+            body(&[0], &null),
+            body(&[0], &too_big),
+            body(&[0], &out_of_bounds),
+        ]),
+    ));
+    let bytes = out;
+    let module = wasm_module::parse(&bytes).unwrap();
+    crate::wasm_validate::validate_bodies(&module, &bytes).unwrap();
+    let plan = super::lower::lower_module(&module, &bytes).unwrap();
+    let mut memory = vec![0u8; 65536];
+    let cases = [
+        ("f", 20i32, 2u32, 1u64),
+        ("g", 10, 2, 0),
+        ("h", 6, 4, 1),
+        ("j", -1, 2, 0),
+        ("i", 1, 2, 1),
+    ];
+    for (name, expected, table_len, generation) in cases {
+        let emulation = super::emulate::run_module(&plan, name, &mut memory, &[], 100_000).unwrap();
+        assert_eq!(emulation.results, [(ValType::I32, i64::from(expected))]);
+        assert_eq!(emulation.table_len, table_len);
+        assert_eq!(emulation.table_generation, generation);
+        assert_eq!(
+            interpreter_export(&bytes, name, &[]).unwrap(),
+            [Value::I32(expected)]
+        );
+    }
+    let error = super::emulate::run_module(&plan, "k", &mut memory, &[], 100_000).unwrap_err();
+    match error {
+        super::emulate::EmuError::Trap {
+            kind, recovered, ..
+        } => {
+            assert_eq!(kind, TrapKind::OutOfBoundsTable);
+            assert_eq!(recovered.operands, [(ValType::I32, 5)]);
+        }
+        other => panic!("expected a table trap, got {other:?}"),
+    }
+    assert!(matches!(
+        interpreter_export(&bytes, "k", &[]),
+        Err(CallError::Trap(Trap::OutOfBoundsTable))
+    ));
+}
+
+#[test]
+fn imported_call_loop_fuel_exit_recovers_operands() {
+    let mut out = HEADER.to_vec();
+    out.extend(section(
+        1,
+        &vector(&[func_type(&[], &[]), func_type(&[0x7f], &[])]),
+    ));
+    out.extend(section(
+        2,
+        &vector(&[import_function_entry("host", "f", 0)]),
+    ));
+    out.extend(section(3, &vector(&[vec![0]])));
+    out.extend(section(7, &vector(&[vec![1, b'f', 0, 1]])));
+    let code = [
+        0x41, 7, // loop parameter
+        0x03, 1, // loop (i32) -> ()
+        0x10, 0, // call imported function 0
+        0x0c, 0, // br 0
+        0x0b, 0x0b,
+    ];
+    out.extend(section(10, &vector(&[body(&[0], &code)])));
+    let bytes = out;
+    let module = wasm_module::parse(&bytes).unwrap();
+    crate::wasm_validate::validate_bodies(&module, &bytes).unwrap();
+    let plan = super::lower::lower_module(&module, &bytes).unwrap();
+    let table = super::emulate::IndirectTable {
+        imports: vec![super::emulate::ImportedFunction {
+            params: Vec::new(),
+            result: None,
+            results: Vec::new(),
+            value: 0,
+            values: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let mut memory = vec![0u8; 65536];
+    let error =
+        super::emulate::run_module_memory_table(&plan, "f", &table, &mut memory, 65536, &[], 120)
+            .unwrap_err();
+    match error {
+        super::emulate::EmuError::OsrExit(exit) => {
+            assert_eq!(exit.reason, super::emulate::OsrExitReason::StepLimit);
+            assert_eq!(exit.recovered.operands, [(ValType::I32, 7)]);
+        }
+        other => panic!("expected an OSR fuel exit, got {other:?}"),
+    }
+}
+
+#[test]
+fn direct_imported_result_count_failure_recovers_call_operands() {
+    let bytes = module_for_imported_call(
+        &[0x7f, 0x7d],
+        &[0x7f, 0x7c],
+        &[0x20, 0, 0x20, 1, 0x10, 0, 0x0b],
+    );
+    let module = wasm_module::parse(&bytes).unwrap();
+    crate::wasm_validate::validate_bodies(&module, &bytes).unwrap();
+    let plan = super::lower::lower_module(&module, &bytes).unwrap();
+    let table = super::emulate::IndirectTable {
+        imports: vec![super::emulate::ImportedFunction {
+            params: vec![ValType::I32, ValType::F32],
+            result: Some(ValType::I32),
+            results: vec![ValType::I32, ValType::F64],
+            value: 0,
+            values: vec![4],
+        }],
+        ..Default::default()
+    };
+    let mut memory = vec![0u8; 65536];
+    let args = [3, i64::from(1.5f32.to_bits())];
+    let error = super::emulate::run_module_memory_table(
+        &plan,
+        "f",
+        &table,
+        &mut memory,
+        65536,
+        &args,
+        super::emulate::DEFAULT_STEP_LIMIT,
+    )
+    .unwrap_err();
+    match error {
+        super::emulate::EmuError::HostCallFailure {
+            kind, recovered, ..
+        } => {
+            assert_eq!(kind, super::emulate::HostCallFailureKind::ResultCount);
+            assert_eq!(
+                recovered.operands,
+                [
+                    (ValType::I32, 3),
+                    (ValType::F32, i64::from(1.5f32.to_bits())),
+                ]
+            );
+        }
+        other => panic!("expected a host failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn state_and_reference_words_match_the_apple_assembler() {
+    let mut enc = AArch64Encoder::new();
+    enc.load_store_unsigned(MemSize::X, MemOp::Store, Gpr::X0, super::frame::STATE, 8)
+        .unwrap();
+    assert_eq!(word(&enc, 0), 0xf900_0700); // str x0, [x24, #8]
+    let mut enc = AArch64Encoder::new();
+    enc.load_store_unsigned(MemSize::X, MemOp::Load, Gpr::X0, super::frame::STATE, 8)
+        .unwrap();
+    assert_eq!(word(&enc, 0), 0xf940_0700); // ldr x0, [x24, #8]
+
+    let mut enc = AArch64Encoder::new();
+    super::fp::store_fp_state(&mut enc, 8, super::fp::Fpr::D0, MemSize::W).unwrap();
+    assert_eq!(word(&enc, 0), 0xbd00_0b00); // str s0, [x24, #8]
+    let mut enc = AArch64Encoder::new();
+    super::fp::load_fp_state(&mut enc, 8, super::fp::Fpr::D0, MemSize::W).unwrap();
+    assert_eq!(word(&enc, 0), 0xbd40_0b00); // ldr s0, [x24, #8]
+    let mut enc = AArch64Encoder::new();
+    super::fp::store_fp_state(&mut enc, 8, super::fp::Fpr::D0, MemSize::X).unwrap();
+    assert_eq!(word(&enc, 0), 0xfd00_0700); // str d0, [x24, #8]
+    let mut enc = AArch64Encoder::new();
+    super::fp::load_fp_state(&mut enc, 8, super::fp::Fpr::D0, MemSize::X).unwrap();
+    assert_eq!(word(&enc, 0), 0xfd40_0700); // ldr d0, [x24, #8]
+
+    let mut enc = AArch64Encoder::new();
+    enc.materialize_u32(0x4001, Gpr::X0);
+    assert_eq!(word(&enc, 0), 0x5288_0020); // movz w0, #0x4001
 }

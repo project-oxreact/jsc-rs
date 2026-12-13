@@ -360,3 +360,23 @@ pub fn load_fp_slot(
     debug_assert!(offset < layout.bytes);
     emit_fp_access(enc, size, MemOp::Load, value, Gpr::FP, offset)
 }
+
+/// Stores an f32 or f64 in the per-instance state region.
+pub fn store_fp_state(
+    enc: &mut AArch64Encoder,
+    offset: u32,
+    value: Fpr,
+    size: MemSize,
+) -> Result<(), EncodeError> {
+    emit_fp_access(enc, size, MemOp::Store, value, super::frame::STATE, offset)
+}
+
+/// Loads an f32 or f64 from the per-instance state region.
+pub fn load_fp_state(
+    enc: &mut AArch64Encoder,
+    offset: u32,
+    value: Fpr,
+    size: MemSize,
+) -> Result<(), EncodeError> {
+    emit_fp_access(enc, size, MemOp::Load, value, super::frame::STATE, offset)
+}

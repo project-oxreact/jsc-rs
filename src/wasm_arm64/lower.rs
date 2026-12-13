@@ -28,10 +28,10 @@
 //! call. It does not allocate executable memory or run native code.
 //!
 //! Bounded limits are explicit: at most eight block/result values and eight
-//! explicit `br_table` targets, no imported direct calls, no multiple tables
-//! or memories, and no references, globals, table mutation or unsupported
-//! numeric prefixes. These are reported as [`LowerError::Unsupported`] rather
-//! than mis-lowered.
+//! explicit `br_table` targets, one funcref table, no imported globals or
+//! tables, and no extern references, passive elements or unsupported numeric
+//! prefixes. These are reported as [`LowerError::Unsupported`] rather than
+//! mis-lowered.
 
 use core::fmt;
 
@@ -43,17 +43,19 @@ use super::fp::{
     Fpr, fabs_word, fadd_word, fcmp_word, fcmp_zero_word, fcvtzs_word, fcvtzu_word, fdiv_word,
     fmax_word, fmin_word, fmov_from_gpr_word, fmov_reg_word, fmov_to_gpr_word, fmul_word,
     fneg_word, frintm_word, frintn_word, frintp_word, frintz_word, fsqrt_word, fsub_word,
-    load_fp_slot, scvtf_word, store_fp_slot, ucvtf_word,
+    load_fp_slot, load_fp_state, scvtf_word, store_fp_slot, store_fp_state, ucvtf_word,
 };
 use super::frame::{
     ALLOCATABLE, FrameLayout, MEMORY_BASE, MEMORY_LEN, RETURN, SCRATCH0, SCRATCH1, emit_epilogue,
-    emit_prologue, load_slot, store_slot,
+    emit_prologue, load_slot, load_state_slot, store_slot, store_state_slot,
 };
 use crate::wasm::Reader;
-use crate::wasm_module::{ExternalKind, Module, ValType};
+use crate::wasm_module::{ConstExpr, ElementMode, ExternalKind, Module, RefType, ValType};
 
 /// The largest number of locals this bounded backend accepts.
 pub const MAX_LOCALS: usize = 1024;
+/// The largest table this bounded backend will allocate or grow to.
+pub const MAX_TABLE_ENTRIES: u32 = 1_000_000;
 
 /// Why a validated function could not be lowered by this backend.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +109,8 @@ pub enum TrapKind {
     OutOfBoundsMemory,
     /// A float-to-integer truncation of a NaN or an out-of-range value.
     OutOfBoundsTrunc,
+    /// A table instruction outside the table.
+    OutOfBoundsTable,
     /// `call_indirect` with an index outside the table.
     OutOfBoundsCallIndirect,
     /// `call_indirect` of a null entry or a function of another signature.
@@ -157,10 +161,15 @@ pub struct CallSite {
     pub offset: usize,
     /// Offset of the Wasm `call` in the function body.
     pub wasm_offset: usize,
-    /// Callee index among the module's defined functions.
+    /// Callee index among the module's defined functions, or the import index
+    /// when [`imported`](Self::imported) is set.
     pub callee: u32,
+    /// Import index when this is a direct host call.
+    pub imported: Option<u32>,
     /// Number of Wasm arguments.
     pub arguments: u32,
+    /// Parameter types.
+    pub params: Vec<ValType>,
     /// Result type when exactly one value is returned.
     pub result: Option<ValType>,
     /// Full result type list.
@@ -312,6 +321,92 @@ impl TypeSeq {
     }
 }
 
+/// One scalar saturating truncation operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaturatingOp {
+    /// `i32.trunc_sat_f32_s`.
+    I32F32S,
+    /// `i32.trunc_sat_f32_u`.
+    I32F32U,
+    /// `i32.trunc_sat_f64_s`.
+    I32F64S,
+    /// `i32.trunc_sat_f64_u`.
+    I32F64U,
+    /// `i64.trunc_sat_f32_s`.
+    I64F32S,
+    /// `i64.trunc_sat_f32_u`.
+    I64F32U,
+    /// `i64.trunc_sat_f64_s`.
+    I64F64S,
+    /// `i64.trunc_sat_f64_u`.
+    I64F64U,
+}
+
+impl SaturatingOp {
+    /// Source value type.
+    #[must_use]
+    pub const fn source(self) -> ValType {
+        match self {
+            Self::I32F32S | Self::I32F32U | Self::I64F32S | Self::I64F32U => ValType::F32,
+            _ => ValType::F64,
+        }
+    }
+
+    /// Result value type.
+    #[must_use]
+    pub const fn result(self) -> ValType {
+        match self {
+            Self::I32F32S | Self::I32F32U | Self::I32F64S | Self::I32F64U => ValType::I32,
+            _ => ValType::I64,
+        }
+    }
+}
+
+/// One emitted saturating truncation helper call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SaturatingSite {
+    /// Byte offset of the helper `bl`.
+    pub offset: usize,
+    /// Offset of the Wasm instruction in the body.
+    pub wasm_offset: usize,
+    /// Operation to perform.
+    pub op: SaturatingOp,
+    /// Operand-stack slot holding the source bits.
+    pub source_slot: u32,
+}
+
+/// One emitted function-table instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableOp {
+    /// `table.get`.
+    Get,
+    /// `table.set`.
+    Set,
+    /// `table.size`.
+    Size,
+    /// `table.grow`.
+    Grow,
+}
+
+/// One emitted table helper call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableSite {
+    /// Byte offset of the helper `bl`.
+    pub offset: usize,
+    /// Offset of the Wasm instruction in the body.
+    pub wasm_offset: usize,
+    /// Operation.
+    pub op: TableOp,
+    /// Table index (always zero).
+    pub table_index: u32,
+    /// Operand slot holding the index or growth delta.
+    pub index_slot: u32,
+    /// Operand slot holding the function reference, when needed.
+    pub value_slot: u32,
+    /// Pre-instruction operand and local state.
+    pub stack_map: StackMap,
+}
+
 /// One resolved `br_table` target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BrTableEntry {
@@ -343,6 +438,18 @@ pub enum Op {
     LocalGet(u32),
     LocalSet(u32),
     LocalTee(u32),
+    GlobalGet(u32),
+    GlobalSet(u32),
+    RefNull,
+    RefFunc {
+        function: u32,
+        imported: bool,
+    },
+    RefIsNull,
+    TableGet(u32),
+    TableSet(u32),
+    TableSize(u32),
+    TableGrow(u32),
     I32Const(i32),
     I64Const(i64),
     I32Add,
@@ -480,9 +587,12 @@ pub enum Op {
     /// A direct call to a defined function.
     Call {
         callee: u32,
+        imported: Option<u32>,
         arguments: u32,
         results: TypeSeq,
     },
+    /// A checked saturating conversion helper call.
+    TruncSat(SaturatingOp),
     /// A checked indirect call through a bounded table.
     CallIndirect {
         type_index: u32,
@@ -659,6 +769,8 @@ impl Op {
             | Op::I64GeU => Some(ValType::I32),
             Op::LocalSet(_)
             | Op::LocalTee(_)
+            | Op::GlobalGet(_)
+            | Op::GlobalSet(_)
             | Op::Drop
             | Op::Unreachable
             | Op::Return { .. }
@@ -672,6 +784,9 @@ impl Op {
             | Op::BrTable { .. }
             | Op::Store { .. } => None,
             Op::Select(ty) => Some(ty),
+            Op::RefNull | Op::RefFunc { .. } | Op::TableGet(_) => Some(ValType::FuncRef),
+            Op::RefIsNull | Op::TableSize(_) | Op::TableGrow(_) => Some(ValType::I32),
+            Op::TableSet(_) => None,
             Op::Call { results, .. } | Op::CallIndirect { results, .. } => {
                 if results.len() == 1 {
                     results.first()
@@ -683,6 +798,7 @@ impl Op {
             Op::MemorySize | Op::MemoryGrow | Op::I32TruncF64S | Op::I32TruncF64U => {
                 Some(ValType::I32)
             }
+            Op::TruncSat(op) => Some(op.result()),
             Op::I64TruncF64S
             | Op::I64TruncF64U
             | Op::I64ReinterpretF64
@@ -772,6 +888,10 @@ pub struct LoweredFunction {
     pub result: Option<ValType>,
     /// Full result type list.
     pub results: Vec<ValType>,
+    /// Scalar globals in index order.
+    pub globals: Vec<GlobalPlan>,
+    /// The module's optional function table.
+    pub table: Option<TablePlan>,
     /// Decoded instructions, for the reference evaluator and tests.
     pub instructions: Vec<Instr>,
     /// Byte offset of each decoded instruction's first machine word.
@@ -784,6 +904,10 @@ pub struct LoweredFunction {
     pub calls: Vec<CallSite>,
     /// Emitted checked indirect call sites.
     pub call_indirects: Vec<CallIndirectSite>,
+    /// Emitted table helper sites.
+    pub tables: Vec<TableSite>,
+    /// Emitted saturating-conversion helper sites.
+    pub saturations: Vec<SaturatingSite>,
     /// Emitted `memory.grow` helper sites.
     pub growths: Vec<GrowthSite>,
     /// Emitted loop headers.
@@ -811,14 +935,49 @@ impl LoweredFunction {
     }
 }
 
-/// A module-level dispatch plan: every defined function plus its function
-/// exports.
+/// One function-table entry after instantiation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableEntry {
+    /// A defined function index.
+    Defined(u32),
+    /// An imported function index.
+    Imported(u32),
+}
+
+/// The module's single bounded function table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TablePlan {
+    /// Initial and maximum sizes.
+    pub initial: u32,
+    /// Declared maximum, if any.
+    pub maximum: Option<u32>,
+    /// Initial entries.
+    pub entries: Vec<Option<TableEntry>>,
+}
+
+/// One scalar global's type and initial value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GlobalPlan {
+    /// Value type.
+    pub ty: ValType,
+    /// Whether the global may be written after instantiation.
+    pub mutable: bool,
+    /// Initial value.
+    pub init: ConstExpr,
+}
+
+/// A module-level dispatch plan: every defined function, its function
+/// exports and its scalar globals.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModulePlan {
     /// Lowered defined functions, indexed by defined-function index.
     pub functions: Vec<LoweredFunction>,
     /// Function exports, in module order.
     pub exports: Vec<ExportEntry>,
+    /// Scalar globals in index order.
+    pub globals: Vec<GlobalPlan>,
+    /// The module's optional function table.
+    pub table: Option<TablePlan>,
 }
 
 /// One exported Wasm function.
@@ -863,12 +1022,17 @@ impl ModulePlan {
 /// Lowers every defined function and records its function exports. Each call
 /// site is checked against the callee's signature before the plan is returned.
 pub fn lower_module(module: &Module<'_>, bytes: &[u8]) -> Result<ModulePlan, LowerError> {
+    let globals = lower_globals(module)?;
+    let table = lower_table(module)?;
     let mut functions = Vec::with_capacity(module.function_bodies.len());
     for index in 0..module.function_bodies.len() {
         functions.push(lower_function(module, bytes, index)?);
     }
     for caller in &functions {
         for call in &caller.calls {
+            if call.imported.is_some() {
+                continue;
+            }
             let callee = functions
                 .get(call.callee as usize)
                 .ok_or(LowerError::Invalid("call target out of range"))?;
@@ -898,7 +1062,12 @@ pub fn lower_module(module: &Module<'_>, bytes: &[u8]) -> Result<ModulePlan, Low
             function: defined as u32,
         });
     }
-    Ok(ModulePlan { functions, exports })
+    Ok(ModulePlan {
+        functions,
+        exports,
+        globals,
+        table,
+    })
 }
 
 /// Lowers function `index` (among the module's own functions) of an already
@@ -929,6 +1098,8 @@ pub fn lower_function(
         .map(|&ty| lowerable(ty))
         .collect::<Result<Vec<_>, LowerError>>()?;
     let function_results = TypeSeq::from_slice(&result_types)?;
+    let globals = lower_globals(module)?;
+    let table = lower_table(module)?;
     let result = if result_types.len() == 1 {
         result_types.first().copied()
     } else {
@@ -968,6 +1139,21 @@ pub fn lower_function(
             })
         })
         .collect::<Result<Vec<_>, LowerError>>()?;
+    let imported_sigs = module
+        .function_types
+        .iter()
+        .take(module.imported_function_count)
+        .map(|&type_index| {
+            let signature = module
+                .type_signatures
+                .get(type_index as usize)
+                .ok_or(LowerError::Invalid("imported function signature missing"))?;
+            Ok(FunctionSig {
+                params: signature.params.clone(),
+                results: signature.results.clone(),
+            })
+        })
+        .collect::<Result<Vec<_>, LowerError>>()?;
     let types = module
         .type_signatures
         .iter()
@@ -980,9 +1166,13 @@ pub fn lower_function(
         &mut reader,
         &locals,
         function_results,
-        &callees,
-        &types,
-        module.imported_function_count,
+        &globals,
+        table.as_ref(),
+        DecodeSignatures {
+            imported_sigs: &imported_sigs,
+            callees: &callees,
+            types: &types,
+        },
     )?;
     let layout = FrameLayout::with_joins(locals.len() as u32, max_stack, join_slots);
     let mut enc = AArch64Encoder::new();
@@ -1017,6 +1207,8 @@ pub fn lower_function(
         enc,
         layout,
         results: function_results,
+        globals: globals.clone(),
+        table: table.clone(),
         values: Vec::new(),
         free: ALLOCATABLE.iter().rev().copied().collect(),
         free_fp: [
@@ -1034,6 +1226,8 @@ pub fn lower_function(
         traps: Vec::new(),
         calls: Vec::new(),
         call_indirects: Vec::new(),
+        tables: Vec::new(),
+        saturations: Vec::new(),
         growths: Vec::new(),
         loops: Vec::new(),
         exits: Vec::new(),
@@ -1061,18 +1255,114 @@ pub fn lower_function(
         local_types: locals.clone(),
         result,
         results: result_types,
+        globals,
+        table,
         instructions,
         code_offsets,
         instruction_maps,
         traps: emitter.traps,
         calls: emitter.calls,
         call_indirects: emitter.call_indirects,
+        tables: emitter.tables,
+        saturations: emitter.saturations,
         growths: emitter.growths,
         loops: emitter.loops,
         exits: emitter.exits,
         max_stack,
         spills: emitter.spills,
     })
+}
+
+fn lower_table(module: &Module<'_>) -> Result<Option<TablePlan>, LowerError> {
+    if module.imported_table_count != 0 {
+        return Err(LowerError::Unsupported("imported tables"));
+    }
+    if module.tables.len() > 1 {
+        return Err(LowerError::Unsupported("multiple tables"));
+    }
+    let Some(table) = module.tables.first() else {
+        return Ok(None);
+    };
+    if table.element != RefType::FuncRef {
+        return Err(LowerError::Unsupported("externref table"));
+    }
+    let initial = table.limits.initial;
+    if initial > MAX_TABLE_ENTRIES {
+        return Err(LowerError::Unsupported("table too large"));
+    }
+    let mut entries = vec![None; initial as usize];
+    for segment in &module.elements {
+        let ElementMode::Active {
+            table: target,
+            offset,
+        } = segment.mode
+        else {
+            continue;
+        };
+        if target != 0 {
+            return Err(LowerError::Unsupported("multiple tables"));
+        }
+        if segment.element != RefType::FuncRef {
+            return Err(LowerError::Unsupported("externref element"));
+        }
+        let ConstExpr::I32(offset) = offset else {
+            return Err(LowerError::Unsupported("element offset"));
+        };
+        let Ok(offset) = usize::try_from(offset) else {
+            return Err(LowerError::Invalid("element offset"));
+        };
+        for (index, item) in segment.items.iter().enumerate() {
+            let position = offset
+                .checked_add(index)
+                .ok_or(LowerError::Invalid("element offset"))?;
+            let slot = entries
+                .get_mut(position)
+                .ok_or(LowerError::Invalid("element offset"))?;
+            *slot = match item {
+                ConstExpr::RefFunc(function) => {
+                    if (*function as usize) < module.imported_function_count {
+                        Some(TableEntry::Imported(*function))
+                    } else {
+                        Some(TableEntry::Defined(
+                            *function - module.imported_function_count as u32,
+                        ))
+                    }
+                }
+                ConstExpr::RefNull(_) => None,
+                _ => return Err(LowerError::Unsupported("element item")),
+            };
+        }
+    }
+    Ok(Some(TablePlan {
+        initial,
+        maximum: table.limits.maximum,
+        entries,
+    }))
+}
+
+fn lower_globals(module: &Module<'_>) -> Result<Vec<GlobalPlan>, LowerError> {
+    if module.imported_global_count != 0 {
+        return Err(LowerError::Unsupported("imported globals"));
+    }
+    module
+        .globals
+        .iter()
+        .map(|global| {
+            let ty = lowerable(ValType::from_value(global.ty.value))?;
+            let init = global
+                .init
+                .ok_or(LowerError::Invalid("defined global without initializer"))?;
+            match init {
+                ConstExpr::I32(_) | ConstExpr::I64(_) | ConstExpr::F32(_) | ConstExpr::F64(_) => {}
+                _ => return Err(LowerError::Unsupported("global initializer")),
+            }
+            Ok(GlobalPlan {
+                ty,
+                mutable: global.ty.mutable,
+                init,
+            })
+        })
+        .collect()
 }
 
 fn lowerable(value: ValType) -> Result<ValType, LowerError> {
@@ -1162,14 +1452,26 @@ fn patch_control_end(op: &mut Op, target: usize) {
     }
 }
 
+struct DecodeSignatures<'a> {
+    imported_sigs: &'a [FunctionSig],
+    callees: &'a [FunctionSig],
+    types: &'a [FunctionSig],
+}
+
 fn decode(
     reader: &mut Reader<'_>,
     locals: &[ValType],
     function_results: TypeSeq,
-    callees: &[FunctionSig],
-    types: &[FunctionSig],
-    imported_functions: usize,
+    globals: &[GlobalPlan],
+    table: Option<&TablePlan>,
+    signatures: DecodeSignatures<'_>,
 ) -> Result<(Vec<Instr>, u32, u32, bool), LowerError> {
+    let DecodeSignatures {
+        imported_sigs,
+        callees,
+        types,
+    } = signatures;
+    let imported_functions = imported_sigs.len();
     let mut stack: Vec<ValType> = Vec::new();
     let mut instructions: Vec<Instr> = Vec::new();
     let mut controls: Vec<Control> = Vec::new();
@@ -1674,13 +1976,24 @@ fn decode(
                     .parse_var_uint32()
                     .ok_or(LowerError::Invalid("call target"))?
                     as usize;
-                if index < imported_functions {
-                    return Err(LowerError::Unsupported("imported function call"));
-                }
-                let defined = index - imported_functions;
-                let signature = callees
-                    .get(defined)
-                    .ok_or(LowerError::Invalid("call target out of range"))?;
+                let (callee, imported, signature) = if index < imported_functions {
+                    (
+                        index as u32,
+                        Some(index as u32),
+                        imported_sigs
+                            .get(index)
+                            .ok_or(LowerError::Invalid("call target out of range"))?,
+                    )
+                } else {
+                    let defined = index - imported_functions;
+                    (
+                        defined as u32,
+                        None,
+                        callees
+                            .get(defined)
+                            .ok_or(LowerError::Invalid("call target out of range"))?,
+                    )
+                };
                 check_numeric_params(&signature.params)?;
                 check_numeric_values(&signature.results)?;
                 let results = TypeSeq::from_slice(&signature.results)?;
@@ -1690,7 +2003,8 @@ fn decode(
                 stack.extend_from_slice(results.as_slice());
                 Instr {
                     op: Op::Call {
-                        callee: defined as u32,
+                        callee,
+                        imported,
                         arguments: signature.params.len() as u32,
                         results,
                     },
@@ -1739,6 +2053,106 @@ fn decode(
                 Instr {
                     op: Op::Select(ty),
                     result: Some(ty),
+                    wasm_offset: offset,
+                }
+            }
+            0x25 => {
+                let index = reader
+                    .parse_var_uint32()
+                    .ok_or(LowerError::Invalid("table index"))?;
+                if table.is_none() || index != 0 {
+                    return Err(LowerError::Unsupported("table index"));
+                }
+                pop(&mut stack, ValType::I32)?;
+                stack.push(ValType::FuncRef);
+                Instr {
+                    op: Op::TableGet(index),
+                    result: Some(ValType::FuncRef),
+                    wasm_offset: offset,
+                }
+            }
+            0x26 => {
+                let index = reader
+                    .parse_var_uint32()
+                    .ok_or(LowerError::Invalid("table index"))?;
+                if table.is_none() || index != 0 {
+                    return Err(LowerError::Unsupported("table index"));
+                }
+                pop(&mut stack, ValType::FuncRef)?;
+                pop(&mut stack, ValType::I32)?;
+                Instr {
+                    op: Op::TableSet(index),
+                    result: None,
+                    wasm_offset: offset,
+                }
+            }
+            0xd0 => {
+                let heap = reader
+                    .parse_uint8()
+                    .ok_or(LowerError::Invalid("ref.null type"))?;
+                if heap != 0x70 {
+                    return Err(LowerError::Unsupported("ref.null type"));
+                }
+                stack.push(ValType::FuncRef);
+                Instr {
+                    op: Op::RefNull,
+                    result: Some(ValType::FuncRef),
+                    wasm_offset: offset,
+                }
+            }
+            0xd1 => {
+                pop(&mut stack, ValType::FuncRef)?;
+                stack.push(ValType::I32);
+                Instr {
+                    op: Op::RefIsNull,
+                    result: Some(ValType::I32),
+                    wasm_offset: offset,
+                }
+            }
+            0xd2 => {
+                let index = reader
+                    .parse_var_uint32()
+                    .ok_or(LowerError::Invalid("ref.func"))? as usize;
+                let (function, imported) = if index < imported_functions {
+                    (index as u32, true)
+                } else {
+                    ((index - imported_functions) as u32, false)
+                };
+                stack.push(ValType::FuncRef);
+                Instr {
+                    op: Op::RefFunc { function, imported },
+                    result: Some(ValType::FuncRef),
+                    wasm_offset: offset,
+                }
+            }
+            0x23 => {
+                let index = reader
+                    .parse_var_uint32()
+                    .ok_or(LowerError::Invalid("global index"))?;
+                let global = globals
+                    .get(index as usize)
+                    .ok_or(LowerError::Invalid("global index out of range"))?;
+                stack.push(global.ty);
+                Instr {
+                    op: Op::GlobalGet(index),
+                    result: Some(global.ty),
+                    wasm_offset: offset,
+                }
+            }
+            0x24 => {
+                let index = reader
+                    .parse_var_uint32()
+                    .ok_or(LowerError::Invalid("global index"))?;
+                let global = globals
+                    .get(index as usize)
+                    .ok_or(LowerError::Invalid("global index out of range"))?;
+                if !global.mutable {
+                    return Err(LowerError::Unsupported("immutable global set"));
+                }
+                pop(&mut stack, global.ty)?;
+                Instr {
+                    op: Op::GlobalSet(index),
+                    result: None,
                     wasm_offset: offset,
                 }
             }
@@ -2078,6 +2492,61 @@ fn decode(
                     wasm_offset: offset,
                 }
             }
+            0xfc => {
+                let sub = reader
+                    .parse_var_uint32()
+                    .ok_or(LowerError::Invalid("0xfc opcode"))?;
+                if sub <= 7 {
+                    let sat = match sub {
+                        0 => SaturatingOp::I32F32S,
+                        1 => SaturatingOp::I32F32U,
+                        2 => SaturatingOp::I32F64S,
+                        3 => SaturatingOp::I32F64U,
+                        4 => SaturatingOp::I64F32S,
+                        5 => SaturatingOp::I64F32U,
+                        6 => SaturatingOp::I64F64S,
+                        7 => SaturatingOp::I64F64U,
+                        _ => unreachable!(),
+                    };
+                    pop(&mut stack, sat.source())?;
+                    stack.push(sat.result());
+                    Instr {
+                        op: Op::TruncSat(sat),
+                        result: Some(sat.result()),
+                        wasm_offset: offset,
+                    }
+                } else if sub == 16 {
+                    let index = reader
+                        .parse_var_uint32()
+                        .ok_or(LowerError::Invalid("table index"))?;
+                    if table.is_none() || index != 0 {
+                        return Err(LowerError::Unsupported("table index"));
+                    }
+                    stack.push(ValType::I32);
+                    Instr {
+                        op: Op::TableSize(0),
+                        result: Some(ValType::I32),
+                        wasm_offset: offset,
+                    }
+                } else if sub == 15 {
+                    let index = reader
+                        .parse_var_uint32()
+                        .ok_or(LowerError::Invalid("table index"))?;
+                    if table.is_none() || index != 0 {
+                        return Err(LowerError::Unsupported("table index"));
+                    }
+                    pop(&mut stack, ValType::I32)?;
+                    pop(&mut stack, ValType::FuncRef)?;
+                    stack.push(ValType::I32);
+                    Instr {
+                        op: Op::TableGrow(0),
+                        result: Some(ValType::I32),
+                        wasm_offset: offset,
+                    }
+                } else {
+                    return Err(LowerError::Unsupported("0xfc opcode"));
+                }
+            }
             opcode => decode_numeric(opcode, &mut stack, offset)?,
         };
         max_stack = max_stack.max(stack.len() as u32);
@@ -2110,10 +2579,15 @@ fn memarg(reader: &mut Reader<'_>) -> Result<u32, LowerError> {
 fn skip_dead(reader: &mut Reader<'_>, opcode: u8) -> Result<(), LowerError> {
     match opcode {
         0x00 | 0x01 | 0x0f | 0x1a => Ok(()),
-        0x0c | 0x0d | 0x20..=0x22 => {
+        0x0c | 0x0d | 0x20..=0x24 | 0x25 | 0x26 | 0xd2 => {
             let _ = reader.parse_var_uint32();
             Ok(())
         }
+        0xd0 => {
+            let _ = reader.parse_uint8();
+            Ok(())
+        }
+        0xd1 => Ok(()),
         0x0e => {
             let count = reader.parse_var_uint32().unwrap_or(0);
             for _ in 0..count {
@@ -2137,6 +2611,13 @@ fn skip_dead(reader: &mut Reader<'_>, opcode: u8) -> Result<(), LowerError> {
         0x11 | 0x13 => {
             let _ = reader.parse_var_uint32();
             let _ = reader.parse_var_uint32();
+            Ok(())
+        }
+        0xfc => {
+            let sub = reader.parse_var_uint32().unwrap_or(0);
+            if matches!(sub, 15 | 16) {
+                let _ = reader.parse_var_uint32();
+            }
             Ok(())
         }
         0x1b => Ok(()),
@@ -2434,12 +2915,16 @@ struct Emitter {
     enc: AArch64Encoder,
     layout: FrameLayout,
     results: TypeSeq,
+    globals: Vec<GlobalPlan>,
+    table: Option<TablePlan>,
     values: Vec<Value>,
     free: Vec<Gpr>,
     free_fp: Vec<Fpr>,
     traps: Vec<TrapSite>,
     calls: Vec<CallSite>,
     call_indirects: Vec<CallIndirectSite>,
+    tables: Vec<TableSite>,
+    saturations: Vec<SaturatingSite>,
     growths: Vec<GrowthSite>,
     loops: Vec<LoopSite>,
     exits: Vec<ExitSite>,
@@ -2591,6 +3076,142 @@ impl Emitter {
                 let reg = self.alloc()?;
                 self.enc.materialize_u64(value as u64, reg);
                 self.push(ValType::I64, reg);
+            }
+            Op::GlobalGet(index) => {
+                let ty = instr.result.ok_or(LowerError::Invalid("global.get type"))?;
+                let offset = index * 8;
+                if matches!(ty, ValType::F32 | ValType::F64) {
+                    let size = if ty == ValType::F32 {
+                        MemSize::W
+                    } else {
+                        MemSize::X
+                    };
+                    let fpr = self.alloc_fpr()?;
+                    load_fp_state(&mut self.enc, offset, fpr, size)?;
+                    self.push_location(ty, Location::Fpr(fpr));
+                } else {
+                    let reg = self.alloc()?;
+                    load_state_slot(&mut self.enc, offset, reg)?;
+                    self.push(ty, reg);
+                }
+            }
+            Op::GlobalSet(index) => {
+                let global = *self
+                    .globals
+                    .get(index as usize)
+                    .ok_or(LowerError::Invalid("global index out of range"))?;
+                let value = self.pop()?;
+                if value.ty != global.ty {
+                    return Err(LowerError::Invalid("global.set type"));
+                }
+                let offset = index * 8;
+                if matches!(value.ty, ValType::F32 | ValType::F64) {
+                    let size = if value.ty == ValType::F32 {
+                        MemSize::W
+                    } else {
+                        MemSize::X
+                    };
+                    let fpr = self.value_fpr(value, Fpr::D30)?;
+                    store_fp_state(&mut self.enc, offset, fpr, size)?;
+                } else {
+                    let reg = self.value_reg(value, SCRATCH0)?;
+                    store_state_slot(&mut self.enc, offset, reg)?;
+                }
+                self.free(value.loc);
+            }
+            Op::RefNull => {
+                let destination = self.alloc()?;
+                self.enc.materialize_u32(0, destination);
+                self.push(ValType::FuncRef, destination);
+            }
+            Op::RefFunc { function, imported } => {
+                let destination = self.alloc()?;
+                let value = if imported {
+                    0x8000_0000 | (function + 1)
+                } else {
+                    0x4000_0000 | (function + 1)
+                };
+                self.enc.materialize_u32(value, destination);
+                self.push(ValType::FuncRef, destination);
+            }
+            Op::RefIsNull => {
+                let value = self.pop()?;
+                let reg = self.value_reg(value, SCRATCH0)?;
+                self.enc.cmp_imm(DataSize::W, reg, 0, 0)?;
+                let destination = self.alloc()?;
+                self.enc.emit_instruction_word(super::encoder::cset_word(
+                    DataSize::W,
+                    destination,
+                    Condition::Eq,
+                )?);
+                self.free(value.loc);
+                self.push(ValType::I32, destination);
+            }
+            Op::TableGet(_) => {
+                let stack_map = self.stack_map(1);
+                let index = self.pop()?;
+                let index_slot = self.values.len() as u32;
+                self.store_value(index, self.layout.stack_offset(index_slot))?;
+                self.free(index.loc);
+                let results = TypeSeq::from_slice(&[ValType::FuncRef])?;
+                self.emit_table_call(
+                    TableOp::Get,
+                    index_slot,
+                    0,
+                    results,
+                    instr.wasm_offset,
+                    stack_map,
+                )?;
+            }
+            Op::TableSet(_) => {
+                let stack_map = self.stack_map(2);
+                let value = self.pop()?;
+                let value_slot = self.values.len() as u32;
+                self.store_value(value, self.layout.stack_offset(value_slot))?;
+                self.free(value.loc);
+                let index = self.pop()?;
+                let index_slot = self.values.len() as u32;
+                self.store_value(index, self.layout.stack_offset(index_slot))?;
+                self.free(index.loc);
+                self.emit_table_call(
+                    TableOp::Set,
+                    index_slot,
+                    value_slot,
+                    TypeSeq::EMPTY,
+                    instr.wasm_offset,
+                    stack_map,
+                )?;
+            }
+            Op::TableSize(_) => {
+                let results = TypeSeq::from_slice(&[ValType::I32])?;
+                self.emit_table_call(
+                    TableOp::Size,
+                    0,
+                    0,
+                    results,
+                    instr.wasm_offset,
+                    self.stack_map(0),
+                )?;
+            }
+            Op::TableGrow(_) => {
+                let stack_map = self.stack_map(2);
+                let delta = self.pop()?;
+                let index_slot = self.values.len() as u32;
+                self.store_value(delta, self.layout.stack_offset(index_slot))?;
+                self.free(delta.loc);
+                let fill = self.pop()?;
+                let value_slot = self.values.len() as u32;
+                self.store_value(fill, self.layout.stack_offset(value_slot))?;
+                self.free(fill.loc);
+                let results = TypeSeq::from_slice(&[ValType::I32])?;
+                self.emit_table_call(
+                    TableOp::Grow,
+                    index_slot,
+                    value_slot,
+                    results,
+                    instr.wasm_offset,
+                    stack_map,
+                )?;
             }
             Op::Drop => {
                 let value = self.pop()?;
@@ -2951,6 +3572,7 @@ impl Emitter {
             }
             Op::Call {
                 callee,
+                imported,
                 arguments,
                 results,
             } => {
@@ -3026,7 +3648,9 @@ impl Emitter {
                     offset,
                     wasm_offset: instr.wasm_offset,
                     callee,
+                    imported,
                     arguments,
+                    params: arg_types.clone(),
                     result: if results.len() == 1 {
                         results.first()
                     } else {
@@ -3652,6 +4276,29 @@ impl Emitter {
                 self.free(source.loc);
                 self.push_location(ValType::F64, Location::Fpr(destination));
             }
+            Op::TruncSat(sat) => {
+                let source = self.pop()?;
+                let source_slot = self.values.len() as u32;
+                let slot = self.layout.stack_offset(source_slot);
+                self.store_value(source, slot)?;
+                self.free(source.loc);
+                let label = self.enc.new_label();
+                let offset = self
+                    .enc
+                    .bl_label(label)
+                    .map_err(|_| LowerError::Invalid("saturating helper"))?;
+                self.enc
+                    .bind_label(label)
+                    .map_err(|_| LowerError::Invalid("saturating label"))?;
+                self.saturations.push(SaturatingSite {
+                    offset,
+                    wasm_offset: instr.wasm_offset,
+                    op: sat,
+                    source_slot,
+                });
+                let results = TypeSeq::from_slice(&[sat.result()])?;
+                self.push_call_results(results, self.values.len())?;
+            }
             Op::BrTable {
                 entries,
                 count,
@@ -4247,7 +4894,7 @@ impl Emitter {
             let slot_index = (start + index) as u32;
             let slot = self.layout.stack_offset(slot_index);
             match ty {
-                ValType::I32 | ValType::I64 => {
+                ValType::I32 | ValType::I64 | ValType::FuncRef => {
                     let reg = Gpr::new(integers).ok_or(LowerError::Unsupported(
                         "more than six integer call results",
                     ))?;
@@ -4271,6 +4918,42 @@ impl Emitter {
         }
         for (index, &ty) in results.as_slice().iter().enumerate() {
             self.push_location(ty, Location::Slot((start + index) as u32));
+        }
+        Ok(())
+    }
+
+    fn emit_table_call(
+        &mut self,
+        op: TableOp,
+        index_slot: u32,
+        value_slot: u32,
+        results: TypeSeq,
+        wasm_offset: usize,
+        stack_map: StackMap,
+    ) -> Result<(), LowerError> {
+        if self.table.is_none() {
+            return Err(LowerError::Unsupported("table index"));
+        }
+        let label = self.enc.new_label();
+        let offset = self
+            .enc
+            .bl_label(label)
+            .map_err(|_| LowerError::Invalid("table helper"))?;
+        self.enc
+            .bind_label(label)
+            .map_err(|_| LowerError::Invalid("table label"))?;
+        self.tables.push(TableSite {
+            offset,
+            wasm_offset,
+            op,
+            table_index: 0,
+            index_slot,
+            value_slot,
+            stack_map,
+        });
+        if !results.is_empty() {
+            let start = self.values.len();
+            self.push_call_results(results, start)?;
         }
         Ok(())
     }

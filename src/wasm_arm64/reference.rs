@@ -10,13 +10,23 @@
 //! a second execution engine for production use.
 
 use super::encoder::{MemOp, MemSize};
-use super::lower::{Instr, Op, TrapKind};
+use super::lower::{Instr, Op, SaturatingOp, TrapKind};
 use crate::wasm_module::ValType;
 
 /// Evaluates `instructions` with `locals` (parameters first) and returns the
 /// function result, or the trap the Wasm semantics prescribe.
 pub fn evaluate(instructions: &[Instr], locals: &[i64]) -> Result<Vec<i64>, TrapKind> {
     evaluate_memory(instructions, locals, &mut [])
+}
+
+/// Evaluates with mutable scalar globals.
+pub fn evaluate_with_globals(
+    instructions: &[Instr],
+    locals: &[i64],
+    globals: &mut [i64],
+) -> Result<Vec<i64>, TrapKind> {
+    evaluate_memory_grow_globals(instructions, locals, &mut [], 0, globals)
+        .map(|(values, _)| values)
 }
 
 /// Evaluates with a linear memory image for loads, stores, `memory.size` and
@@ -28,6 +38,16 @@ pub fn evaluate_memory_grow(
     memory: &mut [u8],
     initial_len: usize,
 ) -> Result<(Vec<i64>, usize), TrapKind> {
+    evaluate_memory_grow_globals(instructions, locals, memory, initial_len, &mut [])
+}
+
+fn evaluate_memory_grow_globals(
+    instructions: &[Instr],
+    locals: &[i64],
+    memory: &mut [u8],
+    initial_len: usize,
+    globals: &mut [i64],
+) -> Result<(Vec<i64>, usize), TrapKind> {
     if initial_len > memory.len() {
         return Err(TrapKind::OutOfBoundsMemory);
     }
@@ -38,6 +58,33 @@ pub fn evaluate_memory_grow(
     while pc < instructions.len() {
         let instr = &instructions[pc];
         match instr.op {
+            Op::GlobalGet(index) => {
+                let ty = instr.result.ok_or(TrapKind::Unreachable)?;
+                let value = *globals.get(index as usize).ok_or(TrapKind::Unreachable)?;
+                stack.push((ty, value));
+            }
+            Op::GlobalSet(index) => {
+                let (_, value) = pop(&mut stack)?;
+                *globals
+                    .get_mut(index as usize)
+                    .ok_or(TrapKind::Unreachable)? = value;
+            }
+            Op::RefNull => stack.push((ValType::FuncRef, 0)),
+            Op::RefFunc { function, imported } => {
+                let value = if imported {
+                    0x8000_0000u64 | u64::from(function + 1)
+                } else {
+                    0x4000_0000u64 | u64::from(function + 1)
+                };
+                stack.push((ValType::FuncRef, value as i64));
+            }
+            Op::RefIsNull => {
+                let (_, value) = pop(&mut stack)?;
+                push_i32(&mut stack, (value == 0) as i32);
+            }
+            Op::TableGet(_) | Op::TableSet(_) | Op::TableSize(_) | Op::TableGrow(_) => {
+                return Err(TrapKind::Unreachable);
+            }
             Op::LocalGet(index) => {
                 let ty = instr.result.ok_or(TrapKind::Unreachable)?;
                 let value = *locals.get(index as usize).ok_or(TrapKind::Unreachable)?;
@@ -357,6 +404,34 @@ pub fn evaluate_memory_grow(
                     | (rhs.to_bits() & 0x8000_0000_0000_0000);
                 stack.push((ValType::F64, bits as i64));
             }
+            Op::TruncSat(sat) => {
+                let value = pop(&mut stack)?.1;
+                let result = match sat {
+                    SaturatingOp::I32F32S => {
+                        i64::from(reference_sat_i32_s(f64::from(f32::from_bits(value as u32))))
+                    }
+                    SaturatingOp::I32F32U => i64::from(reference_sat_i32_u(f64::from(
+                        f32::from_bits(value as u32),
+                    )) as i32),
+                    SaturatingOp::I32F64S => {
+                        i64::from(reference_sat_i32_s(f64::from_bits(value as u64)))
+                    }
+                    SaturatingOp::I32F64U => {
+                        i64::from(reference_sat_i32_u(f64::from_bits(value as u64)) as i32)
+                    }
+                    SaturatingOp::I64F32S => {
+                        reference_sat_i64_s(f64::from(f32::from_bits(value as u32)))
+                    }
+                    SaturatingOp::I64F32U => {
+                        reference_sat_i64_u(f64::from(f32::from_bits(value as u32))) as i64
+                    }
+                    SaturatingOp::I64F64S => reference_sat_i64_s(f64::from_bits(value as u64)),
+                    SaturatingOp::I64F64U => {
+                        reference_sat_i64_u(f64::from_bits(value as u64)) as i64
+                    }
+                };
+                stack.push((sat.result(), result));
+            }
             Op::F64Const(bits) => stack.push((ValType::F64, bits as i64)),
             Op::F64Add | Op::F64Sub | Op::F64Mul | Op::F64Div | Op::F64Min | Op::F64Max => {
                 let rhs = f64::from_bits(pop(&mut stack)?.1 as u64);
@@ -534,6 +609,50 @@ pub fn evaluate_memory(
     memory: &mut [u8],
 ) -> Result<Vec<i64>, TrapKind> {
     evaluate_memory_grow(instructions, locals, memory, memory.len()).map(|(values, _)| values)
+}
+
+fn reference_sat_i32_s(value: f64) -> i32 {
+    if value.is_nan() {
+        0
+    } else if value <= -2_147_483_648.0 {
+        i32::MIN
+    } else if value >= 2_147_483_648.0 {
+        i32::MAX
+    } else {
+        value as i32
+    }
+}
+
+fn reference_sat_i32_u(value: f64) -> u32 {
+    if value.is_nan() || value <= 0.0 {
+        0
+    } else if value >= 4_294_967_296.0 {
+        u32::MAX
+    } else {
+        value as u32
+    }
+}
+
+fn reference_sat_i64_s(value: f64) -> i64 {
+    if value.is_nan() {
+        0
+    } else if value <= -9_223_372_036_854_775_808.0 {
+        i64::MIN
+    } else if value >= 9_223_372_036_854_775_808.0 {
+        i64::MAX
+    } else {
+        value as i64
+    }
+}
+
+fn reference_sat_i64_u(value: f64) -> u64 {
+    if value.is_nan() || value <= 0.0 {
+        0
+    } else if value >= 18_446_744_073_709_551_616.0 {
+        u64::MAX
+    } else {
+        value as u64
+    }
 }
 
 fn wasm_f32_min(lhs: f32, rhs: f32) -> f32 {

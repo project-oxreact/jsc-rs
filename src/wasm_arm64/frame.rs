@@ -12,7 +12,8 @@
 //! in bytes, up to six integer Wasm parameters follow in `x2`..`x7`, and up to
 //! eight floating parameters follow in `d0`..`d7`. Integer results are left in
 //! `x0`.. in declaration order and floating results in `d0`.. in declaration
-//! order. `x27` holds the memory base and `x26` the memory length. `x27` is callee-saved with `x19`..`x25`; `x26` is
+//! order. `x27` holds the memory base, `x26` the memory length and `x24` the
+//! per-instance scalar-global state base. `x27` is callee-saved with `x19`..`x25`; `x26` is
 //! intentionally caller-saved so a callee that grows memory leaves the new
 //! length visible to its caller.
 //!
@@ -35,11 +36,13 @@ pub const RETURN: Gpr = Gpr::X0;
 pub const SCRATCH0: Gpr = Gpr::X16;
 /// Second scratch register.
 pub const SCRATCH1: Gpr = Gpr::X17;
+/// Per-instance scalar-global state base.
+pub const STATE: Gpr = Gpr::X24;
 
 /// Registers the allocator may assign to Wasm values. `x19`..`x25` are
 /// callee-saved and saved by the prologue; `x2`..`x15` are caller-saved and
 /// this backend does not make calls, so they need no save.
-pub const ALLOCATABLE: [Gpr; 21] = [
+pub const ALLOCATABLE: [Gpr; 20] = [
     Gpr::X2,
     Gpr::X3,
     Gpr::X4,
@@ -59,7 +62,6 @@ pub const ALLOCATABLE: [Gpr; 21] = [
     Gpr::X21,
     Gpr::X22,
     Gpr::X23,
-    Gpr::X24,
     Gpr::X25,
 ];
 
@@ -217,6 +219,24 @@ pub fn load_slot(
 ) -> Result<(), EncodeError> {
     debug_assert!(offset < layout.bytes);
     load_at(enc, Gpr::FP, offset, value)
+}
+
+/// Stores a 64-bit value in the per-instance state region.
+pub fn store_state_slot(
+    enc: &mut AArch64Encoder,
+    offset: u32,
+    value: Gpr,
+) -> Result<(), EncodeError> {
+    store_at(enc, STATE, offset, value)
+}
+
+/// Loads a 64-bit value from the per-instance state region.
+pub fn load_state_slot(
+    enc: &mut AArch64Encoder,
+    offset: u32,
+    value: Gpr,
+) -> Result<(), EncodeError> {
+    load_at(enc, STATE, offset, value)
 }
 
 /// Emits the prologue: allocate the frame, save the callee-saved registers,

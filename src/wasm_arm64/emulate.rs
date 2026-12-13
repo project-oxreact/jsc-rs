@@ -18,14 +18,19 @@
 //! fault PC and recovered pre-instruction operands. `call_indirect` resolves
 //! against a bounded caller-provided table with bounds, null and signature
 //! checks before any target effect, selecting imported or defined functions.
-//! Runs also report code size and dispatch counts. It executes no native code,
-//! allocates no executable memory, and is bounded by a step limit.
+//! Scalar globals live in a per-run state region, host imports supply direct
+//! and indirect results, and a mutable function table supports `table.get`,
+//! `table.set`, `table.size` and `table.grow` with a generation checked by the
+//! indirect-call cache. Runs also report code size, table size and dispatch
+//! counts. It executes no native code, allocates no executable memory, and is
+//! bounded by a step limit.
 
 use super::lower::{
-    CallIndirectSite, CallSite, ExitKind, GrowthSite, LoweredFunction, ModulePlan, TrapKind,
+    CallIndirectSite, CallSite, ExitKind, GrowthSite, LoweredFunction, MAX_TABLE_ENTRIES,
+    ModulePlan, SaturatingOp, SaturatingSite, TableEntry, TableOp, TablePlan, TableSite, TrapKind,
     TrapSite, ValueLocation,
 };
-use crate::wasm_module::ValType;
+use crate::wasm_module::{ConstExpr, ValType};
 
 /// Default maximum number of instructions one emulation may execute.
 pub const DEFAULT_STEP_LIMIT: usize = 1_000_000;
@@ -36,6 +41,7 @@ const MIN_STACK_BYTES: usize = 64 * 1024;
 const MAX_STACK_BYTES: usize = 4 * 1024 * 1024;
 /// Bound on recursive Wasm calls in the model.
 const MAX_CALL_DEPTH: usize = 64;
+
 /// Loop backedges required before the model enters OSR.
 pub const OSR_THRESHOLD: u32 = 3;
 
@@ -55,6 +61,7 @@ pub struct ImportedFunction {
     pub result: Option<ValType>,
     pub results: Vec<ValType>,
     pub value: i64,
+    pub values: Vec<i64>,
 }
 
 /// A bounded caller-provided table for checked `call_indirect`.
@@ -64,6 +71,18 @@ pub struct IndirectTable {
     pub entries: Vec<Option<TableFunction>>,
     /// Imported function signatures and results.
     pub imports: Vec<ImportedFunction>,
+    /// Declared maximum size, if any.
+    pub maximum: Option<u32>,
+    /// Mutation generation, used to validate cached indirect calls.
+    pub generation: u64,
+}
+
+/// One validated indirect-call cache entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TableCacheEntry {
+    generation: u64,
+    index: u32,
+    target: Option<TableFunction>,
 }
 
 /// One active Wasm call edge, for a trap report.
@@ -174,6 +193,17 @@ pub struct RecoveredState {
     pub consumed: u32,
 }
 
+/// Why a bounded host import call failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostCallFailureKind {
+    /// No host import exists at the recorded index.
+    Missing,
+    /// The host import signature does not match the call site.
+    Signature,
+    /// The host provided the wrong number of result values.
+    ResultCount,
+}
+
 /// Why emulation stopped without a normal return.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EmuError {
@@ -227,8 +257,13 @@ pub enum EmuError {
         expected: ValType,
         value: i64,
     },
-    /// An imported function cannot supply more than one result in this model.
-    UnsupportedImportedResults { pc: usize, results: usize },
+    /// A bounded host import call failed before any effect.
+    HostCallFailure {
+        pc: usize,
+        wasm_offset: usize,
+        kind: HostCallFailureKind,
+        recovered: RecoveredState,
+    },
     /// The requested export is not a function export.
     MissingExport,
     /// A checked OSR region was left for a non-normal reason.
@@ -250,6 +285,10 @@ pub struct Emulation {
     pub results: Vec<(ValType, i64)>,
     /// Linear-memory length at return, in bytes.
     pub memory_len: usize,
+    /// Function-table length at return.
+    pub table_len: u32,
+    /// Function-table mutation generation at return.
+    pub table_generation: u64,
     /// Entry-function code size, in AArch64 words.
     pub code_size: usize,
     /// Dispatch counters.
@@ -258,6 +297,25 @@ pub struct Emulation {
     pub last_osr_entry: Option<OsrEntry>,
     /// Last checked OSR exit, if any.
     pub last_osr_exit: Option<OsrExit>,
+}
+
+fn table_from_plan(plan: Option<&TablePlan>) -> IndirectTable {
+    let mut table = IndirectTable::default();
+    let Some(plan) = plan else {
+        return table;
+    };
+    table.maximum = plan.maximum;
+    table.entries = plan
+        .entries
+        .iter()
+        .map(|entry| {
+            entry.map(|entry| match entry {
+                TableEntry::Defined(function) => TableFunction::Defined(function),
+                TableEntry::Imported(function) => TableFunction::Imported(function),
+            })
+        })
+        .collect();
+    table
 }
 
 /// Executes `lowered` with `args` (parameters after the memory base/length) and
@@ -295,10 +353,11 @@ pub fn run_with_callees_memory(
     args: &[i64],
     step_limit: usize,
 ) -> Result<Emulation, EmuError> {
+    let table = table_from_plan(lowered.table.as_ref());
     run_with_callees_memory_table(
         lowered,
         callees,
-        &IndirectTable::default(),
+        &table,
         linear,
         initial_len,
         args,
@@ -316,11 +375,12 @@ pub fn run_with_callees_memory_table(
     args: &[i64],
     step_limit: usize,
 ) -> Result<Emulation, EmuError> {
+    let mut table = table.clone();
     run_with_callees_memory_indexed(
         0,
         lowered,
         callees,
-        table,
+        &mut table,
         linear,
         initial_len,
         args,
@@ -333,7 +393,7 @@ fn run_with_callees_memory_indexed(
     entry_index: u32,
     lowered: &LoweredFunction,
     callees: &[LoweredFunction],
-    table: &IndirectTable,
+    table: &mut IndirectTable,
     linear: &mut [u8],
     initial_len: usize,
     args: &[i64],
@@ -357,17 +417,36 @@ fn run_with_callees_memory_indexed(
     if stack_bytes > MAX_STACK_BYTES {
         return Err(EmuError::StackTooLarge);
     }
-    let linear_base = stack_bytes as u64;
+    let state_bytes = lowered
+        .globals
+        .len()
+        .checked_mul(8)
+        .ok_or(EmuError::StackTooLarge)?
+        .next_multiple_of(16);
+    let linear_base = (stack_bytes + state_bytes) as u64;
+    let state_base = stack_bytes as u64;
     let mut linear_len = initial_len as u64;
-    let mut memory = vec![0u8; stack_bytes + linear.len()];
-    memory[stack_bytes..stack_bytes + initial_len].copy_from_slice(&linear[..initial_len]);
+    let mut memory = vec![0u8; stack_bytes + state_bytes + linear.len()];
+    memory[stack_bytes + state_bytes..][..initial_len].copy_from_slice(&linear[..initial_len]);
+    for (index, global) in lowered.globals.iter().enumerate() {
+        let bits = match global.init {
+            ConstExpr::I32(value) => u64::from(value as u32),
+            ConstExpr::I64(value) => value as u64,
+            ConstExpr::F32(value) => u64::from(value),
+            ConstExpr::F64(value) => value,
+            _ => 0,
+        };
+        let offset = stack_bytes + index * 8;
+        memory[offset..offset + 8].copy_from_slice(&bits.to_le_bytes());
+    }
 
     let mut x = [0u64; 31];
     let mut fp = [0u64; 32];
-    let mut sp = linear_base;
+    let mut sp = state_base;
     let mut nzcv = 0u8;
     x[0] = linear_base;
     x[1] = linear_len;
+    x[24] = state_base;
     let mut integer_params = 0usize;
     let mut float_params = 0usize;
     for (&arg, &ty) in args.iter().zip(lowered.params.iter()) {
@@ -394,6 +473,7 @@ fn run_with_callees_memory_indexed(
     let mut last_osr_entry = None;
     let mut last_osr_exit = None;
     let mut call_stack = Vec::new();
+    let mut table_cache = std::collections::BTreeMap::new();
     let outcome = execute_function(
         entry_index,
         lowered,
@@ -417,9 +497,10 @@ fn run_with_callees_memory_indexed(
         &mut last_osr_entry,
         &mut last_osr_exit,
         &mut call_stack,
+        &mut table_cache,
         0,
     );
-    linear.copy_from_slice(&memory[stack_bytes..]);
+    linear.copy_from_slice(&memory[linear_base as usize..]);
     outcome
 }
 
@@ -445,11 +526,12 @@ pub fn run_module_memory(
 ) -> Result<Emulation, EmuError> {
     let index = plan.export_index(export).ok_or(EmuError::MissingExport)?;
     let function = plan.function(index).ok_or(EmuError::MissingExport)?;
+    let mut table = table_from_plan(plan.table.as_ref());
     run_with_callees_memory_indexed(
         index,
         function,
         &plan.functions,
-        &IndirectTable::default(),
+        &mut table,
         linear,
         initial_len,
         args,
@@ -467,13 +549,14 @@ pub fn run_module_memory_table(
     args: &[i64],
     step_limit: usize,
 ) -> Result<Emulation, EmuError> {
+    let mut table = table.clone();
     let index = plan.export_index(export).ok_or(EmuError::MissingExport)?;
     let function = plan.function(index).ok_or(EmuError::MissingExport)?;
     run_with_callees_memory_indexed(
         index,
         function,
         &plan.functions,
-        table,
+        &mut table,
         linear,
         initial_len,
         args,
@@ -502,11 +585,12 @@ pub fn run_module_function_memory(
     step_limit: usize,
 ) -> Result<Emulation, EmuError> {
     let function = plan.function(index).ok_or(EmuError::MissingExport)?;
+    let mut table = table_from_plan(plan.table.as_ref());
     run_with_callees_memory_indexed(
         index,
         function,
         &plan.functions,
-        &IndirectTable::default(),
+        &mut table,
         linear,
         initial_len,
         args,
@@ -525,11 +609,12 @@ pub fn run_module_function_memory_table(
     step_limit: usize,
 ) -> Result<Emulation, EmuError> {
     let function = plan.function(index).ok_or(EmuError::MissingExport)?;
+    let mut table = table.clone();
     run_with_callees_memory_indexed(
         index,
         function,
         &plan.functions,
-        table,
+        &mut table,
         linear,
         initial_len,
         args,
@@ -573,7 +658,7 @@ fn execute_function(
     function_index: u32,
     lowered: &LoweredFunction,
     callees: &[LoweredFunction],
-    table: &IndirectTable,
+    table: &mut IndirectTable,
     x: &mut [u64; 31],
     fp: &mut [u64; 32],
     sp: &mut u64,
@@ -590,6 +675,7 @@ fn execute_function(
     last_osr_entry: &mut Option<OsrEntry>,
     last_osr_exit: &mut Option<OsrExit>,
     call_stack: &mut Vec<CallFrame>,
+    table_cache: &mut std::collections::BTreeMap<(u32, usize), TableCacheEntry>,
     depth: usize,
 ) -> Result<Emulation, EmuError> {
     let mut pc = 0usize;
@@ -730,6 +816,8 @@ fn execute_function(
             &lowered.traps,
             &lowered.calls,
             &lowered.call_indirects,
+            &lowered.saturations,
+            &lowered.tables,
             &lowered.growths,
             call_stack,
         ) {
@@ -901,6 +989,51 @@ fn execute_function(
                 let callee = call_site.callee as usize;
                 let arguments = call_site.arguments;
                 let wasm_offset = call_site.wasm_offset;
+                if let Some(imported_index) = call_site.imported {
+                    let kind = match table.imports.get(imported_index as usize) {
+                        None => Some(HostCallFailureKind::Missing),
+                        Some(imported)
+                            if imported.params != call_site.params
+                                || imported.results != call_site.results =>
+                        {
+                            Some(HostCallFailureKind::Signature)
+                        }
+                        Some(imported) => {
+                            if write_host_results(imported, &call_site.results, x, fp) {
+                                None
+                            } else {
+                                Some(HostCallFailureKind::ResultCount)
+                            }
+                        }
+                    };
+                    if let Some(kind) = kind {
+                        let recovered = recover_with_map(
+                            lowered,
+                            function_index,
+                            entry,
+                            entry_index,
+                            callees,
+                            call_stack,
+                            x,
+                            fp,
+                            *sp,
+                            memory,
+                            linear_base,
+                            &call_site.stack_map,
+                            wasm_offset,
+                        );
+                        return Err(EmuError::HostCallFailure {
+                            pc,
+                            wasm_offset,
+                            kind,
+                            recovered,
+                        });
+                    }
+                    *calls += 1;
+                    dispatch.calls += 1;
+                    pc += 4;
+                    continue;
+                }
                 if depth >= MAX_CALL_DEPTH {
                     if let Some(state) = osr_stack.last() {
                         let recovered = recover_without_operands(
@@ -1015,6 +1148,7 @@ fn execute_function(
                     last_osr_entry,
                     last_osr_exit,
                     call_stack,
+                    table_cache,
                     depth + 1,
                 );
                 if let Err(error) = outcome {
@@ -1140,12 +1274,32 @@ fn execute_function(
                 call_stack.pop();
                 pc += 4;
             }
-            Step::CallIndirect { site } => {
-                let site = &lowered.call_indirects[site];
+            Step::CallIndirect { site: site_index } => {
+                let site = &lowered.call_indirects[site_index];
                 let index = x[0] as u32 as usize;
+                let key = (function_index, site_index);
+                let target = if index >= table.entries.len() {
+                    None
+                } else if let Some(cached) = table_cache.get(&key).copied()
+                    && cached.generation == table.generation
+                    && cached.index == index as u32
+                {
+                    cached.target
+                } else {
+                    let target = table.entries[index];
+                    table_cache.insert(
+                        key,
+                        TableCacheEntry {
+                            generation: table.generation,
+                            index: index as u32,
+                            target,
+                        },
+                    );
+                    target
+                };
                 let failure = if index >= table.entries.len() {
                     Some(TrapKind::OutOfBoundsCallIndirect)
-                } else if let Some(target) = table.entries[index] {
+                } else if let Some(target) = target {
                     match target {
                         TableFunction::Defined(callee) => {
                             let callee_function = callees.get(callee as usize);
@@ -1206,32 +1360,42 @@ fn execute_function(
                         recovered,
                     });
                 }
-                match table.entries[index].expect("checked above") {
+                match target.expect("checked above") {
                     TableFunction::Imported(import) => {
                         let imported = &table.imports[import as usize];
-                        *calls += 1;
-                        dispatch.calls += 1;
-                        if site.results.len() > 1 {
-                            return Err(EmuError::UnsupportedImportedResults {
+                        let kind =
+                            if imported.params != site.params || imported.results != site.results {
+                                Some(HostCallFailureKind::Signature)
+                            } else if !write_host_results(imported, &site.results, x, fp) {
+                                Some(HostCallFailureKind::ResultCount)
+                            } else {
+                                None
+                            };
+                        if let Some(kind) = kind {
+                            let recovered = recover_with_map(
+                                lowered,
+                                function_index,
+                                entry,
+                                entry_index,
+                                callees,
+                                call_stack,
+                                x,
+                                fp,
+                                *sp,
+                                memory,
+                                linear_base,
+                                &site.stack_map,
+                                site.wasm_offset,
+                            );
+                            return Err(EmuError::HostCallFailure {
                                 pc,
-                                results: site.results.len(),
+                                wasm_offset: site.wasm_offset,
+                                kind,
+                                recovered,
                             });
                         }
-                        match site.results.first() {
-                            Some(ValType::I32) => {
-                                x[0] = u64::from(imported.value as u32);
-                            }
-                            Some(ValType::F32) => {
-                                fp[0] = u64::from(imported.value as u32);
-                            }
-                            Some(ValType::F64) => {
-                                fp[0] = imported.value as u64;
-                            }
-                            Some(ValType::I64) | None => {
-                                x[0] = imported.value as u64;
-                            }
-                            _ => {}
-                        }
+                        *calls += 1;
+                        dispatch.calls += 1;
                         pc += 4;
                     }
                     TableFunction::Defined(callee) => {
@@ -1280,6 +1444,7 @@ fn execute_function(
                             last_osr_entry,
                             last_osr_exit,
                             call_stack,
+                            table_cache,
                             depth + 1,
                         );
                         if let Err(error) = outcome {
@@ -1407,6 +1572,110 @@ fn execute_function(
                     }
                 }
             }
+            Step::Table { site } => {
+                let site = &lowered.tables[site];
+                let index_address =
+                    sp.saturating_add(u64::from(lowered.layout.stack_offset(site.index_slot)));
+                let index = read_u64(memory, index_address).unwrap_or(0) as u32;
+                let value_address =
+                    sp.saturating_add(u64::from(lowered.layout.stack_offset(site.value_slot)));
+                let raw_value = read_u64(memory, value_address).unwrap_or(0);
+                let out_of_bounds = || {
+                    let recovered = recover_with_map(
+                        lowered,
+                        function_index,
+                        entry,
+                        entry_index,
+                        callees,
+                        call_stack,
+                        x,
+                        fp,
+                        *sp,
+                        memory,
+                        linear_base,
+                        &site.stack_map,
+                        site.wasm_offset,
+                    );
+                    EmuError::Trap {
+                        pc,
+                        wasm_offset: site.wasm_offset,
+                        kind: TrapKind::OutOfBoundsTable,
+                        call_stack: call_stack.to_vec(),
+                        fuel: *steps,
+                        recovered,
+                    }
+                };
+                match site.op {
+                    TableOp::Get => {
+                        let Some(entry) = table.entries.get(index as usize) else {
+                            return Err(out_of_bounds());
+                        };
+                        x[0] = encode_table_ref(*entry);
+                    }
+                    TableOp::Set => {
+                        if index as usize >= table.entries.len() {
+                            return Err(out_of_bounds());
+                        }
+                        table.entries[index as usize] = decode_table_ref(raw_value);
+                        table.generation = table.generation.wrapping_add(1);
+                    }
+                    TableOp::Size => {
+                        x[0] = u64::from(table.entries.len() as u32);
+                    }
+                    TableOp::Grow => {
+                        let delta = read_u64(memory, index_address).unwrap_or(0) as u32;
+                        let maximum = table
+                            .maximum
+                            .map_or(MAX_TABLE_ENTRIES, |maximum| maximum.min(MAX_TABLE_ENTRIES));
+                        let old_len = table.entries.len() as u32;
+                        let Some(new_len) = old_len.checked_add(delta) else {
+                            x[0] = u64::from(u32::MAX);
+                            pc += 4;
+                            continue;
+                        };
+                        if new_len > maximum {
+                            x[0] = u64::from(u32::MAX);
+                            pc += 4;
+                            continue;
+                        }
+                        let fill = decode_table_ref(raw_value);
+                        if delta != 0 {
+                            table.entries.resize(new_len as usize, fill);
+                            table.generation = table.generation.wrapping_add(1);
+                        }
+                        x[0] = u64::from(old_len);
+                    }
+                }
+                pc += 4;
+            }
+            Step::Saturating { site } => {
+                let site = &lowered.saturations[site];
+                let address =
+                    sp.saturating_add(u64::from(lowered.layout.stack_offset(site.source_slot)));
+                let raw = read_u64(memory, address).ok_or(EmuError::OutOfBounds {
+                    pc,
+                    address,
+                    size: 8,
+                })?;
+                let value = match site.op {
+                    SaturatingOp::I32F32S => {
+                        u64::from(trunc_sat_i32_s(f64::from(f32::from_bits(raw as u32))) as u32)
+                    }
+                    SaturatingOp::I32F32U => {
+                        u64::from(trunc_sat_i32_u(f64::from(f32::from_bits(raw as u32))))
+                    }
+                    SaturatingOp::I32F64S => u64::from(trunc_sat_i32_s(f64::from_bits(raw)) as u32),
+                    SaturatingOp::I32F64U => u64::from(trunc_sat_i32_u(f64::from_bits(raw))),
+                    SaturatingOp::I64F32S => {
+                        trunc_sat_i64_s(f64::from(f32::from_bits(raw as u32))) as u64
+                    }
+                    SaturatingOp::I64F32U => trunc_sat_i64_u(f64::from(f32::from_bits(raw as u32))),
+                    SaturatingOp::I64F64S => trunc_sat_i64_s(f64::from_bits(raw)) as u64,
+                    SaturatingOp::I64F64U => trunc_sat_i64_u(f64::from_bits(raw)),
+                };
+                x[0] = value;
+                pc += 4;
+            }
             Step::Grow => {
                 let delta = x[0] as u32 as u64;
                 let old_pages = *linear_len / 65536;
@@ -1504,6 +1773,8 @@ fn execute_function(
                     steps: *steps,
                     calls: *calls,
                     memory_len: *linear_len as usize,
+                    table_len: table.entries.len() as u32,
+                    table_generation: table.generation,
                     code_size: lowered.code_words(),
                     dispatch: DispatchCounts {
                         instructions: *steps,
@@ -1869,6 +2140,8 @@ enum Step {
     Branch(i64),
     Call { site: usize },
     CallIndirect { site: usize },
+    Saturating { site: usize },
+    Table { site: usize },
     Grow,
     Return,
 }
@@ -1888,6 +2161,8 @@ fn execute(
     traps: &[TrapSite],
     calls: &[CallSite],
     call_indirects: &[CallIndirectSite],
+    saturations: &[SaturatingSite],
+    tables: &[TableSite],
     growths: &[GrowthSite],
     call_stack: &[CallFrame],
 ) -> Result<Step, EmuError> {
@@ -1928,6 +2203,12 @@ fn execute(
             }
             if growths.iter().any(|site| site.offset == pc) {
                 return Ok(Step::Grow);
+            }
+            if let Some(site) = saturations.iter().position(|site| site.offset == pc) {
+                return Ok(Step::Saturating { site });
+            }
+            if let Some(site) = tables.iter().position(|site| site.offset == pc) {
+                return Ok(Step::Table { site });
             }
             if let Some(site) = calls.iter().position(|site| site.offset == pc) {
                 return Ok(Step::Call { site });
@@ -2354,6 +2635,115 @@ fn access(
     Ok(())
 }
 
+fn encode_table_ref(entry: Option<TableFunction>) -> u64 {
+    match entry {
+        None => 0,
+        Some(TableFunction::Defined(function)) => 0x4000_0000 | u64::from(function + 1),
+        Some(TableFunction::Imported(function)) => 0x8000_0000 | u64::from(function + 1),
+    }
+}
+
+fn decode_table_ref(value: u64) -> Option<TableFunction> {
+    let value = value as u32;
+    if value == 0 {
+        return None;
+    }
+    if value & 0x8000_0000 != 0 {
+        Some(TableFunction::Imported((value & 0x3fff_ffff) - 1))
+    } else {
+        Some(TableFunction::Defined((value & 0x3fff_ffff) - 1))
+    }
+}
+
+fn write_host_results(
+    imported: &ImportedFunction,
+    results: &[ValType],
+    x: &mut [u64; 31],
+    fp: &mut [u64; 32],
+) -> bool {
+    let supplied = if imported.values.is_empty() {
+        usize::from(!results.is_empty())
+    } else {
+        imported.values.len()
+    };
+    if supplied != results.len() {
+        return false;
+    }
+    let mut integers = 0usize;
+    let mut floats = 0usize;
+    for (index, &ty) in results.iter().enumerate() {
+        let value = imported
+            .values
+            .get(index)
+            .copied()
+            .unwrap_or(imported.value);
+        match ty {
+            ValType::I32 => {
+                x[integers] = u64::from(value as u32);
+                integers += 1;
+            }
+            ValType::I64 => {
+                x[integers] = value as u64;
+                integers += 1;
+            }
+            ValType::F32 => {
+                fp[floats] = u64::from(value as u32);
+                floats += 1;
+            }
+            ValType::F64 => {
+                fp[floats] = value as u64;
+                floats += 1;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn trunc_sat_i32_s(value: f64) -> i32 {
+    if value.is_nan() {
+        0
+    } else if value <= -2_147_483_648.0 {
+        i32::MIN
+    } else if value >= 2_147_483_648.0 {
+        i32::MAX
+    } else {
+        value as i32
+    }
+}
+
+fn trunc_sat_i32_u(value: f64) -> u32 {
+    if value.is_nan() || value <= 0.0 {
+        0
+    } else if value >= 4_294_967_296.0 {
+        u32::MAX
+    } else {
+        value as u32
+    }
+}
+
+fn trunc_sat_i64_s(value: f64) -> i64 {
+    if value.is_nan() {
+        0
+    } else if value <= -9_223_372_036_854_775_808.0 {
+        i64::MIN
+    } else if value >= 9_223_372_036_854_775_808.0 {
+        i64::MAX
+    } else {
+        value as i64
+    }
+}
+
+fn trunc_sat_i64_u(value: f64) -> u64 {
+    if value.is_nan() || value <= 0.0 {
+        0
+    } else if value >= 18_446_744_073_709_551_616.0 {
+        u64::MAX
+    } else {
+        value as u64
+    }
+}
+
 fn checked_access(
     pc: usize,
     address: u64,
@@ -2363,6 +2753,7 @@ fn checked_access(
     linear_len: u64,
 ) -> Result<usize, EmuError> {
     let linear_end = linear_base.saturating_add(linear_len);
+    debug_assert!(stack_bytes as u64 <= linear_base);
     let valid = if address >= linear_base {
         address
             .checked_add(bytes)
@@ -2370,7 +2761,7 @@ fn checked_access(
     } else {
         address
             .checked_add(bytes)
-            .is_some_and(|end| end <= stack_bytes as u64)
+            .is_some_and(|end| end <= linear_base)
     };
     if !valid {
         return Err(EmuError::OutOfBounds {
