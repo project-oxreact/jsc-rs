@@ -161,6 +161,7 @@ enum Age {
 
 struct Cell<T> {
     age: Age,
+    roots: usize,
     value: T,
     cost: usize,
 }
@@ -396,6 +397,11 @@ impl Default for Config {
 /// What one collection did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Collection {
+    /// Root seeds submitted for marking. Eden submits each rooted young
+    /// cell once. Full uses the independent root registration table.
+    pub root_seeds: usize,
+    /// Live weak registrations tested for clearing.
+    pub weak_checks: usize,
     /// Payload trace calls (includes old owners rescanned in Eden).
     pub traced_cells: usize,
     /// Distinct old owners dirtied since the previous collection and
@@ -474,6 +480,8 @@ pub struct Heap<T: Trace> {
     conservative: Vec<u32>,
     roots: Slab<Handle>,
     weaks: Slab<WeakState>,
+    // Weak handles never retarget. Remove released slots before reuse.
+    young_weaks: std::collections::BTreeSet<u32>,
     // u32 slots times usize per slot fits in u128, even when the public
     // byte counts saturate. Removing a large cell must undo saturation.
     live_bytes: u128,
@@ -509,6 +517,7 @@ impl<T: Trace> Heap<T> {
             conservative: Vec::new(),
             roots: Slab::new(),
             weaks: Slab::new(),
+            young_weaks: Default::default(),
             live_bytes: 0,
             pending_cost: None,
             costs: Costs::default(),
@@ -533,6 +542,7 @@ impl<T: Trace> Heap<T> {
             value,
             cost,
             age: Age::Young,
+            roots: 0,
         })?;
         self.young.push(index);
         self.marks.resize(self.cells.entries.len(), 0);
@@ -611,6 +621,11 @@ impl<T: Trace> Heap<T> {
     pub fn add_root(&mut self, handle: Handle) -> Result<RootId, HeapError> {
         self.cell(handle.0)?;
         let (index, generation) = self.roots.insert(handle)?;
+        self.cells.entries[handle.index() as usize]
+            .value
+            .as_mut()
+            .unwrap()
+            .roots += 1;
         Ok(RootId(Key {
             heap: self.id,
             index,
@@ -629,15 +644,23 @@ impl<T: Trace> Heap<T> {
 
     /// Releases a root. A second release, or one with a stale id, is an error.
     pub fn remove_root(&mut self, root: RootId) -> Result<(), HeapError> {
-        self.root_target(root)?;
+        let target = self.root_target(root)?;
+        self.cells.entries[target.index() as usize]
+            .value
+            .as_mut()
+            .unwrap()
+            .roots -= 1;
         self.roots.remove(root.0.index, root.0.generation);
         Ok(())
     }
 
     /// Registers a weak handle. It does not keep the cell alive.
     pub fn new_weak(&mut self, handle: Handle) -> Result<WeakId, HeapError> {
-        self.cell(handle.0)?;
+        let young = self.cell(handle.0)?.age == Age::Young;
         let (index, generation) = self.weaks.insert(WeakState::Live(handle))?;
+        if young {
+            self.young_weaks.insert(index);
+        }
         Ok(WeakId(Key {
             heap: self.id,
             index,
@@ -658,6 +681,7 @@ impl<T: Trace> Heap<T> {
     /// Releases a weak handle, live or dead.
     pub fn release_weak(&mut self, weak: WeakId) -> Result<(), HeapError> {
         self.weak_get(weak)?;
+        self.young_weaks.remove(&weak.0.index);
         self.weaks.remove(weak.0.index, weak.0.generation);
         Ok(())
     }
@@ -715,8 +739,22 @@ impl<T: Trace> Heap<T> {
             stale_edges: 0,
             ephemeron_marks: 0,
         };
-        for (_, _, &root) in self.roots.iter() {
-            tracer.visit(root);
+        match scope {
+            CollectionScope::Full => {
+                report.root_seeds = self.roots.len;
+                for (_, _, &root) in self.roots.iter() {
+                    tracer.visit(root);
+                }
+            }
+            CollectionScope::Eden => {
+                for &index in &self.young {
+                    let entry = &self.cells.entries[index as usize];
+                    if entry.value.as_ref().unwrap().roots != 0 {
+                        report.root_seeds += 1;
+                        tracer.visit_slot(index, entry.generation);
+                    }
+                }
+            }
         }
         let cells = tracer.cells;
         let mut invalid = std::collections::HashSet::new();
@@ -744,15 +782,28 @@ impl<T: Trace> Heap<T> {
 
         // Weak processing, after marking has reached its fixpoint.
         let marks = &self.marks;
-        let mut weaks_cleared = 0;
-        for (_, _, weak) in self.weaks.iter_mut() {
-            if let WeakState::Live(target) = weak
-                && marks[target.0.index as usize] != target.0.generation
-            {
-                *weak = WeakState::Dead;
-                weaks_cleared += 1;
+        let mut check = |weak: &mut WeakState| {
+            if let WeakState::Live(target) = weak {
+                report.weak_checks += 1;
+                if marks[target.0.index as usize] != target.0.generation {
+                    *weak = WeakState::Dead;
+                    report.weaks_cleared += 1;
+                }
+            }
+        };
+        match scope {
+            CollectionScope::Full => {
+                for (_, _, weak) in self.weaks.iter_mut() {
+                    check(weak);
+                }
+            }
+            CollectionScope::Eden => {
+                for &index in &self.young_weaks {
+                    check(self.weaks.entries[index as usize].value.as_mut().unwrap());
+                }
             }
         }
+        self.young_weaks.clear();
 
         let live = Liveness {
             heap: self.id,
@@ -762,9 +813,9 @@ impl<T: Trace> Heap<T> {
         // payloads. A survivor that acquired a shared edge provider must
         // join the conservative list even if it was previously clean.
         let mut freed = 0u128;
-        let mut prune = |index: u32, cell: &mut Cell<T>, fallback: &mut Vec<u32>| {
+        let mut prune = |index: u32, cell: &mut Cell<T>| {
             if marks[index as usize] == 0 {
-                return;
+                return false;
             }
             report.promoted_cells += usize::from(cell.age == Age::Young);
             cell.value.prune(&live);
@@ -772,15 +823,17 @@ impl<T: Trace> Heap<T> {
             cell.age = if cell.value.can_skip_eden() && !invalid.contains(&index) {
                 Age::Clean
             } else {
-                fallback.push(index);
                 Age::Conservative
             };
+            cell.age == Age::Conservative
         };
         match scope {
             CollectionScope::Full => {
                 self.conservative.clear();
                 for (index, _, cell) in self.cells.iter_mut() {
-                    prune(index, cell, &mut self.conservative);
+                    if prune(index, cell) {
+                        self.conservative.push(index);
+                    }
                 }
                 self.cells.retain(|index, cell| {
                     if marks[index as usize] == 0 {
@@ -791,12 +844,18 @@ impl<T: Trace> Heap<T> {
                 });
             }
             CollectionScope::Eden => {
-                let fallback = std::mem::take(&mut self.conservative);
-                for &index in self.young.iter().chain(&self.remembered).chain(&fallback) {
+                self.conservative.retain(|&index| {
+                    prune(
+                        index,
+                        self.cells.entries[index as usize].value.as_mut().unwrap(),
+                    )
+                });
+                for &index in self.young.iter().chain(&self.remembered) {
                     let cell = self.cells.entries[index as usize].value.as_mut().unwrap();
-                    prune(index, cell, &mut self.conservative);
+                    if prune(index, cell) {
+                        self.conservative.push(index);
+                    }
                 }
-
                 for &index in &self.young {
                     if marks[index as usize] == 0 {
                         freed += self.cells.take(index).unwrap().cost as u128;
@@ -826,7 +885,6 @@ impl<T: Trace> Heap<T> {
             freed_bytes: bytes(freed),
             live_cells: self.cells.len,
             live_bytes: bytes(self.live_bytes),
-            weaks_cleared,
             ephemeron_marks,
             stale_edges,
             ..report
@@ -945,12 +1003,30 @@ impl<T: Trace> Heap<T> {
         if !self.roots.iter().all(|(_, _, h)| valid(h)) {
             return Err("a root names a dead cell");
         }
+        let mut counts = vec![0usize; self.marks.len()];
+        for (_, _, target) in self.roots.iter() {
+            counts[target.index() as usize] += 1;
+        }
+        if self
+            .cells
+            .iter()
+            .any(|(i, _, c)| c.roots != counts[i as usize])
+        {
+            return Err("root counts disagree with registrations");
+        }
         let weak_ok = self.weaks.iter().all(|(_, _, w)| match w {
             WeakState::Live(h) => valid(h),
             WeakState::Dead => true,
         });
         if !weak_ok {
             return Err("a live weak handle names a dead cell");
+        }
+        let young_weaks = self.weaks.iter().filter_map(|(index, _, weak)| match weak {
+            WeakState::Live(h) if ages[h.index() as usize] == Age::Young => Some(index),
+            _ => None,
+        });
+        if !young_weaks.eq(self.young_weaks.iter().copied()) {
+            return Err("young weak registration mismatch");
         }
         Ok(())
     }

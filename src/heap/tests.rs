@@ -454,6 +454,7 @@ fn verify_detects_corruption() {
         "the weak handle still points at the dead cell"
     );
     heap.weaks.remove(weak.0.index, weak.0.generation);
+    heap.young_weaks.clear();
     heap.verify().unwrap();
 }
 
@@ -939,4 +940,41 @@ fn generated_mutations_match_full_trace_with_old_roots() {
             live.retain(|h| heaps[0].contains(h[0]));
         }
     }
+}
+
+#[test]
+fn eden_visits_only_young_roots_and_weak_tickets_even_after_reuse() {
+    let mut heap = TestHeap::new();
+    let old = node(&mut heap, 1);
+    let pinned = heap.add_root(old).unwrap();
+    let old_weak = heap.new_weak(old).unwrap();
+    heap.collect();
+    let young = node(&mut heap, 2);
+    let dead = node(&mut heap, 3);
+    let released = heap.new_weak(dead).unwrap();
+    heap.release_weak(released).unwrap();
+    let reused = heap.new_weak(old).unwrap();
+    assert_eq!(heap.release_weak(released), Err(HeapError::StaleWeak));
+    let w = heap.new_weak(dead).unwrap();
+    let kept = heap.new_weak(young).unwrap();
+    let first = heap.add_root(young).unwrap();
+    let second = heap.add_root(young).unwrap();
+    heap.remove_root(first).unwrap();
+    let third = heap.add_root(young).unwrap();
+    assert_eq!(heap.remove_root(first), Err(HeapError::StaleRoot));
+    heap.verify().unwrap();
+    let r = heap.collect_eden();
+    assert_eq!((r.root_seeds, r.weak_checks, r.weaks_cleared), (1, 2, 1));
+    assert_eq!(heap.weak_get(w), Ok(None));
+    assert_eq!(heap.weak_get(kept), Ok(Some(young)));
+    assert_eq!(heap.weak_get(reused), Ok(Some(old)));
+    let r = heap.collect_eden();
+    assert_eq!((r.root_seeds, r.weak_checks, r.traced_cells), (0, 0, 0));
+    for id in [second, third, pinned] {
+        heap.remove_root(id).unwrap();
+    }
+    let full = heap.collect();
+    assert_eq!((full.weak_checks, full.weaks_cleared), (3, 3));
+    assert_eq!(heap.weak_get(old_weak), Ok(None));
+    heap.verify().unwrap();
 }
