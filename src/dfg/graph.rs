@@ -8,7 +8,7 @@
 
 //! Minimal straight-line DFG graph built from interpreter bytecode.
 //!
-//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`), non-strict equality (`op_eq`/`op_neq`), `op_to_number`, `op_typeof`, `op_to_numeric`, `op_to_string`, `op_to_primitive`/`op_to_property_key`, and `op_ret` are supported,
+//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`), non-strict equality (`op_eq`/`op_neq`), `op_to_number`, `op_typeof`, `op_to_numeric`, `op_to_string`, `op_to_primitive`/`op_to_property_key`, `op_is_empty`/`op_is_callable`, and `op_ret` are supported,
 //! which covers a function body of moves, arithmetic over arguments/constants
 //! and a single return value. Everything else is a structured
 //! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
@@ -77,6 +77,8 @@ pub const OP_TO_NUMERIC: u8 = 192;
 pub const OP_TO_STRING: u8 = 172;
 pub const OP_TO_PRIMITIVE: u8 = 109;
 pub const OP_TO_PROPERTY_KEY: u8 = 110;
+pub const OP_IS_EMPTY: u8 = 173;
+pub const OP_IS_CALLABLE: u8 = 181;
 pub const OP_RET: u8 = 107;
 
 /// Whether the node is `op_eq` (CompareEq) or `op_neq` (LogicalNot of it).
@@ -95,6 +97,15 @@ pub enum RelOp {
     Less,
     /// `op_lesseq` -> `CompareLessEq`.
     LessEq,
+}
+
+/// Which boolean predicate bytecode produced the node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IsPred {
+    /// `op_is_empty` -> `IsEmpty`.
+    IsEmpty,
+    /// `op_is_callable` -> `IsCallable`.
+    IsCallable,
 }
 
 /// Which conversion bytecode produced a `ToPrimitive`-family node.
@@ -218,6 +229,10 @@ pub enum NodeKind {
     /// through, of an object is SpecPrimitive; ToPropertyKey is always
     /// SpecString|SpecSymbol.
     ToPrimitive(ConvKind),
+    /// `IsEmpty` (op_is_empty) / `IsCallable` (op_is_callable); both
+    /// `NodeResultBoolean` — pure predicates on the operand, so the
+    /// prediction is always `SpecBoolean`.
+    Pred(IsPred),
     /// Terminal `Return` (`DFGNodeType.h` `Return`).
     Return,
 }
@@ -260,6 +275,7 @@ pub enum Prediction {
     ToNumeric(AddResultPrediction),
     ToString(AddResultPrediction),
     ToPrimitive(AddResultPrediction),
+    Pred(AddResultPrediction),
 }
 
 /// The built graph: nodes in creation order plus the definition map
@@ -1382,6 +1398,51 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     kind: NodeKind::ToPrimitive(kind),
                     origin: CodeOrigin::new(offset),
                     children: vec![src_node],
+                    def: Some(dst_reg),
+                    prediction: Some(prediction),
+                });
+            }
+            OP_IS_EMPTY | OP_IS_CALLABLE => {
+                // dst, operand — no profile operands. IsEmpty / IsCallable are
+                // NodeResultBoolean: pure predicates on the operand, so the
+                // prediction is always SpecBoolean.
+                let pred = if id == OP_IS_EMPTY {
+                    IsPred::IsEmpty
+                } else {
+                    IsPred::IsCallable
+                };
+                let mut operands = inst.operands();
+                let mismatch = || GraphError::SchemaMismatch {
+                    offset,
+                    opcode: inst.opcode(),
+                };
+                let Value::Register(dst) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(operand) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                if operands.next().is_some() {
+                    return Err(mismatch());
+                }
+                let operand_reg =
+                    VirtualRegister::from_offset(operand).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let operand_node = builder.get(offset, operand_reg)?;
+                let prediction = Prediction::Pred(AddResultPrediction {
+                    kind: ResultKind::Boolean,
+                    arith_mode: ArithMode::NotSet,
+                    result: SpeculatedType::from_bits(SpeculatedType::BOOLEAN),
+                    flags: super::NodeFlags::empty(),
+                    operand_speculation: AddOperandSpeculation::DontSpeculateInt32,
+                });
+                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
+                builder.push(Node {
+                    kind: NodeKind::Pred(pred),
+                    origin: CodeOrigin::new(offset),
+                    children: vec![operand_node],
                     def: Some(dst_reg),
                     prediction: Some(prediction),
                 });

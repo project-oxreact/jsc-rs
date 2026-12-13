@@ -2023,3 +2023,123 @@ fn compiler_emits_op_to_property_key() {
         "compiler emitted op_to_property_key with dst,src shape"
     );
 }
+
+#[test]
+fn graph_is_empty_and_is_callable_are_boolean_predicates() {
+    use jsc_rs::bytecode::{Value, Width, decode_at};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::{IsPred, build_graph};
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    for (name, pred) in [
+        ("op_is_empty", IsPred::IsEmpty),
+        ("op_is_callable", IsPred::IsCallable),
+    ] {
+        let enter = encode(opcode_id("op_enter").unwrap(), &[], Width::Narrow).unwrap();
+        let mov = encode(
+            opcode_id("op_mov").unwrap(),
+            &[Value::Register(-2), Value::Register(6)],
+            Width::Narrow,
+        )
+        .unwrap();
+        let p_start = enter.len() + mov.len();
+        let p = encode(
+            opcode_id(name).unwrap(),
+            &[Value::Register(-3), Value::Register(-2)],
+            Width::Narrow,
+        )
+        .unwrap();
+        let ret = encode(
+            opcode_id("op_ret").unwrap(),
+            &[Value::Register(-3)],
+            Width::Narrow,
+        )
+        .unwrap();
+        let code = Bytecode {
+            bytes: [enter, mov, p, ret].concat(),
+            out_of_line: Default::default(),
+            metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+        };
+        let block = BlockView::new(&code, &[], 4, 0, &[]);
+        let graph = build_graph(&block).unwrap();
+        let idx = graph
+            .nodes
+            .iter()
+            .position(|n| matches!(n.kind, NodeKind::Pred(k) if k == pred))
+            .expect("predicate node");
+        let node = &graph.nodes[idx];
+        assert_eq!(node.children.len(), 1, "{name}");
+        assert_eq!(graph.nodes[graph.return_node].children[0], idx, "{name}");
+        assert!(graph.uses_of(idx).contains(&graph.return_node), "{name}");
+        let inst = decode_at(&code.bytes, p_start).unwrap();
+        assert_eq!(inst.opcode().name, name);
+        assert_eq!(inst.operands().count(), 2, "schema: dst, operand");
+        assert_eq!(node.origin.offset, p_start);
+        let Prediction::Pred(p) = node.prediction.unwrap() else {
+            panic!("predicate prediction")
+        };
+        // IsEmpty / IsCallable are NodeResultBoolean: always SpecBoolean.
+        assert_eq!(p.kind, ResultKind::Boolean, "{name}");
+        assert_eq!(p.result.bits(), SpeculatedType::BOOLEAN, "{name}");
+    }
+}
+
+#[test]
+fn graph_is_callable_rejects_undefined_operand() {
+    use jsc_rs::bytecode::{Value, Width};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    let p = encode(
+        opcode_id("op_is_callable").unwrap(),
+        &[Value::Register(-3), Value::Register(-9)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ret = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(-3)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = Bytecode {
+        bytes: [p, ret].concat(),
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 4, 0, &[]);
+    let err = build_graph(&block).unwrap_err();
+    assert!(
+        matches!(err, GraphError::UndefinedRegister { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn compiler_emits_op_is_callable() {
+    use jsc_rs::bytecode::instructions;
+    // ToPrimitive callable checks emit op_is_callable (conversion_test in
+    // compiler/enumeration.rs). Scan all streams.
+    let program = script("function f(it){ for (const x of it) return x } f([1])");
+    let streams: Vec<_> = std::iter::once(program.bytecode().bytes.clone())
+        .chain(
+            program
+                .function_arithmetic_profiles()
+                .map(|(c, _)| c.bytes.clone()),
+        )
+        .collect();
+    let found = streams
+        .iter()
+        .flat_map(|bytes| instructions(bytes))
+        .any(|item| {
+            let inst = item.unwrap();
+            if inst.opcode().name == "op_is_callable" {
+                assert_eq!(inst.operands().count(), 2);
+                return true;
+            }
+            false
+        });
+    assert!(
+        found,
+        "compiler emitted op_is_callable with dst,operand shape"
+    );
+}
