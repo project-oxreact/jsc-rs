@@ -114,6 +114,10 @@ Ordinary functions can act as constructors. `new` creates an object using
 the function's current `prototype` and exposes the constructor through
 `new.target`. Returning an object replaces the new instance. Returning a
 primitive keeps it. `instanceof` checks the prototype chain.
+[`Function.prototype.bind`](tests/bound_functions.rs) saves a receiver and
+leading arguments. Construction through a bound function uses the new
+instance as the receiver. Some native constructors still reject a
+different new target.
 
 Class declarations and expressions support explicit and default constructors,
 instance and static methods, accessors, public fields and inheritance between
@@ -127,11 +131,20 @@ reads, writes and brand checks with `#field in object`. Each evaluation of
 a class creates distinct private names. Private methods and accessors
 check the receiver before running. Classes can also extend
 [`Number`, `Boolean` and `String`](tests/boxed_subclasses.rs),
-[`Promise`](tests/promises.rs), [`Array`](tests/array_subclasses.rs) and
-[`Map` and `Set`](tests/collection_subclasses.rs).
+[`Promise`](tests/promises.rs), [`Array`](tests/array_subclasses.rs),
+[`Map` and `Set`](tests/collection_subclasses.rs),
+[typed arrays](tests/typed_subclasses.rs), [`Date`](tests/date_vm.rs)
+and [`Error`](tests/error_subclasses.rs).
 An array subclass can override `Symbol.species` to choose the constructor
 that `slice`, `map`, `filter`, `splice` and `concat` use for their results.
 Other native bases remain limited.
+
+Constructing an error captures a bounded script stack. Each realm has its
+own `Error.stackTraceLimit` and `Error.captureStackTrace`. Source locations
+and stacks for exceptions raised by the VM remain incomplete.
+[`Date`](tests/date_vm/intrinsics.rs) supports UTC operations, parsing,
+subclasses and custom conversion hooks. Local time zones require
+`system-icu`.
 
 Direct [`eval`](tests/eval.rs) can read and update the caller's bindings,
 create closures and introduce non-strict `var` and function declarations.
@@ -219,6 +232,8 @@ through typed arrays and `DataView`. A buffer transfer detaches the
 original buffer and its views. `Uint8Array` supports `fromHex`, `toHex`
 and `setFromHex`. It can encode bytes with [`toBase64`](tests/uint8_base64.rs)
 and decode strings with [`fromBase64`](tests/uint8_from_base64.rs).
+[`setFromBase64`](tests/uint8_set_from_base64.rs) decodes into an existing
+view and reports the number of input characters read and bytes written.
 Typed arrays support `set`, `fill`,
 `copyWithin`, `slice` and `subarray`. Numeric and BigInt typed arrays also
 support `at`, `includes`, `indexOf`, `lastIndexOf` and `reverse`.
@@ -271,7 +286,9 @@ Scripts can call numeric exports, including
 `i64` functions that take and return BigInts. Scripts can construct,
 import, export and grow a `WebAssembly.Memory`. Its buffer shares bytes
 with the running module. Growth detaches the old buffer, so scripts must
-read `memory.buffer` again to create fresh views. A `WebAssembly.Global`
+read `memory.buffer` again to create fresh views. The
+[`buffer` getter and `grow` method](tests/wasm_memory_prototype_vm.rs)
+belong to the memory prototype in each realm. A `WebAssembly.Global`
 can expose mutable state shared between a script and an instance.
 Scripts can construct and grow a `WebAssembly.Table`, read its `length`
 and use `get` and `set` on its elements. Imported and exported `externref`
