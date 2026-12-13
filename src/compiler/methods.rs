@@ -44,6 +44,8 @@ enum Borrowed {
     StringCharAt,
     StringCharCodeAt,
     StringCodePointAt,
+    StringIndexOf,
+    StringLastIndexOf,
 }
 
 impl Compiler<'_> {
@@ -220,9 +222,17 @@ impl Compiler<'_> {
                 self.string_at_shadow(p, *object, depth, call, "charCodeAt")?
             {
                 Some((Borrowed::StringCharCodeAt, shadow, args))
-            } else {
+            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "codePointAt")?
-                    .map(|(shadow, args)| (Borrowed::StringCodePointAt, shadow, args))
+            {
+                Some((Borrowed::StringCodePointAt, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "indexOf")?
+            {
+                Some((Borrowed::StringIndexOf, shadow, args))
+            } else {
+                self.string_at_shadow(p, *object, depth, call, "lastIndexOf")?
+                    .map(|(shadow, args)| (Borrowed::StringLastIndexOf, shadow, args))
             }
         } else if matches!(host, Some(Host::Forward(true))) {
             if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
@@ -269,9 +279,17 @@ impl Compiler<'_> {
                 self.string_at_shadow(p, *object, depth, call, "charCodeAt")?
             {
                 Some((Borrowed::StringCharCodeAt, shadow, args))
-            } else {
+            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "codePointAt")?
-                    .map(|(shadow, args)| (Borrowed::StringCodePointAt, shadow, args))
+            {
+                Some((Borrowed::StringCodePointAt, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "indexOf")?
+            {
+                Some((Borrowed::StringIndexOf, shadow, args))
+            } else {
+                self.string_at_shadow(p, *object, depth, call, "lastIndexOf")?
+                    .map(|(shadow, args)| (Borrowed::StringLastIndexOf, shadow, args))
             }
         } else {
             None
@@ -626,6 +644,18 @@ impl Compiler<'_> {
                 )?,
                 Some((Borrowed::StringCodePointAt, _, _)) => self.borrowed_string_at(
                     StringMethod::CodePointAt,
+                    &inputs[1..],
+                    matches!(host, Host::Forward(true)),
+                    call,
+                )?,
+                Some((Borrowed::StringIndexOf, _, _)) => self.borrowed_string_search(
+                    StringMethod::IndexOf,
+                    &inputs[1..],
+                    matches!(host, Host::Forward(true)),
+                    call,
+                )?,
+                Some((Borrowed::StringLastIndexOf, _, _)) => self.borrowed_string_search(
+                    StringMethod::LastIndexOf,
                     &inputs[1..],
                     matches!(host, Host::Forward(true)),
                     call,
@@ -1452,6 +1482,18 @@ impl Compiler<'_> {
         Ok(at_inputs)
     }
 
+    /// `indexOf`/`lastIndexOf` read a search value and position. Convert the
+    /// search with the string hint before the position with the number hint,
+    /// then reuse the existing string search implementation.
+    fn string_search_inputs(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<Vec<i32>> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let search = inputs.get(1).copied().unwrap_or(undefined);
+        let search = self.string_search_value(search, call)?;
+        let position = inputs.get(2).copied().unwrap_or(undefined);
+        let position = self.primitive(position, call, Hint::Number)?;
+        Ok(vec![inputs[0], search, position])
+    }
+
     /// A dynamic key can name one of the virtual string methods lowered
     /// here. The host returns `-1` for an ordinary/script call, `0..=2` for a
     /// native slice/substring/substr, and `3..=5` for an explicit `undefined`
@@ -1474,6 +1516,8 @@ impl Compiler<'_> {
         let native_char_at = self.out.new_label();
         let native_char_code_at = self.out.new_label();
         let native_code_point_at = self.out.new_label();
+        let native_index_of = self.out.new_label();
+        let native_last_index_of = self.out.new_label();
         let done = self.out.new_label();
         let result = self.local()?;
         let zero = self.constant(Word::from_i32(0))?;
@@ -1483,6 +1527,8 @@ impl Compiler<'_> {
         let four = self.constant(Word::from_i32(4))?;
         let five = self.constant(Word::from_i32(5))?;
         let six = self.constant(Word::from_i32(6))?;
+        let seven = self.constant(Word::from_i32(7))?;
+        let eight = self.constant(Word::from_i32(8))?;
         let count = self.constant(Word::from_i32(DYNAMIC_STRING_METHOD_COUNT))?;
         let not_applicable = self.binary(BinaryOp::Lt, mode, zero, call.0)?;
         self.out
@@ -1516,6 +1562,15 @@ impl Compiler<'_> {
             opcode("op_jtrue"),
             &[Register(code_point_at)],
             native_code_point_at,
+        )?;
+        let index_of = self.binary(BinaryOp::StrictEq, mode, seven, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(index_of)], native_index_of)?;
+        let last_index_of = self.binary(BinaryOp::StrictEq, mode, eight, call.0)?;
+        self.out.branch(
+            opcode("op_jtrue"),
+            &[Register(last_index_of)],
+            native_last_index_of,
         )?;
         self.out.branch(opcode("op_jmp"), &[], native_substr)?;
 
@@ -1587,6 +1642,28 @@ impl Compiler<'_> {
         let value = self.emit_call(
             Callee::Host(Host::StringMethod(StringMethod::CodePointAt)),
             &code_point_at_inputs,
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(native_index_of)?;
+        let index_of_inputs = self.string_search_inputs(inputs, call)?;
+        let value = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::IndexOf)),
+            &index_of_inputs,
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(native_last_index_of)?;
+        let last_index_of_inputs = self.string_search_inputs(inputs, call)?;
+        let value = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::LastIndexOf)),
+            &last_index_of_inputs,
             call,
             false,
         )?;

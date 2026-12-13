@@ -117,10 +117,60 @@ impl Compiler<'_> {
         } else {
             inputs.get(1).copied().unwrap_or(undefined)
         };
-        let receiver = inputs.first().copied().unwrap_or(undefined);
+        let receiver = self.string_receiver(inputs.first().copied().unwrap_or(undefined), call)?;
+        let index = self.primitive(index, call, Hint::Number)?;
+        self.emit_call(
+            Callee::Host(Host::StringMethod(method)),
+            &[receiver, index],
+            call,
+            false,
+        )
+    }
+
+    /// `indexOf` and `lastIndexOf` read a search value and a position. The
+    /// search value is converted before the position, both after the receiver.
+    pub(super) fn borrowed_string_search(
+        &mut self,
+        method: StringMethod,
+        inputs: &[i32],
+        apply: bool,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let (search, position) = if apply {
+            let list = inputs.get(1).copied().unwrap_or(undefined);
+            let zero = self.constant(Word::from_i32(0))?;
+            let one = self.constant(Word::from_i32(1))?;
+            (
+                self.emit_call(
+                    Callee::Host(Host::ApplyArgument),
+                    &[list, zero],
+                    call,
+                    false,
+                )?,
+                self.emit_call(Callee::Host(Host::ApplyArgument), &[list, one], call, false)?,
+            )
+        } else {
+            (
+                inputs.get(1).copied().unwrap_or(undefined),
+                inputs.get(2).copied().unwrap_or(undefined),
+            )
+        };
+        let receiver = self.string_receiver(inputs.first().copied().unwrap_or(undefined), call)?;
+        let search = self.string_search_value(search, call)?;
+        let position = self.primitive(position, call, Hint::Number)?;
+        self.emit_call(
+            Callee::Host(Host::StringMethod(method)),
+            &[receiver, search, position],
+            call,
+            false,
+        )
+    }
+
+    fn string_receiver(&mut self, value: i32, call: (usize, usize)) -> Result<i32> {
         let receiver = self.emit_call(
             Callee::Host(Host::StringMethodReceiver),
-            &[receiver],
+            &[value],
             call,
             false,
         )?;
@@ -131,14 +181,18 @@ impl Compiler<'_> {
             call,
             false,
         )?;
-        let receiver =
-            self.emit_call(Callee::Host(Host::ToStringValue), &[receiver], call, false)?;
-        let index = self.primitive(index, call, Hint::Number)?;
+        self.emit_call(Callee::Host(Host::ToStringValue), &[receiver], call, false)
+    }
+
+    /// Observable ToString for a search value, including symbol rejection.
+    pub(super) fn string_search_value(&mut self, value: i32, call: (usize, usize)) -> Result<i32> {
+        let value = self.primitive(value, call, Hint::String)?;
         self.emit_call(
-            Callee::Host(Host::StringMethod(method)),
-            &[receiver, index],
+            Callee::Host(Host::ToStringSymbolCheck),
+            &[value],
             call,
             false,
-        )
+        )?;
+        self.emit_call(Callee::Host(Host::ToStringValue), &[value], call, false)
     }
 }
