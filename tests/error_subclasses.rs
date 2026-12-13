@@ -4,6 +4,21 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let g=createGlobalObject(),C=WebAssembly.CompileError;print(C===WebAssembly['CompileError'],C===globalThis.WebAssembly.CompileError,C!==g.WebAssembly.CompileError,typeof CompileError);
+         for(let E of [C,WebAssembly.LinkError,WebAssembly.RuntimeError]){class D extends E{}let x=new D(7,{cause:'test'});print(x.name,x.message,x.cause,x instanceof D,x instanceof E,x instanceof Error,Object.getPrototypeOf(E)===Error,Error.isError(x))}
+         try{new WebAssembly.Module(new Uint8Array(0))}catch(e){print(e instanceof C,e.constructor===C,Error.isError(e))}
+         class Local extends WebAssembly.RuntimeError{}print(new Local('a') instanceof WebAssembly.RuntimeError);
+         print(WebAssembly.LinkError('m').message);let r=Reflect.construct(C,[4],g.WebAssembly.RuntimeError);print(r instanceof g.WebAssembly.RuntimeError,r.message)",
+        "true true true undefined\nCompileError 7 test true true true true true\nLinkError 7 test true true true true true\nRuntimeError 7 test true true true true true\ntrue true true\ntrue\nm\ntrue 4",
+    ),
+    (
+        "let g=createGlobalObject();let R=g.RangeError;Promise.resolve({toString(){gc();return 'msg'}}).then(R).then(e=>print(e instanceof R,e instanceof Error,e.message));
+         let o={get cause(){return {id:7}}};let a=Error({toString(){gc();return 'x'}},o);gc();print(a.cause.id);
+         let p=new Proxy({cause:1},{has(){throw 'presence'},get(){throw 'read'}});try{Error('x',p)}catch(e){print(e)}
+         let b=new Proxy({cause:3},{has(){return false},get(){throw 'unexpected'}});print(Object.hasOwn(Error('x',b),'cause'))",
+        "7\npresence\nfalse\ntrue false msg",
+    ),
+    (
         "let list=['first',{cause:6}];let a=Error.apply(null,list);print(a.message,a.cause);
          let inherited=Object.create(Array.prototype);Object.defineProperty(inherited,'0',{get(){gc();print('prototype');return 'inherited'}});
          let items=new Array(2);Object.setPrototypeOf(items,inherited);Object.defineProperty(items,'1',{get(){print('own');return {cause:4}}});
@@ -125,6 +140,29 @@ fn output(source: &str) -> String {
         })
         .unwrap_or_else(|e| panic!("{source}\n{lines:?} {e:?}"));
     lines.join("\n")
+}
+
+#[test]
+fn error_frames_share_budget_and_stack() {
+    use jsc_rs::interpreter::Error;
+    let recursive =
+        script("let m={toString(){return Error(m).message}};try{new Error(m)}catch(e){e.name}");
+    assert!(matches!(
+        recursive.execute_value(160),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert_eq!(
+        recursive.execute_value(300_000).unwrap().to_string(),
+        "RangeError"
+    );
+    let iter = script(
+        "new AggregateError({*[Symbol.iterator](){for(let i=0;i<16;i++)yield i}}).errors.length",
+    );
+    assert!(matches!(
+        iter.execute_value(160),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert_eq!(iter.execute(20_000).unwrap().get_u32(), Some(16));
 }
 
 #[test]

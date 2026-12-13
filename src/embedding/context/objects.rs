@@ -664,6 +664,33 @@ mod tests {
     }
 
     #[test]
+    fn thrown_aggregate_preserves_converted_message_and_cause_identity() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let script = "let x={};throw new AggregateError([x],{toString(){return 'bad'}},{get cause(){return x}})";
+        let Completion::Thrown(value) = evaluate(&units(script), INSTRUCTION_BUDGET).unwrap()
+        else {
+            panic!("expected exception")
+        };
+        let error = ctx.store_result(value).unwrap();
+        let proto = ctx
+            .store_result(result("AggregateError.prototype"))
+            .unwrap();
+        assert_eq!(ctx.prototype(error), Some(proto));
+        let message = ctx.get_property(error, &units("message")).unwrap();
+        assert_eq!(
+            ctx.decode(message).unwrap().text().unwrap().as_ref(),
+            units("bad")
+        );
+        let list = ctx.get_property(error, &units("errors")).unwrap();
+        assert_eq!(
+            ctx.get_property(list, &units("0")),
+            ctx.get_property(error, &units("cause"))
+        );
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
     fn thrown_errors_keep_aliases_and_inherit_from_their_own_context() {
         let id = OpaqueJSContext::create().unwrap();
         let sibling =
