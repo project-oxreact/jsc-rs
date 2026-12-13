@@ -34,6 +34,7 @@ mod assignment;
 pub mod ast;
 mod binding;
 mod class;
+mod dynamic;
 mod expression;
 mod module;
 pub use module::{Export, ExportSource, Import, ImportName, Module, parse_module};
@@ -93,7 +94,7 @@ pub(crate) fn parse_script(
 
 fn script_parser(source: &[u16], inherited_strict: bool, new_target: bool) -> Parser<'_> {
     let mut lexer = Lexer::utf16(source);
-    let strict = inherited_strict || strict_prologue(lexer.clone());
+    let strict = inherited_strict || strict_prologue(lexer.clone()).is_some();
     if strict {
         lexer.mode = Mode::StrictScript;
     }
@@ -125,6 +126,7 @@ fn new_parser(mut lexer: Lexer<'_>, new_target: bool) -> Parser<'_> {
         top_level_await: false,
         yield_mode: KeywordMode::Identifier,
         in_field_initializer: false,
+        dynamic_parameters_end: None,
         function_scope: 0,
         loops: 0,
         labels: Vec::new(),
@@ -134,25 +136,23 @@ fn new_parser(mut lexer: Lexer<'_>, new_target: bool) -> Parser<'_> {
     }
 }
 
-/// Validate the parameter list independently so a token or comment cannot
-/// consume the delimiter separating the two user-controlled fragments.
+/// Parse the whole generated source once, in the actual function kind's
+/// parameter context. Verify the closing delimiter in function_body.
 pub(crate) fn parse_dynamic_function(
     source: &[u16],
-    parameters: std::ops::Range<usize>,
+    parameters_end: usize,
 ) -> Parsed<(Program, FunctionId)> {
-    let mut formals = script_parser(&source[parameters], false, true);
-    formals.parameters(MethodKind::Ordinary)?;
-    if formals.token.kind != TokenKind::Eof {
-        return Err(formals.error("unexpected input after function parameters"));
-    }
     let mut parser = script_parser(source, false, false);
+    parser.dynamic_parameters_end = Some(parameters_end);
     let start = parser.token.span.start;
-    let id = parser.function(false)?;
+    let id = parser
+        .function(false)
+        .map_err(|error| parser.constructor_error(source, error))?;
     // The generated "anonymous" is part of the source and public name,
     // never a lexical binding inside a dynamically constructed function.
     parser.program.functions[id.0].name = None;
     if parser.token.kind != TokenKind::Eof || parser.end.offset != source.len() {
-        return Err(parser.error("unexpected input after function body"));
+        return Err(parser.error("Parser error"));
     }
     parser.cover.finish()?;
     parser.program.expressions.push(Expr {
@@ -187,21 +187,25 @@ pub(crate) fn unsupported_dynamic_syntax(source: &[u16], error: &ParseError) -> 
 
 // Probe just the directive prologue, then lex it in the chosen mode. This
 // catches legacy escapes even in directives preceding "use strict".
-fn strict_prologue(mut lexer: Lexer<'_>) -> bool {
+fn strict_prologue(mut lexer: Lexer<'_>) -> Option<Span> {
     let mut current = lexer.next_token();
     while let TokenKind::String(value) = &current.kind {
         let next = lexer.next_token();
         let explicit = next.kind == TokenKind::Punctuator(";");
         let ends = matches!(next.kind, TokenKind::Eof | TokenKind::Punctuator("}"));
         if !explicit && !ends && (!next.line_break_before || expression::continues_string(&next)) {
-            return false;
+            return None;
         }
         if !current.escaped && value.iter().copied().eq("use strict".encode_utf16()) {
-            return true;
+            return Some(if explicit {
+                lexer.next_token().span
+            } else {
+                next.span
+            });
         }
         current = if explicit { lexer.next_token() } else { next };
     }
-    false
+    None
 }
 
 #[derive(Default)]
@@ -264,6 +268,7 @@ struct Parser<'a> {
     in_field_initializer: bool,
     // Index zero is the script. Each function starts a fresh var boundary.
     function_scope: usize,
+    dynamic_parameters_end: Option<usize>,
     loops: usize,
     labels: Vec<(String, usize, LabelTarget)>,
     depth: usize,

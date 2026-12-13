@@ -81,6 +81,27 @@ let i=Function("return ()=>arguments.callee")();gc();print(i()()()===i());
 try{Function("'use strict'; return arguments.callee")()}catch(e){print(e.name)}"#,
         "true\ntrue\ntrue\nTypeError",
     ),
+    (
+        r#"for(let args of [['a,a','"use strict"; return 1'],['a=1','"use strict"; return 1'],['eval','"use strict"'],['x)', 'return 1'],['...x,y',''],['a','let a'],['a=',''],['a','return ('],['a','throw\n2'],['a','return import.meta'],['a', 'throw new TypeError("oops")']])try{Function(...args)()}catch(e){print(e.name,e.message,e.line)}"#,
+        "SyntaxError Invalid parameters or function name in strict mode. 3\nSyntaxError 'use strict' directive not allowed inside a function with a non-simple parameter list. 3\nSyntaxError Invalid parameters or function name in strict mode. 4\nSyntaxError Unexpected token ')'. Expected an opening '{' at the start of a function body. 2\nSyntaxError Unexpected token ','. Rest parameter should be the last parameter in a function declaration. 1\nSyntaxError Cannot declare a let variable twice: 'a'. 4\nSyntaxError Unexpected token ')' 2\nSyntaxError Unexpected token '}' 4\nSyntaxError Cannot have a newline after 'throw'. 4\nSyntaxError import.meta is only valid inside modules. 3\nTypeError oops 3",
+    ),
+    (
+        r#"for(let C of [Function,(async()=>{}).constructor,(function*(){}).constructor,(async function*(){}).constructor]){for(let n of ['await','yield'])try{C(n,'')}catch(e){print(C.name,e.message,e.line)}}
+let f=Function('a=(()=>2)()', 'return a');print(f(),f.length);"#,
+        "AsyncFunction Cannot use 'await' as a parameter name in an async function. 1\nGeneratorFunction Cannot use 'yield' as a parameter name in a generator function. 1\nAsyncGeneratorFunction Cannot use 'await' as a parameter name in an async function. 1\nAsyncGeneratorFunction Cannot use 'yield' as a parameter name in a generator function. 1\n2 0",
+    ),
+    (
+        r#"let hit=false; for(let C of [Function,(async()=>{}).constructor,(function*(){}).constructor,(async function*(){}).constructor]) {
+ let n=0;for(let args of [['a) {hit=true} //',''],['/*','*/'],['x','} function f(){hit=true'],['...r,',''],['x','"use strict";with({}){}'],['{x},x','']])try{C(...args)}catch(e){if(e instanceof SyntaxError)n++}
+ print(n,hit)
+}"#,
+        "6 false\n6 false\n6 false\n6 false",
+    ),
+    (
+        r#"let f=Function('π','/*🌿*/\r\nreturn π+"🪻"');print(f('α'),f.toString() === 'function anonymous(π\n) {\n/*🌿*/\r\nreturn π+"🪻"\n}');
+try{Function('α','\r\n\u2028throw new TypeError("x")')()}catch(e){print(e.line,e.column,e.stack.split('@')[0])}"#,
+        "α🪻 true\n5 20 anonymous",
+    ),
 ];
 
 fn run(source: &str) -> String {

@@ -789,9 +789,20 @@ impl Parser<'_> {
         if !block && !matches!(kind, Body::Arrow { .. }) {
             return Err(self.error("expected a function body"));
         }
+        // A comment, literal or unmatched delimiter must not let supplied
+        // formals consume body text, or end the generated parameter list early.
+        if outer_scope == 0
+            && self
+                .dynamic_parameters_end
+                .is_some_and(|end| self.end.offset != end)
+        {
+            return Err(self.error(
+                "Parameters should match arguments offered as parameters in Function constructor.",
+            ));
+        }
         let simple = params.iter().all(BindingElement::is_simple_parameter);
         let outer_mode = self.lexer.mode;
-        let directive = block && strict_prologue(self.lexer.clone());
+        let directive = block && strict_prologue(self.lexer.clone()).is_some();
         if directive && !simple {
             return Err(self.error("strict directive with non-simple parameters"));
         }
@@ -815,6 +826,27 @@ impl Parser<'_> {
             if !self.scopes[self.function_scope].vars.insert(param.into())
                 && (strict || !simple || !matches!(kind, Body::Ordinary))
             {
+                if self.dynamic_parameters_end.is_some() && !simple {
+                    let reason = if params.iter().any(|p| p.init.is_some()) {
+                        "default parameter values"
+                    } else if params
+                        .iter()
+                        .any(|p| !matches!(p.pattern, BindingPattern::Identifier(_)))
+                    {
+                        "destructuring parameters"
+                    } else {
+                        "a rest parameter"
+                    };
+                    return Err(ParseError {
+                        span: Span {
+                            start: self.end,
+                            end: self.end,
+                        },
+                        message: format!(
+                            "Duplicate parameter '{param}' not allowed in function with {reason}."
+                        ),
+                    });
+                }
                 return Err(ParseError {
                     span,
                     message: "duplicate parameter".into(),

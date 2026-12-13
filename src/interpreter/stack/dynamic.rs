@@ -114,7 +114,7 @@ pub(crate) struct DynamicSource {
 #[derive(PartialEq, Eq)]
 pub(crate) enum DynamicGoal {
     Eval,
-    Function(std::ops::Range<usize>),
+    Function(usize),
 }
 
 pub(super) enum Input<'a> {
@@ -178,7 +178,6 @@ impl Input<'_> {
                     .map_or((None, &[][..]), |(last, params)| (Some(last), params));
                 text.extend(prefix.encode_utf16());
                 text.extend(" anonymous".encode_utf16());
-                let start = text.len();
                 text.push(b'(' as u16);
                 for (i, param) in params.iter().enumerate() {
                     if i != 0 {
@@ -199,7 +198,7 @@ impl Input<'_> {
                 *budget = budget
                     .checked_sub(end)
                     .ok_or(Error::BudgetExceeded(offset))?;
-                DynamicGoal::Function(start..end)
+                DynamicGoal::Function(end)
             }
         };
         Ok(DynamicSource { text, goal })

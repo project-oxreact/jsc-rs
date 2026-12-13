@@ -136,7 +136,7 @@ impl Context {
         let new_target = self.scopes.iter().any(|s| s.contains_key("new.target"));
         let source = &input.text;
         let (tree, goal) = match &input.goal {
-            DynamicGoal::Function(range) => parser::parse_dynamic_function(source, range.clone())
+            DynamicGoal::Function(end) => parser::parse_dynamic_function(source, *end)
                 .map(|(tree, id)| (tree, Goal::Function(id))),
             DynamicGoal::Eval => {
                 // Arrows inherit the nearest ordinary function's super

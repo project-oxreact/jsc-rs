@@ -75,6 +75,7 @@ impl<'a> Parser<'a> {
             top_level_await: false,
             yield_mode: self.yield_mode,
             in_field_initializer: self.in_field_initializer,
+            dynamic_parameters_end: None,
             function_scope: 0,
             loops: 0,
             labels: Vec::new(),
@@ -223,7 +224,27 @@ impl<'a> Parser<'a> {
                 if self.strict() {
                     check_strict_binding(name, span)?;
                 }
-                self.declare(kind, name, span)?;
+                if let Err(error) = self.declare(kind, name, span) {
+                    if self.dynamic_parameters_end.is_some()
+                        && matches!(kind, DeclKind::Let | DeclKind::Const)
+                    {
+                        let label = if kind == DeclKind::Let {
+                            "let"
+                        } else {
+                            "const"
+                        };
+                        // JSC checks for conflicts before reading the initializer.
+                        return Err(ParseError {
+                            span: if binding.init.is_some() {
+                                span
+                            } else {
+                                self.token.span
+                            },
+                            message: format!("Cannot declare a {label} variable twice: '{name}'."),
+                        });
+                    }
+                    return Err(error);
+                }
             }
             if binding.init.is_none()
                 && (allow_in || !(self.word("in") || self.contextual("of")))
@@ -257,6 +278,18 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
+        }
+        if self.dynamic_parameters_end.is_some()
+            && self.function_scope == 1
+            && let TokenKind::Punctuator(mark) = self.token.kind
+            && mark != ")"
+        {
+            if mark == "," && params.last().is_some_and(|p| p.rest) {
+                return Err(self.error("Unexpected token ','. Rest parameter should be the last parameter in a function declaration."));
+            }
+            return Err(self.error(&format!(
+                "Unexpected token '{mark}'. Expected a ')' or a ',' after a parameter declaration."
+            )));
         }
         self.expect(")")?;
         Ok(params)
