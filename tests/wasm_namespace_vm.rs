@@ -95,6 +95,10 @@ fn the_namespace_reads_as_it_does_natively() {
 
 /// Programs and what the native shell printed for them.
 const PROGRAMS: &[(&str, &[&str])] = &[
+    (
+        r#"t('Reflect.construct nt', function(){ var y = Reflect.construct(WebAssembly.Module, [B], Object); return Object.getPrototypeOf(y)===Object.prototype });"#,
+        &["Reflect.construct nt => true"],
+    ),
     // Realms each have a namespace of their own, up to the limit of the shell.
     (
         "var kept = [];\nfor (var i = 0; i < 20; i++) { var o = createGlobalObject(); kept.push(o.WebAssembly.Module.imports(new o.WebAssembly.Module(B)).length) }\nprint(kept.length, kept[19]);",
@@ -123,7 +127,6 @@ fn programs_print_what_the_native_shell_printed() {
 /// prototypes and of the namespace that it has no value for, enumeration of the namespace, a
 /// replaced function a direct path would have to call, `bind`, and assignment to the global.
 const REFUSED: &[&str] = &[
-    r#"t('Reflect.construct nt', function(){ var y = Reflect.construct(WebAssembly.Module, [B], Object); return Object.getPrototypeOf(y)===Object.prototype });"#,
     r#"t('overwrite', function(){ var W = WebAssembly; WebAssembly = 5; var r = typeof WebAssembly; WebAssembly = W; return r });"#,
     r#"t('Object.keys', function(){ return Object.keys(WebAssembly).join() });"#,
     r#"t('cs date', function(){ var m = new WebAssembly.Module(B); return WebAssembly.Module.customSections(m, new Date(0)).length });"#,
