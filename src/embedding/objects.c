@@ -741,10 +741,8 @@ void compare_groups(void)
 
     JSObjectRef shared = object(a, evaluate(a, "let groupLocal={x:1, child:[7]}; groupLocal", false));
     assert(JSValueToBoolean(b, evaluate(b, "typeof groupLocal === 'undefined'", false)));
-#ifdef RUST_SUBSET
-    // Each evaluation in the subset still has an independent script realm.
-    assert(JSValueToBoolean(a, evaluate(a, "typeof groupLocal === 'undefined'", false)));
-#endif
+    // A context keeps its global lexical bindings across evaluations.
+    assert(JSValueToBoolean(a, evaluate(a, "typeof groupLocal === 'object'", false)));
     JSObjectRef rootA = object(b, JSObjectGetPrototype(b, shared));
     JSObjectRef rootB = object(b, evaluate(b, "Object.getPrototypeOf({})", false));
     assert(rootA != rootB && JSObjectGetPrototype(a, shared) == rootA);

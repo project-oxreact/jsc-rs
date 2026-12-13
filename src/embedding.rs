@@ -32,8 +32,23 @@
 //! Primitive wrappers expose read-only string length and indices and cannot
 //! participate in prototype chains. Frozen data objects retain their state.
 //! Snapshots reject partially restricted objects and changes to the shared
-//! interpreter prototypes. Context edits are visible to subsequent C calls,
-//! while each script runs in an independent realm.
+//! interpreter prototypes. Context edits are visible to subsequent C calls.
+//! Results are detached snapshots, never live references into the realm.
+//!
+//! Each context owns one realm for its whole life, built by its first
+//! JSEvaluateScript on a dedicated evaluator thread (at most 256 across the
+//! process). Later evaluations in the context see earlier var, function,
+//! let, const and class declarations and global writes, as a native context
+//! does, and a failed or thrown script leaves what it already bound. Distinct
+//! contexts are isolated, including in one group. Callers on any thread are
+//! serialized. Promise jobs drain before each evaluation returns. The
+//! instruction budget applies to one evaluation and is renewed for the next.
+//! The realm has the ECMAScript globals and none of the shell's. Its lifetime
+//! allows 8,192 function declarations and 4 MiB of dynamic code across all of
+//! its evaluations, and each source is limited to 1,048,576 UTF-16 units. A
+//! limit fails that evaluation alone. Evaluation from inside the evaluator
+//! thread, which no C callback can reach yet, is refused instead of waiting.
+//! The C-side global object is still a data snapshot, apart from the realm.
 //!
 //! JSObjectMakeFunctionWithCallback copies the name and stores a C function
 //! pointer for the lifetime of its group. JSObjectIsFunction checks the
@@ -161,8 +176,8 @@
 //! Serialization visits at most 65,536 expanded properties or array slots
 //! and emits at most 8 MiB of UTF-8 before conversion to JSStringRef. Both
 //! directions allow 512 levels of nesting.
-//! This subset does not maintain a global environment across evaluations or
-//! implement host functions or debugger metadata. Syntax checking
+//! This subset does not implement script access to host functions or
+//! debugger metadata. Syntax checking
 //! uses the Rust parser's grammar, which is broader than the compiler's.
 //!
 //! JSScriptRefPrivate.h scripts own their UTF-16 source and parsed program.
@@ -235,6 +250,7 @@ use std::sync::Arc;
 
 mod bigint;
 mod context;
+mod evaluator;
 mod script;
 use context::Object;
 
@@ -438,6 +454,9 @@ enum Completion {
     Thrown(RuntimeValue),
 }
 
+/// One independent script in a fresh realm. Production evaluation runs in the
+/// context's persistent session; unit tests use this to build snapshot inputs.
+#[cfg(test)]
 fn evaluate(source: &[u16], budget: usize) -> Result<Completion, Failure> {
     execute(compiler::compile_with_shell(source, false), budget)
 }

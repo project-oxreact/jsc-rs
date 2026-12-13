@@ -14,6 +14,8 @@ const GLOBAL_COST: usize = 256;
 pub(super) struct Globals {
     pub(super) loadable: Cell<bool>,
     pub(super) shell: Cell<bool>,
+    /// A long-lived embedding realm: global script lexicals, no shell globals.
+    pub(super) session: Cell<bool>,
     current: Cell<usize>,
     suspended: RefCell<Vec<LocalState>>,
     pub(super) initializing: Cell<bool>,
@@ -32,6 +34,12 @@ impl Realm {
     pub(in crate::interpreter) fn enable_shell(&self, shell: bool, loadable: bool) {
         self.globals.loadable.set(loadable);
         self.globals.shell.set(shell);
+    }
+
+    /// Keep global lexical declarations across scripts without exposing any
+    /// shell global. Call before the realm's first use.
+    pub(in crate::interpreter) fn enable_session(&self) {
+        self.globals.session.set(true);
     }
 
     pub(super) fn install_shell_globals(
@@ -253,6 +261,8 @@ impl Realm {
                     &Descriptor::data(Some(value), Some(true), Some(false), Some(true)),
                 )?;
             }
+        } else if self.globals.session.get() {
+            roots.script_lexicals = Some(self.space.new_object(None)?);
         }
         Ok(())
     }

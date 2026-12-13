@@ -792,6 +792,19 @@ fn native_external_buffers() {
 }
 
 #[test]
+#[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
+fn native_session() {
+    live_clients(
+        "session",
+        &["src/embedding/session.c"],
+        |reference, actual, tz| {
+            assert_eq!(reference.lines().count(), 44);
+            assert_eq!(actual, reference, "persistent contexts in {tz}");
+        },
+    );
+}
+
+#[test]
 #[ignore = "requires WEBKIT_RELEASE private headers and libJavaScriptCore, cc and timeout"]
 fn native_functions() {
     live_clients(
@@ -1080,4 +1093,155 @@ fn quit_is_shell_only() {
             "{script}"
         );
     }
+}
+
+fn eval_text(ctx: &std::sync::Arc<OpaqueJSContext>, text: &str) -> Result<String, String> {
+    let name = |token| {
+        let key: Vec<u16> = "name".encode_utf16().collect();
+        match ctx
+            .get_property(token, &key)
+            .ok()
+            .and_then(|id| ctx.decode(id))
+        {
+            Some(Value::String(text)) => String::from_utf16_lossy(&text),
+            other => format!("{other:?}"),
+        }
+    };
+    match ctx.evaluate(&source(text), true).unwrap() {
+        context::Evaluated::Normal(token) => match ctx.decode(token).unwrap() {
+            Value::String(text) => Ok(String::from_utf16_lossy(&text)),
+            other => panic!("{text}: {other:?}"),
+        },
+        context::Evaluated::Thrown(token) => Err(name(token)),
+        context::Evaluated::Discarded => unreachable!(),
+    }
+}
+
+#[test]
+fn evaluations_share_one_global_environment_per_context() {
+    let group = OpaqueJSContextGroup::create().unwrap();
+    let a = OpaqueJSContext::create_in_group(group).unwrap();
+    let b = OpaqueJSContext::create_in_group(group).unwrap();
+    let (a_ctx, b_ctx) = (
+        OpaqueJSContext::lookup(a).unwrap(),
+        OpaqueJSContext::lookup(b).unwrap(),
+    );
+    assert_eq!(
+        eval_text(&a_ctx, "var x = 1; let y = 2; String(x + y)"),
+        Ok("3".into())
+    );
+    assert_eq!(eval_text(&a_ctx, "x += 10; String(x * y)"), Ok("22".into()));
+    assert_eq!(eval_text(&a_ctx, "let y = 3"), Err("SyntaxError".into()));
+    assert_eq!(eval_text(&a_ctx, "String(y)"), Ok("2".into()));
+    assert_eq!(eval_text(&a_ctx, "zzz"), Err("ReferenceError".into()));
+    assert_eq!(eval_text(&a_ctx, "String(x)"), Ok("11".into()));
+    // Another context of the same group has its own realm.
+    assert_eq!(
+        eval_text(&b_ctx, "typeof x + typeof y"),
+        Ok("undefinedundefined".into())
+    );
+    assert_eq!(
+        eval_text(&b_ctx, "var x = 'b'; let y = 'b'; x + y"),
+        Ok("bb".into())
+    );
+    assert_eq!(eval_text(&a_ctx, "String(x) + y"), Ok("112".into()));
+    // Releasing one context does not touch the other. A new one starts empty.
+    drop(a_ctx);
+    OpaqueJSContext::release(a);
+    let c = OpaqueJSContext::create_in_group(group).unwrap();
+    let c_ctx = OpaqueJSContext::lookup(c).unwrap();
+    assert_eq!(eval_text(&c_ctx, "typeof x"), Ok("undefined".into()));
+    assert_eq!(eval_text(&b_ctx, "x + y"), Ok("bb".into()));
+    for id in [b, c] {
+        OpaqueJSContext::release(id);
+    }
+    drop((b_ctx, c_ctx));
+    OpaqueJSContextGroup::release(group);
+}
+
+#[test]
+fn concurrent_callers_are_serialized_on_the_contexts_realm() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    assert_eq!(
+        eval_text(&ctx, "var counter = 0; String(counter)"),
+        Ok("0".into())
+    );
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                for _ in 0..50 {
+                    eval_text(&ctx, "counter++; String(counter)").unwrap();
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    assert_eq!(eval_text(&ctx, "String(counter)"), Ok("400".into()));
+    // A thread that did not create the context sees the same bindings.
+    let other = ctx.clone();
+    let seen = std::thread::spawn(move || eval_text(&other, "String(counter)"))
+        .join()
+        .unwrap();
+    assert_eq!(seen, Ok("400".into()));
+    OpaqueJSContext::release(id);
+}
+
+#[test]
+fn a_call_from_the_evaluator_thread_is_refused_instead_of_deadlocking() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    eval_text(&ctx, "String(1)").unwrap();
+    let inner = ctx.clone();
+    let evaluator = ctx.evaluator.get().unwrap().as_ref().unwrap();
+    let nested = evaluator
+        .call(move |_| inner.evaluate(&source("2"), true).map(|_| ()))
+        .unwrap();
+    assert_eq!(nested, Err(Failure::Unsupported));
+    assert_eq!(eval_text(&ctx, "'alive'"), Ok("alive".into()));
+    OpaqueJSContext::release(id);
+}
+
+#[test]
+fn evaluator_threads_are_bounded_and_end_with_their_owner() {
+    use evaluator::{Evaluator, Pool};
+    static POOL: Pool = Pool::new(3);
+    let held: Vec<_> = (0..3)
+        .map(|_| Evaluator::spawn_in(&POOL).unwrap())
+        .collect();
+    assert_eq!(POOL.active(), 3);
+    assert!(Evaluator::spawn_in(&POOL).is_none());
+    // A thread that panics in an action loses its realm and still answers.
+    let answer = held[0].call(|_| panic!("boom"));
+    assert_eq!(answer.map(|_: ()| ()), Err(Failure::Execution));
+    assert_eq!(held[0].call(|session| session.is_none()), Ok(true));
+    // Dropping the owner joins the thread before the slot is reused.
+    let mut held = held;
+    drop(held.pop());
+    assert_eq!(POOL.active(), 2);
+    let again = Evaluator::spawn_in(&POOL).unwrap();
+    assert_eq!(POOL.active(), 3);
+    drop((held, again));
+    assert_eq!(POOL.active(), 0);
+}
+
+#[test]
+fn releasing_a_context_ends_its_evaluator_and_later_contexts_start_fresh() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    eval_text(&ctx, "var survivor = 1; String(survivor)").unwrap();
+    let weak = std::sync::Arc::downgrade(&ctx);
+    drop(ctx);
+    OpaqueJSContext::release(id);
+    assert!(weak.upgrade().is_none(), "the context was kept alive");
+    let next = OpaqueJSContext::create().unwrap();
+    let next_ctx = OpaqueJSContext::lookup(next).unwrap();
+    assert_eq!(
+        eval_text(&next_ctx, "typeof survivor"),
+        Ok("undefined".into())
+    );
+    OpaqueJSContext::release(next);
 }

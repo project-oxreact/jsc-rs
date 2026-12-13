@@ -40,6 +40,23 @@ pub(super) fn shell_compiler() -> interpreter::EvalCompiler<Builtin> {
     })
 }
 
+/// Script-goal code for a long-lived embedding realm. It has the global
+/// environment as its only scope and none of the shell's globals.
+pub(super) fn session_compiler() -> interpreter::EvalCompiler<Builtin> {
+    let context = Context {
+        scopes: Vec::new(),
+        level: 1,
+        strict: false,
+        caller: parser::Context::Script,
+        shell: false,
+        instance_fields: None,
+        cost: 1,
+    };
+    std::rc::Rc::new(move |source, runtime, offset, budget, base| {
+        context.compile(source, runtime, offset, budget, base)
+    })
+}
+
 impl Compiler<'_> {
     pub(super) fn direct_eval(
         &mut self,

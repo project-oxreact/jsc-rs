@@ -218,6 +218,9 @@ pub(super) enum Input<'a> {
     /// A source string already converted by `$.evalScript`, evaluated with
     /// script rather than eval goal.
     Script(&'a RuntimeValue),
+    /// The source of one top-level request of an embedding session. Its size is
+    /// bounded by the session, not by the eval limit.
+    Session(Vec<u16>),
     Function {
         args: &'a [RuntimeValue],
         prefix: &'static str,
@@ -266,6 +269,16 @@ impl Input<'_> {
             Ok(())
         };
         let goal = match self {
+            Self::Session(text) => {
+                // Charged like any other dynamic source, before the parser.
+                *budget = budget
+                    .checked_sub(text.len())
+                    .ok_or(Error::BudgetExceeded(offset))?;
+                return Ok(DynamicSource {
+                    text,
+                    goal: DynamicGoal::Script,
+                });
+            }
             Self::Load(file, text) => {
                 return Ok(DynamicSource {
                     text,

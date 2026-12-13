@@ -243,7 +243,11 @@ fn typed_with_observable(
 
 mod dynamic;
 mod imports;
+mod persistent;
 pub(crate) use dynamic::{DynamicCode, DynamicGoal, DynamicSource, EvalCompiler};
+#[cfg(test)]
+pub(crate) use persistent::MAX_REQUEST_SOURCE;
+pub(crate) use persistent::{Outcome as PersistentOutcome, Persistent};
 
 // Keep the defining file with the executable, not with an active caller.
 // Eval inherits the file for resolution without acquiring a file stack label.
@@ -2005,7 +2009,38 @@ impl<'a, B: ScriptHost> Machine<'a, B> {
 
 #[cfg_attr(feature = "baseline-jit", allow(clippy::too_many_arguments))]
 fn drive<'a, B: ScriptHost>(
-    machine: Machine<'a, B>,
+    mut machine: Machine<'a, B>,
+    main: &Block<B>,
+    realm: Rc<Realm>,
+    script_source: (&[u16], &str, Option<&dyn crate::compiler::ScriptLoader>),
+    print: B,
+    host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
+    quota: Option<&mut usize>,
+    #[cfg(feature = "baseline-jit")] baseline: Option<&mut dyn BaselineHook>,
+) -> Result<(Machine<'a, B>, bool), Error> {
+    let idle = drive_in_place(
+        &mut machine,
+        main,
+        realm,
+        script_source,
+        print,
+        host,
+        quota,
+        #[cfg(feature = "baseline-jit")]
+        baseline,
+    )?;
+    Ok((machine, idle))
+}
+
+/// The one interpreter loop. It borrows the machine, so a caller that owns it
+/// keeps the realm's frames and queues after an engine error and decides what
+/// to do with them. `drive` is the same loop for callers that give it up.
+// The loop body keeps the `&mut x` spelling it had when these were owned
+// locals, so a change to one of its statements merges as it always did.
+#[allow(clippy::needless_borrow)]
+#[cfg_attr(feature = "baseline-jit", allow(clippy::too_many_arguments))]
+fn drive_in_place<B: ScriptHost>(
+    machine: &mut Machine<'_, B>,
     main: &Block<B>,
     realm: Rc<Realm>,
     script_source: (&[u16], &str, Option<&dyn crate::compiler::ScriptLoader>),
@@ -2013,17 +2048,20 @@ fn drive<'a, B: ScriptHost>(
     mut host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
     mut quota: Option<&mut usize>,
     #[cfg(feature = "baseline-jit")] mut baseline: Option<&mut dyn BaselineHook>,
-) -> Result<(Machine<'a, B>, bool), Error> {
+) -> Result<bool, Error> {
     let (script_source, source_url, loader) = script_source;
     let Machine {
-        mut stack,
-        mut available,
-        mut dynamic,
-        mut templates,
-        mut functions,
+        stack,
+        available,
+        dynamic,
+        templates,
+        functions,
         #[cfg(feature = "baseline-jit")]
         script_function_count,
     } = machine;
+    // The loop below takes `&mut` of each of these as it did of owned locals.
+    let (mut stack, mut available, mut dynamic, templates, mut functions) =
+        (stack, available, dynamic, templates, functions);
     let idle = loop {
         #[cfg(feature = "baseline-jit")]
         if !stack.abrupt_events.is_empty() {
@@ -2262,7 +2300,7 @@ fn drive<'a, B: ScriptHost>(
                 let fast_hit = remaining_budget > 0
                     && baseline
                         .as_deref_mut()
-                        .is_some_and(|hook| hook.try_scope_fast_path(block_id, pc, &mut stack));
+                        .is_some_and(|hook| hook.try_scope_fast_path(block_id, pc, &mut *stack));
                 let active = stack.frames[id].as_mut().expect("script frame");
                 if fast_hit {
                     stack.budget = remaining_budget - 1;
@@ -2426,7 +2464,7 @@ fn drive<'a, B: ScriptHost>(
                             ..
                         })) => {
                             let fast_hit = remaining_budget > 0
-                                && hook.try_scope_fast_path(block_id, pc, &mut stack);
+                                && hook.try_scope_fast_path(block_id, pc, &mut *stack);
                             let active = stack.frames[id].as_mut().expect("script frame");
                             if fast_hit {
                                 stack.budget = remaining_budget - 1;
@@ -3599,7 +3637,7 @@ fn drive<'a, B: ScriptHost>(
                             continue;
                         };
                         #[cfg(feature = "baseline-jit")]
-                        if index < script_function_count && matches!(callee, Code::Script(_)) {
+                        if index < *script_function_count && matches!(callee, Code::Script(_)) {
                             child.block_id = Some(Some(index));
                         }
                         if let FunctionKind::FieldInitializer(site) = callee.kind {
@@ -3651,18 +3689,7 @@ fn drive<'a, B: ScriptHost>(
             Exit::LoopOsr { .. } => unreachable!("LoopOsr handled before exit dispatch"),
         }
     };
-    Ok((
-        Machine {
-            stack,
-            available,
-            dynamic,
-            templates,
-            functions,
-            #[cfg(feature = "baseline-jit")]
-            script_function_count,
-        },
-        idle,
-    ))
+    Ok(idle)
 }
 
 // Returning Some means no handler claimed this exception. Always search the

@@ -49,6 +49,8 @@ pub(crate) use object::{
 };
 use std::rc::Rc;
 mod stack;
+#[cfg(test)]
+pub(crate) use stack::MAX_REQUEST_SOURCE;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use stack::{
     BaselineHook, ObservedCallCallee, ScopeAccess, ScopeIdentity, execute_script_with_baseline,
@@ -58,6 +60,7 @@ pub(crate) use stack::{
     FunctionInfo, FunctionKind, Handler, ModuleSource, NEW_TARGET, ScriptHost, Session,
     execute_script,
 };
+pub(crate) use stack::{Persistent, PersistentOutcome};
 mod value;
 pub use value::{HOST_STRING_LIMIT, MAX_FLAT_STRING_LENGTH, RuntimeValue};
 

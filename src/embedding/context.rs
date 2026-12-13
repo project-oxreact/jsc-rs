@@ -31,6 +31,14 @@ struct Retained {
 static CONTEXTS: LazyLock<Mutex<HashMap<usize, Retained>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// What one evaluation left in the context.
+pub(super) enum Evaluated {
+    Normal(usize),
+    Thrown(usize),
+    /// The script threw and the caller did not ask for the exception.
+    Discarded,
+}
+
 struct Entry {
     value: Value,
     protections: usize,
@@ -78,6 +86,8 @@ pub struct OpaqueJSContext {
     global: OnceLock<usize>,
     values: Arc<Mutex<Values>>,
     name: Mutex<Option<Arc<[u16]>>>,
+    // Created by the first evaluation. Dropped with the last reference.
+    pub(super) evaluator: OnceLock<Option<super::evaluator::Evaluator>>,
     failures: [usize; 4],
     prototypes: objects::Prototypes,
 }
@@ -117,6 +127,7 @@ impl OpaqueJSContext {
             prototypes,
             values: storage,
             name: Mutex::default(),
+            evaluator: OnceLock::new(),
             failures,
         });
         CONTEXTS.lock().ok()?.insert(
@@ -128,6 +139,43 @@ impl OpaqueJSContext {
             },
         );
         Some(id)
+    }
+
+    /// Evaluate in this context's persistent global environment. The result
+    /// is stored as a handle of this context before it leaves the evaluator
+    /// thread. A throw is stored only when `keep_thrown` asks for it.
+    pub(super) fn evaluate(
+        self: &Arc<Self>,
+        source: &[u16],
+        keep_thrown: bool,
+    ) -> Result<Evaluated, Failure> {
+        let evaluator = self
+            .evaluator
+            .get_or_init(super::evaluator::Evaluator::spawn)
+            .as_ref()
+            .ok_or(Failure::Execution)?;
+        let context = Arc::clone(self);
+        let source = source.to_vec();
+        evaluator.call(move |session| {
+            let session = session.as_mut().ok_or(Failure::Execution)?;
+            match session.evaluate(&source, super::INSTRUCTION_BUDGET) {
+                Ok(crate::compiler::PersistentOutcome::Value(value)) => {
+                    context.store_result(value).map(Evaluated::Normal)
+                }
+                Ok(crate::compiler::PersistentOutcome::Thrown(value)) => {
+                    if keep_thrown {
+                        context.store_result(value).map(Evaluated::Thrown)
+                    } else {
+                        Ok(Evaluated::Discarded)
+                    }
+                }
+                Err(
+                    crate::interpreter::Error::Unsupported { .. }
+                    | crate::interpreter::Error::NonScalar,
+                ) => Err(Failure::Unsupported),
+                Err(_) => Err(Failure::Execution),
+            }
+        })?
     }
 
     pub(super) fn group(id: usize) -> Option<usize> {

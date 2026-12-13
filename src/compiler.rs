@@ -657,6 +657,64 @@ where
         .map_err(|error| modules::Error::Compile { module: id, error })
 }
 
+/// A global environment that outlives its evaluations: each script sees the
+/// bindings, global writes and lexical declarations of the ones before it.
+/// It has no shell globals and one realm, owned by whoever holds the session.
+pub(crate) struct Persistent {
+    inner: interpreter::Persistent<Builtin>,
+    zone: date::Zone,
+}
+
+pub(crate) use interpreter::PersistentOutcome;
+
+#[cfg(test)]
+mod persistent_tests;
+
+impl Persistent {
+    pub(crate) fn new() -> Option<Self> {
+        let mut root = compile_with_shell(&[], false).ok()?.main;
+        root.global_eval = Some(eval::session_compiler());
+        let inner = interpreter::Persistent::new(
+            root,
+            eval::session_compiler(),
+            interpreter::Agent::default(),
+        )
+        .ok()?;
+        Some(Self {
+            inner,
+            zone: date::Zone::default(),
+        })
+    }
+
+    /// Run one top-level script with its own instruction budget.
+    pub(crate) fn evaluate(
+        &mut self,
+        source: &[u16],
+        budget: usize,
+    ) -> std::result::Result<PersistentOutcome, interpreter::Error> {
+        let zone = &mut self.zone;
+        self.inner.evaluate(
+            source,
+            budget,
+            Builtin {
+                host: Host::Print,
+                offset: 0,
+                call: (0, 0),
+                construct: false,
+            },
+            |builtin, args, runtime, source| {
+                builtin.call(
+                    args,
+                    &mut |_: &[RuntimeValue]| Err(interpreter::Error::Heap),
+                    runtime,
+                    source,
+                    zone,
+                )
+            },
+        )
+    }
+}
+
 pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> {
     let tree = parser::parse(source).map_err(Error::Parse)?;
     compile_parsed(&tree, source, shell)

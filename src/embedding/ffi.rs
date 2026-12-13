@@ -3,11 +3,13 @@
 // JSObjectRefPrivate,JSObjectRef.cpp,JSValueRef,APICast}.
 // See NOTICE in this directory for the full paths and original licenses.
 
+use super::context::Evaluated;
 pub use super::context::{OpaqueJSContext, OpaqueJSContextGroup};
-use super::{Completion, Failure, INSTRUCTION_BUDGET, JSType, Value, check_syntax, evaluate};
+use super::{Completion, Failure, JSType, Value, check_syntax};
 use crate::api_string::JSStringRef;
 use std::ffi::{c_int, c_void};
 use std::ptr;
+use std::sync::Arc;
 
 mod functions;
 mod names;
@@ -228,15 +230,16 @@ unsafe fn run<T>(
     ctx: JSContextRef,
     script: JSStringRef,
     exception: *mut JSValueRef,
-    action: impl FnOnce(&OpaqueJSContext, &[u16]) -> Result<T, Failure> + std::panic::UnwindSafe,
+    action: impl FnOnce(&Arc<OpaqueJSContext>, &[u16]) -> Result<T, Failure>,
 ) -> Option<T> {
     let ctx = OpaqueJSContext::lookup(ctx.addr())?;
     // SAFETY: The caller keeps the immutable string alive throughout action.
     let script = unsafe { script.as_ref() };
-    let result = std::panic::catch_unwind(|| {
+    // A panic leaves the context's state as its mutexes and channel keep it.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let source = script.ok_or(Failure::Unsupported)?;
         action(&ctx, source.units())
-    })
+    }))
     .unwrap_or(Err(Failure::Execution));
     // SAFETY: The caller supplies a writable exception slot or null.
     unsafe { finish(&ctx, exception, result) }
@@ -264,8 +267,10 @@ unsafe fn store_completion(
     }
 }
 
-/// Evaluate one independent script. A non-null this object is unsupported.
-/// The URL and starting line have no effect without diagnostic metadata.
+/// Evaluate a script in the context's persistent global environment, so it
+/// sees the declarations and global writes of earlier evaluations. A non-null
+/// this object is unsupported. The URL and starting line have no effect
+/// without diagnostic metadata.
 /// On success leave the exception slot untouched. On a throw return a null
 /// pointer and write the thrown value to the optional slot. Other errors
 /// use an opaque exception marker instead.
@@ -285,13 +290,19 @@ pub unsafe extern "C" fn JSEvaluateScript(
     _starting_line_number: c_int,
     exception: *mut JSValueRef,
 ) -> JSValueRef {
-    let evaluate_script = |ctx: &OpaqueJSContext, source: &[u16]| {
+    let evaluate_script = |ctx: &Arc<OpaqueJSContext>, source: &[u16]| {
         if !this_object.is_null() {
             return Err(Failure::Unsupported);
         }
-        let completion = evaluate(source, INSTRUCTION_BUDGET)?;
-        // SAFETY: The caller supplies a writable exception slot or null.
-        unsafe { store_completion(ctx, completion, exception) }
+        match ctx.evaluate(source, !exception.is_null())? {
+            Evaluated::Normal(id) => Ok(Some(id)),
+            Evaluated::Thrown(id) => {
+                // SAFETY: The caller grants exclusive access to one aligned slot.
+                unsafe { exception.write(ptr::without_provenance(id)) };
+                Ok(None)
+            }
+            Evaluated::Discarded => Ok(None),
+        }
     };
     // SAFETY: The caller guarantees handle lifetimes and optional slot access.
     let result = unsafe { run(ctx, script, exception, evaluate_script) };

@@ -10,7 +10,7 @@ impl Runtime<'_> {
         // The shell always has a global script lexical environment, even
         // when no file loader is available. File access remains controlled
         // separately by `loadable`.
-        self.realm.globals.shell.get()
+        self.realm.globals.shell.get() || self.realm.globals.session.get()
     }
 
     fn environment(&self) -> Result<Value, Error> {

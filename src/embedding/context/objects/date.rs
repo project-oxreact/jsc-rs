@@ -5,8 +5,8 @@
 
 use super::prototypes::Intrinsic;
 use super::{
-    Chain, Entry, Failure, Object, OpaqueJSContext, Properties, Value, Values, fresh_id, regexp,
-    value,
+    Chain, Entry, Failure, Key, Object, OpaqueJSContext, Properties, Property, Value, Values,
+    fresh_id, regexp, value,
 };
 use crate::date_utc::UtcDate;
 use std::sync::Arc;
@@ -142,6 +142,11 @@ fn primitive(values: &Values, id: usize, hint: Hint) -> Result<Value, Failure> {
     if let Some(receiver) = input.regexp_receiver() {
         return regexp::primitive(values, id, receiver);
     }
+    if matches!(input, Value::Object(object) if matches!(object.as_ref(), Object::Data { .. }))
+        && let Some(text) = error_text(values, id)?
+    {
+        return Ok(text);
+    }
     let Some(date) = input.date() else {
         return Ok(input.clone());
     };
@@ -156,6 +161,57 @@ fn primitive(values: &Values, id: usize, hint: Hint) -> Result<Value, Failure> {
         return Ok(Value::Number(date.get_time()));
     }
     Err(Failure::Unsupported)
+}
+
+// An Error converts through Error.prototype.toString once Object.prototype's
+// valueOf has returned the object itself. A data slot that shadows either
+// method, or a name or message that is not a primitive, is outside the subset.
+fn error_text(values: &Values, id: usize) -> Result<Option<Value>, Failure> {
+    let keys = ["valueOf", "toString"].map(|name| name.encode_utf16().collect::<Vec<_>>());
+    let mut shadowed = false;
+    let mut error = false;
+    for level in Chain::new(values, Some(id)) {
+        let (_, _, props) = level?;
+        shadowed |= keys
+            .iter()
+            .any(|key| props.lookup.contains_key(key.as_slice()));
+        if props.intrinsic == Some(Intrinsic::Error) {
+            error = true;
+            break;
+        }
+    }
+    if !error {
+        return Ok(None);
+    }
+    if shadowed {
+        return Err(Failure::Unsupported);
+    }
+    let field = |name: &str, default: &str| -> Result<Vec<u16>, Failure> {
+        let key: Vec<_> = name.encode_utf16().collect();
+        let found = match OpaqueJSContext::property(values, id, Key::Name(&key))? {
+            None => Value::Undefined,
+            Some(Property::Handle(token)) => value(values, token)?.clone(),
+            Some(_) => return Err(Failure::Unsupported),
+        };
+        match found {
+            Value::Undefined => Ok(default.encode_utf16().collect()),
+            Value::Object(_) | Value::Symbol(_) => Err(Failure::Unsupported),
+            other => Ok(other.text()?.into_owned()),
+        }
+    };
+    let name = field("name", "Error")?;
+    let message = field("message", "")?;
+    let text = match (name.is_empty(), message.is_empty()) {
+        (true, _) => message,
+        (false, true) => name,
+        (false, false) => {
+            let mut text = name;
+            text.extend(": ".encode_utf16());
+            text.extend(message);
+            text
+        }
+    };
+    Ok(Some(Value::String(text.into())))
 }
 
 pub(super) fn string_input(values: &Values, id: usize) -> Result<Value, Failure> {

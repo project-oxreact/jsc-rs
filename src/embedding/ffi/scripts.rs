@@ -143,7 +143,8 @@ pub unsafe extern "C" fn JSScriptEvaluate(
     let Some(context) = OpaqueJSContext::lookup(ctx.addr()) else {
         return ptr::null();
     };
-    let result = std::panic::catch_unwind(|| {
+    // A panic leaves the context's state as its mutexes and channel keep it.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let group = OpaqueJSContext::group(ctx.addr()).ok_or(Failure::Unsupported)?;
         let script = OpaqueJSScript::lookup(script.addr(), group).ok_or(Failure::Unsupported)?;
         if !matches!(
@@ -155,7 +156,7 @@ pub unsafe extern "C" fn JSScriptEvaluate(
         let completion = script.evaluate()?;
         // SAFETY: The caller provides an exclusive exception slot or null.
         unsafe { store_completion(&context, completion, exception) }
-    })
+    }))
     .unwrap_or(Err(Failure::Execution));
     // SAFETY: The caller supplies the optional output slot described above.
     value_ref(unsafe { finish(&context, exception, result) }.flatten())
