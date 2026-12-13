@@ -8,7 +8,8 @@
 //   Source/JavaScriptCore/parser/ResultType.h
 // See src/dfg/WEBKIT-LICENSES for complete original notices and terms.
 
-//! Data-flow graph arithmetic result prediction for `op_add` and `op_sub`.
+//! Data-flow graph arithmetic result prediction and a minimal straight-line
+//! graph for `op_add`/`op_sub`.
 //!
 //! This module ports the part of JavaScriptCore's DFG tier that predicts the
 //! *result* of an addition from the interpreter's real [`BinaryArithProfile`]
@@ -33,7 +34,10 @@
 //!   `DFGGraph::addSpeculationMode`;
 //! - [`SubResultPrediction`] (`sub` module) is the same decision for
 //!   `op_sub` (`ValueSub`/`ArithSub`): subtraction never concatenates
-//!   strings, so a non-numeric observation coerces to a number instead.
+//!   strings, so a non-numeric observation coerces to a number instead;
+//! - [`DfgGraph`] (`graph` module) builds a minimal node graph for
+//!   straight-line `op_enter`/`op_mov`/`op_add`/`op_sub`/`op_ret` with
+//!   precise definitions/uses, bytecode origins and attached predictions.
 //!
 //! Like the baseline port, this is a pure prediction boundary: it consumes
 //! profile data produced by `compiler::compile` executions and produces an
@@ -43,6 +47,7 @@
 //! the original does when `binaryArithProfileForBytecodeIndex` returns null.
 
 mod arith_mode;
+mod graph;
 mod node_flags;
 mod predict;
 mod speculated_type;
@@ -53,6 +58,10 @@ mod tests;
 pub use arith_mode::{
     ArithMode, does_overflow as arith_mode_does_overflow, should_check_negative_zero,
     should_check_overflow, subsumes as arith_mode_subsumes,
+};
+pub use graph::{
+    CodeOrigin, DfgGraph, GraphError, Node, NodeKind, Prediction, build_function_graph,
+    build_graph, build_script_graph,
 };
 pub use node_flags::{NodeFlags, RareCaseProfilingSource};
 pub use predict::{

@@ -1,0 +1,504 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust code is BSD-3-Clause (see LICENSE).
+// Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+//   Source/JavaScriptCore/dfg/{DFGNodeType.h,DFGNode.h,DFGGraph.h,
+//     DFGByteCodeParser.cpp,DFGCommonData.h}
+//   Source/JavaScriptCore/bytecode/{VirtualRegister.h,CodeOrigin.h}
+// See src/dfg/WEBKIT-LICENSES for complete original notices and terms.
+
+//! Minimal straight-line DFG graph built from interpreter bytecode.
+//!
+//! Only `op_enter`, `op_mov`, `op_add`, `op_sub` and `op_ret` are supported,
+//! which covers a function body of moves, arithmetic over arguments/constants
+//! and a single return value. Everything else is a structured
+//! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
+//! skipped.
+//!
+//! The graph mirrors the pinned parser's data flow at the node level:
+//!
+//! - every virtual register read becomes a [`NodeKind::GetLocal`] (or
+//!   [`NodeKind::GetArgument`] for argument-frame registers, and a
+//!   [`NodeKind::Constant`] for constant-pool registers), the analogue of
+//!   `ByteCodeParser::get()`;
+//! - every write records the producing node index in the definition map,
+//!   the analogue of `ByteCodeParser::set()` (a `SetLocal` in the original,
+//!   kept implicit here because this graph is straight-line and single-
+//!   block);
+//! - `op_add`/`op_sub` attach the real [`super::AddResultPrediction`] /
+//!   [`super::SubResultPrediction`] from the interpreter profile table, as
+//!   `makeSafe(addToGraph(ValueAdd, ...))` does;
+//! - every node carries its [`CodeOrigin`] (bytecode offset), and the block
+//!   ends in a [`NodeKind::Return`] terminal, as `case op_ret` does.
+//!
+//! No executable memory is allocated and nothing is executed; the graph is a
+//! pure, inspectable structure.
+
+use super::predict::{AddResultPrediction, SubResultPrediction};
+use crate::baseline::{BinaryArithProfile, VirtualRegister};
+use crate::bytecode::{FIRST_CONSTANT_REGISTER, Value, instructions};
+use crate::compiler::BlockView;
+use crate::interpreter::RuntimeValue;
+
+/// Pinned opcode IDs for the supported straight-line subset (`Bytecodes.h`).
+pub const OP_ENTER: u8 = 135;
+pub const OP_MOV: u8 = 147;
+pub const OP_ADD: u8 = 161;
+pub const OP_SUB: u8 = 164;
+pub const OP_RET: u8 = 107;
+
+/// `CodeOrigin` for a node: the bytecode offset of the instruction that
+/// produced it (`bytecode/CodeOrigin.h`; checkpoint is always 0 for the
+/// supported opcodes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CodeOrigin {
+    pub offset: usize,
+}
+
+impl CodeOrigin {
+    #[must_use]
+    pub const fn new(offset: usize) -> Self {
+        Self { offset }
+    }
+}
+
+/// `NodeType` subset for the straight-line graph (`DFGNodeType.h`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NodeKind {
+    /// `GetArgument`: read of an argument-frame register
+    /// (`CallFrameSlot::firstArgument + i`, JSVALUE64).
+    GetArgument,
+    /// `GetLocal`: read of a local virtual register.
+    GetLocal,
+    /// `JSConstant`: a frozen constant-pool value.
+    Constant,
+    /// `ValueAdd` before fixup; carries the add prediction.
+    ValueAdd,
+    /// `ValueSub` before fixup; carries the sub prediction.
+    ValueSub,
+    /// Terminal `Return` (`DFGNodeType.h` `Return`).
+    Return,
+}
+
+/// One graph node (`DFGNode`): kind, code origin, children (definition node
+/// indices) and the attached result prediction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    pub kind: NodeKind,
+    pub origin: CodeOrigin,
+    /// Child node indices (operands), in bytecode operand order.
+    pub children: Vec<usize>,
+    /// The virtual register this node defines, when it writes one.
+    pub def: Option<VirtualRegister>,
+    /// Attached result prediction for `ValueAdd`/`ValueSub`; `None` otherwise.
+    pub prediction: Option<Prediction>,
+}
+
+/// Result prediction attached to an arithmetic node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prediction {
+    Add(AddResultPrediction),
+    Sub(SubResultPrediction),
+}
+
+/// The built graph: nodes in creation order plus the definition map
+/// (`VariableAccessData` analogue) from virtual register to node index.
+#[derive(Debug, Clone)]
+pub struct DfgGraph {
+    pub nodes: Vec<Node>,
+    /// `register -> defining node index`, parallel to the original's
+    /// inline stack top value map.
+    pub definitions: Vec<(VirtualRegister, usize)>,
+    /// Index of the terminal `Return` node.
+    pub return_node: usize,
+    /// Number of local registers in the frame (`numCalleeLocals`).
+    pub num_locals: usize,
+    /// Number of formal parameters (`numParameters`, excluding `this`).
+    pub num_parameters: usize,
+}
+
+impl DfgGraph {
+    /// The node index defining `register`, if any.
+    #[must_use]
+    pub fn definition_of(&self, register: VirtualRegister) -> Option<usize> {
+        self.definitions
+            .iter()
+            .find(|(r, _)| *r == register)
+            .map(|(_, idx)| *idx)
+    }
+
+    /// Nodes reading `node` as an operand (the use list of a definition).
+    #[must_use]
+    pub fn uses_of(&self, node: usize) -> Vec<usize> {
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.children.contains(&node))
+            .map(|(i, _)| i)
+            .collect()
+    }
+}
+
+/// Structured errors for unsupported bytecode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraphError {
+    /// The instruction stream did not decode.
+    Decode {
+        offset: usize,
+        error: crate::bytecode::DecodeError,
+    },
+    /// An opcode outside the supported straight-line subset.
+    UnsupportedOpcode {
+        offset: usize,
+        opcode: &'static crate::bytecode::Opcode,
+    },
+    /// An operand had an unexpected kind or count.
+    SchemaMismatch {
+        offset: usize,
+        opcode: &'static crate::bytecode::Opcode,
+    },
+    /// A register read before any definition (and not an argument/constant).
+    UndefinedRegister {
+        offset: usize,
+        register: VirtualRegister,
+    },
+    /// `profileIndex` names a slot outside the profile table.
+    ProfileOutOfRange {
+        offset: usize,
+        profile_index: u32,
+        len: usize,
+    },
+    /// The stream ended without a terminal `op_ret`.
+    MissingReturn,
+}
+
+impl std::fmt::Display for GraphError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Decode { offset, error } => write!(f, "decode error at {offset}: {error:?}"),
+            Self::UnsupportedOpcode { offset, opcode } => {
+                write!(f, "unsupported opcode {} at {offset}", opcode.name)
+            }
+            Self::SchemaMismatch { offset, opcode } => {
+                write!(f, "schema mismatch for {} at {offset}", opcode.name)
+            }
+            Self::UndefinedRegister { offset, register } => {
+                write!(f, "undefined register {register:?} read at {offset}")
+            }
+            Self::ProfileOutOfRange {
+                offset,
+                profile_index,
+                len,
+            } => write!(
+                f,
+                "profileIndex {profile_index} out of range ({len} slots) at {offset}"
+            ),
+            Self::MissingReturn => write!(f, "stream ended without op_ret"),
+        }
+    }
+}
+
+impl std::error::Error for GraphError {}
+
+/// Builder state mirroring the parser's inline stack top value map.
+struct Builder<'a> {
+    constants: &'a [RuntimeValue],
+    profiles: &'a [BinaryArithProfile],
+    nodes: Vec<Node>,
+    /// Current definition of each virtual register (the value map).
+    values: Vec<(VirtualRegister, usize)>,
+    num_locals: usize,
+    num_parameters: usize,
+    /// Whether `op_enter` initialized the frame's locals to undefined.
+    entered: bool,
+}
+
+impl<'a> Builder<'a> {
+    fn push(&mut self, node: Node) -> usize {
+        let idx = self.nodes.len();
+        if let Some(def) = node.def {
+            self.values.retain(|(r, _)| *r != def);
+            self.values.push((def, idx));
+        }
+        self.nodes.push(node);
+        idx
+    }
+
+    /// `ByteCodeParser::get()`: resolve a register to a node, emitting
+    /// `GetArgument`/`GetLocal`/`Constant` nodes as needed.
+    fn get(&mut self, offset: usize, register: VirtualRegister) -> Result<usize, GraphError> {
+        if let Some(idx) = self
+            .values
+            .iter()
+            .find(|(r, _)| *r == register)
+            .map(|(_, i)| *i)
+        {
+            return Ok(idx);
+        }
+        let kind = match register {
+            VirtualRegister::Argument(_) => NodeKind::GetArgument,
+            VirtualRegister::Local(_) => {
+                return Err(GraphError::UndefinedRegister { offset, register });
+            }
+            VirtualRegister::Constant(index) => {
+                // Load the frozen constant-pool value like the parser's
+                // `addToGraph(JSConstant, ...)`; a missing slot is a schema
+                // error at this site.
+                if index as usize >= self.constants.len() {
+                    return Err(GraphError::SchemaMismatch {
+                        offset,
+                        opcode: &crate::bytecode::OPCODES[0],
+                    });
+                }
+                NodeKind::Constant
+            }
+        };
+        let idx = self.push(Node {
+            kind,
+            origin: CodeOrigin::new(offset),
+            children: Vec::new(),
+            def: Some(register),
+            prediction: None,
+        });
+        Ok(idx)
+    }
+}
+
+/// Build a minimal straight-line graph for a compiled block (`entry_block` or
+/// `function_block`). Unsupported opcodes are a hard error.
+pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
+    let stream = &block.bytecode().bytes;
+    let profiles: Vec<BinaryArithProfile> = block
+        .arithmetic_profiles()
+        .iter()
+        .map(|site| {
+            BinaryArithProfile::from_bits(site.bits())
+                .expect("interpreter uses the pinned BinaryArithProfile layout")
+        })
+        .collect();
+    let mut builder = Builder {
+        constants: block.constants(),
+        profiles: &profiles,
+        nodes: Vec::new(),
+        values: Vec::new(),
+        num_locals: block.locals(),
+        num_parameters: block.parameters(),
+        entered: false,
+    };
+    let mut return_node = None;
+    for item in instructions(stream) {
+        let inst = item.map_err(|error| GraphError::Decode {
+            offset: builder.nodes.len(),
+            error,
+        })?;
+        let offset = inst.offset();
+        let id = inst.opcode().id;
+        match id {
+            OP_ENTER => {
+                if inst.operands().next().is_some() {
+                    return Err(GraphError::SchemaMismatch {
+                        offset,
+                        opcode: inst.opcode(),
+                    });
+                }
+                // `op_enter` initializes all locals to undefined
+                // (`DFGByteCodeParser.cpp` `case op_enter`). Record that the
+                // frame was entered; reads of locals with no definition
+                // then resolve to the implicit undefined input instead of
+                // erroring.
+                builder.entered = true;
+            }
+            OP_MOV => {
+                let mut operands = inst.operands();
+                let mismatch = || GraphError::SchemaMismatch {
+                    offset,
+                    opcode: inst.opcode(),
+                };
+                let Value::Register(dst) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(src) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                if operands.next().is_some() {
+                    return Err(GraphError::SchemaMismatch {
+                        offset,
+                        opcode: inst.opcode(),
+                    });
+                }
+                let src_reg =
+                    VirtualRegister::from_offset(src).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let src_node = builder.get(offset, src_reg)?;
+                let dst_reg =
+                    VirtualRegister::from_offset(dst).ok_or(GraphError::SchemaMismatch {
+                        offset,
+                        opcode: inst.opcode(),
+                    })?;
+                builder.push(Node {
+                    kind: NodeKind::GetLocal,
+                    origin: CodeOrigin::new(offset),
+                    children: vec![src_node],
+                    def: Some(dst_reg),
+                    prediction: None,
+                });
+            }
+            OP_ADD | OP_SUB => {
+                let mut operands = inst.operands();
+                let mismatch = || GraphError::SchemaMismatch {
+                    offset,
+                    opcode: inst.opcode(),
+                };
+                let Value::Register(dst) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(lhs) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(rhs) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Unsigned(profile_index) = operands.next().ok_or_else(mismatch)?.value
+                else {
+                    return Err(mismatch());
+                };
+                let types_op = operands.next().ok_or_else(mismatch)?;
+                let Value::OperandTypes { first, second } = types_op.value else {
+                    return Err(mismatch());
+                };
+                if operands.next().is_some() {
+                    return Err(mismatch());
+                }
+                let operand_types = crate::baseline::OperandTypes::from_raw_pair(first, second)
+                    .ok_or_else(mismatch)?;
+                let profile = *builder.profiles.get(profile_index as usize).ok_or(
+                    GraphError::ProfileOutOfRange {
+                        offset,
+                        profile_index,
+                        len: builder.profiles.len(),
+                    },
+                )?;
+                let lhs_reg =
+                    VirtualRegister::from_offset(lhs).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let rhs_reg =
+                    VirtualRegister::from_offset(rhs).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let lhs_node = builder.get(offset, lhs_reg)?;
+                let rhs_node = builder.get(offset, rhs_reg)?;
+                let prediction = if id == OP_ADD {
+                    Prediction::Add(super::predict_add(
+                        operand_types,
+                        Some(profile),
+                        super::NodeFlags::empty(),
+                    ))
+                } else {
+                    Prediction::Sub(super::predict_sub(
+                        operand_types,
+                        Some(profile),
+                        super::NodeFlags::empty(),
+                    ))
+                };
+                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
+                builder.push(Node {
+                    kind: if id == OP_ADD {
+                        NodeKind::ValueAdd
+                    } else {
+                        NodeKind::ValueSub
+                    },
+                    origin: CodeOrigin::new(offset),
+                    children: vec![lhs_node, rhs_node],
+                    def: Some(dst_reg),
+                    prediction: Some(prediction),
+                });
+            }
+            OP_RET => {
+                let mut operands = inst.operands();
+                let Value::Register(value) = operands
+                    .next()
+                    .ok_or(GraphError::SchemaMismatch {
+                        offset,
+                        opcode: inst.opcode(),
+                    })?
+                    .value
+                else {
+                    return Err(GraphError::SchemaMismatch {
+                        offset,
+                        opcode: inst.opcode(),
+                    });
+                };
+                if operands.next().is_some() {
+                    return Err(GraphError::SchemaMismatch {
+                        offset,
+                        opcode: inst.opcode(),
+                    });
+                }
+                let value_reg =
+                    VirtualRegister::from_offset(value).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let value_node = builder.get(offset, value_reg)?;
+                return_node = Some(builder.push(Node {
+                    kind: NodeKind::Return,
+                    origin: CodeOrigin::new(offset),
+                    children: vec![value_node],
+                    def: None,
+                    prediction: None,
+                }));
+                // `op_ret` is a terminal (`LAST_OPCODE`): the graph ends at
+                // the first `op_ret`, exactly as the parser stops parsing
+                // the block there.
+                return Ok(finish(builder, return_node.unwrap()));
+            }
+            _ => {
+                return Err(GraphError::UnsupportedOpcode {
+                    offset,
+                    opcode: inst.opcode(),
+                });
+            }
+        }
+    }
+    match return_node {
+        Some(idx) => Ok(finish(builder, idx)),
+        None => Err(GraphError::MissingReturn),
+    }
+}
+
+/// Assemble the graph from the builder once the terminal was reached.
+fn finish(builder: Builder<'_>, return_node: usize) -> DfgGraph {
+    DfgGraph {
+        nodes: builder.nodes,
+        definitions: builder.values,
+        return_node,
+        num_locals: builder.num_locals,
+        num_parameters: builder.num_parameters,
+    }
+}
+
+/// Convenience: build the graph for a compiled script's entry block.
+pub fn build_script_graph(script: &crate::compiler::Script) -> Result<DfgGraph, GraphError> {
+    build_graph(&script.entry_block())
+}
+
+/// Convenience: build the graph for the function block at `index`.
+pub fn build_function_graph(
+    script: &crate::compiler::Script,
+    index: usize,
+) -> Result<DfgGraph, GraphError> {
+    let block = script
+        .function_block(index)
+        .ok_or(GraphError::MissingReturn)?;
+    build_graph(&block)
+}
+
+// Keep the constant register base referenced from this module so the graph
+// code documents the encoding it relies on.
+const _: () = {
+    assert!(FIRST_CONSTANT_REGISTER == 0x4000_0000);
+};

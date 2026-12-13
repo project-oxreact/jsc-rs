@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+use jsc_rs::compiler::{Script, compile};
+use jsc_rs::dfg::{
+    GraphError, NodeKind, Prediction, ResultKind, build_function_graph, build_script_graph,
+};
+
+fn script(source: &str) -> Script {
+    compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap()
+}
+
+#[test]
+fn graph_tracks_defs_uses_and_origins_for_a_function_body() {
+    // f(a,b){ let c = a + b; return c - 1 }
+    let program = script("function f(a,b){ let c = a + b; return c - 1 } f(1,2)");
+    program.execute(1_000).unwrap();
+    let graph = build_function_graph(&program, 0).unwrap();
+
+    assert_eq!(graph.num_parameters, 2);
+    let kinds: Vec<NodeKind> = graph.nodes.iter().map(|n| n.kind).collect();
+    assert_eq!(
+        kinds.iter().filter(|k| **k == NodeKind::ValueAdd).count(),
+        1
+    );
+    assert_eq!(
+        kinds.iter().filter(|k| **k == NodeKind::ValueSub).count(),
+        1
+    );
+    assert_eq!(kinds.iter().filter(|k| **k == NodeKind::Return).count(), 1);
+    assert_eq!(graph.nodes[graph.return_node].kind, NodeKind::Return);
+
+    // Definitions are precise: every written register maps to exactly one node.
+    let add_node = graph
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::ValueAdd)
+        .unwrap();
+    let sub_node = graph
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::ValueSub)
+        .unwrap();
+    let add = &graph.nodes[add_node];
+    let sub = &graph.nodes[sub_node];
+    // The sub's lhs resolves to the add's definition: follow the mov chain
+    // backwards from sub.children[0] to the ValueAdd node.
+    let mut cur = sub.children[0];
+    while graph.nodes[cur].kind == NodeKind::GetLocal && !graph.nodes[cur].children.is_empty() {
+        cur = graph.nodes[cur].children[0];
+    }
+    assert_eq!(cur, add_node);
+    // The return reads the sub's definition.
+    assert_eq!(graph.nodes[graph.return_node].children[0], sub_node);
+    // Uses are the exact inverse of defs: the mov that consumed the add's
+    // definition is add_node's only user, and the return uses the sub.
+    assert_eq!(graph.uses_of(add_node), vec![7]);
+    assert!(graph.uses_of(sub_node).contains(&graph.return_node));
+
+    // Bytecode origins point at the real op_add / op_sub offsets.
+    let (code, sites) = program.function_arithmetic_profiles().next().unwrap();
+    assert_eq!(add.origin.offset, sites[0].offset());
+    assert_eq!(sub.origin.offset, sites[1].offset());
+    let _ = code;
+
+    // Predictions are attached and came from the warmed profile.
+    let Prediction::Add(add_pred) = add.prediction.unwrap() else {
+        panic!("add carries an add prediction")
+    };
+    let Prediction::Sub(sub_pred) = sub.prediction.unwrap() else {
+        panic!("sub carries a sub prediction")
+    };
+    assert_eq!(add_pred.kind, ResultKind::Int32Checked);
+    assert_eq!(sub_pred.kind, ResultKind::Int32Checked);
+    assert!(add_pred.speculates_int32());
+}
+
+#[test]
+fn graph_resolves_arguments_and_constants() {
+    // f(a){ return a + 1 } — argument read and a constant-pool read.
+    let program = script("function f(a){ return a + 1 } f(41)");
+    program.execute(100).unwrap();
+    let graph = build_function_graph(&program, 0).unwrap();
+    let add = graph
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::ValueAdd)
+        .unwrap();
+    let mut lhs = add.children[0];
+    while graph.nodes[lhs].kind == NodeKind::GetLocal && !graph.nodes[lhs].children.is_empty() {
+        lhs = graph.nodes[lhs].children[0];
+    }
+    let mut rhs = add.children[1];
+    while graph.nodes[rhs].kind == NodeKind::GetLocal && !graph.nodes[rhs].children.is_empty() {
+        rhs = graph.nodes[rhs].children[0];
+    }
+    assert_eq!(graph.nodes[lhs].kind, NodeKind::GetArgument);
+    assert_eq!(graph.nodes[rhs].kind, NodeKind::Constant);
+    assert_eq!(graph.nodes[graph.return_node].children[0], {
+        graph
+            .nodes
+            .iter()
+            .position(|n| n.kind == NodeKind::ValueAdd)
+            .unwrap()
+    });
+}
+
+#[test]
+fn graph_reports_unsupported_control_flow() {
+    // A loop opcode is outside the supported subset.
+    let program = script("function f(a){ let s=0; for(let i=0;i<a;i++) s=s+i; return s } f(3)");
+    let err = build_function_graph(&program, 0).unwrap_err();
+    let GraphError::UnsupportedOpcode { offset, opcode } = err else {
+        panic!("expected UnsupportedOpcode, got {err:?}")
+    };
+    assert!(opcode.name.starts_with("op_"));
+    assert!(offset > 0);
+}
+
+#[test]
+fn graph_reports_undefined_register_read() {
+    // Synthetic stream: op_mov copying an undefined local, then op_ret.
+    use jsc_rs::bytecode::{Value, Width};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    fn bytecode(parts: Vec<Vec<u8>>) -> Bytecode {
+        Bytecode {
+            bytes: parts.concat(),
+            out_of_line: Default::default(),
+            metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+        }
+    }
+    let enter = encode(opcode_id("op_enter").unwrap(), &[], Width::Narrow).unwrap();
+    let mov = encode(
+        opcode_id("op_mov").unwrap(),
+        &[Value::Register(-5), Value::Register(-9)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ret = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(-5)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = bytecode(vec![enter, mov, ret]);
+    let block = BlockView::new(&code, &[], 10, 0, &[]);
+    let err = build_graph(&block).unwrap_err();
+    assert!(
+        matches!(err, GraphError::UndefinedRegister { .. }),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn graph_reports_missing_return() {
+    use jsc_rs::bytecode::Width;
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    let bytes = encode(opcode_id("op_enter").unwrap(), &[], Width::Narrow).unwrap();
+    let code = Bytecode {
+        bytes,
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 0, 0, &[]);
+    let err = build_graph(&block).unwrap_err();
+    assert_eq!(err, GraphError::MissingReturn);
+}
+
+#[test]
+fn graph_stops_at_the_terminal_return() {
+    // op_ret is LAST_OPCODE: the graph ends at the first op_ret and never
+    // sees the trailing one.
+    use jsc_rs::bytecode::{Value, Width};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    let enter = encode(opcode_id("op_enter").unwrap(), &[], Width::Narrow).unwrap();
+    let ret1 = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(6)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ret2 = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(6)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = Bytecode {
+        bytes: [enter, ret1, ret2].concat(),
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 0, 0, &[]);
+    let graph = build_graph(&block).unwrap();
+    assert_eq!(graph.nodes[graph.return_node].kind, NodeKind::Return);
+    assert_eq!(graph.return_node, graph.nodes.len() - 1);
+}
+
+#[test]
+fn graph_profiles_out_of_range_is_structured() {
+    use jsc_rs::bytecode::{Value, Width};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    let enter = encode(opcode_id("op_enter").unwrap(), &[], Width::Narrow).unwrap();
+    // op_add with profileIndex 7 but an empty profile table.
+    let add = encode(
+        opcode_id("op_add").unwrap(),
+        &[
+            Value::Register(-1),
+            Value::Register(-1),
+            Value::Register(-1),
+            Value::Unsigned(7),
+            Value::OperandTypes {
+                first: 0x7e,
+                second: 0x7e,
+            },
+        ],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = Bytecode {
+        bytes: [enter, add].concat(),
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 2, 0, &[]);
+    let err = build_graph(&block).unwrap_err();
+    assert!(
+        matches!(err, GraphError::ProfileOutOfRange { .. }),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn graph_entry_block_builds_for_simple_program() {
+    let program = script("1 + 2");
+    let graph = build_script_graph(&program).unwrap();
+    assert!(
+        graph
+            .nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::ValueAdd && n.prediction.is_some())
+    );
+    assert_eq!(graph.nodes[graph.return_node].kind, NodeKind::Return);
+}
