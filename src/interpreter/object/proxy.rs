@@ -7,6 +7,7 @@
 //! suspends the property instruction just like a script accessor. Its return
 //! is checked against the *current* target descriptor on the VM stack.
 
+mod descriptor;
 mod keys;
 mod meta;
 use keys::Keys;
@@ -157,6 +158,10 @@ impl ObjectRef {
                 let key = args.get(1).unwrap_or(&R::Scalar(Word::UNDEFINED)).key()?;
                 return self.proxy_query(key, method == ReflectMethod::DeleteProperty, false, true);
             }
+            ReflectMethod::GetOwnPropertyDescriptor => {
+                return self.proxy_descriptor(args, false, site);
+            }
+            ReflectMethod::DefineProperty => return self.proxy_define(args, false, site),
             ReflectMethod::OwnKeys => return self.proxy_keys(Keys::All),
             ReflectMethod::GetPrototypeOf
             | ReflectMethod::SetPrototypeOf
@@ -311,13 +316,15 @@ impl ObjectRef {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
     Get,
     Set(bool),
     Has,
     Delete(bool),
     OwnKeys(Keys),
+    Descriptor(bool),
+    Define(bool, Box<descriptor::Snapshot>),
     GetPrototype,
     SetPrototype(bool),
     IsExtensible,
@@ -325,7 +332,7 @@ enum Kind {
 }
 
 impl Kind {
-    fn method(self) -> (&'static str, &'static str) {
+    fn method(&self) -> (&'static str, &'static str) {
         macro_rules! trap {
             ($name:literal) => {
                 (
@@ -339,6 +346,8 @@ impl Kind {
             };
         }
         match self {
+            Self::Descriptor(_) => trap!("getOwnPropertyDescriptor"),
+            Self::Define(..) => trap!("defineProperty"),
             Self::Get => trap!("get"),
             Self::Set(_) => trap!("set"),
             Self::Has => trap!("has"),
@@ -371,6 +380,9 @@ impl Trap {
     }
 
     pub(in crate::interpreter) fn trace(&self, trace: &mut ClosureTrace<'_>) {
+        if let Kind::Define(_, ref desc) = self.kind {
+            desc.trace(trace);
+        }
         trace.register(&R::Object(self.proxy.clone()));
         trace.register(&R::Object(self.target.clone()));
         for value in &self.args {
@@ -404,6 +416,8 @@ impl Trap {
         offset: usize,
     ) -> Completion {
         match self.kind {
+            Kind::Descriptor(has) => return self.finish_descriptor(result, has),
+            Kind::Define(object, ref desc) => return self.finish_define(result, object, desc),
             Kind::OwnKeys(keys) => return self.finish_keys(keys, result, budget, offset),
             Kind::GetPrototype
             | Kind::SetPrototype(_)

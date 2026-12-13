@@ -143,7 +143,6 @@ fn unimplemented_internal_methods_are_not_ordinary_operations() {
         "new Proxy(function(){}, {})",
         "new Proxy(p, {})",
         "new Proxy({}, {get get(){return null}}).x",
-        "Object.defineProperty(p,'x',{value:1})",
         "JSON.stringify({p})",
         "({...p})",
         "String(p)",
@@ -346,4 +345,75 @@ fn prototype_traps() {
 #[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_prototype_traps() {
     differential(PROTOTYPE_TRAPS);
+}
+
+const DESCRIPTORS: &[(&str, &str)] = &[
+    (
+        r#"
+        let s=Symbol(), t={}, h={}, p=new Proxy(t,h);
+        print(Object.defineProperty(p,s,{value:1,configurable:true})===p,Object.hasOwn(p,s));
+        print(Reflect.getOwnPropertyDescriptor(p,s).value,Reflect.defineProperty(p,s,{value:3}),t[s]);
+        h.getOwnPropertyDescriptor=function(o,k){
+            print(o===t,this===h,k===s);return {configurable:true,value:8}
+        };
+        let d=Object.getOwnPropertyDescriptor(p,s);
+        print(d.value,d.configurable,d.enumerable,d.writable,Object.hasOwn(p,'other'));
+        h.defineProperty=function(o,k,d){
+            print(o===t,k===s,this===h,Object.keys(d).join());return Reflect.defineProperty(o,k,d)
+        };
+        print(Reflect.defineProperty(p,s,{value:6,writable:1}),t[s]);
+"#,
+        "true true\n1 true 3\ntrue true true\ntrue true false\n8 true false false true\ntrue true true value,writable\ntrue 6",
+    ),
+    (
+        r#"
+        let t={};Object.defineProperty(t,'x',{value:1,writable:true});
+        let h={getOwnPropertyDescriptor(){return {value:1}},defineProperty(){return true}};
+        let p=new Proxy(t,h);
+        try{Object.hasOwn(p,'x')}catch(e){print(e.name)}
+        try{Reflect.defineProperty(p,'x',{writable:false})}catch(e){print(e.name)}
+        try{Reflect.defineProperty(p,'y',{configurable:false})}catch(e){print(e.name)}
+        Object.preventExtensions(t);
+        try{Reflect.defineProperty(p,'y',{value:1})}catch(e){print(e.name)}
+        h.getOwnPropertyDescriptor=function(){};
+        try{Reflect.getOwnPropertyDescriptor(p,'x')}catch(e){print(e.name)}
+        print(Object.hasOwn(p,'y'));
+"#,
+        "TypeError\nTypeError\nTypeError\nTypeError\nTypeError\nfalse",
+    ),
+    (
+        r#"
+        let t=Object.freeze({x:-0, y:NaN});
+        let p=new Proxy(t,{defineProperty(o,k,d){d.value=-0;gc();return true},
+            getOwnPropertyDescriptor(o,k){return {value:o[k],enumerable:true}}});
+        print(Reflect.defineProperty(p,'y',{value:NaN}),Object.is(Reflect.getOwnPropertyDescriptor(p,'x').value,-0));
+        try{Object.defineProperty(p,'x',{value:0})}catch(e){print(e.name)}
+        let f=function(){return 4};
+        let q=new Proxy({},{getOwnPropertyDescriptor(){return {configurable:true,get:f}},defineProperty(){return false}});
+        let d=Object.getOwnPropertyDescriptor(q,'x');
+        print(d.get===f,d.set,d.enumerable,Reflect.defineProperty(q,'x',{}));
+        try{Object.defineProperty(q,'x',{})}catch(e){print(e.name)}
+"#,
+        "true true\nTypeError\ntrue undefined false false\nTypeError",
+    ),
+    (
+        r#"
+        let p=new Proxy({x:2},{getOwnPropertyDescriptor(t,k){return 1},defineProperty(){throw 8}});
+        try {Reflect.getOwnPropertyDescriptor(p,'x')}catch(e){print(e.name)}
+        try {Reflect.defineProperty(p,'x',{value:2})}catch(e){print(e)}
+        try {Reflect.defineProperty(p,'x',{value:2,get:1})}catch(e){print(e.name)}
+"#,
+        "TypeError\n8\nTypeError",
+    ),
+];
+
+#[test]
+fn descriptors() {
+    check(DESCRIPTORS);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_descriptors() {
+    differential(DESCRIPTORS);
 }
