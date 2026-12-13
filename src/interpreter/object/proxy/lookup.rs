@@ -113,18 +113,23 @@ impl Trap {
             }
             Kind::GetPrototype => reflect(Reflect::GetPrototypeOf)?,
             Kind::IsExtensible => reflect(Reflect::IsExtensible)?,
-            Kind::SetPrototype(object) | Kind::PreventExtensions(object) => {
-                let op = if matches!(self.kind, Kind::SetPrototype(_)) {
-                    Reflect::SetPrototypeOf
-                } else {
-                    Reflect::PreventExtensions
-                };
-                if op == Reflect::SetPrototypeOf
-                    && matches!(&self.args[0],R::Object(obj) if obj.is_proxy())
-                {
+            Kind::SetPrototype { object, ref result } => {
+                let outer = result.as_deref().cloned();
+                if matches!(&self.args[0],R::Object(obj) if obj.is_proxy()) {
                     return Err(unsupported());
                 }
-                let status = reflect(op)?;
+                let status = reflect(Reflect::SetPrototypeOf)?;
+                if object {
+                    if !status.truthy() {
+                        return self.fail("Cannot set prototype of a non-extensible object");
+                    }
+                    outer.unwrap_or_else(|| R::Object(self.proxy.clone()))
+                } else {
+                    status
+                }
+            }
+            Kind::PreventExtensions(object) => {
+                let status = reflect(Reflect::PreventExtensions)?;
                 if object {
                     if !status.truthy() {
                         return self.fail("Cannot set prototype of a non-extensible object");

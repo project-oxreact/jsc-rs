@@ -330,9 +330,17 @@ enum Kind {
     OwnKeys(Keys),
     Descriptor(descriptor::Query),
     Define(descriptor::Define, Box<descriptor::Snapshot>),
-    Receiver { value: Box<R>, strict: bool },
+    Receiver {
+        value: Box<R>,
+        strict: bool,
+    },
     GetPrototype,
-    SetPrototype(bool),
+    SetPrototype {
+        object: bool,
+        /// The outermost proxy for an Object.setPrototypeOf call forwarded
+        /// through nested proxies.
+        result: Option<Box<R>>,
+    },
     IsExtensible,
     PreventExtensions(bool),
 }
@@ -363,7 +371,7 @@ impl Kind {
             Self::Delete(_) => trap!("deleteProperty"),
             Self::OwnKeys(_) => trap!("ownKeys"),
             Self::GetPrototype => trap!("getPrototypeOf"),
-            Self::SetPrototype(_) => trap!("setPrototypeOf"),
+            Self::SetPrototype { .. } => trap!("setPrototypeOf"),
             Self::IsExtensible => trap!("isExtensible"),
             Self::PreventExtensions(_) => trap!("preventExtensions"),
         }
@@ -462,7 +470,7 @@ impl Trap {
             Kind::Define(object, ref desc) => return self.finish_define(result, object, desc),
             Kind::OwnKeys(keys) => return self.finish_keys(keys, result, budget, offset),
             Kind::GetPrototype
-            | Kind::SetPrototype(_)
+            | Kind::SetPrototype { .. }
             | Kind::IsExtensible
             | Kind::PreventExtensions(_) => return self.finish_meta(result),
             _ => {}

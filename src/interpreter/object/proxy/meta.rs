@@ -66,33 +66,49 @@ impl ObjectRef {
             }
             return Err(Error::StackOverflow);
         }
-        let mut params = vec![];
+        if op == Reflect::SetPrototypeOf {
+            let Some(proto) = args.get(1).filter(|v| prototype(v)) else {
+                return Err(runtime.throw_type_error(if object.is_some(){"Prototype value can only be an object or null"}else{"Reflect.setPrototypeOf requires the second argument be either an object or null"},site));
+            };
+            // Installing another proxy on an ordinary prototype chain needs
+            // proxy dispatch inside the ordinary lookup loop.
+            if matches!(proto,R::Object(o) if o.is_proxy()) {
+                return Err(unsupported());
+            }
+            let outer = object.map(|_| R::Object(self.clone()));
+            let mut current = self.clone();
+            for _ in 0..super::MAX_PROXY_CHAIN {
+                let kind = Kind::SetPrototype {
+                    object: object.is_some(),
+                    result: outer.clone().map(Box::new),
+                };
+                let target = current.prepare(kind, vec![proto.clone()], true)?;
+                if !target.is_proxy() {
+                    let forwarded = [R::Object(target), proto.clone()];
+                    return if let Some(method) = object {
+                        runtime.object_method(method, &forwarded, site)?;
+                        Ok(outer.unwrap_or_else(|| R::Object(self.clone())))
+                    } else {
+                        reflect_call(op, &forwarded, &runtime, site)
+                    };
+                }
+                current = target;
+            }
+            return Err(Error::StackOverflow);
+        }
+        let params = vec![];
         let kind = match op {
             Reflect::GetPrototypeOf => Kind::GetPrototype,
-            Reflect::SetPrototypeOf => {
-                let Some(proto) = args.get(1).filter(|v| prototype(v)) else {
-                    return Err(runtime.throw_type_error(if object.is_some(){"Prototype value can only be an object or null"}else{"Reflect.setPrototypeOf requires the second argument be either an object or null"},site));
-                };
-                params.push(proto.clone());
-                Kind::SetPrototype(object.is_some())
-            }
+            Reflect::SetPrototypeOf => return Err(unsupported()),
             Reflect::IsExtensible => Kind::IsExtensible,
             Reflect::PreventExtensions => Kind::PreventExtensions(object.is_some()),
             _ => return Err(unsupported()),
         };
         let target = self.prepare(kind, params, true)?;
-        let mut forwarded = vec![R::Object(target)];
-        if op == Reflect::SetPrototypeOf {
-            // Installing another proxy on an ordinary prototype chain
-            // needs proxy dispatch inside the ordinary lookup loop.
-            if matches!(&args[1],R::Object(o) if o.is_proxy()) {
-                return Err(unsupported());
-            }
-            forwarded.push(args[1].clone());
-        }
+        let forwarded = vec![R::Object(target)];
         if let Some(method) = object {
             let result = runtime.object_method(method, &forwarded, site)?;
-            if matches!(method, Object::PreventExtensions | Object::SetPrototypeOf) {
+            if method == Object::PreventExtensions {
                 return Ok(R::Object(self.clone()));
             }
             Ok(result)
@@ -141,14 +157,21 @@ impl Trap {
                 }
                 Ok(Ok(result))
             }
-            Kind::SetPrototype(object) => {
+            Kind::SetPrototype { object, ref result } => {
                 if !success && object {
                     return self.fail("Proxy 'setPrototypeOf' returned false indicating it could not set the prototype value. The operation was expected to succeed");
                 }
                 if success && !self.extensible()? && !self.same_prototype(&self.args[0])? {
                     return self.fail("Proxy 'setPrototypeOf' trap returned true when its target is non-extensible and the new prototype value is not the same as the current prototype value. It should have returned false");
                 }
-                mutator(object)
+                Ok(Ok(if object {
+                    result
+                        .as_deref()
+                        .cloned()
+                        .unwrap_or_else(|| R::Object(self.proxy.clone()))
+                } else {
+                    Word::from_bool(success).into()
+                }))
             }
             _ => Err(unsupported()),
         }
