@@ -268,6 +268,29 @@ fn eval_function_constructor_and_computed_keys_stay_correct() {
     assert!(run.result.is_ok(), "{:?}", run.result);
 }
 
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn a_reused_baseline_tier_does_not_reuse_guards_across_runs() {
+    let source = "
+        function readX(o) { return o.x; }
+        let o = { x: 1 };
+        let sum = 0;
+        for (let i = 0; i < 48; i++) sum += readX(o);
+        sum;
+    ";
+    let script = compile_js(source);
+    let mut tier = jsc_rs::baseline::BaselineTier::new(&script);
+    let first = tier.execute_value(200_000).unwrap();
+    let second = tier.execute_value(200_000).unwrap();
+    assert_eq!(format!("{first:?}"), format!("{second:?}"));
+    let stats = tier.stats();
+    assert!(stats.property_cache_hits > 0, "{stats:?}");
+    assert!(
+        stats.property_cache_invalidations >= 1,
+        "the second run has a new shape graph: {stats:?}"
+    );
+}
+
 #[test]
 fn budget_consumption_is_identical_with_cached_and_uncached_sites() {
     let source = "
