@@ -1,0 +1,57 @@
+var a=o(),q=p(); a.tab.set(1,q.triple); return [a.tab.get(1)===q.triple,a.call1(1,7)]; => [true,21]
+var a=o(),q=p(); a.tab.set(1,q.add); return [a.tab.get(1)===q.add,a.call2(1,3,4)]; => [true,7]
+var a=o(),q=p(); a.tab.set(1,q.seven); return [a.tab.get(1)===q.seven,a.call0(1)]; => [true,7]
+var a=o(),q=p(); a.tab.set(1,q.triple); return a.call2(1,1,2); !! RuntimeError: call_indirect to a signature that does not match (evaluating 'a.call2(1,1,2)')
+var a=o(),q=p(); a.tab.set(1,q.triple); return a.call0(1); !! RuntimeError: call_indirect to a signature that does not match (evaluating 'a.call0(1)')
+var a=o(),q=p(); a.tab.set(1,q.add); return a.call1(1,1); !! RuntimeError: call_indirect to a signature that does not match (evaluating 'a.call1(1,1)')
+var a=o(),q=p(); return a.call1(1,1); !! RuntimeError: call_indirect to a signature that does not match (evaluating 'a.call1(1,1)')
+var a=o(),q=p(); return a.call1(4,1); !! RuntimeError: Out of bounds call_indirect (evaluating 'a.call1(4,1)')
+var a=o(),q=p(); a.tab.set(1,q.triple); a.tab.set(1,null); return [a.tab.get(1),a.call1(1,1)]; !! RuntimeError: call_indirect to a signature that does not match (evaluating 'a.call1(1,1)')
+var a=o(),q=p(); a.tab.set(1,q.triple); a.tab.set(2,q.triple); return [a.tab.get(1)===a.tab.get(2),a.call1(2,5)]; => [true,15]
+var a=o(),q=p(); a.tab.set(1,q.triple); a.tab.set(2,q.add); return [a.tab.get(1)===a.tab.get(2),a.call1(1,2),a.call2(2,5,6)]; => [false,6,11]
+var a=o(),q=p(),r=p(); a.tab.set(1,q.triple); a.tab.set(2,r.triple); return [a.tab.get(1)===a.tab.get(2),a.tab.get(1)===q.triple,a.tab.get(2)===r.triple,a.call1(1,1)+a.call1(2,2)]; => [false,true,true,9]
+var a=o(),q=p(); a.tab.set(1,q.triple); a.tab.set(0,a.tab.get(1)); return [a.tab.get(0)===q.triple,a.call1(0,3)]; => [true,9]
+var a=o(),q=p(); a.tab.set(1,q.triple); a.tab.set(1,a.seven); return [a.tab.get(1)===a.seven,a.call0(1)]; => [true,7]
+var a=o(),q=p(); a.tab.set(1,q.triple); return [a.tab.get(0)===a.seven,a.call0(0)]; => [true,7]
+var a=o(),q=p(); a.tab.set(1,q.triple); a.copy(3,1); return [a.tab.get(3)===q.triple,a.call1(3,2)]; => [true,6]
+var a=o(),q=p(); a.tab.set(1,q.triple); a.copy(3,1); a.tab.set(1,null); return [a.tab.get(3)===q.triple,a.call1(3,2),a.tab.get(1)]; => [true,6,null]
+var a=o(),q=p(); return [a.tab.grow(2,q.triple),a.size(),a.tab.length,a.tab.get(4)===q.triple,a.tab.get(5)===q.triple,a.call1(5,4)]; => [4,6,6,true,true,12]
+var a=o(),q=p(); return [a.tab.grow(1,q.add),a.tab.get(4)===q.add,a.call2(4,1,2),a.tab.get(0)===a.seven]; => [4,true,3,true]
+var a=o(),q=p(); a.tab.grow(1,q.triple); return [a.grow(1),a.tab.get(4)===q.triple,a.tab.get(5),a.size()]; => [5,true,null,6]
+var a=o(),q=p(); a.tab.set(1,q.triple); return [a.grow(2),a.tab.get(1)===q.triple,a.call1(1,2)]; => [4,true,6]
+var a=o(),q=p(); var h=q.tab.get(2); a.tab.set(1,h); return [a.tab.get(1)===h,a.call1(1,5),h.name]; => [true,-5,"4"]
+var a=o(),q=p(); var h=q.tab.get(2); a.tab.set(1,h); a.tab.set(2,q.tab.get(2)); return [a.tab.get(1)===a.tab.get(2),a.call1(2,6)]; => [true,-6]
+var a=o(),q=p(); a.tab.set(1,q.tab.get(1)); return [a.tab.get(1)===q.triple,a.call1(1,2)]; => [true,6]
+var a=o(),q=p(); a.tab.set(1,q.boom); return a.call1(1,1); !! RuntimeError: Unreachable code should not be executed (evaluating 'a.call1(1,1)')
+var a=o(),q=p(); a.tab.set(1,q.boom); try{a.call1(1,1)}catch(e){} a.tab.set(1,q.triple); return [a.call1(1,3),q.add(1,2)]; => [9,3]
+var a=o(),q=p(); a.tab.set(1,q.triple); a.tab.set(1,q.triple); return [a.tab.get(1)===q.triple,a.tab.length]; => [true,4]
+var a=o(),q=p(); a.tab.set(1,q.triple); return [typeof a.tab.get(1),a.tab.get(1).name,a.tab.get(1).length,a.tab.get(1) instanceof Function]; => ["function","1",1,true]
+var a=o(),q=p(); a.tab.set(1,q.triple); return Object.keys(a); => ["seven","double","call0","call1","call2","size","grow","copy","count","loop1","tab"]
+var a=o(),q=p(); q.triple.mark=1; a.tab.set(1,q.triple); return a.tab.get(1).mark; => 1
+var a=o(),q=p(); a.tab.set(1,q.triple); a.tab.get(1).mark=7; return q.triple.mark; => 7
+var a=o(),q=p(); a.tab.set(0,q.triple); return [a.tab.get(0)===q.triple,a.tab.get(0)===a.seven,a.call1(0,2)]; => [true,false,6]
+var a=o(),q=p(); a.tab.set(3,q.seven); return [a.call0(3),a.call0(0)]; => [7,7]
+var a=o(),q=p(); return a.tab.set(1,q.triple); => undefined
+var a=o(),q=p(); a.tab.set(1,q.triple); return a.tab.set(5,q.triple); !! RangeError: WebAssembly.Table.prototype.set expects an integer less than the length of the table
+var a=o(),q=p(); a.tab.set(1,function(){}); !! TypeError: Argument value did not match the reference type
+var a=o(),q=p(); a.tab.set(1,{}); !! TypeError: Argument value did not match the reference type
+var a=o(),q=p(); a.tab.set(1,1); !! TypeError: Argument value did not match the reference type
+var a=o(),q=p(); var d=inst(OI,{env:{f:q.triple}}).exports; a.tab.set(1,d.re); return [a.tab.get(1)===q.triple,a.call1(1,3)]; => [true,9]
+var q=p(); var d=inst(OI,{env:{f:q.triple}}).exports; d.tab.set(1,q.triple); return [d.tab.get(1)===q.triple,d.tab.get(0)===q.triple,d.call1(1,3),d.call1(0,3)]; => [true,true,9,9]
+var q=p(),r=p(); var d=inst(OI,{env:{f:q.triple}}).exports; d.tab.set(1,r.triple); return [d.tab.get(0)===q.triple,d.tab.get(1)===r.triple,d.call1(0,1),d.call1(1,1),d.callf(2)]; => [true,true,3,3,6]
+var q=p(); var d=inst(OI,{env:{f:q.triple}}).exports; d.tab.set(1,d.call1); return [d.tab.get(1)===d.call1,d.call1(0,2)]; => [true,6]
+var q=p(); var d=inst(OI,{env:{f:q.triple}}).exports; d.tab.set(1,q.add); return d.call1(1,1); !! RuntimeError: call_indirect to a signature that does not match (evaluating 'd.call1(1,1)')
+var a=o(),q=p(); var b=inst(B,{env:{back:a.double}}).exports; a.tab.set(1,b.g); return [a.call1(1,5),a.count()]; => [11,1]
+var a=o(),q=p(); var b=inst(B,{env:{back:a.double}}).exports; a.tab.set(1,b.g); return [a.tab.get(1)===b.g,a.call1(1,2)+a.call1(1,3),a.count()]; => [true,12,2]
+var a=o(),q=p(); var b=inst(B,{env:{back:a.double}}).exports; a.tab.set(1,b.h); return [a.call1(1,5),a.count()]; => [10,1]
+var a=o(),q=p(); var b=inst(B,{env:{back:a.loop1}}).exports; a.tab.set(1,b.h); return a.loop1(3); !! RangeError: Maximum call stack size exceeded.
+var a=o(),q=p(); var b=inst(B,{env:{back:a.loop1}}).exports; a.tab.set(1,b.h); try{a.loop1(3)}catch(e){} a.tab.set(1,q.triple); return [a.loop1(4),a.count()]; => [12,0]
+var a=o(),q=p(); var b=inst(B,{env:{back:a.double}}).exports; a.tab.set(1,b.g); a.tab.set(2,b.g); return [a.call1(1,1),a.call1(2,2),a.count()]; => [3,5,2]
+var a=o(),q=p(); var b=inst(B,{env:{back:a.double}}).exports; a.tab.set(1,b.g); var f=a.tab.get(1); a=null; churn(); return [f(3),f===b.g]; => [7,true]
+var f=(function(){var a=o(),q=p(); a.tab.set(1,q.triple); return a.tab.get(1)})(); churn(); return [f(2),f.name,f.length,f instanceof Function]; => [6,"1",1,true]
+var f=(function(){var a=o(),q=p(); a.tab.set(1,q.triple); return a})(); churn(); return [f.call1(1,5),f.tab.get(1).name]; => [15,"1"]
+var a=o(); (function(){var q=p(); a.tab.set(1,q.triple)})(); churn(); churn(); return [a.call1(1,6),a.tab.get(1).name,a.tab.get(1)===a.tab.get(1)]; => [18,"1",true]
+var a=o(); (function(){var q=p(); a.tab.set(1,q.tab.get(2))})(); churn(); return [a.call1(1,6),a.tab.get(1).name]; => [-6,"4"]
+var n=0; for(var i=0;i<20;i++){var a=o(),q=p(); a.tab.set(1,q.triple); n+=a.call1(1,i)} churn(); return n; => 570
+var n=0; for(var i=0;i<20;i++){var a=o(),b=inst(B,{env:{back:a.double}}).exports; a.tab.set(1,b.g); n+=a.call1(1,i)} churn(); return n; => 400
+var a=o(),q=p(); a.tab.set(1,q.triple); var s=[a.tab.get(1)]; a=null; churn(); return [s[0](5),s[0]===q.triple]; => [15,true]
