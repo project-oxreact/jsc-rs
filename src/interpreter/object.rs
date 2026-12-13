@@ -904,7 +904,7 @@ impl R {
         // A symbol reads every member from `Symbol.prototype`, with itself as
         // the receiver of a getter.
         if let R::Symbol(symbol) = self {
-            return symbol.0.realm.symbol_property(symbol, &key);
+            return symbol.0.realm.read_primitive(self, &key);
         }
         // Another primitive reads a symbol-keyed member from its prototype,
         // which only the symbol itself can name the realm of.
@@ -913,9 +913,7 @@ impl R {
             && !self.as_scalar().is_some_and(Word::is_undefined_or_null)
             && !matches!(self, R::RegExp { .. })
         {
-            let realm = &symbol.0.realm;
-            let prototype = realm.primitive_prototype(self)?;
-            return realm.super_property(&realm.load(prototype)?, self.clone(), property);
+            return symbol.0.realm.read_primitive(self, &key);
         }
         match self {
             R::Object(o) => match key.as_string() {

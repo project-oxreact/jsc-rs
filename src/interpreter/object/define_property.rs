@@ -123,24 +123,15 @@ pub(super) fn to_descriptor(
             set,
         }),
         |value| *value == Value::UNDEFINED,
-        |value| {
-            space.is_callable(*value).unwrap_or(false)
-                || matches!(realm.load(*value), Ok(R::Object(f)) if f.callback_info().is_some())
-        },
+        |value| realm.load(*value).is_ok_and(|v| descriptor_callable(&v)),
     )
     .map_err(|error| descriptor_error(runtime, error, site))
 }
 
-fn descriptor_callable(runtime: &Runtime<'_>, value: &R) -> bool {
-    let R::Object(object) = value else {
-        return false;
-    };
-    runtime
-        .realm()
-        .space
-        .is_callable(object.0.id)
-        .unwrap_or(false)
-        || object.callback_info().is_some()
+fn descriptor_callable(value: &R) -> bool {
+    // The accessor dispatcher also accepts bound functions and callable
+    // proxies. Checking the script callback table alone rejects both.
+    matches!(value, R::Object(f) if f.is_callable().unwrap_or(false))
 }
 
 /// Build a descriptor from the interleaved field values and presence flags
@@ -182,10 +173,7 @@ fn descriptor_from_args(
             set,
         }),
         |value| *value == Value::UNDEFINED,
-        |value| {
-            realm.space.is_callable(*value).unwrap_or(false)
-                || matches!(realm.load(*value), Ok(R::Object(f)) if f.callback_info().is_some())
-        },
+        |value| realm.load(*value).is_ok_and(|v| descriptor_callable(&v)),
     )
     .map_err(|error| descriptor_error(runtime, error, site))
 }
@@ -261,7 +249,7 @@ impl Runtime<'_> {
     /// Validate the `get` field immediately after reading it, before `set` is
     /// read, matching `ToPropertyDescriptor`'s observable order.
     pub(crate) fn descriptor_check_getter(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
-        if value.as_scalar().is_some_and(Word::is_undefined) || descriptor_callable(self, value) {
+        if value.as_scalar().is_some_and(Word::is_undefined) || descriptor_callable(value) {
             Ok(value.clone())
         } else {
             Err(self.throw_type_error(DescriptorError::GetterNotCallable.message(), site))
@@ -270,7 +258,7 @@ impl Runtime<'_> {
 
     /// Validate the `set` field immediately after reading it.
     pub(crate) fn descriptor_check_setter(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
-        if value.as_scalar().is_some_and(Word::is_undefined) || descriptor_callable(self, value) {
+        if value.as_scalar().is_some_and(Word::is_undefined) || descriptor_callable(value) {
             Ok(value.clone())
         } else {
             Err(self.throw_type_error(DescriptorError::SetterNotCallable.message(), site))
@@ -854,6 +842,7 @@ fn own_descriptor(
                                 .is_some_and(|kind| kind.is_object_intrinsic())
                             && !realm.bound_functions.borrow().contains_key(&id)
                             && !collections.contains_key(&id)
+                            && !realm.root(id)?.proxy_callable(false)
                             && !realm.is_iterator_accessor(id)
                             && !realm.space.is_callable(id).map_err(|_| Error::Heap)?
                         {

@@ -37,6 +37,18 @@ const CALLS: &[Case] = &[
         include_str!("sloppy_receivers/reflect.js"),
         "true true\ntrue\nobject hi\ntrue object 2\n",
     ),
+    (
+        include_str!("sloppy_receivers/accessors.js"),
+        "number true true true true true true true\nnumber true true true true true true true\nstring true true true true true true true\nstring true true true true true true true\nboolean true true true true true true true\nboolean true true true true true true true\nbigint true true true true true true true\nbigint true true true true true true true\nsymbol true true true true true true true\nsymbol true true true true true true true\n",
+    ),
+    (
+        include_str!("sloppy_receivers/strict_accessors.js"),
+        "number true true true\nstring true true true\nboolean true true true\nbigint true true true\nsymbol true true true\nsetter ab 1\nsetter  2\nsetter ab 3\ntrue 1\n",
+    ),
+    (
+        include_str!("sloppy_receivers/accessor_calls.js"),
+        "true\ntrue true\ntrap number\ntrue true 7\ntrue\ntrue false true\n",
+    ),
 ];
 
 fn execute(script: &str, budget: usize) -> Result<String, Error> {

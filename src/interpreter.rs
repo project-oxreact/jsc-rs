@@ -1216,31 +1216,8 @@ where
                                 }
                                 if let RuntimeValue::Object(object) = base {
                                     object.put(key, value, direct, is_strict)?;
-                                } else if let RuntimeValue::Symbol(symbol) = &base {
-                                    // A setter on Symbol.prototype runs with the symbol
-                                    // as its receiver. Nothing can be stored on it.
-                                    let assigned = symbol.assign_property(&key, value)?;
-                                    if !assigned && is_strict {
-                                        realm.refuse(
-                                            "TypeError",
-                                            "Attempted to assign to readonly property.",
-                                        );
-                                        return Err(Error::Property);
-                                    }
-                                } else if is_strict
-                                    && (base.is_string_like()
-                                        || matches!(base, RuntimeValue::BigInt(_))
-                                        || base.as_scalar().is_some_and(|word| {
-                                            word.is_number() || word.is_boolean()
-                                        }))
-                                {
-                                    // A number, boolean or string primitive has no own
-                                    // slot to store into.
-                                    realm.refuse(
-                                        "TypeError",
-                                        "Attempted to assign to readonly property.",
-                                    );
-                                    return Err(Error::Property);
+                                } else if !direct {
+                                    realm.put_primitive(&base, &key, value, is_strict)?;
                                 } else if is_strict {
                                     return Err(Error::Property);
                                 }

@@ -1326,32 +1326,94 @@ impl Realm {
         }
     }
 
-    /// Whether reading `key` of a primitive whose prototype is `prototype`
-    /// reaches the inherited `__proto__` accessor of `Object.prototype`, which
-    /// answers with that prototype.
-    pub(super) fn is_legacy_proto_read(
+    /// Only an accessor can consume a primitive receiver. In particular
+    /// the VM cells storing strings, BigInts and symbols are not objects on
+    /// which OrdinarySet may create data properties.
+    fn inherited_property(
         &self,
         prototype: Value,
         key: &PropertyKey,
-    ) -> Result<bool, Error> {
-        let Some(roots) = self.prototypes.get() else {
-            return Ok(false);
-        };
-        Ok(*key == PropertyKey::from("__proto__")
-            && !self
+    ) -> Result<Option<Property<Value>>, Error> {
+        let mut cursor = Some(prototype);
+        while let Some(id) = cursor {
+            if let Some(property) = self
                 .space
-                .has_own_property(prototype, key)
+                .get_own_property(id, key)
                 .map_err(|_| Error::Heap)?
-            && self
-                .space
-                .get_prototype_of(prototype)
-                .map_err(|_| Error::Heap)?
-                == Some(roots.object)
-            && self
-                .space
-                .get_own_property(roots.object, key)
-                .map_err(|_| Error::Heap)?
-                .is_some_and(|p| p.value().is_none()))
+            {
+                return Ok(Some(property));
+            }
+            cursor = self.space.get_prototype_of(id).map_err(|_| Error::Heap)?;
+        }
+        Ok(None)
+    }
+
+    fn primitive_accessor(
+        self: &Rc<Self>,
+        callee: Value,
+        base: &R,
+        argument: Option<R>,
+    ) -> Result<R, Error> {
+        // Keep the original receiver through proxy traps and strict calls.
+        // No collection may intervene between storing the temporary cells
+        // and loading the rooted values for the VM call.
+        let this = self.store(base.clone())?;
+        let argument = argument
+            .map(|arg| self.store_with(arg, false))
+            .transpose()?;
+        let result = self
+            .space
+            .call_accessor(callee, this, argument.as_slice())
+            .map_err(|error| match error {
+                ObjError::ScriptAccessor { .. } => self.accessor_call(error, false),
+                ObjError::TypeError(message) => {
+                    self.refuse("TypeError", message);
+                    Error::Property
+                }
+                _ => Error::Heap,
+            })?;
+        self.load(result)
+    }
+
+    pub(super) fn read_primitive(self: &Rc<Self>, base: &R, key: &PropertyKey) -> Result<R, Error> {
+        let prototype = self.primitive_prototype(base)?;
+        match self.inherited_property(prototype, key)? {
+            Some(Property::Data { value, .. }) => self.load(value),
+            Some(Property::Accessor { get, .. }) if get != Value::UNDEFINED => {
+                if get == self.prototypes()?.proto_accessors.0 {
+                    return self.load(prototype);
+                }
+                self.primitive_accessor(get, base, None)
+            }
+            _ => Ok(Word::UNDEFINED.into()),
+        }
+    }
+
+    pub(in crate::interpreter) fn put_primitive(
+        self: &Rc<Self>,
+        base: &R,
+        key: &PropertyKey,
+        value: R,
+        strict: bool,
+    ) -> Result<(), Error> {
+        // JSCJSValue.cpp's putToPrimitive checks string length specially,
+        // but even an in-range index can reach a prototype setter through
+        // putToPrimitiveByIndex. Reads still prefer the string's own units.
+        if !(base.is_string_like() && key == &PropertyKey::from("length"))
+            && let Some(Property::Accessor { set, .. }) =
+                self.inherited_property(self.primitive_prototype(base)?, key)?
+            && set != Value::UNDEFINED
+        {
+            if set != self.prototypes()?.proto_accessors.1 {
+                self.primitive_accessor(set, base, Some(value))?;
+            }
+            return Ok(());
+        }
+        if strict {
+            self.refuse("TypeError", "Attempted to assign to readonly property.");
+            return Err(Error::Property);
+        }
+        Ok(())
     }
 
     pub(crate) fn read_property(self: &Rc<Self>, base: &R, property: &R) -> Result<R, Error> {
@@ -1367,17 +1429,7 @@ impl Realm {
         if !own.as_scalar().is_some_and(Word::is_undefined) {
             return Ok(own);
         }
-        let prototype = self.primitive_prototype(base)?;
-        let key = property.key()?;
-        // The legacy getter returns the prototype of the boxed receiver.
-        if self.is_legacy_proto_read(prototype, &key)? {
-            return self.load(prototype);
-        }
-        self.load(
-            self.space
-                .get(prototype, &key, prototype)
-                .map_err(|_| Error::Heap)?,
-        )
+        self.read_primitive(base, &property.key()?)
     }
 }
 

@@ -252,80 +252,6 @@ impl Realm {
     ) -> Option<std::sync::Arc<[u16]>> {
         self.symbols.description(id)
     }
-
-    /// Reads `key` of a symbol primitive from `Symbol.prototype`, with the
-    /// symbol as the receiver of a getter.
-    pub(super) fn symbol_property(
-        self: &Rc<Self>,
-        symbol: &ObjectRef,
-        key: &PropertyKey,
-    ) -> Result<R, Error> {
-        let prototype = self.prototypes()?.symbol_prototype;
-        if self.is_legacy_proto_read(prototype, key)? {
-            return self.load(prototype);
-        }
-        let value = self
-            .space
-            .get(prototype, key, symbol.0.id)
-            .map_err(|error| match error {
-                // A script getter on Symbol.prototype runs in the interpreter
-                // with the symbol primitive as its receiver.
-                ObjError::ScriptAccessor { .. } => self.accessor_call(error, false),
-                error => self.object_failure(error),
-            })?;
-        self.load(value)
-    }
-
-    /// Assigns `key` of a symbol primitive. A setter on `Symbol.prototype`
-    /// runs with the symbol as its receiver. Nothing else can be stored on a
-    /// primitive, which strict code reports. Returns whether the assignment
-    /// took effect.
-    pub(super) fn symbol_assign(
-        self: &Rc<Self>,
-        symbol: &ObjectRef,
-        key: &PropertyKey,
-        value: R,
-    ) -> Result<bool, Error> {
-        let mut cursor = Some(self.prototypes()?.symbol_prototype);
-        while let Some(id) = cursor {
-            match self
-                .space
-                .get_own_property(id, key)
-                .map_err(|_| Error::Heap)?
-            {
-                Some(Property::Accessor { set, .. }) => {
-                    if set == Value::UNDEFINED {
-                        return Ok(false);
-                    }
-                    let argument = self.store(value)?;
-                    self.space
-                        .call(set, symbol.0.id, &[argument])
-                        .map_err(|error| self.object_failure(error))?;
-                    return Ok(true);
-                }
-                Some(Property::Data { .. }) => return Ok(false),
-                None => cursor = self.space.get_prototype_of(id).map_err(|_| Error::Heap)?,
-            }
-        }
-        Ok(false)
-    }
-
-    /// An object-space failure as the error the interpreter reports: a
-    /// getter's `TypeError` is a recorded refusal, a script function the
-    /// space cannot call is unsupported.
-    pub(super) fn object_failure(&self, error: ObjError) -> Error {
-        match error {
-            ObjError::TypeError(message) => {
-                self.refuse("TypeError", message);
-                Error::Property
-            }
-            ObjError::NotCallable => Error::Unsupported {
-                offset: 0,
-                opcode: "accessor",
-            },
-            _ => Error::Heap,
-        }
-    }
 }
 
 impl R {
@@ -343,11 +269,6 @@ impl ObjectRef {
     /// `ToObject` of this symbol: a new wrapper.
     pub(crate) fn to_wrapper(&self) -> Result<R, Error> {
         self.0.realm.symbol_wrapper(self)
-    }
-
-    /// Assigns `key` of this symbol primitive; whether it took effect.
-    pub(crate) fn assign_property(&self, key: &PropertyKey, value: R) -> Result<bool, Error> {
-        self.0.realm.symbol_assign(self, key, value)
     }
 
     /// The symbol this wrapper object holds.

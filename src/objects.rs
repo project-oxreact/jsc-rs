@@ -692,7 +692,7 @@ impl ObjectSpace {
     /// Runs an accessor callback. A script function is a live cell without a
     /// native body here, so hand it back to the interpreter, which owns the
     /// callback table, as the accessor placeholder does.
-    fn call_accessor(
+    pub(crate) fn call_accessor(
         &self,
         callee: Value,
         receiver: Value,
