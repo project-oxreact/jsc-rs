@@ -436,11 +436,19 @@ enum Destination {
 }
 
 #[cfg(feature = "baseline-jit")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BaselineResumeKind {
+    Call,
+    Property,
+    Scope,
+}
+
+#[cfg(feature = "baseline-jit")]
 #[derive(Clone, Copy)]
 struct BaselinePendingResume {
     handoff_pc: usize,
     resume_pc: usize,
-    is_property: bool,
+    kind: BaselineResumeKind,
 }
 
 struct Activation<'a, B> {
@@ -1502,12 +1510,16 @@ fn execute_script_inner<B: ScriptHost>(
             let entry_kind = if let Some(pending) = active.baseline_resume {
                 if active.pc == pending.resume_pc {
                     active.baseline_resume = None;
-                    if pending.is_property {
-                        Some(crate::baseline::EntryKind::PropertyResume(
-                            pending.resume_pc,
-                        ))
-                    } else {
-                        Some(crate::baseline::EntryKind::CallResume(pending.resume_pc))
+                    match pending.kind {
+                        BaselineResumeKind::Call => {
+                            Some(crate::baseline::EntryKind::CallResume(pending.resume_pc))
+                        }
+                        BaselineResumeKind::Property => Some(
+                            crate::baseline::EntryKind::PropertyResume(pending.resume_pc),
+                        ),
+                        BaselineResumeKind::Scope => {
+                            Some(crate::baseline::EntryKind::ScopeResume(pending.resume_pc))
+                        }
                     }
                 } else if active.pc == pending.handoff_pc {
                     // Pending handoff is about to run the single handed-off opcode in `frame.resume`.
@@ -1549,7 +1561,7 @@ fn execute_script_inner<B: ScriptHost>(
                         active.baseline_resume = Some(BaselinePendingResume {
                             handoff_pc: pc,
                             resume_pc,
-                            is_property: false,
+                            kind: BaselineResumeKind::Call,
                         });
                         None
                     }
@@ -1573,7 +1585,7 @@ fn execute_script_inner<B: ScriptHost>(
                             active.baseline_resume = Some(BaselinePendingResume {
                                 handoff_pc: pc,
                                 resume_pc,
-                                is_property: true,
+                                kind: BaselineResumeKind::Property,
                             });
                             Some(Ok(Exit::BaselineResume { resume: resume_pc }))
                         } else {
@@ -1582,10 +1594,25 @@ fn execute_script_inner<B: ScriptHost>(
                             active.baseline_resume = Some(BaselinePendingResume {
                                 handoff_pc: pc,
                                 resume_pc,
-                                is_property: true,
+                                kind: BaselineResumeKind::Property,
                             });
                             None
                         }
+                    }
+                    Some(Ok(crate::baseline::NativeExecution::ScopeHandoff {
+                        pc,
+                        resume_pc,
+                        remaining_budget,
+                        ..
+                    })) => {
+                        stack.budget = remaining_budget;
+                        active.pc = pc;
+                        active.baseline_resume = Some(BaselinePendingResume {
+                            handoff_pc: pc,
+                            resume_pc,
+                            kind: BaselineResumeKind::Scope,
+                        });
+                        None
                     }
                     Some(Ok(crate::baseline::NativeExecution::SlowExit {
                         pc,
@@ -1612,7 +1639,8 @@ fn execute_script_inner<B: ScriptHost>(
             native
         } else {
             let stop_at = active.baseline_resume.and_then(|pending| {
-                (pending.is_property && pending.handoff_pc == pc).then_some(pending.resume_pc)
+                (pending.kind != BaselineResumeKind::Call && pending.handoff_pc == pc)
+                    .then_some(pending.resume_pc)
             });
             let enable_loop_osr = stop_at.is_none()
                 && baseline.is_some()
@@ -1695,7 +1723,7 @@ fn execute_script_inner<B: ScriptHost>(
                             active.baseline_resume = Some(BaselinePendingResume {
                                 handoff_pc: pc,
                                 resume_pc,
-                                is_property: false,
+                                kind: BaselineResumeKind::Call,
                             });
                             continue;
                         }
@@ -1720,7 +1748,7 @@ fn execute_script_inner<B: ScriptHost>(
                                 active.baseline_resume = Some(BaselinePendingResume {
                                     handoff_pc: pc,
                                     resume_pc,
-                                    is_property: true,
+                                    kind: BaselineResumeKind::Property,
                                 });
                             } else {
                                 stack.budget = remaining_budget;
@@ -1728,9 +1756,24 @@ fn execute_script_inner<B: ScriptHost>(
                                 active.baseline_resume = Some(BaselinePendingResume {
                                     handoff_pc: pc,
                                     resume_pc,
-                                    is_property: true,
+                                    kind: BaselineResumeKind::Property,
                                 });
                             }
+                            continue;
+                        }
+                        Some(Ok(crate::baseline::NativeExecution::ScopeHandoff {
+                            pc,
+                            resume_pc,
+                            remaining_budget,
+                            ..
+                        })) => {
+                            stack.budget = remaining_budget;
+                            active.pc = pc;
+                            active.baseline_resume = Some(BaselinePendingResume {
+                                handoff_pc: pc,
+                                resume_pc,
+                                kind: BaselineResumeKind::Scope,
+                            });
                             continue;
                         }
                         Some(Ok(crate::baseline::NativeExecution::SlowExit {

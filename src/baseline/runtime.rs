@@ -36,6 +36,8 @@ pub struct BaselineStats {
     pub property_cache_hits: usize,
     pub property_cache_misses: usize,
     pub property_cache_invalidations: usize,
+    pub native_scope_handoffs: usize,
+    pub native_scope_resumes: usize,
     pub native_returns: usize,
     pub slow_exits: usize,
     pub budget_exits: usize,
@@ -175,6 +177,12 @@ impl BaselineHook for BaselineTier<'_> {
                 }
                 self.stats.native_property_resumes += 1;
             }
+            EntryKind::ScopeResume(resume_pc) => {
+                if !compiled.has_scope_resume_offset(resume_pc) {
+                    return None;
+                }
+                self.stats.native_scope_resumes += 1;
+            }
         }
         let result = compiled.execute_activation_frame(entry, locals, arguments, budget);
         match &result {
@@ -182,6 +190,9 @@ impl BaselineHook for BaselineTier<'_> {
             Ok(NativeExecution::CallHandoff { .. }) => self.stats.native_call_handoffs += 1,
             Ok(NativeExecution::PropertyHandoff { .. }) => {
                 self.stats.native_property_handoffs += 1;
+            }
+            Ok(NativeExecution::ScopeHandoff { .. }) => {
+                self.stats.native_scope_handoffs += 1;
             }
             Ok(NativeExecution::SlowExit { pc, reason, .. }) => {
                 self.stats.slow_exits += 1;

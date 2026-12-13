@@ -1292,3 +1292,199 @@ fn loaded_scripts_job_callbacks_builtin_callbacks_and_module_helpers_execute_nat
         "expected exported module helper to promote natively: {mod_stats:?}"
     );
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn captured_lexical_closures_tdz_const_arguments_and_eval_handoff_and_resume_natively() {
+    let source = "
+        function makeCounter(start, stepObj) {
+            let acc = start;
+            const factor = 3;
+            function helper(x) {
+                return x * factor;
+            }
+            function inc(n) {
+                acc = acc + helper(n) + stepObj.bias;
+                return acc;
+            }
+            function loopSum(limit) {
+                let s = 0;
+                for (let i = 0; i < limit; i++) {
+                    acc = acc + 1;
+                    s = s + acc + stepObj.bias;
+                }
+                return s;
+            }
+            return { inc: inc, loopSum: loopSum };
+        }
+
+        function makeNested(a) {
+            let x = a;
+            return function mid(b) {
+                let y = b;
+                return function leaf(c) {
+                    x = x + 1;
+                    y = y + 2;
+                    return x + y + c;
+                };
+            };
+        }
+
+        function makeTdz() {
+            function readBeforeInit() {
+                return later + 1;
+            }
+            let err = 'none';
+            try {
+                readBeforeInit();
+            } catch (e) {
+                err = e.name;
+            }
+            let later = 40;
+            let ok = 0;
+            for (let i = 0; i < 55; i++) {
+                ok = readBeforeInit();
+            }
+            return err + ':' + ok;
+        }
+
+        function makeConstErr() {
+            const fixed = 9;
+            function tryMutate(v) {
+                if (v > 0) return fixed + v;
+                fixed = 12;
+                return fixed;
+            }
+            let sum = 0;
+            for (let i = 1; i <= 55; i++) {
+                sum = sum + tryMutate(i);
+            }
+            let err = 'none';
+            try {
+                tryMutate(0);
+            } catch (e) {
+                err = e.name;
+            }
+            return err + ':' + sum;
+        }
+
+        function makeAliased(a) {
+            function bump(delta) {
+                a = a + delta;
+                return a;
+            }
+            let out = 0;
+            for (let i = 0; i < 55; i++) {
+                out = bump(2);
+            }
+            arguments[0] = 500;
+            let afterArgWrite = bump(5);
+            return out + ':' + afterArgWrite + ':' + arguments[0];
+        }
+
+        function perIterationCaptures() {
+            let fns = [];
+            for (let i = 0; i < 6; i++) {
+                fns.push(function readI(mult) {
+                    let s = 0;
+                    for (let k = 0; k < mult; k++) {
+                        s = s + i;
+                    }
+                    return s;
+                });
+            }
+            let total = 0;
+            for (let w = 0; w < 50; w++) {
+                total = total + fns[w % 6](3);
+            }
+            return total;
+        }
+
+        let box = { bias: 2 };
+        let c1 = makeCounter(10, box);
+        let c2 = makeCounter(100, { bias: 5 });
+        let r1 = 0;
+        let r2 = 0;
+        for (let i = 0; i < 55; i++) {
+            r1 = c1.inc(1);
+            r2 = c2.inc(2);
+        }
+        let osrSum = c1.loopSum(620);
+
+        let leaf1 = makeNested(1)(10);
+        let leaf2 = makeNested(50)(200);
+        let n1 = 0;
+        let n2 = 0;
+        for (let i = 0; i < 55; i++) {
+            n1 = leaf1(i);
+            n2 = leaf2(i);
+        }
+
+        // Cross-realm invocation of a hot closure.
+        let other = createGlobalObject();
+        let crossRes = other.Function('fn', 'var s = 0; for (var i = 0; i < 20; i++) s = fn(1); return s;')(c1.inc);
+
+        // Global eval invalidation alongside hot closure reading a global var.
+        var dynGlobal = 10;
+        function readDynGlobal(n) {
+            return dynGlobal + n;
+        }
+        for (let i = 0; i < 55; i++) {
+            readDynGlobal(i);
+        }
+        let beforeEval = readDynGlobal(5);
+        (0, eval)('var dynGlobal = 77;');
+        let afterEval = readDynGlobal(5);
+
+        print('counters', r1, r2, osrSum, crossRes);
+        print('nested', n1, n2);
+        print('tdz', makeTdz());
+        print('const', makeConstErr());
+        print('aliased', makeAliased(10));
+        print('per_iter', perIterationCaptures());
+        print('eval', beforeEval, afterEval);
+        r1 + r2 + osrSum + n1 + n2 + crossRes + beforeEval + afterEval;
+    ";
+
+    let interp_script = compile_js(source);
+    let mut interp_out = Vec::new();
+    let expected = interp_script
+        .execute_value_with_output(4_000_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier
+        .execute_value_with_output(4_000_000, |args| jit_out.push(args.to_vec()))
+        .unwrap();
+
+    assert_eq!(actual, expected);
+    assert_eq!(jit_out, interp_out);
+
+    let stats = tier.stats();
+    let refusals: Vec<_> = (0..jit_script.function_count())
+        .filter_map(|i| tier.refusal(Some(i)).map(|e| (i, e)))
+        .collect();
+    assert!(
+        stats.compiled_blocks >= 6,
+        "expected hot closures to compile natively: {stats:?}, refusals={refusals:?}"
+    );
+    assert!(stats.native_entries >= 100, "{stats:?}");
+    assert!(
+        stats.native_osr_entries >= 1,
+        "expected closure OSR loop: {stats:?}"
+    );
+    assert!(
+        stats.native_scope_handoffs >= 200 && stats.native_scope_resumes >= 200,
+        "expected scope handoffs and resumes across closures: {stats:?}"
+    );
+    assert!(
+        stats.native_call_handoffs >= 20 && stats.native_call_resumes >= 20,
+        "expected outer helper call handoffs and resumes: {stats:?}"
+    );
+    assert!(
+        stats.property_cache_hits >= 100,
+        "expected mixed property IC hits inside closures: {stats:?}"
+    );
+}

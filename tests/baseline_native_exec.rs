@@ -2189,3 +2189,130 @@ fn native_property_handoff_and_continuation_preserve_state_and_budgets() {
     };
     assert_eq!(value, i32_val(25));
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_scope_handoff_tdz_and_continuation_preserve_state_and_budgets() {
+    use jsc_rs::baseline::{ExecError, ScopeAccessKind};
+    use jsc_rs::bytecode::{Value, decode_at};
+
+    let script = compile_js(
+        "
+        function outer(init) {
+            let acc = init;
+            function add(delta) {
+                acc = acc + delta;
+                return acc;
+            }
+            return add;
+        }
+        ",
+    );
+    // Function 1 is `add` (nested inside `outer`).
+    let add = compile_script_function(&script, 1).expect("compile closure with scope ops + TDZ");
+    let bytes = &script.function_block(1).unwrap().bytecode().bytes;
+    assert!(
+        add.scope_resume_offsets().len() >= 3,
+        "expected TDZ + get + put scope sites: {:?}",
+        add.scope_resume_offsets()
+    );
+
+    // 1. Test TDZ slow exit when ready flag is false.
+    let args = [i32_val(7)];
+    let mut locals = vec![RuntimeValue::Scalar(ValueBits::UNDEFINED); add.locals()];
+    let NativeExecution::ScopeHandoff {
+        pc: tdz_pc,
+        resume_pc: tdz_res,
+        kind: tdz_kind,
+        remaining_budget: b1,
+    } = add
+        .execute_entry_with_locals(&mut locals, &args, 100)
+        .unwrap()
+    else {
+        panic!("expected TDZ flag GetFromScope handoff");
+    };
+    assert_eq!(tdz_kind, ScopeAccessKind::GetFromScope);
+    let tdz_inst = decode_at(bytes, tdz_pc).unwrap();
+    let Value::Register(tdz_dst) = tdz_inst.operands().next().unwrap().value else {
+        panic!("expected register dst");
+    };
+    assert_eq!(
+        add.execute_entry(&args, 100 - b1).unwrap(),
+        NativeExecution::BudgetExceeded { pc: tdz_pc }
+    );
+    assert_eq!(
+        add.execute_scope_resume_with_locals(tdz_pc, &mut locals, &args, 100)
+            .unwrap_err(),
+        ExecError::MissingScopeResumeEntry(tdz_pc)
+    );
+
+    // Supply `false` for TDZ flag -> native op_jtrue falls through into op_throw_static_error SlowExit!
+    let mut tdz_locals = locals.clone();
+    tdz_locals[(!tdz_dst) as usize] = RuntimeValue::Scalar(ValueBits::from_bool(false));
+    let NativeExecution::SlowExit {
+        pc: throw_pc,
+        reason,
+        ..
+    } = add
+        .execute_scope_resume_with_locals(tdz_res, &mut tdz_locals, &args, b1 - 1)
+        .unwrap()
+    else {
+        panic!("expected ThrowStaticError slow exit on uninitialized TDZ flag");
+    };
+    assert_eq!(reason, SlowExitReason::ThrowStaticError);
+    assert_eq!(
+        decode_at(bytes, throw_pc).unwrap().opcode().name,
+        "op_throw_static_error"
+    );
+
+    // 2. Supply `true` for TDZ flag -> drive all scope handoffs to native Return!
+    let mut captured_acc = i32_val(10);
+    locals[(!tdz_dst) as usize] = RuntimeValue::Scalar(ValueBits::from_bool(true));
+    let mut resume = tdz_res;
+    let mut budget = b1 - 1;
+    let mut handoffs = 1usize;
+    let final_value = loop {
+        match add
+            .execute_scope_resume_with_locals(resume, &mut locals, &args, budget)
+            .unwrap()
+        {
+            NativeExecution::ScopeHandoff {
+                pc,
+                resume_pc,
+                kind,
+                remaining_budget,
+            } => {
+                handoffs += 1;
+                let inst = decode_at(bytes, pc).unwrap();
+                match kind {
+                    ScopeAccessKind::GetFromScope => {
+                        let Value::Register(dst) = inst.operands().next().unwrap().value else {
+                            panic!("expected dst reg");
+                        };
+                        let slot_idx = inst.operands().nth(5).unwrap().raw;
+                        let tdz_slot_idx = tdz_inst.operands().nth(5).unwrap().raw;
+                        locals[(!dst) as usize] = if slot_idx == tdz_slot_idx {
+                            RuntimeValue::Scalar(ValueBits::from_bool(true))
+                        } else {
+                            captured_acc.clone()
+                        };
+                    }
+                    ScopeAccessKind::PutToScope => {
+                        let Value::Register(src) = inst.operands().nth(2).unwrap().value else {
+                            panic!("expected src reg");
+                        };
+                        captured_acc = locals[(!src) as usize].clone();
+                    }
+                    other => panic!("unexpected scope kind {other:?}"),
+                }
+                resume = resume_pc;
+                budget = remaining_budget - 1;
+            }
+            NativeExecution::Return { value, .. } => break value,
+            other => panic!("unexpected native exit: {other:?}"),
+        }
+    };
+    assert!(handoffs >= 3);
+    assert_eq!(captured_acc, i32_val(17));
+    assert_eq!(final_value, i32_val(17));
+}

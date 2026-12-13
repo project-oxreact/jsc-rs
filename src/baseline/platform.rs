@@ -35,6 +35,7 @@ pub(super) const EXIT_KIND_SLOW_EXIT: u64 = 1;
 pub(super) const EXIT_KIND_BUDGET_EXCEEDED: u64 = 2;
 pub(super) const EXIT_KIND_CALL_HANDOFF: u64 = 3;
 pub(super) const EXIT_KIND_PROPERTY_HANDOFF: u64 = 4;
+pub(super) const EXIT_KIND_SCOPE_HANDOFF: u64 = 5;
 
 /// System V AMD64 context block passed in `rdi` to compiled Baseline functions.
 #[repr(C)]

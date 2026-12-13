@@ -15,8 +15,9 @@
 use super::platform::{
     CTX_ARGS_PTR_OFFSET, CTX_BUDGET_OFFSET, CTX_CONSTANTS_PTR_OFFSET, CTX_EXIT_KIND_OFFSET,
     CTX_EXIT_PC_OFFSET, CTX_EXIT_REASON_OFFSET, CTX_LOCALS_PTR_OFFSET, EXIT_KIND_BUDGET_EXCEEDED,
-    EXIT_KIND_CALL_HANDOFF, EXIT_KIND_PROPERTY_HANDOFF, EXIT_KIND_RETURN, EXIT_KIND_SLOW_EXIT,
-    ExecutableBuffer, MAX_CODE_BYTES, NativeFrameContext, PlatformError, VerifiedCode,
+    EXIT_KIND_CALL_HANDOFF, EXIT_KIND_PROPERTY_HANDOFF, EXIT_KIND_RETURN, EXIT_KIND_SCOPE_HANDOFF,
+    EXIT_KIND_SLOW_EXIT, ExecutableBuffer, MAX_CODE_BYTES, NativeFrameContext, PlatformError,
+    VerifiedCode,
 };
 use super::profile::BinaryArithProfile;
 use super::x86_64::{
@@ -160,6 +161,7 @@ pub enum SlowExitReason {
     Int32Overflow = 3,
     NonInt32OrBooleanCondition = 4,
     DirectSlowCall = 5,
+    ThrowStaticError = 6,
 }
 
 impl SlowExitReason {
@@ -170,9 +172,30 @@ impl SlowExitReason {
             3 => Some(Self::Int32Overflow),
             4 => Some(Self::NonInt32OrBooleanCondition),
             5 => Some(Self::DirectSlowCall),
+            6 => Some(Self::ThrowStaticError),
             _ => None,
         }
     }
+}
+
+/// Captured lexical scope or aliased arguments opcode kind recorded at a Baseline scope-handoff site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeAccessKind {
+    GetFromScope,
+    PutToScope,
+    GetFromArguments,
+    PutToArguments,
+}
+
+/// Static operand metadata for a compiled captured-scope or aliased-arguments access site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct ScopeSite {
+    pub kind: ScopeAccessKind,
+    pub hops: u32,
+    pub slot_index: u32,
+    pub local_vreg: VirtualRegister,
+    pub resume_pc: usize,
 }
 
 /// Property access opcode kind recorded at a Baseline property-handoff site.
@@ -232,6 +255,15 @@ pub enum NativeExecution {
         kind: PropertyAccessKind,
         remaining_budget: usize,
     },
+    /// Supported captured-scope or aliased-arguments handoff at exact bytecode offset `pc`,
+    /// with compiled continuation ready at `resume_pc` once the access completes normally.
+    /// Frame locals and `remaining_budget` reflect the exact pre-instruction state.
+    ScopeHandoff {
+        pc: usize,
+        resume_pc: usize,
+        kind: ScopeAccessKind,
+        remaining_budget: usize,
+    },
     /// Execution budget reached zero immediately before bytecode offset `pc`.
     BudgetExceeded { pc: usize },
 }
@@ -252,6 +284,7 @@ pub enum ExecError {
     MissingOsrEntry(usize),
     MissingCallResumeEntry(usize),
     MissingPropertyResumeEntry(usize),
+    MissingScopeResumeEntry(usize),
     CorruptNativeExit {
         exit_kind: u64,
         exit_reason: u64,
@@ -297,6 +330,12 @@ impl fmt::Display for ExecError {
                     "compiled block has no property continuation entry at bytecode offset {offset}"
                 )
             }
+            Self::MissingScopeResumeEntry(offset) => {
+                write!(
+                    f,
+                    "compiled block has no scope continuation entry at bytecode offset {offset}"
+                )
+            }
             Self::CorruptNativeExit {
                 exit_kind,
                 exit_reason,
@@ -324,6 +363,8 @@ pub struct CompiledBaselineBlock {
     call_resume_entries: BTreeMap<usize, usize>,
     property_resume_entries: BTreeMap<usize, usize>,
     property_sites: BTreeMap<usize, PropertySite>,
+    scope_resume_entries: BTreeMap<usize, usize>,
+    scope_sites: BTreeMap<usize, ScopeSite>,
     code_bytes: Vec<u8>,
     buffer: ExecutableBuffer,
 }
@@ -337,6 +378,7 @@ impl fmt::Debug for CompiledBaselineBlock {
             .field("osr_entry", &self.osr_entry)
             .field("call_resume_count", &self.call_resume_entries.len())
             .field("property_resume_count", &self.property_resume_entries.len())
+            .field("scope_resume_count", &self.scope_resume_entries.len())
             .field("code_len", &self.code_bytes.len())
             .finish()
     }
@@ -348,6 +390,7 @@ pub(crate) enum EntryKind {
     OsrLoop(usize),
     CallResume(usize),
     PropertyResume(usize),
+    ScopeResume(usize),
 }
 
 impl CompiledBaselineBlock {
@@ -405,6 +448,23 @@ impl CompiledBaselineBlock {
     #[allow(dead_code)]
     pub(crate) fn property_site(&self, pc: usize) -> Option<&PropertySite> {
         self.property_sites.get(&pc)
+    }
+
+    /// Sorted bytecode offsets of compiled post-scope continuation entries.
+    #[must_use]
+    pub fn scope_resume_offsets(&self) -> Vec<usize> {
+        self.scope_resume_entries.keys().copied().collect()
+    }
+
+    /// Whether `resume_pc` is a compiled post-scope continuation entry in this block.
+    #[must_use]
+    pub fn has_scope_resume_offset(&self, resume_pc: usize) -> bool {
+        self.scope_resume_entries.contains_key(&resume_pc)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn scope_site(&self, pc: usize) -> Option<&ScopeSite> {
+        self.scope_sites.get(&pc)
     }
 
     /// Immutable snapshot of the linked x86-64 machine-code bytes (for inspection/tests).
@@ -490,6 +550,24 @@ impl CompiledBaselineBlock {
         )
     }
 
+    /// Re-enter a compiled post-scope continuation at `resume_pc` with the materialized
+    /// local frame (including any loaded captured binding in its destination local).
+    pub fn execute_scope_resume_with_locals(
+        &self,
+        resume_pc: usize,
+        locals: &mut [RuntimeValue],
+        args: &[RuntimeValue],
+        budget: usize,
+    ) -> Result<NativeExecution, ExecError> {
+        let arg_slots = build_argument_frame(self.parameters, args);
+        self.execute_activation_frame(
+            EntryKind::ScopeResume(resume_pc),
+            locals,
+            &arg_slots,
+            budget,
+        )
+    }
+
     pub(crate) fn execute_activation_frame(
         &self,
         entry: EntryKind,
@@ -525,6 +603,10 @@ impl CompiledBaselineBlock {
                     .property_resume_entries
                     .get(&resume_pc)
                     .ok_or(ExecError::MissingPropertyResumeEntry(resume_pc))?,
+                EntryKind::ScopeResume(resume_pc) => *self
+                    .scope_resume_entries
+                    .get(&resume_pc)
+                    .ok_or(ExecError::MissingScopeResumeEntry(resume_pc))?,
             };
 
         // Keep all non-scalar RuntimeValues (Objects, Strings, Ropes, BigInts, Symbols)
@@ -621,6 +703,29 @@ impl CompiledBaselineBlock {
                     });
                 }
                 Ok(NativeExecution::PropertyHandoff {
+                    pc: exit_pc,
+                    resume_pc,
+                    kind: site.kind,
+                    remaining_budget,
+                })
+            }
+            EXIT_KIND_SCOPE_HANDOFF => {
+                let resume_pc = usize::try_from(ctx.exit_reason).unwrap_or(usize::MAX);
+                let Some(site) = self.scope_sites.get(&exit_pc) else {
+                    return Err(ExecError::CorruptNativeExit {
+                        exit_kind: ctx.exit_kind,
+                        exit_reason: ctx.exit_reason,
+                    });
+                };
+                if site.resume_pc != resume_pc
+                    || !self.scope_resume_entries.contains_key(&resume_pc)
+                {
+                    return Err(ExecError::CorruptNativeExit {
+                        exit_kind: ctx.exit_kind,
+                        exit_reason: ctx.exit_reason,
+                    });
+                }
+                Ok(NativeExecution::ScopeHandoff {
                     pc: exit_pc,
                     resume_pc,
                     kind: site.kind,
@@ -764,6 +869,11 @@ pub fn compile_baseline_candidate(
                         | "op_get_by_val"
                         | "op_put_by_val"
                         | "op_put_by_val_direct"
+                        | "op_get_from_scope"
+                        | "op_put_to_scope"
+                        | "op_get_from_arguments"
+                        | "op_put_to_arguments"
+                        | "op_throw_static_error"
                 ) => {}
                 Err(err) => return Err(CompileError::Refused(RefusalReason::LoopLiveness(err))),
             }
@@ -792,6 +902,12 @@ struct PendingCall {
 }
 
 struct PendingProperty {
+    site: BranchSite,
+    pc: usize,
+    resume_pc: usize,
+}
+
+struct PendingScope {
     site: BranchSite,
     pc: usize,
     resume_pc: usize,
@@ -867,6 +983,8 @@ fn compile_validated_block(
     let mut pending_calls: Vec<PendingCall> = Vec::new();
     let mut pending_properties: Vec<PendingProperty> = Vec::new();
     let mut property_sites: BTreeMap<usize, PropertySite> = BTreeMap::new();
+    let mut pending_scopes: Vec<PendingScope> = Vec::new();
+    let mut scope_sites: BTreeMap<usize, ScopeSite> = BTreeMap::new();
     let mut pending_budgets: Vec<PendingBudget> = Vec::new();
     let mut pending_returns: Vec<BranchSite> = Vec::new();
 
@@ -2789,6 +2907,164 @@ fn compile_validated_block(
                     resume_pc,
                 });
             }
+            "op_get_from_scope" => {
+                let dst = expect_local(inst, 0, locals)?;
+                let Some(hops) = inst.operands().nth(4).map(|op| op.raw) else {
+                    return Err(CompileError::Refused(RefusalReason::UnsupportedOpcode {
+                        offset: pc,
+                        opcode,
+                    }));
+                };
+                let Some(slot_index) = inst.operands().nth(5).map(|op| op.raw) else {
+                    return Err(CompileError::Refused(RefusalReason::UnsupportedOpcode {
+                        offset: pc,
+                        opcode,
+                    }));
+                };
+                if hops == 0 || i32::try_from(slot_index).is_err() {
+                    return Err(CompileError::Refused(RefusalReason::UnsupportedOpcode {
+                        offset: pc,
+                        opcode,
+                    }));
+                }
+                let resume_pc = pc + inst.size();
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                scope_sites.insert(
+                    pc,
+                    ScopeSite {
+                        kind: ScopeAccessKind::GetFromScope,
+                        hops,
+                        slot_index,
+                        local_vreg: VirtualRegister::Local(dst),
+                        resume_pc,
+                    },
+                );
+                pending_scopes.push(PendingScope {
+                    site,
+                    pc,
+                    resume_pc,
+                });
+            }
+            "op_put_to_scope" => {
+                let src = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
+                let Some(hops) = inst.operands().nth(4).map(|op| op.raw) else {
+                    return Err(CompileError::Refused(RefusalReason::UnsupportedOpcode {
+                        offset: pc,
+                        opcode,
+                    }));
+                };
+                let Some(slot_index) = inst.operands().nth(5).map(|op| op.raw) else {
+                    return Err(CompileError::Refused(RefusalReason::UnsupportedOpcode {
+                        offset: pc,
+                        opcode,
+                    }));
+                };
+                if hops == 0 || i32::try_from(slot_index).is_err() {
+                    return Err(CompileError::Refused(RefusalReason::UnsupportedOpcode {
+                        offset: pc,
+                        opcode,
+                    }));
+                }
+                let resume_pc = pc + inst.size();
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                scope_sites.insert(
+                    pc,
+                    ScopeSite {
+                        kind: ScopeAccessKind::PutToScope,
+                        hops,
+                        slot_index,
+                        local_vreg: src,
+                        resume_pc,
+                    },
+                );
+                pending_scopes.push(PendingScope {
+                    site,
+                    pc,
+                    resume_pc,
+                });
+            }
+            "op_get_from_arguments" => {
+                let dst = expect_local(inst, 0, locals)?;
+                let _args_obj = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let Some(slot_index) = inst.operands().nth(2).map(|op| op.raw) else {
+                    return Err(CompileError::Refused(RefusalReason::UnsupportedOpcode {
+                        offset: pc,
+                        opcode,
+                    }));
+                };
+                let resume_pc = pc + inst.size();
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                scope_sites.insert(
+                    pc,
+                    ScopeSite {
+                        kind: ScopeAccessKind::GetFromArguments,
+                        hops: 0,
+                        slot_index,
+                        local_vreg: VirtualRegister::Local(dst),
+                        resume_pc,
+                    },
+                );
+                pending_scopes.push(PendingScope {
+                    site,
+                    pc,
+                    resume_pc,
+                });
+            }
+            "op_put_to_arguments" => {
+                let _args_obj = expect_source(inst, 0, locals, arg_limit, block.constants().len())?;
+                let Some(slot_index) = inst.operands().nth(1).map(|op| op.raw) else {
+                    return Err(CompileError::Refused(RefusalReason::UnsupportedOpcode {
+                        offset: pc,
+                        opcode,
+                    }));
+                };
+                let src = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
+                let resume_pc = pc + inst.size();
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                scope_sites.insert(
+                    pc,
+                    ScopeSite {
+                        kind: ScopeAccessKind::PutToArguments,
+                        hops: 0,
+                        slot_index,
+                        local_vreg: src,
+                        resume_pc,
+                    },
+                );
+                pending_scopes.push(PendingScope {
+                    site,
+                    pc,
+                    resume_pc,
+                });
+            }
+            "op_throw_static_error" => {
+                // Directly related TDZ / const-assignment / uninitialized-this throw site:
+                // unconditionally slow-exit at exact `pc` without decrementing budget so the
+                // interpreter enforces budget == 0 and raises the exact exception.
+                let _msg = expect_source(inst, 0, locals, arg_limit, block.constants().len())?;
+                let Some(kind) = inst.operands().nth(1).map(|op| op.raw as usize) else {
+                    return Err(CompileError::Refused(RefusalReason::UnsupportedOpcode {
+                        offset: pc,
+                        opcode,
+                    }));
+                };
+                if kind >= crate::interpreter::ERROR_NAMES.len() {
+                    return Err(CompileError::Refused(RefusalReason::UnsupportedOpcode {
+                        offset: pc,
+                        opcode,
+                    }));
+                }
+                let site = enc.jmp_rel32();
+                pending_slows.push(PendingSlow {
+                    site,
+                    pc,
+                    reason: SlowExitReason::ThrowStaticError,
+                });
+            }
             "op_call" => {
                 // Validate destination, callee, and reversed argument window bounds matching
                 // `interpreter.rs`, then hand off to the VM call dispatcher at exact `pc`
@@ -2920,6 +3196,27 @@ fn compile_validated_block(
         property_resume_entries.insert(pending.resume_pc, resume_native_entry);
     }
 
+    // Post-scope continuation entry stubs: each unique `resume_pc` runs the standard
+    // prologue and jumps directly to the native code at `bc_to_native[resume_pc]`.
+    let mut scope_resume_entries: BTreeMap<usize, usize> = BTreeMap::new();
+    for pending in &pending_scopes {
+        if scope_resume_entries.contains_key(&pending.resume_pc) {
+            continue;
+        }
+        let &native_target = bc_to_native
+            .get(&pending.resume_pc)
+            .ok_or(CompileError::Refused(RefusalReason::InvalidBranchTarget {
+                offset: pending.resume_pc,
+            }))?;
+        let resume_native_entry = enc.len();
+        emit_prologue(&mut enc);
+        let jmp = enc.jmp_rel32();
+        enc.patch_rel32(jmp, native_target)
+            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+        valid_entries.push(resume_native_entry);
+        scope_resume_entries.insert(pending.resume_pc, resume_native_entry);
+    }
+
     // Shared return epilogue: `rax` already holds the boxed JSVALUE64 return word.
     let return_epilogue = enc.len();
     enc.movq_rm(Gpr::R13, CTX_BUDGET_OFFSET, Gpr::R15);
@@ -2953,6 +3250,19 @@ fn compile_validated_block(
     enc.movq_rm(Gpr::R13, CTX_BUDGET_OFFSET, Gpr::R15);
     enc.movq_i32m(
         EXIT_KIND_PROPERTY_HANDOFF as i32,
+        CTX_EXIT_KIND_OFFSET,
+        Gpr::R15,
+    );
+    enc.movq_rm(Gpr::Rax, CTX_EXIT_PC_OFFSET, Gpr::R15);
+    enc.movq_rm(Gpr::Rdx, CTX_EXIT_REASON_OFFSET, Gpr::R15);
+    enc.xorl_rr(Gpr::Rax, Gpr::Rax);
+    emit_epilogue(&mut enc);
+
+    // Shared scope-handoff epilogue: `rax` = scope pc, `rdx` = continuation resume pc.
+    let scope_handoff_epilogue = enc.len();
+    enc.movq_rm(Gpr::R13, CTX_BUDGET_OFFSET, Gpr::R15);
+    enc.movq_i32m(
+        EXIT_KIND_SCOPE_HANDOFF as i32,
         CTX_EXIT_KIND_OFFSET,
         Gpr::R15,
     );
@@ -3044,6 +3354,30 @@ fn compile_validated_block(
             .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
     }
 
+    // Deduplicated per-(pc, resume_pc) scope-handoff trampolines.
+    let mut scope_trampolines: HashMap<(usize, usize), usize> = HashMap::new();
+    for pending in pending_scopes {
+        let key = (pending.pc, pending.resume_pc);
+        let target = if let Some(&offset) = scope_trampolines.get(&key) {
+            offset
+        } else {
+            let pc_i32 = i32::try_from(pending.pc)
+                .map_err(|_| CompileError::Refused(RefusalReason::FrameOffsetOverflow))?;
+            let resume_i32 = i32::try_from(pending.resume_pc)
+                .map_err(|_| CompileError::Refused(RefusalReason::FrameOffsetOverflow))?;
+            let offset = enc.len();
+            enc.movl_i32r(pc_i32, Gpr::Rax);
+            enc.movl_i32r(resume_i32, Gpr::Rdx);
+            let jmp = enc.jmp_rel32();
+            enc.patch_rel32(jmp, scope_handoff_epilogue)
+                .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+            scope_trampolines.insert(key, offset);
+            offset
+        };
+        enc.patch_rel32(pending.site, target)
+            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    }
+
     // Deduplicated per-pc budget-exceeded trampolines.
     let mut budget_trampolines: HashMap<usize, usize> = HashMap::new();
     for pending in pending_budgets {
@@ -3099,6 +3433,8 @@ fn compile_validated_block(
         call_resume_entries,
         property_resume_entries,
         property_sites,
+        scope_resume_entries,
+        scope_sites,
         code_bytes: snapshot,
         buffer,
     })
@@ -3246,12 +3582,15 @@ fn expect_source(
             register: 0,
         },
     ))?;
-    let vreg = VirtualRegister::from_offset(raw).ok_or(CompileError::Refused(
-        RefusalReason::InvalidRegister {
-            offset: pc,
-            register: raw,
-        },
-    ))?;
+    let vreg = match raw {
+        2 | 3 => VirtualRegister::Argument(raw as u32),
+        _ => VirtualRegister::from_offset(raw).ok_or(CompileError::Refused(
+            RefusalReason::InvalidRegister {
+                offset: pc,
+                register: raw,
+            },
+        ))?,
+    };
     let in_bounds = match vreg {
         VirtualRegister::Local(i) => (i as usize) < locals,
         VirtualRegister::Argument(o) => (o as usize) < arg_limit,
