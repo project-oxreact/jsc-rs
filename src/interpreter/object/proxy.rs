@@ -11,6 +11,7 @@ mod call;
 mod descriptor;
 mod keys;
 mod meta;
+mod receiver;
 use keys::Keys;
 
 use super::{
@@ -236,15 +237,19 @@ impl ObjectRef {
         let this = realm.store(receiver)?;
         if let Some(input) = write {
             let value = realm.store_with(input, false)?;
-            let ok = if strict {
-                space
-                    .set_or_throw(target, &key, value, this)
-                    .map_err(error)?;
-                true
+            let outcome = if strict {
+                space.set_or_throw(target, &key, value, this).map(|()| true)
             } else {
-                space.set(target, &key, value, this).map_err(error)?
+                space.set(target, &key, value, this)
             };
-            return Ok(Word::from_bool(ok).into());
+            return match outcome {
+                Err(ObjError::ProxyReceiver) => {
+                    realm
+                        .root(this)?
+                        .receiver_write(key, realm.load(value)?, strict)
+                }
+                other => Ok(Word::from_bool(other.map_err(error)?).into()),
+            };
         }
         realm.load(space.get(target, &key, this).map_err(error)?)
     }
@@ -299,10 +304,11 @@ impl ObjectRef {
                 return Err(Error::Property);
             }
         };
-        let argument = if matches!(kind, Kind::Set(_)) {
-            Some(args[1].clone())
-        } else {
-            None
+        let argument = match &kind {
+            Kind::Set(_) => Some(args[1].clone()),
+            Kind::Receiver { value, .. } => Some((**value).clone()),
+            Kind::Define(descriptor::Define::Write(_), _) => Some(args[1].clone()),
+            _ => None,
         };
         Err(Error::Accessor(Box::new(AccessorCall {
             function,
@@ -329,7 +335,8 @@ enum Kind {
     Delete(bool),
     OwnKeys(Keys),
     Descriptor(descriptor::Query),
-    Define(bool, Box<descriptor::Snapshot>),
+    Define(descriptor::Define, Box<descriptor::Snapshot>),
+    Receiver { value: Box<R>, strict: bool },
     GetPrototype,
     SetPrototype(bool),
     IsExtensible,
@@ -351,7 +358,7 @@ impl Kind {
             };
         }
         match self {
-            Self::Descriptor(_) => trap!("getOwnPropertyDescriptor"),
+            Self::Descriptor(_) | Self::Receiver { .. } => trap!("getOwnPropertyDescriptor"),
             Self::Define(..) => trap!("defineProperty"),
             Self::Get => trap!("get"),
             Self::Set(_) => trap!("set"),
@@ -389,6 +396,9 @@ impl Trap {
     pub(in crate::interpreter) fn trace(&self, trace: &mut ClosureTrace<'_>) {
         if let Kind::Define(_, ref desc) = self.kind {
             desc.trace(trace);
+        }
+        if let Kind::Receiver { ref value, .. } = self.kind {
+            trace.register(value);
         }
         trace.register(&R::Object(self.proxy.clone()));
         trace.register(&R::Object(self.target.clone()));
@@ -430,6 +440,9 @@ impl Trap {
                 } else {
                     self.fail("Result from Proxy handler's 'construct' method should be an object")
                 };
+            }
+            Kind::Receiver { ref value, strict } => {
+                return self.finish_receiver(result, value, strict);
             }
             Kind::Descriptor(query) => return self.finish_descriptor(result, query),
             Kind::Define(object, ref desc) => return self.finish_define(result, object, desc),

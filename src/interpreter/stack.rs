@@ -603,7 +603,18 @@ pub(crate) fn execute_script<B: Copy>(
                 // here belong to the caller's construct site, outside any
                 // catch in the constructor that just completed.
                 let result = if let Some(trap) = active.trap.take() {
-                    trap.finish(value, &mut budget, pc)?
+                    match trap.finish(value, &mut budget, pc) {
+                        // A descriptor lookup on a proxy receiver can lead
+                        // to a second trap at the same assignment site.
+                        Err(Error::Accessor(call)) => {
+                            stack.pop(&mut available);
+                            stack.accessor(*call, functions, &realm, &mut available)?;
+                            continue;
+                        }
+                        Err(Error::Property) => Err(realm.property_error()?),
+                        Err(Error::Thrown { value, .. }) => Err(value),
+                        other => other?,
+                    }
                 } else if !active.constructing || matches!(value, RuntimeValue::Object(_)) {
                     Ok(value)
                 } else if let Some(reg) = block.derived_this {

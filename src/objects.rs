@@ -137,6 +137,8 @@ pub enum ObjError {
     NotAnObject,
     /// Proxy internal methods need interpreter dispatch.
     UnsupportedProxy,
+    /// A writable data property requires descriptor dispatch on a proxy receiver.
+    ProxyReceiver,
     /// A callable was required.
     NotCallable,
     /// A script accessor must run on its interpreter's activation stack.
@@ -169,6 +171,7 @@ impl fmt::Display for ObjError {
             Self::Array(error) => error.fmt(f),
             Self::ObjectToNumber => f.write_str("an object cannot be converted to a number"),
             Self::Descriptor(error) => error.fmt(f),
+            Self::ProxyReceiver => f.write_str("proxy receiver requires VM dispatch"),
             Self::UnsupportedProxy => f.write_str("unsupported Proxy operation"),
             Self::NotAnObject => f.write_str("an object is required"),
             Self::NotCallable => f.write_str("a function is required"),

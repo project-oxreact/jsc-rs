@@ -106,7 +106,7 @@ impl ObjectSpace {
         let slots = self.live_proxy(receiver)?;
         for name in ["getOwnPropertyDescriptor", "defineProperty"] {
             if self.has_property(slots.handler, &name.into())? {
-                return Err(ObjError::UnsupportedProxy);
+                return Err(ObjError::ProxyReceiver);
             }
         }
         Ok(slots.target)

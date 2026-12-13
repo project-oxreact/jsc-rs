@@ -245,10 +245,12 @@ pub(crate) fn call(
                 Some(value) => realm.store_with(value.clone(), false)?,
                 None => object.0.id,
             };
-            let result = space
-                .set(object.0.id, &property, value, receiver)
-                .map_err(access_error)?;
-            Ok(boolean(result))
+            match space.set(object.0.id, &property, value, receiver) {
+                Err(crate::objects::ObjError::ProxyReceiver) => realm
+                    .root(receiver)?
+                    .receiver_write(property, realm.load(value)?, false),
+                other => Ok(boolean(other.map_err(access_error)?)),
+            }
         }
         ReflectMethod::DeleteProperty => {
             let property = key(argument(args, 1), site)?;

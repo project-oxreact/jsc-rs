@@ -609,6 +609,10 @@ impl ObjectRef {
         };
         match result {
             Ok(()) => Ok(()),
+            Err(ObjError::ProxyReceiver) => realm
+                .root(receiver)?
+                .receiver_write(key, realm.load(cell)?, strict)
+                .map(drop),
             Err(error @ ObjError::ScriptAccessor { .. }) => Err(realm.accessor_call(error, false)),
             // An invalid array length throws in both modes.
             Err(ObjError::Array(error)) if error.js_name() == "RangeError" => {

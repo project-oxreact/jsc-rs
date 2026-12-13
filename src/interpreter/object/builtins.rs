@@ -614,7 +614,8 @@ impl Runtime<'_> {
             ObjError::Array(error) if error.js_name() == "RangeError" => {
                 self.throw("RangeError", "Invalid array length", site)
             }
-            ObjError::UnsupportedProxy
+            ObjError::ProxyReceiver
+            | ObjError::UnsupportedProxy
             | ObjError::ScriptAccessor { .. }
             | ObjError::NotAnObject
             | ObjError::NotCallable

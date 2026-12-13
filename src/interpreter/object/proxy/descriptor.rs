@@ -15,7 +15,7 @@ const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
 // Hold rooted values separately from the mutable trap argument. In particular,
 // a trap can remove a function from that argument and then trigger collection.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Snapshot(Descriptor<R>);
+pub(super) struct Snapshot(pub(super) Descriptor<R>);
 impl Eq for Snapshot {}
 
 impl Snapshot {
@@ -58,7 +58,7 @@ impl Snapshot {
         }))
     }
 
-    fn object(&self, realm: &Rc<Realm>) -> Result<R, Error> {
+    pub(super) fn object(&self, realm: &Rc<Realm>) -> Result<R, Error> {
         let result = realm.create(None)?;
         let d = &self.0;
         let boolean = |v: bool| R::from(Word::from_bool(v));
@@ -95,6 +95,14 @@ pub(super) enum Query {
     Descriptor,
     Has,
     Enumerable,
+    Writable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Define {
+    Object,
+    Reflect,
+    Write(bool),
 }
 
 impl ObjectRef {
@@ -147,7 +155,18 @@ impl ObjectRef {
         let input = args.get(2).unwrap_or(&UNDEFINED);
         let desc = Snapshot::read(realm, input, site, false)?;
         let params = vec![key.clone(), desc.object(realm)?];
-        let target = self.prepare(Kind::Define(object, Box::new(desc)), params, true)?;
+        let target = self.prepare(
+            Kind::Define(
+                if object {
+                    Define::Object
+                } else {
+                    Define::Reflect
+                },
+                Box::new(desc),
+            ),
+            params,
+            true,
+        )?;
         let forwarded = [R::Object(target), key, input.clone()];
         let runtime = Runtime::new(realm);
         if object {
@@ -204,7 +223,7 @@ impl Trap {
                     return self.fail("When 'getOwnPropertyDescriptor' returns undefined, the 'target' of a Proxy should be extensible");
                 }
             }
-            return Ok(Ok(if query != Query::Descriptor {
+            return Ok(Ok(if matches!(query, Query::Has | Query::Enumerable) {
                 Word::FALSE.into()
             } else {
                 UNDEFINED
@@ -240,13 +259,18 @@ impl Trap {
             }
         }
         Ok(Ok(match query {
+            Query::Writable => Word::from_bool(desc.0.writable()).into(),
             Query::Has => Word::TRUE.into(),
             Query::Enumerable => Word::from_bool(desc.0.enumerable()).into(),
             Query::Descriptor => desc.object(realm)?,
         }))
     }
 
-    pub(super) fn finish_define(&self, result: R, object: bool, desc: &Snapshot) -> Completion {
+    pub(super) fn finish_define(&self, result: R, mode: Define, desc: &Snapshot) -> Completion {
+        let object = mode == Define::Object;
+        if !result.truthy() && mode == Define::Write(true) {
+            return self.fail("Attempted to assign to readonly property.");
+        }
         if !result.truthy() {
             if object {
                 return self.fail(&format!(

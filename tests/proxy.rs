@@ -145,7 +145,6 @@ fn unimplemented_internal_methods_are_not_ordinary_operations() {
         "JSON.stringify({p})",
         "String(p)",
         "for(let k in p){}",
-        "new Proxy({}, {defineProperty(){return true}}).x=2",
     ] {
         let source = format!("let p = new Proxy({{x:1}},{{}}); {operation}");
         let result = script(&source).execute_value(10_000);
@@ -535,4 +534,59 @@ fn enumeration() {
 #[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_enumeration() {
     differential(ENUMERATION);
+}
+
+const RECEIVER_TRAPS: &[(&str, &str)] = &[
+    (
+        r#"
+        let t={x:1},log='',s=Symbol();
+        let p=new Proxy(t,{
+            set(o,k,v,r){log+='s';return Reflect.set(o,k,v,r)},
+            getOwnPropertyDescriptor(o,k){log+='d';gc();return Reflect.getOwnPropertyDescriptor(o,k)},
+            defineProperty(o,k,d){log+='f';print(Object.keys(d).join());return Reflect.defineProperty(o,k,d)}
+        });
+        print(p.x=4,t.x,log);log='';
+        print(Reflect.set(p,s,8),t[s],log);
+"#,
+        "value\n4 4 sdf\nvalue,writable,enumerable,configurable\ntrue 8 sdf",
+    ),
+    (
+        r#"
+        let t={},h={getOwnPropertyDescriptor(o,k){return {value:1,configurable:true}},
+                    defineProperty(){throw 7}};
+        let p=new Proxy(t,h);
+        print(Reflect.set(p,'x',3),p.x=3);
+        function strict(){'use strict';p.x=2}
+        try{strict()}catch(e){print(e.name)}
+        h.getOwnPropertyDescriptor=function(){};
+        try{p.x=1}catch(e){print(e)}
+        h.defineProperty=function(){return false};
+        print(Reflect.set(p,'x',1));
+        try{strict()}catch(e){print(e.name)}
+"#,
+        "false 3\nTypeError\n7\nfalse\nTypeError",
+    ),
+    (
+        r#"
+        let t={x:1},h={defineProperty(o,k,d){return Reflect.defineProperty(o,k,d)}};
+        let p=new Proxy(t,h),base={x:7,set y(v){print(this===p,v)}};
+        print(Reflect.set(base,'x',4,p),p.x,base.x);
+        h.getOwnPropertyDescriptor=function(){throw 'no'};
+        print(Reflect.set(base,'y',9,p));
+        let q=Proxy.revocable({},{getOwnPropertyDescriptor(){q.revoke()}});
+        try{q.proxy.a=3}catch(e){print(e.name)}
+"#,
+        "true 4 7\ntrue 9\ntrue\nTypeError",
+    ),
+];
+
+#[test]
+fn receiver_traps() {
+    check(RECEIVER_TRAPS);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_receiver_traps() {
+    differential(RECEIVER_TRAPS);
 }
