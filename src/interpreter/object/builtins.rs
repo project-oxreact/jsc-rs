@@ -318,6 +318,17 @@ impl Runtime<'_> {
         {
             return Err(self.unsupported(site));
         }
+        // The prototype of a WebAssembly module, instance, memory or exported
+        // function is `Object.prototype` here and its own in the engine.
+        if matches!(
+            method,
+            ObjectMethod::GetPrototypeOf | ObjectMethod::SetPrototypeOf
+        ) && args
+            .iter()
+            .any(|value| matches!(value, R::Object(object) if object.has_wasm_prototype()))
+        {
+            return Err(self.unsupported(site));
+        }
         match method {
             ObjectMethod::Create => super::define_property::create(self, args, site),
             ObjectMethod::Keys => {

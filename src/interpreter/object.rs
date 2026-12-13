@@ -434,7 +434,7 @@ impl ObjectRef {
         direct: bool,
         strict: bool,
     ) -> Result<(), Error> {
-        if !direct && self.typed_put(&key, &value, strict)? {
+        if !direct && (self.typed_put(&key, &value, strict)? || self.wasm_put(&key, strict)?) {
             return Ok(());
         }
         let Root { realm, id, .. } = &*self.0;
@@ -470,7 +470,7 @@ impl ObjectRef {
     }
 
     pub(crate) fn has(&self, key: PropertyKey) -> Result<bool, Error> {
-        if let Some(found) = self.typed_has(&key) {
+        if let Some(found) = self.typed_has(&key).or_else(|| self.wasm_has(&key)) {
             return Ok(found);
         }
         self.0

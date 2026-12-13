@@ -48,6 +48,8 @@ pub(super) struct Builtin {
 #[derive(Clone, Copy)]
 pub(super) enum Host {
     WebAssembly(super::wasm_builtins::WasmHost),
+    /// `memory.grow(delta)`, a method of `WebAssembly.Memory` objects.
+    WasmMemoryGrow,
     Print,
     String,
     StringFromCharCode,
@@ -161,7 +163,10 @@ impl Host {
             | Self::CollectionIterator(_)
             | Self::RegExpMethod(_) => true,
             Self::ObjectPrototype(_) => true,
-            Self::BufferResize | Self::DataViewAccess { .. } | Self::TypedSubarray => true,
+            Self::BufferResize
+            | Self::DataViewAccess { .. }
+            | Self::TypedSubarray
+            | Self::WasmMemoryGrow => true,
             Self::Date(date) => date.takes_receiver(),
             _ => false,
         }
@@ -406,6 +411,9 @@ impl Compiler<'_> {
         }
         if key == "resize" {
             return Some(Host::BufferResize);
+        }
+        if key == "grow" {
+            return Some(Host::WasmMemoryGrow);
         }
         if key == "subarray" {
             return Some(Host::TypedSubarray);
@@ -1242,6 +1250,16 @@ impl Builtin {
             }
             Host::WebAssembly(host) => {
                 return super::wasm_builtins::call(host, args, self.construct, &runtime, site);
+            }
+            Host::WasmMemoryGrow => {
+                // Only a memory has the method; elsewhere it is not a function.
+                let RuntimeValue::Object(memory) = first else {
+                    return Err(number_receiver_error(first, &runtime, site));
+                };
+                if !memory.is_wasm_memory() {
+                    return Err(number_receiver_error(first, &runtime, site));
+                }
+                return runtime.wasm_memory_grow(memory, &args[1..], site);
             }
             Host::Symbol(method) => {
                 if self.construct {

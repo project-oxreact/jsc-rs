@@ -176,8 +176,10 @@
 //! SharedArrayBuffer and Atomics are out of scope. Bulk TypedArray methods live
 //! in [`crate::typed_methods`].
 
+use crate::wasm_exec::Memory;
 use core::fmt;
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell, RefMut};
+use std::ops::{Deref, DerefMut, Range};
 use std::rc::Rc;
 
 /// The largest exact integer index accepted by `ToIndex`, 2^53 - 1.
@@ -725,14 +727,139 @@ impl Value {
     }
 }
 
+/// Where the bytes of a buffer are.
+#[derive(Debug)]
+enum Storage {
+    /// Bytes the buffer owns.
+    Owned(Vec<u8>),
+    /// The bytes of a WebAssembly memory, shared with whoever else holds the
+    /// memory (its instances, and the host). The buffer is good only for as
+    /// long as the memory has not grown since it was made: `generation` is
+    /// what the memory said then.
+    Memory { memory: Memory, generation: u64 },
+}
+
+/// Bytes read out of a [`Storage`].
+enum Bytes<'a> {
+    Plain(&'a [u8]),
+    Shared(Ref<'a, [u8]>),
+}
+
+impl Deref for Bytes<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Bytes::Plain(bytes) => bytes,
+            Bytes::Shared(bytes) => bytes,
+        }
+    }
+}
+
+/// Bytes written into a [`Storage`].
+enum BytesMut<'a> {
+    Plain(&'a mut [u8]),
+    Shared(RefMut<'a, [u8]>),
+}
+
+impl Deref for BytesMut<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            BytesMut::Plain(bytes) => bytes,
+            BytesMut::Shared(bytes) => bytes,
+        }
+    }
+}
+
+impl DerefMut for BytesMut<'_> {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        match self {
+            BytesMut::Plain(bytes) => bytes,
+            BytesMut::Shared(bytes) => bytes,
+        }
+    }
+}
+
+impl Storage {
+    fn len(&self) -> usize {
+        match self {
+            Storage::Owned(data) => data.len(),
+            Storage::Memory { memory, .. } => memory.len(),
+        }
+    }
+
+    /// The bytes in `range`, if they are all inside the storage and, for a
+    /// memory, nothing else is writing it.
+    fn get(&self, range: Range<usize>) -> Option<Bytes<'_>> {
+        match self {
+            Storage::Owned(data) => data.get(range).map(Bytes::Plain),
+            Storage::Memory { memory, .. } => {
+                let bytes = memory.borrow_bytes()?;
+                Ref::filter_map(bytes, |bytes| bytes.get(range))
+                    .ok()
+                    .map(Bytes::Shared)
+            }
+        }
+    }
+
+    fn get_mut(&mut self, range: Range<usize>) -> Option<BytesMut<'_>> {
+        match self {
+            Storage::Owned(data) => data.get_mut(range).map(BytesMut::Plain),
+            Storage::Memory { memory, .. } => {
+                let bytes = memory.borrow_bytes_mut()?;
+                RefMut::filter_map(bytes, |bytes| bytes.get_mut(range))
+                    .ok()
+                    .map(BytesMut::Shared)
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 struct BufferInner {
-    data: Vec<u8>,
+    data: Storage,
     max_byte_length: Option<usize>,
     detached: bool,
 }
 
+/// The shared state of a buffer and of the views over it. Every borrow first
+/// notices a memory that has grown since the buffer was made, which detaches
+/// the buffer, as the engine does when it refreshes the `buffer` of a memory.
+#[derive(Debug)]
+struct SharedBuffer(RefCell<BufferInner>);
+
+impl SharedBuffer {
+    fn new(inner: BufferInner) -> Rc<Self> {
+        Rc::new(Self(RefCell::new(inner)))
+    }
+
+    fn borrow(&self) -> Ref<'_, BufferInner> {
+        if let Ok(mut inner) = self.0.try_borrow_mut() {
+            inner.refresh();
+        }
+        self.0.borrow()
+    }
+
+    fn borrow_mut(&self) -> RefMut<'_, BufferInner> {
+        let mut inner = self.0.borrow_mut();
+        inner.refresh();
+        inner
+    }
+}
+
 impl BufferInner {
+    /// Detaches the buffer if it is the view of a memory that has grown.
+    fn refresh(&mut self) {
+        if let Storage::Memory { memory, generation } = &self.data
+            && memory.generation() != *generation
+        {
+            self.detached = true;
+            self.data = Storage::Owned(Vec::new());
+        }
+    }
+
     fn byte_length(&self) -> usize {
         if self.detached { 0 } else { self.data.len() }
     }
@@ -745,7 +872,7 @@ impl BufferInner {
 /// A reference-counted ArrayBuffer.
 #[derive(Clone, Debug)]
 pub struct ArrayBuffer {
-    inner: Rc<RefCell<BufferInner>>,
+    inner: Rc<SharedBuffer>,
 }
 
 impl ArrayBuffer {
@@ -753,11 +880,11 @@ impl ArrayBuffer {
     #[must_use]
     pub fn new(byte_length: usize) -> Self {
         Self {
-            inner: Rc::new(RefCell::new(BufferInner {
-                data: vec![0; byte_length],
+            inner: SharedBuffer::new(BufferInner {
+                data: Storage::Owned(vec![0; byte_length]),
                 max_byte_length: None,
                 detached: false,
-            })),
+            }),
         }
     }
 
@@ -768,12 +895,36 @@ impl ArrayBuffer {
             return Err(RangeError::LengthExceedsMaxByteLength.into());
         }
         Ok(Self {
-            inner: Rc::new(RefCell::new(BufferInner {
-                data: vec![0; byte_length],
+            inner: SharedBuffer::new(BufferInner {
+                data: Storage::Owned(vec![0; byte_length]),
                 max_byte_length: Some(max_byte_length),
                 detached: false,
-            })),
+            }),
         })
+    }
+
+    /// A fixed-length buffer over the bytes of a WebAssembly memory. It sees
+    /// every write the memory sees and the other way round, and it is
+    /// detached for good once the memory grows, by one page or by none.
+    #[must_use]
+    pub fn from_memory(memory: &Memory) -> Self {
+        Self {
+            inner: SharedBuffer::new(BufferInner {
+                data: Storage::Memory {
+                    generation: memory.generation(),
+                    memory: memory.clone(),
+                },
+                max_byte_length: None,
+                detached: false,
+            }),
+        }
+    }
+
+    /// Whether the buffer is the view of a WebAssembly memory, which the
+    /// engine does not let a script resize, transfer or copy by reference.
+    #[must_use]
+    pub fn is_memory(&self) -> bool {
+        matches!(self.inner.borrow().data, Storage::Memory { .. })
     }
 
     /// The current byte length, or zero when detached.
@@ -816,7 +967,11 @@ impl ArrayBuffer {
         if new_byte_length > max_byte_length {
             return Err(RangeError::ResizeFailed.into());
         }
-        inner.data.resize(new_byte_length, 0);
+        match &mut inner.data {
+            Storage::Owned(data) => data.resize(new_byte_length, 0),
+            // A memory's buffer is never resizable, so the check above refused.
+            Storage::Memory { .. } => return Err(TypeError::NotResizable.into()),
+        }
         Ok(())
     }
 
@@ -824,7 +979,8 @@ impl ArrayBuffer {
     pub fn detach(&self) {
         let mut inner = self.inner.borrow_mut();
         inner.detached = true;
-        inner.data.clear();
+        // The bytes of a memory stay the memory's; only this view of them goes.
+        inner.data = Storage::Owned(Vec::new());
         // ArrayBufferContents::detach keeps the resizable flag but clears the
         // maximum, so maxByteLength reads zero while `resizable` stays true.
         if inner.max_byte_length.is_some() {
@@ -836,7 +992,7 @@ impl ArrayBuffer {
 /// A TypedArray view over an ArrayBuffer.
 #[derive(Clone, Debug)]
 pub struct TypedArray {
-    buffer: Rc<RefCell<BufferInner>>,
+    buffer: Rc<SharedBuffer>,
     element: ElementType,
     byte_offset: usize,
     length: Option<usize>,
@@ -1024,7 +1180,7 @@ impl TypedArray {
             .checked_add(index.checked_mul(self.element.size())?)?;
         let end = start.checked_add(self.element.size())?;
         let bytes = inner.data.get(start..end)?;
-        Some(decode_value(self.element, bytes, NATIVE_LITTLE_ENDIAN))
+        Some(decode_value(self.element, &bytes, NATIVE_LITTLE_ENDIAN))
     }
 
     /// Reads an indexed Number element keeping the bits of a NaN, as the element
@@ -1047,7 +1203,7 @@ impl TypedArray {
             .get(start..start.checked_add(self.element.size())?)?;
         Some(decode_number_unpurified(
             self.element,
-            bytes,
+            &bytes,
             NATIVE_LITTLE_ENDIAN,
         ))
     }
@@ -1076,7 +1232,7 @@ impl TypedArray {
         let Some(end) = start.checked_add(size) else {
             return Ok(());
         };
-        if let Some(destination) = inner.data.get_mut(start..end) {
+        if let Some(mut destination) = inner.data.get_mut(start..end) {
             destination.copy_from_slice(&bytes[..size]);
         }
         Ok(())
@@ -1131,7 +1287,7 @@ impl TypedArray {
         }
         let start = self.byte_offset.checked_add(byte_offset)?;
         let end = start.checked_add(byte_length)?;
-        inner.data.get(start..end).map(<[u8]>::to_vec)
+        inner.data.get(start..end).map(|bytes| bytes.to_vec())
     }
 
     /// Writes raw view bytes without element conversion.
@@ -1160,7 +1316,7 @@ impl TypedArray {
         let end = start
             .checked_add(bytes.len())
             .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
-        let target = inner
+        let mut target = inner
             .data
             .get_mut(start..end)
             .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
@@ -1172,7 +1328,7 @@ impl TypedArray {
 /// A DataView over an ArrayBuffer.
 #[derive(Clone, Debug)]
 pub struct DataView {
-    buffer: Rc<RefCell<BufferInner>>,
+    buffer: Rc<SharedBuffer>,
     byte_offset: usize,
     byte_length: Option<usize>,
 }
@@ -1317,7 +1473,7 @@ impl DataView {
             .data
             .get(start..end)
             .ok_or(RangeError::OutOfBoundsAccess)?;
-        Ok(decode_value(element, bytes, little_endian))
+        Ok(decode_value(element, &bytes, little_endian))
     }
 
     /// Writes an element at `offset` in the selected byte order.
@@ -1345,7 +1501,7 @@ impl DataView {
         let end = start
             .checked_add(size)
             .ok_or(RangeError::OutOfBoundsAccess)?;
-        let destination = inner
+        let mut destination = inner
             .data
             .get_mut(start..end)
             .ok_or(RangeError::OutOfBoundsAccess)?;
@@ -2172,5 +2328,67 @@ mod tests {
                 value.to_bits()
             );
         }
+    }
+
+    #[test]
+    fn a_memory_buffer_shares_the_memory_s_bytes_in_both_directions() {
+        let memory = Memory::new(1, Some(2)).expect("memory");
+        let buffer = ArrayBuffer::from_memory(&memory);
+        assert!(buffer.is_memory());
+        assert_eq!(buffer.byte_length(), 65536);
+        let view = TypedArray::new(&buffer, ElementType::Uint8, 0, None).expect("view");
+        view.set_number(7, 42.0).expect("write through the buffer");
+        assert_eq!(memory.borrow_bytes().expect("bytes")[7], 42);
+        memory.borrow_bytes_mut().expect("bytes")[8] = 9;
+        assert_eq!(get_number(&view, 8), 9.0);
+    }
+
+    #[test]
+    fn growing_the_memory_detaches_its_buffers_and_their_views() {
+        let memory = Memory::new(1, Some(3)).expect("memory");
+        let buffer = ArrayBuffer::from_memory(&memory);
+        let view = TypedArray::new(&buffer, ElementType::Uint8, 0, None).expect("view");
+        assert!(!buffer.is_detached());
+        // Growth by zero pages still replaces the buffer, as in the engine.
+        assert_eq!(memory.grow(0), Some(1));
+        assert!(buffer.is_detached());
+        assert_eq!(buffer.byte_length(), 0);
+        assert_eq!(view.length(), 0);
+        assert!(view.get(0).is_none());
+        let fresh = ArrayBuffer::from_memory(&memory);
+        assert!(!fresh.is_detached());
+        assert_eq!(memory.grow(1), Some(1));
+        assert!(fresh.is_detached());
+        assert_eq!(ArrayBuffer::from_memory(&memory).byte_length(), 131072);
+    }
+
+    #[test]
+    fn a_failed_growth_keeps_the_buffer() {
+        let memory = Memory::new(1, Some(1)).expect("memory");
+        let buffer = ArrayBuffer::from_memory(&memory);
+        assert_eq!(memory.grow(1), None);
+        assert!(!buffer.is_detached());
+        assert_eq!(buffer.byte_length(), 65536);
+    }
+
+    #[test]
+    fn detaching_a_memory_buffer_leaves_the_memory_alone() {
+        let memory = Memory::new(1, None).expect("memory");
+        memory.borrow_bytes_mut().expect("bytes")[0] = 5;
+        let buffer = ArrayBuffer::from_memory(&memory);
+        buffer.detach();
+        assert!(buffer.is_detached());
+        assert_eq!(memory.borrow_bytes().expect("bytes")[0], 5);
+        assert_eq!(memory.pages(), 1);
+    }
+
+    #[test]
+    fn a_memory_buffer_cannot_be_resized() {
+        let memory = Memory::new(1, None).expect("memory");
+        let buffer = ArrayBuffer::from_memory(&memory);
+        assert!(matches!(
+            buffer.resize(1),
+            Err(Error::Type(TypeError::NotResizable))
+        ));
     }
 }

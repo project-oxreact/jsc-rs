@@ -118,7 +118,7 @@ const ADDRESSABLE_BYTES: u64 = 1 << 34;
 
 /// What the typed array prototypes and `Object.prototype` define. Reading one
 /// of these needs a function value, which this engine does not have.
-const SHARED_NAMES: [&str; 12] = [
+pub(super) const SHARED_NAMES: [&str; 12] = [
     "constructor",
     "toString",
     "toLocaleString",
@@ -378,7 +378,7 @@ impl Realm {
     }
 
     /// A buffer object over `buffer`, which has reserved `reserved` bytes.
-    fn new_buffer_object(
+    pub(super) fn new_buffer_object(
         self: &Rc<Self>,
         buffer: ArrayBuffer,
         reserved: usize,
@@ -439,7 +439,8 @@ impl ObjectRef {
         let Slot::Buffer { buffer, .. } = self.typed_slot()? else {
             return None;
         };
-        if buffer.is_resizable() || buffer.is_detached() {
+        // A memory's bytes are shared, which a copy cannot say.
+        if buffer.is_resizable() || buffer.is_detached() || buffer.is_memory() {
             return None;
         }
         let bytes = TypedArray::new(&buffer, ElementType::Uint8, 0, None).ok()?;
@@ -452,7 +453,7 @@ impl ObjectRef {
         let Slot::View(view) = self.typed_slot()? else {
             return None;
         };
-        if view.buffer().is_resizable() || view.is_detached() {
+        if view.buffer().is_resizable() || view.buffer().is_memory() || view.is_detached() {
             return None;
         }
         Some((

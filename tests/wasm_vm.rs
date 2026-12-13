@@ -251,7 +251,6 @@ fn exported_functions_work_with_member_calls_callbacks_and_bigints() {
 
 /// Programs that run natively and require an unsupported interface here.
 const REFUSED: &[&str] = &[
-    "var i = inst(MEMEXPORT); print(typeof i)",
     "function cb() { return 7 } var i = inst(IMPFUNC, { env: { cb: cb } }); print(i.exports.call())",
     "try { var i = inst(IMPFUNC, { env: { cb: inst(MATH).exports.nothing } }); print(typeof i) } catch(e) { print(e.name) }",
     "var i = inst(MATH); print(i.exports.add({ valueOf: function () { return 3 } }, 1))",
@@ -261,9 +260,9 @@ const REFUSED: &[&str] = &[
     "print(typeof WebAssembly.Memory)",
     "print(typeof WebAssembly.compile)",
     "WebAssembly.instantiate(EMPTY).then(function () { print(1) })",
-    "print(new WebAssembly.Memory({ initial: 1 }).buffer.byteLength)",
     "print(WebAssembly.Module.exports(new WebAssembly.Module(MATH)).length)",
     "print(Object.keys(WebAssembly))",
+    "var i = inst(MEMEXPORT); print(typeof i.exports.mem.grow)",
     "print(inst(MATH).exports.add instanceof Function)",
 ];
 

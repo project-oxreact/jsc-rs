@@ -1,0 +1,180 @@
+no new !! TypeError: calling WebAssembly.Memory constructor without new is invalid
+no args !! TypeError: WebAssembly.Memory expects its first argument to be an object
+undefined !! TypeError: WebAssembly.Memory expects its first argument to be an object
+null !! TypeError: WebAssembly.Memory expects its first argument to be an object
+number !! TypeError: WebAssembly.Memory expects its first argument to be an object
+string !! TypeError: WebAssembly.Memory expects its first argument to be an object
+empty !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+initial 0 => [object WebAssembly.Memory]
+initial 1 => [object WebAssembly.Memory]
+initial str => 131072
+initial frac => 65536
+initial neg !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+initial nan !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+initial inf !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+initial big !! RangeError: WebAssembly.Memory 'initial' page count is too large
+initial 4294967296 !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+initial obj !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+initial null => [object WebAssembly.Memory]
+initial undefined !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+initial true => 65536
+maximum < initial !! RangeError: 'maximum' page count must be greater than or equal to the 'initial' page count
+maximum equal => 131072
+maximum big !! RangeError: WebAssembly.Memory 'maximum' page count is too large
+maximum 65536 => 65536
+maximum neg !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+maximum undefined => 65536
+maximum null !! RangeError: 'maximum' page count must be greater than or equal to the 'initial' page count
+maximum nan !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+maximum str => 65536
+maximum only !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+minimum => 65536
+minimum+initial !! TypeError: WebAssembly.Memory 'initial' and 'minimum' options are specified at the same time
+minimum+initial same !! TypeError: WebAssembly.Memory 'initial' and 'minimum' options are specified at the same time
+shared !! TypeError: 'maximum' page count must be defined if 'shared' is true
+shared false => 65536
+index i32 => 65536
+index i64 => [object WebAssembly.Memory]
+index bad => [object WebAssembly.Memory]
+typeof inst => object
+string inst => [object WebAssembly.Memory]
+keys => 0
+own names => 0
+extensible => true
+set prop => 1
+set buffer => object
+strict set buffer !! TypeError: Attempted to assign to readonly property.
+delete buffer => true
+has buffer => true false true
+buffer typeof => object
+buffer len => 131072
+buffer identity => true
+buffer zeros => 0 65536
+buffer resizable => false false
+buffer maxByteLength => 65536 65536
+buffer detached => false
+buffer resize !! TypeError: ArrayBuffer is not resizable
+buffer resize2 !! TypeError: ArrayBuffer is not resizable
+buffer set => 9
+two views share => 257
+dataview => 2
+grow ret => 1 131072
+grow detaches => 0 true false 131072
+grow 0 detaches => 1 0 true false
+grow keeps content => 42 0
+grow no-buffer => 1 2 196608
+grow too far !! RangeError: WebAssembly.Memory.grow would exceed the memory's declared maximum size
+grow exact => 1 131072
+grow after full !! RangeError: WebAssembly.Memory.grow would exceed the memory's declared maximum size
+grow after full 0 => 2
+grow none !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+grow neg !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+grow nan !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+grow str => 1
+grow frac => 1 131072
+grow inf !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+grow big !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+grow huge !! RangeError: WebAssembly.Memory.grow expects the grown size to be a valid page count
+grow undefined !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+grow null => 1
+grow obj !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+grow extra => 1
+stale view len => 0 0 0 undefined
+stale view write => undefined 0
+stale view set !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+stale view fill !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+stale dv !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+stale dv len !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+stale resize !! TypeError: ArrayBuffer is not resizable
+new view on stale !! TypeError: Buffer is already detached
+new view on stale 2 !! TypeError: Buffer is already detached
+new dv on stale !! TypeError: Buffer is already detached
+view survives other mem => 65536
+byteLength after grow stale buffer.maxByteLength => 0
+type => undefined
+grow result 0 delta => 3
+buffer after two grows distinct => true true 0 0 196608
+prop on buffer => 1
+prop lost on grow => undefined
+export typeof => object
+export string => [object WebAssembly.Memory]
+export identity => true
+export len => 65536
+export data => 1,2,3,0
+export keys => store8,load8,grow,size,store32,load32,mem
+export frozen => true
+export desc => false true false
+two instances => false
+twice names => true
+wasm writes visible => 77
+js writes visible => 55
+js write 32 => 4 1 16909060
+wasm 32 => 11223344
+buffer same until grow => true
+wasm grow detaches => 1 0 false 131072 2
+wasm grow 0 detaches => 1 0 false
+wasm grow fail keeps => -1 65536 true
+wasm grow keeps content => 9 9
+js grow seen by wasm => 1 2
+js grow max !! RangeError: WebAssembly.Memory.grow would exceed the memory's declared maximum size
+js grow exact => 1 3
+stale view after wasm grow => 0 undefined
+nomax export grow => 1 11
+oob after js grow => 0
+oob !! RuntimeError: Out of bounds memory access (evaluating 'inst(MEMEXP).exports.load8(65536)')
+import missing mem !! LinkError: Memory import env:mem is not an instance of WebAssembly.Memory (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import number !! LinkError: Memory import env:mem is not an instance of WebAssembly.Memory (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import obj !! LinkError: Memory import env:mem is not an instance of WebAssembly.Memory (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import buffer !! LinkError: Memory import env:mem is not an instance of WebAssembly.Memory (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import fn export !! LinkError: Memory import env:mem is not an instance of WebAssembly.Memory (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import ok => [object WebAssembly.Instance]
+import bigger ok => [object WebAssembly.Instance]
+import smaller !! LinkError: Memory import env:mem provided a 'size' that is smaller than the module's declared 'initial' import memory size (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import smaller grown ok => [object WebAssembly.Instance]
+import no max when required !! LinkError: Memory import env:mem did not have a 'maximum' but the module requires that it does (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import max too big !! LinkError: Memory import env:mem provided a 'maximum' that is larger than the module's declared 'maximum' import memory size (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import max ok => [object WebAssembly.Instance]
+import max smaller ok => [object WebAssembly.Instance]
+import max2 vs 3 !! LinkError: Memory import env:mem provided a 'maximum' that is larger than the module's declared 'maximum' import memory size (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import share state => 3
+import js to wasm => 4
+import two instances share => 8
+import wasm grow detaches js buffer => 1 0 false 131072
+import size after js grow => 2
+exported imported identity => true
+exported own then import elsewhere => 6
+data segment into imported => 9 9
+data segment keeps buffer => true
+start trap keeps data => 9
+memory import with global => [object WebAssembly.Instance]
+exports keys order => store8,load8,grow,size,store32,load32,mem
+buffer max bytes => 65536
+load pages => 1
+size after wasm grow => 196608
+address i32 => 65536
+address i64 !! TypeError: Invalid argument type in ToBigInt operation
+address x !! TypeError: WebAssembly.Memory 'address' must be a string of value 'i32' or 'i64'
+address num !! TypeError: WebAssembly.Memory 'address' must be a string of value 'i32' or 'i64'
+address null !! TypeError: WebAssembly.Memory 'address' must be a string of value 'i32' or 'i64'
+address undefined => 65536
+initial array => 131072
+shared truthy !! TypeError: 'maximum' page count must be defined if 'shared' is true
+initial -0.5 => 0
+initial 1e0 => 131072
+maximum 0 initial 0 => 0
+grow 0 on 0 max 0 !! RangeError: WebAssembly.Memory.grow would exceed the memory's declared maximum size
+empty buffer typed => 0
+empty memory grow => 0 65536
+prop assign grow => mine
+buffer assign then read => object
+defineProperty buffer => 7
+hasOwn => 0 {}
+equality => true
+buffer stable after view => true
+typeof grow result => number
+buffer tostring => [object ArrayBuffer]
+array buffer isView => false
+[object ArrayBuffer]
+print buffer => 1
+[object WebAssembly.Memory]
+print memory => 1

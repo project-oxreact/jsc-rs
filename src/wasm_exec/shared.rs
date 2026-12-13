@@ -54,6 +54,10 @@ pub(super) struct MemoryData {
     /// The most pages this memory itself allows; `None` is the engine's
     /// largest.
     pub maximum: Option<u32>,
+    /// How many times the memory has grown, by the host or by an instance.
+    /// A growth by zero pages counts: the engine detaches the old
+    /// `ArrayBuffer` of a memory then too.
+    pub generation: u64,
 }
 
 impl MemoryData {
@@ -76,6 +80,7 @@ impl MemoryData {
             .try_reserve_exact(new_len - self.bytes.len())
             .ok()?;
         self.bytes.resize(new_len, 0);
+        self.generation += 1;
         u32::try_from(pages).ok()
     }
 }
@@ -102,7 +107,11 @@ impl Memory {
             .try_reserve_exact(size)
             .map_err(|_| MemoryError::Allocation)?;
         bytes.resize(size, 0);
-        Ok(Memory::from_data(MemoryData { bytes, maximum }))
+        Ok(Memory::from_data(MemoryData {
+            bytes,
+            maximum,
+            generation: 0,
+        }))
     }
 
     pub(super) fn from_data(data: MemoryData) -> Memory {
@@ -116,6 +125,7 @@ impl Memory {
         Memory::from_data(MemoryData {
             bytes: Vec::new(),
             maximum: Some(0),
+            generation: 0,
         })
     }
 
@@ -128,6 +138,29 @@ impl Memory {
             .try_borrow()
             .ok()
             .map(|data| Ref::map(data, |data| data.bytes.as_slice()))
+    }
+
+    /// How many times the memory has grown. A host that hands out a view of
+    /// the memory (the JavaScript `buffer`) compares this with the value it
+    /// saw when it made the view: a different number means the view is stale.
+    pub fn generation(&self) -> u64 {
+        self.cell.try_borrow().map_or(0, |data| data.generation)
+    }
+
+    /// Borrows the bytes for reading, or `None` if the memory is being
+    /// written. The guard must be dropped before anything else touches the
+    /// memory; a call into an instance while it is held traps.
+    pub fn borrow_bytes(&self) -> Option<Ref<'_, [u8]>> {
+        self.bytes()
+    }
+
+    /// Borrows the bytes for writing, or `None` if the memory is borrowed.
+    /// The same rule as [`Memory::borrow_bytes`] applies.
+    pub fn borrow_bytes_mut(&self) -> Option<RefMut<'_, [u8]>> {
+        self.cell
+            .try_borrow_mut()
+            .ok()
+            .map(|data| RefMut::map(data, |data| data.bytes.as_mut_slice()))
     }
 
     /// Whether both handles are the same memory.

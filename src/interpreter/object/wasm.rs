@@ -14,6 +14,9 @@
 //   Source/JavaScriptCore/wasm/js/JSWebAssemblyInstance.cpp
 //   Source/JavaScriptCore/wasm/js/WebAssemblyModuleRecord.cpp
 //   Source/JavaScriptCore/wasm/js/WebAssemblyFunction.cpp
+//   Source/JavaScriptCore/wasm/js/WebAssemblyMemoryConstructor.cpp
+//   Source/JavaScriptCore/wasm/js/WebAssemblyMemoryPrototype.cpp
+//   Source/JavaScriptCore/wasm/js/JSWebAssemblyMemory.cpp
 //
 // They are covered by:
 //
@@ -43,8 +46,9 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 //! The synchronous part of the `WebAssembly` namespace: `validate`,
-//! `new WebAssembly.Module`, `new WebAssembly.Instance` and the exported
-//! functions of an instance, over [`crate::wasm_exec`].
+//! `new WebAssembly.Module`, `new WebAssembly.Instance`, `new WebAssembly.Memory`
+//! and the exported functions and memories of an instance, over
+//! [`crate::wasm_exec`].
 //!
 //! Like a typed array, each of these is an ordinary object cell with its
 //! internal slot in a side table keyed by the cell's handle, pruned when a
@@ -61,12 +65,25 @@
 //!   index) and `length` (the parameter count). A hidden edge keeps the
 //!   instance cell alive for as long as the function is. One function has
 //!   one cell however many names export it, so `===` works as it does there.
+//! * A **memory** cell holds a [`wasm_exec::Memory`] handle, the same shared
+//!   store the instances that use the memory run over. Its `buffer` is a
+//!   fixed-length `ArrayBuffer` whose bytes are that store
+//!   ([`crate::buffers::ArrayBuffer::from_memory`]): scripts and wasm code see
+//!   each other's writes. The buffer is cached on the cell (a hidden edge keeps
+//!   it alive) until the memory grows, by `grow` or by a `memory.grow`
+//!   instruction, even by zero pages. Growth detaches the old buffer, whose
+//!   views then read as empty, and the next read of `buffer` makes a new one.
+//!   A memory an instance exports has one cell however many names export it,
+//!   and a memory a script imports keeps its own cell, so `exports.m === m`.
+//!   Its `grow` is a method only when called as one (`m.grow(1)`): this engine
+//!   has no function values for built-ins, so reading `m.grow` is refused.
 //!
 //! # Bounds
 //!
 //! A module is at most [`MAX_MODULE_BYTES`]. Module and instance cells
-//! reserve their bytes, and an instance the most memory it may grow to
-//! ([`MAX_PAGES`] pages at most), from the realm's buffer budget (see
+//! reserve their bytes, and an instance or a memory the most memory it may
+//! grow to ([`MAX_PAGES`] pages at most; a memory an instance imports is
+//! reserved by whoever made it), from the realm's buffer budget (see
 //! [`super::typed`]), so wasm memory counts against the same
 //! [`super::typed::MAX_LIVE_BYTES`] as `ArrayBuffer` storage. Calls are bounded by
 //! the executor's call depth and operand stack, and all wasm work in a realm
@@ -77,30 +94,39 @@
 //! What cannot run is refused with `Error::Unsupported`, not run differently:
 //! * Modules over the size bound, and modules the executor does not model
 //!   (SIMD, atomics, exceptions, tail calls, a second memory, and the like).
-//! * Exports that are not functions: this realm has no `WebAssembly.Memory`,
-//!   `Table` or `Global` objects to hand out.
+//! * Exports that are neither functions nor memories: this realm has no
+//!   `WebAssembly.Table` or `Global` objects to hand out.
 //! * Imports of functions, since a script function cannot be called from
 //!   inside a running wasm call. Non-callable values link as the engine links
-//!   them (a `LinkError`), and so do memories and tables, which no script can
-//!   supply, and mutable globals. Immutable numeric globals take numbers.
+//!   them (a `LinkError`), and so do tables, which no script can supply, and
+//!   mutable globals. A memory import takes a `WebAssembly.Memory` and shares
+//!   it; anything else is the engine's `LinkError`. Immutable numeric globals take numbers.
 //! * `v128` and reference types in the signature of an exported function:
 //!   the call is refused when it is made, after any `TypeError` the engine
 //!   throws for the arguments before them. An `i64` parameter given a number
 //!   is the engine's `TypeError`.
+//! * Memories: shared memories (their buffer is a `SharedArrayBuffer`, which
+//!   this engine has no values for), `address: 'i64'` memories, memories of
+//!   more than [`MAX_PAGES`] pages or that would have to grow past it,
+//!   `transfer`/`slice` of a memory's buffer, `toFixedLengthBuffer` and
+//!   `toResizableBuffer`, reading `grow` as a value, and anything that needs
+//!   the prototype object (`getPrototypeOf`, `instanceof WebAssembly.Memory`,
+//!   since `WebAssembly` is not a value). The errors for the other argument
+//!   checks are the engine's.
 //! * Compile options that name `builtins` or `importedStringConstants`.
 //! * Arguments whose conversion would run script code (an object with a
 //!   `valueOf`).
 //! * Anything of the interface not named above: `compile`, `instantiate` and
-//!   the promises they return, `Memory`, `Table`, `Global`, `Tag`, `Exception`,
+//!   the promises they return, `Table`, `Global`, `Tag`, `Exception`,
 //!   the error constructors, `Module.exports` and `Module.imports`.
 //!
 //! Errors carry the engine's names: `CompileError`, `LinkError` and
 //! `RuntimeError`, with its messages, including the call's source quoted the
 //! way it does where it does.
 
-use super::typed::{MAX_BUFFER_BYTES, Slot as TypedSlot};
+use super::typed::{MAX_BUFFER_BYTES, SHARED_NAMES, Slot as TypedSlot};
 use super::*;
-use crate::buffers::{self, ElementType};
+use crate::buffers::{self, ArrayBuffer, ElementType};
 use crate::property::{Descriptor, SymbolId};
 use crate::wasm_exec::{self, CallError, Imports, InstantiateError, Limits, LinkErrorKind, Trap};
 use crate::wasm_module::{self, ExternalKind, ImportDesc, ValueType};
@@ -115,6 +141,9 @@ pub(crate) const MAX_PAGES: u32 = (MAX_BUFFER_BYTES / 65536) as u32;
 pub(crate) const FUEL: u64 = 100_000_000;
 /// The most table entries an instance may have.
 const MAX_TABLE_ENTRIES: u32 = 100_000;
+/// The most pages a memory may declare, which the engine's 32-bit memories
+/// all fit in.
+const WASM_MAX_DECLARABLE_PAGES: u32 = 65536;
 
 const NOT_A_BUFFER: &str = "first argument must be an ArrayBufferView or an ArrayBuffer";
 
@@ -126,6 +155,19 @@ pub(super) enum Slot {
     Module(Rc<ModuleData>),
     Instance(Rc<InstanceData>),
     Function(Rc<FunctionData>),
+    Memory(Rc<MemoryData>),
+}
+
+/// A `WebAssembly.Memory`: a handle on the executor's memory, which the
+/// instances that use it and the `buffer` of the object share.
+pub(super) struct MemoryData {
+    memory: wasm_exec::Memory,
+    /// The bytes this object reserved from the realm: all of them for a
+    /// memory the script made, none for the memory of an instance, which the
+    /// instance reserved and which the object keeps alive.
+    reserved: usize,
+    /// The `grow` count of the memory when the cached `buffer` was made.
+    buffer_generation: Cell<Option<u64>>,
 }
 
 pub(super) struct ModuleData {
@@ -149,7 +191,11 @@ pub(crate) struct FunctionData {
 #[derive(Default)]
 pub(super) struct WasmStore {
     slots: RefCell<HashMap<Value, Slot>>,
-    edge: Cell<Option<SymbolId>>,
+    /// The private keys of the hidden edges, by position: an instance holds its
+    /// `exports` at 0 and the memory it imports at 1; an exported function
+    /// holds its instance at 0; a memory holds its instance (if it is the
+    /// instance's) at 0 and its current `buffer` at 1.
+    edges: RefCell<Vec<SymbolId>>,
     /// The fuel the realm's wasm code has left, once any has run.
     fuel: Cell<Option<u64>>,
 }
@@ -177,6 +223,7 @@ impl WasmStore {
                 match slot {
                     Slot::Module(module) => freed += module.reserved,
                     Slot::Instance(instance) => freed += instance.reserved,
+                    Slot::Memory(memory) => freed += memory.reserved,
                     Slot::Exports | Slot::Function(_) => {}
                 }
             }
@@ -204,13 +251,12 @@ fn with_source(message: &str, site: Site<'_>) -> String {
 }
 
 impl Realm {
-    fn wasm_edge_key(&self) -> PropertyKey {
-        let symbol = self.wasm.edge.get().unwrap_or_else(|| {
-            let symbol = self.space.new_symbol();
-            self.wasm.edge.set(Some(symbol));
-            symbol
-        });
-        PropertyKey::Symbol(symbol)
+    fn wasm_edge_key(&self, index: usize) -> PropertyKey {
+        let mut edges = self.wasm.edges.borrow_mut();
+        while edges.len() <= index {
+            edges.push(self.space.new_symbol());
+        }
+        PropertyKey::Symbol(edges[index])
     }
 
     /// A rooted cell with `slot`, and `proto` as its prototype.
@@ -227,25 +273,45 @@ impl Realm {
         self.root(id)
     }
 
-    /// Makes `to` keep `from` alive.
-    fn hold(&self, from: &ObjectRef, to: &ObjectRef) -> Result<(), Error> {
-        let hidden = Descriptor::data(Some(to.0.id), Some(false), Some(false), Some(false));
+    /// Makes `from` keep `to` alive, in the edge at `index`. Holding again
+    /// replaces what was held.
+    fn hold_at(&self, from: &ObjectRef, to: &ObjectRef, index: usize) -> Result<(), Error> {
+        let hidden = Descriptor::data(Some(to.0.id), Some(false), Some(false), Some(true));
         self.space
-            .define_own_property(from.0.id, &self.wasm_edge_key(), &hidden)
+            .define_own_property(from.0.id, &self.wasm_edge_key(index), &hidden)
             .map_err(|_| Error::Heap)?;
         Ok(())
     }
 
-    fn held(self: &Rc<Self>, from: Value) -> Result<R, Error> {
+    fn hold(&self, from: &ObjectRef, to: &ObjectRef) -> Result<(), Error> {
+        self.hold_at(from, to, 0)
+    }
+
+    /// What `from` holds in the edge at `index`, if it holds anything.
+    fn held_at(self: &Rc<Self>, from: Value, index: usize) -> Result<Option<R>, Error> {
         let property = self
             .space
-            .get_own_property(from, &self.wasm_edge_key())
+            .get_own_property(from, &self.wasm_edge_key(index))
             .map_err(|_| Error::Heap)?;
-        let id = property
-            .as_ref()
-            .and_then(|p| p.value())
-            .ok_or(Error::Heap)?;
-        self.load(*id)
+        match property.as_ref().and_then(|p| p.value()) {
+            Some(id) => self.load(*id).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn held(self: &Rc<Self>, from: Value) -> Result<R, Error> {
+        self.held_at(from, 0)?.ok_or(Error::Heap)
+    }
+}
+
+/// The names of `WebAssembly.Memory.prototype` that the engine runs by name
+/// only, besides `buffer`, which the object answers itself.
+const MEMORY_METHODS: [&str; 3] = ["grow", "toFixedLengthBuffer", "toResizableBuffer"];
+
+fn unsupported_read() -> Error {
+    Error::Unsupported {
+        offset: 0,
+        opcode: "op_get_by_val",
     }
 }
 
@@ -259,8 +325,8 @@ impl ObjectRef {
         }
     }
 
-    /// Whether this is a `WebAssembly.Module`, `WebAssembly.Instance` or an
-    /// exported function.
+    /// Whether this is a `WebAssembly.Module`, `WebAssembly.Instance`, a
+    /// `WebAssembly.Memory` or an exported function.
     pub(crate) fn is_wasm(&self) -> bool {
         self.wasm_slot().is_some()
     }
@@ -270,13 +336,52 @@ impl ObjectRef {
         matches!(self.wasm_slot(), Some(Slot::Function(_)))
     }
 
-    /// A read the object answers itself: `exports` of an instance and `name`
-    /// and `length` of an exported function.
+    /// Whether this is a WebAssembly object whose prototype in the engine
+    /// has members this one lacks: everything but an `exports` object.
+    pub(crate) fn has_wasm_prototype(&self) -> bool {
+        matches!(self.wasm_slot(), Some(slot) if !matches!(slot, Slot::Exports))
+    }
+
+    /// Whether this is a `WebAssembly.Memory`.
+    pub(crate) fn is_wasm_memory(&self) -> bool {
+        matches!(self.wasm_slot(), Some(Slot::Memory(_)))
+    }
+
+    /// Whether the script (or the engine) gave the object a property of its
+    /// own named `key`, as opposed to the ones it answers itself.
+    fn wasm_is_own(&self, key: &PropertyKey) -> Result<bool, Error> {
+        self.0
+            .realm
+            .space
+            .get_own_property(self.0.id, key)
+            .map(|property| property.is_some())
+            .map_err(|_| Error::Heap)
+    }
+
+    /// A read the object answers itself: `exports` of an instance, `name`
+    /// and `length` of an exported function, and `buffer` of a memory. A
+    /// memory refuses the other names its prototype defines, which are
+    /// functions this engine has no values for, unless the script defined a
+    /// property of that name.
     pub(super) fn wasm_get(&self, key: &[u16]) -> Result<Option<R>, Error> {
         let Some(slot) = self.wasm_slot() else {
             return Ok(None);
         };
         let name = String::from_utf16(key).ok();
+        if let Slot::Memory(memory) = &slot {
+            let Some(name) = name.as_deref() else {
+                return Ok(None);
+            };
+            let virtual_name =
+                name == "buffer" || MEMORY_METHODS.contains(&name) || SHARED_NAMES.contains(&name);
+            if !virtual_name || self.wasm_is_own(&PropertyKey::string(key))? {
+                return Ok(None);
+            }
+            if name == "buffer" {
+                return self.wasm_memory_buffer(memory).map(Some);
+            }
+            return Err(unsupported_read());
+        }
         Ok(match (&slot, name.as_deref()) {
             (Slot::Instance(_), Some("exports")) => Some(self.0.realm.held(self.0.id)?),
             (Slot::Function(function), Some("name")) => Some(R::text(&function.index.to_string())),
@@ -287,11 +392,65 @@ impl ObjectRef {
         })
     }
 
+    /// The `buffer` of a memory: one object until the memory grows, then a
+    /// new one, the old one detached.
+    fn wasm_memory_buffer(&self, memory: &MemoryData) -> Result<R, Error> {
+        let realm = &self.0.realm;
+        let generation = memory.memory.generation();
+        if memory.buffer_generation.get() == Some(generation)
+            && let Some(buffer) = realm.held_at(self.0.id, 1)?
+        {
+            return Ok(buffer);
+        }
+        let buffer = realm.new_buffer_object(ArrayBuffer::from_memory(&memory.memory), 0)?;
+        realm.hold_at(self, &buffer, 1)?;
+        memory.buffer_generation.set(Some(generation));
+        Ok(R::Object(buffer))
+    }
+
+    /// A write the object answers itself: `buffer` of a memory has no setter,
+    /// so a write to it (when the script gave the object no property of that
+    /// name) does nothing, or throws in strict code. True when handled.
+    pub(super) fn wasm_put(&self, key: &PropertyKey, strict: bool) -> Result<bool, Error> {
+        if !self.is_wasm_memory()
+            || key
+                .as_string()
+                .and_then(|u| String::from_utf16(u).ok())
+                .as_deref()
+                != Some("buffer")
+        {
+            return Ok(false);
+        }
+        if self.wasm_is_own(key)? {
+            return Ok(false);
+        }
+        if strict {
+            self.0
+                .realm
+                .refuse("TypeError", "Attempted to assign to readonly property.");
+            return Err(Error::Property);
+        }
+        Ok(true)
+    }
+
+    /// `[[HasProperty]]` for the names a memory answers itself.
+    pub(super) fn wasm_has(&self, key: &PropertyKey) -> Option<bool> {
+        if !self.is_wasm_memory() {
+            return None;
+        }
+        let name = String::from_utf16(key.as_string()?).ok()?;
+        (name == "buffer"
+            || MEMORY_METHODS.contains(&name.as_str())
+            || SHARED_NAMES.contains(&name.as_str()))
+        .then_some(true)
+    }
+
     /// How the object converts to a string.
     pub(super) fn wasm_display(&self) -> Option<String> {
         Some(match self.wasm_slot()? {
             Slot::Module(_) => "[object WebAssembly.Module]".to_owned(),
             Slot::Instance(_) => "[object WebAssembly.Instance]".to_owned(),
+            Slot::Memory(_) => "[object WebAssembly.Memory]".to_owned(),
             Slot::Exports => return None,
             Slot::Function(function) => {
                 format!("function {}() {{\n    [native code]\n}}", function.index)
@@ -305,6 +464,13 @@ impl ObjectRef {
             _ => None,
         }
     }
+
+    fn wasm_memory_data(&self) -> Option<Rc<MemoryData>> {
+        match self.wasm_slot()? {
+            Slot::Memory(memory) => Some(memory),
+            _ => None,
+        }
+    }
 }
 
 /// What the call of an import is told, one import at a time.
@@ -312,6 +478,10 @@ struct Offered {
     /// Function imports whose value is a function the script could call:
     /// they cannot be linked, so a link failure at one is `Unsupported`.
     callable: Vec<(String, String)>,
+    /// The `WebAssembly.Memory` the import object gave the module's memory
+    /// import: the instance keeps it alive and exports it under its own
+    /// identity.
+    memory: Option<ObjectRef>,
 }
 
 impl Runtime<'_> {
@@ -463,6 +633,181 @@ impl Runtime<'_> {
         Ok(R::Object(cell))
     }
 
+    /// `toNonWrappingUint32`: a page count or a delta.
+    fn wasm_u32(&self, value: &R, site: Site<'_>) -> Result<u32, Error> {
+        let number = typed_number(value)?;
+        if number.is_finite() {
+            let whole = number.trunc();
+            if (0.0..=f64::from(u32::MAX)).contains(&whole) {
+                return Ok(whole as u32);
+            }
+        }
+        Err(self.throw_type_error(
+            "Expect an integer argument in the range: [0, 2^32 - 1]",
+            site,
+        ))
+    }
+
+    /// `new WebAssembly.Memory(descriptor)`.
+    pub(crate) fn construct_wasm_memory(
+        &self,
+        args: &[R],
+        construct: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.requires_new_wasm("WebAssembly.Memory", construct, site)?;
+        let R::Object(descriptor) = args.first().unwrap_or(&UNDEFINED) else {
+            return Err(self.throw_type_error(
+                "WebAssembly.Memory expects its first argument to be an object",
+                site,
+            ));
+        };
+        let field = |name: &str| descriptor.get(&units(name));
+        let is_undefined = |value: &R| value.as_scalar().is_some_and(Word::is_undefined);
+        // The engine reads the fields in this order, so a getter sees it.
+        let mut wide = false;
+        let address = field("address")?;
+        if !is_undefined(&address) {
+            if matches!(address, R::Object(_)) {
+                return Err(self.wasm_refuse(site));
+            }
+            let text = address.to_js_string();
+            let text = text.as_utf16().map(String::from_utf16_lossy);
+            match text.as_deref() {
+                Some("i32") => {}
+                Some("i64") => wide = true,
+                _ => {
+                    return Err(self.throw_type_error(
+                        "WebAssembly.Memory 'address' must be a string of value 'i32' or 'i64'",
+                        site,
+                    ));
+                }
+            }
+        }
+        let initial = field("initial")?;
+        let minimum = field("minimum")?;
+        if !is_undefined(&initial) && !is_undefined(&minimum) {
+            return Err(self.throw_type_error(
+                "WebAssembly.Memory 'initial' and 'minimum' options are specified at the same time",
+                site,
+            ));
+        }
+        let size = if is_undefined(&initial) {
+            minimum
+        } else {
+            initial
+        };
+        if wide {
+            // A 64-bit memory takes BigInts, which the error below shows, and
+            // is not modelled.
+            crate::interpreter::bigint::to_bigint(&size)?;
+            return Err(self.wasm_refuse(site));
+        }
+        let initial = self.wasm_u32(&size, site)?;
+        if initial > WASM_MAX_DECLARABLE_PAGES {
+            return Err(self
+                .throw_range_error("WebAssembly.Memory 'initial' page count is too large", site));
+        }
+        let maximum = field("maximum")?;
+        let mut declared_maximum = None;
+        if !is_undefined(&maximum) {
+            let value = self.wasm_u32(&maximum, site)?;
+            if value > WASM_MAX_DECLARABLE_PAGES {
+                return Err(self.throw_range_error(
+                    "WebAssembly.Memory 'maximum' page count is too large",
+                    site,
+                ));
+            }
+            if initial > value {
+                return Err(self.throw_range_error(
+                    "'maximum' page count must be greater than or equal to the 'initial' page count",
+                    site,
+                ));
+            }
+            declared_maximum = Some(value);
+        }
+        if field("shared")?.truthy() {
+            if declared_maximum.is_none() {
+                return Err(self.throw_type_error(
+                    "'maximum' page count must be defined if 'shared' is true",
+                    site,
+                ));
+            }
+            // A shared memory's buffer is a SharedArrayBuffer.
+            return Err(self.wasm_refuse(site));
+        }
+        // What the memory may grow to is reserved up front, as for an
+        // instance's. A memory this engine could not hold is refused.
+        let pages = declared_maximum.unwrap_or(MAX_PAGES).min(MAX_PAGES);
+        if initial > MAX_PAGES {
+            return Err(self.wasm_refuse(site));
+        }
+        let reserved = pages as usize * 65536;
+        let realm = self.realm();
+        if !realm.reserve(reserved)? {
+            return Err(self.wasm_refuse(site));
+        }
+        let Ok(memory) = wasm_exec::Memory::new(initial, declared_maximum) else {
+            realm.unreserve(reserved);
+            return Err(self.wasm_refuse(site));
+        };
+        let slot = Slot::Memory(Rc::new(MemoryData {
+            memory,
+            reserved,
+            buffer_generation: Cell::new(None),
+        }));
+        let roots = realm.prototypes()?;
+        let cell = realm
+            .new_wasm_cell(Some(slot), Some(roots.object))
+            .inspect_err(|_| realm.unreserve(reserved))?;
+        Ok(R::Object(cell))
+    }
+
+    /// `memory.grow(delta)`: `args` follows the receiver.
+    pub(crate) fn wasm_memory_grow(
+        &self,
+        receiver: &ObjectRef,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let Some(memory) = receiver.wasm_memory_data() else {
+            return Err(self.throw_type_error(
+                "WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value",
+                site,
+            ));
+        };
+        let delta = self.wasm_u32(args.first().unwrap_or(&UNDEFINED), site)?;
+        if delta > WASM_MAX_DECLARABLE_PAGES {
+            return Err(self.throw_range_error(
+                "WebAssembly.Memory.grow expects the delta to be a valid page count",
+                site,
+            ));
+        }
+        let pages = u64::from(memory.memory.pages());
+        let wanted = pages + u64::from(delta);
+        let ceiling = u64::from(memory.memory.maximum().unwrap_or(WASM_MAX_DECLARABLE_PAGES));
+        if wanted > u64::from(WASM_MAX_DECLARABLE_PAGES) {
+            return Err(self.throw_range_error(
+                "WebAssembly.Memory.grow expects the grown size to be a valid page count",
+                site,
+            ));
+        }
+        if wanted > ceiling {
+            return Err(self.throw_range_error(
+                "WebAssembly.Memory.grow would exceed the memory's declared maximum size",
+                site,
+            ));
+        }
+        // The engine could grow it; this one holds at most `MAX_PAGES`.
+        if wanted > u64::from(MAX_PAGES) {
+            return Err(self.wasm_refuse(site));
+        }
+        let Some(old) = memory.memory.grow(delta) else {
+            return Err(self.wasm_refuse(site));
+        };
+        Ok(Word::from_number_purified(f64::from(old)).into())
+    }
+
     /// The numbers a value can be for an import of `ty`, as the engine
     /// converts them: the value, or nothing if it is not a number.
     fn wasm_import_number(value: &R, ty: ValueType) -> Option<wasm_exec::Value> {
@@ -484,6 +829,7 @@ impl Runtime<'_> {
         let mut imports = Imports::new();
         let mut offered = Offered {
             callable: Vec::new(),
+            memory: None,
         };
         let Some(object) = object else {
             return Ok((imports, offered));
@@ -507,6 +853,15 @@ impl Runtime<'_> {
                 ImportDesc::Global(ty) if !ty.mutable => {
                     if let Some(number) = Self::wasm_import_number(&value, ty.value) {
                         imports.global_value(import.module, import.name, number);
+                    }
+                }
+                ImportDesc::Memory(_) => {
+                    // Anything else is the engine's LinkError, from the executor.
+                    if let R::Object(object) = &value
+                        && let Some(memory) = object.wasm_memory_data()
+                    {
+                        imports.memory(import.module, import.name, &memory.memory);
+                        offered.memory = Some(object.clone());
                     }
                 }
                 _ => {}
@@ -568,9 +923,15 @@ impl Runtime<'_> {
         }
         let (imports, offered) = self.wasm_imports(&parsed, import_object)?;
         // What the memory may grow to is reserved up front.
-        let memory_pages = parsed.memories.first().map_or(0, |limits| {
-            limits.maximum.unwrap_or(MAX_PAGES).min(MAX_PAGES)
-        });
+        // An imported memory is the importer's, and reserved by it.
+        let imports_memory = parsed
+            .imports
+            .iter()
+            .any(|import| matches!(import.desc, ImportDesc::Memory(_)));
+        let memory_pages = match parsed.memories.first() {
+            Some(limits) if !imports_memory => limits.maximum.unwrap_or(MAX_PAGES).min(MAX_PAGES),
+            _ => 0,
+        };
         // The memory and the translated code are separate requests, as no
         // single one may pass the size of a buffer.
         let memory_bytes = memory_pages as usize * 65536;
@@ -595,7 +956,7 @@ impl Runtime<'_> {
                 return Err(error);
             }
         };
-        let result = self.wasm_finish(instance, reserved, site);
+        let result = self.wasm_finish(instance, reserved, offered.memory.as_ref(), site);
         if result.is_err() {
             realm.unreserve(reserved);
         }
@@ -710,13 +1071,18 @@ impl Runtime<'_> {
         &self,
         instance: wasm_exec::Instance,
         reserved: usize,
+        imported_memory: Option<&ObjectRef>,
         site: Site<'_>,
     ) -> Result<R, Error> {
         let exports: Vec<(String, ExternalKind)> = instance
             .exports()
             .map(|(name, kind)| (name.to_owned(), kind))
             .collect();
-        if exports.iter().any(|(_, kind)| *kind != ExternalKind::Func) {
+        // Tables and globals have no objects here.
+        if exports
+            .iter()
+            .any(|(_, kind)| !matches!(kind, ExternalKind::Func | ExternalKind::Memory))
+        {
             return Err(self.wasm_refuse(site));
         }
         let realm = self.realm();
@@ -728,8 +1094,43 @@ impl Runtime<'_> {
         let instance_cell =
             realm.new_wasm_cell(Some(Slot::Instance(Rc::clone(&data))), Some(roots.object))?;
         let exports_cell = realm.new_wasm_cell(Some(Slot::Exports), None)?;
+        if let Some(memory) = imported_memory {
+            realm.hold_at(&instance_cell, memory, 1)?;
+        }
         let mut by_index: Vec<(u32, ObjectRef)> = Vec::new();
-        for (name, _) in &exports {
+        let mut memory_cell: Option<ObjectRef> = imported_memory.cloned();
+        for (name, kind) in &exports {
+            if *kind == ExternalKind::Memory {
+                // One object for the instance's memory, however many names
+                // export it: the script's own if it was imported.
+                let cell = match &memory_cell {
+                    Some(cell) => cell.clone(),
+                    None => {
+                        let memory = data
+                            .instance
+                            .borrow()
+                            .exported_memory(name)
+                            .ok_or(Error::Heap)?;
+                        let slot = Slot::Memory(Rc::new(MemoryData {
+                            memory,
+                            reserved: 0,
+                            buffer_generation: Cell::new(None),
+                        }));
+                        let cell = realm.new_wasm_cell(Some(slot), Some(roots.object))?;
+                        // The instance owns the reservation; this keeps it.
+                        realm.hold(&cell, &instance_cell)?;
+                        memory_cell = Some(cell.clone());
+                        cell
+                    }
+                };
+                let property =
+                    Descriptor::data(Some(cell.0.id), Some(false), Some(true), Some(false));
+                realm
+                    .space
+                    .define_own_property(exports_cell.0.id, &name.to_string().into(), &property)
+                    .map_err(|_| Error::Heap)?;
+                continue;
+            }
             let (index, params, results) = {
                 let guard = data.instance.borrow();
                 let index = guard.function_index(name).ok_or(Error::Heap)?;
