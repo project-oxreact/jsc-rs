@@ -67,6 +67,7 @@ mod speculated_type;
 mod sub;
 #[cfg(test)]
 mod tests;
+mod tonumber;
 
 pub use arith_mode::{
     ArithMode, does_overflow as arith_mode_does_overflow, should_check_negative_zero,
@@ -107,3 +108,4 @@ pub use sub::{
     DfgSubPlan, DfgSubSite, OP_SUB, lower_block_subs, lower_function_subs, lower_script_subs,
     lower_stream_subs, lower_sub_instruction, predict_sub,
 };
+pub use tonumber::predict_to_number;

@@ -8,7 +8,7 @@
 
 //! Minimal straight-line DFG graph built from interpreter bytecode.
 //!
-//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`), non-strict equality (`op_eq`/`op_neq`), and `op_ret` are supported,
+//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`), non-strict equality (`op_eq`/`op_neq`), `op_to_number`, and `op_ret` are supported,
 //! which covers a function body of moves, arithmetic over arguments/constants
 //! and a single return value. Everything else is a structured
 //! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
@@ -71,6 +71,7 @@ pub const OP_IS_UNDEFINED_OR_NULL: u8 = 177;
 pub const OP_IS_BOOLEAN: u8 = 178;
 pub const OP_IS_NUMBER: u8 = 179;
 pub const OP_IS_OBJECT: u8 = 180;
+pub const OP_TO_NUMBER: u8 = 191;
 pub const OP_RET: u8 = 107;
 
 /// Whether the node is `op_eq` (CompareEq) or `op_neq` (LogicalNot of it).
@@ -183,6 +184,9 @@ pub enum NodeKind {
     /// through implicit ToPrimitive conversion, which can run user code, so
     /// the node is always effectful and never pure.
     LooseEqual(LooseEqKind),
+    /// `ToNumber` from op_to_number; `NodeResultJS | NodeMustGenerate` —
+    /// always effectful (valueOf/toString can run user code).
+    ToNumber,
     /// Terminal `Return` (`DFGNodeType.h` `Return`).
     Return,
 }
@@ -220,6 +224,7 @@ pub enum Prediction {
     TypeTest(AddResultPrediction),
     Relational(AddResultPrediction),
     LooseEqual(AddResultPrediction),
+    ToNumber(AddResultPrediction),
 }
 
 /// The built graph: nodes in creation order plus the definition map
@@ -1111,6 +1116,54 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     kind: NodeKind::Relational(relop),
                     origin: CodeOrigin::new(offset),
                     children: vec![lhs_node, rhs_node],
+                    def: Some(dst_reg),
+                    prediction: Some(prediction),
+                });
+            }
+            OP_TO_NUMBER => {
+                // op_to_number schema: dst, operand, profileIndex.
+                let mut operands = inst.operands();
+                let mismatch = || GraphError::SchemaMismatch {
+                    offset,
+                    opcode: inst.opcode(),
+                };
+                let Value::Register(dst) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(operand) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Unsigned(profile_index) = operands.next().ok_or_else(mismatch)?.value
+                else {
+                    return Err(mismatch());
+                };
+                if operands.next().is_some() {
+                    return Err(mismatch());
+                }
+                // op_to_number's profileIndex is a placeholder in user-code
+                // paths (the emitter passes 0 with no slot); resolve only when
+                // a real slot exists, else the conservative no-feedback path.
+                let profile = if builder.profiles.is_empty() {
+                    None
+                } else {
+                    builder.profiles.get(profile_index as usize).copied()
+                };
+                let operand_reg =
+                    VirtualRegister::from_offset(operand).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let operand_node = builder.get(offset, operand_reg)?;
+                let prediction = Prediction::ToNumber(super::tonumber::predict_to_number(
+                    crate::baseline::ResultType::unknown(),
+                    profile,
+                    super::NodeFlags::empty(),
+                ));
+                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
+                builder.push(Node {
+                    kind: NodeKind::ToNumber,
+                    origin: CodeOrigin::new(offset),
+                    children: vec![operand_node],
                     def: Some(dst_reg),
                     prediction: Some(prediction),
                 });

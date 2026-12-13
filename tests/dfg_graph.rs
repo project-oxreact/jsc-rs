@@ -1327,3 +1327,152 @@ fn graph_eq_rejects_undefined_operands() {
         "{err:?}"
     );
 }
+
+#[test]
+fn graph_to_number_def_use_and_conservative_prediction() {
+    use jsc_rs::bytecode::{Value, Width, decode_at};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    let enter = encode(opcode_id("op_enter").unwrap(), &[], Width::Narrow).unwrap();
+    let mov = encode(
+        opcode_id("op_mov").unwrap(),
+        &[Value::Register(-2), Value::Register(6)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let tn_start = enter.len() + mov.len();
+    let tn = encode(
+        opcode_id("op_to_number").unwrap(),
+        &[Value::Register(-3), Value::Register(-2), Value::Unsigned(0)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ret = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(-3)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = Bytecode {
+        bytes: [enter, mov, tn, ret].concat(),
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 4, 0, &[]);
+    let graph = build_graph(&block).unwrap();
+    let idx = graph
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::ToNumber)
+        .expect("ToNumber node");
+    let node = &graph.nodes[idx];
+    assert_eq!(node.children.len(), 1);
+    assert_eq!(graph.nodes[graph.return_node].children[0], idx);
+    assert!(graph.uses_of(idx).contains(&graph.return_node));
+    let inst = decode_at(&code.bytes, tn_start).unwrap();
+    assert_eq!(inst.opcode().name, "op_to_number");
+    assert_eq!(node.origin.offset, tn_start);
+    let Prediction::ToNumber(pred) = node.prediction.unwrap() else {
+        panic!("to_number prediction")
+    };
+    // No profile slot: conservative value path.
+    assert_eq!(pred.kind, ResultKind::Value);
+    assert!(!pred.speculates_int32());
+}
+
+#[test]
+fn graph_to_number_rejects_undefined_operand() {
+    use jsc_rs::bytecode::{Value, Width};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    // No op_enter: operand local -9 undefined -> refused.
+    let tn = encode(
+        opcode_id("op_to_number").unwrap(),
+        &[Value::Register(-3), Value::Register(-9), Value::Unsigned(0)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ret = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(-3)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = Bytecode {
+        bytes: [tn, ret].concat(),
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 4, 0, &[]);
+    let err = build_graph(&block).unwrap_err();
+    assert!(
+        matches!(err, GraphError::UndefinedRegister { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn predict_to_number_profiled_cases() {
+    use jsc_rs::baseline::{BinaryArithProfile, ObservedResults, ObservedType};
+    use jsc_rs::dfg::predict_to_number;
+    // Int32-only operand, no double result -> Int32 (CheckOverflow).
+    let p = BinaryArithProfile::with_observed_types(ObservedType::INT32, ObservedType::EMPTY);
+    let r = predict_to_number(
+        jsc_rs::baseline::ResultType::number(),
+        Some(p),
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(r.kind, ResultKind::Int32Checked);
+    assert!(r.speculates_int32());
+    // Double result observed (fraction/NaN from e.g. +'a') -> double.
+    let bits = p.bits()
+        | u16::from(ObservedResults::NON_NEG_ZERO_DOUBLE | ObservedResults::INT32_OVERFLOW);
+    let p2 = BinaryArithProfile::from_bits(bits).unwrap();
+    let r = predict_to_number(
+        jsc_rs::baseline::ResultType::number(),
+        Some(p2),
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(r.kind, ResultKind::Double);
+    assert!(!r.speculates_int32());
+    // No feedback -> conservative value.
+    let r = predict_to_number(
+        jsc_rs::baseline::ResultType::unknown(),
+        None,
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(r.kind, ResultKind::Value);
+}
+
+#[test]
+fn graph_to_number_in_compiler_emitted_bytecode() {
+    // The compiler emits op_to_number for unary + (compiler.rs UnaryOp::Plus).
+    // Its stream contains calls/branches, so the straight-line graph refuses
+    // past them — but we can still verify the op_to_number instruction exists
+    // in real bytecode via decode, and the synthetic def/use test above covers
+    // the graph node.
+    use jsc_rs::bytecode::{decode_at, instructions};
+    let program = script("function f(x){ return +x } f('5')");
+    let fb = program.function_block(0).unwrap();
+    let found = instructions(&fb.bytecode().bytes).any(|item| {
+        let inst = item.unwrap();
+        if inst.opcode().name == "op_to_number" {
+            // Decode shape: dst, operand, profileIndex.
+            let ops: Vec<_> = inst.operands().collect();
+            assert_eq!(ops.len(), 3);
+            return true;
+        }
+        false
+    });
+    assert!(found, "compiler emitted op_to_number for unary +");
+    let off = instructions(&fb.bytecode().bytes)
+        .find_map(|item| {
+            let inst = item.unwrap();
+            (inst.opcode().name == "op_to_number").then_some(inst.offset())
+        })
+        .unwrap();
+    let inst = decode_at(&fb.bytecode().bytes, off).unwrap();
+    assert_eq!(inst.opcode().name, "op_to_number");
+}
