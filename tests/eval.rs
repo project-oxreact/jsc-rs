@@ -7,6 +7,8 @@ use jsc_rs::{
 use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
+    ("let x=4;let it=eval('function* gen(){yield x; return x+1} gen()');
+      print(it.next().value); x=9; print(it.next().value)", "4\n10"),
     ("function handler(x){return eval('({get(t,k,r){return t[k]+x+(r===p)}})')}
       let p=new Proxy({v:3},handler(6));print(p.v,eval('p.v'))","10 10"),
     ("let C=eval('class C { #n=1; #inc(){return ++this.#n} get value(){return this.#inc()} } C');
@@ -211,7 +213,6 @@ fn dynamic_execution_limits() {
         ("eval(' '.repeat(17000))", "eval source limit"),
         ("Function(' '.repeat(17000))", "eval source limit"),
         ("eval('with({x:1}){x}')", "eval syntax"),
-        ("eval('function* gen(){}')", "generator execution"),
         ("eval('('.repeat(70)+'1'+')'.repeat(70))", "eval syntax"),
         (
             "class C { #v=3; f(){return eval('this.#v')} } new C().f()",

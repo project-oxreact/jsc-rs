@@ -231,3 +231,17 @@ fn strict_and_isolated() {
         ("f","let secret=5;export default function(){return [this===undefined,eval('secret'),Function('return typeof secret')()].join()}")
     ]),"undefined undefined true,5,undefined default default 2\nReferenceError");
 }
+
+#[test]
+fn exported_generators_read_live_bindings_after_resumption() {
+    let main = "import start, {values, advance} from './stream';
+                let a=start(), b=values();
+                print(a.next().value, b.next().value);
+                advance();
+                print(a.next().value, b.next().value);";
+    let stream = "let n=3;
+                  export function advance(){ ++n }
+                  export function* values(){ yield n; return n }
+                  export default function* () { yield n*2; return n*2 }";
+    assert_eq!(output(&[("main", main), ("stream", stream)]), "6 3\n8 4");
+}
