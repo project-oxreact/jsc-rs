@@ -5,7 +5,7 @@
 //! including unresolved names, in source order within each statement list.
 //! A parse error discards the entire program.
 //!
-//! Supports ordinary, generator and async functions, arrows, methods, await expressions
+//! Supports ordinary and async functions, arrows, generators and methods, await expressions
 //! in async bodies, nested array and
 //! object bindings, defaults and rest in parameters and binding patterns,
 //! classic for, for-in, for-of, while and do-while loops, lexical
@@ -19,7 +19,7 @@
 //! but do not implement the full Yarr grammar.
 //!
 //! Block functions are lexical, with Annex B aliases in sloppy code.
-//! Excludes dynamic import, import attributes, top-level await, decorators, async generators,
+//! Excludes dynamic import, import attributes, top-level await, decorators,
 //! destructuring assignments and catch patterns, labels and for-await-of.
 //! Assignment and update targets must be identifiers or members, even in
 //! sloppy scripts where JSC defers certain call-target errors to runtime.

@@ -471,9 +471,6 @@ impl Parser<'_> {
         }
         self.bump();
         let is_generator = self.eat("*");
-        if is_async && is_generator {
-            return Err(self.error("async generators are unsupported"));
-        }
         if is_generator && !declaration && self.word("yield") {
             return Err(self.error("invalid generator function name"));
         }

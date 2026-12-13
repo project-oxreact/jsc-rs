@@ -66,13 +66,6 @@ fn generator_grammar() {
         })
         .collect::<Vec<_>>();
     assert_eq!(yields, [(false, false), (true, true)]);
-    for source in [
-        "async function* f(){}",
-        "({async *f(){}})",
-        "class C{async *f(){}}",
-    ] {
-        assert!(parser::parse(&source.encode_utf16().collect::<Vec<_>>()).is_err());
-    }
 }
 
 #[test]

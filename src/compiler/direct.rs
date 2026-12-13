@@ -102,6 +102,12 @@ impl Compiler<'_> {
             return Err(Error::Limit);
         }
         let function = p.function(id);
+        if function.is_async && function.is_generator {
+            return Err(Error::Unsupported {
+                offset: function.span.start.offset,
+                feature: "async generator execution",
+            });
+        }
         let params = p.parameter_patterns.get(&id);
         let hidden =
             params.map(|_| arguments::body_names(p, &function.body, self.hidden_body_names));

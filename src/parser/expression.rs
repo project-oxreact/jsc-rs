@@ -724,7 +724,7 @@ impl Parser<'_> {
                 _ => {}
             }
         }
-        let is_generator = !is_async && kind == MethodKind::Ordinary && self.eat("*");
+        let is_generator = kind == MethodKind::Ordinary && self.eat("*");
         let key = self.object_key()?;
         if is_generator || is_async || kind != MethodKind::Ordinary || self.at("(") {
             let function = self.method(start, kind, false, is_async, is_generator)?;

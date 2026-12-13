@@ -197,7 +197,7 @@ impl Parser<'_> {
                 }
             }
         }
-        let is_generator = !is_async && kind == MethodKind::Ordinary && self.eat("*");
+        let is_generator = kind == MethodKind::Ordinary && self.eat("*");
         let key = if matches!(self.token.kind, TokenKind::PrivateName(_)) {
             let span = self.token.span;
             let TokenKind::PrivateName(name) = self.bump() else {
