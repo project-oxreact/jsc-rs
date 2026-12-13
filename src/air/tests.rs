@@ -6974,3 +6974,635 @@ fn frame_layout_rejects_a_broken_frame() {
         "partial zero-def is only defined for a spill",
     );
 }
+
+fn assert_ccall(err: CCallError, expected: CCallError, message: &str) {
+    assert_eq!(err, expected);
+    assert_eq!(err.to_string(), message);
+    assert!(std::error::Error::source(&err).is_none());
+}
+
+fn sysv(args: &[CValue], result: CReturn) -> CCallPlan {
+    place_c_call(CallingConvention::LinuxX64SysV, args, result).unwrap()
+}
+
+fn c_values(value: CValue, count: usize) -> Vec<CValue> {
+    vec![value; count]
+}
+
+fn gp_place(index: u32, width: u32) -> CPlace {
+    CPlace::Reg {
+        tmp: gp(index),
+        width,
+    }
+}
+
+fn fp_place(index: u32, width: u32) -> CPlace {
+    CPlace::Reg {
+        tmp: fp(index),
+        width,
+    }
+}
+
+fn stack_place(bank: Bank, offset: u32, slot: u32, width: u32) -> CPlace {
+    CPlace::Stack {
+        bank,
+        offset,
+        slot,
+        width,
+    }
+}
+
+fn abi_scratch() -> ShuffleScratch {
+    ShuffleScratch {
+        gp: vec![gp(CCALL_SCRATCH_GPR), gp(11)],
+        fp: vec![fp(8)],
+    }
+}
+
+fn run_moves(steps: &[ShuffleStep], seed: &[(ShuffleLoc, u32)]) -> BTreeMap<ShuffleLoc, u32> {
+    let mut memory: BTreeMap<ShuffleLoc, u32> = seed.iter().copied().collect();
+    for step in steps {
+        let value = memory[&step.src];
+        memory.insert(step.dst, value);
+    }
+    memory
+}
+
+#[test]
+fn sysv_puts_the_first_scalar_arguments_in_registers() {
+    let expected_gp = [7u32, 6, 2, 1, 8, 9];
+    assert_eq!(GP_ARGUMENT_REGISTERS, expected_gp);
+    assert_eq!(FP_ARGUMENT_REGISTERS, [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert!(!GP_ARGUMENT_REGISTERS.contains(&CCALL_SCRATCH_GPR));
+
+    let ints = sysv(&c_values(CValue::Int64, 6), CReturn::Value(CValue::Void));
+    for (place, reg) in ints.args.iter().zip(expected_gp) {
+        assert_eq!(*place, gp_place(reg, 8));
+    }
+    assert_eq!(ints.stack_bytes, 0);
+    assert_eq!(ints.call_arg_area, 0);
+    assert!(ints.results.is_empty());
+    assert_eq!(ints.convention, CallingConvention::LinuxX64SysV);
+    let again = sysv(&c_values(CValue::Int64, 6), CReturn::Value(CValue::Void));
+    assert_eq!(ints, again);
+
+    let floats = sysv(&c_values(CValue::Float, 8), CReturn::Value(CValue::Void));
+    for (index, place) in floats.args.iter().enumerate() {
+        assert_eq!(*place, fp_place(u32::try_from(index).unwrap(), 4));
+    }
+    assert_eq!(floats.stack_bytes, 0);
+
+    let narrow = sysv(
+        &[CValue::Int32, CValue::Float],
+        CReturn::Value(CValue::Void),
+    );
+    assert_eq!(narrow.args[0], gp_place(7, 4));
+    assert_eq!(narrow.args[1], fp_place(0, 4));
+}
+
+#[test]
+fn sysv_spills_overflow_arguments_onto_eight_byte_slots() {
+    let seven = sysv(&c_values(CValue::Int64, 7), CReturn::Value(CValue::Void));
+    assert_eq!(seven.args[6], stack_place(Bank::Gp, 0, 0, 8));
+    assert_eq!(seven.stack_bytes, 8);
+    assert_eq!(seven.call_arg_area, 16);
+
+    let eight = sysv(&c_values(CValue::Int32, 8), CReturn::Value(CValue::Void));
+    assert_eq!(eight.args[6], stack_place(Bank::Gp, 0, 0, 4));
+    assert_eq!(eight.args[7], stack_place(Bank::Gp, 8, 1, 4));
+    assert_eq!(eight.stack_bytes, 16);
+    assert_eq!(eight.call_arg_area, 16);
+    assert_eq!(eight.args[7].width(), 4);
+
+    let ninth = sysv(&c_values(CValue::Double, 9), CReturn::Value(CValue::Void));
+    assert_eq!(ninth.args[8], stack_place(Bank::Fp, 0, 0, 8));
+    assert_eq!(ninth.call_arg_area, 16);
+
+    let nine_ints = sysv(&c_values(CValue::Int64, 9), CReturn::Value(CValue::Void));
+    assert_eq!(nine_ints.args[8], stack_place(Bank::Gp, 16, 2, 8));
+    assert_eq!(nine_ints.stack_bytes, 24);
+    assert_eq!(nine_ints.call_arg_area, 32);
+
+    let full = sysv(
+        &c_values(CValue::Int64, MAX_C_ARGUMENTS),
+        CReturn::Value(CValue::Void),
+    );
+    assert_eq!(full.args.len(), MAX_C_ARGUMENTS);
+    assert_eq!(full.stack_bytes, 464);
+    assert_eq!(full.call_arg_area, 464);
+    assert!(full.call_arg_area.is_multiple_of(16));
+    for place in &full.args {
+        if let CPlace::Stack { offset, .. } = place {
+            assert!(offset.is_multiple_of(8));
+        }
+    }
+}
+
+#[test]
+fn sysv_keeps_integer_and_float_registers_independent() {
+    let mut args = c_values(CValue::Int64, 6);
+    args.push(CValue::Double);
+    args.push(CValue::Int64);
+    let mixed = sysv(&args, CReturn::Value(CValue::Void));
+    assert_eq!(mixed.args[6], fp_place(0, 8));
+    assert_eq!(mixed.args[7], stack_place(Bank::Gp, 0, 0, 8));
+
+    let mut doubles = c_values(CValue::Double, 8);
+    doubles.push(CValue::Int64);
+    let int_after = sysv(&doubles, CReturn::Value(CValue::Void));
+    assert_eq!(int_after.args[8], gp_place(7, 8));
+    assert_eq!(int_after.stack_bytes, 0);
+
+    let mut both = c_values(CValue::Int64, 6);
+    both.extend(c_values(CValue::Double, 8));
+    both.push(CValue::Int64);
+    both.push(CValue::Double);
+    let spilled = sysv(&both, CReturn::Value(CValue::Void));
+    assert_eq!(spilled.args[14], stack_place(Bank::Gp, 0, 0, 8));
+    assert_eq!(spilled.args[15], stack_place(Bank::Fp, 8, 1, 8));
+    assert_eq!(spilled.stack_bytes, 16);
+    assert_eq!(spilled.call_arg_area, 16);
+}
+
+#[test]
+fn sysv_returns_in_rax_xmm0_or_the_pointer_pair() {
+    assert!(sysv(&[], CReturn::Value(CValue::Void)).results.is_empty());
+    assert_eq!(
+        sysv(&[], CReturn::Value(CValue::Int32)).results,
+        vec![gp_place(RETURN_GPR, 4)]
+    );
+    assert_eq!(
+        sysv(&[], CReturn::Value(CValue::Int64)).results,
+        vec![gp_place(RETURN_GPR, 8)]
+    );
+    assert_eq!(
+        sysv(&[], CReturn::Value(CValue::Float)).results,
+        vec![fp_place(RETURN_FPR, 4)]
+    );
+    assert_eq!(
+        sysv(&[], CReturn::Value(CValue::Double)).results,
+        vec![fp_place(RETURN_FPR, 8)]
+    );
+    let pair = CReturn::Pair(CValue::Int64, CValue::Int64);
+    assert_eq!(
+        sysv(&[], pair).results,
+        vec![gp_place(RETURN_GPR, 8), gp_place(RETURN_GPR2, 8)]
+    );
+    assert_eq!(
+        sysv(&[], CReturn::Pair(CValue::Int32, CValue::Int64)).results,
+        vec![gp_place(RETURN_GPR, 8), gp_place(RETURN_GPR2, 8)]
+    );
+    assert_eq!(
+        c_call_result(CReturn::Value(CValue::Double), 0).unwrap(),
+        fp_place(RETURN_FPR, 8)
+    );
+    assert_ccall(
+        c_call_result(CReturn::Value(CValue::Int64), 1).unwrap_err(),
+        CCallError::ResultIndex { index: 1, count: 1 },
+        "result 1 is past the 1 c results",
+    );
+    assert_ccall(
+        c_call_result(pair, 2).unwrap_err(),
+        CCallError::ResultIndex { index: 2, count: 2 },
+        "result 2 is past the 2 c results",
+    );
+    assert_ccall(
+        c_call_result(CReturn::Value(CValue::Void), 0).unwrap_err(),
+        CCallError::ResultIndex { index: 0, count: 0 },
+        "result 0 is past the 0 c results",
+    );
+}
+
+#[test]
+fn sysv_caller_saves_omit_rax_rdx_and_xmm0() {
+    let plan = sysv(&[], CReturn::Value(CValue::Int32));
+    let callee = [3u32, 12, 13, 14, 15];
+    let stack = [4u32, 5];
+    let expected_gp: Vec<u32> = (0..16)
+        .filter(|reg| !callee.contains(reg) && !stack.contains(reg))
+        .collect();
+    assert_eq!(plan.caller_saves_gp, expected_gp);
+    assert_eq!(plan.caller_saves_gp, SCALAR_CALLER_SAVES_GP.to_vec());
+    assert_eq!(plan.caller_saves_fp, (0..16).collect::<Vec<_>>());
+    assert!(plan.caller_saves_fp.contains(&15));
+    let expected_clobber_gp: Vec<u32> = expected_gp
+        .into_iter()
+        .filter(|reg| *reg != RETURN_GPR && *reg != RETURN_GPR2)
+        .collect();
+    assert_eq!(plan.clobbers_gp, expected_clobber_gp);
+    assert_eq!(plan.clobbers_gp, CCALL_CLOBBERS_GP.to_vec());
+    assert!(!plan.clobbers_gp.contains(&RETURN_GPR));
+    assert!(!plan.clobbers_gp.contains(&RETURN_GPR2));
+    assert!(plan.clobbers_gp.contains(&CCALL_SCRATCH_GPR));
+    assert!(plan.clobbers_gp.contains(&11));
+    assert!(!plan.clobbers_gp.contains(&3));
+    assert!(!plan.clobbers_gp.contains(&5));
+    assert_eq!(plan.clobbers_fp, (1..16).collect::<Vec<_>>());
+    assert_eq!(plan.clobbers_fp, CCALL_CLOBBERS_FP.to_vec());
+    assert!(!plan.clobbers_fp.contains(&RETURN_FPR));
+    assert!(plan.clobbers_fp.contains(&15));
+    assert_eq!(plan.results[0].bank(), Bank::Gp);
+}
+
+#[test]
+fn sysv_stack_arguments_resolve_below_the_local_frame() {
+    let seven = sysv(&c_values(CValue::Int64, 7), CReturn::Value(CValue::Void));
+    let accesses = call_arg_accesses(&seven);
+    assert_eq!(accesses, vec![StackAccess::call_arg(0, 8)]);
+    let frame = layout_frame(&plain_frame(32), &idle_callee(32), &accesses, false).unwrap();
+    assert_eq!(frame.local_frame_size, 32);
+    assert_eq!(frame.call_arg_area, seven.call_arg_area);
+    assert_eq!(frame.call_arg_area, 16);
+    assert_eq!(frame.frame_size, 48);
+    assert_eq!(frame.accesses[0], frame_address(-48, 48, false));
+    assert_eq!(frame.accesses[0].offset_from_sp, 0);
+    assert_eq!(frame.accesses[0].base, AddressBase::FramePointer);
+
+    let eight = sysv(&c_values(CValue::Int64, 8), CReturn::Value(CValue::Void));
+    let accesses = call_arg_accesses(&eight);
+    assert_eq!(
+        accesses,
+        vec![StackAccess::call_arg(0, 8), StackAccess::call_arg(8, 8)]
+    );
+    let frame = layout_frame(&plain_frame(32), &idle_callee(32), &accesses, false).unwrap();
+    assert_eq!(frame.call_arg_area, 16);
+    assert_eq!(frame.frame_size, 48);
+    assert_eq!(frame.accesses[0], frame_address(-48, 48, false));
+    assert_eq!(frame.accesses[1], frame_address(-40, 48, false));
+    assert_eq!(frame.accesses[1].offset_from_sp, 8);
+
+    let narrow = sysv(&c_values(CValue::Int32, 7), CReturn::Value(CValue::Void));
+    let accesses = call_arg_accesses(&narrow);
+    assert_eq!(accesses, vec![StackAccess::call_arg(0, 4)]);
+    let frame = layout_frame(&plain_frame(0), &idle_callee(0), &accesses, false).unwrap();
+    assert_eq!(frame.call_arg_area, narrow.call_arg_area);
+    assert_eq!(frame.call_arg_area, 16);
+    assert_eq!(frame.accesses[0], frame_address(-16, 16, false));
+
+    let none = sysv(&[], CReturn::Value(CValue::Void));
+    assert!(call_arg_accesses(&none).is_empty());
+    let empty = layout_frame(&plain_frame(0), &idle_callee(0), &[], false).unwrap();
+    assert_eq!(empty.call_arg_area, 0);
+    assert_eq!(none.call_arg_area, 0);
+}
+
+#[test]
+fn sysv_shuffles_aliasing_sources_into_argument_and_result_places() {
+    let two = sysv(
+        &[CValue::Int64, CValue::Int64],
+        CReturn::Value(CValue::Void),
+    );
+    let swapped = marshal_c_call(
+        &two,
+        &[ShuffleLoc::reg(gp(6)), ShuffleLoc::reg(gp(7))],
+        &[],
+        &abi_scratch(),
+    )
+    .unwrap();
+    let memory = run_moves(
+        &swapped.arguments.steps,
+        &[
+            (ShuffleLoc::reg(gp(7)), 1),
+            (ShuffleLoc::reg(gp(6)), 2),
+            (ShuffleLoc::reg(gp(CCALL_SCRATCH_GPR)), 0),
+            (ShuffleLoc::reg(gp(11)), 0),
+        ],
+    );
+    assert_eq!(memory[&ShuffleLoc::reg(gp(7))], 2);
+    assert_eq!(memory[&ShuffleLoc::reg(gp(6))], 1);
+    assert!(swapped.results.steps.is_empty());
+    let again = marshal_c_call(
+        &two,
+        &[ShuffleLoc::reg(gp(6)), ShuffleLoc::reg(gp(7))],
+        &[],
+        &abi_scratch(),
+    )
+    .unwrap();
+    assert_eq!(swapped, again);
+
+    let identity = marshal_c_call(
+        &two,
+        &[ShuffleLoc::reg(gp(7)), ShuffleLoc::reg(gp(6))],
+        &[],
+        &abi_scratch(),
+    )
+    .unwrap();
+    assert!(identity.arguments.steps.is_empty());
+
+    let eight = sysv(&c_values(CValue::Int64, 8), CReturn::Value(CValue::Void));
+    let mut sources: Vec<ShuffleLoc> = eight.args.iter().map(|place| place.shuffle_loc()).collect();
+    sources.swap(6, 7);
+    let cycled = marshal_c_call(&eight, &sources, &[], &abi_scratch()).unwrap();
+    let memory = run_moves(
+        &cycled.arguments.steps,
+        &[
+            (ShuffleLoc::slot(Bank::Gp, 0), 10),
+            (ShuffleLoc::slot(Bank::Gp, 1), 20),
+            (ShuffleLoc::reg(gp(CCALL_SCRATCH_GPR)), 0),
+            (ShuffleLoc::reg(gp(11)), 0),
+        ],
+    );
+    assert_eq!(memory[&ShuffleLoc::slot(Bank::Gp, 0)], 20);
+    assert_eq!(memory[&ShuffleLoc::slot(Bank::Gp, 1)], 10);
+    assert_ccall(
+        marshal_c_call(&eight, &sources, &[], &ShuffleScratch::default()).unwrap_err(),
+        CCallError::Move(ShuffleError::NeedScratch { bank: Bank::Gp }),
+        "c-call move failed: a Gp shuffle needs a scratch register",
+    );
+
+    let one = sysv(&[CValue::Int64], CReturn::Value(CValue::Void));
+    assert_ccall(
+        marshal_c_call(&one, &[ShuffleLoc::reg(fp(0))], &[], &abi_scratch()).unwrap_err(),
+        CCallError::Bank {
+            src: ShuffleLoc::reg(fp(0)),
+            dst: ShuffleLoc::reg(gp(7)),
+        },
+        "move fp0 to gp7 crosses register banks",
+    );
+    assert_ccall(
+        marshal_c_call(&one, &[], &[], &abi_scratch()).unwrap_err(),
+        CCallError::Count {
+            role: "argument",
+            expected: 1,
+            got: 0,
+        },
+        "argument count 0 does not match the 1 places",
+    );
+
+    let float_call = sysv(&[CValue::Float], CReturn::Value(CValue::Void));
+    let moved =
+        marshal_c_call(&float_call, &[ShuffleLoc::reg(fp(3))], &[], &abi_scratch()).unwrap();
+    assert_eq!(moved.arguments.steps.len(), 1);
+    assert_eq!(moved.arguments.steps[0].width, 4);
+    assert_eq!(moved.arguments.steps[0].dst, ShuffleLoc::reg(fp(0)));
+
+    let pair = sysv(&[], CReturn::Pair(CValue::Int64, CValue::Int64));
+    let exchanged = marshal_c_call(
+        &pair,
+        &[],
+        &[ShuffleLoc::reg(gp(2)), ShuffleLoc::reg(gp(0))],
+        &abi_scratch(),
+    )
+    .unwrap();
+    let memory = run_moves(
+        &exchanged.results.steps,
+        &[
+            (ShuffleLoc::reg(gp(0)), 11),
+            (ShuffleLoc::reg(gp(2)), 22),
+            (ShuffleLoc::reg(gp(CCALL_SCRATCH_GPR)), 0),
+        ],
+    );
+    assert_eq!(memory[&ShuffleLoc::reg(gp(0))], 22);
+    assert_eq!(memory[&ShuffleLoc::reg(gp(2))], 11);
+    assert!(exchanged.arguments.steps.is_empty());
+    assert_ccall(
+        marshal_c_call(
+            &pair,
+            &[],
+            &[ShuffleLoc::reg(gp(1)), ShuffleLoc::reg(gp(1))],
+            &abi_scratch(),
+        )
+        .unwrap_err(),
+        CCallError::Move(ShuffleError::DuplicateDestination {
+            loc: ShuffleLoc::reg(gp(1)),
+        }),
+        "c-call move failed: gp1 is the destination of more than one copy",
+    );
+    let skipped = marshal_c_call(&pair, &[], &[], &abi_scratch()).unwrap();
+    assert!(skipped.results.steps.is_empty());
+
+    let void_call = sysv(&[], CReturn::Value(CValue::Void));
+    assert_ccall(
+        marshal_c_call(&void_call, &[], &[ShuffleLoc::reg(gp(0))], &abi_scratch()).unwrap_err(),
+        CCallError::Count {
+            role: "result",
+            expected: 0,
+            got: 1,
+        },
+        "result count 1 does not match the 0 places",
+    );
+}
+
+#[test]
+fn sysv_rejects_unsupported_arguments_results_and_conventions() {
+    let shape = "only an integer and a pointer, in rax and rdx, can be returned as a pair";
+    assert_ccall(
+        place_c_call(
+            CallingConvention::Arm64Darwin,
+            &[CValue::Int64],
+            CReturn::Value(CValue::Void),
+        )
+        .unwrap_err(),
+        CCallError::Convention {
+            convention: CallingConvention::Arm64Darwin,
+        },
+        "ARM64 Darwin packs c arguments to their natural alignment, which this phase does not place",
+    );
+    assert_ccall(
+        place_c_call(
+            CallingConvention::WindowsX64,
+            &[],
+            CReturn::Value(CValue::Int64),
+        )
+        .unwrap_err(),
+        CCallError::Convention {
+            convention: CallingConvention::WindowsX64,
+        },
+        "Windows x64 is not the Linux x86-64 system v convention",
+    );
+    let mut too_many = c_values(CValue::Int64, MAX_C_ARGUMENTS);
+    assert!(
+        place_c_call(
+            CallingConvention::LinuxX64SysV,
+            &too_many,
+            CReturn::Value(CValue::Void),
+        )
+        .is_ok()
+    );
+    too_many.push(CValue::Int64);
+    assert_ccall(
+        place_c_call(
+            CallingConvention::LinuxX64SysV,
+            &too_many,
+            CReturn::Value(CValue::Void),
+        )
+        .unwrap_err(),
+        CCallError::ArgLimit { count: 65 },
+        "65 c arguments exceeds the limit of 64",
+    );
+    assert_ccall(
+        place_c_call(
+            CallingConvention::LinuxX64SysV,
+            &[CValue::Int64, CValue::Void],
+            CReturn::Value(CValue::Void),
+        )
+        .unwrap_err(),
+        CCallError::VoidArgument { index: 1 },
+        "argument 1 is void",
+    );
+    assert_ccall(
+        place_c_call(
+            CallingConvention::LinuxX64SysV,
+            &[CValue::Tuple],
+            CReturn::Value(CValue::Void),
+        )
+        .unwrap_err(),
+        CCallError::TupleArgument { index: 0 },
+        "argument 0 is a tuple",
+    );
+    assert_ccall(
+        place_c_call(
+            CallingConvention::LinuxX64SysV,
+            &[CValue::Int32, CValue::Double, CValue::V128],
+            CReturn::Value(CValue::Void),
+        )
+        .unwrap_err(),
+        CCallError::VectorArgument { index: 2 },
+        "argument 2 is a v128",
+    );
+    assert_ccall(
+        place_c_call(
+            CallingConvention::LinuxX64SysV,
+            &[],
+            CReturn::Value(CValue::V128),
+        )
+        .unwrap_err(),
+        CCallError::VectorReturn,
+        "a v128 result is not a scalar c return",
+    );
+    for result in [
+        CReturn::Value(CValue::Tuple),
+        CReturn::Pair(CValue::Float, CValue::Double),
+        CReturn::Pair(CValue::Int64, CValue::Int32),
+        CReturn::Pair(CValue::Int64, CValue::Double),
+        CReturn::Pair(CValue::Void, CValue::Int64),
+        CReturn::Pair(CValue::V128, CValue::Int64),
+    ] {
+        assert_ccall(
+            place_c_call(CallingConvention::LinuxX64SysV, &[], result).unwrap_err(),
+            CCallError::TupleShape,
+            shape,
+        );
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OraclePlace {
+    Reg { bank: Bank, index: u32, width: u32 },
+    Stack { bank: Bank, offset: u32, width: u32 },
+}
+
+fn oracle_classification(args: &[CValue]) -> (Vec<OraclePlace>, u32, u32) {
+    const GP: [u32; 6] = [7, 6, 2, 1, 8, 9];
+    let mut gp_count = 0usize;
+    let mut fp_count = 0u32;
+    let mut stack = 0u32;
+    let mut places = Vec::new();
+    for value in args {
+        let (fp_bank, width) = match value {
+            CValue::Int32 => (false, 4u32),
+            CValue::Int64 => (false, 8),
+            CValue::Float => (true, 4),
+            CValue::Double => (true, 8),
+            CValue::Void | CValue::V128 | CValue::Tuple => {
+                unreachable!("the formula only classifies scalars")
+            }
+        };
+        if fp_bank && fp_count < 8 {
+            places.push(OraclePlace::Reg {
+                bank: Bank::Fp,
+                index: fp_count,
+                width,
+            });
+            fp_count += 1;
+            continue;
+        }
+        if !fp_bank && gp_count < GP.len() {
+            places.push(OraclePlace::Reg {
+                bank: Bank::Gp,
+                index: GP[gp_count],
+                width,
+            });
+            gp_count += 1;
+            continue;
+        }
+        places.push(OraclePlace::Stack {
+            bank: if fp_bank { Bank::Fp } else { Bank::Gp },
+            offset: stack,
+            width,
+        });
+        stack += 8;
+    }
+    let area = if stack == 0 { 0 } else { (stack + 15) & !15 };
+    (places, stack, area)
+}
+
+#[test]
+fn sysv_placement_matches_an_independent_classification() {
+    let mut state = 0xA5A5_5A5Au32;
+    for _ in 0..8 {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let len = usize::try_from((state & 0b1111) % 13).unwrap();
+        let mut args = Vec::with_capacity(len);
+        for index in 0..len {
+            let shift = u32::try_from((index * 2) % 16).unwrap();
+            let kind = (state >> shift) & 0b11;
+            args.push(match kind {
+                0 => CValue::Int32,
+                1 => CValue::Int64,
+                2 => CValue::Float,
+                _ => CValue::Double,
+            });
+        }
+        let plan = sysv(&args, CReturn::Value(CValue::Void));
+        let again = sysv(&args, CReturn::Value(CValue::Void));
+        assert_eq!(plan, again);
+        let (expected, stack_bytes, area) = oracle_classification(&args);
+        assert_eq!(plan.stack_bytes, stack_bytes);
+        assert_eq!(plan.call_arg_area, area);
+        assert_eq!(plan.args.len(), expected.len());
+        for (place, oracle) in plan.args.iter().zip(expected) {
+            match (*place, oracle) {
+                (
+                    CPlace::Reg { tmp, width },
+                    OraclePlace::Reg {
+                        bank,
+                        index,
+                        width: oracle_width,
+                    },
+                ) => {
+                    assert_eq!(tmp.bank, bank);
+                    assert_eq!(tmp.index, index);
+                    assert_eq!(width, oracle_width);
+                    assert_ne!(tmp, gp(CCALL_SCRATCH_GPR));
+                }
+                (
+                    CPlace::Stack {
+                        offset,
+                        width,
+                        bank,
+                        ..
+                    },
+                    OraclePlace::Stack {
+                        bank: oracle_bank,
+                        offset: oracle_offset,
+                        width: oracle_width,
+                    },
+                ) => {
+                    assert_eq!(bank, oracle_bank);
+                    assert_eq!(offset, oracle_offset);
+                    assert_eq!(width, oracle_width);
+                    assert!(offset.is_multiple_of(8));
+                }
+                (place, oracle) => panic!("place {place:?} does not match {oracle:?}"),
+            }
+        }
+        let accesses = call_arg_accesses(&plan);
+        let frame = layout_frame(&plain_frame(0), &idle_callee(0), &accesses, false).unwrap();
+        assert_eq!(frame.call_arg_area, area);
+        assert_eq!(frame.local_frame_size, 0);
+        assert!(frame.frame_size.is_multiple_of(16));
+    }
+}

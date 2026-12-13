@@ -53,8 +53,15 @@
 //! argument becomes an x86-64 frame-pointer address. The area and the
 //! final frame stay aligned with the caller header. A displacement that
 //! does not fit in 32 bits, a call argument that walks out of the reserved
-//! area, and a partial zero-def of a wider spill are rejected. This does
-//! not emit code or allocate executable memory.
+//! area, and a partial zero-def of a wider spill are rejected.
+//! [`place_c_call`] places scalar Linux x86-64 System V arguments and
+//! results for that area. The first six integer arguments and the first
+//! eight scalar floating-point arguments use registers. Further arguments
+//! use 8-byte stack slots, which [`layout_frame`] resolves.
+//! [`marshal_c_call`] orders copies into those places when the sources
+//! can alias. Vectors, a tuple other than the rax and rdx pair, and any
+//! other convention are rejected. This does not emit code or allocate
+//! executable memory.
 //!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
@@ -79,6 +86,7 @@
 
 mod allocate;
 mod callee;
+mod ccall;
 mod color;
 mod frame;
 mod interference;
@@ -96,6 +104,12 @@ pub use allocate::{
 pub use callee::{
     CalleeError, CalleeRestore, CalleeSave, CalleeSavePlan, LINUX_X64_CALLEE_SAVES,
     callee_save_area, plan_callee_saves,
+};
+pub use ccall::{
+    CCALL_CLOBBERS_FP, CCALL_CLOBBERS_GP, CCALL_SCRATCH_GPR, CCallError, CCallMoves, CCallPlan,
+    CPlace, CReturn, CValue, CallingConvention, FP_ARGUMENT_REGISTERS, GP_ARGUMENT_REGISTERS,
+    MAX_C_ARGUMENTS, RETURN_FPR, RETURN_GPR, RETURN_GPR2, SCALAR_CALLER_SAVES_FP,
+    SCALAR_CALLER_SAVES_GP, c_call_result, call_arg_accesses, marshal_c_call, place_c_call,
 };
 pub use color::{ColorError, ColorOptions, Coloring, MAX_PALETTE, MAX_PRECOLORED, color};
 pub use frame::{
