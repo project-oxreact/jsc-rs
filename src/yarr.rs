@@ -608,6 +608,15 @@ fn advance_position(input: &[u16], position: usize, unicode: bool) -> usize {
     }
 }
 
+/// Return the first position at or after `from` where multiline `^` can hold.
+fn next_line_start(input: &[u16], from: usize) -> Option<usize> {
+    if from == 0 {
+        return Some(0);
+    }
+    (from..=input.len())
+        .find(|&position| position == 0 || is_line_terminator(u32::from(input[position - 1])))
+}
+
 /// Decode one input code point ending just before `position`.
 fn code_point_before(input: &[u16], position: usize, unicode: bool) -> Option<(u32, usize)> {
     let last = *input.get(position.checked_sub(1)?)?;
@@ -811,6 +820,187 @@ struct Program {
     group_count: usize,
     flags: Flags,
     named_groups: Vec<NamedGroup>,
+    prefilter: Prefilter,
+}
+
+/// A conservative start-position filter derived from the compiled body.
+///
+/// The filter may only reject a start position when no successful match could
+/// begin there. It never changes capture selection or backtracking order: a
+/// candidate that survives still runs the ordinary matcher.
+#[derive(Clone, Debug)]
+enum Prefilter {
+    None,
+    /// Every alternative requires `^` before consuming anything.
+    Start {
+        multiline: bool,
+    },
+    /// Every alternative consumes one of these code points before anything
+    /// else. The set is matched with the pattern's ignore-case setting.
+    First(Vec<u32>),
+}
+
+/// The first code points a node can consume, for [`Prefilter`] only.
+#[derive(Clone, Debug)]
+enum FirstAtoms {
+    /// The node may match without consuming, so the sequence continues.
+    Empty,
+    /// Every successful path consumes one of these code points first.
+    Units(Vec<u32>),
+    /// Not safely derivable, or a path consumes different text than we know.
+    Unknown,
+}
+
+fn push_unique(set: &mut Vec<u32>, value: u32) {
+    if !set.contains(&value) {
+        set.push(value);
+    }
+}
+
+fn first_atoms(node: &Node) -> FirstAtoms {
+    match node {
+        Node::Char(expected) => FirstAtoms::Units(vec![*expected]),
+        Node::Empty
+        | Node::Start
+        | Node::End
+        | Node::WordBoundary(_)
+        | Node::Lookahead { .. }
+        | Node::Lookbehind { .. } => FirstAtoms::Empty,
+        Node::Group { body, .. } | Node::CaptureChain { body, .. } => first_atoms(body),
+        Node::Alt(alternatives) => {
+            let mut units = Vec::new();
+            let mut saw_empty = false;
+            for alternative in alternatives {
+                match first_atoms(alternative) {
+                    FirstAtoms::Units(more) => {
+                        if saw_empty {
+                            return FirstAtoms::Unknown;
+                        }
+                        for unit in more {
+                            push_unique(&mut units, unit);
+                        }
+                    }
+                    FirstAtoms::Empty => saw_empty = true,
+                    FirstAtoms::Unknown => return FirstAtoms::Unknown,
+                }
+            }
+            if units.is_empty() {
+                FirstAtoms::Empty
+            } else if saw_empty {
+                FirstAtoms::Unknown
+            } else {
+                FirstAtoms::Units(units)
+            }
+        }
+        Node::Concat(nodes) => {
+            for node in nodes {
+                match first_atoms(node) {
+                    FirstAtoms::Empty => continue,
+                    other => return other,
+                }
+            }
+            FirstAtoms::Empty
+        }
+        Node::Repeat(repeat) if repeat.min > 0 => {
+            if min_width(&repeat.body) == 0 {
+                FirstAtoms::Unknown
+            } else {
+                first_atoms(&repeat.body)
+            }
+        }
+        Node::Repeat(_) | Node::NestedRepeats { .. } | Node::ScopedModifiers { .. } => {
+            FirstAtoms::Unknown
+        }
+        Node::Any | Node::Class(_) | Node::BackRef(_) | Node::NamedBackRefs(_) => {
+            FirstAtoms::Unknown
+        }
+        Node::NamedBackReference { .. } => {
+            unreachable!("named backreference resolved before matching")
+        }
+    }
+}
+
+/// A conservative lower bound on the consumed UTF-16 width of a node.
+fn min_width(node: &Node) -> usize {
+    match node {
+        Node::Char(_) | Node::Any | Node::Class(_) => 1,
+        Node::Empty
+        | Node::Start
+        | Node::End
+        | Node::WordBoundary(_)
+        | Node::Lookahead { .. }
+        | Node::Lookbehind { .. }
+        | Node::BackRef(_)
+        | Node::NamedBackRefs(_) => 0,
+        Node::Group { body, .. } | Node::CaptureChain { body, .. } => min_width(body),
+        Node::ScopedModifiers { body, .. } => min_width(body),
+        Node::NestedRepeats { .. } => 0,
+        Node::Alt(alternatives) => alternatives.iter().map(min_width).min().unwrap_or(0),
+        Node::Concat(nodes) => nodes
+            .iter()
+            .fold(0usize, |width, node| width.saturating_add(min_width(node))),
+        Node::Repeat(repeat) => repeat.min.saturating_mul(min_width(&repeat.body)),
+        Node::NamedBackReference { .. } => {
+            unreachable!("named backreference resolved before matching")
+        }
+    }
+}
+
+/// Whether a node always matches without consuming input.
+fn always_zero_width(node: &Node) -> bool {
+    match node {
+        Node::Empty
+        | Node::Start
+        | Node::End
+        | Node::WordBoundary(_)
+        | Node::Lookahead { .. }
+        | Node::Lookbehind { .. } => true,
+        Node::Group { body, .. } | Node::CaptureChain { body, .. } => always_zero_width(body),
+        Node::ScopedModifiers { body, .. } => always_zero_width(body),
+        Node::Repeat(repeat) => repeat.max == 0 || always_zero_width(&repeat.body),
+        _ => false,
+    }
+}
+
+/// Whether every successful match of `node` must start at a `^` position.
+fn requires_start(node: &Node) -> bool {
+    match node {
+        Node::Start => true,
+        Node::Concat(nodes) => {
+            for node in nodes {
+                if requires_start(node) {
+                    return true;
+                }
+                if !always_zero_width(node) {
+                    return false;
+                }
+            }
+            false
+        }
+        Node::Alt(alternatives) => {
+            !alternatives.is_empty() && alternatives.iter().all(requires_start)
+        }
+        Node::Group { body, .. } | Node::CaptureChain { body, .. } => requires_start(body),
+        Node::ScopedModifiers {
+            multiline, body, ..
+        } => multiline.is_none() && requires_start(body),
+        Node::Repeat(repeat) => repeat.min > 0 && requires_start(&repeat.body),
+        _ => false,
+    }
+}
+
+impl Prefilter {
+    fn analyze(body: &Node, flags: Flags) -> Self {
+        if requires_start(body) {
+            return Self::Start {
+                multiline: flags.multiline,
+            };
+        }
+        match first_atoms(body) {
+            FirstAtoms::Units(units) if !units.is_empty() => Self::First(units),
+            _ => Self::None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -2396,12 +2586,14 @@ impl Regex {
         };
         let group_count = parsed.group_count;
         let (body, named_groups) = finalize_named_groups(parsed, flags.unicode)?;
+        let prefilter = Prefilter::analyze(&body, flags);
         Ok(Self {
             program: Program {
                 body,
                 group_count,
                 flags,
                 named_groups,
+                prefilter,
             },
             limits: Limits::default(),
         })
@@ -2455,7 +2647,9 @@ impl Regex {
     ///
     /// One search shares a single work budget across every start position, so
     /// a pattern that fails cheaply at many offsets cannot repeat the full
-    /// backtracking allowance at each one.
+    /// backtracking allowance at each one. A conservative prefilter skips start
+    /// positions where the compiled body cannot begin, without changing
+    /// captures or backtracking order.
     pub fn exec_from(&self, input: &[u16], start: usize) -> Result<Option<Match>, MatchError> {
         self.exec_from_impl(input, start)
             .map(|(matched, _)| matched)
@@ -2466,27 +2660,111 @@ impl Regex {
         input: &[u16],
         start: usize,
     ) -> Result<(Option<Match>, u64), MatchError> {
-        if start > input.len() {
-            return Ok((None, 0));
-        }
+        self.exec_from_with(input, start, true)
+    }
 
-        let sticky = self.program.flags.sticky;
-        let mut steps = 0;
-        let mut position = start;
-        loop {
-            if let Some(matched) = self.match_at(input, position, &mut steps)? {
-                return Ok((Some(matched), steps));
-            }
-            if sticky || position == input.len() {
-                return Ok((None, steps));
-            }
-            position = advance_position(input, position, self.program.flags.unicode);
-        }
+    #[cfg(test)]
+    fn exec_from_without_prefilter(
+        &self,
+        input: &[u16],
+        start: usize,
+    ) -> Result<Option<Match>, MatchError> {
+        self.exec_from_with(input, start, false)
+            .map(|(matched, _)| matched)
     }
 
     #[cfg(test)]
     fn steps_for(&self, input: &[u16], start: usize) -> Result<(Option<Match>, u64), MatchError> {
-        self.exec_from_impl(input, start)
+        self.exec_from_with(input, start, true)
+    }
+
+    fn exec_from_with(
+        &self,
+        input: &[u16],
+        start: usize,
+        use_prefilter: bool,
+    ) -> Result<(Option<Match>, u64), MatchError> {
+        if start > input.len() {
+            return Ok((None, 0));
+        }
+
+        let unicode = self.program.flags.unicode;
+        let sticky = self.program.flags.sticky;
+        let mut steps = 0;
+
+        // Sticky patterns only try the requested position. The prefilter does
+        // not get to move that position.
+        if sticky {
+            let matched = self.match_at(input, start, &mut steps)?;
+            return Ok((matched, steps));
+        }
+
+        if use_prefilter {
+            match &self.program.prefilter {
+                Prefilter::Start { multiline: false } => {
+                    if start != 0 {
+                        return Ok((None, steps));
+                    }
+                    let matched = self.match_at(input, 0, &mut steps)?;
+                    return Ok((matched, steps));
+                }
+                Prefilter::Start { multiline: true } => {
+                    let Some(mut position) = next_line_start(input, start) else {
+                        return Ok((None, steps));
+                    };
+                    loop {
+                        if let Some(matched) = self.match_at(input, position, &mut steps)? {
+                            return Ok((Some(matched), steps));
+                        }
+                        if position == input.len() {
+                            return Ok((None, steps));
+                        }
+                        let Some(next) = next_line_start(input, position + 1) else {
+                            return Ok((None, steps));
+                        };
+                        position = next;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut position = start;
+        loop {
+            if use_prefilter
+                && let Prefilter::First(units) = &self.program.prefilter
+                && !self.first_atom_matches(input, position, units)
+            {
+                if position == input.len() {
+                    return Ok((None, steps));
+                }
+                position = advance_position(input, position, unicode);
+                continue;
+            }
+            if let Some(matched) = self.match_at(input, position, &mut steps)? {
+                return Ok((Some(matched), steps));
+            }
+            if position == input.len() {
+                return Ok((None, steps));
+            }
+            position = advance_position(input, position, unicode);
+        }
+    }
+
+    /// Test whether the first atom required by a [`Prefilter::First`] set
+    /// matches at `position`.
+    fn first_atom_matches(&self, input: &[u16], position: usize, units: &[u32]) -> bool {
+        let Some((actual, _)) = code_point_at(input, position, self.program.flags.unicode) else {
+            return false;
+        };
+        let ignore_case = self.program.flags.ignore_case;
+        units.iter().any(|&expected| {
+            if ignore_case {
+                canonically_equivalent(expected, actual, self.program.flags.unicode)
+            } else {
+                expected == actual
+            }
+        })
     }
 
     /// Search from the beginning, using the configured global/sticky behavior.
@@ -4959,6 +5237,219 @@ mod tests {
     }
 
     #[test]
+    fn prefilter_spans_are_conservative_and_match_the_slow_path() {
+        let cases: &[(&str, &str, &str)] = &[
+            ("^abc", "", "xabc"),
+            ("^abc", "m", "xabc\nabc"),
+            ("^", "m", "a\nb"),
+            ("^$", "m", "a\n\nb"),
+            ("ab", "", "aab"),
+            ("a|b", "", "cba"),
+            ("^(a|b)", "", "ba"),
+            ("(?:ab|cd)", "", "xxcdyy"),
+            ("(?=a)a", "", "ba"),
+            ("a+", "", "baaa"),
+            ("a?b", "", "ab"),
+            ("a|", "", "b"),
+            ("[a]b", "", "xb"),
+            ("(?i:a)b", "", "Ab"),
+            ("(?:(?<x>a)|(?<x>b))c", "", "bbc"),
+            ("(?<=x)a", "", "xa"),
+            ("\\babc", "", "xabc"),
+            ("(a)\\1", "", "aa"),
+            ("é", "i", "xÉ"),
+            ("😀x", "u", "a😀x"),
+            ("😀x", "", "a😀x"),
+            ("\\S+", "u", "\u{10000}ab"),
+            ("^a", "u", "a\nb"),
+            ("^a", "mu", "x\na"),
+            ("a$", "", "ba"),
+            ("$", "m", "a\nb"),
+            ("(?:^a|b)c", "", "bc"),
+            ("((?:^a))", "", "xa"),
+            ("(?m:^a)", "", "ba"),
+            ("(?:^){2}a", "", "a"),
+            ("a{2}", "", "xaa"),
+            ("(?:a|b){2}", "", "xba"),
+            ("(?:a|){2}b", "", "b"),
+            ("(?<x>a)+b", "", "aab"),
+            ("a", "y", "ba"),
+            ("^a", "y", "ab"),
+            ("a", "g", "ba"),
+        ];
+
+        for &(pattern, flags, input) in cases {
+            let compiled = regex(pattern, flags);
+            let units = utf16(input);
+            for start in 0..=units.len() {
+                let fast = compiled.exec_from(&units, start);
+                let slow = compiled.exec_from_without_prefilter(&units, start);
+                assert_eq!(
+                    fast, slow,
+                    "pattern {pattern:?} flags {flags:?} input {input:?} start {start}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn prefilter_selects_only_provable_starts() {
+        assert!(matches!(
+            regex("^a", "").program.prefilter,
+            Prefilter::Start { multiline: false }
+        ));
+        assert!(matches!(
+            regex("^a", "m").program.prefilter,
+            Prefilter::Start { multiline: true }
+        ));
+        assert!(matches!(
+            regex("^a", "u").program.prefilter,
+            Prefilter::Start { multiline: false }
+        ));
+        assert!(matches!(
+            regex("((^a))", "").program.prefilter,
+            Prefilter::Start { multiline: false }
+        ));
+        assert!(matches!(
+            regex("ab", "").program.prefilter,
+            Prefilter::First(_)
+        ));
+        assert!(matches!(
+            regex("a|b", "").program.prefilter,
+            Prefilter::First(_)
+        ));
+        assert!(matches!(
+            regex("(?=a)a", "").program.prefilter,
+            Prefilter::First(_)
+        ));
+        assert!(matches!(
+            regex("a{2}", "").program.prefilter,
+            Prefilter::First(_)
+        ));
+
+        for pattern in [
+            "a?b",
+            "a|",
+            "[a]b",
+            "(?i:a)b",
+            "(?:a|){2}b",
+            "(?m:^a)",
+            "\\1(a)",
+            "(?:(?<x>a))?b",
+            "$",
+        ] {
+            assert!(
+                matches!(regex(pattern, "").program.prefilter, Prefilter::None),
+                "{pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn prefilter_reduces_failed_prefix_work() {
+        let anchored = regex("^a", "");
+        let failed = utf16(&format!("{}a", "x".repeat(200)));
+        let (matched, steps) = anchored.steps_for(&failed, 0).expect("anchored search");
+        assert!(matched.is_none());
+        assert!(steps < 10, "anchored steps={steps}");
+
+        let literal = regex("a", "");
+        let late = utf16(&format!("{}a", "x".repeat(200)));
+        let (matched, steps) = literal.steps_for(&late, 0).expect("literal search");
+        assert_eq!(span(&matched), Some((200, 201)));
+        assert!(steps < 20, "literal steps={steps}");
+    }
+
+    #[test]
+    fn prefilter_randomized_equivalence() {
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self) -> u64 {
+                self.0 = self
+                    .0
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                self.0 >> 33
+            }
+            fn below(&mut self, limit: usize) -> usize {
+                (self.next() as usize) % limit
+            }
+        }
+
+        fn primitive(rng: &mut Rng) -> &'static str {
+            const ATOMS: &[&str] = &["a", "b", "c", "é", "😀", "\\d", "[ab]", "."];
+            ATOMS[rng.below(ATOMS.len())]
+        }
+
+        fn expression(rng: &mut Rng, depth: usize) -> String {
+            if depth == 0 {
+                return primitive(rng).to_owned();
+            }
+            let inner = |rng: &mut Rng| expression(rng, depth - 1);
+            match rng.below(12) {
+                0 => format!("{}|{}", inner(rng), inner(rng)),
+                1 => format!("{}|", inner(rng)),
+                2 => format!("(?:{}){}", inner(rng), ["?", "*", "+"][rng.below(3)]),
+                3 => format!("({}){}", inner(rng), ["?", "*", "+", "{2}"][rng.below(4)]),
+                4 => format!("^{}", inner(rng)),
+                5 => format!("{}$", inner(rng)),
+                6 => format!("(?={}){}", inner(rng), primitive(rng)),
+                7 => format!("(?<=a){}", inner(rng)),
+                8 => format!("\\b{}", inner(rng)),
+                9 => format!("{}{}", inner(rng), inner(rng)),
+                10 => format!("({}){}", primitive(rng), "\\1"),
+                _ => primitive(rng).to_owned(),
+            }
+        }
+
+        const FLAGS: &[&str] = &["", "m", "i", "u", "mu", "iu", "y", "g"];
+        const CHARS: &[&str] = &["a", "b", "c", "é", "😀", "\n"];
+        let mut rng = Rng(0x5eed_cafe_f00d);
+        for _ in 0..1_200 {
+            let pattern = expression(&mut rng, 2);
+            let flags = FLAGS[rng.below(FLAGS.len())];
+            let Ok(compiled) = Regex::new(&pattern, flags) else {
+                continue;
+            };
+            let mut input = String::new();
+            for _ in 0..rng.below(7) {
+                input.push_str(CHARS[rng.below(CHARS.len())]);
+            }
+            let units = utf16(&input);
+            for start in 0..=units.len() {
+                let fast = compiled.exec_from(&units, start);
+                let slow = compiled.exec_from_without_prefilter(&units, start);
+                assert_eq!(
+                    fast, slow,
+                    "pattern {pattern:?} flags {flags:?} input {input:?} start {start}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn prefilter_respects_last_index_and_sticky() {
+        let global = regex("a", "g");
+        assert_eq!(span(&global.exec(&utf16("ba"), 1).unwrap()), Some((1, 2)));
+
+        let anchored = regex("^a", "g");
+        assert_eq!(anchored.exec(&utf16("ba"), 1).unwrap(), None);
+
+        let multiline = regex("^a", "gm");
+        assert_eq!(
+            span(&multiline.exec(&utf16("x\na"), 2).unwrap()),
+            Some((2, 3))
+        );
+
+        let sticky_anchor = regex("^a", "y");
+        assert_eq!(sticky_anchor.exec(&utf16("ba"), 1).unwrap(), None);
+
+        let sticky = regex("a", "y");
+        assert_eq!(span(&sticky.exec(&utf16("ba"), 1).unwrap()), Some((1, 2)));
+        assert_eq!(sticky.exec(&utf16("ba"), 0).unwrap(), None);
+    }
+
+    #[test]
     fn unsupported_features_are_rejected() {
         assert!(Regex::new("a", "u").is_ok());
         assert!(Regex::new("a", "v").is_ok());
@@ -6813,6 +7304,54 @@ mod tests {
                 flags: "",
                 input: "abba",
                 start: 0,
+            },
+            Case {
+                pattern: "^a",
+                flags: "m",
+                input: "x\na",
+                start: 0,
+            },
+            Case {
+                pattern: "^",
+                flags: "m",
+                input: "a\nb",
+                start: 0,
+            },
+            Case {
+                pattern: "a|b",
+                flags: "",
+                input: "cba",
+                start: 0,
+            },
+            Case {
+                pattern: "(?=a)a",
+                flags: "",
+                input: "ba",
+                start: 0,
+            },
+            Case {
+                pattern: "é",
+                flags: "i",
+                input: "xÉ",
+                start: 0,
+            },
+            Case {
+                pattern: "😀x",
+                flags: "u",
+                input: "a😀x",
+                start: 0,
+            },
+            Case {
+                pattern: "^abc",
+                flags: "g",
+                input: "xabc",
+                start: 1,
+            },
+            Case {
+                pattern: "ab",
+                flags: "y",
+                input: "ba",
+                start: 1,
             },
         ];
 
