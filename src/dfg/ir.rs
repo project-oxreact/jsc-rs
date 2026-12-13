@@ -572,6 +572,10 @@ pub struct IrNode {
 pub struct IrBlock {
     pub id: BlockId,
     pub bytecode_range: Range<usize>,
+    /// Ascending bytecode offsets of non-`op_loop_hint` instructions decoded in
+    /// this block, used to charge exact interpreter-equivalent VM fuel across
+    /// IR optimizations and OSR exits.
+    pub bytecode_offsets: Vec<usize>,
     pub predecessors: Vec<BlockId>,
     pub successors: Vec<BlockId>,
     pub nodes: Vec<NodeId>,
@@ -641,6 +645,20 @@ pub struct MovAlias {
     pub src: VReg,
 }
 
+/// A bytecode virtual-register definition whose producing SSA node was hoisted
+/// out of `block` (e.g. by LICM into a loop preheader).
+///
+/// Clearing `def_vreg` on the hoisted node prevents OSR exits in the preheader
+/// from prematurely clobbering `vreg`, while replaying this record at `offset`
+/// inside `block` preserves exact OSR recovery after the original bytecode site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HoistedVRegDef {
+    pub block: BlockId,
+    pub offset: ByteOffset,
+    pub vreg: VReg,
+    pub node: NodeId,
+}
+
 /// Multi-block SSA DFG graph with CFG, dominators, natural loops, and explicit
 /// skipped-site reporting.
 #[derive(Debug, Clone)]
@@ -658,6 +676,9 @@ pub struct SsaGraph {
     pub property_names: Vec<String>,
     /// `op_mov` aliases needed to reconstruct optimized-away copy registers.
     pub mov_aliases: Vec<MovAlias>,
+    /// Virtual-register definitions whose producing SSA node was hoisted out of
+    /// its original block by LICM.
+    pub hoisted_vreg_defs: Vec<HoistedVRegDef>,
     /// Active budgets for construction and passes.
     pub budget: GraphBudget,
     /// Number of pass/rewrite generations applied to this graph.
@@ -1425,6 +1446,7 @@ pub fn build_ssa_graph_with_budget(
         .map(|cb| IrBlock {
             id: BlockId(cb.index as u32),
             bytecode_range: cb.bytes.clone(),
+            bytecode_offsets: Vec::new(),
             predecessors: cb.predecessors.iter().map(|&p| BlockId(p as u32)).collect(),
             successors: cb.successors.iter().map(|&s| BlockId(s as u32)).collect(),
             nodes: Vec::new(),
@@ -1448,6 +1470,7 @@ pub fn build_ssa_graph_with_budget(
         skipped_sites: Vec::new(),
         property_names: Vec::new(),
         mov_aliases: Vec::new(),
+        hoisted_vreg_defs: Vec::new(),
         budget,
         phase_generation: 0,
     };
@@ -1801,6 +1824,9 @@ fn parse_instruction(
     let id = opcode.id;
     let origin = NodeOrigin::new(offset);
     let mismatch = || IrBuildError::SchemaMismatch { offset, opcode };
+    if id != OP_LOOP_HINT {
+        graph.blocks[block.index()].bytecode_offsets.push(offset);
+    }
 
     let emit_def = |g: &mut SsaGraph,
                     op: IrOp,

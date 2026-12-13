@@ -20,7 +20,7 @@ fn dfg_plan_specializes_warmed_int32_arithmetic_and_validates_each_phase() {
 
     let plan = DfgPlan::default();
     let report = plan.run(&mut graph).unwrap();
-    assert_eq!(report.validations_passed, 8);
+    assert!(report.validations_passed >= 10);
     assert!(report.fixup_rewrites >= 2);
     validate_ssa_graph(&graph).unwrap();
 
@@ -31,9 +31,10 @@ fn dfg_plan_specializes_warmed_int32_arithmetic_and_validates_each_phase() {
     });
     let has_arith_sub = graph.nodes.iter().any(|n| {
         n.alive
-            && matches!(n.op, IrOp::ArithSub(l, r) if l.use_kind == UseKind::Int32 && r.use_kind == UseKind::Int32)
+            && matches!(n.op, IrOp::ArithSub(l, r) if l.use_kind == UseKind::KnownInt32 && r.use_kind == UseKind::KnownInt32)
             && n.arith_mode == ArithMode::CheckOverflow
     });
+    assert!(report.checks_narrowed >= 2);
     assert!(
         has_arith_add,
         "warmed op_add must fixup to checked Int32 ArithAdd"

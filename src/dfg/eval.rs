@@ -338,6 +338,11 @@ pub enum EvalOutcome {
 pub struct EvalTrace {
     pub blocks_visited: Vec<BlockId>,
     pub steps: usize,
+    /// Exact interpreter-equivalent VM instructions accounted from block
+    /// `bytecode_offsets` (excluding net-zero `op_loop_hint` instructions).
+    pub vm_fuel: usize,
+    /// Bytecode PC at which exact VM fuel was exhausted, when applicable.
+    pub budget_exceeded_pc: Option<usize>,
     pub checks_passed: usize,
     pub effects: Vec<EffectEvent>,
     pub outcome: EvalOutcome,
@@ -403,8 +408,10 @@ pub fn evaluate_ssa_graph_with_heap(
         args,
         heap,
         step_budget,
+        None,
         0,
         BlockId(0),
+        None,
         &[],
     )
 }
@@ -427,8 +434,10 @@ pub fn evaluate_ssa_graph_with_receiver_and_heap(
         args,
         heap,
         step_budget,
+        None,
         0,
         BlockId(0),
+        None,
         &[],
     )
 }
@@ -460,8 +469,54 @@ pub fn evaluate_ssa_graph_from_block_with_registers(
         args,
         heap,
         step_budget,
+        None,
         0,
         start_block,
+        None,
+        registers,
+    )
+}
+
+/// Evaluate an [`SsaGraph`] while enforcing exact interpreter-equivalent VM
+/// instruction fuel (`vm_fuel_budget`) tracked from each block's decoded
+/// `bytecode_offsets`.
+///
+/// Used by the DFG execution tier so LICM, check elimination, strength
+/// reduction, and branch folding preserve exact VM instruction budgets across
+/// normal returns, OSR exits, and `BudgetExceeded` stops.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_ssa_graph_with_exact_fuel(
+    graph: &SsaGraph,
+    osr_table: Option<&OsrExitTable>,
+    start_block: BlockId,
+    start_pc: Option<usize>,
+    receiver: &EvalValue,
+    args: &[EvalValue],
+    registers: &[(VReg, EvalValue)],
+    heap: &mut EvalHeap,
+    vm_fuel_budget: usize,
+) -> EvalTrace {
+    let has_bytecode_fuel = graph.blocks.iter().any(|b| !b.bytecode_offsets.is_empty());
+    let (step_budget, exact_limit) = if has_bytecode_fuel {
+        (
+            vm_fuel_budget.saturating_mul(16).max(1_024),
+            Some(vm_fuel_budget),
+        )
+    } else {
+        (vm_fuel_budget, None)
+    };
+    evaluate_inner(
+        graph,
+        osr_table,
+        receiver,
+        args,
+        heap,
+        step_budget,
+        exact_limit,
+        0,
+        start_block,
+        start_pc,
         registers,
     )
 }
@@ -474,12 +529,16 @@ fn evaluate_inner(
     args: &[EvalValue],
     heap: &mut EvalHeap,
     step_budget: usize,
+    vm_fuel_budget: Option<usize>,
     call_depth: usize,
     start_block: BlockId,
+    start_pc: Option<usize>,
     registers: &[(VReg, EvalValue)],
 ) -> EvalTrace {
     let mut blocks_visited = Vec::new();
     let mut steps = 0usize;
+    let mut vm_fuel = 0usize;
+    let mut budget_exceeded_pc: Option<usize> = None;
     let mut checks_passed = 0usize;
     let mut effects = Vec::new();
 
@@ -487,6 +546,8 @@ fn evaluate_inner(
         return EvalTrace {
             blocks_visited,
             steps,
+            vm_fuel,
+            budget_exceeded_pc,
             checks_passed,
             effects,
             outcome: EvalOutcome::BudgetExceeded { steps },
@@ -497,6 +558,8 @@ fn evaluate_inner(
         return EvalTrace {
             blocks_visited,
             steps,
+            vm_fuel,
+            budget_exceeded_pc,
             checks_passed,
             effects,
             outcome: EvalOutcome::Returned(EvalValue::Undefined),
@@ -507,6 +570,8 @@ fn evaluate_inner(
         return EvalTrace {
             blocks_visited,
             steps,
+            vm_fuel,
+            budget_exceeded_pc,
             checks_passed,
             effects,
             outcome: EvalOutcome::RuntimeError("start block is outside the graph"),
@@ -547,23 +612,101 @@ fn evaluate_inner(
             }
         }
     }
+    if start_block != BlockId(0)
+        && let Err(event) = seed_dominating_hoisted_nodes(
+            graph,
+            start_block,
+            receiver,
+            args,
+            registers,
+            heap,
+            &mut node_values,
+            &mut checks_passed,
+            &mut effects,
+        )
+    {
+        return EvalTrace {
+            blocks_visited,
+            steps,
+            vm_fuel,
+            budget_exceeded_pc,
+            checks_passed,
+            effects,
+            outcome: EvalOutcome::OsrExit(event),
+        };
+    }
     let mut current_block = start_block;
+    let mut first_block = true;
 
     loop {
         blocks_visited.push(current_block);
         let blk = &graph.blocks[current_block.index()];
         let mut next_block: Option<BlockId> = None;
+        let mut offset_idx = if first_block {
+            first_block = false;
+            if let Some(osr_pc) = start_pc {
+                blk.bytecode_offsets
+                    .iter()
+                    .position(|&off| off >= osr_pc)
+                    .unwrap_or(blk.bytecode_offsets.len())
+            } else {
+                0
+            }
+        } else {
+            0
+        };
 
         for &nid in &blk.nodes {
             let node = graph.node(nid);
             if !node.alive {
                 continue;
             }
+            if !matches!(node.op, IrOp::Phi { .. } | IrOp::Upsilon { .. }) {
+                let target_off = node.origin.for_exit.0;
+                while offset_idx < blk.bytecode_offsets.len()
+                    && blk.bytecode_offsets[offset_idx] < target_off
+                {
+                    let off = blk.bytecode_offsets[offset_idx];
+                    if let Some(limit) = vm_fuel_budget
+                        && vm_fuel >= limit
+                    {
+                        budget_exceeded_pc = Some(off);
+                        return EvalTrace {
+                            blocks_visited,
+                            steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
+                            checks_passed,
+                            effects,
+                            outcome: EvalOutcome::BudgetExceeded { steps },
+                        };
+                    }
+                    vm_fuel += 1;
+                    offset_idx += 1;
+                }
+                if matches!(node.op, IrOp::LoopHint)
+                    && let Some(limit) = vm_fuel_budget
+                    && vm_fuel >= limit
+                {
+                    budget_exceeded_pc = Some(node.origin.semantic.0);
+                    return EvalTrace {
+                        blocks_visited,
+                        steps,
+                        vm_fuel,
+                        budget_exceeded_pc,
+                        checks_passed,
+                        effects,
+                        outcome: EvalOutcome::BudgetExceeded { steps },
+                    };
+                }
+            }
             steps += 1;
             if steps > step_budget {
                 return EvalTrace {
                     blocks_visited,
                     steps,
+                    vm_fuel,
+                    budget_exceeded_pc,
                     checks_passed,
                     effects,
                     outcome: EvalOutcome::BudgetExceeded { steps },
@@ -611,6 +754,8 @@ fn evaluate_inner(
                 return EvalTrace {
                     blocks_visited,
                     steps,
+                    vm_fuel,
+                    budget_exceeded_pc,
                     checks_passed,
                     effects,
                     outcome: EvalOutcome::OsrExit(event),
@@ -655,6 +800,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::OsrExit(ev),
@@ -668,6 +815,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::RuntimeError(msg),
@@ -692,6 +841,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::OsrExit(ev),
@@ -705,6 +856,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::RuntimeError(msg),
@@ -729,6 +882,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::OsrExit(ev),
@@ -742,6 +897,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::RuntimeError(msg),
@@ -766,6 +923,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::OsrExit(ev),
@@ -779,6 +938,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::RuntimeError(msg),
@@ -792,6 +953,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::RuntimeError(msg),
@@ -805,6 +968,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::RuntimeError(msg),
@@ -831,6 +996,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::OsrExit(ev),
@@ -844,6 +1011,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::RuntimeError(msg),
@@ -856,6 +1025,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::RuntimeError(msg),
@@ -868,6 +1039,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::RuntimeError(msg),
@@ -882,6 +1055,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::RuntimeError(msg),
@@ -896,6 +1071,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::RuntimeError(msg),
@@ -910,6 +1087,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::RuntimeError(msg),
@@ -924,6 +1103,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::RuntimeError(msg),
@@ -938,6 +1119,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::RuntimeError(msg),
@@ -962,6 +1145,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::OsrExit(ev),
@@ -985,6 +1170,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::RuntimeError(msg),
@@ -1036,6 +1223,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::RuntimeError(msg),
@@ -1050,6 +1239,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::RuntimeError(msg),
@@ -1063,6 +1254,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::RuntimeError(msg),
@@ -1080,6 +1273,8 @@ fn evaluate_inner(
                                 return EvalTrace {
                                     blocks_visited,
                                     steps,
+                                    vm_fuel,
+                                    budget_exceeded_pc,
                                     checks_passed,
                                     effects,
                                     outcome: EvalOutcome::RuntimeError(msg),
@@ -1098,6 +1293,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::RuntimeError(msg),
@@ -1108,6 +1305,25 @@ fn evaluate_inner(
 
                 // --- Terminators ---
                 IrOp::Jump { target } => {
+                    while offset_idx < blk.bytecode_offsets.len() {
+                        let off = blk.bytecode_offsets[offset_idx];
+                        if let Some(limit) = vm_fuel_budget
+                            && vm_fuel >= limit
+                        {
+                            budget_exceeded_pc = Some(off);
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::BudgetExceeded { steps },
+                            };
+                        }
+                        vm_fuel += 1;
+                        offset_idx += 1;
+                    }
                     next_block = Some(target);
                     break;
                 }
@@ -1116,6 +1332,25 @@ fn evaluate_inner(
                     taken,
                     not_taken,
                 } => {
+                    while offset_idx < blk.bytecode_offsets.len() {
+                        let off = blk.bytecode_offsets[offset_idx];
+                        if let Some(limit) = vm_fuel_budget
+                            && vm_fuel >= limit
+                        {
+                            budget_exceeded_pc = Some(off);
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::BudgetExceeded { steps },
+                            };
+                        }
+                        vm_fuel += 1;
+                        offset_idx += 1;
+                    }
                     next_block = Some(if get(condition).to_boolean() {
                         taken
                     } else {
@@ -1124,15 +1359,56 @@ fn evaluate_inner(
                     break;
                 }
                 IrOp::Return(e) => {
+                    while offset_idx < blk.bytecode_offsets.len() {
+                        let off = blk.bytecode_offsets[offset_idx];
+                        if let Some(limit) = vm_fuel_budget
+                            && vm_fuel >= limit
+                        {
+                            budget_exceeded_pc = Some(off);
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::BudgetExceeded { steps },
+                            };
+                        }
+                        vm_fuel += 1;
+                        offset_idx += 1;
+                    }
                     return EvalTrace {
                         blocks_visited,
                         steps,
+                        vm_fuel,
+                        budget_exceeded_pc,
                         checks_passed,
                         effects,
                         outcome: EvalOutcome::Returned(get(e).clone()),
                     };
                 }
                 IrOp::Throw(e) | IrOp::ThrowStaticError { message: e, .. } => {
+                    if offset_idx < blk.bytecode_offsets.len()
+                        && blk.bytecode_offsets[offset_idx] == node.origin.semantic.0
+                    {
+                        let off = blk.bytecode_offsets[offset_idx];
+                        if let Some(limit) = vm_fuel_budget
+                            && vm_fuel >= limit
+                        {
+                            budget_exceeded_pc = Some(off);
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::BudgetExceeded { steps },
+                            };
+                        }
+                        vm_fuel += 1;
+                    }
                     let val = get(e).clone();
                     effects.push(EffectEvent::ExceptionThrown {
                         node: nid,
@@ -1141,6 +1417,8 @@ fn evaluate_inner(
                     return EvalTrace {
                         blocks_visited,
                         steps,
+                        vm_fuel,
+                        budget_exceeded_pc,
                         checks_passed,
                         effects,
                         outcome: EvalOutcome::Thrown(val),
@@ -1194,6 +1472,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::OsrExit(ev),
@@ -1239,6 +1519,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::OsrExit(ev),
@@ -1281,6 +1563,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::OsrExit(ev),
@@ -1308,6 +1592,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::OsrExit(ev),
@@ -1353,6 +1639,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::OsrExit(ev),
@@ -1412,6 +1700,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::OsrExit(ev),
@@ -1497,6 +1787,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::OsrExit(ev),
@@ -1529,6 +1821,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::Thrown(ex),
@@ -1549,6 +1843,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::OsrExit(ev),
@@ -1559,6 +1855,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::BudgetExceeded { steps },
@@ -1600,6 +1898,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::Thrown(ex),
@@ -1620,6 +1920,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::OsrExit(ev),
@@ -1630,6 +1932,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::BudgetExceeded { steps },
@@ -1660,6 +1964,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::OsrExit(ev),
@@ -1685,6 +1991,8 @@ fn evaluate_inner(
                                 return EvalTrace {
                                     blocks_visited,
                                     steps,
+                                    vm_fuel,
+                                    budget_exceeded_pc,
                                     checks_passed,
                                     effects,
                                     outcome: EvalOutcome::Thrown(ex),
@@ -1705,6 +2013,8 @@ fn evaluate_inner(
                                 return EvalTrace {
                                     blocks_visited,
                                     steps,
+                                    vm_fuel,
+                                    budget_exceeded_pc,
                                     checks_passed,
                                     effects,
                                     outcome: EvalOutcome::OsrExit(ev),
@@ -1715,6 +2025,8 @@ fn evaluate_inner(
                                 return EvalTrace {
                                     blocks_visited,
                                     steps,
+                                    vm_fuel,
+                                    budget_exceeded_pc,
                                     checks_passed,
                                     effects,
                                     outcome: EvalOutcome::BudgetExceeded { steps },
@@ -1740,6 +2052,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::OsrExit(ev),
@@ -1774,6 +2088,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::OsrExit(ev),
@@ -1815,6 +2131,8 @@ fn evaluate_inner(
                                     return EvalTrace {
                                         blocks_visited,
                                         steps,
+                                        vm_fuel,
+                                        budget_exceeded_pc,
                                         checks_passed,
                                         effects,
                                         outcome: EvalOutcome::OsrExit(ev),
@@ -1846,6 +2164,8 @@ fn evaluate_inner(
                                 return EvalTrace {
                                     blocks_visited,
                                     steps,
+                                    vm_fuel,
+                                    budget_exceeded_pc,
                                     checks_passed,
                                     effects,
                                     outcome: EvalOutcome::OsrExit(ev),
@@ -1872,6 +2192,8 @@ fn evaluate_inner(
                                 return EvalTrace {
                                     blocks_visited,
                                     steps,
+                                    vm_fuel,
+                                    budget_exceeded_pc,
                                     checks_passed,
                                     effects,
                                     outcome: EvalOutcome::Thrown(ex),
@@ -1892,6 +2214,8 @@ fn evaluate_inner(
                                 return EvalTrace {
                                     blocks_visited,
                                     steps,
+                                    vm_fuel,
+                                    budget_exceeded_pc,
                                     checks_passed,
                                     effects,
                                     outcome: EvalOutcome::OsrExit(ev),
@@ -1902,6 +2226,8 @@ fn evaluate_inner(
                                 return EvalTrace {
                                     blocks_visited,
                                     steps,
+                                    vm_fuel,
+                                    budget_exceeded_pc,
                                     checks_passed,
                                     effects,
                                     outcome: EvalOutcome::BudgetExceeded { steps },
@@ -1942,6 +2268,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::OsrExit(ev),
@@ -1967,6 +2295,8 @@ fn evaluate_inner(
                                 return EvalTrace {
                                     blocks_visited,
                                     steps,
+                                    vm_fuel,
+                                    budget_exceeded_pc,
                                     checks_passed,
                                     effects,
                                     outcome: EvalOutcome::OsrExit(ev),
@@ -1991,6 +2321,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::OsrExit(ev),
@@ -2014,6 +2346,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::OsrExit(ev),
@@ -2039,6 +2373,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::OsrExit(ev),
@@ -2074,6 +2410,8 @@ fn evaluate_inner(
                                 return EvalTrace {
                                     blocks_visited,
                                     steps,
+                                    vm_fuel,
+                                    budget_exceeded_pc,
                                     checks_passed,
                                     effects,
                                     outcome: EvalOutcome::Thrown(ex),
@@ -2094,6 +2432,8 @@ fn evaluate_inner(
                                 return EvalTrace {
                                     blocks_visited,
                                     steps,
+                                    vm_fuel,
+                                    budget_exceeded_pc,
                                     checks_passed,
                                     effects,
                                     outcome: EvalOutcome::OsrExit(ev),
@@ -2104,6 +2444,8 @@ fn evaluate_inner(
                                 return EvalTrace {
                                     blocks_visited,
                                     steps,
+                                    vm_fuel,
+                                    budget_exceeded_pc,
                                     checks_passed,
                                     effects,
                                     outcome: EvalOutcome::BudgetExceeded { steps },
@@ -2133,6 +2475,8 @@ fn evaluate_inner(
                         return EvalTrace {
                             blocks_visited,
                             steps,
+                            vm_fuel,
+                            budget_exceeded_pc,
                             checks_passed,
                             effects,
                             outcome: EvalOutcome::Thrown(err),
@@ -2167,6 +2511,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::Thrown(ex),
@@ -2187,6 +2533,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::OsrExit(ev),
@@ -2197,6 +2545,8 @@ fn evaluate_inner(
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
                                 checks_passed,
                                 effects,
                                 outcome: EvalOutcome::BudgetExceeded { steps },
@@ -2208,6 +2558,8 @@ fn evaluate_inner(
                     return EvalTrace {
                         blocks_visited,
                         steps,
+                        vm_fuel,
+                        budget_exceeded_pc,
                         checks_passed,
                         effects,
                         outcome: EvalOutcome::UnsupportedOp { node: nid },
@@ -2226,6 +2578,8 @@ fn evaluate_inner(
                 return EvalTrace {
                     blocks_visited,
                     steps,
+                    vm_fuel,
+                    budget_exceeded_pc,
                     checks_passed,
                     effects,
                     outcome: EvalOutcome::Returned(EvalValue::Undefined),
@@ -2233,6 +2587,460 @@ fn evaluate_inner(
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn seed_dominating_hoisted_nodes(
+    graph: &SsaGraph,
+    start_block: BlockId,
+    receiver: &EvalValue,
+    args: &[EvalValue],
+    registers: &[(VReg, EvalValue)],
+    heap: &EvalHeap,
+    node_values: &mut [Option<EvalValue>],
+    checks_passed: &mut usize,
+    effects: &mut Vec<EffectEvent>,
+) -> Result<(), OsrExitEvent> {
+    // Walk the strict dominator chain from entry (0) down to idom(start_block).
+    let mut chain = Vec::new();
+    let mut cur = graph.dominators.idom(start_block.index());
+    while cur < graph.blocks.len() && cur != start_block.index() {
+        chain.push(cur);
+        if cur == 0 {
+            break;
+        }
+        let next = graph.dominators.idom(cur);
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    chain.reverse();
+
+    let start_pc = graph.blocks[start_block.index()].bytecode_range.start;
+    let make_exit = |nid: NodeId,
+                     semantic: super::ir::ByteOffset,
+                     exit_kind: ExitKind,
+                     guard: SpeculationGuardKind| {
+        OsrExitEvent {
+            node: nid,
+            block: start_block,
+            origin: NodeOrigin {
+                semantic,
+                for_exit: super::ir::ByteOffset(start_pc),
+                exit_ok: true,
+                was_hoisted: true,
+            },
+            exit_kind,
+            guard,
+            recovered_frame: registers.to_vec(),
+        }
+    };
+
+    for b_idx in chain {
+        if !graph.blocks[b_idx].reachable {
+            continue;
+        }
+        for &nid in &graph.blocks[b_idx].nodes {
+            let node = graph.node(nid);
+            if !node.alive {
+                continue;
+            }
+            match &node.op {
+                IrOp::JSConstant(cv) => {
+                    if node_values[nid.index()].is_none() {
+                        node_values[nid.index()] = Some(EvalValue::from_constant(*cv));
+                    }
+                    continue;
+                }
+                IrOp::GetArgument { vreg } => {
+                    if node_values[nid.index()].is_none() {
+                        node_values[nid.index()] = Some(read_argument(*vreg, receiver, args));
+                    }
+                    continue;
+                }
+                IrOp::Identity(e) => {
+                    if node_values[nid.index()].is_none()
+                        && let Some(val) = node_values[e.node.index()].clone()
+                    {
+                        node_values[nid.index()] = Some(val);
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            if !node.origin.was_hoisted {
+                continue;
+            }
+
+            // Validate edge speculations on the hoisted node.
+            let mut failed_edge: Option<Edge> = None;
+            node.op.for_each_edge(|edge| {
+                if failed_edge.is_some() {
+                    return;
+                }
+                if !matches!(edge.use_kind, UseKind::Untyped | UseKind::KnownInt32) {
+                    let val = node_values[edge.node.index()]
+                        .as_ref()
+                        .unwrap_or(&EvalValue::Undefined);
+                    if !matches_use_kind(val, edge.use_kind) {
+                        failed_edge = Some(edge);
+                    } else {
+                        *checks_passed += 1;
+                    }
+                }
+            });
+            if let Some(edge) = failed_edge {
+                effects.push(EffectEvent::GuardFailed {
+                    node: nid,
+                    origin: node.origin.semantic,
+                    exit_kind: ExitKind::BadType,
+                });
+                return Err(make_exit(
+                    nid,
+                    node.origin.semantic,
+                    ExitKind::BadType,
+                    SpeculationGuardKind::UseKindCheck {
+                        edge: edge.node,
+                        expected: edge.use_kind,
+                    },
+                ));
+            }
+
+            let get = |e: Edge| -> &EvalValue {
+                node_values[e.node.index()]
+                    .as_ref()
+                    .unwrap_or(&EvalValue::Undefined)
+            };
+
+            let produced: Option<EvalValue> = match node.op.clone() {
+                IrOp::Check(_) => None,
+                IrOp::CheckStructure {
+                    base,
+                    expected,
+                    prototype_chain,
+                } => {
+                    let ok = match get(base) {
+                        EvalValue::Object(oid) => heap.object(*oid).is_some_and(|obj| {
+                            obj.structure == expected
+                                && prototype_chain.is_none_or(|c| {
+                                    obj.prototype_chain == c
+                                        && !heap.invalidated_chains.contains(&c)
+                                })
+                        }),
+                        _ => false,
+                    };
+                    if ok {
+                        *checks_passed += 1;
+                        effects.push(EffectEvent::GuardPassed {
+                            node: nid,
+                            origin: node.origin.semantic,
+                            guard: "CheckStructure",
+                        });
+                        None
+                    } else {
+                        effects.push(EffectEvent::GuardFailed {
+                            node: nid,
+                            origin: node.origin.semantic,
+                            exit_kind: ExitKind::BadCache,
+                        });
+                        return Err(make_exit(
+                            nid,
+                            node.origin.semantic,
+                            ExitKind::BadCache,
+                            SpeculationGuardKind::StructureCheck {
+                                base: base.node,
+                                expected,
+                                prototype_chain,
+                            },
+                        ));
+                    }
+                }
+                IrOp::CheckArray { base, array_mode } => {
+                    let ok = match get(base) {
+                        EvalValue::Array(aid) => heap.array(*aid).is_some_and(|arr| {
+                            arr.shape == array_mode.shape
+                                && (!array_mode.sane_chain || arr.sane_chain)
+                        }),
+                        _ => false,
+                    };
+                    if ok {
+                        *checks_passed += 1;
+                        effects.push(EffectEvent::GuardPassed {
+                            node: nid,
+                            origin: node.origin.semantic,
+                            guard: "CheckArray",
+                        });
+                        None
+                    } else {
+                        effects.push(EffectEvent::GuardFailed {
+                            node: nid,
+                            origin: node.origin.semantic,
+                            exit_kind: ExitKind::BadIndexingType,
+                        });
+                        return Err(make_exit(
+                            nid,
+                            node.origin.semantic,
+                            ExitKind::BadIndexingType,
+                            SpeculationGuardKind::ArrayCheck {
+                                base: base.node,
+                                expected: array_mode,
+                            },
+                        ));
+                    }
+                }
+                IrOp::CheckFunction { callee, expected } => {
+                    let ok = matches!(get(callee), EvalValue::Function(id) if *id == expected);
+                    if ok {
+                        *checks_passed += 1;
+                        effects.push(EffectEvent::GuardPassed {
+                            node: nid,
+                            origin: node.origin.semantic,
+                            guard: "CheckFunction",
+                        });
+                        None
+                    } else {
+                        effects.push(EffectEvent::GuardFailed {
+                            node: nid,
+                            origin: node.origin.semantic,
+                            exit_kind: ExitKind::BadFunction,
+                        });
+                        return Err(make_exit(
+                            nid,
+                            node.origin.semantic,
+                            ExitKind::BadFunction,
+                            SpeculationGuardKind::FunctionCheck {
+                                callee: callee.node,
+                                expected,
+                            },
+                        ));
+                    }
+                }
+                IrOp::CheckInBounds { index, length } => {
+                    let idx_opt = eval_as_array_index(get(index));
+                    let len_opt = match get(length) {
+                        EvalValue::Int32(l) => Some(*l),
+                        _ => None,
+                    };
+                    let ok = matches!((idx_opt, len_opt), (Some(i), Some(l)) if i >= 0 && i < l);
+                    if ok {
+                        *checks_passed += 1;
+                        effects.push(EffectEvent::GuardPassed {
+                            node: nid,
+                            origin: node.origin.semantic,
+                            guard: "CheckInBounds",
+                        });
+                        None
+                    } else {
+                        effects.push(EffectEvent::GuardFailed {
+                            node: nid,
+                            origin: node.origin.semantic,
+                            exit_kind: ExitKind::OutOfBounds,
+                        });
+                        return Err(make_exit(
+                            nid,
+                            node.origin.semantic,
+                            ExitKind::OutOfBounds,
+                            SpeculationGuardKind::BoundsCheck {
+                                index: index.node,
+                                length: length.node,
+                            },
+                        ));
+                    }
+                }
+                IrOp::GetArrayLength { base, array_mode } if array_mode.is_dense() => {
+                    match get(base) {
+                        EvalValue::Array(aid) => {
+                            if let Some(arr) = heap.array(*aid) {
+                                Some(EvalValue::Int32(arr.elements.len() as i32))
+                            } else {
+                                return Err(make_exit(
+                                    nid,
+                                    node.origin.semantic,
+                                    ExitKind::BadIndexingType,
+                                    SpeculationGuardKind::ArrayCheck {
+                                        base: base.node,
+                                        expected: array_mode,
+                                    },
+                                ));
+                            }
+                        }
+                        _ => {
+                            return Err(make_exit(
+                                nid,
+                                node.origin.semantic,
+                                ExitKind::BadIndexingType,
+                                SpeculationGuardKind::ArrayCheck {
+                                    base: base.node,
+                                    expected: array_mode,
+                                },
+                            ));
+                        }
+                    }
+                }
+                IrOp::GetByOffset {
+                    base,
+                    property,
+                    offset,
+                    structure,
+                    prototype_holder,
+                } => {
+                    let prop_name = graph.property_name(property).unwrap_or("");
+                    let loaded = match get(base) {
+                        EvalValue::Object(oid) => match prototype_holder {
+                            None => load_own_offset(heap, *oid, structure, prop_name, offset),
+                            Some(holder_struct) => {
+                                load_proto_offset(heap, *oid, holder_struct, prop_name, offset)
+                            }
+                        },
+                        _ => None,
+                    };
+                    match loaded {
+                        Some(v) => Some(v),
+                        None => {
+                            return Err(make_exit(
+                                nid,
+                                node.origin.semantic,
+                                ExitKind::BadCache,
+                                SpeculationGuardKind::StructureCheck {
+                                    base: base.node,
+                                    expected: structure,
+                                    prototype_chain: None,
+                                },
+                            ));
+                        }
+                    }
+                }
+                IrOp::ArithAdd(l, r) => {
+                    match eval_arith_add(get(l), get(r), l.use_kind, node.arith_mode) {
+                        Ok(v) => Some(v),
+                        Err((kind, guard)) => {
+                            return Err(make_exit(nid, node.origin.semantic, kind, guard));
+                        }
+                    }
+                }
+                IrOp::ArithSub(l, r) => {
+                    match eval_arith_sub(get(l), get(r), l.use_kind, node.arith_mode) {
+                        Ok(v) => Some(v),
+                        Err((kind, guard)) => {
+                            return Err(make_exit(nid, node.origin.semantic, kind, guard));
+                        }
+                    }
+                }
+                IrOp::ArithMul(l, r) => {
+                    match eval_arith_mul(get(l), get(r), l.use_kind, node.arith_mode) {
+                        Ok(v) => Some(v),
+                        Err((kind, guard)) => {
+                            return Err(make_exit(nid, node.origin.semantic, kind, guard));
+                        }
+                    }
+                }
+                IrOp::ArithDiv(l, r) => {
+                    match eval_arith_div(get(l), get(r), l.use_kind, node.arith_mode) {
+                        Ok(v) => Some(v),
+                        Err((kind, guard)) => {
+                            return Err(make_exit(nid, node.origin.semantic, kind, guard));
+                        }
+                    }
+                }
+                IrOp::ArithMod(l, r) => match eval_value_mod(get(l), get(r)) {
+                    Ok(v) => Some(v),
+                    Err(_) => {
+                        return Err(make_exit(
+                            nid,
+                            node.origin.semantic,
+                            ExitKind::BadType,
+                            SpeculationGuardKind::ExceptionOrReentry { node: nid },
+                        ));
+                    }
+                },
+                IrOp::ArithNegate(e) => {
+                    match eval_arith_negate(get(e), e.use_kind, node.arith_mode) {
+                        Ok(v) => Some(v),
+                        Err((kind, guard)) => {
+                            return Err(make_exit(nid, node.origin.semantic, kind, guard));
+                        }
+                    }
+                }
+                IrOp::ArithBitwise(op, l, r) => match eval_bitwise(op, get(l), get(r)) {
+                    Ok(v) => Some(v),
+                    Err(_) => {
+                        return Err(make_exit(
+                            nid,
+                            node.origin.semantic,
+                            ExitKind::BadType,
+                            SpeculationGuardKind::ExceptionOrReentry { node: nid },
+                        ));
+                    }
+                },
+                IrOp::ArithShift(op, l, r) => match eval_shift(op, get(l), get(r)) {
+                    Ok(v) => Some(v),
+                    Err(_) => {
+                        return Err(make_exit(
+                            nid,
+                            node.origin.semantic,
+                            ExitKind::BadType,
+                            SpeculationGuardKind::ExceptionOrReentry { node: nid },
+                        ));
+                    }
+                },
+                IrOp::ArithBitNot(e) => match get(e).to_number() {
+                    Ok(n) => Some(EvalValue::Int32(!to_int32(n))),
+                    Err(_) => {
+                        return Err(make_exit(
+                            nid,
+                            node.origin.semantic,
+                            ExitKind::BadType,
+                            SpeculationGuardKind::ExceptionOrReentry { node: nid },
+                        ));
+                    }
+                },
+                IrOp::UInt32ToNumber(e) => {
+                    let Ok(n) = get(e).to_number() else {
+                        return Err(make_exit(
+                            nid,
+                            node.origin.semantic,
+                            ExitKind::BadType,
+                            SpeculationGuardKind::ExceptionOrReentry { node: nid },
+                        ));
+                    };
+                    let u = to_uint32(n);
+                    if should_check_overflow(node.arith_mode) && u > i32::MAX as u32 {
+                        return Err(make_exit(
+                            nid,
+                            node.origin.semantic,
+                            ExitKind::Overflow,
+                            SpeculationGuardKind::Int32Overflow,
+                        ));
+                    }
+                    if u <= i32::MAX as u32 {
+                        Some(EvalValue::Int32(u as i32))
+                    } else {
+                        Some(EvalValue::from_js_number(f64::from(u)))
+                    }
+                }
+                IrOp::CompareRel(op, l, r) => match eval_rel(op, get(l), get(r)) {
+                    Ok(b) => Some(EvalValue::Boolean(b)),
+                    Err(_) => {
+                        return Err(make_exit(
+                            nid,
+                            node.origin.semantic,
+                            ExitKind::BadType,
+                            SpeculationGuardKind::ExceptionOrReentry { node: nid },
+                        ));
+                    }
+                },
+                IrOp::CompareStrictEq(l, r) => Some(EvalValue::Boolean(strict_eq(get(l), get(r)))),
+                IrOp::CompareEq(l, r) => Some(EvalValue::Boolean(loose_eq(get(l), get(r)))),
+                IrOp::LogicalNot(e) => Some(EvalValue::Boolean(!get(e).to_boolean())),
+                _ => None,
+            };
+            if let Some(val) = produced {
+                node_values[nid.index()] = Some(val);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn read_argument(vreg: VReg, receiver: &EvalValue, args: &[EvalValue]) -> EvalValue {
@@ -3354,8 +4162,10 @@ fn eval_invoke_callable(
                 args,
                 heap,
                 remaining_budget,
+                None,
                 call_depth + 1,
                 BlockId(0),
+                None,
                 &[],
             );
             effects.extend(sub.effects);
@@ -3376,8 +4186,10 @@ fn eval_invoke_callable(
                 args,
                 heap,
                 remaining_budget,
+                None,
                 call_depth + 1,
                 BlockId(0),
+                None,
                 &[],
             );
             effects.extend(sub.effects);

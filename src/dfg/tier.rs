@@ -29,7 +29,7 @@
 //! port. It executes only graphs whose values the tier can represent exactly
 //! and whose nodes have no observable heap or call effects.
 
-use super::eval::{EvalOutcome, EvalValue, evaluate_ssa_graph_from_block_with_registers};
+use super::eval::{EvalOutcome, EvalValue, evaluate_ssa_graph_with_exact_fuel};
 use super::eval_heap::EvalHeap;
 use super::graph::ConstantValue;
 use super::heap::DfgProfileData;
@@ -243,17 +243,32 @@ impl DfgCompiledCode for ReferenceCode {
             }
         };
         let mut heap = EvalHeap::new();
-        let trace = evaluate_ssa_graph_from_block_with_registers(
+        let start_pc = match entry {
+            DfgEntry::FunctionEntry => None,
+            DfgEntry::OsrLoop { bytecode_offset } => Some(bytecode_offset),
+        };
+        let trace = evaluate_ssa_graph_with_exact_fuel(
             &plan.transformed_graph,
             Some(&plan.osr_table),
             start,
+            start_pc,
             &receiver,
             &args,
             &seeds,
             &mut heap,
             budget,
         );
-        let remaining_budget = budget.saturating_sub(trace.steps);
+        let has_bytecode_fuel = plan
+            .transformed_graph
+            .blocks
+            .iter()
+            .any(|b| !b.bytecode_offsets.is_empty());
+        let consumed = if has_bytecode_fuel {
+            trace.vm_fuel
+        } else {
+            trace.steps
+        };
+        let remaining_budget = budget.saturating_sub(consumed);
         match trace.outcome {
             EvalOutcome::Returned(value) => match value.to_runtime() {
                 Some(value) => DfgExecution::Return {
@@ -286,7 +301,9 @@ impl DfgCompiledCode for ReferenceCode {
                 },
                 None => DfgExecution::Unsupported,
             },
-            EvalOutcome::BudgetExceeded { .. } => DfgExecution::BudgetExceeded { pc: entry_pc },
+            EvalOutcome::BudgetExceeded { .. } => DfgExecution::BudgetExceeded {
+                pc: trace.budget_exceeded_pc.unwrap_or(entry_pc),
+            },
             EvalOutcome::RuntimeError(_) | EvalOutcome::UnsupportedOp { .. } => {
                 DfgExecution::Unsupported
             }

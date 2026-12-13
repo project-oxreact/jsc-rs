@@ -270,16 +270,29 @@ pub fn build_osr_exit_descriptors(graph: &SsaGraph) -> Result<OsrExitTable, OsrV
             .collect();
         aliases.sort_by_key(|alias| alias.offset.0);
         let mut alias_index = 0;
+        let mut hoisted_defs: Vec<&super::ir::HoistedVRegDef> = graph
+            .hoisted_vreg_defs
+            .iter()
+            .filter(|hdef| hdef.block == bid)
+            .collect();
+        hoisted_defs.sort_by_key(|hdef| hdef.offset.0);
+        let mut hdef_index = 0;
         for &nid in &graph.blocks[b_idx].nodes {
             let node = graph.node(nid);
-            while alias_index < aliases.len()
-                && aliases[alias_index].offset.0 < node.origin.semantic.0
-            {
+            let exit_pos = node.origin.for_exit.0;
+            while alias_index < aliases.len() && aliases[alias_index].offset.0 < exit_pos {
                 let alias = aliases[alias_index];
                 if let Some(&(_, recovery)) = avail.get(&alias.src.offset()) {
                     avail.insert(alias.dst.offset(), (alias.dst, recovery));
                 }
                 alias_index += 1;
+            }
+            while hdef_index < hoisted_defs.len() && hoisted_defs[hdef_index].offset.0 < exit_pos {
+                let hdef = hoisted_defs[hdef_index];
+                if let Some(rec) = recovery_for_hoisted_node(graph, hdef.node) {
+                    avail.insert(hdef.vreg.offset(), (hdef.vreg, rec));
+                }
+                hdef_index += 1;
             }
             if !node.alive {
                 continue;
@@ -417,11 +430,34 @@ pub fn build_osr_exit_descriptors(graph: &SsaGraph) -> Result<OsrExitTable, OsrV
             }
             alias_index += 1;
         }
+        while hdef_index < hoisted_defs.len() {
+            let hdef = hoisted_defs[hdef_index];
+            if let Some(rec) = recovery_for_hoisted_node(graph, hdef.node) {
+                avail.insert(hdef.vreg.offset(), (hdef.vreg, rec));
+            }
+            hdef_index += 1;
+        }
         tail_avail[b_idx] = Some(avail);
     }
 
     validate_osr_table(graph, &table)?;
     Ok(table)
+}
+
+fn recovery_for_hoisted_node(graph: &SsaGraph, mut nid: NodeId) -> Option<ValueRecovery> {
+    for _ in 0..16 {
+        let node = graph.node(nid);
+        if !node.alive {
+            return None;
+        }
+        match &node.op {
+            IrOp::Identity(edge) => nid = edge.node,
+            IrOp::JSConstant(cv) => return Some(ValueRecovery::Constant(*cv)),
+            IrOp::GetArgument { vreg } => return Some(ValueRecovery::Argument(*vreg)),
+            _ => return Some(ValueRecovery::NodeValue(nid)),
+        }
+    }
+    None
 }
 
 /// Validate every [`OsrExitDescriptor`] in `table` against `graph`.

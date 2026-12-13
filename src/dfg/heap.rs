@@ -275,6 +275,14 @@ impl ClobberSet {
         self.writes.iter().any(|h| h.overlaps(target))
     }
 
+    /// True when any heap read by `self` overlaps any heap written by `writer`.
+    #[must_use]
+    pub fn reads_clobbered_by(&self, writer: &Self) -> bool {
+        self.reads
+            .iter()
+            .any(|r| writer.writes.iter().any(|w| r.overlaps(*w)))
+    }
+
     /// True when `self` writes `World` (clobbers everything including watchpoints).
     #[must_use]
     pub fn writes_world(&self) -> bool {

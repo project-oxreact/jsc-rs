@@ -4,7 +4,8 @@
 //   Source/JavaScriptCore/dfg/{DFGPlan.cpp,DFGPredictionPropagationPhase.cpp,
 //     DFGFixupPhase.cpp,DFGBackwardsPropagationPhase.cpp,
 //     DFGAbstractInterpreterInlines.h,DFGConstantFoldingPhase.cpp,
-//     DFGDCEPhase.cpp,DFGCFGSimplificationPhase.cpp}
+//     DFGDCEPhase.cpp,DFGCFGSimplificationPhase.cpp,DFGLICMPhase.cpp,
+//     DFGIntegerCheckCombiningPhase.cpp,DFGStrengthReductionPhase.cpp}
 // See src/dfg/WEBKIT-LICENSES for complete original notices and terms.
 
 //! Explicit `DFGPlan` analysis and optimization pipeline on stable [`NodeId`] /
@@ -42,8 +43,8 @@ use super::heap::{
 };
 use super::incdec::{IncDec, inc_dec_backward_flags, predict_inc_dec};
 use super::ir::{
-    BlockId, ByteOffset, Edge, IrBuildError, IrOp, NodeEffects, NodeId, NodeOrigin, SsaGraph,
-    UseKind, sync_edges_from_terminators,
+    BlockId, ByteOffset, Edge, HoistedVRegDef, IrBuildError, IrOp, NodeEffects, NodeId, NodeOrigin,
+    SsaGraph, UseKind, sync_edges_from_terminators,
 };
 use super::loops::NO_LOOP;
 use super::mul::predict_mul;
@@ -57,7 +58,7 @@ use super::shifts::{
 use super::speculated_type::SpeculatedType;
 use super::sub::predict_sub;
 use super::validate::{ValidationError, validate_ssa_graph};
-use crate::baseline::{OperandTypes, ResultType};
+use crate::baseline::{OperandTypes, ResultType, VirtualRegister};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -123,12 +124,33 @@ pub struct PlanReport {
     pub prediction_iterations: usize,
     pub backprop_iterations: usize,
     pub fixup_rewrites: usize,
+    pub guards_hoisted: usize,
+    pub invariants_hoisted: usize,
     pub guards_eliminated: usize,
     pub loads_forwarded: usize,
+    pub checks_narrowed: usize,
+    pub checks_eliminated: usize,
+    pub bounds_checks_eliminated: usize,
+    pub strength_reductions: usize,
     pub constants_folded: usize,
     pub branches_folded: usize,
     pub nodes_eliminated: usize,
     pub validations_passed: usize,
+}
+
+/// Metrics returned by [`perform_licm`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LicmReport {
+    pub guards_hoisted: usize,
+    pub invariants_hoisted: usize,
+}
+
+/// Metrics returned by [`perform_redundant_check_elimination`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CheckEliminationReport {
+    pub checks_narrowed: usize,
+    pub checks_eliminated: usize,
+    pub bounds_checks_eliminated: usize,
 }
 
 /// Metrics returned by [`perform_cse_and_guard_elimination`].
@@ -260,7 +282,36 @@ impl DfgPlan {
             report.validations_passed += 1;
         }
 
-        // Pass 5: Effect-aware CSE, load forwarding, and redundant guard elimination.
+        // Pass 5: Early Constant Folding & CFG branch folding (prunes dead
+        // slow-path branches like `ToPropertyKey` object checks before LICM).
+        let early_fold = perform_constant_folding(graph)?;
+        report.constants_folded += early_fold.constants_folded;
+        report.branches_folded += early_fold.branches_folded;
+        if early_fold.branches_folded > 0 {
+            // Branch folding collapses join Phis (e.g. fast-path Int32 vs dead
+            // slow-path Call), unlocking tighter predictions and Fixup rewrites
+            // before LICM computes loop clobber summaries.
+            report.prediction_iterations += perform_prediction_propagation(graph)?;
+            report.fixup_rewrites +=
+                perform_fixup_with_profiles(graph, &self.exit_profile, &self.profiles)?;
+        }
+        graph.phase_generation += 1;
+        if self.validate_each_phase {
+            validate_ssa_graph(graph).map_err(PlanError::Validation)?;
+            report.validations_passed += 1;
+        }
+
+        // Pass 6: Loop-Invariant Code Motion (guard and invariant load/arithmetic hoisting).
+        let licm = perform_licm(graph, &self.exit_profile)?;
+        report.guards_hoisted = licm.guards_hoisted;
+        report.invariants_hoisted = licm.invariants_hoisted;
+        graph.phase_generation += 1;
+        if self.validate_each_phase {
+            validate_ssa_graph(graph).map_err(PlanError::Validation)?;
+            report.validations_passed += 1;
+        }
+
+        // Pass 7: Effect-aware CSE, load forwarding, and redundant guard elimination.
         let cse = perform_cse_and_guard_elimination(graph)?;
         report.guards_eliminated = cse.guards_eliminated;
         report.loads_forwarded = cse.loads_forwarded;
@@ -270,17 +321,46 @@ impl DfgPlan {
             report.validations_passed += 1;
         }
 
-        // Pass 6: Abstract interpretation + Constant folding + CFG branch folding.
+        // Pass 8: Post-CSE Constant folding + CFG branch folding (folds constants
+        // and nullish/type-test branches exposed by LICM + CSE before check elimination).
         let fold = perform_constant_folding(graph)?;
-        report.constants_folded = fold.constants_folded;
-        report.branches_folded = fold.branches_folded;
+        report.constants_folded += fold.constants_folded;
+        report.branches_folded += fold.branches_folded;
         graph.phase_generation += 1;
         if self.validate_each_phase {
             validate_ssa_graph(graph).map_err(PlanError::Validation)?;
             report.validations_passed += 1;
         }
 
-        // Pass 7: Effect-aware Dead Code Elimination.
+        // Pass 9: Redundant type-check narrowing/elimination and counted-loop
+        // bounds check elimination.
+        let checks = perform_redundant_check_elimination(graph)?;
+        report.checks_narrowed = checks.checks_narrowed;
+        report.checks_eliminated = checks.checks_eliminated;
+        report.bounds_checks_eliminated = checks.bounds_checks_eliminated;
+        graph.phase_generation += 1;
+        if self.validate_each_phase {
+            validate_ssa_graph(graph).map_err(PlanError::Validation)?;
+            report.validations_passed += 1;
+        }
+
+        // Pass 10: Numeric strength reduction and induction-range comparison
+        // folding (`DFGStrengthReductionPhase.cpp`), followed by branch/constant
+        // cleanup whenever rewrites expose new constant conditions.
+        let sr = perform_strength_reduction(graph)?;
+        report.strength_reductions = sr;
+        if sr > 0 {
+            let sr_fold = perform_constant_folding(graph)?;
+            report.constants_folded += sr_fold.constants_folded;
+            report.branches_folded += sr_fold.branches_folded;
+        }
+        graph.phase_generation += 1;
+        if self.validate_each_phase {
+            validate_ssa_graph(graph).map_err(PlanError::Validation)?;
+            report.validations_passed += 1;
+        }
+
+        // Pass 11: Effect-aware Dead Code Elimination.
         report.nodes_eliminated = perform_dce(graph);
         graph.phase_generation += 1;
         if self.validate_each_phase {
@@ -437,9 +517,20 @@ fn compute_node_prediction(graph: &SsaGraph, nid: NodeId) -> SpeculatedType {
                 | SpeculatedType::MISC
                 | SpeculatedType::HEAP_BIGINT,
         ),
-        IrOp::ToPropKeyOrNumber(_) => SpeculatedType::from_bits(
-            SpeculatedType::FULL_NUMBER | SpeculatedType::STRING | SpeculatedType::SYMBOL,
-        ),
+        IrOp::ToPropKeyOrNumber(e) => {
+            let cp = graph.node(e.node).prediction;
+            if cp.is_int32_or_boolean() && !cp.intersects(SpeculatedType::BOOLEAN) {
+                SpeculatedType::from_bits(SpeculatedType::INT32_ONLY)
+            } else if cp.is_full_number_or_boolean_expecting_defined()
+                && !cp.intersects(SpeculatedType::BOOLEAN)
+            {
+                cp
+            } else {
+                SpeculatedType::from_bits(
+                    SpeculatedType::FULL_NUMBER | SpeculatedType::STRING | SpeculatedType::SYMBOL,
+                )
+            }
+        }
         IrOp::ValueAdd(l, r) | IrOp::ArithAdd(l, r) => {
             let (l, r) = (*l, *r);
             if prof.is_some() {
@@ -1523,14 +1614,14 @@ pub fn perform_fixup_with_profiles(
                     n.effects.must_generate = n.effects.may_exit;
                     rewrites += 1;
                 }
-                IrOp::ToNumber(e) | IrOp::ToNumeric(e) => {
+                IrOp::ToNumber(e) | IrOp::ToNumeric(e) | IrOp::ToPropKeyOrNumber(e) => {
                     if has_bad_type {
                         continue;
                     }
                     let cp = graph.node(e.node).prediction;
                     if cp.is_int32_or_boolean() && !cp.intersects(SpeculatedType::BOOLEAN) {
-                        // Already Int32: ToNumber/ToNumeric is a pure identity
-                        // with an Int32 check (or no check if constant).
+                        // Already Int32: ToNumber/ToNumeric/ToPropKeyOrNumber is a pure
+                        // identity with an Int32 check (or no check if constant).
                         let n = graph.node_mut(nid);
                         n.op = IrOp::Identity(Edge::new(e.node, UseKind::Int32));
                         n.effects.clobbers_world = false;
@@ -1546,6 +1637,185 @@ pub fn perform_fixup_with_profiles(
                         n.effects.may_exit = false;
                         n.effects.must_generate = false;
                         rewrites += 1;
+                    }
+                }
+                IrOp::ToPrimitive(conv_kind, e) => {
+                    if !has_bad_type && matches!(e.use_kind, UseKind::Untyped) {
+                        let cp = graph.node(e.node).prediction;
+                        let use_kind = if cp.is_int32_or_boolean()
+                            && !cp.intersects(SpeculatedType::BOOLEAN)
+                        {
+                            Some(UseKind::Int32)
+                        } else if cp.is_full_number_or_boolean_expecting_defined()
+                            && !cp.intersects(SpeculatedType::BOOLEAN)
+                        {
+                            Some(UseKind::DoubleRep)
+                        } else {
+                            None
+                        };
+                        if let Some(uk) = use_kind {
+                            let n = graph.node_mut(nid);
+                            match conv_kind {
+                                super::graph::ConvKind::ToPrimitive => {
+                                    n.op = IrOp::Identity(Edge::new(e.node, uk));
+                                    n.effects = NodeEffects {
+                                        must_generate: false,
+                                        clobbers_world: false,
+                                        may_exit: true,
+                                    };
+                                }
+                                super::graph::ConvKind::ToPropertyKey => {
+                                    n.op = IrOp::ToPrimitive(conv_kind, Edge::new(e.node, uk));
+                                    n.effects = NodeEffects {
+                                        must_generate: false,
+                                        clobbers_world: false,
+                                        may_exit: true,
+                                    };
+                                }
+                            }
+                            rewrites += 1;
+                        }
+                    }
+                }
+                IrOp::TypeTest(kind, e) => {
+                    if !has_bad_type && matches!(e.use_kind, UseKind::Untyped) {
+                        let cp = graph.node(e.node).prediction;
+                        let use_kind = if cp.is_int32_or_boolean()
+                            && !cp.intersects(SpeculatedType::BOOLEAN)
+                        {
+                            Some(UseKind::Int32)
+                        } else if cp.is_full_number_or_boolean_expecting_defined()
+                            && !cp.intersects(SpeculatedType::BOOLEAN)
+                        {
+                            Some(UseKind::DoubleRep)
+                        } else {
+                            None
+                        };
+                        if let Some(uk) = use_kind {
+                            let result = matches!(kind, TypeTestKind::IsNumber);
+                            insert_node_before(
+                                graph,
+                                bid,
+                                nid,
+                                IrOp::Check(Edge::new(e.node, uk)),
+                                origin,
+                            )?;
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::JSConstant(ConstantValue::Boolean(result));
+                            n.prediction = SpeculatedType::from_bits(SpeculatedType::BOOLEAN);
+                            n.effects = NodeEffects {
+                                must_generate: false,
+                                clobbers_world: false,
+                                may_exit: false,
+                            };
+                            rewrites += 1;
+                        }
+                    }
+                }
+                IrOp::CompareEqNull(e) => {
+                    if !has_bad_type && matches!(e.use_kind, UseKind::Untyped) {
+                        let cp = graph.node(e.node).prediction;
+                        let use_kind = if cp.is_int32_or_boolean()
+                            && !cp.intersects(SpeculatedType::BOOLEAN)
+                        {
+                            Some(UseKind::Int32)
+                        } else if cp.is_full_number_or_boolean_expecting_defined()
+                            && !cp.intersects(SpeculatedType::BOOLEAN)
+                        {
+                            Some(UseKind::DoubleRep)
+                        } else {
+                            None
+                        };
+                        if let Some(uk) = use_kind {
+                            insert_node_before(
+                                graph,
+                                bid,
+                                nid,
+                                IrOp::Check(Edge::new(e.node, uk)),
+                                origin,
+                            )?;
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::JSConstant(ConstantValue::Boolean(false));
+                            n.prediction = SpeculatedType::from_bits(SpeculatedType::BOOLEAN);
+                            n.effects = NodeEffects {
+                                must_generate: false,
+                                clobbers_world: false,
+                                may_exit: false,
+                            };
+                            rewrites += 1;
+                        }
+                    }
+                }
+                IrOp::CompareRel(rel_op, l, r) => {
+                    if !has_bad_type
+                        && matches!(l.use_kind, UseKind::Untyped)
+                        && matches!(r.use_kind, UseKind::Untyped)
+                    {
+                        let lp = graph.node(l.node).prediction;
+                        let rp = graph.node(r.node).prediction;
+                        let l_int32 =
+                            lp.is_int32_or_boolean() && !lp.intersects(SpeculatedType::BOOLEAN);
+                        let r_int32 =
+                            rp.is_int32_or_boolean() && !rp.intersects(SpeculatedType::BOOLEAN);
+                        let l_num = lp.is_full_number_or_boolean_expecting_defined()
+                            && !lp.intersects(SpeculatedType::BOOLEAN);
+                        let r_num = rp.is_full_number_or_boolean_expecting_defined()
+                            && !rp.intersects(SpeculatedType::BOOLEAN);
+                        let use_kind = if l_int32 && r_int32 {
+                            Some(UseKind::Int32)
+                        } else if l_num && r_num {
+                            Some(UseKind::DoubleRep)
+                        } else {
+                            None
+                        };
+                        if let Some(uk) = use_kind {
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::CompareRel(
+                                rel_op,
+                                Edge::new(l.node, uk),
+                                Edge::new(r.node, uk),
+                            );
+                            n.effects = NodeEffects {
+                                must_generate: false,
+                                clobbers_world: false,
+                                may_exit: true,
+                            };
+                            rewrites += 1;
+                        }
+                    }
+                }
+                IrOp::CompareEq(l, r) => {
+                    if !has_bad_type
+                        && matches!(l.use_kind, UseKind::Untyped)
+                        && matches!(r.use_kind, UseKind::Untyped)
+                    {
+                        let lp = graph.node(l.node).prediction;
+                        let rp = graph.node(r.node).prediction;
+                        let l_int32 =
+                            lp.is_int32_or_boolean() && !lp.intersects(SpeculatedType::BOOLEAN);
+                        let r_int32 =
+                            rp.is_int32_or_boolean() && !rp.intersects(SpeculatedType::BOOLEAN);
+                        let l_num = lp.is_full_number_or_boolean_expecting_defined()
+                            && !lp.intersects(SpeculatedType::BOOLEAN);
+                        let r_num = rp.is_full_number_or_boolean_expecting_defined()
+                            && !rp.intersects(SpeculatedType::BOOLEAN);
+                        let use_kind = if l_int32 && r_int32 {
+                            Some(UseKind::Int32)
+                        } else if l_num && r_num {
+                            Some(UseKind::DoubleRep)
+                        } else {
+                            None
+                        };
+                        if let Some(uk) = use_kind {
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::CompareEq(Edge::new(l.node, uk), Edge::new(r.node, uk));
+                            n.effects = NodeEffects {
+                                must_generate: false,
+                                clobbers_world: false,
+                                may_exit: true,
+                            };
+                            rewrites += 1;
+                        }
                     }
                 }
                 IrOp::GetById { base, property } => {
@@ -1987,6 +2257,8 @@ struct CseHeapState {
     known_bounds: BTreeSet<(CseIndexKey, NodeId)>,
     /// Proven immutable callee identity `callee_node -> CalleeId` (survives World clobbers).
     known_functions: BTreeMap<NodeId, CalleeId>,
+    /// Proven JS object/array/function cells (immutable per SSA value; survives clobbers).
+    known_object_cells: BTreeSet<NodeId>,
     /// Available named-property values `(base_node, prop_id) -> (value_node, is_prototype_load)`.
     known_named_props: BTreeMap<(NodeId, PropertyId), (NodeId, bool)>,
     /// Available dense indexed element values `(base_node, index_key) -> value_node`.
@@ -2048,6 +2320,405 @@ impl CseHeapState {
             }
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LicmCandidateKind {
+    Guard,
+    Invariant,
+}
+
+fn licm_candidate_kind(op: &IrOp) -> Option<LicmCandidateKind> {
+    match op {
+        IrOp::CheckStructure { .. }
+        | IrOp::CheckArray { .. }
+        | IrOp::CheckFunction { .. }
+        | IrOp::Check(_)
+        | IrOp::CheckInBounds { .. } => Some(LicmCandidateKind::Guard),
+        IrOp::GetArrayLength { array_mode, .. } if array_mode.is_dense() => {
+            Some(LicmCandidateKind::Invariant)
+        }
+        IrOp::JSConstant(_)
+        | IrOp::GetByOffset { .. }
+        | IrOp::ArithAdd(_, _)
+        | IrOp::ArithSub(_, _)
+        | IrOp::ArithMul(_, _)
+        | IrOp::ArithDiv(_, _)
+        | IrOp::ArithMod(_, _)
+        | IrOp::ArithNegate(_)
+        | IrOp::ArithBitwise(_, _, _)
+        | IrOp::ArithShift(_, _, _)
+        | IrOp::ArithBitNot(_)
+        | IrOp::UInt32ToNumber(_)
+        | IrOp::CompareRel(_, _, _)
+        | IrOp::CompareStrictEq(_, _)
+        | IrOp::CompareEq(_, _)
+        | IrOp::LogicalNot(_) => Some(LicmCandidateKind::Invariant),
+        _ => None,
+    }
+}
+
+fn node_may_exit_for_licm(node: &super::ir::IrNode) -> bool {
+    if node.effects.may_exit
+        || should_check_overflow(node.arith_mode)
+        || should_check_negative_zero(node.arith_mode)
+    {
+        return true;
+    }
+    if matches!(
+        node.op,
+        IrOp::Check(_)
+            | IrOp::CheckStructure { .. }
+            | IrOp::CheckArray { .. }
+            | IrOp::CheckInBounds { .. }
+            | IrOp::CheckNotHole(_)
+            | IrOp::CheckFunction { .. }
+    ) {
+        return true;
+    }
+    if matches!(
+        node.op,
+        IrOp::ArithDiv(l, r)
+            if matches!(l.use_kind, UseKind::Int32 | UseKind::KnownInt32)
+                && matches!(r.use_kind, UseKind::Int32 | UseKind::KnownInt32)
+    ) {
+        return true;
+    }
+    let mut speculative_edge = false;
+    node.op.for_each_edge(|edge| {
+        if !matches!(edge.use_kind, UseKind::Untyped | UseKind::KnownInt32) {
+            speculative_edge = true;
+        }
+    });
+    speculative_edge
+}
+
+#[derive(Default)]
+struct PreheaderFacts {
+    structures: BTreeMap<NodeId, (StructureId, Option<PrototypeChainId>)>,
+    arrays: BTreeMap<NodeId, ArrayMode>,
+}
+
+/// Seed structure and array facts known to hold at the tail of `pre_idx` by
+/// walking its dominator chain from entry (`0`) to `pre_idx`.
+fn seed_preheader_facts(graph: &SsaGraph, pre_idx: usize) -> PreheaderFacts {
+    let mut chain = Vec::new();
+    let mut cur = pre_idx;
+    loop {
+        chain.push(cur);
+        if cur == 0 {
+            break;
+        }
+        let idom = graph.dominators.idom(cur);
+        if idom == cur || idom >= graph.blocks.len() {
+            break;
+        }
+        cur = idom;
+    }
+    chain.reverse();
+
+    let mut structures: BTreeMap<NodeId, (StructureId, Option<PrototypeChainId>)> = BTreeMap::new();
+    let mut arrays: BTreeMap<NodeId, ArrayMode> = BTreeMap::new();
+    for &b_idx in &chain {
+        if b_idx != 0 {
+            let idom = graph.dominators.idom(b_idx);
+            let preds = &graph.blocks[b_idx].predecessors;
+            if graph.blocks[b_idx].is_loop_header
+                || preds.len() > 1
+                || (preds.len() == 1 && preds[0].index() != idom)
+            {
+                structures.clear();
+                arrays.clear();
+            }
+        }
+        for &nid in &graph.blocks[b_idx].nodes {
+            let node = graph.node(nid);
+            if !node.alive {
+                continue;
+            }
+            match &node.op {
+                IrOp::CheckStructure {
+                    base,
+                    expected,
+                    prototype_chain,
+                } => {
+                    structures.insert(base.node, (*expected, *prototype_chain));
+                    continue;
+                }
+                IrOp::CheckArray { base, array_mode } => {
+                    arrays.insert(base.node, *array_mode);
+                    continue;
+                }
+                _ => {}
+            }
+            let clob = clobberize(graph, nid);
+            if clob.clobbers_structure() || clob.writes_world() {
+                structures.clear();
+            }
+            if clob.clobbers_indexing_type()
+                || clob.writes_heap(super::heap::AbstractHeap::JSOBJECT_BUTTERFLY)
+                || clob.writes_world()
+            {
+                arrays.clear();
+            }
+            if let IrOp::PutByOffset {
+                base,
+                transition_to: Some(new_struct),
+                ..
+            } = &node.op
+            {
+                structures.insert(base.node, (*new_struct, None));
+            }
+        }
+    }
+    PreheaderFacts { structures, arrays }
+}
+
+/// Pass: Loop-Invariant Code Motion (`DFGLICMPhase.cpp`).
+///
+/// Hoists loop-invariant guards (`CheckStructure`, `CheckArray`, `CheckFunction`,
+/// `Check`, `CheckInBounds`), dense `GetArrayLength`, guarded `GetByOffset`, and
+/// pure/checked loop-invariant numeric computations into each natural loop's
+/// validated single preheader when the loop's aggregate [`ClobberSet`] does not
+/// clobber any read heap and all operand edges strictly dominate the loop.
+///
+/// Hoisted nodes receive the preheader terminal's `for_exit` origin with
+/// `was_hoisted = true`, and any original `def_vreg` is cleared on the hoisted
+/// node and recorded in `graph.hoisted_vreg_defs` so OSR recovery stays exact
+/// both in the preheader and inside the loop body.
+pub fn perform_licm(
+    graph: &mut SsaGraph,
+    exit_profile: &ExitProfile,
+) -> Result<LicmReport, PlanError> {
+    let mut report = LicmReport::default();
+    let n_blocks = graph.blocks.len();
+    let n_loops = graph.loops.len();
+    if n_blocks == 0 || n_loops == 0 {
+        return Ok(report);
+    }
+
+    // Step 1: Aggregate clobber sets for each natural loop (body already
+    // includes inner loops, and we also merge explicitly up the outer chain).
+    let mut loop_writes: Vec<ClobberSet> = vec![ClobberSet::pure(); n_loops];
+    for b_idx in 0..n_blocks {
+        if !graph.blocks[b_idx].reachable {
+            continue;
+        }
+        let mut loop_opt = graph.loops.innermost_loop_of(b_idx).map(|l| l.index);
+        if loop_opt.is_none() {
+            continue;
+        }
+        let mut block_clob = ClobberSet::pure();
+        for &nid in &graph.blocks[b_idx].nodes {
+            if graph.node(nid).alive {
+                block_clob.merge(&clobberize(graph, nid));
+            }
+        }
+        while let Some(l_idx) = loop_opt {
+            loop_writes[l_idx].merge(&block_clob);
+            let outer = graph.loops.loop_at(l_idx).outer;
+            loop_opt = if outer == NO_LOOP { None } else { Some(outer) };
+        }
+    }
+
+    // Step 2: Validate each loop's single preheader and seed its tail facts.
+    let mut preheaders: Vec<Option<(usize, NodeOrigin)>> = vec![None; n_loops];
+    let mut preheader_facts: Vec<PreheaderFacts> =
+        (0..n_loops).map(|_| PreheaderFacts::default()).collect();
+
+    for l_idx in 0..n_loops {
+        let header = graph.loops.loop_at(l_idx).header;
+        let Some(pre_idx) = graph.loops.preheader(&graph.cfg, l_idx) else {
+            continue;
+        };
+        if pre_idx == header
+            || !graph.blocks[pre_idx].reachable
+            || !graph.dominators.dominates(pre_idx, header)
+        {
+            continue;
+        }
+        let Some(&term_id) = graph.blocks[pre_idx].nodes.last() else {
+            continue;
+        };
+        let term = graph.node(term_id);
+        if !term.alive || !term.origin.exit_ok {
+            continue;
+        }
+        if !matches!(term.op, IrOp::Jump { target } if target.index() == header) {
+            continue;
+        }
+        preheaders[l_idx] = Some((pre_idx, term.origin));
+        preheader_facts[l_idx] = seed_preheader_facts(graph, pre_idx);
+    }
+
+    // Step 3: Walk reachable blocks in dominator-tree preorder, attempting to
+    // hoist each eligible loop node to the outermost legal loop preheader.
+    let mut order = Vec::with_capacity(n_blocks);
+    let mut stack = vec![0usize];
+    while let Some(b) = stack.pop() {
+        order.push(b);
+        for &kid in graph.dominators.idom_children(b).iter().rev() {
+            stack.push(kid);
+        }
+    }
+
+    for b_idx in order {
+        if !graph.blocks[b_idx].reachable {
+            continue;
+        }
+        let loop_indices: Vec<usize> = graph
+            .loops
+            .loops_of(b_idx)
+            .into_iter()
+            .map(|l| l.index)
+            .rev()
+            .collect();
+        if loop_indices.is_empty() {
+            continue;
+        }
+
+        let block_nodes = graph.blocks[b_idx].nodes.clone();
+        let mut hoisted_from_block: BTreeSet<NodeId> = BTreeSet::new();
+
+        for nid in block_nodes {
+            if !graph.node(nid).alive {
+                continue;
+            }
+            let Some(kind) = licm_candidate_kind(&graph.node(nid).op) else {
+                continue;
+            };
+            let node_clob = clobberize(graph, nid);
+            if !node_clob.writes().is_empty() {
+                continue;
+            }
+
+            let may_exit = node_may_exit_for_licm(graph.node(nid));
+            let semantic_origin = graph.node(nid).origin.semantic;
+            if may_exit
+                && exit_profile
+                    .sites
+                    .iter()
+                    .any(|&(off, _)| off == semantic_origin)
+            {
+                // Suppress blind hoisting once an exit has been observed at this semantic site.
+                continue;
+            }
+
+            for &l_idx in &loop_indices {
+                let Some((pre_idx, term_origin)) = preheaders[l_idx] else {
+                    continue;
+                };
+                if node_clob.reads_clobbered_by(&loop_writes[l_idx]) {
+                    continue;
+                }
+
+                // Every operand must be alive, outside this loop, and dominate the preheader.
+                let mut operands_invariant = true;
+                let loop_ref = graph.loops.loop_at(l_idx);
+                graph.node(nid).op.for_each_edge(|edge| {
+                    if !operands_invariant {
+                        return;
+                    }
+                    let target = graph.node(edge.node);
+                    let def_b = target.block.index();
+                    if !target.alive
+                        || loop_ref.contains(def_b)
+                        || !graph.dominators.dominates(def_b, pre_idx)
+                    {
+                        operands_invariant = false;
+                    }
+                });
+                if !operands_invariant {
+                    continue;
+                }
+
+                // Guarded loads may only hoist once their required guard already holds at preheader.
+                match &graph.node(nid).op {
+                    IrOp::GetByOffset {
+                        base, structure, ..
+                    } if !preheader_facts[l_idx]
+                        .structures
+                        .get(&base.node)
+                        .is_some_and(|&(s, _)| s == *structure) =>
+                    {
+                        continue;
+                    }
+                    IrOp::GetArrayLength { base, array_mode }
+                        if preheader_facts[l_idx].arrays.get(&base.node) != Some(array_mode) =>
+                    {
+                        continue;
+                    }
+                    _ => {}
+                }
+
+                // Legal to hoist into `pre_idx` immediately before its Upsilons / terminal Jump.
+                let insert_pos = graph.blocks[pre_idx]
+                    .nodes
+                    .iter()
+                    .position(|&id| {
+                        let op = &graph.node(id).op;
+                        matches!(op, IrOp::Upsilon { .. }) || op.is_terminal()
+                    })
+                    .unwrap_or(graph.blocks[pre_idx].nodes.len());
+                graph.blocks[pre_idx].nodes.insert(insert_pos, nid);
+                hoisted_from_block.insert(nid);
+
+                let old_origin = graph.node(nid).origin;
+                let old_def = graph.node_mut(nid).def_vreg.take();
+                {
+                    let node = graph.node_mut(nid);
+                    node.block = BlockId(pre_idx as u32);
+                    node.origin = NodeOrigin {
+                        semantic: old_origin.semantic,
+                        for_exit: term_origin.for_exit,
+                        exit_ok: term_origin.exit_ok,
+                        was_hoisted: true,
+                    };
+                }
+                if let Some(vreg) = old_def
+                    && !matches!(vreg, VirtualRegister::Constant(_))
+                {
+                    graph.hoisted_vreg_defs.push(HoistedVRegDef {
+                        block: BlockId(b_idx as u32),
+                        offset: old_origin.semantic,
+                        vreg,
+                        node: nid,
+                    });
+                }
+
+                // Update preheader tail facts so subsequent guarded loads in this loop can also hoist.
+                match &graph.node(nid).op {
+                    IrOp::CheckStructure {
+                        base,
+                        expected,
+                        prototype_chain,
+                    } => {
+                        preheader_facts[l_idx]
+                            .structures
+                            .insert(base.node, (*expected, *prototype_chain));
+                    }
+                    IrOp::CheckArray { base, array_mode } => {
+                        preheader_facts[l_idx].arrays.insert(base.node, *array_mode);
+                    }
+                    _ => {}
+                }
+
+                match kind {
+                    LicmCandidateKind::Guard => report.guards_hoisted += 1,
+                    LicmCandidateKind::Invariant => report.invariants_hoisted += 1,
+                }
+                break;
+            }
+        }
+
+        if !hoisted_from_block.is_empty() {
+            graph.blocks[b_idx]
+                .nodes
+                .retain(|nid| !hoisted_from_block.contains(nid));
+        }
+    }
+
+    Ok(report)
 }
 
 /// Pass: Effect-aware CSE, load/store-to-load forwarding, and redundant guard
@@ -2160,6 +2831,7 @@ pub fn perform_cse_and_guard_elimination(graph: &mut SsaGraph) -> Result<CseRepo
                     expected,
                     prototype_chain,
                 } => {
+                    state.known_object_cells.insert(base.node);
                     if state.known_structures.get(&base.node) == Some(&(expected, prototype_chain))
                     {
                         graph.node_mut(nid).alive = false;
@@ -2172,6 +2844,7 @@ pub fn perform_cse_and_guard_elimination(graph: &mut SsaGraph) -> Result<CseRepo
                     }
                 }
                 IrOp::CheckArray { base, array_mode } => {
+                    state.known_object_cells.insert(base.node);
                     if state.known_arrays.get(&base.node) == Some(&array_mode) {
                         graph.node_mut(nid).alive = false;
                         report.guards_eliminated += 1;
@@ -2181,6 +2854,7 @@ pub fn perform_cse_and_guard_elimination(graph: &mut SsaGraph) -> Result<CseRepo
                     }
                 }
                 IrOp::CheckFunction { callee, expected } => {
+                    state.known_object_cells.insert(callee.node);
                     if state.known_functions.get(&callee.node) == Some(&expected) {
                         graph.node_mut(nid).alive = false;
                         report.guards_eliminated += 1;
@@ -2188,6 +2862,21 @@ pub fn perform_cse_and_guard_elimination(graph: &mut SsaGraph) -> Result<CseRepo
                     } else {
                         state.known_functions.insert(callee.node, expected);
                     }
+                }
+                IrOp::TypeTest(kind, e) if state.known_object_cells.contains(&e.node) => {
+                    let result = matches!(kind, TypeTestKind::IsObject);
+                    let n = graph.node_mut(nid);
+                    n.op = IrOp::JSConstant(ConstantValue::Boolean(result));
+                    n.prediction = SpeculatedType::from_bits(SpeculatedType::BOOLEAN);
+                    n.effects = NodeEffects::default();
+                    eliminated_or_forwarded = true;
+                }
+                IrOp::CompareEqNull(e) if state.known_object_cells.contains(&e.node) => {
+                    let n = graph.node_mut(nid);
+                    n.op = IrOp::JSConstant(ConstantValue::Boolean(false));
+                    n.prediction = SpeculatedType::from_bits(SpeculatedType::BOOLEAN);
+                    n.effects = NodeEffects::default();
+                    eliminated_or_forwarded = true;
                 }
                 IrOp::CheckInBounds { index, length } => {
                     let key = (cse_index_key(graph, index.node), length.node);
@@ -2297,6 +2986,891 @@ pub fn perform_cse_and_guard_elimination(graph: &mut SsaGraph) -> Result<CseRepo
     }
 
     Ok(report)
+}
+
+fn chase_identity_node(graph: &SsaGraph, mut nid: NodeId) -> NodeId {
+    for _ in 0..16 {
+        let node = graph.node(nid);
+        if !node.alive {
+            break;
+        }
+        if let IrOp::Identity(edge) = node.op
+            && matches!(edge.use_kind, UseKind::Untyped | UseKind::KnownInt32)
+        {
+            nid = edge.node;
+            continue;
+        }
+        break;
+    }
+    nid
+}
+
+fn is_int32_edge(kind: UseKind) -> bool {
+    matches!(kind, UseKind::Int32 | UseKind::KnownInt32)
+}
+
+fn compute_proven_int32(graph: &SsaGraph) -> Vec<bool> {
+    let n_nodes = graph.nodes.len();
+    let mut proven = vec![false; n_nodes];
+    let mut phi_upsilons: Vec<Vec<NodeId>> = vec![Vec::new(); n_nodes];
+
+    for blk in &graph.blocks {
+        if !blk.reachable {
+            continue;
+        }
+        for &nid in &blk.nodes {
+            let node = graph.node(nid);
+            if !node.alive {
+                continue;
+            }
+            if let IrOp::Upsilon { value, phi } = node.op {
+                phi_upsilons[phi.index()].push(value.node);
+                continue;
+            }
+            let is_direct_int32 = match &node.op {
+                IrOp::JSConstant(ConstantValue::Int32(_))
+                | IrOp::ArithBitwise(_, _, _)
+                | IrOp::ArithShift(_, _, _)
+                | IrOp::ArithBitNot(_) => true,
+                IrOp::GetArrayLength { array_mode, .. } => array_mode.is_dense(),
+                IrOp::UInt32ToNumber(_) => should_check_overflow(node.arith_mode),
+                IrOp::ArithAdd(l, r) | IrOp::ArithSub(l, r) | IrOp::ArithMul(l, r) => {
+                    is_int32_edge(l.use_kind)
+                        && is_int32_edge(r.use_kind)
+                        && should_check_overflow(node.arith_mode)
+                }
+                IrOp::ArithDiv(l, r) => is_int32_edge(l.use_kind) && is_int32_edge(r.use_kind),
+                IrOp::ArithNegate(e) => {
+                    is_int32_edge(e.use_kind) && should_check_overflow(node.arith_mode)
+                }
+                IrOp::Identity(e) => is_int32_edge(e.use_kind),
+                _ => false,
+            };
+            if is_direct_int32 {
+                proven[nid.index()] = true;
+            }
+        }
+    }
+
+    // Optimistic fixed point for reachable Phis and untyped Identity chains:
+    // a Phi is proven Int32 iff it has >= 1 reachable incoming Upsilon and
+    // every incoming value is proven Int32 (including self-cyclic Int32 loops).
+    let mut candidate_phis = Vec::new();
+    let mut untyped_identities = Vec::new();
+    for blk in &graph.blocks {
+        if !blk.reachable {
+            continue;
+        }
+        for &nid in &blk.nodes {
+            let node = graph.node(nid);
+            if !node.alive {
+                continue;
+            }
+            match node.op {
+                IrOp::Phi { .. } if !phi_upsilons[nid.index()].is_empty() => {
+                    proven[nid.index()] = true;
+                    candidate_phis.push(nid);
+                }
+                IrOp::Identity(e) if !proven[nid.index()] => {
+                    untyped_identities.push((nid, e.node));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let max_iters = graph.budget.max_phase_iterations.max(1);
+    for _ in 0..max_iters {
+        let mut changed = false;
+        for &(id, src) in &untyped_identities {
+            let next = proven[src.index()];
+            if proven[id.index()] != next {
+                proven[id.index()] = next;
+                changed = true;
+            }
+        }
+        for &phi in &candidate_phis {
+            if !proven[phi.index()] {
+                continue;
+            }
+            if phi_upsilons[phi.index()]
+                .iter()
+                .any(|&src| !proven[src.index()])
+            {
+                proven[phi.index()] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    proven
+}
+
+fn unwrap_int32_property_key(graph: &SsaGraph, index_node: NodeId) -> Option<NodeId> {
+    let root = chase_identity_node(graph, index_node);
+    if let IrOp::ToPrimitive(super::graph::ConvKind::ToPropertyKey, inner) = graph.node(root).op
+        && is_int32_edge(inner.use_kind)
+    {
+        return Some(inner.node);
+    }
+    None
+}
+
+fn extract_loop_upper_bound(graph: &SsaGraph, term_op: &IrOp) -> Option<(NodeId, NodeId, BlockId)> {
+    let IrOp::Branch {
+        condition,
+        taken,
+        not_taken,
+    } = *term_op
+    else {
+        return None;
+    };
+    let cond_root = chase_identity_node(graph, condition.node);
+    match graph.node(cond_root).op {
+        IrOp::CompareRel(RelOp::Less, l, r) => Some((l.node, r.node, taken)),
+        IrOp::CompareRel(RelOp::Greater, l, r) => Some((r.node, l.node, taken)),
+        IrOp::CompareRel(RelOp::GreaterEq, l, r) => Some((l.node, r.node, not_taken)),
+        IrOp::CompareRel(RelOp::LessEq, l, r) => Some((r.node, l.node, not_taken)),
+        IrOp::LogicalNot(inner) => {
+            let inner_root = chase_identity_node(graph, inner.node);
+            match graph.node(inner_root).op {
+                IrOp::CompareRel(RelOp::Less, l, r) => Some((l.node, r.node, not_taken)),
+                IrOp::CompareRel(RelOp::Greater, l, r) => Some((r.node, l.node, not_taken)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn is_non_negative_step_induction_phi(graph: &SsaGraph, loop_index: usize, iv: NodeId) -> bool {
+    let loop_ref = graph.loops.loop_at(loop_index);
+    let iv_node = graph.node(iv);
+    if !iv_node.alive
+        || !matches!(iv_node.op, IrOp::Phi { .. })
+        || iv_node.block.index() != loop_ref.header
+    {
+        return false;
+    }
+
+    let mut outside_count = 0usize;
+    let mut inside_count = 0usize;
+    for blk in &graph.blocks {
+        if !blk.reachable {
+            continue;
+        }
+        let in_loop = loop_ref.contains(blk.id.index());
+        for &nid in &blk.nodes {
+            let node = graph.node(nid);
+            if !node.alive {
+                continue;
+            }
+            let IrOp::Upsilon { value, phi } = node.op else {
+                continue;
+            };
+            if phi != iv {
+                continue;
+            }
+            let val_root = chase_identity_node(graph, value.node);
+            if !in_loop {
+                match graph.node(val_root).op {
+                    IrOp::JSConstant(ConstantValue::Int32(init)) if init >= 0 => {
+                        outside_count += 1;
+                    }
+                    _ => return false,
+                }
+            } else {
+                let step_node = graph.node(val_root);
+                if !should_check_overflow(step_node.arith_mode) {
+                    return false;
+                }
+                let IrOp::ArithAdd(a, b) = step_node.op else {
+                    return false;
+                };
+                if !is_int32_edge(a.use_kind) || !is_int32_edge(b.use_kind) {
+                    return false;
+                }
+                let a_root = chase_identity_node(graph, a.node);
+                let b_root = chase_identity_node(graph, b.node);
+                let positive_step = if a_root == iv {
+                    matches!(
+                        graph.node(b_root).op,
+                        IrOp::JSConstant(ConstantValue::Int32(step)) if step > 0
+                    )
+                } else if b_root == iv {
+                    matches!(
+                        graph.node(a_root).op,
+                        IrOp::JSConstant(ConstantValue::Int32(step)) if step > 0
+                    )
+                } else {
+                    false
+                };
+                if !positive_step {
+                    return false;
+                }
+                inside_count += 1;
+            }
+        }
+    }
+    outside_count >= 1 && inside_count >= 1
+}
+
+/// Pass: Redundant type-check narrowing/elimination and counted-loop bounds
+/// check elimination (`DFGIntegerCheckCombiningPhase.cpp`).
+///
+/// 1. Proves SSA nodes that are unconditionally Int32 (including loop-carried
+///    Int32 Phis via optimistic fixed point);
+/// 2. Walks the dominator tree to narrow dominated `UseKind::Int32` edges to
+///    `UseKind::KnownInt32`, unwrap Int32 `ToPropertyKey` indices on dense
+///    array accesses, and remove redundant `IrOp::Check(Int32)` guards;
+/// 3. Eliminates `CheckInBounds(iv, len)` inside counted loops whose header
+///    proves `0 <= iv < len` for a non-negative monotonic checked-Int32
+///    induction variable `iv` and an unclobbered loop-invariant dense
+///    `GetArrayLength`.
+pub fn perform_redundant_check_elimination(
+    graph: &mut SsaGraph,
+) -> Result<CheckEliminationReport, PlanError> {
+    let mut report = CheckEliminationReport::default();
+    let n_blocks = graph.blocks.len();
+    if n_blocks == 0 {
+        return Ok(report);
+    }
+
+    // Step 1: Compute globally proven Int32 SSA nodes.
+    let proven_int32 = compute_proven_int32(graph);
+    let mut base_proven: BTreeSet<NodeId> = BTreeSet::new();
+    for (idx, &is_int32) in proven_int32.iter().enumerate() {
+        if is_int32 {
+            base_proven.insert(NodeId(idx as u32));
+        }
+    }
+
+    // Step 2: Dominator-tree preorder narrowing & redundant Check removal.
+    let mut order = Vec::with_capacity(n_blocks);
+    let mut stack = vec![0usize];
+    while let Some(b) = stack.pop() {
+        order.push(b);
+        for &kid in graph.dominators.idom_children(b).iter().rev() {
+            stack.push(kid);
+        }
+    }
+
+    let mut tail_checked: Vec<Option<BTreeSet<NodeId>>> = vec![None; n_blocks];
+    for &b_idx in &order {
+        if !graph.blocks[b_idx].reachable {
+            continue;
+        }
+        let mut checked = if b_idx == 0 {
+            base_proven.clone()
+        } else {
+            let idom = graph.dominators.idom(b_idx);
+            tail_checked[idom]
+                .clone()
+                .unwrap_or_else(|| base_proven.clone())
+        };
+
+        let block_nodes = graph.blocks[b_idx].nodes.clone();
+        for nid in block_nodes {
+            if !graph.node(nid).alive {
+                continue;
+            }
+
+            // Unwrap Int32 `ToPrimitive(ToPropertyKey, i)` on dense array ops
+            // so `CheckInBounds` / `GetByVal` / `PutByVal` consume `i` directly.
+            let unwrapped_index = match &graph.node(nid).op {
+                IrOp::CheckInBounds { index, .. } => unwrap_int32_property_key(graph, index.node),
+                IrOp::GetByVal {
+                    index, array_mode, ..
+                }
+                | IrOp::PutByVal {
+                    index, array_mode, ..
+                } if array_mode.is_dense() && array_mode.is_in_bounds() => {
+                    unwrap_int32_property_key(graph, index.node)
+                }
+                _ => None,
+            };
+            if let Some(inner) = unwrapped_index {
+                let uk = if checked.contains(&inner) {
+                    report.checks_narrowed += 1;
+                    UseKind::KnownInt32
+                } else {
+                    checked.insert(inner);
+                    UseKind::Int32
+                };
+                match &mut graph.node_mut(nid).op {
+                    IrOp::CheckInBounds { index, .. }
+                    | IrOp::GetByVal { index, .. }
+                    | IrOp::PutByVal { index, .. } => {
+                        *index = Edge::new(inner, uk);
+                    }
+                    _ => {}
+                }
+            }
+
+            // Eliminate redundant `Check(Int32)` when operand is already proven/checked.
+            if let IrOp::Check(edge) = graph.node(nid).op {
+                if is_int32_edge(edge.use_kind) && checked.contains(&edge.node) {
+                    graph.node_mut(nid).alive = false;
+                    report.checks_eliminated += 1;
+                    continue;
+                }
+                if edge.use_kind == UseKind::Int32 {
+                    checked.insert(edge.node);
+                }
+                continue;
+            }
+
+            // Narrow dominated `UseKind::Int32` edges to `UseKind::KnownInt32`.
+            graph.node_mut(nid).op.for_each_edge_mut(|edge| {
+                if edge.use_kind == UseKind::Int32 {
+                    if checked.contains(&edge.node) {
+                        edge.use_kind = UseKind::KnownInt32;
+                        report.checks_narrowed += 1;
+                    } else {
+                        checked.insert(edge.node);
+                    }
+                }
+            });
+        }
+
+        graph.blocks[b_idx]
+            .nodes
+            .retain(|&nid| graph.nodes[nid.index()].alive);
+        tail_checked[b_idx] = Some(checked);
+    }
+
+    // Step 3: Counted-loop induction-variable `CheckInBounds` elimination.
+    let n_loops = graph.loops.len();
+    if n_loops > 0 {
+        let mut loop_writes: Vec<ClobberSet> = vec![ClobberSet::pure(); n_loops];
+        for b_idx in 0..n_blocks {
+            if !graph.blocks[b_idx].reachable {
+                continue;
+            }
+            let mut loop_opt = graph.loops.innermost_loop_of(b_idx).map(|l| l.index);
+            if loop_opt.is_none() {
+                continue;
+            }
+            let mut block_clob = ClobberSet::pure();
+            for &nid in &graph.blocks[b_idx].nodes {
+                if graph.node(nid).alive {
+                    block_clob.merge(&clobberize(graph, nid));
+                }
+            }
+            while let Some(l_idx) = loop_opt {
+                loop_writes[l_idx].merge(&block_clob);
+                let outer = graph.loops.loop_at(l_idx).outer;
+                loop_opt = if outer == NO_LOOP { None } else { Some(outer) };
+            }
+        }
+
+        for (l_idx, writes) in loop_writes.iter().enumerate() {
+            if writes.writes_world()
+                || writes.writes_heap(super::heap::AbstractHeap::BUTTERFLY_PUBLIC_LENGTH)
+                || writes.writes_heap(super::heap::AbstractHeap::JSOBJECT_BUTTERFLY)
+                || writes.clobbers_indexing_type()
+            {
+                continue;
+            }
+            let header = graph.loops.loop_at(l_idx).header;
+            let Some(&term_id) = graph.blocks[header].nodes.last() else {
+                continue;
+            };
+            let term_op = graph.node(term_id).op.clone();
+            let Some((iv_raw, bound_raw, body_target)) = extract_loop_upper_bound(graph, &term_op)
+            else {
+                continue;
+            };
+            if !graph.loops.loop_at(l_idx).contains(body_target.index())
+                || graph.blocks[body_target.index()].predecessors.len() != 1
+            {
+                continue;
+            }
+
+            let iv = chase_identity_node(graph, iv_raw);
+            let bound = chase_identity_node(graph, bound_raw);
+            if !is_non_negative_step_induction_phi(graph, l_idx, iv) {
+                continue;
+            }
+
+            let bound_node = graph.node(bound);
+            let bound_block = bound_node.block.index();
+            let IrOp::GetArrayLength {
+                base: arr_base,
+                array_mode,
+            } = bound_node.op
+            else {
+                continue;
+            };
+            if !bound_node.alive
+                || !array_mode.is_dense()
+                || graph.loops.loop_at(l_idx).contains(bound_block)
+                || !graph.dominators.dominates(bound_block, header)
+            {
+                continue;
+            }
+            let arr_base_root = chase_identity_node(graph, arr_base.node);
+
+            let body_blocks: Vec<usize> = graph
+                .loops
+                .loop_at(l_idx)
+                .body()
+                .iter()
+                .copied()
+                .filter(|&b| {
+                    graph.blocks[b].reachable && graph.dominators.dominates(body_target.index(), b)
+                })
+                .collect();
+
+            for b_idx in body_blocks {
+                let mut removed_any = false;
+                let nodes = graph.blocks[b_idx].nodes.clone();
+                for nid in nodes {
+                    if !graph.node(nid).alive {
+                        continue;
+                    }
+                    let IrOp::CheckInBounds { index, length } = graph.node(nid).op else {
+                        continue;
+                    };
+                    if chase_identity_node(graph, index.node) != iv {
+                        continue;
+                    }
+                    let len_root = chase_identity_node(graph, length.node);
+                    let len_matches = len_root == bound
+                        || matches!(
+                            graph.node(len_root).op,
+                            IrOp::GetArrayLength { base, array_mode }
+                                if array_mode.is_dense()
+                                    && chase_identity_node(graph, base.node) == arr_base_root
+                        );
+                    if len_matches {
+                        graph.node_mut(nid).alive = false;
+                        report.bounds_checks_eliminated += 1;
+                        removed_any = true;
+                    }
+                }
+                if removed_any {
+                    graph.blocks[b_idx]
+                        .nodes
+                        .retain(|&nid| graph.nodes[nid.index()].alive);
+                }
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+struct LoopInductionInfo {
+    loop_index: usize,
+    iv: NodeId,
+    upper: Option<(NodeId, BlockId)>,
+}
+
+/// Pass: Numeric strength reduction and counted-loop range comparison folding
+/// (`DFGStrengthReductionPhase.cpp`).
+///
+/// Simplifies algebraic identities on proven `KnownInt32` operands (preserving
+/// exact Int32 overflow and negative-zero semantics), rewrites `x * 2` into
+/// `x + x`, folds reflexive `KnownInt32` comparisons (`x < x`, `x <= x`,
+/// `x === x`), and folds range-proven comparisons (`iv < 0`, `iv >= 0`,
+/// `iv < bound`, `iv >= bound`) for non-negative checked-Int32 loop induction
+/// variables so dead branches collapse in subsequent constant folding.
+pub fn perform_strength_reduction(graph: &mut SsaGraph) -> Result<usize, PlanError> {
+    let mut reduced = 0usize;
+    let n_blocks = graph.blocks.len();
+    if n_blocks == 0 {
+        return Ok(0);
+    }
+
+    // Collect non-negative checked-Int32 induction variables and optional upper
+    // bounds per natural loop: `(loop_idx, iv, Option<(bound, body_target)>)`.
+    let mut loop_ivs: Vec<LoopInductionInfo> = Vec::new();
+    for l_idx in 0..graph.loops.len() {
+        let header = graph.loops.loop_at(l_idx).header;
+        if !graph.blocks[header].reachable {
+            continue;
+        }
+        let bound_info = graph.blocks[header]
+            .nodes
+            .last()
+            .and_then(|&term_id| extract_loop_upper_bound(graph, &graph.node(term_id).op))
+            .and_then(|(iv_raw, bound_raw, body_target)| {
+                let l = graph.loops.loop_at(l_idx);
+                if !l.contains(body_target.index())
+                    || graph.blocks[body_target.index()].predecessors.len() != 1
+                {
+                    return None;
+                }
+                let iv = chase_identity_node(graph, iv_raw);
+                let bound = chase_identity_node(graph, bound_raw);
+                let bound_b = graph.node(bound).block.index();
+                if !graph.node(bound).alive
+                    || l.contains(bound_b)
+                    || !graph.dominators.dominates(bound_b, header)
+                {
+                    return None;
+                }
+                Some((iv, bound, body_target))
+            });
+
+        let header_phis: Vec<NodeId> = graph.blocks[header]
+            .nodes
+            .iter()
+            .copied()
+            .filter(|&nid| {
+                let n = graph.node(nid);
+                n.alive && matches!(n.op, IrOp::Phi { .. })
+            })
+            .collect();
+        for phi in header_phis {
+            if is_non_negative_step_induction_phi(graph, l_idx, phi) {
+                let upper = bound_info
+                    .filter(|&(iv, _, _)| iv == phi)
+                    .map(|(_, bound, body_target)| (bound, body_target));
+                loop_ivs.push(LoopInductionInfo {
+                    loop_index: l_idx,
+                    iv: phi,
+                    upper,
+                });
+            }
+        }
+    }
+
+    let const_i32 = |g: &SsaGraph, nid: NodeId| -> Option<i32> {
+        let root = chase_identity_node(g, nid);
+        match g.node(root).op {
+            IrOp::JSConstant(ConstantValue::Int32(v)) => Some(v),
+            _ => None,
+        }
+    };
+
+    for b_idx in 0..n_blocks {
+        if !graph.blocks[b_idx].reachable {
+            continue;
+        }
+        let nodes = graph.blocks[b_idx].nodes.clone();
+        for nid in nodes {
+            if !graph.node(nid).alive {
+                continue;
+            }
+            let op = graph.node(nid).op.clone();
+            let mode = graph.node(nid).arith_mode;
+            let flags = graph.node(nid).flags;
+
+            // 1. Algebraic identities and strength reductions on KnownInt32.
+            let replacement: Option<(IrOp, SpeculatedType, ArithMode, NodeEffects)> = match op {
+                IrOp::ArithAdd(l, r)
+                    if l.use_kind == UseKind::KnownInt32 && r.use_kind == UseKind::KnownInt32 =>
+                {
+                    if const_i32(graph, r.node) == Some(0) {
+                        Some((
+                            IrOp::Identity(Edge::untyped(l.node)),
+                            SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                            ArithMode::NotSet,
+                            NodeEffects::default(),
+                        ))
+                    } else if const_i32(graph, l.node) == Some(0) {
+                        Some((
+                            IrOp::Identity(Edge::untyped(r.node)),
+                            SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                            ArithMode::NotSet,
+                            NodeEffects::default(),
+                        ))
+                    } else {
+                        None
+                    }
+                }
+                IrOp::ArithSub(l, r)
+                    if l.use_kind == UseKind::KnownInt32 && r.use_kind == UseKind::KnownInt32 =>
+                {
+                    if const_i32(graph, r.node) == Some(0) {
+                        Some((
+                            IrOp::Identity(Edge::untyped(l.node)),
+                            SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                            ArithMode::NotSet,
+                            NodeEffects::default(),
+                        ))
+                    } else if chase_identity_node(graph, l.node)
+                        == chase_identity_node(graph, r.node)
+                    {
+                        Some((
+                            IrOp::JSConstant(ConstantValue::Int32(0)),
+                            SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                            ArithMode::NotSet,
+                            NodeEffects::default(),
+                        ))
+                    } else {
+                        None
+                    }
+                }
+                IrOp::ArithMul(l, r)
+                    if l.use_kind == UseKind::KnownInt32 && r.use_kind == UseKind::KnownInt32 =>
+                {
+                    let lc = const_i32(graph, l.node);
+                    let rc = const_i32(graph, r.node);
+                    if rc == Some(1) {
+                        Some((
+                            IrOp::Identity(Edge::untyped(l.node)),
+                            SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                            ArithMode::NotSet,
+                            NodeEffects::default(),
+                        ))
+                    } else if lc == Some(1) {
+                        Some((
+                            IrOp::Identity(Edge::untyped(r.node)),
+                            SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                            ArithMode::NotSet,
+                            NodeEffects::default(),
+                        ))
+                    } else if (rc == Some(0) || lc == Some(0))
+                        && (!should_check_negative_zero(mode)
+                            || flags.bytecode_can_ignore_negative_zero())
+                    {
+                        Some((
+                            IrOp::JSConstant(ConstantValue::Int32(0)),
+                            SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                            ArithMode::NotSet,
+                            NodeEffects::default(),
+                        ))
+                    } else if rc == Some(2)
+                        && matches!(
+                            mode,
+                            ArithMode::CheckOverflow
+                                | ArithMode::CheckOverflowAndNegativeZero
+                                | ArithMode::Unchecked
+                        )
+                    {
+                        let e = Edge::new(l.node, UseKind::KnownInt32);
+                        let add_mode = if should_check_overflow(mode) {
+                            ArithMode::CheckOverflow
+                        } else {
+                            ArithMode::Unchecked
+                        };
+                        Some((
+                            IrOp::ArithAdd(e, e),
+                            SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                            add_mode,
+                            graph.node(nid).effects,
+                        ))
+                    } else if lc == Some(2)
+                        && matches!(
+                            mode,
+                            ArithMode::CheckOverflow
+                                | ArithMode::CheckOverflowAndNegativeZero
+                                | ArithMode::Unchecked
+                        )
+                    {
+                        let e = Edge::new(r.node, UseKind::KnownInt32);
+                        let add_mode = if should_check_overflow(mode) {
+                            ArithMode::CheckOverflow
+                        } else {
+                            ArithMode::Unchecked
+                        };
+                        Some((
+                            IrOp::ArithAdd(e, e),
+                            SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                            add_mode,
+                            graph.node(nid).effects,
+                        ))
+                    } else {
+                        None
+                    }
+                }
+                IrOp::ArithBitwise(bit_op, l, r)
+                    if l.use_kind == UseKind::KnownInt32 && r.use_kind == UseKind::KnownInt32 =>
+                {
+                    let lc = const_i32(graph, l.node);
+                    let rc = const_i32(graph, r.node);
+                    let same =
+                        chase_identity_node(graph, l.node) == chase_identity_node(graph, r.node);
+                    match bit_op {
+                        BitOp::Or => {
+                            if rc == Some(0) || same {
+                                Some((
+                                    IrOp::Identity(Edge::untyped(l.node)),
+                                    SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                                    ArithMode::NotSet,
+                                    NodeEffects::default(),
+                                ))
+                            } else if lc == Some(0) {
+                                Some((
+                                    IrOp::Identity(Edge::untyped(r.node)),
+                                    SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                                    ArithMode::NotSet,
+                                    NodeEffects::default(),
+                                ))
+                            } else {
+                                None
+                            }
+                        }
+                        BitOp::Xor => {
+                            if same {
+                                Some((
+                                    IrOp::JSConstant(ConstantValue::Int32(0)),
+                                    SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                                    ArithMode::NotSet,
+                                    NodeEffects::default(),
+                                ))
+                            } else if rc == Some(0) {
+                                Some((
+                                    IrOp::Identity(Edge::untyped(l.node)),
+                                    SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                                    ArithMode::NotSet,
+                                    NodeEffects::default(),
+                                ))
+                            } else if lc == Some(0) {
+                                Some((
+                                    IrOp::Identity(Edge::untyped(r.node)),
+                                    SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                                    ArithMode::NotSet,
+                                    NodeEffects::default(),
+                                ))
+                            } else {
+                                None
+                            }
+                        }
+                        BitOp::And => {
+                            if lc == Some(0) || rc == Some(0) {
+                                Some((
+                                    IrOp::JSConstant(ConstantValue::Int32(0)),
+                                    SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                                    ArithMode::NotSet,
+                                    NodeEffects::default(),
+                                ))
+                            } else if rc == Some(-1) || same {
+                                Some((
+                                    IrOp::Identity(Edge::untyped(l.node)),
+                                    SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                                    ArithMode::NotSet,
+                                    NodeEffects::default(),
+                                ))
+                            } else if lc == Some(-1) {
+                                Some((
+                                    IrOp::Identity(Edge::untyped(r.node)),
+                                    SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                                    ArithMode::NotSet,
+                                    NodeEffects::default(),
+                                ))
+                            } else {
+                                None
+                            }
+                        }
+                    }
+                }
+                IrOp::ArithShift(ShiftOp::LShift | ShiftOp::RShift, l, r)
+                    if l.use_kind == UseKind::KnownInt32
+                        && r.use_kind == UseKind::KnownInt32
+                        && const_i32(graph, r.node) == Some(0) =>
+                {
+                    Some((
+                        IrOp::Identity(Edge::untyped(l.node)),
+                        SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+                        ArithMode::NotSet,
+                        NodeEffects::default(),
+                    ))
+                }
+                IrOp::CompareStrictEq(l, r) | IrOp::CompareEq(l, r)
+                    if l.use_kind == UseKind::KnownInt32
+                        && r.use_kind == UseKind::KnownInt32
+                        && chase_identity_node(graph, l.node)
+                            == chase_identity_node(graph, r.node) =>
+                {
+                    Some((
+                        IrOp::JSConstant(ConstantValue::Boolean(true)),
+                        SpeculatedType::from_bits(SpeculatedType::BOOLEAN),
+                        ArithMode::NotSet,
+                        NodeEffects::default(),
+                    ))
+                }
+                IrOp::CompareRel(rel_op, l, r)
+                    if l.use_kind == UseKind::KnownInt32 && r.use_kind == UseKind::KnownInt32 =>
+                {
+                    let l_root = chase_identity_node(graph, l.node);
+                    let r_root = chase_identity_node(graph, r.node);
+                    let lc = const_i32(graph, l_root);
+                    let rc = const_i32(graph, r_root);
+                    let folded_bool = if l_root == r_root {
+                        Some(matches!(rel_op, RelOp::LessEq | RelOp::GreaterEq))
+                    } else {
+                        // Range-proven comparisons for non-negative checked-Int32 induction variables.
+                        let mut proven = None;
+                        for info in &loop_ivs {
+                            let l_idx = info.loop_index;
+                            let iv = info.iv;
+                            let upper = info.upper;
+                            if !graph.loops.loop_at(l_idx).contains(b_idx) {
+                                continue;
+                            }
+                            // Throughout the loop, `iv >= 0`.
+                            if l_root == iv && rc.is_some_and(|c| c <= 0) {
+                                proven = match rel_op {
+                                    RelOp::Less => Some(false),
+                                    RelOp::GreaterEq => Some(true),
+                                    RelOp::LessEq if rc.is_some_and(|c| c < 0) => Some(false),
+                                    RelOp::Greater if rc.is_some_and(|c| c < 0) => Some(true),
+                                    _ => None,
+                                };
+                            } else if r_root == iv && lc.is_some_and(|c| c <= 0) {
+                                proven = match rel_op {
+                                    RelOp::Greater => Some(false),
+                                    RelOp::LessEq => Some(true),
+                                    RelOp::GreaterEq if lc.is_some_and(|c| c < 0) => Some(false),
+                                    RelOp::Less if lc.is_some_and(|c| c < 0) => Some(true),
+                                    _ => None,
+                                };
+                            }
+                            if proven.is_some() {
+                                break;
+                            }
+                            // In blocks dominated by `body_target`, `iv < bound`.
+                            if let Some((bound, body_target)) = upper
+                                && graph.dominators.dominates(body_target.index(), b_idx)
+                            {
+                                if l_root == iv && r_root == bound {
+                                    proven = match rel_op {
+                                        RelOp::Less | RelOp::LessEq => Some(true),
+                                        RelOp::Greater | RelOp::GreaterEq => Some(false),
+                                    };
+                                } else if l_root == bound && r_root == iv {
+                                    proven = match rel_op {
+                                        RelOp::Greater | RelOp::GreaterEq => Some(true),
+                                        RelOp::Less | RelOp::LessEq => Some(false),
+                                    };
+                                }
+                                if proven.is_some() {
+                                    break;
+                                }
+                            }
+                        }
+                        proven
+                    };
+                    folded_bool.map(|b| {
+                        (
+                            IrOp::JSConstant(ConstantValue::Boolean(b)),
+                            SpeculatedType::from_bits(SpeculatedType::BOOLEAN),
+                            ArithMode::NotSet,
+                            NodeEffects::default(),
+                        )
+                    })
+                }
+                _ => None,
+            };
+
+            if let Some((new_op, new_pred, new_mode, new_effects)) = replacement {
+                let n = graph.node_mut(nid);
+                n.op = new_op;
+                n.prediction = new_pred;
+                n.arith_mode = new_mode;
+                n.effects = new_effects;
+                reduced += 1;
+            }
+        }
+    }
+
+    Ok(reduced)
 }
 
 /// Insert a `JSConstant` node immediately before `target_node` inside `block`.

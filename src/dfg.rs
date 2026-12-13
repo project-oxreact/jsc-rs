@@ -110,8 +110,8 @@ pub use dominators::{
 pub use eval::{
     DEFAULT_EVAL_STEP_BUDGET, EvalOutcome, EvalTrace, EvalValue, MAX_EVAL_CALL_DEPTH, OsrExitEvent,
     evaluate_compiled_plan, evaluate_compiled_plan_with_heap, evaluate_ssa_graph,
-    evaluate_ssa_graph_from_block_with_registers, evaluate_ssa_graph_with_heap,
-    evaluate_ssa_graph_with_receiver_and_heap,
+    evaluate_ssa_graph_from_block_with_registers, evaluate_ssa_graph_with_exact_fuel,
+    evaluate_ssa_graph_with_heap, evaluate_ssa_graph_with_receiver_and_heap,
 };
 pub use eval_heap::{
     ArrId, CallableBody, EffectEvent, EvalHeap, HeapArray, HeapObject, NativeEffectKind, ObjId,
@@ -135,10 +135,10 @@ pub use incdec::{
     lower_stream_incdecs_with_budget, predict_inc_dec, unary_should_speculate_int32,
 };
 pub use ir::{
-    BlockId, ByteOffset, Edge, GraphBudget, IrBlock, IrBuildError, IrNode, IrOp, NodeEffects,
-    NodeId, NodeOrigin, SkipReason, SkippedSite, SsaBuildOutcome, SsaGraph, UseKind, VReg,
-    build_function_ssa_graph, build_script_ssa_graph, build_ssa_graph, build_ssa_graph_or_skip,
-    build_ssa_graph_with_budget, default_effects, initial_prediction,
+    BlockId, ByteOffset, Edge, GraphBudget, HoistedVRegDef, IrBlock, IrBuildError, IrNode, IrOp,
+    NodeEffects, NodeId, NodeOrigin, SkipReason, SkippedSite, SsaBuildOutcome, SsaGraph, UseKind,
+    VReg, build_function_ssa_graph, build_script_ssa_graph, build_ssa_graph,
+    build_ssa_graph_or_skip, build_ssa_graph_with_budget, default_effects, initial_prediction,
 };
 pub use lognot::predict_logical_not;
 pub use loops::{NO_LOOP, NaturalLoop, NaturalLoops};
@@ -160,10 +160,11 @@ pub use phis::{
     phi_inputs, plan_block_phi_inputs, plan_block_phis, plan_phis, plan_phis_live_in,
 };
 pub use plan::{
-    CseReport, DfgPlan, ExitKind, ExitProfile, FoldReport, PlanError, PlanReport,
-    inject_exit_profile, perform_backwards_propagation, perform_constant_folding,
-    perform_cse_and_guard_elimination, perform_dce, perform_fixup, perform_fixup_with_profiles,
-    perform_prediction_propagation,
+    CheckEliminationReport, CseReport, DfgPlan, ExitKind, ExitProfile, FoldReport, LicmReport,
+    PlanError, PlanReport, inject_exit_profile, perform_backwards_propagation,
+    perform_constant_folding, perform_cse_and_guard_elimination, perform_dce, perform_fixup,
+    perform_fixup_with_profiles, perform_licm, perform_prediction_propagation,
+    perform_redundant_check_elimination, perform_strength_reduction,
 };
 pub use pow::{
     DfgPowPlan, DfgPowSite, OP_POW, lower_block_pows, lower_function_pows, lower_pow_instruction,

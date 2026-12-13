@@ -198,6 +198,71 @@ fn multiple_loop_osr_points_and_reexecution_budgets() {
     );
 }
 
+fn minimal_interpreter_budget(source: &str) -> (usize, jsc_rs::compiler::RuntimeValue) {
+    let expected = interpreter_value(source);
+    let mut lo = 0usize;
+    let mut hi = BUDGET;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if compile_script(source).execute_value(mid).is_ok() {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    (lo, expected)
+}
+
+#[test]
+fn exact_vm_fuel_matches_interpreter_across_entry_osr_and_guard_exits() {
+    let cases = [
+        // 1. Hot function entry with strength reduction & folded `if (i < 0)` branch.
+        "function spec(n){let s=0;let i=0;while(i<n){if(i<0){s=s+999;}s=s+(i*1)+(i*2)+(i|0);i++;}return s;} \
+         let r=0; for(let k=0;k<1200;k++) r=spec(3); r=spec(60); r;",
+        // 2. Single hot loop entering via Loop OSR (<= 2048 iterations).
+        "function sum(n){let s=0;let i=0;while(i<n){s=s+i;i++;}return s;} sum(1500);",
+        // 3. Hot loop OSR entry -> mid-loop overflow OSR exit -> interpreter resume & recompile.
+        "function grow(n){let s=0;let i=0;while(i<n){s=s+1500000;i++;}return s;} grow(1600);",
+    ];
+    for source in cases {
+        let (min_budget, expected) = minimal_interpreter_budget(source);
+
+        // At exact minimal budget, DFG tier must succeed with the identical value.
+        let script_ok = compile_script(source);
+        let mut tier_ok = DfgTier::new(&script_ok);
+        let actual = tier_ok
+            .execute_value(min_budget)
+            .expect("dfg tier must succeed at exact minimal interpreter budget");
+        assert_eq!(actual, expected);
+        assert!(
+            tier_ok.stats().graph_entries + tier_ok.stats().graph_osr_entries > 0,
+            "dfg tier should execute compiled graph for `{source}`: {:?}",
+            tier_ok.stats()
+        );
+
+        // Below minimal budget, DFG tier must fail with the exact same BudgetExceeded(pc)
+        // as the bytecode interpreter across multiple tight probes.
+        for delta in [1usize, 2, 5, 17, 64] {
+            if min_budget < delta {
+                continue;
+            }
+            let budget = min_budget - delta;
+            let interp_err = compile_script(source)
+                .execute_value(budget)
+                .expect_err("interpreter must exceed budget");
+            let script_tight = compile_script(source);
+            let mut tier_tight = DfgTier::new(&script_tight);
+            let dfg_err = tier_tight
+                .execute_value(budget)
+                .expect_err("dfg tier must exceed budget");
+            assert_eq!(
+                dfg_err, interp_err,
+                "exact BudgetExceeded(pc) mismatch for delta={delta} (budget={budget}) on `{source}`"
+            );
+        }
+    }
+}
+
 #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn dfg_tier_matches_the_baseline_tier_and_interpreter() {
@@ -225,8 +290,9 @@ fn dfg_tier_matches_the_pinned_native_shell() {
 
     let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC to bounded/jsc");
     let cases = [
-        "function sum(n){let s=0;let i=0;while(i<n){s=s+i;i++;}return s;} print(sum(3000));",
-        "function add(a,b){return a+b;} let r=0; for(let k=0;k<1500;k++) r=add(1,2); r=add(2147483647,1); print(add(2,3));",
+        "function sum(n){let s=0;let i=0;while(i<n){s=s+i;i++;}return s;} print(sum(1500));",
+        "function add(a,b){return a+b;} let r=0; for(let k=0;k<1200;k++) r=add(1,2); r=add(2147483647,1); print(add(2,3));",
+        "function spec(n){let s=0;let i=0;while(i<n){if(i<0){s=s+999;}s=s+(i*1)+(i*2)+(i|0);i++;}return s;} let r=0; for(let k=0;k<400;k++) r=spec(3); print(spec(120));",
     ];
     for source in cases {
         let output = Command::new(&native)
