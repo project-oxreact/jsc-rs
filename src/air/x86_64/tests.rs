@@ -182,6 +182,14 @@ fn att_mnemonic(width: GprWidth) -> &'static str {
     }
 }
 
+fn att_mem_disp(disp: i32) -> String {
+    if disp == 0 {
+        String::new()
+    } else {
+        disp.to_string()
+    }
+}
+
 fn att_instruction(inst: GprInst) -> Option<String> {
     let line = match inst {
         GprInst::Label(label) => format!(".L{}:", label.0),
@@ -249,6 +257,24 @@ fn att_instruction(inst: GprInst) -> Option<String> {
             format!("pushq %rbp\nmovq %rsp, %rbp\nsubq ${frame_size}, %rsp")
         }
         GprInst::FrameLeave => "movq %rbp, %rsp\npopq %rbp".to_string(),
+        GprInst::Call(target) => match target {
+            CallTarget::Reg(register) => format!("call *{}", att_gp(register)),
+            CallTarget::Addr { base, disp } => {
+                format!("call *{}({})", att_mem_disp(disp), att_gp(base))
+            }
+            CallTarget::Index {
+                base,
+                index,
+                scale,
+                disp,
+            } => format!(
+                "call *{}({},{},{})",
+                att_mem_disp(disp),
+                att_gp(base),
+                att_gp(index),
+                scale
+            ),
+        },
         // The Air contract is a `rel32` branch, while the assembler picks the
         // shortest form for a nearby local label. Spell out the long opcode
         // and let the assembler compute the displacement, so the fixture still
@@ -440,6 +466,31 @@ fn fixture_program() -> Vec<GprInst> {
         },
         GprInst::FrameEnter { frame_size: 32 },
         GprInst::FrameLeave,
+        GprInst::Call(CallTarget::Reg(Gpr::R11)),
+        GprInst::Call(CallTarget::Addr {
+            base: Gpr::Rax,
+            disp: 8,
+        }),
+        GprInst::Call(CallTarget::Addr {
+            base: Gpr::R12,
+            disp: 0,
+        }),
+        GprInst::Call(CallTarget::Addr {
+            base: Gpr::Rbp,
+            disp: 0,
+        }),
+        GprInst::Call(CallTarget::Index {
+            base: Gpr::Rax,
+            index: Gpr::Rcx,
+            scale: 4,
+            disp: 4,
+        }),
+        GprInst::Call(CallTarget::Index {
+            base: Gpr::R13,
+            index: Gpr::R14,
+            scale: 8,
+            disp: -8,
+        }),
         GprInst::Label(Label(0)),
         GprInst::Add {
             width: GprWidth::W64,
@@ -567,4 +618,145 @@ fn frame_plan_accesses_become_spill_loads_and_reloads() {
         }
     );
     assert_eq!(stack_address(&plan, 2), Err(GprError::MissingAccess(2)));
+}
+
+#[test]
+fn call_targets_encode_register_memory_and_index_forms() {
+    let program = [
+        GprInst::Call(CallTarget::Reg(Gpr::R11)),
+        GprInst::Call(CallTarget::Addr {
+            base: Gpr::Rax,
+            disp: 8,
+        }),
+        GprInst::Call(CallTarget::Addr {
+            base: Gpr::R12,
+            disp: 0,
+        }),
+        GprInst::Call(CallTarget::Addr {
+            base: Gpr::Rbp,
+            disp: 0,
+        }),
+        GprInst::Call(CallTarget::Index {
+            base: Gpr::Rax,
+            index: Gpr::Rcx,
+            scale: 4,
+            disp: 4,
+        }),
+        GprInst::Call(CallTarget::Index {
+            base: Gpr::R13,
+            index: Gpr::R14,
+            scale: 8,
+            disp: -8,
+        }),
+    ];
+    let encoded = encode_gpr(&program).unwrap();
+    assert_eq!(
+        encoded.bytes,
+        vec![
+            0x41, 0xff, 0xd3, // call r11
+            0xff, 0x50, 0x08, // call [rax+8]
+            0x41, 0xff, 0x14, 0x24, // call [r12]
+            0xff, 0x55, 0x00, // call [rbp]
+            0xff, 0x54, 0x88, 0x04, // call [rax+rcx*4+4]
+            0x43, 0xff, 0x54, 0xf5, 0xf8, // call [r13+r14*8-8]
+        ]
+    );
+    assert_eq!(
+        encode_gpr(&[GprInst::Call(CallTarget::Index {
+            base: Gpr::Rax,
+            index: Gpr::Rsp,
+            scale: 1,
+            disp: 0,
+        })]),
+        Err(GprError::CallAddress(AddressError::IndexRegister))
+    );
+    assert_eq!(
+        encode_gpr(&[GprInst::Call(CallTarget::Index {
+            base: Gpr::Rax,
+            index: Gpr::Rcx,
+            scale: 3,
+            disp: 0,
+        })]),
+        Err(GprError::CallAddress(AddressError::Scale { scale: 3 }))
+    );
+}
+
+#[test]
+fn placed_callees_become_call_instructions_or_explicit_refusals() {
+    use crate::air::{CCallee, Tmp};
+    let register = CCallee::Tmp {
+        tmp: Tmp::gp(11),
+        width: 8,
+    };
+    assert_eq!(
+        call_inst(register),
+        Ok(GprInst::Call(CallTarget::Reg(Gpr::R11)))
+    );
+    assert_eq!(
+        call_inst(CCallee::Addr {
+            base: Tmp::gp(7),
+            offset: -16,
+        }),
+        Ok(GprInst::Call(CallTarget::Addr {
+            base: Gpr::Rdi,
+            disp: -16,
+        }))
+    );
+    assert_eq!(
+        call_inst(CCallee::Index {
+            base: Tmp::gp(8),
+            index: Tmp::gp(9),
+            scale: 4,
+            offset: 8,
+        }),
+        Ok(GprInst::Call(CallTarget::Index {
+            base: Gpr::R8,
+            index: Gpr::R9,
+            scale: 4,
+            disp: 8,
+        }))
+    );
+    assert_eq!(
+        call_inst(CCallee::BigImm { value: 1 }),
+        Err(GprError::Unsupported("callee form"))
+    );
+    assert_eq!(
+        call_inst(CCallee::Tmp {
+            tmp: Tmp::fp(0),
+            width: 8,
+        }),
+        Err(GprError::Unsupported("callee bank"))
+    );
+    assert_eq!(
+        call_inst(CCallee::Tmp {
+            tmp: Tmp::gp(0),
+            width: 4,
+        }),
+        Err(GprError::Unsupported("callee width"))
+    );
+    assert_eq!(
+        call_inst(CCallee::Index {
+            base: Tmp::gp(0),
+            index: Tmp::gp(4),
+            scale: 1,
+            offset: 0,
+        }),
+        Err(GprError::CallAddress(AddressError::IndexRegister))
+    );
+    assert_eq!(
+        call_inst(CCallee::Index {
+            base: Tmp::gp(0),
+            index: Tmp::gp(1),
+            scale: 3,
+            offset: 0,
+        }),
+        Err(GprError::CallAddress(AddressError::Scale { scale: 3 }))
+    );
+    assert_eq!(
+        call_inst(CCallee::Addr {
+            base: Tmp::gp(0),
+            offset: i64::from(i32::MAX) + 1,
+        }),
+        Err(GprError::ImmediateOutOfRange)
+    );
 }

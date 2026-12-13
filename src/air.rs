@@ -172,8 +172,8 @@ pub use spill_plan::{
 pub use verify::{AllocationFault, verify_allocation};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use x86_64::{
-    EncodedGpr, GprError, GprInst, GprOperand, GprWidth, Label, encode_gpr, frame_code,
-    frame_enter, frame_leave, gpr_from_index, stack_address, stack_load, stack_store,
+    CallTarget, EncodedGpr, GprError, GprInst, GprOperand, GprWidth, Label, call_inst, encode_gpr,
+    frame_code, frame_enter, frame_leave, gpr_from_index, stack_address, stack_load, stack_store,
 };
 
 use std::collections::BTreeSet;

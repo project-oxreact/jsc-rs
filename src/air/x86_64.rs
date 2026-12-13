@@ -15,8 +15,8 @@
 //! byte for byte; `rel32` branches are written with explicit long opcodes in
 //! that listing because the assembler otherwise shortens a nearby label.
 
-use crate::air::{AddressBase, FramePlan, StackAddress};
-use crate::baseline::x86_64::{Condition, Gpr, X86_64Encoder, patch_rel32};
+use crate::air::{AddressBase, Bank, CCallee, FramePlan, StackAddress};
+use crate::baseline::x86_64::{AddressError, Condition, Gpr, X86_64Encoder, patch_rel32};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +32,23 @@ pub struct Label(pub u32);
 pub enum GprOperand {
     Reg(Gpr),
     Imm(i64),
+}
+
+/// Where an ABI call transfers control. The displacement is a signed 32-bit
+/// address displacement, not a call site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallTarget {
+    Reg(Gpr),
+    Addr {
+        base: Gpr,
+        disp: i32,
+    },
+    Index {
+        base: Gpr,
+        index: Gpr,
+        scale: u8,
+        disp: i32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +97,7 @@ pub enum GprInst {
     },
     /// `mov rsp, rbp; pop rbp`. A `ret` is a separate instruction.
     FrameLeave,
+    Call(CallTarget),
     Branch {
         condition: Condition,
         target: Label,
@@ -110,6 +128,8 @@ pub enum GprError {
     FrameOutOfRange(u32),
     /// A frame plan access index is outside `FramePlan::accesses`.
     MissingAccess(usize),
+    /// A base-index call target is not a legal x86-64 address.
+    CallAddress(AddressError),
 }
 
 struct Fixup {
@@ -219,6 +239,18 @@ pub fn encode_gpr(program: &[GprInst]) -> Result<EncodedGpr, GprError> {
                 encoder.movq_rr(Gpr::Rbp, Gpr::Rsp);
                 encoder.pop_r(Gpr::Rbp);
             }
+            GprInst::Call(target) => match target {
+                CallTarget::Reg(register) => encoder.call_r(register),
+                CallTarget::Addr { base, disp } => encoder.call_m(disp, base),
+                CallTarget::Index {
+                    base,
+                    index,
+                    scale,
+                    disp,
+                } => encoder
+                    .call_m_index(disp, base, index, scale)
+                    .map_err(GprError::CallAddress)?,
+            },
             GprInst::Branch { condition, target } => {
                 let site = encoder.jcc_rel32_cond(condition);
                 fixups.push(Fixup {
@@ -325,6 +357,54 @@ pub fn stack_store(width: GprWidth, src: Gpr, address: StackAddress) -> GprInst 
 const fn address_base(address: StackAddress) -> Gpr {
     match address.base {
         AddressBase::FramePointer | AddressBase::ExtendedFramePointer => Gpr::Rbp,
+    }
+}
+
+/// An ABI call from a placed `CCallee`. Only a GP register, a base plus a
+/// signed 32-bit displacement, and a legal base-index address are accepted;
+/// immediate, big-immediate, and base-less address forms are refused because
+/// they need materialization this phase does not emit.
+#[must_use = "callee errors are returned, not logged"]
+pub fn call_inst(callee: CCallee) -> Result<GprInst, GprError> {
+    let register = |tmp: crate::air::Tmp| {
+        if tmp.bank != Bank::Gp {
+            return Err(GprError::Unsupported("callee bank"));
+        }
+        gpr_from_index(tmp.index)
+    };
+    match callee {
+        CCallee::Tmp { tmp, width: 8 } => Ok(GprInst::Call(CallTarget::Reg(register(tmp)?))),
+        CCallee::Tmp { .. } => Err(GprError::Unsupported("callee width")),
+        CCallee::Addr { base, offset } => {
+            let base = register(base)?;
+            let disp = i32::try_from(offset).map_err(|_| GprError::ImmediateOutOfRange)?;
+            Ok(GprInst::Call(CallTarget::Addr { base, disp }))
+        }
+        CCallee::Index {
+            base,
+            index,
+            scale,
+            offset,
+        } => {
+            let base = register(base)?;
+            let index = register(index)?;
+            if index == Gpr::Rsp {
+                return Err(GprError::CallAddress(AddressError::IndexRegister));
+            }
+            if !matches!(scale, 1 | 2 | 4 | 8) {
+                return Err(GprError::CallAddress(AddressError::Scale { scale }));
+            }
+            let disp = i32::try_from(offset).map_err(|_| GprError::ImmediateOutOfRange)?;
+            Ok(GprInst::Call(CallTarget::Index {
+                base,
+                index,
+                scale,
+                disp,
+            }))
+        }
+        CCallee::BigImm { .. } | CCallee::Imm | CCallee::Address => {
+            Err(GprError::Unsupported("callee form"))
+        }
     }
 }
 

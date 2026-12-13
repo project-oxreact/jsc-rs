@@ -95,6 +95,7 @@ const OP_GROUP2_EV_CL: u8 = 0xd3;
 const OP_JMP_REL32: u8 = 0xe9;
 const OP_GROUP3_EV: u8 = 0xf7;
 const OP_GROUP5_EV: u8 = 0xff;
+const GROUP5_OP_CALLN: u8 = 2;
 
 const OP2_CVTSI2SD_VSD_ED: u8 = 0x2a;
 const OP2_CVTTSD2SI_GD_WSD: u8 = 0x2c;
@@ -522,6 +523,28 @@ impl fmt::Display for EncodeError {
 
 impl std::error::Error for EncodeError {}
 
+/// Why a base-index address cannot be encoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddressError {
+    /// x86 SIB scales are 1, 2, 4, and 8.
+    Scale { scale: u8 },
+    /// The SIB index field would mean "no index" for rsp.
+    IndexRegister,
+}
+
+impl fmt::Display for AddressError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Scale { scale } => {
+                write!(f, "SIB scale {scale} is not 1, 2, 4, or 8")
+            }
+            Self::IndexRegister => write!(f, "rsp cannot be a SIB index register"),
+        }
+    }
+}
+
+impl std::error::Error for AddressError {}
+
 /// Errors returned while patching a `rel32` slow-exit displacement in an [`EncodedFastPath`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkError {
@@ -815,8 +838,58 @@ impl X86_64Encoder {
         self.one_byte_op64_mr(OP_MOV_EV_GV, src.code(), base, disp);
     }
 
-    /// Emit `movl [base + disp], dst` (`OP_MOV_GvEv = 0x8b`, zero-extends
-    /// bits 32..63, `X86Assembler::movl_mr`).
+    /// Emit `call dst` (`OP_GROUP5_Ev /2`, `X86Assembler::call_r`). REX.W is
+    /// not set; only r8..r15 need a REX prefix.
+    pub fn call_r(&mut self, dst: Gpr) {
+        if dst.code() >= 8 {
+            self.emit_rex(false, 0, dst);
+        }
+        self.bytes.push(OP_GROUP5_EV);
+        self.bytes
+            .push(MOD_RM_REGISTER | (GROUP5_OP_CALLN << 3) | dst.low3());
+    }
+
+    /// Emit `call [base + disp]` (`OP_GROUP5_Ev /2`, `X86Assembler::call_m`).
+    pub fn call_m(&mut self, disp: i32, base: Gpr) {
+        if base.code() >= 8 {
+            self.emit_rex(false, 0, base);
+        }
+        self.bytes.push(OP_GROUP5_EV);
+        self.memory_mod_rm(GROUP5_OP_CALLN, base, disp);
+    }
+
+    /// Emit `call [base + index * scale + disp]` (`OP_GROUP5_Ev /2`). `scale`
+    /// is the multiplier 1, 2, 4, or 8. The index cannot be rsp, where the SIB
+    /// index field would mean "no index".
+    pub fn call_m_index(
+        &mut self,
+        disp: i32,
+        base: Gpr,
+        index: Gpr,
+        scale: u8,
+    ) -> Result<(), AddressError> {
+        let scale = match scale {
+            1 => 0,
+            2 => 1,
+            4 => 2,
+            8 => 3,
+            _ => return Err(AddressError::Scale { scale }),
+        };
+        if index == Gpr::Rsp {
+            return Err(AddressError::IndexRegister);
+        }
+        if base.code() >= 8 || index.code() >= 8 {
+            let rex = PRE_REX | ((index.rex_bit()) << 1) | base.rex_bit();
+            self.bytes.push(rex);
+        }
+        self.bytes.push(OP_GROUP5_EV);
+        self.memory_mod_rm_index(GROUP5_OP_CALLN, base, disp);
+        self.bytes
+            .push((scale << 6) | (index.low3() << 3) | base.low3());
+        self.memory_disp(disp, base);
+        Ok(())
+    }
+
     pub fn movl_mr(&mut self, disp: i32, base: Gpr, dst: Gpr) {
         self.one_byte_op32_mr(OP_MOV_GV_EV, dst.code(), base, disp);
     }
@@ -1501,6 +1574,30 @@ impl X86_64Encoder {
         }
         self.bytes.push(opcode);
         self.memory_mod_rm(reg_field, base, disp);
+    }
+
+    fn memory_mod_rm_index(&mut self, reg_field: u8, base: Gpr, disp: i32) {
+        let mod_bits = if disp == 0 && !matches!(base, Gpr::Rbp | Gpr::R13) {
+            MOD_RM_MEMORY_NO_DISP
+        } else if i8::try_from(disp).is_ok() {
+            MOD_RM_MEMORY_DISP8
+        } else {
+            MOD_RM_MEMORY_DISP32
+        };
+        self.bytes
+            .push(mod_bits | ((reg_field & 0b111) << 3) | 0b100);
+    }
+
+    fn memory_disp(&mut self, disp: i32, base: Gpr) {
+        if disp == 0 {
+            if matches!(base, Gpr::Rbp | Gpr::R13) {
+                self.bytes.push(0);
+            }
+        } else if let Ok(d8) = i8::try_from(disp) {
+            self.bytes.push(d8 as u8);
+        } else {
+            self.bytes.extend_from_slice(&disp.to_le_bytes());
+        }
     }
 
     fn memory_mod_rm(&mut self, reg_field: u8, base: Gpr, disp: i32) {
