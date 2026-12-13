@@ -76,8 +76,13 @@
 //! register of a base-index callee that an argument move would replace is
 //! copied to a fresh temporary first, including when no scratch remains
 //! and a stack argument reuses that register. The scale and the
-//! displacement stay on the callee. This does not emit code or allocate
-//! executable memory.
+//! displacement stay on the callee. Lowering does not emit code.
+//! [`encode_c_call`] writes only the x86-64 `call` (`FF /2`) for a
+//! hardware GP register, a base plus a displacement, or a base-index
+//! address. It returns those bytes and does not allocate executable
+//! memory. A big immediate, a register that is not a hardware GP, and a
+//! displacement that does not fit are rejected. `CCallSpecial::generate`
+//! does not emit an index callee; the bytes still record that instruction.
 //!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
@@ -125,10 +130,10 @@ pub use ccall::{
     CCALL_CLOBBERS_FP, CCALL_CLOBBERS_GP, CCALL_ROLE_WIDTH, CCALL_SCRATCH_GPR, CCallArg,
     CCallArguments, CCallError, CCallInst, CCallLowering, CCallMove, CCallMoves, CCallOperand,
     CCallPlan, CCallResults, CCallSource, CCallee, CPlace, CRegOperand, CReturn, CValue,
-    CallingConvention, FP_ARGUMENT_REGISTERS, GP_ARGUMENT_REGISTERS, ImmForm, IndexFormError,
-    MAX_C_ARGUMENTS, RETURN_FPR, RETURN_GPR, RETURN_GPR2, SCALAR_CALLER_SAVES_FP,
+    CallingConvention, EncodeFault, FP_ARGUMENT_REGISTERS, GP_ARGUMENT_REGISTERS, ImmForm,
+    IndexFormError, MAX_C_ARGUMENTS, RETURN_FPR, RETURN_GPR, RETURN_GPR2, SCALAR_CALLER_SAVES_FP,
     SCALAR_CALLER_SAVES_GP, build_c_call, c_call_result, call_arg_accesses, check_c_call,
-    lower_c_call, marshal_c_call, place_c_call,
+    encode_c_call, lower_c_call, marshal_c_call, place_c_call,
 };
 pub use color::{ColorError, ColorOptions, Coloring, MAX_PALETTE, MAX_PRECOLORED, color};
 pub use frame::{

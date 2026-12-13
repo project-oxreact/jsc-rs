@@ -27,9 +27,14 @@
 // a register only),
 // assembler/AbstractMacroAssembler.h (a base-index address is a base,
 // an index, a scale of 1, 2, 4, or 8, and a signed 32-bit displacement;
-// x86 requires no extend), and
+// x86 requires no extend),
 // assembler/X86Assembler.h (the index cannot be rsp; r12 remains a valid
-// index).
+// index; `call` through a register or an address is `FF /2`, and a
+// base-index memory operand uses the same ModRM and SIB formatter as
+// `jmp_m`), and
+// assembler/MacroAssemblerX86_64.h (`call` of a register and `call_m` of
+// an address; a base-index jump passes the scale log to `jmp_m`, and an
+// index call uses that addressing because `generate` does not emit one).
 // See air/WEBKIT-LICENSES for the original notices and terms.
 // Original jsc-rs contributions are BSD-3-Clause (see LICENSE).
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
@@ -85,6 +90,16 @@
 //! one copy covers both. The call uses the copies. A source that is
 //! already that register is not copied. Result moves stay in result
 //! order unless a destination is a hardware register. Nothing is emitted.
+//!
+//! [`encode_c_call`] writes the call instruction for a checked patch whose
+//! callee is a hardware GP register, a base plus a displacement, or a
+//! base-index address. The bytes are `FF /2`. The index scale is the
+//! multiplier, and the SIB byte stores its log. REX.W is not set. A big
+//! immediate, a virtual register, and an address displacement outside a
+//! signed 32-bit offset are rejected. `CCallSpecial::generate` does not
+//! emit an index callee; the bytes record that instruction and are not
+//! placed in executable memory. Argument moves and result moves stay on
+//! the lowering and are not encoded.
 //!
 //! An integer argument may be an immediate. A value that fits in a signed
 //! 32-bit immediate uses that form: `Move` sign-extends it and `Move32`
@@ -262,7 +277,9 @@ pub struct CCallMoves {
 /// `CCallSpecial::isValid` rejects. `Address` has no base temporary, so it
 /// is rejected instead of dropping one. `CCallSpecial::isValid` also
 /// rejects an index; [`CCallee::Index`] still records one so both registers
-/// stay live. The address displacement is recorded and is not emitted.
+/// stay live. Lowering records the address. [`encode_c_call`] writes the
+/// call for a hardware register or a direct memory form and does not
+/// allocate executable memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CCallee {
     Tmp {
@@ -343,7 +360,7 @@ impl CCallInst {
     ///
     /// The callee is a [`Role::Use`](super::Role::Use). rax, rdx, and xmm0
     /// are [`Role::Def`](super::Role::Def)s. Each register argument is a
-    /// use. This does not emit a call.
+    /// use. [`encode_c_call`] writes the call bytes; this only lists roles.
     #[must_use = "c-call operand errors are returned, not logged"]
     pub fn inst(&self) -> Result<Inst, CCallError> {
         check_c_call(self)?;
@@ -453,6 +470,8 @@ pub enum CCallError {
         index: usize,
         value: i64,
     },
+    /// The checked call cannot be encoded as an x86-64 `call` instruction.
+    Encoding(EncodeFault),
 }
 
 impl std::fmt::Display for CCallError {
@@ -537,6 +556,7 @@ impl std::fmt::Display for CCallError {
                 "argument {index} immediate {value} does not fit in a signed 32-bit immediate"
             ),
             Self::IndexForm(fault) => write!(f, "{fault}"),
+            Self::Encoding(fault) => write!(f, "{fault}"),
         }
     }
 }
@@ -577,6 +597,39 @@ impl std::fmt::Display for IndexFormError {
             Self::Displacement { offset } => write!(
                 f,
                 "c-call base-index displacement {offset} does not fit in a signed 32-bit offset"
+            ),
+        }
+    }
+}
+
+/// Why a checked c-call cannot be encoded as an x86-64 `call`.
+///
+/// [`check_c_call`] still reports a bare immediate, an address with no
+/// base, and an illegal index form. This fault is only the encoding step:
+/// a big immediate would need a scratch move, a register is not one of the
+/// 16 hardware GP registers, or an address displacement does not fit in a
+/// signed 32-bit offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EncodeFault {
+    /// A big immediate is not a `call` operand. Encoding it would move the
+    /// value into a scratch and then call that register.
+    Form,
+    /// The register is not a hardware GP register.
+    Register { tmp: Tmp },
+    /// An address displacement does not fit in a signed 32-bit offset.
+    Displacement { offset: i64 },
+}
+
+impl std::fmt::Display for EncodeFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Form => write!(f, "a c-call big immediate is not encoded as a call"),
+            Self::Register { tmp } => {
+                write!(f, "c-call encoding register {tmp} is not a hardware gp")
+            }
+            Self::Displacement { offset } => write!(
+                f,
+                "c-call encoding displacement {offset} does not fit in a signed 32-bit offset"
             ),
         }
     }
@@ -1946,4 +1999,196 @@ fn check_caller_saves() -> Result<(), CCallError> {
         }
     }
     Ok(())
+}
+
+/// `X86Assembler::OP_GROUP5_Ev`. Group 5 holds `call` and `jmp` through r/m.
+const OP_GROUP5_EV: u8 = 0xFF;
+/// `X86Assembler::GROUP5_OP_CALLN`. The `/2` extension of `call r/m`.
+const GROUP5_OP_CALLN: u8 = 2;
+/// `X86Assembler::PRE_REX`. REX.W stays clear: this call is not a 64-bit ALU op.
+const PRE_REX: u8 = 0x40;
+/// `ModRmMemoryNoDisp`.
+const MODRM_NO_DISP: u8 = 0;
+/// `ModRmMemoryDisp8`.
+const MODRM_DISP8: u8 = 1 << 6;
+/// `ModRmMemoryDisp32`.
+const MODRM_DISP32: u8 = 2 << 6;
+/// `ModRmRegister`.
+const MODRM_REGISTER: u8 = 3 << 6;
+/// `hasSib2`. r12, like rsp, cannot sit in the ModRM rm field.
+const HAS_SIB_HIGH: u8 = 12;
+/// `noBase2`. r13, like rbp, uses a displacement even when the offset is 0.
+const NO_BASE_HIGH: u8 = 13;
+/// ModRM rm value that selects a SIB byte. It is rsp (`STACK_POINTER`), also `noIndex`.
+const SIB_RM: u8 = STACK_POINTER as u8;
+
+/// Encode the x86-64 indirect `call` of one checked scalar c-call.
+///
+/// The result is the `FF /2` instruction for a hardware GP callee, a
+/// base-plus-displacement callee, or a base-index callee. The scale on
+/// [`CCallee::Index`] is the multiplier 1, 2, 4, or 8; the SIB byte stores
+/// its log, the same value `farJump` passes for a base-index jump. REX.W
+/// is not set. A big immediate is rejected because encoding it would move
+/// the immediate into a scratch and then call that register. A virtual or
+/// non-GP register is rejected. An address displacement outside a signed
+/// 32-bit offset is rejected. [`check_c_call`] still rejects a bare
+/// immediate, an address with no base, and an illegal index form before
+/// any byte is written. `CCallSpecial::generate` does not emit an index
+/// callee; these bytes record that instruction only. Nothing is placed in
+/// executable memory, and argument or result moves are not encoded.
+///
+/// ```
+/// use jsc_rs::air::{
+///     CCallee, CReturn, CValue, CallingConvention, Tmp, build_c_call, encode_c_call,
+///     place_c_call,
+/// };
+/// let plan = place_c_call(
+///     CallingConvention::LinuxX64SysV,
+///     &[],
+///     CReturn::Value(CValue::Void),
+/// )?;
+/// let inst = build_c_call(&plan, CCallee::tmp(Tmp::gp(0)))?;
+/// assert_eq!(encode_c_call(&inst)?, vec![0xFF, 0xD0]);
+/// # Ok::<(), jsc_rs::air::CCallError>(())
+/// ```
+#[must_use = "c-call encoding errors are returned, not logged"]
+pub fn encode_c_call(inst: &CCallInst) -> Result<Vec<u8>, CCallError> {
+    check_c_call(inst)?;
+    let Some(CCallOperand::Callee(callee)) = inst.operands.get(1).copied() else {
+        return Err(CCallError::Callee);
+    };
+    match callee {
+        CCallee::Tmp { tmp, .. } => Ok(encode_call_reg(hardware_gp(tmp)?)),
+        CCallee::Addr { base, offset } => {
+            let base = hardware_gp(base)?;
+            let Ok(offset) = i32::try_from(offset) else {
+                return Err(CCallError::Encoding(EncodeFault::Displacement { offset }));
+            };
+            Ok(encode_call_addr(base, offset))
+        }
+        CCallee::Index {
+            base,
+            index,
+            scale,
+            offset,
+        } => {
+            let base = hardware_gp(base)?;
+            let index = hardware_gp(index)?;
+            let scale = sib_scale(scale)?;
+            let Ok(offset) = i32::try_from(offset) else {
+                return Err(CCallError::IndexForm(IndexFormError::Displacement {
+                    offset,
+                }));
+            };
+            Ok(encode_call_index(base, index, scale, offset))
+        }
+        CCallee::BigImm { .. } => Err(CCallError::Encoding(EncodeFault::Form)),
+        CCallee::Imm | CCallee::Address => Err(CCallError::Callee),
+    }
+}
+
+fn hardware_gp(tmp: Tmp) -> Result<u8, CCallError> {
+    match u8::try_from(tmp.index) {
+        Ok(reg) if tmp.bank == Bank::Gp && u32::from(reg) < GP_REGISTER_COUNT => Ok(reg),
+        _ => Err(CCallError::Encoding(EncodeFault::Register { tmp })),
+    }
+}
+
+fn sib_scale(scale: u8) -> Result<u8, CCallError> {
+    match scale {
+        1 => Ok(0),
+        2 => Ok(1),
+        4 => Ok(2),
+        8 => Ok(3),
+        _ => Err(CCallError::IndexForm(IndexFormError::Scale { scale })),
+    }
+}
+
+fn encode_call_reg(dst: u8) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(3);
+    emit_rex_if_needed(&mut bytes, GROUP5_OP_CALLN, 0, dst);
+    bytes.push(OP_GROUP5_EV);
+    put_modrm(&mut bytes, MODRM_REGISTER, GROUP5_OP_CALLN, dst);
+    bytes
+}
+
+fn encode_call_addr(base: u8, offset: i32) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(8);
+    emit_rex_if_needed(&mut bytes, GROUP5_OP_CALLN, 0, base);
+    bytes.push(OP_GROUP5_EV);
+    memory_modrm(&mut bytes, GROUP5_OP_CALLN, base, offset);
+    bytes
+}
+
+fn encode_call_index(base: u8, index: u8, scale: u8, offset: i32) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(8);
+    emit_rex_if_needed(&mut bytes, GROUP5_OP_CALLN, index, base);
+    bytes.push(OP_GROUP5_EV);
+    memory_modrm_index(&mut bytes, GROUP5_OP_CALLN, base, index, scale, offset);
+    bytes
+}
+
+/// `regRequiresRex`: r8 and above need a REX prefix. The opcode extension
+/// is included, and REX.W is left clear.
+fn emit_rex_if_needed(bytes: &mut Vec<u8>, reg: u8, index: u8, base: u8) {
+    if reg | index | base >= 8 {
+        let rex = PRE_REX | ((reg >> 3) << 2) | ((index >> 3) << 1) | (base >> 3);
+        bytes.push(rex);
+    }
+}
+
+fn put_modrm(bytes: &mut Vec<u8>, mode: u8, reg: u8, rm: u8) {
+    bytes.push(mode | ((reg & 7) << 3) | (rm & 7));
+}
+
+fn put_modrm_sib(bytes: &mut Vec<u8>, mode: u8, reg: u8, base: u8, index: u8, scale: u8) {
+    put_modrm(bytes, mode, reg, SIB_RM);
+    bytes.push((scale << 6) | ((index & 7) << 3) | (base & 7));
+}
+
+fn memory_modrm(bytes: &mut Vec<u8>, reg: u8, base: u8, offset: i32) {
+    if is_sib_base(base) {
+        if offset == 0 {
+            put_modrm_sib(bytes, MODRM_NO_DISP, reg, base, SIB_RM, 0);
+        } else if sign_extends_i8(offset) {
+            put_modrm_sib(bytes, MODRM_DISP8, reg, base, SIB_RM, 0);
+            bytes.push(offset.to_le_bytes()[0]);
+        } else {
+            put_modrm_sib(bytes, MODRM_DISP32, reg, base, SIB_RM, 0);
+            bytes.extend_from_slice(&offset.to_le_bytes());
+        }
+    } else if offset == 0 && !forces_displacement(base) {
+        put_modrm(bytes, MODRM_NO_DISP, reg, base);
+    } else if sign_extends_i8(offset) {
+        put_modrm(bytes, MODRM_DISP8, reg, base);
+        bytes.push(offset.to_le_bytes()[0]);
+    } else {
+        put_modrm(bytes, MODRM_DISP32, reg, base);
+        bytes.extend_from_slice(&offset.to_le_bytes());
+    }
+}
+
+fn memory_modrm_index(bytes: &mut Vec<u8>, reg: u8, base: u8, index: u8, scale: u8, offset: i32) {
+    if offset == 0 && !forces_displacement(base) {
+        put_modrm_sib(bytes, MODRM_NO_DISP, reg, base, index, scale);
+    } else if sign_extends_i8(offset) {
+        put_modrm_sib(bytes, MODRM_DISP8, reg, base, index, scale);
+        bytes.push(offset.to_le_bytes()[0]);
+    } else {
+        put_modrm_sib(bytes, MODRM_DISP32, reg, base, index, scale);
+        bytes.extend_from_slice(&offset.to_le_bytes());
+    }
+}
+
+fn is_sib_base(base: u8) -> bool {
+    u32::from(base) == STACK_POINTER || base == HAS_SIB_HIGH
+}
+
+fn forces_displacement(base: u8) -> bool {
+    u32::from(base) == FRAME_POINTER || base == NO_BASE_HIGH
+}
+
+/// `CAN_SIGN_EXTEND_8_32`: the displacement equals its signed 8-bit form.
+fn sign_extends_i8(value: i32) -> bool {
+    i8::try_from(value).is_ok()
 }

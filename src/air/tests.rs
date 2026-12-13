@@ -11526,6 +11526,530 @@ fn ccall_lowering_rejects_illegal_base_index_addressing() {
     );
 }
 
+fn encoding_cases() -> Vec<(CCallee, &'static [u8])> {
+    vec![
+        (CCallee::tmp(gp(0)), &[0xFF, 0xD0]),
+        (CCallee::tmp(gp(7)), &[0xFF, 0xD7]),
+        (CCallee::tmp(gp(8)), &[0x41, 0xFF, 0xD0]),
+        (CCallee::tmp(gp(15)), &[0x41, 0xFF, 0xD7]),
+        (CCallee::tmp(gp(10)), &[0x41, 0xFF, 0xD2]),
+        (
+            CCallee::Addr {
+                base: gp(0),
+                offset: 0,
+            },
+            &[0xFF, 0x10],
+        ),
+        (
+            CCallee::Addr {
+                base: gp(4),
+                offset: 0,
+            },
+            &[0xFF, 0x14, 0x24],
+        ),
+        (
+            CCallee::Addr {
+                base: gp(5),
+                offset: 0,
+            },
+            &[0xFF, 0x55, 0x00],
+        ),
+        (
+            CCallee::Addr {
+                base: gp(0),
+                offset: 8,
+            },
+            &[0xFF, 0x50, 0x08],
+        ),
+        (
+            CCallee::Addr {
+                base: gp(0),
+                offset: -1,
+            },
+            &[0xFF, 0x50, 0xFF],
+        ),
+        (
+            CCallee::Addr {
+                base: gp(0),
+                offset: 128,
+            },
+            &[0xFF, 0x90, 0x80, 0x00, 0x00, 0x00],
+        ),
+        (
+            CCallee::Addr {
+                base: gp(8),
+                offset: 0,
+            },
+            &[0x41, 0xFF, 0x10],
+        ),
+        (
+            CCallee::Addr {
+                base: gp(12),
+                offset: 0,
+            },
+            &[0x41, 0xFF, 0x14, 0x24],
+        ),
+        (
+            CCallee::Addr {
+                base: gp(13),
+                offset: 0,
+            },
+            &[0x41, 0xFF, 0x55, 0x00],
+        ),
+        (
+            CCallee::Addr {
+                base: gp(7),
+                offset: 8,
+            },
+            &[0xFF, 0x57, 0x08],
+        ),
+        (
+            CCallee::Addr {
+                base: gp(0),
+                offset: i32::MIN as i64,
+            },
+            &[0xFF, 0x90, 0x00, 0x00, 0x00, 0x80],
+        ),
+        (
+            CCallee::Addr {
+                base: gp(0),
+                offset: i32::MAX as i64,
+            },
+            &[0xFF, 0x90, 0xFF, 0xFF, 0xFF, 0x7F],
+        ),
+        (
+            CCallee::Addr {
+                base: gp(0),
+                offset: 127,
+            },
+            &[0xFF, 0x50, 0x7F],
+        ),
+        (
+            CCallee::Addr {
+                base: gp(0),
+                offset: -128,
+            },
+            &[0xFF, 0x50, 0x80],
+        ),
+        (
+            CCallee::Addr {
+                base: gp(0),
+                offset: -129,
+            },
+            &[0xFF, 0x90, 0x7F, 0xFF, 0xFF, 0xFF],
+        ),
+        (
+            CCallee::Addr {
+                base: gp(4),
+                offset: 8,
+            },
+            &[0xFF, 0x54, 0x24, 0x08],
+        ),
+        (indexed(gp(0), gp(1), 1, 0), &[0xFF, 0x14, 0x08]),
+        (indexed(gp(0), gp(1), 2, 0), &[0xFF, 0x14, 0x48]),
+        (indexed(gp(0), gp(1), 4, 0), &[0xFF, 0x14, 0x88]),
+        (indexed(gp(0), gp(1), 8, 0), &[0xFF, 0x14, 0xC8]),
+        (indexed(gp(4), gp(0), 2, 0), &[0xFF, 0x14, 0x44]),
+        (indexed(gp(5), gp(0), 1, 0), &[0xFF, 0x54, 0x05, 0x00]),
+        (indexed(gp(12), gp(13), 4, 0), &[0x43, 0xFF, 0x14, 0xAC]),
+        (indexed(gp(0), gp(12), 1, 0), &[0x42, 0xFF, 0x14, 0x20]),
+        (indexed(gp(0), gp(0), 2, 0), &[0xFF, 0x14, 0x40]),
+        (indexed(gp(0), gp(1), 4, 8), &[0xFF, 0x54, 0x88, 0x08]),
+        (
+            indexed(gp(13), gp(0), 1, 0),
+            &[0x41, 0xFF, 0x54, 0x05, 0x00],
+        ),
+        (indexed(gp(7), gp(6), 4, 8), &[0xFF, 0x54, 0xB7, 0x08]),
+        (
+            indexed(gp(4), gp(12), 8, i32::MIN as i64),
+            &[0x42, 0xFF, 0x94, 0xE4, 0x00, 0x00, 0x00, 0x80],
+        ),
+        (
+            indexed(gp(1), gp(5), 1, i32::MAX as i64),
+            &[0xFF, 0x94, 0x29, 0xFF, 0xFF, 0xFF, 0x7F],
+        ),
+        (indexed(gp(0), gp(0), 2, -4), &[0xFF, 0x54, 0x40, 0xFC]),
+    ]
+}
+
+fn att_gp(index: u32) -> &'static str {
+    match index {
+        0 => "%rax",
+        1 => "%rcx",
+        2 => "%rdx",
+        3 => "%rbx",
+        4 => "%rsp",
+        5 => "%rbp",
+        6 => "%rsi",
+        7 => "%rdi",
+        8 => "%r8",
+        9 => "%r9",
+        10 => "%r10",
+        11 => "%r11",
+        12 => "%r12",
+        13 => "%r13",
+        14 => "%r14",
+        15 => "%r15",
+        _ => panic!("the assembler oracle only names a hardware gp"),
+    }
+}
+
+fn att_disp(offset: i64) -> String {
+    if offset == 0 {
+        String::new()
+    } else {
+        offset.to_string()
+    }
+}
+
+fn att_call(callee: CCallee) -> String {
+    match callee {
+        CCallee::Tmp { tmp, .. } => format!("call *{}", att_gp(tmp.index)),
+        CCallee::Addr { base, offset } => {
+            format!("call *{}({})", att_disp(offset), att_gp(base.index))
+        }
+        CCallee::Index {
+            base,
+            index,
+            scale,
+            offset,
+        } => format!(
+            "call *{}({},{},{})",
+            att_disp(offset),
+            att_gp(base.index),
+            att_gp(index.index),
+            scale
+        ),
+        CCallee::BigImm { .. } | CCallee::Imm | CCallee::Address => {
+            panic!("the assembler oracle covers register and memory callees")
+        }
+    }
+}
+
+struct AssembleDir {
+    path: std::path::PathBuf,
+}
+
+impl AssembleDir {
+    /// `create_dir` on a new path. A name that already exists is retried.
+    /// The parent from [`std::env::temp_dir`] is not created or removed.
+    fn create() -> Self {
+        let parent = std::env::temp_dir();
+        for attempt in 0..8u32 {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or(0);
+            let path = parent.join(format!(
+                "jsc-rs-ccall-encode-{}-{nanos}-{attempt}",
+                std::process::id()
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self { path },
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => panic!("a temporary directory is required: {err}"),
+            }
+        }
+        panic!("a fresh temporary directory was not created");
+    }
+
+    fn join(&self, name: &str) -> std::path::PathBuf {
+        self.path.join(name)
+    }
+}
+
+impl Drop for AssembleDir {
+    fn drop(&mut self) {
+        let mut file_error: Option<(&str, std::io::Error)> = None;
+        for name in ["call.s", "call.o", "call.bin"] {
+            let path = self.path.join(name);
+            if let Err(err) = std::fs::remove_file(&path)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                file_error = Some((name, err));
+            }
+        }
+        let dir_error = match std::fs::remove_dir(&self.path) {
+            Ok(()) => None,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => Some(err),
+        };
+        if std::thread::panicking() {
+            return;
+        }
+        if let Some((name, err)) = file_error {
+            panic!("could not remove test file {name}: {err}");
+        }
+        if let Some(err) = dir_error {
+            panic!("could not remove the test directory: {err}");
+        }
+    }
+}
+
+fn assemble_att_calls(lines: &[String]) -> Vec<u8> {
+    let dir = AssembleDir::create();
+    let source = dir.join("call.s");
+    let object = dir.join("call.o");
+    let binary = dir.join("call.bin");
+    let mut text = String::from(".text\n");
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    std::fs::write(&source, text).expect("the call listing must be written");
+    let assembled = std::process::Command::new("as")
+        .arg("--64")
+        .arg("-o")
+        .arg(&object)
+        .arg(&source)
+        .output()
+        .expect("as --64 is required to check c-call encodings");
+    if !assembled.status.success() {
+        let detail = String::from_utf8_lossy(&assembled.stderr);
+        panic!(
+            "as --64 failed: {}",
+            detail.chars().take(400).collect::<String>()
+        );
+    }
+    let copied = std::process::Command::new("objcopy")
+        .args(["-O", "binary", "-j", ".text"])
+        .arg(&object)
+        .arg(&binary)
+        .output()
+        .expect("objcopy is required to check c-call encodings");
+    if !copied.status.success() {
+        let detail = String::from_utf8_lossy(&copied.stderr);
+        panic!(
+            "objcopy failed: {}",
+            detail.chars().take(400).collect::<String>()
+        );
+    }
+    std::fs::read(&binary).expect("objcopy output must be readable")
+}
+
+fn hex_prefix(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .take(64)
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn ccall_encoding_matches_group5_call_and_the_local_assembler() {
+    let cases = encoding_cases();
+    assert!(cases.len() <= 40);
+    let mut expected = Vec::new();
+    let mut lines = Vec::new();
+    for (callee, bytes) in &cases {
+        let inst = build_c_call(&sysv(&[], CReturn::Value(CValue::Void)), *callee).unwrap();
+        let encoded = encode_c_call(&inst).unwrap();
+        assert_eq!(&encoded, bytes, "{}", att_call(*callee));
+        assert_ne!(encoded[0], 0xE8, "{}", att_call(*callee));
+        let opcode = if encoded[0] == 0xFF { 0 } else { 1 };
+        assert_eq!(encoded[opcode], 0xFF, "{}", att_call(*callee));
+        if opcode == 1 {
+            assert_eq!(encoded[0] & 0xF8, 0x40, "{}", att_call(*callee));
+        }
+        expected.extend_from_slice(bytes);
+        lines.push(att_call(*callee));
+    }
+    let assembled = assemble_att_calls(&lines);
+    assert_eq!(
+        assembled,
+        expected,
+        "assembler {}\nencoded {}",
+        hex_prefix(&assembled),
+        hex_prefix(&expected)
+    );
+
+    let moved = lower_sysv(
+        CCallee::tmp(gp(0)),
+        &int_args(20, 1),
+        CReturn::Value(CValue::Void),
+        &[],
+    )
+    .unwrap();
+    assert!(moved.insts().unwrap().len() > 1);
+    assert_eq!(encode_c_call(&moved.call).unwrap(), vec![0xFF, 0xD0]);
+
+    let rdi = gp(7);
+    let identity = lower_sysv(
+        CCallee::tmp(rdi),
+        &[CCallArg::loc(CValue::Int64, ShuffleLoc::reg(rdi))],
+        CReturn::Value(CValue::Void),
+        &[],
+    )
+    .unwrap();
+    assert!(identity.preserve.is_empty());
+    assert_eq!(encode_c_call(&identity.call).unwrap(), vec![0xFF, 0xD7]);
+}
+
+#[test]
+fn ccall_encoding_rejects_an_unsupported_callee() {
+    let plan = sysv(&[], CReturn::Value(CValue::Void));
+    let big = build_c_call(&plan, CCallee::BigImm { value: 1 }).unwrap();
+    assert_ccall(
+        encode_c_call(&big).unwrap_err(),
+        CCallError::Encoding(EncodeFault::Form),
+        "a c-call big immediate is not encoded as a call",
+    );
+
+    let mut bare = build_c_call(&plan, CCallee::tmp(gp(0))).unwrap();
+    bare.operands[1] = CCallOperand::Callee(CCallee::Imm);
+    assert_ccall(
+        encode_c_call(&bare).unwrap_err(),
+        CCallError::Callee,
+        "the c-call callee must be a gp temporary; an immediate or an address is rejected",
+    );
+    bare.operands[1] = CCallOperand::Callee(CCallee::Address);
+    assert_ccall(
+        encode_c_call(&bare).unwrap_err(),
+        CCallError::Callee,
+        "the c-call callee must be a gp temporary; an immediate or an address is rejected",
+    );
+    bare.operands[1] = CCallOperand::Callee(CCallee::tmp(fp(0)));
+    assert_ccall(
+        encode_c_call(&bare).unwrap_err(),
+        CCallError::Callee,
+        "the c-call callee must be a gp temporary; an immediate or an address is rejected",
+    );
+    bare.operands[1] = CCallOperand::Callee(CCallee::Addr {
+        base: fp(0),
+        offset: 0,
+    });
+    assert_ccall(
+        encode_c_call(&bare).unwrap_err(),
+        CCallError::Callee,
+        "the c-call callee must be a gp temporary; an immediate or an address is rejected",
+    );
+    bare.operands[1] = CCallOperand::Callee(CCallee::Tmp {
+        tmp: gp(0),
+        width: 4,
+    });
+    assert_ccall(
+        encode_c_call(&bare).unwrap_err(),
+        CCallError::Width { width: 4 },
+        "c-call operand width 4 is not the 8-byte scalar width",
+    );
+
+    let virtual_reg = build_c_call(&plan, CCallee::tmp(gp(20))).unwrap();
+    assert_ccall(
+        encode_c_call(&virtual_reg).unwrap_err(),
+        CCallError::Encoding(EncodeFault::Register { tmp: gp(20) }),
+        "c-call encoding register gp20 is not a hardware gp",
+    );
+    let virtual_base = build_c_call(
+        &plan,
+        CCallee::Addr {
+            base: gp(20),
+            offset: 0,
+        },
+    )
+    .unwrap();
+    assert_ccall(
+        encode_c_call(&virtual_base).unwrap_err(),
+        CCallError::Encoding(EncodeFault::Register { tmp: gp(20) }),
+        "c-call encoding register gp20 is not a hardware gp",
+    );
+    let huge = 1i64 << 31;
+    let wide_addr = build_c_call(
+        &plan,
+        CCallee::Addr {
+            base: gp(0),
+            offset: huge,
+        },
+    )
+    .unwrap();
+    assert_ccall(
+        encode_c_call(&wide_addr).unwrap_err(),
+        CCallError::Encoding(EncodeFault::Displacement { offset: huge }),
+        &format!("c-call encoding displacement {huge} does not fit in a signed 32-bit offset"),
+    );
+
+    bare.operands[1] = CCallOperand::Callee(indexed(gp(20), gp(21), 1, 0));
+    assert_ccall(
+        encode_c_call(&bare).unwrap_err(),
+        CCallError::Encoding(EncodeFault::Register { tmp: gp(20) }),
+        "c-call encoding register gp20 is not a hardware gp",
+    );
+    bare.operands[1] = CCallOperand::Callee(indexed(gp(0), gp(20), 1, 0));
+    assert_ccall(
+        encode_c_call(&bare).unwrap_err(),
+        CCallError::Encoding(EncodeFault::Register { tmp: gp(20) }),
+        "c-call encoding register gp20 is not a hardware gp",
+    );
+    bare.operands[1] = CCallOperand::Callee(indexed(fp(0), gp(1), 1, 0));
+    assert_ccall(
+        encode_c_call(&bare).unwrap_err(),
+        CCallError::IndexForm(IndexFormError::Register { tmp: fp(0) }),
+        "c-call base-index register fp0 is not a gp temporary in range",
+    );
+    bare.operands[1] = CCallOperand::Callee(indexed(gp(0), gp(4), 1, 0));
+    assert_ccall(
+        encode_c_call(&bare).unwrap_err(),
+        CCallError::IndexForm(IndexFormError::StackIndex { tmp: gp(4) }),
+        "c-call base-index index gp4 is the stack pointer",
+    );
+    bare.operands[1] = CCallOperand::Callee(indexed(gp(0), gp(1), 16, 0));
+    assert_ccall(
+        encode_c_call(&bare).unwrap_err(),
+        CCallError::IndexForm(IndexFormError::Scale { scale: 16 }),
+        "c-call base-index scale 16 is not 1, 2, 4, or 8",
+    );
+    let below = (i32::MIN as i64) - 1;
+    bare.operands[1] = CCallOperand::Callee(indexed(gp(0), gp(1), 1, below));
+    assert_ccall(
+        encode_c_call(&bare).unwrap_err(),
+        CCallError::IndexForm(IndexFormError::Displacement { offset: below }),
+        &format!("c-call base-index displacement {below} does not fit in a signed 32-bit offset"),
+    );
+
+    let rdi = gp(7);
+    let preserved = lower_c_call(
+        CallingConvention::LinuxX64SysV,
+        CCallee::tmp(rdi),
+        &[CCallArg::imm(CValue::Int64, 1)],
+        CReturn::Value(CValue::Void),
+        &[],
+        &ShuffleScratch::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        preserved.call.operands[1],
+        CCallOperand::Callee(CCallee::tmp(gp(16)))
+    );
+    assert_ccall(
+        encode_c_call(&preserved.call).unwrap_err(),
+        CCallError::Encoding(EncodeFault::Register { tmp: gp(16) }),
+        "c-call encoding register gp16 is not a hardware gp",
+    );
+
+    let rsi = gp(6);
+    let both = lower_c_call(
+        CallingConvention::LinuxX64SysV,
+        indexed(rdi, rsi, 4, 8),
+        &[
+            CCallArg::imm(CValue::Int64, 1),
+            CCallArg::imm(CValue::Int64, 2),
+        ],
+        CReturn::Value(CValue::Void),
+        &[],
+        &ShuffleScratch::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        both.call.operands[1],
+        CCallOperand::Callee(indexed(gp(16), gp(17), 4, 8))
+    );
+    assert_ccall(
+        encode_c_call(&both.call).unwrap_err(),
+        CCallError::Encoding(EncodeFault::Register { tmp: gp(16) }),
+        "c-call encoding register gp16 is not a hardware gp",
+    );
+}
+
 fn donated_stack_args(first: CCallArg) -> Vec<CCallArg> {
     let mut args = vec![
         first,
