@@ -2166,3 +2166,104 @@ fn rounding_folds_cover_negative_zero_nan_and_inexact_finite() {
     let id = proc.add_ceil(Origin::NONE, idd).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
+
+// ---- FMin / FMax for Float/Double through the SSA representation ----
+
+#[test]
+fn fminmax_validate_float_only_types_and_origin() {
+    let mut proc = Procedure::new();
+    let a = proc.add_const_double(Origin::bytecode(1800), 1.0);
+    let b = proc.add_const_double(Origin::bytecode(1801), -0.0);
+    for op in [Opcode::FMin, Opcode::FMax] {
+        let id = proc.add_fminmax(op, Origin::bytecode(1802), a, b).unwrap();
+        let v = proc.value(id);
+        assert_eq!(v.opcode(), op);
+        assert_eq!(v.num_children(), 2);
+        assert_eq!(v.ty(), Type::Double);
+        assert_eq!(v.origin().bytecode_index(), Some(1802));
+    }
+    // Float works too.
+    let f1 = proc.add_const_float(Origin::NONE, 1.0);
+    let f2 = proc.add_const_float(Origin::NONE, 2.0);
+    let id = proc.add_fmin(Origin::NONE, f1, f2).unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Float);
+    // Int operands rejected (B3Validate: type must be Float or Double).
+    let i32a = proc.add_const32(Origin::NONE, 1);
+    let i32b = proc.add_const32(Origin::NONE, 2);
+    assert!(matches!(
+        proc.add_fmax(Origin::NONE, i32a, i32b),
+        Err(ValueError::BadType {
+            opcode: Opcode::FMax,
+            ..
+        })
+    ));
+    // Mixed Float/Double rejected.
+    assert!(matches!(
+        proc.add_fmin(Origin::NONE, f1, a),
+        Err(ValueError::BadType {
+            opcode: Opcode::FMin,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn fminmax_folds_handle_signed_zero_and_nan() {
+    let mut proc = Procedure::new();
+    // (a, b) double bit pairs; expected fmin/fmax bits. NaN rows checked by NaN-ness.
+    let zero_p = 0x0000_0000_0000_0000u64; // +0
+    let zero_n = 0x8000_0000_0000_0000u64; // -0
+    let nan_p = 0x7ff8_0000_0000_0001u64; // positive NaN payload
+    let nan_n = 0xfff8_0000_0000_0001u64; // negative NaN payload
+    let cases: [(u64, u64, Option<u64>, Option<u64>); 6] = [
+        (zero_p, zero_n, Some(zero_n), Some(zero_p)), // FMin(+0,-0) = -0; FMax = +0
+        (zero_n, zero_p, Some(zero_n), Some(zero_p)),
+        (nan_p, 1.0f64.to_bits(), None, None), // NaN -> NaN (a+b)
+        (nan_n, 1.0f64.to_bits(), None, None),
+        (
+            1.0f64.to_bits(),
+            2.0f64.to_bits(),
+            Some(1.0f64.to_bits()),
+            Some(2.0f64.to_bits()),
+        ),
+        (
+            (-1.0f64).to_bits(),
+            1.0f64.to_bits(),
+            Some((-1.0f64).to_bits()),
+            Some(1.0f64.to_bits()),
+        ),
+    ];
+    for (a_bits, b_bits, min_want, max_want) in cases {
+        let a = proc.add_const_double(Origin::NONE, f64::from_bits(a_bits));
+        let b = proc.add_const_double(Origin::NONE, f64::from_bits(b_bits));
+        let imin = proc.add_fmin(Origin::NONE, a, b).unwrap();
+        let imax = proc.add_fmax(Origin::NONE, a, b).unwrap();
+        for (id, want) in [(imin, min_want), (imax, max_want)] {
+            match proc.fold_binary(id).expect("constant pair folds") {
+                Folded::F64(x) => match want {
+                    Some(w) => assert_eq!(x.to_bits(), w, "bits a={a_bits:016x} b={b_bits:016x}"),
+                    None => assert!(x.is_nan(), "NaN operand must yield NaN"),
+                },
+                other => panic!("expected F64, got {other:?}"),
+            }
+        }
+    }
+    // Float signed-zero check.
+    let fp = proc.add_const_float(Origin::NONE, 0.0f32);
+    let fnz = proc.add_const_float(Origin::NONE, -0.0f32);
+    let imin = proc.add_fmin(Origin::NONE, fp, fnz).unwrap();
+    let imax = proc.add_fmax(Origin::NONE, fp, fnz).unwrap();
+    match proc.fold_binary(imin).unwrap() {
+        Folded::F32(x) => assert_eq!(x.to_bits(), (-0.0f32).to_bits()),
+        other => panic!("{other:?}"),
+    }
+    match proc.fold_binary(imax).unwrap() {
+        Folded::F32(x) => assert_eq!(x.to_bits(), 0.0f32.to_bits()),
+        other => panic!("{other:?}"),
+    }
+    // Non-constant operand: no fold.
+    let cd = proc.add_const_double(Origin::NONE, 1.0);
+    let idd = proc.add_identity(Origin::NONE, cd);
+    let id = proc.add_fmin(Origin::NONE, idd, cd).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+}

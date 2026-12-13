@@ -413,6 +413,37 @@ impl Procedure {
         self.add_rounding(Opcode::FTrunc, origin, child)
     }
 
+    /// FMin/FMax: two Float/Double operands of the same type, result keeps
+    /// the operand type (pinned typeFor / B3Validate), origin preserved.
+    pub fn add_fminmax(
+        &mut self,
+        opcode: Opcode,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        debug_assert!(matches!(opcode, Opcode::FMin | Opcode::FMax));
+        self.add_binary(opcode, false, origin, left, right)
+    }
+
+    pub fn add_fmin(
+        &mut self,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_fminmax(Opcode::FMin, origin, left, right)
+    }
+
+    pub fn add_fmax(
+        &mut self,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_fminmax(Opcode::FMax, origin, left, right)
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -802,6 +833,33 @@ impl Procedure {
                     }
                     (Opcode::FTrunc, Payload::ConstDouble(a), Type::Double) => {
                         Some(Folded::F64(ConstDouble::new(a).trunc().value()))
+                    }
+                    _ => None,
+                }
+            }
+            // FMin/FMax fold constant pairs through the landed fMin/fMax folds
+            // (MathCommon.h): NaN in either operand yields a+b (a NaN);
+            // opposite-signed zeros yield -0 for FMin and +0 for FMax.
+            Opcode::FMin | Opcode::FMax => {
+                let (left, right) = (value.child(0), value.child(1));
+                let lv = self.value(left);
+                let rv = self.value(right);
+                match (lv.payload(), rv.payload(), value.ty()) {
+                    (Payload::ConstFloat(a), Payload::ConstFloat(b), Type::Float) => {
+                        let (x, y) = (ConstFloat::new(a), ConstFloat::new(b));
+                        match value.opcode() {
+                            Opcode::FMin => x.f_min(Some(y)).map(|c| Folded::F32(c.value())),
+                            Opcode::FMax => x.f_max(Some(y)).map(|c| Folded::F32(c.value())),
+                            _ => None,
+                        }
+                    }
+                    (Payload::ConstDouble(a), Payload::ConstDouble(b), Type::Double) => {
+                        let (x, y) = (ConstDouble::new(a), ConstDouble::new(b));
+                        match value.opcode() {
+                            Opcode::FMin => x.f_min(Some(y)).map(|c| Folded::F64(c.value())),
+                            Opcode::FMax => x.f_max(Some(y)).map(|c| Folded::F64(c.value())),
+                            _ => None,
+                        }
                     }
                     _ => None,
                 }

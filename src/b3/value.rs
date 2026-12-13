@@ -116,6 +116,8 @@ pub enum Opcode {
     Ceil,
     Floor,
     FTrunc,
+    FMin,
+    FMax,
     Return,
 }
 
@@ -450,6 +452,8 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::Below
         | Opcode::AboveEqual
         | Opcode::BelowEqual => num_args == 2,
+        // FMin/FMax are binary (pinned `return Two`).
+        Opcode::FMin | Opcode::FMax => num_args == 2,
         // Select takes three children (pinned `case Select: return Three`).
         Opcode::Select => num_args == 3,
         // Conversions take exactly one child (pinned `case Trunc: ... return One`).
@@ -700,6 +704,19 @@ pub(crate) fn type_for(
                 });
             }
             child
+        }
+        // FMin/FMax: pinned typeFor returns firstChild->type(); B3Validate
+        // requires both children and the result to be Float or Double.
+        Opcode::FMin | Opcode::FMax => {
+            let first = children[0].ty;
+            let second = children[1].ty;
+            if (first != Type::Float && first != Type::Double) || first != second {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "FMin/FMax require two same-typed Float/Double operands",
+                });
+            }
+            first
         }
         Opcode::Return => Type::Void,
     };
