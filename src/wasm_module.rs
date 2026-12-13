@@ -138,7 +138,7 @@
 //!   and source mapping custom sections are not interpreted.
 //! * **Unsupported forms** are reported as [`ErrorKind::Unsupported`], never as
 //!   success: GC types (`rec`, `sub`, `struct`, `array`), typed and other
-//!   non-MVP reference types, `v128`, shared and 64-bit memories and tables,
+//!   non-MVP reference types, `v128`, 64-bit memories and tables,
 //!   more than one memory, explicitly initialised tables, extended constant
 //!   expressions, `v128`/GC constants, and the exception handling section and
 //!   tag imports and exports. JavaScriptCore accepts these, so an
@@ -392,6 +392,8 @@ pub struct Limits {
     pub initial: u32,
     /// Maximum size, if declared.
     pub maximum: Option<u32>,
+    /// Shared linear memories require a maximum. Tables are never shared.
+    pub shared: bool,
 }
 
 /// A table type.

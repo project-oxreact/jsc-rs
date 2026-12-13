@@ -108,8 +108,8 @@
 //! upstream does; the others are sorted by an unsigned key of their own width, so the scratch
 //! space is one copy of the view.
 //!
-//! Species constructors, proxies, SharedArrayBuffer and concurrent resizes are
-//! out of scope. Resizable buffers are supported by reading the current view
+//! Species constructors, proxies and concurrent resizes are out of scope.
+//! Resizable and growable buffers are supported by reading the current view
 //! length at entry and by letting subarray construction retain the shared
 //! buffer and auto-length flag.
 

@@ -333,7 +333,7 @@
 //! another numeric type is "must be a same type", which is this crate's own.
 //! Where the engine reports a `TypeError` for a missing module and a
 //! `LinkError` for everything else, [`LinkErrorKind`] says which. Memories of
-//! 64-bit address type, shared memories, imported `funcref` tables and imported
+//! 64-bit address type, atomic instructions, imported `funcref` tables and imported
 //! mutable `funcref` globals are not supported, and neither is more than one
 //! memory.
 //!
@@ -1032,8 +1032,17 @@ impl Instance {
                     limits_of_memory.initial, limits.max_memory_pages
                 )));
             }
-            state.memory = Memory::new(limits_of_memory.initial, limits_of_memory.maximum)
-                .map_err(|error| InstantiateError::Limit(error.to_string()))?;
+            state.memory = if limits_of_memory.shared {
+                Memory::new_shared(
+                    limits_of_memory.initial,
+                    limits_of_memory
+                        .maximum
+                        .ok_or_else(|| inconsistent("shared memory limits"))?,
+                )
+            } else {
+                Memory::new(limits_of_memory.initial, limits_of_memory.maximum)
+            }
+            .map_err(|error| InstantiateError::Limit(error.to_string()))?;
         }
 
         // Tables, imported ones first: the host's, which are shared, then the

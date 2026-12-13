@@ -739,7 +739,13 @@ enum Storage {
     /// memory (its instances, and the host). The buffer is good only for as
     /// long as the memory has not grown since it was made: `generation` is
     /// what the memory said then.
-    Memory { memory: Memory, generation: u64 },
+    Memory {
+        memory: Memory,
+        generation: u64,
+        // A fixed shared wrapper keeps the extent it was given. The
+        // underlying memory can subsequently grow without detaching it.
+        fixed_shared_length: Option<usize>,
+    },
 }
 
 /// Bytes read out of a [`Storage`].
@@ -789,13 +795,20 @@ impl Storage {
     fn len(&self) -> usize {
         match self {
             Storage::Owned(data) | Storage::Shared(data) => data.len(),
-            Storage::Memory { memory, .. } => memory.len(),
+            Storage::Memory {
+                memory,
+                fixed_shared_length,
+                ..
+            } => fixed_shared_length.unwrap_or_else(|| memory.len()),
         }
     }
 
     /// The bytes in `range`, if they are all inside the storage and, for a
     /// memory, nothing else is writing it.
     fn get(&self, range: Range<usize>) -> Option<Bytes<'_>> {
+        if range.end > self.len() {
+            return None;
+        }
         match self {
             Storage::Owned(data) | Storage::Shared(data) => data.get(range).map(Bytes::Plain),
             Storage::Memory { memory, .. } => {
@@ -808,6 +821,9 @@ impl Storage {
     }
 
     fn get_mut(&mut self, range: Range<usize>) -> Option<BytesMut<'_>> {
+        if range.end > self.len() {
+            return None;
+        }
         match self {
             Storage::Owned(data) | Storage::Shared(data) => {
                 data.get_mut(range).map(BytesMut::Plain)
@@ -860,7 +876,10 @@ impl SharedBuffer {
 impl BufferInner {
     /// Detaches the buffer if it is the view of a memory that has grown.
     fn refresh(&mut self) {
-        if let Storage::Memory { memory, generation } = &self.data
+        if let Storage::Memory {
+            memory, generation, ..
+        } = &self.data
+            && !memory.is_shared()
             && memory.generation() != *generation
         {
             self.detached = true;
@@ -874,6 +893,7 @@ impl BufferInner {
 
     fn is_shared(&self) -> bool {
         matches!(self.data, Storage::Shared(_))
+            || matches!(&self.data,Storage::Memory{memory,..} if memory.is_shared())
     }
 
     // Both growable shared and resizable ordinary buffers support
@@ -947,6 +967,12 @@ impl ArrayBuffer {
         if inner.max_byte_length.is_none_or(|max| length > max) {
             return false;
         }
+        if let Storage::Memory { memory, .. } = &inner.data {
+            let Some(delta) = length.checked_sub(memory.len()) else {
+                return false;
+            };
+            return delta.is_multiple_of(65536) && memory.grow((delta / 65536) as u32).is_some();
+        }
         let Storage::Shared(data) = &mut inner.data else {
             return false;
         };
@@ -968,6 +994,21 @@ impl ArrayBuffer {
         };
         let source = self.inner.borrow();
         let mut target = dest.inner.borrow_mut();
+        // Different species results may alias the same WebAssembly
+        // memory. Borrow it once and use a checked overlapping copy.
+        if let (Storage::Memory { memory: a, .. }, Storage::Memory { memory: b, .. }) =
+            (&source.data, &target.data)
+            && a.same(b)
+        {
+            if end > source.byte_length() || count > target.byte_length() {
+                return false;
+            }
+            let Some(mut bytes) = a.borrow_bytes_mut() else {
+                return false;
+            };
+            bytes.copy_within(start..end, 0);
+            return true;
+        }
         let (Some(from), Some(mut to)) =
             (source.data.get(start..end), target.data.get_mut(0..count))
         else {
@@ -979,16 +1020,22 @@ impl ArrayBuffer {
 
     /// A fixed-length buffer over the bytes of a WebAssembly memory. It sees
     /// every write the memory sees and the other way round, and it is
-    /// detached for good once the memory grows, by one page or by none.
+    /// detached on growth for ordinary memory. Shared wrappers stay live.
     #[must_use]
     pub fn from_memory(memory: &Memory) -> Self {
+        Self::memory_view(memory, None)
+    }
+
+    pub(crate) fn memory_view(memory: &Memory, max_byte_length: Option<usize>) -> Self {
         Self {
             inner: SharedBuffer::new(BufferInner {
                 data: Storage::Memory {
                     generation: memory.generation(),
+                    fixed_shared_length: (memory.is_shared() && max_byte_length.is_none())
+                        .then(|| memory.len()),
                     memory: memory.clone(),
                 },
-                max_byte_length: None,
+                max_byte_length,
                 detached: false,
                 of_memory: true,
             }),
@@ -2456,6 +2503,42 @@ mod tests {
                 value.to_bits()
             );
         }
+    }
+
+    #[test]
+    fn shared_aliases_cannot_detach_shrink_or_resize() {
+        let buffer = ArrayBuffer::new_shared(3, Some(7)).unwrap();
+        let view = TypedArray::new(&buffer, ElementType::Uint16, 0, None).unwrap();
+        let alias = view.buffer();
+        view.set_number(0, 257.0).unwrap();
+        alias.detach();
+        assert!(!buffer.is_detached());
+        assert!(!alias.is_resizable());
+        assert!(alias.resize(4).is_err());
+        assert!(!alias.grow(1));
+        assert!(alias.grow(7));
+        assert!(!buffer.grow(8));
+        assert_eq!(view.length(), 3);
+        assert_eq!(get_number(&view, 0), 257.0);
+        assert_eq!(get_number(&view, 2), 0.0);
+        assert!(!ArrayBuffer::new(4).grow(4));
+    }
+
+    #[test]
+    fn shared_memory_wrappers_keep_their_extent_and_share_their_prefix() {
+        let memory = Memory::new_shared(1, 2).unwrap();
+        let first = ArrayBuffer::from_memory(&memory);
+        let tracking = ArrayBuffer::memory_view(&memory, Some(2 * 65536));
+        assert!(!tracking.grow(65537));
+        assert!(tracking.grow(2 * 65536));
+        assert_eq!(memory.pages(), 2);
+        assert_eq!(first.byte_length(), 65536);
+        assert_eq!(tracking.byte_length(), 131072);
+        first.detach();
+        assert!(memory.write(0, &[1, 2, 3, 4]));
+        assert!(first.copy_range_to(1, 3, &tracking));
+        assert_eq!(memory.read(0, 4).unwrap(), [2, 3, 4, 4]);
+        assert!(!first.copy_range_to(65536, 1, &tracking));
     }
 
     #[test]

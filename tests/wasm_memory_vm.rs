@@ -177,12 +177,18 @@ fn growth_stops_at_the_bound() {
     assert_eq!(out, ["1 16777216"]);
 }
 
+#[test]
+fn memory_buffer_slices_and_shared_construction() {
+    assert_eq!(
+        lines(
+            "var m=new WebAssembly.Memory({initial:1});print(m.buffer.slice(0,1).byteLength);var s=new WebAssembly.Memory({initial:1,maximum:2,shared:true});print(s.buffer instanceof SharedArrayBuffer)"
+        ),
+        ["1", "true"]
+    );
+}
+
 /// Programs that run natively and require an unsupported interface here.
-const REFUSED: &[&str] = &[
-    "new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true })",
-    "new WebAssembly.Memory({ initial: 1n, address: 'i64' })",
-    "var m = new WebAssembly.Memory({ initial: 1 }); print(m.buffer.slice(0, 1).byteLength)",
-];
+const REFUSED: &[&str] = &["new WebAssembly.Memory({ initial: 1n, address: 'i64' })"];
 
 /// A memory's buffer is refused by `transfer` before the length is converted, and it stays one
 /// after `grow` detached it.

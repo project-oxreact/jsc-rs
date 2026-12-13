@@ -89,10 +89,24 @@ impl MemoryData {
 /// A linear memory.
 #[derive(Clone, Debug)]
 pub struct Memory {
+    shared: bool,
     cell: Rc<RefCell<MemoryData>>,
 }
 
 impl Memory {
+    /// Shared memory has the same single-agent byte store but a different
+    /// import type and buffer lifetime. Copies of the handle retain its mode.
+    pub fn new_shared(initial: u32, maximum: u32) -> Result<Self, MemoryError> {
+        let mut memory = Self::new(initial, Some(maximum))?;
+        memory.shared = true;
+        Ok(memory)
+    }
+
+    #[must_use]
+    pub fn is_shared(&self) -> bool {
+        self.shared
+    }
+
     /// A zeroed memory of `initial` pages (of 64 KiB) that can grow to
     /// `maximum` pages, or to the most a 32-bit memory has when there is no
     /// maximum.
@@ -117,6 +131,7 @@ impl Memory {
 
     pub(super) fn from_data(data: MemoryData) -> Memory {
         Memory {
+            shared: false,
             cell: Rc::new(RefCell::new(data)),
         }
     }

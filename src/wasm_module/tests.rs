@@ -749,7 +749,7 @@ fn import_cases(cases: &mut Vec<Case>) {
         "invalid Global's mutability: 0x02",
     ));
     cases.push(unsupported("import exception tag", import(&[4, 0, 0])));
-    cases.push(unsupported("import shared memory", import(&[2, 3, 1, 1])));
+    cases.push(ok("import shared memory", import(&[2, 3, 1, 1])));
     cases.push(unsupported("import memory64", import(&[2, 4, 1])));
     cases.push(unsupported(
         "import memory and memory section",
@@ -897,7 +897,12 @@ fn function_table_memory_cases(cases: &mut Vec<Case>) {
         "resizable limits flag are not valid 08",
     ));
     cases.push(unsupported("two memories", only(5, &[2, 0, 1, 0, 1])));
-    cases.push(unsupported("shared memory", only(5, &[1, 3, 1, 2])));
+    cases.push(ok("shared memory", only(5, &[1, 3, 1, 2])));
+    cases.push(bad(
+        "shared memory without maximum",
+        only(5, &[1, 2, 1]),
+        "shared memory must have a maximum size",
+    ));
     cases.push(unsupported("memory64", only(5, &[1, 4, 1])));
     cases.push(unsupported("memory64 with maximum", only(5, &[1, 5, 1, 2])));
 }
@@ -1761,14 +1766,16 @@ fn kitchen_sink_is_fully_parsed() {
         module.tables[1].limits,
         Limits {
             initial: 0,
-            maximum: Some(5)
+            maximum: Some(5),
+            shared: false
         }
     );
     assert_eq!(
         module.memories,
         [Limits {
             initial: 1,
-            maximum: Some(2)
+            maximum: Some(2),
+            shared: false
         }]
     );
     assert_eq!(module.globals.len(), 8);

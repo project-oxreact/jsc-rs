@@ -468,9 +468,7 @@ impl<'a> SectionParser<'_, 'a> {
         if kind != LimitsKind::Memory && flags & IS_SHARED != 0 {
             return Err(self.malformed("can't use shared limits for non memory"));
         }
-        if flags & IS_SHARED != 0 {
-            return Err(self.unsupported("shared memories are not supported"));
-        }
+        let shared = flags & IS_SHARED != 0;
         if flags & IS_64_BIT != 0 {
             return Err(self.unsupported("64-bit memories and tables are not supported"));
         }
@@ -486,7 +484,14 @@ impl<'a> SectionParser<'_, 'a> {
             }
             maximum = Some(value);
         }
-        Ok(Limits { initial, maximum })
+        if shared && maximum.is_none() {
+            return Err(self.malformed("shared memory must have a maximum size"));
+        }
+        Ok(Limits {
+            initial,
+            maximum,
+            shared,
+        })
     }
 
     fn parse_table_helper(&mut self, is_import: bool) -> ParseResult<TableType> {

@@ -281,7 +281,7 @@ fn live_pinned_atomics() {
 #[cfg(feature = "baseline-jit")]
 #[test]
 fn baseline_buffers_and_atomics() {
-    for &(source, expected) in BUFFERS.iter().chain(VIEWS).chain(ATOMIC) {
+    for &(source, expected) in BUFFERS.iter().chain(VIEWS).chain(ATOMIC).chain(WASM) {
         let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
         let mut lines = Vec::new();
         jsc_rs::baseline::execute_script_with_baseline_and_output(&script, BUDGET, |args| {
@@ -310,4 +310,43 @@ fn a_shared_view_can_inherit_a_custom_iterator() {
         r#"let a=new Uint8Array(new SharedArrayBuffer(2));a[0]=3;Object.setPrototypeOf(a,{__proto__:Uint8Array.prototype,*[Symbol.iterator](){yield this[0]+1}});gc();print([...a].join(),a.length,a[0])"#,
         "4 2 3",
     )]);
+}
+
+const WASM: &[Case] = &[
+    (
+        r#"let m=new WebAssembly.Memory({initial:1,maximum:3,shared:true}),a=m.buffer,r=m.toResizableBuffer();
+function dump(b){print(b===m.buffer,b===a,b===r,b.byteLength,b.maxByteLength,b.growable,Object.isFrozen(b))}
+dump(a);dump(r);for(let n of [65537,131072,262144])try{print(r.grow(n))}catch(e){print(String(e))}dump(r);let b=m.toFixedLengthBuffer();dump(b);dump(r);print(m.grow(1));dump(b);dump(m.buffer);dump(r);print(m.toResizableBuffer()===r)"#,
+        "false true false 65536 65536 false true\ntrue false true 65536 196608 true true\nRangeError: grow failed with new byte length 65537\nundefined\nRangeError: grow failed with new byte length 262144\ntrue false true 131072 196608 true true\ntrue false false 131072 131072 false true\nfalse false true 131072 196608 true true\n2\nfalse false false 131072 131072 false true\ntrue false false 196608 196608 false true\nfalse false true 196608 196608 true true\nfalse",
+    ),
+    (
+        r#"let m=new WebAssembly.Memory({initial:0,maximum:3,shared:true}),f=m.buffer;print(f===m.toFixedLengthBuffer());let r=m.toResizableBuffer();print(m.buffer===r,r===m.toResizableBuffer(),f===m.toFixedLengthBuffer());let f2=m.buffer;print(f===f2);m.grow(0);print(f2===m.buffer);let r2=m.toResizableBuffer();print(r===r2);m.grow(1);print(m.buffer===r2,r.byteLength,r2.byteLength);try{r.grow(0)}catch(e){print(String(e))}"#,
+        "true\ntrue true false\nfalse\ntrue\nfalse\ntrue 65536 65536\nRangeError: grow failed with new byte length 0",
+    ),
+    (
+        r#"function make(){let m=new WebAssembly.Memory({initial:1,maximum:2,shared:true});let b=m.buffer,a=new Int32Array(b);a[0]=15;m.grow(1);let c=m.buffer;print(b!==c,c instanceof SharedArrayBuffer,Object.getOwnPropertySymbols(b).length,Reflect.ownKeys(c).length);return [a,new Int32Array(c)]}
+let [a,b]=make();gc();print(a.length,b.length,Atomics.add(a,0,1),b[0],b[16384],a[16384]);let s=b.buffer.slice(0,4);print(Object.isFrozen(s),new Int32Array(s)[0])"#,
+        "true true 0 0\n16384 32768 15 16 0 undefined\nfalse 16",
+    ),
+    // Export a shared memory, a page grower and a function exchanging
+    // the first i32 through ordinary WebAssembly loads and stores.
+    (
+        r#"let code=new Uint8Array([0,97,115,109,1,0,0,0,1,6,1,96,1,127,1,127,3,3,2,0,0,5,4,1,3,1,3,7,13,3,1,109,2,0,1,103,0,0,1,115,0,1,10,23,2,6,0,32,0,64,0,11,14,0,65,0,40,2,0,65,0,32,0,54,2,0,11]);
+let e=new WebAssembly.Instance(new WebAssembly.Module(code)).exports;let a=new Int32Array(e.m.buffer);Atomics.store(a,0,17);print(e.s(33),a[0],e.g(1),e.m.buffer.byteLength,a.length);let r=e.m.toResizableBuffer();gc();print(e.g(1),r.byteLength,a[0],e.s(29),a[0]);"#,
+        "17 33 1 131072 16384\n2 196608 33 33 29",
+    ),
+    (
+        r#"function mod(flag){return new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,2,9,1,1,101,1,109,2,flag,1,3,7,5,1,1,109,2,0]))}
+for(let shared of [true,false]){let m=new WebAssembly.Memory({initial:1,maximum:2,shared});for(let flag of [3,1])try{let i=new WebAssembly.Instance(mod(flag),{e:{m}});print(i.exports.m===m,i.exports.m.buffer instanceof SharedArrayBuffer)}catch(e){print(e.name)}}print(WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,5,3,1,2,1])))"#,
+        "true true\nLinkError\nLinkError\ntrue false\nfalse",
+    ),
+];
+#[test]
+fn shared_memory() {
+    check(WASM)
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn live_shared_memory() {
+    live(WASM)
 }

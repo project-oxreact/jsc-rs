@@ -708,6 +708,13 @@ impl Linker {
                 Some(_) => {}
             }
         }
+        if memory.is_shared() != declared.shared {
+            return Err(memory_error(
+                module,
+                name,
+                "provided a 'shared' that is different from the module's declared 'shared' import memory attribute",
+            ));
+        }
         Ok(memory.clone())
     }
 

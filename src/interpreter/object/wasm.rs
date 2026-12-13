@@ -86,13 +86,10 @@
 //!   original function index even when the name is deleted or replaced.
 //!   Accesses to `caller` and `arguments` are refused.
 //! * A **memory** cell holds a [`wasm_exec::Memory`] handle, the same shared
-//!   store the instances that use the memory run over. Its `buffer` is a
-//!   fixed-length `ArrayBuffer` whose bytes are that store
-//!   ([`crate::buffers::ArrayBuffer::from_memory`]): scripts and wasm code see
-//!   each other's writes. The buffer is cached on the cell (a hidden edge keeps
-//!   it alive) until the memory grows, by `grow` or by a `memory.grow`
-//!   instruction, even by zero pages. Growth detaches the old buffer, whose
-//!   views then read as empty, and the next read of `buffer` makes a new one.
+//!   store the instances that use the memory run over. Ordinary fixed
+//!   buffers detach on every growth. Fixed shared buffers keep the old
+//!   extent, and growable shared buffers follow the memory's size. Shared
+//!   wrappers are frozen and keep the memory's reservation alive.
 //!   A memory an instance exports has one cell however many names export it,
 //!   and a memory a script imports keeps its own cell, so `exports.m === m`.
 //!   `grow`, the `buffer` getter, `toFixedLengthBuffer` and `toResizableBuffer`
@@ -244,11 +241,9 @@
 //!   the call is refused when it is made, after any `TypeError` the engine
 //!   throws for the arguments before them. An `i64` parameter given a number
 //!   is the engine's `TypeError`.
-//! * Memories: shared memories (their buffer is a `SharedArrayBuffer`, which
-//!   this engine has no values for), `address: 'i64'` memories, memories of
-//!   more than [`MAX_PAGES`] pages or that would have to grow past it,
-//!   `transfer`/`slice` of a memory's buffer, `toResizableBuffer` of a memory
-//!   with a maximum (the buffer would have to follow the memory as it grows),
+//! * Memories: `address: 'i64'` memories, memories of more than
+//!   [`MAX_PAGES`] pages or that would have to grow past it,
+//!   `toResizableBuffer` of an ordinary memory with a maximum,
 //!   and an argument of `grow` whose conversion would run the script's own
 //!   `valueOf`. The errors for the other argument checks are the engine's.
 //! * Compile options that name `builtins` or `importedStringConstants`, and
@@ -365,8 +360,9 @@ pub(super) struct MemoryData {
     /// memory the script made, none for the memory of an instance, which the
     /// instance reserved and which the object keeps alive.
     reserved: usize,
-    /// The `grow` count of the memory when the cached `buffer` was made.
-    buffer_generation: Cell<Option<u64>>,
+    /// The exposed mode and its invalidation key. Only ordinary memory
+    /// advances the key on a successful zero-page growth.
+    buffer_generation: Cell<Option<(bool, u64)>>,
 }
 
 pub(super) struct ModuleData {
@@ -828,19 +824,48 @@ impl ObjectRef {
         Ok(None)
     }
 
-    /// The `buffer` of a memory: one object until the memory grows, then a
-    /// new one, the old one detached.
-    pub(super) fn wasm_memory_buffer(&self, memory: &MemoryData) -> Result<R, Error> {
+    /// A mode switch creates a fresh wrapper. Old shared wrappers keep
+    /// aliasing the memory even after the cache points to another wrapper.
+    fn wasm_memory_buffer(&self, memory: &MemoryData, requested: Option<bool>) -> Result<R, Error> {
         let realm = &self.0.realm;
-        let generation = memory.memory.generation();
-        if memory.buffer_generation.get() == Some(generation)
+        let handle = &memory.memory;
+        let shared = handle.is_shared();
+        let growable = shared
+            && requested.unwrap_or_else(|| {
+                memory
+                    .buffer_generation
+                    .get()
+                    .is_some_and(|(growable, _)| growable)
+            });
+        let key = if !shared {
+            handle.generation()
+        } else if growable {
+            0
+        } else {
+            u64::from(handle.pages())
+        };
+        if memory.buffer_generation.get() == Some((growable, key))
             && let Some(buffer) = realm.held_at(self.0.id, 1)?
         {
             return Ok(buffer);
         }
-        let buffer = realm.new_buffer_object(ArrayBuffer::from_memory(&memory.memory), 0)?;
+        let max = if growable {
+            Some(handle.maximum().ok_or(Error::Heap)? as usize * 65536)
+        } else {
+            None
+        };
+        let buffer = realm.new_buffer_object(ArrayBuffer::memory_view(handle, max), 0)?;
+        if shared {
+            // A live view can be the only reference to an old wrapper. The
+            // traced edge keeps the original allocation charged exactly once.
+            realm.hold(&buffer, self)?;
+            realm
+                .space
+                .freeze(buffer.identity())
+                .map_err(|_| Error::Heap)?;
+        }
         realm.hold_at(self, &buffer, 1)?;
-        memory.buffer_generation.set(Some(generation));
+        memory.buffer_generation.set(Some((growable, key)));
         Ok(R::Object(buffer))
     }
 
@@ -1595,15 +1620,12 @@ impl Runtime<'_> {
             }
             declared_maximum = Some(value);
         }
-        if field("shared")?.truthy() {
-            if declared_maximum.is_none() {
-                return Err(self.throw_type_error(
-                    "'maximum' page count must be defined if 'shared' is true",
-                    site,
-                ));
-            }
-            // A shared memory's buffer is a SharedArrayBuffer.
-            return Err(self.wasm_refuse(site));
+        let shared = field("shared")?.truthy();
+        if shared && declared_maximum.is_none() {
+            return Err(self.throw_type_error(
+                "'maximum' page count must be defined if 'shared' is true",
+                site,
+            ));
         }
         // What the memory may grow to is reserved up front, as for an
         // instance's. A memory this engine could not hold is refused.
@@ -1616,7 +1638,11 @@ impl Runtime<'_> {
         if !realm.reserve(reserved)? {
             return Err(self.wasm_refuse(site));
         }
-        let Ok(memory) = wasm_exec::Memory::new(initial, declared_maximum) else {
+        let allocation = match (shared, declared_maximum) {
+            (true, Some(max)) => wasm_exec::Memory::new_shared(initial, max),
+            _ => wasm_exec::Memory::new(initial, declared_maximum),
+        };
+        let Ok(memory) = allocation else {
             realm.unreserve(reserved);
             return Err(self.wasm_refuse(site));
         };
@@ -1762,11 +1788,11 @@ impl Runtime<'_> {
         };
         match function {
             WasmFunction::MemoryGrow => self.wasm_memory_grow(receiver, args, site),
-            // The buffers of this engine's memories are fixed-length, so
-            // the fixed-length buffer is the buffer.
             WasmFunction::MemoryBuffer | WasmFunction::MemoryToFixedLengthBuffer => {
                 let memory = receiver.wasm_memory_data().ok_or(Error::Heap)?;
-                receiver.wasm_memory_buffer(&memory)
+                let requested =
+                    matches!(function, WasmFunction::MemoryToFixedLengthBuffer).then_some(false);
+                receiver.wasm_memory_buffer(&memory, requested)
             }
             WasmFunction::MemoryToResizableBuffer => {
                 let memory = receiver.wasm_memory_data().ok_or(Error::Heap)?;
@@ -1776,8 +1802,14 @@ impl Runtime<'_> {
                         site,
                     ));
                 }
-                // A resizable buffer follows the memory as it grows, which
-                // a buffer of this engine does not.
+                if memory.memory.is_shared()
+                    && memory
+                        .memory
+                        .maximum()
+                        .is_some_and(|pages| pages <= MAX_PAGES)
+                {
+                    return receiver.wasm_memory_buffer(&memory, Some(true));
+                }
                 Err(self.wasm_refuse(site))
             }
             _ => Err(self.wasm_refuse(site)),
