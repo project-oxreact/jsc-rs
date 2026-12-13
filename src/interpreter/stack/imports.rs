@@ -22,11 +22,22 @@ impl<'a, B: Copy> Stack<'a, B> {
         available: &mut usize,
     ) -> Result<(), Error> {
         let (key, target) = self.tasks.loading.take().ok_or(Error::Heap)?;
-        let loader = main
-            .module_plan
-            .as_ref()
-            .and_then(|p| p.loader.as_ref())
-            .ok_or(Error::Heap)?;
+        let (loader, parent) = match main.module_plan.as_deref() {
+            // Only the defining script's global scope is visible, never
+            // the local scope of the function requesting this import.
+            Some(ModulePlan::Script(loader)) => (
+                loader,
+                Some(Link {
+                    frame: 0,
+                    version: self.frame(0).version,
+                }),
+            ),
+            Some(ModulePlan::Graph {
+                loader: Some(loader),
+                ..
+            }) => (loader, None),
+            _ => return Err(Error::Heap),
+        };
         let graph = self.tasks.modules.as_mut().ok_or(Error::Heap)?;
         let loaded = match loader(&key, &graph.registry, functions.len(), &mut self.budget) {
             Ok(unit) => unit,
@@ -69,7 +80,7 @@ impl<'a, B: Copy> Stack<'a, B> {
             }
         };
         let block = dynamic.install_import(loaded, functions, &mut self.budget)?;
-        let frame = Activation::new(block, &[], *available, None)?;
+        let frame = Activation::new(block, &[], *available, parent)?;
         *available -= frame.registers.len();
         self.tasks.installing = Some((key, target));
         self.push(frame);

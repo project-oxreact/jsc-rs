@@ -410,6 +410,22 @@ impl Value {
     }
 }
 
+/// Compile an ordinary script with an explicit virtual module map and no
+/// shell globals. The returned script owns its sources. Execution drains the
+/// same job queue as [crate::compiler::Script::execute_value] and returns
+/// the script completion even if an import is still pending.
+pub fn compile_with_modules<K, V>(
+    source: &[u16],
+    caller: &str,
+    sources: &std::collections::HashMap<K, V>,
+) -> Result<compiler::Script, crate::modules::Error>
+where
+    K: Eq + std::hash::Hash + std::borrow::Borrow<str>,
+    V: AsRef<str>,
+{
+    compiler::compile_script_modules(source, caller, sources, false)
+}
+
 fn check_syntax(source: &[u16]) -> Result<(), Failure> {
     parser::parse(source)
         .map(|_| ())

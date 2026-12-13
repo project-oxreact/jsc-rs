@@ -603,6 +603,43 @@ pub fn compile(source: &[u16]) -> Result<Script> {
     compile_with_shell(source, true)
 }
 
+/// Compile an ordinary script with an explicit, in-memory dynamic import map.
+/// Relative requests use the virtual caller ID, independent of the source
+/// URL used for diagnostics. Each execution creates a fresh module registry.
+/// This enables the same shell globals as [compile], without file access.
+pub fn compile_with_modules<K, V>(
+    source: &[u16],
+    caller: &str,
+    sources: &HashMap<K, V>,
+) -> std::result::Result<Script, crate::modules::Error>
+where
+    K: Eq + std::hash::Hash + std::borrow::Borrow<str>,
+    V: AsRef<str>,
+{
+    compile_script_modules(source, caller, sources, true)
+}
+
+pub(crate) fn compile_script_modules<K, V>(
+    source: &[u16],
+    caller: &str,
+    sources: &HashMap<K, V>,
+    shell: bool,
+) -> std::result::Result<Script, crate::modules::Error>
+where
+    K: Eq + std::hash::Hash + std::borrow::Borrow<str>,
+    V: AsRef<str>,
+{
+    use crate::modules;
+    let id = modules::resolve(None, caller)?;
+    let sources = modules::own_sources(sources)?;
+    let tree = parser::parse(source).map_err(|error| modules::Error::Parse {
+        module: id.clone(),
+        error,
+    })?;
+    compile_entry(&tree, source, shell, None, Some((&id, sources)))
+        .map_err(|error| modules::Error::Compile { module: id, error })
+}
+
 pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> {
     let tree = parser::parse(source).map_err(Error::Parse)?;
     compile_parsed(&tree, source, shell)
@@ -617,7 +654,7 @@ pub fn compile_with_loader(
     loader: std::rc::Rc<dyn ScriptLoader>,
 ) -> Result<Script> {
     let tree = parser::parse(source).map_err(Error::Parse)?;
-    compile_entry(&tree, source, true, Some(loader))
+    compile_entry(&tree, source, true, Some(loader), None)
 }
 
 pub(crate) fn compile_parsed(
@@ -625,7 +662,7 @@ pub(crate) fn compile_parsed(
     source: impl Into<Arc<[u16]>>,
     shell: bool,
 ) -> Result<Script> {
-    compile_entry(tree, source, shell, None)
+    compile_entry(tree, source, shell, None, None)
 }
 
 fn compile_entry(
@@ -633,10 +670,13 @@ fn compile_entry(
     source: impl Into<Arc<[u16]>>,
     shell: bool,
     loader: Option<std::rc::Rc<dyn ScriptLoader>>,
+    imports: Option<(&str, crate::modules::Sources)>,
 ) -> Result<Script> {
     let mut scopes = Vec::new();
     let mut functions = FunctionTable::default();
-    let uses_arguments = arguments::references(tree);
+    let mut uses_arguments = arguments::references(tree);
+    // Imported modules may read global bindings even if the entry does not.
+    uses_arguments.dynamic |= imports.is_some();
     let block_names = block_functions::block_names(tree);
     let mut script = Compiler::new(
         &mut scopes,
@@ -648,8 +688,22 @@ fn compile_entry(
     script.functions.loadable = loader.is_some();
     script.strict = tree.strict;
     script.emit("op_enter", &[])?;
-    script.body(tree, &tree.body, None, 0)?;
-    let main = script.finish(0, FunctionKind::Callable)?;
+    if let Some((id, _)) = &imports {
+        script.import_referrer(id)?;
+    }
+    script.prepare_body(tree, &tree.body, None, 0)?;
+    // Snapshot addresses before initializers elide TDZ checks. The loader
+    // contains no values, registry or promises from a previous execution.
+    let plan = imports.map(|(_, sources)| {
+        let mut globals = script.scopes[0].clone();
+        globals.remove("import.referrer");
+        Box::new(crate::modules::ModulePlan::Script(
+            crate::modules::Graph::loader(sources, Some(globals), shell),
+        ))
+    });
+    script.emit_body(tree, &tree.body, 0)?;
+    let mut main = script.finish(0, FunctionKind::Callable)?;
+    main.module_plan = plan;
     Ok(Script {
         loader,
         main,
@@ -826,6 +880,17 @@ impl<'a> Compiler<'a> {
         owner: Option<parser::FunctionId>,
         depth: u16,
     ) -> Result<()> {
+        self.prepare_body(p, body, owner, depth)?;
+        self.emit_body(p, body, depth)
+    }
+
+    fn prepare_body(
+        &mut self,
+        p: &Program,
+        body: &[StmtId],
+        owner: Option<parser::FunctionId>,
+        depth: u16,
+    ) -> Result<()> {
         if self.base == 0 {
             self.functions.dynamic_globals = self.functions.loadable
                 || self.argument_references.dynamic
@@ -850,6 +915,10 @@ impl<'a> Compiler<'a> {
             }
             self.global_eval = Some(self.eval_compiler(false)?);
         }
+        Ok(())
+    }
+
+    fn emit_body(&mut self, p: &Program, body: &[StmtId], depth: u16) -> Result<()> {
         // A function has no statement completion value. Its string directives
         // have already been handled by the parser and need no runtime value.
         let mut prologue = !self.is_script();

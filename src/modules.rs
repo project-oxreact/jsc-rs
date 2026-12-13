@@ -167,7 +167,7 @@ impl std::error::Error for Error {}
 /// A fully resolved graph. Its entry point has index zero.
 #[derive(Debug)]
 pub struct Graph {
-    pub(crate) sources: Option<Arc<HashMap<String, String>>>,
+    pub(crate) sources: Option<Sources>,
     pub(crate) units: Vec<Unit>,
     pub(crate) order: Vec<usize>,
 }
@@ -311,22 +311,35 @@ where
         })?;
     // Unrequested sources stay text until the loader runs.
     if graph.units.iter().any(Unit::needs_loader) {
-        if sources.len() > 1024 {
-            return Err(Error::Limit);
-        }
-        let mut bytes = 4 * 1024 * 1024usize;
-        let mut owned = HashMap::new();
-        for (key, text) in sources {
-            let id = key.borrow();
-            if id.len() > 4096 {
-                return Err(Error::Limit);
-            }
-            bytes = bytes.checked_sub(text.as_ref().len()).ok_or(Error::Limit)?;
-            owned.insert(id.to_owned(), text.as_ref().to_owned());
-        }
-        graph.sources = Some(Arc::new(owned));
+        graph.sources = Some(own_sources(sources)?);
     }
     Ok(graph)
+}
+
+pub(crate) type Sources = Arc<HashMap<String, String>>;
+
+// A script can import keys constructed at runtime. Snapshot the same
+// bounded input as a module graph, leaving all parsing to the first job.
+pub(crate) fn own_sources<K, V>(sources: &HashMap<K, V>) -> Result<Sources, Error>
+where
+    K: Eq + Hash + Borrow<str>,
+    V: AsRef<str>,
+{
+    if sources.len() > 1024 {
+        return Err(Error::Limit);
+    }
+    let mut bytes = 4 * 1024 * 1024usize;
+    let mut owned = HashMap::new();
+    for (key, text) in sources {
+        let id = key.borrow();
+        if id.len() > 4096 {
+            return Err(Error::Limit);
+        }
+        let text = text.as_ref();
+        bytes = bytes.checked_sub(text.len()).ok_or(Error::Limit)?;
+        owned.insert(id.to_owned(), text.to_owned());
+    }
+    Ok(Arc::new(owned))
 }
 
 pub(crate) fn link_static<K, V>(

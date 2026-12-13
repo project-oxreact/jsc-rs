@@ -110,8 +110,12 @@ impl From<super::Error> for LoadError {
 pub(crate) type Loader<B> =
     std::rc::Rc<dyn Fn(&str, &Registry, usize, &mut usize) -> Result<LoadedCode<B>, LoadError>>;
 
-pub(crate) struct ModulePlan<B> {
-    pub bodies: Vec<ModuleBody>,
-    pub synchronous: bool,
-    pub loader: Option<Loader<B>>,
+pub(crate) enum ModulePlan<B> {
+    // A script has a loader but no entry namespace or evaluation promise.
+    Script(Loader<B>),
+    Graph {
+        bodies: Vec<ModuleBody>,
+        synchronous: bool,
+        loader: Option<Loader<B>>,
+    },
 }

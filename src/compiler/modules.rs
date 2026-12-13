@@ -31,27 +31,31 @@ impl Graph {
                 module: unit.id.clone(),
             });
         }
-        self.compile_graph(false, None, &Registry::default())
+        self.compile_graph(false, None, &Registry::default(), None, true)
     }
 
     /// Compile a graph (including synchronous graphs) for promise-based
     /// evaluation. One interpreter checkpoint drains all ready branches.
     pub fn compile_async(&self) -> std::result::Result<AsyncGraph, ModuleError> {
-        self.compile_graph(true, None, &Registry::default())
+        self.compile_graph(true, None, &Registry::default(), None, true)
             .map(AsyncGraph)
     }
 
-    fn loader(&self) -> Option<Loader<Builtin>> {
-        let sources = self.sources.clone()?;
-        Some(std::rc::Rc::new(move |entry, registry, base, budget| {
+    pub(super) fn loader(
+        sources: crate::modules::Sources,
+        globals: Option<Scope>,
+        shell: bool,
+    ) -> Loader<Builtin> {
+        std::rc::Rc::new(move |entry, registry, base, budget| {
             let graph = crate::modules::link_static(entry, &sources, registry, budget)?;
-            let script = graph.compile_graph(true, Some(base), registry)?;
+            let script =
+                graph.compile_graph(true, Some(base), registry, globals.as_ref(), shell)?;
             Ok(LoadedCode {
                 source: std::rc::Rc::from(script.source.as_ref()),
                 main: script.main,
                 functions: script.functions,
             })
-        }))
+        })
     }
 
     fn compile_graph(
@@ -59,6 +63,8 @@ impl Graph {
         asynchronous: bool,
         base: Option<usize>,
         registry: &Registry,
+        globals: Option<&Scope>,
+        shell: bool,
     ) -> std::result::Result<Script, ModuleError> {
         let instances = &registry.instances;
         let scheduled = asynchronous || self.sources.is_some();
@@ -88,14 +94,17 @@ impl Graph {
             base,
             ..Default::default()
         };
-        let mut scopes = vec![Scope::new()];
+        let mut scopes = vec![globals.cloned().unwrap_or_default()];
         let mut root = Compiler::new(
             &mut scopes,
             &mut functions,
-            true,
+            shell,
             &plans[0].references,
             &plans[0].names,
         );
+        // Script imports have a lexical link to the script global.
+        // Standalone graphs allocate their own global register at level 0.
+        root.level = u32::from(globals.is_some());
         root.strict = true;
         root.module_body = true;
         let mut bodies = Vec::new();
@@ -107,12 +116,14 @@ impl Graph {
         let mut current = 0;
         let mut main = (|| -> Result<_> {
             root.emit("op_enter", &[])?;
-            let global = root.static_identifier("globalThis", 0)?;
-            root.scopes[0].insert(
-                eval_bindings::VAR_OBJECT.into(),
-                Entry::local(0, global, false),
-            );
-            root.global_eval = Some(root.eval_compiler(false)?);
+            if globals.is_none() {
+                let global = root.static_identifier("globalThis", 0)?;
+                root.scopes[0].insert(
+                    eval_bindings::VAR_OBJECT.into(),
+                    Entry::local(0, global, false),
+                );
+                root.global_eval = Some(root.eval_compiler(false)?);
+            }
             let mut environments = Vec::new();
             for (index, plan) in plans.iter().enumerate() {
                 current = index;
@@ -139,7 +150,7 @@ impl Graph {
                         if let Some(old) = existing {
                             let cell = root.constant(old.cells[name].clone())?;
                             let reg = root.snapshot(cell)?;
-                            let mut entry = Entry::local(0, reg, false);
+                            let mut entry = Entry::local(root.level, reg, false);
                             entry.module_cell();
                             environments[index].insert(name.clone(), entry);
                             item.insert(reg);
@@ -166,7 +177,7 @@ impl Graph {
                 if instances.contains_key(&unit.id) {
                     continue;
                 }
-                bind_imports(unit, index, &mut environments, &namespaces);
+                bind_imports(unit, index, &mut environments, &namespaces, root.level);
                 let object = namespaces[index].object;
                 for (name, target) in &unit.exports {
                     let cell = match target {
@@ -246,12 +257,15 @@ impl Graph {
         // Module roots have a synthetic outer scope, so finish() cannot
         // recognize this as the shell entry using base == 0. Dynamic reads
         // and indirect eval must see the same global registry as scripts.
-        main.shell_eval = Some(eval::shell_compiler());
+        main.shell_eval = shell.then(eval::shell_compiler);
         if scheduled {
-            main.module_plan = Some(Box::new(ModulePlan {
+            main.module_plan = Some(Box::new(ModulePlan::Graph {
                 bodies,
                 synchronous: !asynchronous,
-                loader: self.loader(),
+                loader: self
+                    .sources
+                    .clone()
+                    .map(|sources| Self::loader(sources, None, shell)),
             }));
         }
         relocate(&mut main, |pc| {
@@ -273,10 +287,16 @@ enum Phase {
     Evaluate,
 }
 
-fn bind_imports(unit: &Unit, index: usize, scopes: &mut [Scope], namespaces: &[Namespace]) {
+fn bind_imports(
+    unit: &Unit,
+    index: usize,
+    scopes: &mut [Scope],
+    namespaces: &[Namespace],
+    level: u32,
+) {
     for (local, origin) in &unit.imports {
         let mut entry = match origin {
-            Target::Namespace(owner) => Entry::local(0, namespaces[*owner].object, false),
+            Target::Namespace(owner) => Entry::local(level, namespaces[*owner].object, false),
             Target::Local(owner, name) => scopes[*owner][name],
         };
         let Binding::Local { mutable, .. } = &mut entry.binding else {
@@ -361,15 +381,20 @@ impl Compiler<'_> {
         Ok(result)
     }
 
+    pub(super) fn import_referrer(&mut self, id: &str) -> Result<()> {
+        let value = self.constant(RuntimeValue::text(id))?;
+        let private = self.snapshot(value)?;
+        self.scopes[self.base].insert(
+            "import.referrer".into(),
+            Entry::local(self.level, private, false),
+        );
+        Ok(())
+    }
+
     fn module_metadata(&mut self, unit: &Unit) -> Result<()> {
         let expressions = &unit.syntax.program.expressions;
         if unit.needs_loader() {
-            let id = self.constant(RuntimeValue::text(&unit.id))?;
-            let private = self.snapshot(id)?;
-            self.scopes[self.base].insert(
-                "import.referrer".into(),
-                Entry::local(self.level, private, false),
-            );
+            self.import_referrer(&unit.id)?;
         }
         if expressions
             .iter()
@@ -394,14 +419,14 @@ impl Compiler<'_> {
 
     fn reserve_module(&mut self, tree: &Program) -> Result<()> {
         let this = self.local()?;
-        self.scopes[1].insert("this".into(), Entry::local(0, this, false));
+        self.scopes[1].insert("this".into(), Entry::local(self.level, this, false));
         self.hoist_vars(tree, &tree.body)?;
         self.reserve_lexicals(tree, &tree.body)?;
         for &stmt in &tree.body {
             if let StmtKind::Function(id) = tree.stmt(stmt).kind {
                 let name = tree.function(id).name.clone().unwrap();
                 let slot = self.local()?;
-                self.scopes[1].insert(name, Entry::local(0, slot, true));
+                self.scopes[1].insert(name, Entry::local(self.level, slot, true));
             }
         }
         Ok(())

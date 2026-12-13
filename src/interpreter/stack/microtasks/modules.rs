@@ -27,10 +27,15 @@ struct Body {
     observers: Vec<(R, R)>,
 }
 
-pub(in crate::interpreter::stack) struct Modules {
+struct Entry {
     capability: R,
     namespace: R,
-    entry: usize,
+    body: usize,
+}
+
+#[derive(Default)]
+pub(in crate::interpreter::stack) struct Modules {
+    entry: Option<Entry>,
     pub(in crate::interpreter::stack) registry: Registry,
     bodies: Vec<Body>,
     ready: BinaryHeap<Reverse<usize>>,
@@ -45,13 +50,12 @@ impl Modules {
         count: usize,
     ) -> Result<Self, Error> {
         Ok(Self {
-            capability: realm.new_promise()?,
-            namespace,
-            entry: count - 1,
-            registry: Registry::default(),
-            bodies: Vec::new(),
-            ready: BinaryHeap::new(),
-            walk: Vec::new(),
+            entry: Some(Entry {
+                capability: realm.new_promise()?,
+                namespace,
+                body: count.checked_sub(1).ok_or(Error::Heap)?,
+            }),
+            ..Self::default()
         })
     }
 
@@ -116,8 +120,10 @@ impl Modules {
     }
 
     pub(super) fn trace(&self, mark: &mut impl FnMut(&R)) {
-        mark(&self.capability);
-        mark(&self.namespace);
+        if let Some(entry) = &self.entry {
+            mark(&entry.capability);
+            mark(&entry.namespace);
+        }
         for reason in self
             .registry
             .failures
@@ -177,13 +183,15 @@ impl Modules {
                 error.map_or(Ok(namespace), |e| Err(e.clone())),
             ));
         }
-        if id == self.entry {
+        if let Some(entry) = &self.entry
+            && id == entry.body
+        {
             // The entry capability is private. Unlike import(), this does
             // not assimilate a namespace export named then.
             realm.settle(
-                &self.capability,
+                &entry.capability,
                 error.is_some(),
-                error.unwrap_or(&self.namespace).clone(),
+                error.unwrap_or(&entry.namespace).clone(),
             )?;
         }
         Ok(())
@@ -300,9 +308,10 @@ impl Tasks {
         realm: &Rc<Realm>,
         graph: Modules,
     ) -> Result<R, Error> {
-        let result = graph.capability.clone();
         let mut graph = Box::new(graph);
-        graph.walk.push((graph.entry, 0));
+        let entry = graph.entry.as_ref().ok_or(Error::Heap)?;
+        let result = entry.capability.clone();
+        graph.walk.push((entry.body, 0));
         self.modules = Some(graph);
         self.after.push(After::Job);
         self.run_modules(realm)?;

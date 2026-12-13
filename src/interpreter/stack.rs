@@ -15,6 +15,7 @@ use super::{
     CallKind, Error, Exit, FieldSite, Frame, Runtime, RuntimeValue, Site, TypedMethod, Word,
 };
 use crate::emitter::Bytecode;
+use crate::modules::ModulePlan;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -1421,6 +1422,9 @@ fn execute_script_inner<B: ScriptHost>(
         tasks: microtasks::Tasks::default(),
         completion: None,
     };
+    if matches!(main.module_plan.as_deref(), Some(ModulePlan::Script(_))) {
+        stack.tasks.modules = Some(Box::default());
+    }
     loop {
         // `quit` ends the run where it was called: no instruction, job or
         // timer runs after it, and dropping the stack cancels what was queued.
@@ -1445,11 +1449,13 @@ fn execute_script_inner<B: ScriptHost>(
                     continue;
                 }
                 let result = stack.completion.ok_or(Error::Heap)??;
-                if main
-                    .module_plan
-                    .as_ref()
-                    .is_some_and(|plan| plan.synchronous)
-                {
+                if matches!(
+                    main.module_plan.as_deref(),
+                    Some(ModulePlan::Graph {
+                        synchronous: true,
+                        ..
+                    })
+                ) {
                     return imports::synchronous_result(result);
                 }
                 return Ok(result);
@@ -1890,17 +1896,17 @@ fn execute_script_inner<B: ScriptHost>(
                 stack.last_mut().unwrap().frame().0.write(dst, callback)?;
             }
             Exit::Return(value) => {
-                if let Some(plan) = &block.module_plan {
+                if let Some(ModulePlan::Graph { bodies, .. }) = block.module_plan.as_deref() {
                     let importing = stack.tasks.installing.take();
                     let (frame, _) = stack.frames[id].as_mut().ok_or(Error::Heap)?.frame();
                     if let Some((key, target)) = importing {
                         let graph = stack.tasks.modules.as_mut().ok_or(Error::Heap)?;
-                        graph.install(&plan.bodies, &frame, &mut stack.budget)?;
+                        graph.install(bodies, &frame, &mut stack.budget)?;
                         stack.pop(&mut available);
                         stack.tasks.request_module(&realm, key, target)?;
                     } else {
-                        let mut graph = microtasks::Modules::new(&realm, value, plan.bodies.len())?;
-                        graph.install(&plan.bodies, &frame, &mut stack.budget)?;
+                        let mut graph = microtasks::Modules::new(&realm, value, bodies.len())?;
+                        graph.install(bodies, &frame, &mut stack.budget)?;
                         stack.pop(&mut available);
                         stack.completion = Some(Ok(stack.tasks.start_modules(&realm, graph)?));
                     }
