@@ -283,6 +283,7 @@ struct Stack<'a, B> {
     free: Vec<usize>,
     retired_words: usize,
     tasks: microtasks::Tasks,
+    completion: Option<Result<RuntimeValue, Error>>,
 }
 
 impl<'a, B: Copy> Stack<'a, B> {
@@ -345,10 +346,7 @@ impl<'a, B: Copy> Stack<'a, B> {
             );
             let value = realm.exception("TypeError", RuntimeValue::text(&message))?;
             let offset = self.last_mut().unwrap().call_site;
-            if let Some(value) = unwind(self, available, offset, value)? {
-                return Err(Error::Thrown { offset, value });
-            }
-            return Ok(());
+            return self.raise(available, offset, value);
         }
         let args = call.proxy.as_ref().map(|trap| trap.arguments());
         if let Some(mut child) = self.activate(
@@ -399,10 +397,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                     *available += child.registers.len();
                     let value = realm.property_error()?;
                     let offset = self.last_mut().unwrap().call_site;
-                    if let Some(value) = unwind(self, available, offset, value)? {
-                        return Err(Error::Thrown { offset, value });
-                    }
-                    return Ok(());
+                    return self.raise(available, offset, value);
                 }
                 Err(error) => return Err(error),
             }
@@ -449,6 +444,9 @@ impl<'a, B: Copy> Stack<'a, B> {
         let mut marked = vec![false; self.frames.len()];
         let mut pending = self.live.clone();
         let mut objects = ClosureTrace::new(realm);
+        if let Some(Ok(value) | Err(Error::Thrown { value, .. })) = &self.completion {
+            objects.register(value);
+        }
         self.tasks.trace(&mut objects, &mut pending);
         objects.follow(&mut pending)?;
         // A handler getter may have just returned a closure. The caller
@@ -500,6 +498,20 @@ impl<'a, B: Copy> Stack<'a, B> {
             }
         }
         self.retired_words = 0;
+        Ok(())
+    }
+
+    // A script exception ends evaluation, but the host still performs
+    // the microtask checkpoint before releasing the realm.
+    fn raise(
+        &mut self,
+        available: &mut usize,
+        offset: usize,
+        value: RuntimeValue,
+    ) -> Result<(), Error> {
+        if let Some(value) = unwind(self, available, offset, value)? {
+            self.completion = Some(Err(Error::Thrown { offset, value }));
+        }
         Ok(())
     }
 
@@ -558,15 +570,15 @@ pub(crate) fn execute_script<B: Copy>(
         free: Vec::new(),
         retired_words: 0,
         tasks: microtasks::Tasks::default(),
+        completion: None,
     };
-    let mut completion = None;
     loop {
         if stack.retired_words >= MAX_STACK_WORDS / 16 {
             stack.reclaim(&realm, &mut available, None)?;
         }
         if stack.tasks.busy() || stack.live.is_empty() {
             if stack.live.is_empty() && stack.tasks.idle() {
-                return completion.ok_or(Error::Heap);
+                return stack.completion.ok_or(Error::Heap)?;
             }
             budget = budget.checked_sub(1).ok_or(Error::BudgetExceeded(0))?;
             stack.step(&functions, &realm, &mut available, |args| {
@@ -599,9 +611,7 @@ pub(crate) fn execute_script<B: Copy>(
             },
         );
         if let Err(Error::Thrown { offset, value }) = result {
-            if let Some(value) = unwind(&mut stack, &mut available, offset, value)? {
-                return Err(Error::Thrown { offset, value });
-            }
+            stack.raise(&mut available, offset, value)?;
             continue;
         }
         match result? {
@@ -758,14 +768,12 @@ pub(crate) fn execute_script<B: Copy>(
                             .last_mut()
                             .expect("construct or trap caller")
                             .call_site;
-                        if let Some(value) = unwind(&mut stack, &mut available, offset, value)? {
-                            return Err(Error::Thrown { offset, value });
-                        }
+                        stack.raise(&mut available, offset, value)?;
                         continue;
                     }
                 };
                 let Some(caller) = stack.last_mut() else {
-                    completion = Some(value);
+                    stack.completion = Some(Ok(value));
                     continue;
                 };
                 match caller.dst {
@@ -898,10 +906,7 @@ pub(crate) fn execute_script<B: Copy>(
                     ) {
                         Ok(code) => code,
                         Err(Error::Thrown { value, .. }) => {
-                            if let Some(value) = unwind(&mut stack, &mut available, offset, value)?
-                            {
-                                return Err(Error::Thrown { offset, value });
-                            }
+                            stack.raise(&mut available, offset, value)?;
                             continue;
                         }
                         Err(error) => return Err(error),
@@ -1005,55 +1010,31 @@ pub(crate) fn execute_script<B: Copy>(
                             // A builtin's exception is thrown from its call
                             // instruction and may be caught by a handler.
                             Err(Error::Thrown { offset, value }) => {
-                                if let Some(value) =
-                                    unwind(&mut stack, &mut available, offset, value)?
-                                {
-                                    return Err(Error::Thrown { offset, value });
-                                }
+                                stack.raise(&mut available, offset, value)?;
                             }
                             Err(Error::Property) => {
                                 let value = realm.property_error()?;
-                                if let Some(value) =
-                                    unwind(&mut stack, &mut available, offset, value)?
-                                {
-                                    return Err(Error::Thrown { offset, value });
-                                }
+                                stack.raise(&mut available, offset, value)?;
                             }
                             Err(Error::BigIntType(message) | Error::SymbolType(message)) => {
                                 let value =
                                     realm.exception("TypeError", RuntimeValue::text(message))?;
-                                if let Some(value) =
-                                    unwind(&mut stack, &mut available, offset, value)?
-                                {
-                                    return Err(Error::Thrown { offset, value });
-                                }
+                                stack.raise(&mut available, offset, value)?;
                             }
                             Err(Error::BigIntRange(message)) => {
                                 let value =
                                     realm.exception("RangeError", RuntimeValue::text(message))?;
-                                if let Some(value) =
-                                    unwind(&mut stack, &mut available, offset, value)?
-                                {
-                                    return Err(Error::Thrown { offset, value });
-                                }
+                                stack.raise(&mut available, offset, value)?;
                             }
                             Err(Error::BigIntSyntax(message)) => {
                                 let value =
                                     realm.exception("SyntaxError", RuntimeValue::text(message))?;
-                                if let Some(value) =
-                                    unwind(&mut stack, &mut available, offset, value)?
-                                {
-                                    return Err(Error::Thrown { offset, value });
-                                }
+                                stack.raise(&mut available, offset, value)?;
                             }
                             Err(Error::StringOverflow) => {
                                 let value = realm
                                     .exception("RangeError", RuntimeValue::text("Out of memory"))?;
-                                if let Some(value) =
-                                    unwind(&mut stack, &mut available, offset, value)?
-                                {
-                                    return Err(Error::Thrown { offset, value });
-                                }
+                                stack.raise(&mut available, offset, value)?;
                             }
                             Err(Error::StackOverflow) => {
                                 let value = realm.exception(
@@ -1106,11 +1087,7 @@ pub(crate) fn execute_script<B: Copy>(
                                         }
                                         Err(Error::Property) => {
                                             let value = realm.property_error()?;
-                                            if let Some(value) =
-                                                unwind(&mut stack, &mut available, offset, value)?
-                                            {
-                                                return Err(Error::Thrown { offset, value });
-                                            }
+                                            stack.raise(&mut available, offset, value)?;
                                             continue;
                                         }
                                         Err(error) => return Err(error),
@@ -1143,11 +1120,7 @@ pub(crate) fn execute_script<B: Copy>(
                                     ) {
                                         Ok(result) => active.frame().0.write(dst, result)?,
                                         Err(Error::Thrown { value, .. }) => {
-                                            if let Some(value) =
-                                                unwind(&mut stack, &mut available, offset, value)?
-                                            {
-                                                return Err(Error::Thrown { offset, value });
-                                            }
+                                            stack.raise(&mut available, offset, value)?;
                                         }
                                         Err(error) => return Err(error),
                                     }
@@ -1165,11 +1138,7 @@ pub(crate) fn execute_script<B: Copy>(
                                     ) {
                                         Ok(result) => active.frame().0.write(dst, result)?,
                                         Err(Error::Thrown { value, .. }) => {
-                                            if let Some(value) =
-                                                unwind(&mut stack, &mut available, offset, value)?
-                                            {
-                                                return Err(Error::Thrown { offset, value });
-                                            }
+                                            stack.raise(&mut available, offset, value)?;
                                         }
                                         Err(error) => return Err(error),
                                     }
@@ -1198,11 +1167,7 @@ pub(crate) fn execute_script<B: Copy>(
                                             RuntimeValue::text("Value is not a function"),
                                         )?
                                     };
-                                    if let Some(value) =
-                                        unwind(&mut stack, &mut available, offset, value)?
-                                    {
-                                        return Err(Error::Thrown { offset, value });
-                                    }
+                                    stack.raise(&mut available, offset, value)?;
                                     continue;
                                 };
                                 (info.index, info.parent, Some(value))
@@ -1218,10 +1183,7 @@ pub(crate) fn execute_script<B: Copy>(
                                 format!("Cannot call a class constructor{name} without |new|");
                             let value =
                                 realm.exception("TypeError", RuntimeValue::text(&message))?;
-                            if let Some(value) = unwind(&mut stack, &mut available, offset, value)?
-                            {
-                                return Err(Error::Thrown { offset, value });
-                            }
+                            stack.raise(&mut available, offset, value)?;
                             continue;
                         }
                         let Some(mut child) = stack.activate(

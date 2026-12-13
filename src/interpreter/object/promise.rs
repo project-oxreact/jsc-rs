@@ -8,30 +8,6 @@ use crate::objects::promise::{Function, Reaction, Slot, State};
 use crate::property::Descriptor;
 
 impl ObjectRef {
-    pub(in crate::interpreter) fn check_promise_constructor(&self) -> Result<(), Error> {
-        let unsupported = || Error::Unsupported {
-            offset: 0,
-            opcode: "custom promise constructor",
-        };
-        let ctor = self
-            .get(&"constructor".encode_utf16().collect::<Vec<_>>())
-            .map_err(|error| {
-                if matches!(error, Error::Accessor(_)) {
-                    unsupported()
-                } else {
-                    error
-                }
-            })?;
-        if !matches!(
-            ctor.object().ok().and_then(|o| o.promise_function()),
-            Some(Function::Constructor)
-        ) || ctor.object()?.has_well_known(WellKnown::Species)?
-        {
-            return Err(unsupported());
-        }
-        Ok(())
-    }
-
     pub(in crate::interpreter) fn promise_function(&self) -> Option<Function> {
         self.0
             .realm

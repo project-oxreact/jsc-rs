@@ -44,6 +44,23 @@ const START: &[(&str, &str)] = &[
 
 const AWAIT: &[(&str, &str)] = &[
     (
+        "let p=Promise.resolve(3);
+         Object.defineProperty(p,'constructor',{get(){print('get');gc();throw 5}});
+         async function f(){try{await p}catch(e){print('caught',e)}print('body')}
+         f().then(print);print('sync');
+         try{Promise.resolve(p)}catch(e){print('resolve',e)}
+         try{p.then(print)}catch(e){print('then',e)}
+         new Promise(r=>r(p)).catch(e=>print('adopt',e))",
+        "get\ncaught 5\nbody\nsync\nget\nresolve 5\nget\nthen 5\nundefined\nget\nadopt 5",
+    ),
+    (
+        "let p=Promise.resolve(9);
+         Object.defineProperty(p,'constructor',{get(){print('lookup');return Promise}});
+         async function f(){return await p}
+         f().then(print);print('same',Promise.resolve(p)===p);p.then(print)",
+        "lookup\nlookup\nsame true\nlookup\n9\n9",
+    ),
+    (
         "function outer(x){async function delayed(){await 0;return x}return delayed()}
          function make(x){return (async()=>{await 0;return x+1})()}
          outer(10).then(print);make(20).then(print);gc()",
@@ -173,6 +190,20 @@ fn await_resumes() {
     }
 }
 
+const ABRUPT: &str = "async function run(){await 1;print('resumed')}
+    run();Promise.resolve(2).then(print);print('sync');throw 42";
+
+#[test]
+fn uncaught_script_throw_still_drains_jobs() {
+    let mut lines = Vec::new();
+    let result =
+        script(ABRUPT).execute_value_with_output(2000, |args| lines.push(args[0].to_string()));
+    assert!(
+        matches!(result,Err(jsc_rs::interpreter::Error::Thrown{value,..}) if value.to_number()==42.)
+    );
+    assert_eq!(lines, ["sync", "resumed", "2"]);
+}
+
 #[test]
 fn suspended_frames_share_the_script_budget() {
     use jsc_rs::interpreter::Error;
@@ -263,6 +294,18 @@ fn async_syntax() {
 #[ignore = "requires NATIVE_JSC and timeout"]
 fn native_async() {
     let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+    let abrupt = Command::new("timeout")
+        .arg("20s")
+        .arg(&native)
+        .args(["-e", ABRUPT])
+        .output()
+        .unwrap();
+    assert_eq!(abrupt.status.code(), Some(3), "{abrupt:?}");
+    assert!(abrupt.stderr.is_empty(), "{abrupt:?}");
+    assert_eq!(
+        String::from_utf8(abrupt.stdout).unwrap(),
+        "sync\nException: 42\nresumed\n2\n"
+    );
     let reference = |source: &str| {
         let result = Command::new("timeout")
             .arg("20s")

@@ -29,7 +29,18 @@ enum Step {
     Drain,
 }
 
+enum ConstructorUse {
+    Await(usize, R),
+    Resolve,
+    Chain(Function, R, R),
+    Adopt(R),
+}
+
 enum After {
+    Constructor {
+        source: R,
+        action: ConstructorUse,
+    },
     Script(i32),
     Job,
     Drain,
@@ -99,6 +110,21 @@ impl Tasks {
         }
         for after in &self.after {
             match after {
+                After::Constructor { source, action } => {
+                    mark(source);
+                    match action {
+                        ConstructorUse::Await(id, outer) => {
+                            frames.push(*id);
+                            mark(outer);
+                        }
+                        ConstructorUse::Resolve => {}
+                        ConstructorUse::Chain(_, first, second) => {
+                            mark(first);
+                            mark(second);
+                        }
+                        ConstructorUse::Adopt(target) => mark(target),
+                    }
+                }
                 After::Return(v) | After::Handler(v) | After::Executor { target: v, .. } => mark(v),
                 After::Getter {
                     target,
@@ -218,17 +244,141 @@ impl Tasks {
         value: R,
         outer: R,
     ) -> Result<(), Error> {
-        let reaction = Reaction::Await(frame);
         if value.object().is_ok_and(|o| o.is_promise()) {
-            value.object()?.check_promise_constructor()?;
-            self.attach(realm, value, reaction)?;
-            self.finish(Ok(outer));
-            return Ok(());
+            return self.constructor(realm, value, ConstructorUse::Await(frame, outer));
         }
+        self.await_wrapped(realm, frame, value, outer)
+    }
+
+    fn await_wrapped(
+        &mut self,
+        realm: &Rc<Realm>,
+        frame: usize,
+        value: R,
+        outer: R,
+    ) -> Result<(), Error> {
         let source = realm.new_promise()?;
-        self.attach(realm, source.clone(), reaction)?;
+        self.attach(realm, source.clone(), Reaction::Await(frame))?;
         self.after.push(After::Return(outer));
         self.resolve(realm, source, value)
+    }
+
+    // PromiseResolve and SpeciesConstructor both read the constructor
+    // synchronously. A user getter may run script or throw at this point.
+    fn constructor(
+        &mut self,
+        realm: &Rc<Realm>,
+        source: R,
+        action: ConstructorUse,
+    ) -> Result<(), Error> {
+        let result = source
+            .object()?
+            .get(&"constructor".encode_utf16().collect::<Vec<_>>());
+        let after = After::Constructor { source, action };
+        match result {
+            Ok(value) => self.complete(realm, after, Ok(value)),
+            Err(Error::Accessor(call)) => {
+                self.call(R::Object(call.function), call.receiver, vec![], after);
+                Ok(())
+            }
+            Err(Error::Thrown { value, .. }) => self.complete(realm, after, Err(value)),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn use_constructor(
+        &mut self,
+        realm: &Rc<Realm>,
+        source: R,
+        action: ConstructorUse,
+        result: Outcome,
+    ) -> Result<(), Error> {
+        let constructor = match result {
+            Ok(value) => value,
+            Err(reason) => {
+                match action {
+                    // PromiseResolve failed before scheduling the reaction.
+                    // Re-enter the await in this turn, before returning to its caller.
+                    ConstructorUse::Await(id, _) => self.next = Some(Step::Resume(id, Err(reason))),
+                    ConstructorUse::Adopt(target) => {
+                        return self.settle(realm, target, true, reason);
+                    }
+                    _ => self.finish(Err(reason)),
+                }
+                return Ok(());
+            }
+        };
+        let intrinsic = matches!(
+            constructor.object().ok().and_then(|o| o.promise_function()),
+            Some(Function::Constructor)
+        );
+        match action {
+            ConstructorUse::Await(id, outer) => {
+                if !intrinsic {
+                    return self.await_wrapped(realm, id, source, outer);
+                }
+                self.attach(realm, source, Reaction::Await(id))?;
+                self.finish(Ok(outer));
+                return Ok(());
+            }
+            ConstructorUse::Resolve => {
+                if !intrinsic {
+                    let target = realm.new_promise()?;
+                    self.after.push(After::Return(target.clone()));
+                    return self.resolve(realm, target, source);
+                }
+                self.finish(Ok(source));
+                return Ok(());
+            }
+            _ => {}
+        }
+        if !constructor.as_scalar().is_some_and(Word::is_undefined)
+            && (!intrinsic
+                || constructor
+                    .object()?
+                    .has_well_known(crate::interpreter::object::WellKnown::Species)?)
+        {
+            return Err(Error::Unsupported {
+                offset: 0,
+                opcode: "custom promise constructor",
+            });
+        }
+        match action {
+            ConstructorUse::Chain(kind, first, second) => {
+                let child = realm.new_promise()?;
+                let target = child.object()?.identity();
+                let reaction = match kind {
+                    Function::Finally if callable(&first) => Reaction::Finally {
+                        target,
+                        callback: handler_id(&first),
+                    },
+                    Function::Finally => Reaction::Forward(target),
+                    Function::Catch => Reaction::Then {
+                        target,
+                        fulfilled: Value::UNDEFINED,
+                        rejected: handler_id(&first),
+                    },
+                    _ => Reaction::Then {
+                        target,
+                        fulfilled: handler_id(&first),
+                        rejected: handler_id(&second),
+                    },
+                };
+                self.attach(realm, source, reaction)?;
+                self.finish(Ok(child));
+                Ok(())
+            }
+            ConstructorUse::Adopt(target) => {
+                self.attach(
+                    realm,
+                    source,
+                    Reaction::Forward(target.object()?.identity()),
+                )?;
+                self.finish(Ok(UNDEFINED));
+                Ok(())
+            }
+            _ => unreachable!(),
+        }
     }
 
     // Get(then) is synchronous, but calling it is always a new microtask.
@@ -399,9 +549,7 @@ impl Tasks {
                 }
                 if matches!(kind, Function::Resolve) && first.object().is_ok_and(|o| o.is_promise())
                 {
-                    first.object()?.check_promise_constructor()?;
-                    self.finish(Ok(first));
-                    return Ok(());
+                    return self.constructor(realm, first, ConstructorUse::Resolve);
                 }
                 let target = realm.new_promise()?;
                 self.after.push(After::Return(target.clone()));
@@ -447,29 +595,11 @@ impl Tasks {
                 if !receiver.object().is_ok_and(|o| o.is_promise()) {
                     return self.fail(realm, "|this| is not a Promise");
                 }
-                receiver.object()?.check_promise_constructor()?;
-                let child = realm.new_promise()?;
-                let target = child.object()?.identity();
-                let reaction = match kind {
-                    Function::Finally if callable(&first) => Reaction::Finally {
-                        target,
-                        callback: handler_id(&first),
-                    },
-                    Function::Finally => Reaction::Forward(target),
-                    Function::Catch => Reaction::Then {
-                        target,
-                        fulfilled: Value::UNDEFINED,
-                        rejected: handler_id(&first),
-                    },
-                    _ => Reaction::Then {
-                        target,
-                        fulfilled: handler_id(&first),
-                        rejected: handler_id(&argument(args, 1)),
-                    },
-                };
-                self.attach(realm, receiver, reaction)?;
-                self.finish(Ok(child));
-                Ok(())
+                self.constructor(
+                    realm,
+                    receiver,
+                    ConstructorUse::Chain(kind, first, argument(args, 1)),
+                )
             }
             Function::Drain => {
                 self.next = Some(Step::Drain);
@@ -489,13 +619,7 @@ impl Tasks {
                 if object.object()?.is_promise()
                     && matches!(then.object()?.promise_function(), Some(Function::Then))
                 {
-                    self.attach(
-                        realm,
-                        object,
-                        Reaction::Forward(target.object()?.identity()),
-                    )?;
-                    self.finish(Ok(UNDEFINED));
-                    return Ok(());
+                    return self.constructor(realm, object, ConstructorUse::Adopt(target));
                 }
                 return self.executor(realm, target, then, object);
             }
@@ -571,6 +695,9 @@ impl Tasks {
 
     fn complete(&mut self, realm: &Rc<Realm>, after: After, result: Outcome) -> Result<(), Error> {
         match after {
+            After::Constructor { source, action } => {
+                self.use_constructor(realm, source, action, result)
+            }
             After::Job => Ok(()),
             After::Drain => {
                 self.next = Some(Step::Drain);
@@ -639,9 +766,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                     Err(reason) => {
                         // Re-enter the handler table at the original await,
                         // including pending completions inside finally.
-                        if let Some(value) = unwind(self, available, offset, reason)? {
-                            return Err(Error::Thrown { offset, value });
-                        }
+                        self.raise(available, offset, reason)?;
                         Ok(())
                     }
                 }
@@ -663,9 +788,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                     match outcome {
                         Ok(v) => caller.frame().0.write(dst, v)?,
                         Err(value) => {
-                            if let Some(value) = unwind(self, available, offset, value)? {
-                                return Err(Error::Thrown { offset, value });
-                            }
+                            self.raise(available, offset, value)?;
                         }
                     }
                     Ok(())
