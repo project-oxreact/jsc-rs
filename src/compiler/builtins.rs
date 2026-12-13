@@ -88,6 +88,7 @@ pub(super) enum Host {
     ArrayOf,
     ArrayFrom,
     IntrinsicDelegate,
+    GeneratorIterable,
     IteratorError(&'static str),
     ArraySpreadLimit,
     ArrayFromPrepare,
@@ -1336,6 +1337,9 @@ impl Builtin {
                     matches!(self.host, Host::ArrayOf),
                     self.offset,
                 );
+            }
+            Host::GeneratorIterable => {
+                Word::from_bool(matches!(first,RuntimeValue::Object(o) if o.generator_iterable()?))
             }
             Host::IntrinsicDelegate => Word::from_bool(match first {
                 RuntimeValue::Object(object) => object.requires_intrinsic_iteration()?,

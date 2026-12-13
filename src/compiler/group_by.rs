@@ -34,6 +34,7 @@ impl Compiler<'_> {
         self.iterator_next(&iterator)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(iterator.done)], done)?;
+        let guard = self.protect_iterator(None)?;
         let key = self.emit_call_with_receiver(
             Callee::Register(callback),
             &[iterator.item, index],
@@ -48,7 +49,7 @@ impl Compiler<'_> {
             false,
         )?;
         self.emit("op_inc", &[Register(index), Unsigned(0)])?;
-        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.finish_iterator(guard, &iterator, step)?;
         self.out.bind(done)?;
         Ok(result)
     }

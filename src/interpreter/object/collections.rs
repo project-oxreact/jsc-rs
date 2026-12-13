@@ -255,6 +255,7 @@ impl Runtime<'_> {
             .load(space.get(id, &key, id).map_err(|_| Error::Heap)?)?;
         let intrinsic = CollectionMethod::from_name(name).unwrap();
         if matches!(&method, R::Object(obj) if obj.collection_function() == Some((kind, CollectionFunction::Method(intrinsic))))
+            && !matches!(source,R::Object(o) if o.generator_iterable()?)
         {
             return Ok(UNDEFINED);
         }

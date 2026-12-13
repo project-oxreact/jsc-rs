@@ -151,16 +151,27 @@ impl Compiler<'_> {
             let ready = self.out.new_label();
             self.out
                 .branch(opcode("op_jtrue"), &[Register(iter.done)], exhausted)?;
-            self.iterator_next(&iter)?;
+            self.iterator_step(&iter, element.is_some())?;
             self.out
                 .branch(opcode("op_jfalse"), &[Register(iter.done)], ready)?;
             self.out.bind(exhausted)?;
             self.mov(iter.item, undefined)?;
             self.out.bind(ready)?;
             if let Some(element) = element {
+                let guard = self.protect_iterator(None)?;
                 self.bind_element(p, kind, element, iter.item, depth)?;
+                let next = self.out.new_label();
+                self.finish_iterator(guard, &iter, next)?;
+                self.out.bind(next)?;
             }
         }
+        let closed = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(iter.script)], closed)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(iter.done)], closed)?;
+        self.close_iterator(iter.state, (0, 0))?;
+        self.out.bind(closed)?;
         self.mov(iter.state, undefined)
     }
 

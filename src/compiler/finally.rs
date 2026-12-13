@@ -15,9 +15,15 @@ pub(super) enum Transfer {
     Return(i32),
 }
 
+pub(super) struct IteratorGuard {
+    start: usize,
+    temp: usize,
+}
+
 pub(super) struct Finally {
     entry: Label,
     control_depth: usize,
+    continue_target: Option<Label>,
     kind: i32,
     value: i32,
     transfers: Vec<Transfer>,
@@ -31,7 +37,9 @@ const FIRST_TRANSFER: i32 = 2;
 impl Compiler<'_> {
     pub(super) fn transfer(&mut self, transfer: Transfer) -> Result<()> {
         let Some(cleanup) = self.finalizers.last_mut().filter(|f| match transfer {
-            Transfer::Jump { index, .. } => index < f.control_depth,
+            Transfer::Jump { index, target } => {
+                index < f.control_depth && Some(target) != f.continue_target
+            }
             Transfer::Return(_) => true,
         }) else {
             return match transfer {
@@ -100,6 +108,7 @@ impl Compiler<'_> {
         self.finalizers.push(Finally {
             entry,
             control_depth: self.controls.len(),
+            continue_target: None,
             kind,
             value,
             transfers: Vec::new(),
@@ -142,6 +151,74 @@ impl Compiler<'_> {
             self.mov(self.completion, saved)?;
         }
 
+        self.resume_completion(cleanup)
+    }
+
+    // IteratorClose runs only on transfers that leave the consumer.
+    // A local continue (or a normal step) goes straight back to next.
+    pub(super) fn protect_iterator(
+        &mut self,
+        continue_target: Option<Label>,
+    ) -> Result<IteratorGuard> {
+        let cleanup = Finally {
+            entry: self.out.new_label(),
+            control_depth: self.controls.len(),
+            continue_target,
+            kind: self.local()?,
+            value: self.local()?,
+            transfers: Vec::new(),
+        };
+        self.finalizers.push(cleanup);
+        Ok(IteratorGuard {
+            start: self.out.position(),
+            temp: self.locals as usize,
+        })
+    }
+
+    pub(super) fn finish_iterator(
+        &mut self,
+        guard: IteratorGuard,
+        iter: &enumeration::IteratorRegs,
+        normal: Label,
+    ) -> Result<()> {
+        let cleanup = self.finalizers.pop().unwrap();
+        let end = self.out.position();
+        self.out.branch(opcode("op_jmp"), &[], normal)?;
+        self.handlers.push(interpreter::Handler {
+            range: guard.start..end,
+            temporaries: guard.temp..self.locals as usize,
+            target: self.out.position(),
+            binding: cleanup.value,
+        });
+        let thrown = self.constant(Word::from_i32(THROW))?;
+        self.mov(cleanup.kind, thrown)?;
+        self.out.bind(cleanup.entry)?;
+        let resume = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(iter.script)], resume)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(iter.done)], resume)?;
+        // A pending exception takes precedence over errors getting or
+        // calling return. For break/return the close error replaces it.
+        let error = self.local()?;
+        let start = self.out.position();
+        let first = self.locals as usize;
+        self.close_iterator(iter.state, (0, 0))?;
+        let end = self.out.position();
+        self.out.branch(opcode("op_jmp"), &[], resume)?;
+        self.handlers.push(interpreter::Handler {
+            range: start..end,
+            temporaries: first..self.locals as usize,
+            target: self.out.position(),
+            binding: error,
+        });
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(cleanup.kind), Register(thrown)],
+            resume,
+        )?;
+        self.emit("op_throw", &[Register(error)])?;
+        self.out.bind(resume)?;
         self.resume_completion(cleanup)
     }
 

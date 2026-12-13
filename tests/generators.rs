@@ -259,3 +259,45 @@ fn delegation_budget() {
     ));
     assert_eq!(code.execute(5000).unwrap().get_u32(), Some(42));
 }
+const ITERATION:&[(&str,&str)]=&[
+("function* seq(){yield 1;yield 2;return 3}
+let s=0;for(let v of seq()){s+=v} function add(x,y){return x+y}
+print(s,[0,...seq(),4].join(','),add(...seq()),Array.from(seq()).join(','),Array.from(seq(),(x,i)=>x+i).join(','))","3 0,1,2,4 3 1,2 1,3"),
+("let o={n:4,*[Symbol.iterator](){yield this.n;yield 6}};print([...o].join(','),Array.from(o).join(','));
+class C{*[Symbol.iterator](){yield 8}}let [a]=new C(); print(a)","4,6 4,6\n8"),
+("function* g(){try{yield 1;yield 2;yield 3}finally{print('closed')}}
+let it=g();for(let v of it){if(v===1)continue;print(v);break}print(it.next().done);
+function f(){for(let v of g())return v}print(f());
+try{for(let v of g())throw 'oops'}catch(e){print(e)}","2\nclosed\ntrue\nclosed\n1\nclosed\noops"),
+("function* g(){try{yield 1;yield 2}finally{throw 4}}
+try{for(let x of g())throw 3}catch(e){print(e)}
+try{for(let x of g())break}catch(e){print(e)}
+function* f(){try{for(let v of g())yield v}finally{print('outer')}}
+let it=f();it.next();try{it.return(2)}catch(e){print(e)}","3\n4\nouter\n4"),
+("function* g(){try{yield 1;yield 2;yield 3}finally{print('closed')}}
+let [x]=g();print(x);let [,y,...z]=g();print(y,z[0]);
+let it=g();let []=it;print(it.next().done)","closed\n1\nclosed\n2 3\ntrue"),
+("function* g(){try{yield;yield 2}finally{print('closed')}}function fail(){throw 3}
+try{let [x=fail()]=g()}catch(e){print(e)}
+try{Array.from(g(),fail)}catch(e){print(e)}","closed\n3\nclosed\n3"),
+("function* g(){yield 1;yield 2;yield 1} function* pairs(){yield ['x',2];yield ['y',3]}
+print(new Set(g()).size,new Map(pairs()).get('x'),Object.fromEntries(pairs()).y,Math.sumPrecise(g()));
+print(Object.groupBy(g(),n=>n)[1].length)","2 2 3 4\n2"),
+("function* g(){yield 1;yield 2}let a=g();let n=0;
+a.next=function(){n++;this.next=null;return n===1?{value:9}:{done:true,get value(){throw 1}}};
+print([...a].join(','),n);let b=g();b.next=()=>4;try{for(let v of b)print(v)}catch(e){print(e.name)}","9 2\nTypeError"),
+("function* g(){try{yield 1}finally{print('inner')}}
+function* f(){try{for(let x of g()){try{yield x}finally{yield 2}}}finally{yield 3}}
+let a=f();print(a.next().value);print(a.return(4).value);print(a.next().value);print(a.next().value)","1\n2\ninner\n3\n4"),
+("function* g(){for(let x of [3,4]){yield ()=>x}}
+let [a,b]=g();print(a(),b())","3 4"),
+];
+#[test]
+fn generator_iteration() {
+    check(ITERATION, false)
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_iteration() {
+    check(ITERATION, true)
+}

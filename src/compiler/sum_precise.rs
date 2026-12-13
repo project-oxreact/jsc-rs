@@ -11,10 +11,8 @@
 //!
 //! # Limits
 //!
-//! Only sources the intrinsic iterator loop already supports are accepted:
-//! arrays, arguments, strings, numeric typed arrays, `Map`, `Set` and their
-//! iterators. A custom `Symbol.iterator`, a script `next` or a `return` hook
-//! is refused as unsupported rather than run differently. The item count is
+//! Accepts the intrinsic sources and synchronous generators supported by
+//! for-of. A generator is closed on an invalid item. The item count is
 //! bounded by `Number.MAX_SAFE_INTEGER`, as the pinned runtime throws a
 //! `RangeError` past it.
 
@@ -34,6 +32,7 @@ impl Compiler<'_> {
         self.iterator_next(&iterator)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(iterator.done)], done)?;
+        let guard = self.protect_iterator(None)?;
         // Each yielded value is checked and added in one host call, so the
         // non-number TypeError and the iteration-count RangeError unwind
         // from this instruction like any other thrown value.
@@ -43,7 +42,7 @@ impl Compiler<'_> {
             call,
             false,
         )?;
-        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.finish_iterator(guard, &iterator, step)?;
         self.out.bind(done)?;
         self.emit_call(Callee::Host(Host::SumPreciseCompute), &[sum], call, false)
     }

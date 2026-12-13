@@ -9,9 +9,8 @@
 //!
 //! # Limits
 //!
-//! The accumulator is kept in a per-object slot, so a source only the
-//! intrinsic iterator loop supports reaches these calls at all: a custom
-//! `Symbol.iterator` is refused by `op_iterator_open` before the first add.
+//! The accumulator is kept in a per-object slot. The compiler handles
+//! iterator selection and closes a generator on abrupt completion.
 //! Each item must be a number; anything else throws the pinned `TypeError`,
 //! and more than `Number.MAX_SAFE_INTEGER` items throw the pinned
 //! `RangeError`.

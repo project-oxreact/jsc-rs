@@ -55,7 +55,7 @@
 //! Entry property reads are ordinary `Get` operations. A key whose string form
 //! needs a user `toString`/`valueOf` call, or an object tag this host path does
 //! not produce, is reported as unsupported instead of using a default string.
-//! Custom iterator protocols and `Symbol.iterator` lookup are not emulated.
+//! The compiler handles generator iterators. Other custom sources are unsupported.
 
 use super::*;
 
@@ -99,7 +99,7 @@ impl Runtime<'_> {
         // A typed array's iterator reports a detached or out-of-bounds view
         // when it is opened, before any entry is checked.
         let typed_array = matches!(items, R::Object(object) if object.is_typed_array());
-        if !typed_array {
+        if !typed_array && !matches!(items,R::Object(o) if o.generator_iterable()?) {
             match self.realm().open_iteration(items, site.offset, false) {
                 Ok(_) => {}
                 Err(Error::Unsupported { .. }) => return Err(unsupported(site)),

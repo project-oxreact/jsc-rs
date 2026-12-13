@@ -29,6 +29,7 @@ impl Compiler<'_> {
         self.iterator_next(&iterator)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(iterator.done)], done)?;
+        let guard = self.protect_iterator(None)?;
         let entry = self.emit_call(
             Callee::Host(Host::ObjectFromEntriesEntry),
             &[iterator.item],
@@ -43,7 +44,7 @@ impl Compiler<'_> {
             call,
             false,
         )?;
-        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.finish_iterator(guard, &iterator, step)?;
         self.out.bind(done)?;
         Ok(result)
     }

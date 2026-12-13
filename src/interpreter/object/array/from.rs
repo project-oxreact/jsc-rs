@@ -126,7 +126,10 @@ impl Realm {
         map_fn: &R,
         site: Site<'_>,
     ) -> Result<R, Error> {
-        if !matches!(map_fn, R::Object(object) if object.is_callback()) {
+        let generator = matches!(items,R::Object(object) if object.generator_iterable()?);
+        if !(matches!(map_fn, R::Object(object) if object.is_callback())
+            || generator && map_fn.as_scalar().is_some_and(Word::is_undefined))
+        {
             return Err(type_error(
                 self,
                 "Array.from requires that the second argument, when provided, be a function",
@@ -142,6 +145,7 @@ impl Realm {
         }
 
         let length = match items {
+            _ if generator => Word::UNDEFINED,
             R::String(_) | R::Rope(_) => Word::UNDEFINED,
             R::Object(object) if object.is_typed_array() => Word::UNDEFINED,
             R::Object(object) if object.is_callback() => {

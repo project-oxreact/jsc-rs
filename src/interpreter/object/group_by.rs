@@ -57,9 +57,8 @@
 //! A group key whose string form needs a user `toString`/`valueOf` call, or an
 //! object tag this host path does not produce, is reported as unsupported
 //! instead of using a default string. `Map.groupBy` uses the same collection
-//! keys as `Map`, including value-equal BigInts. Supported intrinsic iterators
-//! have no `return` method, so abrupt completion simply unwinds without an
-//! observable close hook.
+//! keys as `Map`, including value-equal BigInts. The compiler emits the
+//! close hook for generator sources on abrupt completion.
 
 use super::*;
 use crate::objects::CollectionKind;
@@ -183,7 +182,7 @@ impl Runtime<'_> {
         // Typed arrays are iterable even when their view is detached; opening
         // the iterator reports that later, as the native builtin does.
         let typed_array = matches!(items, R::Object(object) if object.is_typed_array());
-        if !typed_array {
+        if !typed_array && !matches!(items,R::Object(o) if o.generator_iterable()?) {
             match self.realm().open_iteration(items, site.offset, false) {
                 Ok(_) => {}
                 Err(Error::Unsupported { .. }) => return Err(unsupported(site)),

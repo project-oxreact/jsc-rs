@@ -55,10 +55,13 @@
 //! retain the scalar interface. Short concatenations stay flat and larger
 //! results use a persistent rope bounded by JavaScriptCore's JSString::MaxLength.
 //! For-in snapshots enumerable string keys and rechecks each before use.
-//! For-of, array patterns and spread use intrinsic iteration over arrays,
+//! Generator calls bind parameters eagerly and park until next. Resumes
+//! share the VM stack and budget, including delegated iterator calls.
+//! For-of, array patterns and spread support synchronous generators and
+//! generator-valued Symbol.iterator methods alongside intrinsic arrays,
 //! arguments, strings, numeric typed arrays, Map, Set and their iterators.
 //! Spread in array literals, script calls and construction is bounded to
-//! 2^20 output slots. Custom iterators, object spread and spread into
+//! 2^20 output slots. Other custom iterators and spread into
 //! statically dispatched host calls and constructors are unsupported.
 //! Object rest copies enumerable own string keys, with work charged to the
 //! instruction and key snapshot budgets.

@@ -407,7 +407,8 @@ impl Compiler<'_> {
             );
         }
         if let Callee::Host(Host::ArrayFrom) = callee
-            && inputs.len() >= 2
+            && !inputs.is_empty()
+            && !construct
         {
             return self.array_from_callback(&inputs, call);
         }
@@ -524,6 +525,7 @@ impl Compiler<'_> {
         self.iterator_next(&iterator)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(iterator.done)], done)?;
+        let guard = self.protect_iterator(None)?;
         let target = Callee::Register(adder);
         if kind == crate::objects::CollectionKind::Map {
             let pair = self.emit_call(
@@ -540,7 +542,7 @@ impl Compiler<'_> {
         } else {
             self.emit_call_with_receiver(target, &[iterator.item], call, false, Some(result))?;
         }
-        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.finish_iterator(guard, &iterator, step)?;
         self.out.bind(fast)?;
         let plain = self.emit_call(constructor, &[source], call, true)?;
         self.mov(result, plain)?;

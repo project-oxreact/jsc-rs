@@ -94,6 +94,33 @@ impl Realm {
 }
 
 impl ObjectRef {
+    // Only generator instances and generator-valued iterator methods
+    // opt into the script path. Do not invoke getters while choosing a
+    // path or silently accept unrelated custom iterator protocols.
+    pub(crate) fn generator_iterable(&self) -> Result<bool, Error> {
+        if self.generator_state().is_some() {
+            return Ok(true);
+        }
+        let realm = &self.0.realm;
+        let key = realm
+            .well_known_key(WellKnown::Iterator)
+            .map_err(|_| Error::Heap)?;
+        let mut current = Some(self.identity());
+        while let Some(id) = current {
+            if let Some(property) = realm
+                .space
+                .get_own_property(id, &key)
+                .map_err(|_| Error::Heap)?
+            {
+                return Ok(
+                    matches!(property,Property::Data{value,..} if realm.callbacks.borrow().get(&value).is_some_and(|info|info.generator)),
+                );
+            }
+            current = realm.space.get_prototype_of(id).map_err(|_| Error::Heap)?;
+        }
+        Ok(false)
+    }
+
     pub(in crate::interpreter) fn generator_method(&self) -> Option<ResumeMode> {
         self.0
             .realm

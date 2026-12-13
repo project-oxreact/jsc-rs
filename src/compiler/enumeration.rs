@@ -6,6 +6,7 @@
 use super::*;
 
 pub(super) struct IteratorRegs {
+    pub script: i32,
     source: i32,
     cursor: i32,
     pub state: i32,
@@ -22,16 +23,42 @@ pub(super) struct KeyRegs {
 }
 
 impl Compiler<'_> {
-    // Intrinsic iterators have no user return hook or separate call frame.
+    pub(super) fn generator_iterable(&mut self, source: i32) -> Result<i32> {
+        self.emit_call(
+            Callee::Host(Host::GeneratorIterable),
+            &[source],
+            (0, 0),
+            false,
+        )
+    }
+
+    // The script path stores the iterator and its cached next method
+    // in the slots used by intrinsic iterators for state and cursor.
     pub(super) fn open_iterator(&mut self, source: i32, immediate: bool) -> Result<IteratorRegs> {
+        let begin = self.out.position();
         let undefined = self.constant(Word::UNDEFINED)?;
         let regs = IteratorRegs {
+            script: self.generator_iterable(source)?,
             source,
             state: self.local()?,
             cursor: self.local()?,
             item: self.local()?,
             done: self.local()?,
         };
+        let intrinsic = self.out.new_label();
+        let ready = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(regs.script)], intrinsic)?;
+        let (iterator, next) = self.script_iterator(source, (0, 0))?;
+        self.mov(regs.state, iterator)?;
+        self.mov(regs.cursor, next)?;
+        self.out.branch(opcode("op_jmp"), &[], ready)?;
+        self.out.bind(intrinsic)?;
+        if let Some(site) = self.spread_sites.last_mut()
+            && *site == begin
+        {
+            *site = self.out.position();
+        }
         self.emit(
             "op_iterator_open",
             &[
@@ -46,10 +73,30 @@ impl Compiler<'_> {
                 Value::Bool(immediate),
             ],
         )?;
+        self.out.bind(ready)?;
         Ok(regs)
     }
 
     pub(super) fn iterator_next(&mut self, regs: &IteratorRegs) -> Result<()> {
+        self.iterator_step(regs, true)
+    }
+
+    pub(super) fn iterator_step(&mut self, regs: &IteratorRegs, read_value: bool) -> Result<()> {
+        let intrinsic = self.out.new_label();
+        let ready = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(regs.script)], intrinsic)?;
+        let result = self.iterator_call(regs.state, regs.cursor, &[], (0, 0))?;
+        let done = self.iterator_member(result, "done")?;
+        self.mov(regs.done, done)?;
+        if read_value {
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(done)], ready)?;
+            let item = self.iterator_member(result, "value")?;
+            self.mov(regs.item, item)?;
+        }
+        self.out.branch(opcode("op_jmp"), &[], ready)?;
+        self.out.bind(intrinsic)?;
         self.emit(
             "op_iterator_next",
             &[
@@ -63,7 +110,9 @@ impl Compiler<'_> {
                 Unsigned(0),
                 Unsigned(0),
             ],
-        )
+        )?;
+        self.out.bind(ready)?;
+        Ok(())
     }
 
     pub(super) fn open_keys(&mut self, source: i32) -> Result<KeyRegs> {
@@ -147,28 +196,36 @@ impl Compiler<'_> {
         }
         let step = self.out.new_label();
         let stop = self.out.new_label();
-        let (state, item) = if of {
+        let (state, item, iterator) = if of {
             let regs = self.open_iterator(source, true)?;
             self.out.bind(step)?;
             self.iterator_next(&regs)?;
             self.out
                 .branch(opcode("op_jtrue"), &[Register(regs.done)], stop)?;
-            (regs.state, regs.item)
+            (regs.state, regs.item, Some(regs))
         } else {
             let regs = self.open_keys(source)?;
             self.out.bind(step)?;
             self.next_key(&regs, stop)?;
-            (regs.state, regs.key)
+            (regs.state, regs.key, None)
         };
         if lexical {
             self.fresh_environment()?;
         }
         self.emit("op_loop_hint", &[])?;
-        self.bind_item(p, left, item, depth)?;
         self.controls.push(Control::Loop { stop, step });
+        let guard = iterator
+            .as_ref()
+            .map(|_| self.protect_iterator(Some(step)))
+            .transpose()?;
+        self.bind_item(p, left, item, depth)?;
         self.statement(p, body, depth)?;
         self.controls.pop();
-        self.out.branch(opcode("op_jmp"), &[], step)?;
+        if let Some((guard, iter)) = guard.zip(iterator) {
+            self.finish_iterator(guard, &iter, step)?;
+        } else {
+            self.out.branch(opcode("op_jmp"), &[], step)?;
+        }
         self.out.bind(stop)?;
         self.mov(state, undefined)?;
         self.leave_scope();

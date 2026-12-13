@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Lower callback-form `Array.from` into ordinary bytecode so map callbacks use
 //! the enclosing VM's call stack, exception handlers and instruction budget.
-//! The no-callback form stays on the existing host path.
+//! Plain intrinsic iterables without a callback stay on the host path.
 
 use super::*;
 
@@ -15,9 +15,10 @@ impl Compiler<'_> {
         call: (usize, usize),
     ) -> Result<i32> {
         let items = inputs[0];
-        let map_fn = inputs[1];
+
         let this_arg = inputs.get(2).copied();
         let undefined = self.constant(Word::UNDEFINED)?;
+        let map_fn = inputs.get(1).copied().unwrap_or(undefined);
         let zero = self.constant(Word::from_i32(0))?;
 
         let result = self.local()?;
@@ -27,6 +28,9 @@ impl Compiler<'_> {
         let callback = self.out.new_label();
         self.out
             .branch(opcode("op_jfalse"), &[Register(is_undefined)], callback)?;
+        let generator = self.generator_iterable(items)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(generator)], callback)?;
         let plain = self.emit_call(Callee::Host(Host::ArrayFrom), &[items], call, false)?;
         self.mov(result, plain)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
@@ -69,12 +73,17 @@ impl Compiler<'_> {
         self.out.branch(opcode("op_jmp"), &[], invoke)?;
 
         self.out.bind(indexed)?;
+        self.mov(iterator.script, undefined)?;
         let more = self.binary(BinaryOp::Lt, index, length, call.0)?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(more)], done)?;
         let item = self.get_member((items, index))?;
         self.mov(element, item)?;
         self.out.bind(invoke)?;
+        let guard = self.protect_iterator(None)?;
+        let store = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(is_undefined)], store)?;
         let mapped = self.emit_call_with_receiver(
             Callee::Register(map_fn),
             &[element, index],
@@ -82,9 +91,11 @@ impl Compiler<'_> {
             false,
             this_arg,
         )?;
-        self.set_member((result, index), mapped, true)?;
+        self.mov(element, mapped)?;
+        self.out.bind(store)?;
+        self.set_member((result, index), element, true)?;
         self.emit("op_inc", &[Register(index), Unsigned(0)])?;
-        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.finish_iterator(guard, &iterator, step)?;
 
         self.out.bind(done)?;
         Ok(result)
