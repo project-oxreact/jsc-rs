@@ -1067,13 +1067,10 @@ impl Compiler<'_> {
         Ok(result)
     }
 
-    // Symbol.for performs ToString on its key before consulting the
-    // registry. Reuse the observable ToPrimitive(hint string) path so custom
-    // toString, valueOf and Symbol.toPrimitive hooks can run, suspend and
-    // throw before the host registers anything.
-    pub(super) fn symbol_for(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let input = inputs.first().copied().unwrap_or(undefined);
+    // The observable ToString of a Symbol key or description. Primitives use
+    // the intrinsic conversion; objects run ToPrimitive with the string hint,
+    // so custom hooks can suspend and throw. A symbol primitive throws.
+    fn symbol_string_argument(&mut self, input: i32, call: (usize, usize)) -> Result<i32> {
         let key = self.local()?;
         let primitive = self.out.new_label();
         let done = self.out.new_label();
@@ -1086,12 +1083,61 @@ impl Compiler<'_> {
         self.out.bind(primitive)?;
         self.emit("op_to_string", &[Register(key), Register(input)])?;
         self.out.bind(done)?;
+        Ok(key)
+    }
+
+    // Symbol.for performs ToString on its key before consulting the
+    // registry, so a throwing hook leaves the registry untouched.
+    pub(super) fn symbol_for(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let input = inputs.first().copied().unwrap_or(undefined);
+        let key = self.symbol_string_argument(input, call)?;
         self.emit_call(
             Callee::Host(Host::Symbol(SymbolMethod::For)),
             &[key],
             call,
             false,
         )
+    }
+
+    // Symbol(description) keeps an undefined description absent and converts
+    // every other description with the same observable ToString path. The
+    // conversion runs before the host makes the new symbol.
+    pub(super) fn symbol_create(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let Some(&input) = inputs.first() else {
+            return self.emit_call(
+                Callee::Host(Host::Symbol(SymbolMethod::Create)),
+                &[],
+                call,
+                false,
+            );
+        };
+        let result = self.local()?;
+        let absent = self.out.new_label();
+        let done = self.out.new_label();
+        let is_undefined = self.binary(BinaryOp::StrictEq, input, undefined, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(is_undefined)], absent)?;
+        let key = self.symbol_string_argument(input, call)?;
+        let value = self.emit_call(
+            Callee::Host(Host::Symbol(SymbolMethod::Create)),
+            &[key],
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(absent)?;
+        let value = self.emit_call(
+            Callee::Host(Host::Symbol(SymbolMethod::Create)),
+            &[input],
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.bind(done)?;
+        Ok(result)
     }
 
     fn script_method(

@@ -162,6 +162,72 @@ fn symbol_for_matches_native_jsc() {
     assert_eq!(run_ours(FOR_SCRIPT), native);
 }
 
+const CREATE_SCRIPT: &str = r#"
+function show(name, f) { try { print(name + ':' + f()); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+show('none', function () { var s = Symbol(); return String(s.description) + '|' + s.toString(); });
+show('undefined', function () { var s = Symbol(undefined); return String(s.description) + '|' + s.toString(); });
+show('null', function () { var s = Symbol(null); return s.description + '|' + s.toString(); });
+show('string', function () { var s = Symbol('x'); return s.description + '|' + s.toString(); });
+show('number', function () { var s = Symbol(1); return s.description + '|' + s.toString(); });
+show('symbol', function () { return String(Symbol(Symbol('x'))); });
+show('wrapper', function () { return String(Symbol(Object(Symbol('x')))); });
+show('object', function () { var s = Symbol({}); return s.description + '|' + s.toString(); });
+show('array', function () { var s = Symbol([1, 2]); return s.description + '|' + s.toString(); });
+show('custom', function () { var log = [], key = {toString: function () { log.push('toString'); return 'custom'; }}; var s = Symbol(key); return s.description + '|' + log.join(','); });
+show('valueof', function () { var log = [], key = {toString: function () { log.push('toString'); return {}; }, valueOf: function () { log.push('valueOf'); return 7; }}; return [Symbol(key).description, log.join(',')].join('|'); });
+show('primitive-hook', function () { var log = [], key = {}; key[Symbol.toPrimitive] = function (hint) { log.push('prim:' + hint); return 'hook'; }; return [Symbol(key).description, log.join(',')].join('|'); });
+show('throw-toString', function () { Symbol({toString: function () { throw new RangeError('toString'); }}); return 'no'; });
+show('throw-valueOf', function () { Symbol({toString: function () { return {}; }, valueOf: function () { throw new SyntaxError('valueOf'); }}); return 'no'; });
+show('throw-primitive', function () { var key = {}; key[Symbol.toPrimitive] = function () { throw new EvalError('prim'); }; Symbol(key); return 'no'; });
+show('symbol-result', function () { var key = {}; key[Symbol.toPrimitive] = function () { return Symbol('bad'); }; Symbol(key); return 'no'; });
+show('no-default', function () { Symbol(Object.create(null)); return 'no'; });
+show('shadowed', function () { Symbol({toString: 1}); return 'no'; });
+show('shadowed-valueof', function () { return Symbol({valueOf: 1}).description; });
+show('identity', function () { var s = Symbol('same'); return (s === Symbol('same')) + '|' + s.toString(); });
+show('order', function () { var log = [], key = {toString: function () { log.push('toString'); return 'k'; }}; function arg() { log.push('arg'); return key; } var s = Symbol(arg()); return [s.description, log.join(',')].join('|'); });
+show('extra-order', function () { var log = [], key = {toString: function () { log.push('toString'); return 'k'; }}; function arg() { log.push('arg'); return 1; } var s = Symbol(key, arg()); return [s.description, log.join(',')].join('|'); });
+show('gc', function () { var s = Symbol('gc'); var weak = s; s = null; gc(); return String(weak.description) + '|' + weak.toString(); });
+"#;
+
+const CREATE_EXPECTED: &str = "\
+none:undefined|Symbol()
+undefined:undefined|Symbol()
+null:null|Symbol(null)
+string:x|Symbol(x)
+number:1|Symbol(1)
+symbol:TypeError|Cannot convert a symbol to a string
+wrapper:TypeError|Cannot convert a symbol to a string
+object:[object Object]|Symbol([object Object])
+array:1,2|Symbol(1,2)
+custom:custom|toString
+valueof:7|toString,valueOf
+primitive-hook:hook|prim:string
+throw-toString:RangeError|toString
+throw-valueOf:SyntaxError|valueOf
+throw-primitive:EvalError|prim
+symbol-result:TypeError|Cannot convert a symbol to a string
+no-default:TypeError|No default value
+shadowed:TypeError|No default value
+shadowed-valueof:[object Object]
+identity:false|Symbol(same)
+order:k|arg,toString
+extra-order:k|arg,toString
+gc:gc|Symbol(gc)
+";
+
+#[test]
+fn symbol_constructor_converts_its_description_observably() {
+    assert_eq!(run_ours(CREATE_SCRIPT), CREATE_EXPECTED);
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn symbol_constructor_matches_native_jsc() {
+    let native = run_native(CREATE_SCRIPT);
+    assert_eq!(native, CREATE_EXPECTED);
+    assert_eq!(run_ours(CREATE_SCRIPT), native);
+}
+
 /// The completion value, or why the source did not compile or run.
 fn eval(source: &str) -> Result<RuntimeValue, String> {
     eval_with(source, 50_000_000)

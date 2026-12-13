@@ -429,6 +429,11 @@ impl Compiler<'_> {
         {
             return self.symbol_for(&inputs, call);
         }
+        if let Callee::Host(Host::Symbol(SymbolMethod::Create)) = callee
+            && !construct
+        {
+            return self.symbol_create(&inputs, call);
+        }
         if let Callee::Host(Host::MapGetOrInsertComputed) = callee {
             return self.map_get_or_insert_computed(&inputs, call);
         }
