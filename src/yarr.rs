@@ -317,6 +317,21 @@ pub struct NamedGroup {
     pub indices: Vec<usize>,
 }
 
+impl NamedGroup {
+    /// Return the capture slot that participated in `matched`.
+    ///
+    /// Duplicate declarations are only allowed in disjoint alternatives, so at
+    /// most one index can hold a span for a completed match. Selection follows
+    /// declaration order, which also gives the right result when a group did
+    /// not participate and an earlier index stays empty.
+    #[must_use]
+    pub fn capture(&self, matched: &Match) -> CaptureSlot {
+        self.indices
+            .iter()
+            .find_map(|&index| matched.capture(index))
+    }
+}
+
 #[derive(Clone, Debug)]
 struct CharacterClass {
     ranges: Vec<(u32, u32)>,
@@ -3924,6 +3939,113 @@ mod tests {
         assert_eq!(span(&exec(r"\k<a>x", "", "k<a>x")), Some((0, 5)));
         assert_eq!(
             Regex::new(r"\k<a>x", "u").unwrap_err(),
+            CompileError::InvalidNamedBackreference
+        );
+    }
+
+    #[test]
+    fn duplicate_names_in_disjoint_alternatives() {
+        let pattern = regex(r"(?<x>a)|(?<x>b)|(?<x>c)", "");
+        assert_eq!(pattern.group_count(), 3);
+        assert_eq!(
+            pattern.named_groups(),
+            &[NamedGroup {
+                name: utf16("x"),
+                indices: vec![1, 2, 3],
+            }]
+        );
+        for (input, index) in [("a", 1), ("b", 2), ("c", 3)] {
+            let matched = exec(r"(?<x>a)|(?<x>b)|(?<x>c)", "", input).expect("alternative");
+            assert_eq!((matched.start, matched.end), (0, 1));
+            for other in 1..=3 {
+                assert_eq!(matched.capture(other), (other == index).then_some((0, 1)));
+            }
+            assert_eq!(pattern.named_groups()[0].capture(&matched), Some((0, 1)));
+        }
+
+        // Nested and scoped alternatives keep one declaration with several
+        // indices, and only the taken alternative fills a capture slot.
+        let pattern = regex(r"(?<outer>o)(?:(?<x>a)|(?:(?<x>b)|(?<x>c)))", "");
+        assert_eq!(pattern.named_groups()[1].indices, vec![2, 3, 4]);
+        let matched = exec(r"(?<outer>o)(?:(?<x>a)|(?:(?<x>b)|(?<x>c)))", "", "ob")
+            .expect("nested alternative");
+        assert_eq!(span(&Some(matched.clone())), Some((0, 2)));
+        assert_eq!(matched.capture(2), None);
+        assert_eq!(matched.capture(3), Some((1, 2)));
+        assert_eq!(matched.capture(4), None);
+        assert_eq!(pattern.named_groups()[1].capture(&matched), Some((1, 2)));
+        assert_eq!(span(&exec("(?i:(?<x>a)|(?<x>b))", "", "B")), Some((0, 1)));
+
+        // Names that need escapes still compare equal across declarations and
+        // backreferences.
+        let pattern = regex(r"(?<\u0061>x)|(?<a>y)\k<a>", "");
+        assert_eq!(pattern.named_groups()[0].indices, vec![1, 2]);
+        assert_eq!(
+            span(&exec(r"(?<\u0061>x)|(?<a>y)\k<a>", "", "yy")),
+            Some((0, 2))
+        );
+        let pattern = regex(r"(?<𐓏>x)|(?<\u{104cf}>y)", "u");
+        assert_eq!(
+            pattern.named_groups(),
+            &[NamedGroup {
+                name: utf16("𐓏"),
+                indices: vec![1, 2],
+            }]
+        );
+
+        // A named backreference follows the duplicate group that took part,
+        // stays empty when none did, and is cleared by repetition.
+        assert_eq!(span(&exec(r"(?<x>a)|(?<x>b)\k<x>", "", "bb")), Some((0, 2)));
+        assert_eq!(span(&exec(r"(?<x>a)|\k<x>b", "", "b")), Some((0, 1)));
+        assert_eq!(
+            span(&exec(r"(?:(?<x>a)|(?<x>b))+\k<x>", "", "abb")),
+            Some((0, 3))
+        );
+        assert_eq!(
+            span(&exec(r"(?<x>A)|(?<x>B)\k<x>", "i", "BB")),
+            Some((0, 2))
+        );
+        assert_eq!(
+            span(&exec(r"(?<x>a)|(?<x>b)\k<x>", "u", "bb")),
+            Some((0, 2))
+        );
+        let matched = exec(r"(?:(?<x>a)|(?<x>b))?", "", "a").expect("optional group");
+        assert_eq!(matched.capture(1), Some((0, 1)));
+        assert_eq!(matched.capture(2), None);
+
+        // The capture spans serve as indices for a `d` pattern as well.
+        let pattern = regex("(?<x>a)|(?<x>b)", "d");
+        let matched = pattern.exec_str("b", 0).expect("match").expect("input");
+        assert_eq!(matched.capture(2), Some((0, 1)));
+        assert_eq!(pattern.named_groups()[0].capture(&matched), Some((0, 1)));
+    }
+
+    #[test]
+    fn duplicate_names_in_overlapping_alternatives_are_early_errors() {
+        for pattern in [
+            r"(?<x>a)(?<x>b)",
+            r"(?<x>a(?<x>b))",
+            r"(?<x>a|(?<x>b))",
+            r"(?<x>(?<x>a)|b)",
+            r"(?:(?<x>a)|b)(?:(?<x>c)|d)",
+            r"(?<x>a)|(?:(?<x>b)|c)(?<x>d)",
+            r"(?=(?<x>a))(?<x>a)",
+            r"(?<=(?<x>a))(?<x>a)",
+            r"(?!(?<x>a))(?<x>b)",
+            r"(?<x>a)(?<x>b)\k<x>",
+        ] {
+            assert_eq!(
+                Regex::new(pattern, "").unwrap_err(),
+                CompileError::DuplicateGroupName,
+                "{pattern} must be rejected before matching"
+            );
+        }
+        assert_eq!(
+            Regex::new(r"(?<x>a)|(?<x>b)\k<y>", "").unwrap_err(),
+            CompileError::InvalidNamedBackreference
+        );
+        assert_eq!(
+            Regex::new(r"(?<x>a)|(?<x>b)\k<x", "").unwrap_err(),
             CompileError::InvalidNamedBackreference
         );
     }
