@@ -45,9 +45,11 @@ printf '%s\n' 'let n = 6; n * 7' | target/release/jsc -d --print-result -
 # 42
 ```
 
-The shell compiles the entire script before execution. Its default budget
-is 10 million instructions per script. Change it with `--max-instructions N`.
-The budget does not bound the memory or time spent inside individual builtins.
+The shell compiles the entire script before execution. Its default budget is
+10 million instructions per script. Change it with `--max-instructions N`.
+Loop branches count toward the budget. Compiler-generated profiling hints do
+not. The budget does not bound the memory or time spent inside individual
+builtins. The shell's `gc()` hook runs the tracing collector.
 
 ## Project scope
 
@@ -66,13 +68,15 @@ The [interpreter](src/interpreter.rs) executes them with a register frame
 for each call. It roots live objects in a tracing heap.
 
 The shell handles numbers, BigInt arithmetic and fixed-width conversions,
-booleans, null, undefined, symbols, UTF-16 strings, templates, object
-literals with methods and dense or sparse arrays. It supports branches,
-`switch`, loops, recursion, destructuring in declarations and parameters,
-default and rest parameters, mapped and strict `arguments`, `throw` and
-`try`/`catch`/`finally`. Optional chaining skips property lookups and calls
-after a nullish value. Spread works in array literals and in calls to
-script functions, methods and constructors.
+booleans, null, undefined, symbols, UTF-16 strings, templates, object literals
+with methods, getters and setters, and dense or sparse arrays. It supports
+branches, `switch`, loops, recursion, destructuring in declarations and
+parameters, default and rest parameters, mapped and strict `arguments`,
+`throw` and `try`/`catch`/`finally`. Optional chaining skips property lookups
+and calls after a nullish value. Spread works in array and object literals and
+in calls to script functions, methods and constructors. Object spread,
+`Object.values` and `Object.entries` invoke script getters in enumeration
+order and observe changes to later properties.
 
 Functions can be declared inside blocks, passed to array methods such as
 `map`, `flatMap`, `filter` and `reduce`, or returned as closures. Script
@@ -87,13 +91,14 @@ the function's current `prototype` and exposes the constructor through
 `new.target`. Returning an object replaces the new instance. Returning a
 primitive keeps it. `instanceof` checks the prototype chain.
 
-Class declarations support explicit and default constructors, instance
-methods, static methods, public fields and inheritance between script
-classes. Computed field names are evaluated once per class. Instance
-initializers run on each construction, after `super()` in derived classes.
-Methods can call `super.method()`. Calling a class without `new` throws a
-`TypeError`. Private elements, subclassing builtins and `Reflect.construct`
-remain unsupported.
+Class declarations and expressions support explicit and default constructors,
+instance and static methods, accessors, public fields and inheritance between
+script classes. Static fields and initialization blocks run in source order.
+Computed field names are evaluated once per class. Instance initializers run
+on each construction, after `super()` in derived classes. Methods can read,
+write and call inherited members through `super`. Calling a class without
+`new` throws a `TypeError`. Private elements, subclassing builtins and
+`Reflect.construct` remain unsupported.
 
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
@@ -114,9 +119,14 @@ and `intersection` accept Sets and the keys of Maps.
 Scripts can parse and serialize JSON and access `ArrayBuffer` storage
 through typed arrays and `DataView`. Typed arrays support `set`, `fill`,
 `copyWithin`, `slice` and `subarray`. Numeric typed arrays also support
-`forEach`, `map`, `filter`, `every`, `some` and the four `find` variants.
+`forEach`, `map`, `filter`, `reduce`, `reduceRight`, `every`, `some` and the
+four `find` variants. `BigInt64Array` and `BigUint64Array` support construction,
+shared buffer views and indexed reads and writes. Their method support is
+still incomplete.
 UTC date operations work in the default build. Local time requires the `system-icu` feature.
 
+Scripts can escape literal pattern text with `RegExp.escape` and inspect
+`source`, `flags` and individual flag getters on `RegExp.prototype`.
 Regular expressions support a subset of patterns in `test`, `exec`, `match`,
 `search`, `split`, `replace` and `replaceAll`. Named captures are available
 through `match.groups`, named backreferences and `$<name>` replacement
@@ -124,10 +134,9 @@ strings. Patterns can use positive and negative lookbehind and scoped
 modifiers such as `(?i:word)`. Legacy properties such as `RegExp.$1`
 reflect the last successful match in the current realm. Unicode mode
 handles code points while reporting UTF-16 offsets.
-Unicode property escapes for the binary properties, including `Any`, `ASCII`,
-`ASCII_Hex_Digit` and `White_Space`, work in `\p{...}` and `\P{...}` forms.
-General category and script values remain explicitly unsupported, as does the
-`v` flag.
+Unicode property escapes support binary properties and general categories,
+including `\p{ASCII}`, `\p{Letter}` and `\P{gc=Nd}`. Script properties and the
+`v` flag remain unsupported.
 Large strings can share storage through
 [ropes](src/rope.rs).
 
@@ -144,7 +153,10 @@ The [JavaScript interface](src/interpreter/object/wasm.rs) supports
 `i64` functions that take and return BigInts. Scripts can construct,
 import, export and grow a `WebAssembly.Memory`. Its buffer shares bytes
 with the running module. Growth detaches the old buffer, so scripts must
-read `memory.buffer` again to create fresh views. Shared memory, 64-bit
+read `memory.buffer` again to create fresh views. A `WebAssembly.Global`
+can expose mutable state shared between a script and an instance.
+`WebAssembly.Module.imports`, `.exports` and `.customSections` expose module
+metadata and custom section contents. Shared memory, 64-bit
 memory, asynchronous compilation and JavaScript function imports remain
 unsupported.
 
@@ -152,6 +164,21 @@ The parser accepts more syntax than the compiler can execute. General
 closures, classes, coercion, prototype dispatch and iterator protocols
 are incomplete. Some inputs fail during compilation, others at runtime.
 A library module can pass its own tests before scripts can use it.
+
+### Execution tiers
+
+The interpreter records arithmetic operand and result types separately
+for each bytecode site. A [warmup counter](src/tiering.rs) records the first
+entry, loop or return that reaches the Baseline threshold in each block.
+The Rust [Baseline API](src/baseline.rs) can use these observations to plan
+integer addition in a script or a nested function. The plan identifies
+type checks, overflow handling and where execution would resume after a
+slow path. See the [function examples](tests/baseline_functions.rs).
+
+[Air](src/air.rs), the low-level representation used by the B3 backend,
+can compute which temporary values must remain live across instructions
+and control-flow edges. These compiler components do not yet generate
+machine code. All JavaScript execution still uses the interpreter.
 
 ### What the complete port includes
 
@@ -161,8 +188,8 @@ A library module can pass its own tests before scripts can use it.
 | VM and runtime | Call frames, exceptions, tagged values, property descriptors, shared prototypes and selected builtins | Full call and construction semantics, realms, host callbacks, builtins, promises, microtasks and module loading |
 | Memory management | Handles, roots, tracing and object storage | Production allocation, write barriers, generational and concurrent collection, weak references, finalization and external storage lifetimes |
 | Standard library | Rust components for BigInt, JSON, collections, dates, typed buffers, array methods and jobs | Complete script integration, shared memory, Atomics, internationalization, locale and time-zone behavior |
-| JavaScript execution | Rust bytecode interpreter and inline cache components | Low-level interpreter parity, profiling, Baseline JIT, DFG and FTL optimization, on-stack replacement and deoptimization |
-| Machine code | Bytecode analysis provides a starting point | B3 and Air backends, register allocation, assemblers, relocation, executable memory, disassembly and DOMJIT integration |
+| JavaScript execution | Rust interpreter, inline caches, arithmetic profiling and Baseline addition plans | Low-level interpreter parity, full profiling, Baseline JIT, DFG and FTL optimization, on-stack replacement and deoptimization |
+| Machine code | Air temporary liveness analysis | B3 and Air lowering, register allocation, assemblers, relocation, executable memory, disassembly and DOMJIT integration |
 | Regular expressions | Pattern parsing, Yarr matching, literal execution and replacement components | Full Unicode and capture semantics, string method integration and regular expression JIT |
 | WebAssembly | Decoding, validation, interpretation and synchronous calls from JavaScript | Full import support, shared memory, advanced reference types, full JavaScript interoperation, IPInt interpretation and the BBQ and OMG compiler tiers |
 | Embedding and tools | Rust library, `jsc` shell, Linux shared library and a C API subset | Public ABI and platform bindings, shell options and workers, debugger, inspector protocol, profiling, diagnostics, generators and offline tools |
@@ -206,11 +233,17 @@ value comparisons, object, array, Date and RegExp creation, property reads
 and writes, enumeration, prototype links and JSON parsing and serialization.
 The `ForKey` functions accept primitive keys, including C-created symbols.
 
-Private APIs include reusable scripts and no-copy strings. A script can
-run repeatedly in its original context group. Each evaluation starts with
-fresh global bindings. For `JSStringCreateWithCharactersNoCopy`, keep the
-UTF-16 buffer fixed, readable and immutable through the final release
-and all outstanding reads.
+Callback-free C classes support parent chains, class checks, private properties
+and caller-owned data pointers. `JSContextGetGlobalObject` provides a stable
+C-side global object per context. `JSObjectGetGlobalContext` borrows the
+context that created an object, even when another context uses it. Keep the
+object and group alive while using this borrowed context. Script evaluations
+have independent global bindings and do not see edits to the C-side global.
+
+Private APIs include reusable scripts and no-copy strings. A script can run
+repeatedly in its original context group. For
+`JSStringCreateWithCharactersNoCopy`, keep the UTF-16 buffer fixed, readable
+and immutable through the final release and all outstanding reads.
 
 The C API takes snapshots of plain objects, arrays, dates, regular
 expressions, errors, fixed-size ArrayBuffers and supported typed arrays
@@ -219,13 +252,13 @@ prototypes. Views into the same buffer continue to share their bytes.
 See the [typed array client](src/embedding/typed.c) for an example.
 Resizable buffers, Float16 views and DataViews cannot yet cross this boundary.
 
-Contexts in the same group can share handles to those snapshots and see
-each other's changes. Each context has its own optional name. The remote
-inspector is disabled in the reference Linux build, so requests to enable
-inspection have no effect here. Each evaluation still has an independent global
-environment. Keep a context alive while using it and use each handle only
-with its original group and library. See the [C client](src/embedding/client.c)
-and [embedding limits](src/embedding.rs) before integrating an application.
+Contexts in the same group can share handles to those snapshots and see each
+other's changes. Each context has its own optional name. The remote inspector
+is disabled in the reference Linux build, so requests to enable inspection
+have no effect here. Keep a context alive while using it and use each handle
+only with its original group and library. See the [C
+client](src/embedding/client.c) and [embedding limits](src/embedding.rs)
+before integrating an application.
 
 ## Verification
 
