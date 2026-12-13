@@ -99,9 +99,11 @@ use super::*;
 use crate::buffers::{self, ArrayBuffer, ElementType, TypedArray};
 
 mod callbacks;
+mod hex;
 mod methods;
 use crate::property::{Descriptor, SymbolId};
 pub(crate) use callbacks::TypedStep;
+pub(crate) use hex::HexMethod;
 pub(crate) use methods::TypedMethod;
 use std::{
     cell::{Cell, RefCell},
@@ -516,6 +518,15 @@ impl ObjectRef {
         matches!(self.typed_slot(), Some(Slot::View(_)))
     }
 
+    /// Whether this is exactly a `Uint8Array` view, as `dynamicDowncast<JSUint8Array>`
+    /// asks of the hex methods' receiver.
+    pub(crate) fn is_uint8_array(&self) -> bool {
+        matches!(
+            self.typed_slot(),
+            Some(Slot::View(view)) if view.element_type() == ElementType::Uint8
+        )
+    }
+
     /// A copy of this numeric typed array's view slots, or `None` for any other
     /// object.
     pub(super) fn typed_array_view(&self) -> Option<TypedArray> {
@@ -666,6 +677,9 @@ impl ObjectRef {
             SHARED_NAMES.contains(&n)
                 || methods.contains(&n)
                 || (self.is_data_view() && is_data_view_method(n))
+                // `setFromHex` and `toHex` exist only on a Uint8Array; on every
+                // other view they read as undefined, like any absent property.
+                || (matches!(n, "setFromHex" | "toHex") && self.is_uint8_array())
         });
         if reserved && !self.is_own(key)? {
             return Err(unsupported());
@@ -741,10 +755,15 @@ impl ObjectRef {
                 if let Some(index) = canonical_numeric(units) {
                     return Some(valid_index(index, view.length()).is_some());
                 }
+                // `setFromHex` and `toHex` exist only on a Uint8Array; on every
+                // other view they are absent, like any other missing property.
+                let hex_absent = matches!(name, Some("setFromHex" | "toHex"))
+                    && view.element_type() != ElementType::Uint8;
                 name.filter(|n| {
-                    VIEW_READ_ONLY.contains(n)
-                        || VIEW_METHODS.contains(n)
-                        || SHARED_NAMES.contains(n)
+                    !hex_absent
+                        && (VIEW_READ_ONLY.contains(n)
+                            || VIEW_METHODS.contains(n)
+                            || SHARED_NAMES.contains(n))
                 })
                 .map(|_| true)
             }

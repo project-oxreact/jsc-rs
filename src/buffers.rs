@@ -1290,6 +1290,38 @@ impl TypedArray {
         inner.data.get(start..end).map(|bytes| bytes.to_vec())
     }
 
+    /// Writes the decoded `bytes` at `byte_offset` of the current view, in
+    /// place, after the same bounds check [`Self::write_raw_bytes`] makes.
+    /// Used by the hex decoder, which has already validated the range.
+    pub(crate) fn write_view_bytes(&self, byte_offset: usize, bytes: &mut [u8]) -> bool {
+        let mut inner = self.buffer.borrow_mut();
+        if self.is_out_of_bounds_in(&inner) {
+            return false;
+        }
+        let Some(view_bytes) = self.view_length(&inner).checked_mul(self.element.size()) else {
+            return false;
+        };
+        let (Some(range_end), Some(start)) = (
+            byte_offset.checked_add(bytes.len()),
+            self.byte_offset.checked_add(byte_offset),
+        ) else {
+            return false;
+        };
+        if range_end > view_bytes {
+            return false;
+        }
+        let Some(end) = start.checked_add(bytes.len()) else {
+            return false;
+        };
+        match inner.data.get_mut(start..end) {
+            Some(mut destination) => {
+                destination.copy_from_slice(bytes);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Writes raw view bytes without element conversion.
     ///
     /// `byte_offset` is relative to the view start and the bytes must fit
@@ -1324,6 +1356,10 @@ impl TypedArray {
         Ok(())
     }
 }
+
+mod hex;
+
+pub use hex::{HexError, from_hex};
 
 /// A DataView over an ArrayBuffer.
 #[derive(Clone, Debug)]

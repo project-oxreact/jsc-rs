@@ -27,7 +27,7 @@ use crate::objects::CollectionKind;
 use crate::{
     buffers::ElementType,
     interpreter::{
-        CollectionMethod, Error, GroupByKind, IteratorMethod, JsonMethod, ObjectMethod,
+        CollectionMethod, Error, GroupByKind, HexMethod, IteratorMethod, JsonMethod, ObjectMethod,
         ObjectPrototypeMethod, PrototypeKind, Receiver, ReflectMethod, Runtime, Site, SymbolMethod,
         TypedMethod, TypedStep, WellKnown, reflect_call,
     },
@@ -181,6 +181,12 @@ pub(super) enum Host {
     /// `subarray`, which only the typed arrays have. The other typed array methods
     /// share the names of `Map.set`, `Array.fill`, `Array.copyWithin` and `slice`.
     TypedSubarray,
+    /// `toHex` and `setFromHex`, which only a `Uint8Array` has; on every other
+    /// receiver they are not functions, like `subarray` on a non-view.
+    TypedToHex,
+    TypedSetFromHex,
+    /// `Uint8Array.fromHex(string)`, a static of the unshadowed `Uint8Array`.
+    Uint8FromHex,
     /// A step of the loop `forEach`, `map` and `filter` run on a typed array.
     TypedIteration(TypedStep),
     DataView,
@@ -233,6 +239,8 @@ impl Host {
             Self::BufferResize
             | Self::DataViewAccess { .. }
             | Self::TypedSubarray
+            | Self::TypedToHex
+            | Self::TypedSetFromHex
             | Self::WasmGrow => true,
             Self::Date(date) => date.takes_receiver(),
             _ => false,
@@ -509,6 +517,7 @@ impl Compiler<'_> {
                 "Array" if key == "from" => return Some(Host::ArrayFrom),
                 "Array" if key == "isArray" => return Some(Host::IsArray),
                 "ArrayBuffer" if key == "isView" => return Some(Host::IsView),
+                "Uint8Array" if key == "fromHex" => return Some(Host::Uint8FromHex),
                 "Object" if key == "fromEntries" => return Some(Host::ObjectFromEntries),
                 "Object" if key == "groupBy" => {
                     return Some(Host::GroupBy(GroupByKind::Object));
@@ -588,6 +597,12 @@ impl Compiler<'_> {
         }
         if key == "subarray" {
             return Some(Host::TypedSubarray);
+        }
+        if key == "toHex" {
+            return Some(Host::TypedToHex);
+        }
+        if key == "setFromHex" {
+            return Some(Host::TypedSetFromHex);
         }
         if key == "getOrInsertComputed" {
             return Some(Host::MapGetOrInsertComputed);
@@ -727,6 +742,8 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
         Host::WasmGrow => object.is_some_and(|o| o.is_wasm_memory() || o.is_wasm_table()),
         Host::BufferResize => object.is_some_and(|o| o.is_array_buffer()),
         Host::TypedSubarray => typed,
+        // Only a Uint8Array has the hex methods; elsewhere they are undefined.
+        Host::TypedToHex | Host::TypedSetFromHex => object.is_some_and(|o| o.is_uint8_array()),
         Host::DataViewAccess { .. } => object.is_some_and(|o| o.is_data_view()),
         _ => false,
     };
@@ -1146,6 +1163,22 @@ impl Builtin {
             }
             return runtime.typed_array_method(method, view, &args[1..], site);
         }
+        // The Uint8Array-only hex methods refuse a receiver they do not have,
+        // exactly as `subarray` below does. A property the script gave the
+        // view is the callee instead, which the compiler's dispatch above has
+        // already settled.
+        if let Some(method) = match self.host {
+            Host::TypedToHex => Some(HexMethod::ToHex),
+            Host::TypedSetFromHex => Some(HexMethod::SetFromHex),
+            _ => None,
+        } && let RuntimeValue::Object(view) = first
+            && view.is_uint8_array()
+        {
+            return runtime.uint8_hex_method(method, view, &args[1..], site);
+        }
+        if matches!(self.host, Host::TypedToHex | Host::TypedSetFromHex) {
+            return Err(number_receiver_error(first, &runtime, site));
+        }
         if let Some(error) = symbol_conversion_error(self.host, args) {
             return Err(error);
         }
@@ -1524,6 +1557,19 @@ impl Builtin {
             Host::ArrayBuffer => {
                 return runtime.construct_array_buffer(args, self.construct, site);
             }
+            Host::Uint8FromHex => {
+                // A static, not a constructor: `new` on it is the pinned refusal.
+                if self.construct {
+                    return Err(runtime.throw_type_error(
+                        &format!(
+                            "function is not a constructor (evaluating '{}')",
+                            call_text(site)
+                        ),
+                        site,
+                    ));
+                }
+                return runtime.uint8_from_hex(args, site);
+            }
             Host::TypedArray(element) => {
                 return runtime.construct_typed_array(element, args, self.construct, site);
             }
@@ -1559,6 +1605,11 @@ impl Builtin {
                         opcode: "op_call",
                     });
                 }
+                return Err(number_receiver_error(first, &runtime, site));
+            }
+            Host::TypedToHex | Host::TypedSetFromHex => {
+                // Handled with the other typed array methods above; a receiver
+                // that is not a Uint8Array is not a function here.
                 return Err(number_receiver_error(first, &runtime, site));
             }
             Host::BufferResize => {
