@@ -825,3 +825,49 @@ fn predict_bitnot_int32_bigint_and_cold() {
     assert_eq!(r.kind, ResultKind::Value);
     assert!(!r.speculates_int32());
 }
+
+#[test]
+fn graph_logical_not_is_always_boolean() {
+    // !x is boolean for every operand kind: number, string, null, BigInt.
+    for expression in ["!5", "!'a'", "!0", "!1n", "!(1)"] {
+        let program = script(&format!("let x = {expression}; x"));
+        program.execute(100).unwrap();
+        let graph = build_script_graph(&program).unwrap();
+        let node = graph
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::LogicalNot)
+            .expect("LogicalNot node");
+        let Prediction::LogicalNot(pred) = node.prediction.unwrap() else {
+            panic!("logical-not prediction")
+        };
+        assert_eq!(pred.kind, ResultKind::Boolean, "{expression}");
+        assert_eq!(pred.result.bits(), SpeculatedType::BOOLEAN, "{expression}");
+        assert_eq!(node.children.len(), 1, "{expression}");
+    }
+}
+
+#[test]
+fn graph_logical_not_in_function_chain() {
+    let program = script("function f(a){ return !a } f(0)");
+    program.execute(1_000).unwrap();
+    let graph = build_function_graph(&program, 0).unwrap();
+    let idx = graph
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::LogicalNot)
+        .expect("LogicalNot present");
+    assert_eq!(graph.nodes[graph.return_node].children[0], idx);
+    assert!(graph.uses_of(idx).contains(&graph.return_node));
+}
+
+#[test]
+fn graph_declines_unsupported_opcode_still() {
+    // op_call remains unsupported — no silent skips.
+    let program = script("function f(){ return print('x') } f()");
+    let err = build_function_graph(&program, 0).unwrap_err();
+    assert!(
+        matches!(err, GraphError::UnsupportedOpcode { .. }),
+        "{err:?}"
+    );
+}

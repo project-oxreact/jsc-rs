@@ -48,6 +48,8 @@ pub enum ResultKind {
     HeapBigInt,
     /// Generic JS value result (`operationValueAdd`).
     Value,
+    /// Boolean result (`LogicalNot`/compares), `SpecBoolean`.
+    Boolean,
 }
 
 /// Full result prediction for one `op_add` node, combining the fixup

@@ -54,6 +54,7 @@ mod div;
 mod dominators;
 mod frontiers;
 mod graph;
+mod lognot;
 mod loops;
 mod mul;
 mod negate;
@@ -83,6 +84,7 @@ pub use graph::{
     CodeOrigin, DfgGraph, GraphError, Node, NodeKind, Prediction, build_function_graph,
     build_graph, build_script_graph,
 };
+pub use lognot::predict_logical_not;
 pub use loops::{NO_LOOP, NaturalLoop, NaturalLoops};
 pub use mul::{mul_should_speculate_int32, predict_mul};
 pub use negate::{predict_negate, unary_should_speculate_int52};
