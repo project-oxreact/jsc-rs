@@ -1,6 +1,32 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Linking for synchronous ECMAScript modules in a virtual source map.
-//! Neither resolution nor evaluation opens a file or makes a network request.
+//! Module requests are resolved only against caller-supplied source text.
+//! A linked graph can be compiled once and executed repeatedly. Each execution
+//! uses a fresh realm and returns the entry namespace after draining jobs.
+//!
+//! ```
+//! use jsc_rs::{interpreter::RuntimeValue, modules};
+//! use std::collections::HashMap;
+//!
+//! let sources = HashMap::from([
+//!     ("app/main.js", "import {n, step} from './state.js'; step(); export {n}"),
+//!     ("app/state.js", "export let n = 41; export function step() { n++ }"),
+//! ]);
+//! let graph = modules::link("app/main.js", &sources).unwrap();
+//! let program = graph.compile().unwrap();
+//! let RuntimeValue::Object(exports) = program.execute_value(10_000).unwrap() else {
+//!     panic!("expected the entry namespace");
+//! };
+//! assert_eq!(exports.get(&[b'n' as u16]).unwrap().to_string(), "42");
+//! ```
+//!
+//! This synchronous goal excludes top-level `await`, dynamic import,
+//! `import.meta` and import attributes. Async functions can still run inside
+//! modules. Source text and module identifiers must be representable in UTF-8.
+//! Linking bounds the reachable graph to 1,024 modules, 4 MiB of source,
+//! 16,384 requests and 4 KiB per ID. Re-export propagation and materialized
+//! bindings also have work and size limits. Execution uses the interpreter's
+//! instruction budget, including initialization and calls across modules.
 
 use crate::parser::{self, ExportSource, ImportName};
 use std::borrow::Borrow;
@@ -32,6 +58,35 @@ pub enum Error {
     },
     Limit,
 }
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Compile { module, error } => write!(f, "cannot compile {module:?} ({error:?})"),
+            Self::Parse { module, error } => write!(f, "cannot parse {module:?} ({error})"),
+            Self::MissingModule {
+                specifier,
+                referrer: Some(from),
+            } => write!(f, "cannot resolve {specifier:?} from {from:?}"),
+            Self::MissingModule {
+                specifier,
+                referrer: None,
+            } => write!(f, "missing entry module {specifier:?}"),
+            Self::InvalidSpecifier(specifier) => {
+                write!(f, "invalid virtual module ID {specifier:?}")
+            }
+            Self::MissingExport { module, name } => {
+                write!(f, "module {module:?} has no export {name:?}")
+            }
+            Self::AmbiguousExport { module, name } => {
+                write!(f, "ambiguous export {name:?} in module {module:?}")
+            }
+            Self::Limit => f.write_str("module graph limit exceeded"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
 
 /// A fully resolved graph. Its entry point has index zero.
 #[derive(Debug)]
@@ -80,6 +135,9 @@ impl Graph {
 // Virtual IDs use slash-separated components. Only dot-relative requests
 // depend on the referrer. Bare keys have no extension or package probing.
 fn resolve(referrer: Option<&str>, specifier: &str) -> Result<String, Error> {
+    if specifier.len() > 4096 {
+        return Err(Error::Limit);
+    }
     let relative = specifier.starts_with("./") || specifier.starts_with("../");
     let base = if relative {
         referrer

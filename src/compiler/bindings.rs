@@ -771,7 +771,11 @@ impl Compiler<'_> {
         let Some(ready) = entry.ready else {
             return self.expr_with_name(p, value, depth, InferredName::Binding(name));
         };
-        if index != 0 && index < self.base {
+        // A module binding is shared even at the top level. Its readiness
+        // depends on evaluation order across the graph, not on where this
+        // statement appears relative to a local declaration.
+        let shared = matches!(entry.binding, Binding::Local { slot, .. } if slot.module_cell);
+        if shared || (index != 0 && index < self.base) {
             self.check_tdz(name, entry)?;
             return self.expr_with_name(p, value, depth, InferredName::Binding(name));
         }

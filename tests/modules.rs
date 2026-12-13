@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
+use jsc_rs::modules::{self, Error};
 use jsc_rs::parser::{self, ExportSource, ImportName, Module, StmtKind};
+use std::collections::HashMap;
 
 fn parse(source: &str) -> Module {
     parser::parse_module(&source.encode_utf16().collect::<Vec<_>>())
@@ -8,7 +10,7 @@ fn parse(source: &str) -> Module {
 
 #[test]
 fn static_requests_and_bindings() {
-    let m=parse("import 'side'; import d,* as all from './a'; import {default as e, x, 'x-y' as y,} from './b';
+    let m = parse("import 'side'; import d,* as all from './a'; import {default as e, x, 'x-y' as y,} from './b';
                  export {x as value,y as 'x-y',d,all}; export {default as other} from 'lib';
                  export * from './c'; export * as ns from './a'; export {} from 'side';");
     assert_eq!(
@@ -33,7 +35,7 @@ fn static_requests_and_bindings() {
 
 #[test]
 fn declarations_remain_executable() {
-    let m=parse("export {later}; export const {a:b,c}=obj, [x,y]=pair; export var i,j;
+    let m = parse("export {later}; export const {a:b,c}=obj, [x,y]=pair; export var i,j;
                  export function f(){} export class C{} let later; export default async function g(){return await f()}");
     let names: Vec<_> = m.exports.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(
@@ -87,6 +89,9 @@ fn module_early_errors() {
         "if(1) import 'x'",
         "{ export let x }",
         "function f(){export {f}}",
+        "await 1",
+        "export default await 1",
+        "import {x as await} from 'dep'",
         "let await",
         "function f(await){}",
         "function f(){var await}",
@@ -104,9 +109,6 @@ fn module_early_errors() {
     }
     assert!(parser::parse(&"function f(await){};010".encode_utf16().collect::<Vec<_>>()).is_ok());
 }
-
-use jsc_rs::modules::{self, Error};
-use std::collections::HashMap;
 
 #[test]
 fn graph_identity_and_order() {
@@ -246,7 +248,7 @@ fn exported_generators_read_live_bindings_after_resumption() {
     assert_eq!(output(&[("main", main), ("stream", stream)]), "6 3\n8 4");
 }
 
-const NAMESPACE: &[(&str,&str)] = &[
+const NAMESPACE: &[(&str, &str)] = &[
     ("main", "import * as ns from './lib.js'; import {wrapped} from './api.js';
        print(ns===wrapped, Object.getPrototypeOf(ns)===null, Object.isExtensible(ns), ns[Symbol.toStringTag]);
        print(Object.keys(ns).join(), Object.isSealed(ns), Object.isFrozen(ns));
@@ -325,7 +327,10 @@ fn native_module_graphs() {
         }
     }
     let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC to the bounded JSC wrapper");
-    for (i, files) in [NAMESPACE, CYCLE, JOBS, DIAMOND].into_iter().enumerate() {
+    for (i, files) in [NAMESPACE, CYCLE, JOBS, DIAMOND, WRITES]
+        .into_iter()
+        .enumerate()
+    {
         let root = std::env::temp_dir().join(format!("jsc-modules-{}-{i}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let dir = Fixture(root);
@@ -425,4 +430,40 @@ fn thrown_dependency_aborts_evaluation_and_shares_budget() {
         Err(VmError::BudgetExceeded(_))
     ));
     script.execute_value(10000).unwrap();
+}
+
+const WRITES: &[(&str, &str)] = &[
+    (
+        "main",
+        "import {value} from './dep.js'; export let later=0;
+        function read(){return value}
+        try {value=print('rhs')} catch(e) {print(e.name,read())}
+        try {eval('value++')} catch(e) {print(e.name,value)}
+        print(eval('this')===undefined, (0,eval)('typeof later'));",
+    ),
+    (
+        "dep.js",
+        "import {later} from './main'; export let value=4;
+        try{later=print('early')}catch(e){print(e.name)}
+        try{later+=print('compound')}catch(e){print(e.name)}",
+    ),
+];
+
+#[test]
+fn graph_errors_retain_module_context() {
+    let sources = HashMap::from([("main", "import './bad'"), ("bad", "export {missing}")]);
+    let error = modules::link("main", &sources).unwrap_err();
+    assert!(matches!(error, Error::Parse { module, .. } if module == "bad"));
+    assert!(matches!(
+        modules::link(&"a".repeat(4097), &sources),
+        Err(Error::Limit)
+    ));
+}
+
+#[test]
+fn imported_assignments_check_initialization_before_the_rhs() {
+    assert_eq!(
+        output(WRITES),
+        "ReferenceError\nReferenceError\nrhs\nTypeError 4\nTypeError 4\ntrue undefined"
+    );
 }
