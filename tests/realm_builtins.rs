@@ -65,6 +65,15 @@ fn numeric_functions() {
 }
 
 const METHODS: &[(&str, &str)] = &[
+    ("const g=createGlobalObject(), token={};
+      function report(e){print(e instanceof g.TypeError,e instanceof TypeError)}
+      Promise.resolve({valueOf(){gc();return -6}}).then(g.Math.abs).then(print);
+      Promise.resolve(Symbol()).then(g.Number).catch(report);
+      Promise.resolve(Symbol()).then(g.Math.floor).catch(report);
+      Promise.resolve(42).then(g.Int8Array).catch(report);
+      Promise.resolve({toString(){throw token}}).then(g.String).catch(e=>print(e===token));
+      Promise.resolve(65).then(g.String.fromCharCode).then(print);gc()",
+     "6\ntrue false\ntrue false\ntrue false\ntrue\nA"),
     ("let g=createGlobalObject(),S=g.String,N=g.Number,t='';
       const x={[Symbol.toPrimitive](hint){gc();t+=hint;return '41'}};
       const a=new S(x),b=new N(x);print(a instanceof S,b instanceof N,a.valueOf(),b.valueOf(),t);
@@ -105,6 +114,22 @@ const METHODS: &[(&str, &str)] = &[
 fn borrowed_methods() {
     for &(source, expected) in METHODS {
         assert_eq!(output(source, 100_000), expected, "{source}");
+    }
+}
+
+#[test]
+fn unsupported_native_paths_are_explicit() {
+    for source in [
+        "const g=createGlobalObject();g.Uint8Array.from",
+        "const g=createGlobalObject();g.Int8Array.prototype.reverse",
+        "const g=createGlobalObject();new g.Uint8Array(new Set([1]))",
+        "const g=createGlobalObject();Reflect.construct(g.ArrayBuffer,[2],function C(){})",
+    ] {
+        let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+        assert!(
+            matches!(script.execute_value(10_000), Err(Error::Unsupported { .. })),
+            "{source}"
+        );
     }
 }
 

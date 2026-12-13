@@ -715,6 +715,20 @@ pub(crate) trait ScriptHost: Copy {
     fn compile_builtin(method: BuiltinFrame) -> Result<Block<Self>, Error>;
 }
 
+fn builtin_code<'a, B: ScriptHost>(
+    cache: &mut HashMap<BuiltinFrame, Code<'a, B>>,
+    method: BuiltinFrame,
+) -> Result<Code<'a, B>, Error> {
+    let code = match cache.entry(method) {
+        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+        std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Code::Eval(Rc::new((
+            B::compile_builtin(method)?,
+            Rc::from([]),
+        )))),
+    };
+    Ok(code.clone())
+}
+
 // JavaScript recursion never recurses through Rust. Bound both the number
 // of calls and their aggregate register storage, including the script.
 pub(crate) fn execute_script<B: ScriptHost>(
@@ -817,9 +831,14 @@ fn execute_script_inner<B: ScriptHost>(
                 )?;
                 continue;
             }
-            stack.step(&functions, script_source, &realm, &mut available, |args| {
-                host(print, args, Runtime::new(&realm), script_source)
-            })?;
+            stack.step(
+                &functions,
+                script_source,
+                &realm,
+                &mut available,
+                &mut builtin_frames,
+                |args| host(print, args, Runtime::new(&realm), script_source),
+            )?;
             continue;
         }
         let id = *stack.live.last().ok_or(Error::Heap)?;
@@ -1277,17 +1296,12 @@ fn execute_script_inner<B: ScriptHost>(
                     object.and_then(|o| BuiltinFrame::for_call(o, &args, construct))
                 };
                 if let Some(method) = builtin {
-                    let code = match builtin_frames.entry(method) {
-                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                        std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
-                            Code::Eval(Rc::new((B::compile_builtin(method)?, Rc::from([])))),
-                        ),
-                    };
+                    let code = builtin_code(&mut builtin_frames, method)?;
                     active.call_site = offset;
                     active.dst = Destination::Register(dst);
                     let parent = stack.ancestor(0).ok_or(Error::Heap)?;
                     if let Some(mut child) =
-                        stack.activate(code.clone(), &args, parent, None, &realm, &mut available)?
+                        stack.activate(code, &args, parent, None, &realm, &mut available)?
                     {
                         child.registers[child.block.locals + FIRST_ARGUMENT - 1] = receiver;
                         if let Some(function) = function {
@@ -1409,111 +1423,21 @@ fn execute_script_inner<B: ScriptHost>(
                             .get(&offset)
                             .and_then(|&(start, end)| source.get(start..end))
                             .unwrap_or_default();
-                        let runtime = Runtime::new(&realm);
-                        let site = Site { offset, text };
-                        Some(match host_constructor.expect("checked above") {
-                            HostConstructor::Function | HostConstructor::GeneratorFunction => {
-                                unreachable!()
-                            }
-                            HostConstructor::ArrayBuffer => {
-                                runtime.construct_array_buffer(&args, construct, site)
-                            }
-                            HostConstructor::DataView => {
-                                runtime.construct_data_view(&args, construct, site)
-                            }
-                            HostConstructor::TypedArray(Some(element)) => {
-                                runtime.construct_typed_array(element, &args, construct, site)
-                            }
-                            HostConstructor::TypedArray(None) => Err(runtime
-                                .throw_type_error("Cannot construct TypedArray directly", site)),
-                            HostConstructor::IsView if !construct => {
-                                Ok(Word::from_bool(args.first().is_some_and(|arg| {
-                                    arg.object().is_ok_and(|o| o.is_typed_view())
-                                }))
-                                .into())
-                            }
-                            HostConstructor::Object => {
-                                runtime.construct_object(args.first(), offset)
-                            }
-                            HostConstructor::ObjectMethod(method) if !construct => {
-                                runtime.object_method(method, &args, site)
-                            }
-                            HostConstructor::Collection(kind) => {
-                                Err(runtime.collection_call_error(kind, site))
-                            }
-                            HostConstructor::CreateGlobalObject if !construct => {
+                        let builtin = host_constructor.ok_or(Error::Heap)?;
+                        Some(
+                            if builtin == HostConstructor::CreateGlobalObject && !construct {
                                 realm.create_global(&mut budget, offset)
-                            }
-                            HostConstructor::Proxy => Runtime::new(&realm).construct_proxy(
-                                &args,
-                                construct,
-                                Site { offset, text },
-                            ),
-                            HostConstructor::ProxyRevocable if construct => {
-                                Err(Runtime::new(&realm).throw_type_error(
-                                    "Proxy.revocable is not a constructor",
+                            } else {
+                                builtin.invoke(
+                                    Runtime::new(&realm),
+                                    function.as_ref().ok_or(Error::Heap)?,
+                                    &receiver,
+                                    &args,
+                                    kind,
                                     Site { offset, text },
-                                ))
-                            }
-                            HostConstructor::ProxyRevocable => {
-                                Runtime::new(&realm).revocable_proxy(&args, Site { offset, text })
-                            }
-                            HostConstructor::FunctionPrototype if !construct => {
-                                Ok(Word::UNDEFINED.into())
-                            }
-                            HostConstructor::CreateGlobalObject
-                            | HostConstructor::Builtin(_)
-                            | HostConstructor::IsView
-                            | HostConstructor::ObjectMethod(_)
-                            | HostConstructor::Eval
-                            | HostConstructor::FunctionPrototype => Err(Error::Thrown {
-                                offset,
-                                value: realm.not_constructor(
-                                    &active.frame().0.read(callee)?,
-                                    text,
-                                    kind == CallKind::SuperConstruct,
-                                )?,
-                            }),
-                            HostConstructor::RegExp => Runtime::new(&realm).construct_regex(
-                                &args,
-                                construct,
-                                Site { offset, text },
-                            ),
-                            HostConstructor::Array => Runtime::new(&realm).array_construct(
-                                &args,
-                                offset,
-                                construct.then_some(&receiver),
-                            ),
-                            HostConstructor::Number => Runtime::new(&realm).construct_number(
-                                &args,
-                                construct,
-                                construct.then_some(&receiver),
-                            ),
-                            HostConstructor::Boolean => Runtime::new(&realm).construct_boolean(
-                                &args,
-                                construct,
-                                construct.then_some(&receiver),
-                            ),
-                            HostConstructor::String => Runtime::new(&realm).construct_string(
-                                &args,
-                                construct,
-                                offset,
-                                construct.then_some(&receiver),
-                            ),
-                            // `new BigInt` is not enabled: it throws as the
-                            // native constructor does.
-                            HostConstructor::BigInt if construct => Err(Error::Thrown {
-                                offset,
-                                value: realm.not_constructor(
-                                    &active.frame().0.read(callee)?,
-                                    text,
-                                    kind == CallKind::SuperConstruct,
-                                )?,
-                            }),
-                            HostConstructor::BigInt => {
-                                Runtime::new(&realm).construct_bigint(&args, Site { offset, text })
-                            }
-                        })
+                                )
+                            },
+                        )
                     }
                     _ => None,
                 };
@@ -1548,30 +1472,6 @@ fn execute_script_inner<B: ScriptHost>(
                             Err(Error::Thrown { offset, value }) => {
                                 stack.raise(&mut available, offset, value)?;
                             }
-                            Err(Error::Property) => {
-                                let value = realm.property_error()?;
-                                stack.raise(&mut available, offset, value)?;
-                            }
-                            Err(Error::BigIntType(message) | Error::SymbolType(message)) => {
-                                let value =
-                                    realm.exception("TypeError", RuntimeValue::text(message))?;
-                                stack.raise(&mut available, offset, value)?;
-                            }
-                            Err(Error::BigIntRange(message)) => {
-                                let value =
-                                    realm.exception("RangeError", RuntimeValue::text(message))?;
-                                stack.raise(&mut available, offset, value)?;
-                            }
-                            Err(Error::BigIntSyntax(message)) => {
-                                let value =
-                                    realm.exception("SyntaxError", RuntimeValue::text(message))?;
-                                stack.raise(&mut available, offset, value)?;
-                            }
-                            Err(Error::StringOverflow) => {
-                                let value = realm
-                                    .exception("RangeError", RuntimeValue::text("Out of memory"))?;
-                                stack.raise(&mut available, offset, value)?;
-                            }
                             Err(Error::StackOverflow) => {
                                 let value = realm.exception(
                                     "RangeError",
@@ -1581,7 +1481,11 @@ fn execute_script_inner<B: ScriptHost>(
                                     return Err(Error::StackOverflow);
                                 }
                             }
-                            Err(error) => return Err(error),
+                            Err(error) => stack.raise(
+                                &mut available,
+                                offset,
+                                realm.builtin_exception(error)?,
+                            )?,
                         }
                     }
                     (None, Callee::Function(_) | Callee::Register(_)) => {
@@ -1682,10 +1586,11 @@ fn execute_script_inner<B: ScriptHost>(
                                         Site { offset, text },
                                     ) {
                                         Ok(result) => active.frame().0.write(dst, result)?,
-                                        Err(Error::Thrown { value, .. }) => {
-                                            stack.raise(&mut available, offset, value)?;
-                                        }
-                                        Err(error) => return Err(error),
+                                        Err(error) => stack.raise(
+                                            &mut available,
+                                            offset,
+                                            realm.builtin_exception(error)?,
+                                        )?,
                                     }
                                     continue;
                                 }
@@ -1700,10 +1605,11 @@ fn execute_script_inner<B: ScriptHost>(
                                         Site { offset, text: &[] },
                                     ) {
                                         Ok(result) => active.frame().0.write(dst, result)?,
-                                        Err(Error::Thrown { value, .. }) => {
-                                            stack.raise(&mut available, offset, value)?;
-                                        }
-                                        Err(error) => return Err(error),
+                                        Err(error) => stack.raise(
+                                            &mut available,
+                                            offset,
+                                            realm.builtin_exception(error)?,
+                                        )?,
                                     }
                                     continue;
                                 }

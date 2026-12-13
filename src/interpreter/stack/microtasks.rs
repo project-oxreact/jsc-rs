@@ -860,13 +860,14 @@ impl Tasks {
     }
 }
 
-impl<'a, B: Copy> Stack<'a, B> {
+impl<'a, B: ScriptHost> Stack<'a, B> {
     pub(super) fn step(
         &mut self,
         functions: &[Code<'a, B>],
         script_source: &[u16],
         realm: &Rc<Realm>,
         available: &mut usize,
+        builtin_frames: &mut HashMap<BuiltinFrame, Code<'a, B>>,
         print: impl FnOnce(&[R]) -> Result<R, Error>,
     ) -> Result<(), Error> {
         let Some(step) = self.tasks.next.take() else {
@@ -995,7 +996,18 @@ impl<'a, B: Copy> Stack<'a, B> {
                         .tasks
                         .intrinsic(realm, kind, receiver, &args, construct);
                 }
-                let Some(info) = object.callback_info() else {
+                let (block, parent) = if let Some(info) = object.callback_info() {
+                    (
+                        functions.get(info.index).ok_or(Error::Heap)?.clone(),
+                        Some(info.parent),
+                    )
+                } else if !construct
+                    && let Some(method) = BuiltinFrame::for_call(object, &args, false)
+                {
+                    // A job can run after the outermost script returned.
+                    // Builtin frames capture no script lexical environment.
+                    (builtin_code(builtin_frames, method)?, None)
+                } else {
                     let runtime = Runtime::new(realm);
                     let site = Site {
                         offset: 0,
@@ -1007,8 +1019,8 @@ impl<'a, B: Copy> Stack<'a, B> {
                         runtime.call_collection_function(method, &receiver, &args, site)
                     } else if object.is_wasm_function() {
                         runtime.call_wasm_function(object, &args, site)
-                    } else if let Some(HostConstructor::RegExp) = object.host_constructor() {
-                        runtime.construct_regex(&args, false, site)
+                    } else if !construct && let Some(builtin) = object.host_constructor() {
+                        builtin.invoke(runtime, &function, &receiver, &args, CallKind::Call, site)
                     } else {
                         return Err(Error::Unsupported {
                             offset: 0,
@@ -1017,13 +1029,10 @@ impl<'a, B: Copy> Stack<'a, B> {
                     };
                     self.tasks.finish(match result {
                         Ok(value) => Ok(value),
-                        Err(Error::Thrown { value, .. }) => Err(value),
-                        Err(Error::Property) => Err(realm.property_error()?),
-                        Err(error) => return Err(error),
+                        Err(error) => Err(realm.builtin_exception(error)?),
                     });
                     return Ok(());
                 };
-                let block = functions.get(info.index).ok_or(Error::Heap)?;
                 if !construct && let FunctionKind::ClassConstructor(name) = &block.kind {
                     return self.tasks.fail(
                         realm,
@@ -1036,7 +1045,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                 let child = if self.live.len() > MAX_CALLS {
                     Err(Error::StackOverflow)
                 } else {
-                    Activation::new(block.clone(), &args, *available, Some(info.parent))
+                    Activation::new(block.clone(), &args, *available, parent)
                 };
                 let mut child = match child {
                     Ok(frame) => frame,

@@ -177,3 +177,91 @@ impl Realm {
         define(roots.global, "Math", math, true)
     }
 }
+
+impl HostConstructor {
+    // Both bytecode calls and job callbacks arrive here after entering the
+    // function's global and running any necessary conversion frame.
+    pub(in crate::interpreter) fn invoke(
+        self,
+        runtime: Runtime<'_>,
+        callee: &R,
+        receiver: &R,
+        args: &[R],
+        kind: crate::interpreter::CallKind,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        use crate::interpreter::CallKind;
+        let construct = kind != CallKind::Call;
+        let new_target = construct.then_some(receiver);
+        let offset = site.offset;
+        match self {
+            Self::ArrayBuffer => runtime.construct_array_buffer(args, construct, site),
+            Self::DataView => runtime.construct_data_view(args, construct, site),
+            Self::TypedArray(Some(element)) => {
+                runtime.construct_typed_array(element, args, construct, site)
+            }
+            Self::TypedArray(None) => {
+                Err(runtime.throw_type_error("Cannot construct TypedArray directly", site))
+            }
+            Self::IsView if !construct => Ok(Word::from_bool(
+                args.first()
+                    .is_some_and(|arg| arg.object().is_ok_and(|o| o.is_typed_view())),
+            )
+            .into()),
+            Self::Object => runtime.construct_object(args.first(), offset),
+            Self::ObjectMethod(method) if !construct => runtime.object_method(method, args, site),
+            Self::Collection(kind) => Err(runtime.collection_call_error(kind, site)),
+            Self::Proxy => runtime.construct_proxy(args, construct, site),
+            Self::ProxyRevocable if construct => {
+                Err(runtime.throw_type_error("Proxy.revocable is not a constructor", site))
+            }
+            Self::ProxyRevocable => runtime.revocable_proxy(args, site),
+            Self::FunctionPrototype if !construct => Ok(Word::UNDEFINED.into()),
+            Self::RegExp => runtime.construct_regex(args, construct, site),
+            Self::Array => runtime.array_construct(args, offset, new_target),
+            Self::Number => runtime.construct_number(args, construct, new_target),
+            Self::Boolean => runtime.construct_boolean(args, construct, new_target),
+            Self::String => runtime.construct_string(args, construct, offset, new_target),
+            Self::BigInt if !construct => runtime.construct_bigint(args, site),
+            Self::Function | Self::GeneratorFunction => Err(runtime.unsupported(site)),
+            Self::CreateGlobalObject | Self::Eval | Self::Builtin(_) if !construct => {
+                Err(runtime.unsupported(site))
+            }
+            Self::BigInt
+            | Self::CreateGlobalObject
+            | Self::Builtin(_)
+            | Self::IsView
+            | Self::ObjectMethod(_)
+            | Self::Eval
+            | Self::FunctionPrototype => Err(Error::Thrown {
+                offset,
+                value: runtime.realm().not_constructor(
+                    callee,
+                    site.text,
+                    kind == CallKind::SuperConstruct,
+                )?,
+            }),
+        }
+    }
+}
+
+impl Realm {
+    // Materialize deferred conversion failures while the callee's global
+    // is still selected. Already thrown script values keep their identity.
+    pub(in crate::interpreter) fn builtin_exception(
+        self: &Rc<Self>,
+        error: Error,
+    ) -> Result<R, Error> {
+        match error {
+            Error::Thrown { value, .. } => Ok(value),
+            Error::Property => self.property_error(),
+            Error::BigIntType(message) | Error::SymbolType(message) => {
+                self.exception("TypeError", R::text(message))
+            }
+            Error::BigIntRange(message) => self.exception("RangeError", R::text(message)),
+            Error::BigIntSyntax(message) => self.exception("SyntaxError", R::text(message)),
+            Error::StringOverflow => self.exception("RangeError", R::text("Out of memory")),
+            other => Err(other),
+        }
+    }
+}
