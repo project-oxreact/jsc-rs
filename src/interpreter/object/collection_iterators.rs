@@ -384,8 +384,12 @@ impl Runtime<'_> {
         function: (CollectionKind, CollectionFunction),
         receiver: &R,
         args: &[R],
-        offset: usize,
+        site: Site<'_>,
     ) -> Result<R, Error> {
+        let offset = site.offset;
+        if matches!(function.1, CollectionFunction::Array(_)) {
+            self.check_object_receiver(receiver, site)?;
+        }
         // A refused operation, such as stepping an out-of-bounds typed array
         // iterator, is the exception it recorded.
         match self.run_collection_function(function, receiver, args, offset) {

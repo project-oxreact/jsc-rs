@@ -765,9 +765,17 @@ pub(crate) fn execute_script<B: Copy>(
                                         .ok()
                                         .and_then(|obj| obj.collection_function())
                                 {
-                                    match Runtime::new(&realm)
-                                        .call_collection_function(method, &receiver, &args, offset)
-                                    {
+                                    let text = block
+                                        .expression_spans
+                                        .get(&offset)
+                                        .and_then(|&(start, end)| source.get(start..end))
+                                        .unwrap_or_default();
+                                    match Runtime::new(&realm).call_collection_function(
+                                        method,
+                                        &receiver,
+                                        &args,
+                                        Site { offset, text },
+                                    ) {
                                         Ok(result) => active.frame().0.write(dst, result)?,
                                         Err(Error::Thrown { value, .. }) => {
                                             if let Some(value) =

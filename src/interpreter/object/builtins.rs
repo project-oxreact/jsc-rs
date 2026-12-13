@@ -515,12 +515,17 @@ impl Runtime<'_> {
         value: &'v R,
         site: Site<'_>,
     ) -> Result<Subject<'v>, Error> {
+        self.check_object_receiver(value, site)?;
+        Ok(Self::subject(value))
+    }
+
+    pub(super) fn check_object_receiver(&self, value: &R, site: Site<'_>) -> Result<(), Error> {
         if is_nullish(value) {
             let text = String::from_utf16_lossy(site.text);
             let message = format!("{value} is not an object (evaluating '{text}')");
             return Err(self.throw("TypeError", &message, site));
         }
-        Ok(Self::subject(value))
+        Ok(())
     }
 
     /// `ToObject` where JavaScriptCore throws a fixed message.

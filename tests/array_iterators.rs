@@ -178,6 +178,8 @@ caught('numberKeys', function () { return (5).keys(); });
 caught('mapKeys', function () { return new Map([['a', 1]]).keys().next().value; });
 caught('mapNext', function () { return new Map([['a', 1]]).values().next().value; });
 caught('setNext', function () { return new Set([1]).values().next().value; });
+caught('extracted', function () { let keys = Array.prototype.keys; return keys(); });
+caught('nullReceiver', function () { let entries = Array.prototype.entries; return entries.call(null); });
 caught('arrayProtoKeys', function () { return Array.prototype.keys().next().done; });
 "#;
 
@@ -191,6 +193,8 @@ const EXPECTED_ERRORS: &[&str] = &[
     "mapKeys:ok:a",
     "mapNext:ok:1",
     "setNext:ok:1",
+    "extracted:TypeError|undefined is not an object (evaluating 'keys()')",
+    "nullReceiver:TypeError|null is not an object (evaluating 'entries.call(null)')",
     "arrayProtoKeys:ok:true",
 ];
 
@@ -298,6 +302,7 @@ fn pinned_array_iterator_stress_files() {
     );
     let (native, lib) = native_shell();
     for name in [
+        "array-iterator-to-this.js",
         "array-iterator-sinking.js",
         "array-iterator-materialize.js",
         "array-iterator-fast-mid-iteration.js",
