@@ -4103,7 +4103,7 @@ mod number_tests {
                 "{source}"
             );
         }
-        for source in ["let n=1.5; n.toString(2);"] {
+        for source in ["let n=1.5; n.toString(2);", "let n=-0.25; n.toString(3);"] {
             let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
             assert_eq!(
                 script.execute_value(10_000),
