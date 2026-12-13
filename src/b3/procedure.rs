@@ -537,6 +537,34 @@ impl Procedure {
         self.add_int_to_float(Opcode::IToF, origin, child)
     }
 
+    /// BitwiseCast: reinterprets the child's bits as the paired type
+    /// (Int64<->Double, Int32<->Float). The public builder validates the
+    /// pairing in every build (the pinned constructor's release check
+    /// analogue) and returns an error for unsupported shapes.
+    pub fn add_bitwise_cast(
+        &mut self,
+        origin: Origin,
+        child: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        let child_ty = self.value(child).ty();
+        let supported = matches!(
+            child_ty,
+            Type::Int64 | Type::Double | Type::Int32 | Type::Float
+        );
+        if !supported {
+            return Err(ValueError::BadType {
+                opcode: Opcode::BitwiseCast,
+                detail: "BitwiseCast supports only Int64<->Double and Int32<->Float",
+            });
+        }
+        self.add(
+            Kind::new(Opcode::BitwiseCast),
+            origin,
+            vec![child],
+            Payload::None,
+        )
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -990,6 +1018,23 @@ impl Procedure {
                     (Opcode::IToF, Payload::Const64(a)) => {
                         Some(Folded::F32(Const64::new(a).i_to_f()))
                     }
+                    _ => None,
+                }
+            }
+            // BitwiseCast folds a constant child by bit reinterpretation via
+            // the landed bitwiseCastConstant folds (exact payload, including
+            // signed zeros and NaN payloads).
+            Opcode::BitwiseCast => {
+                let child = self.value(value.child(0));
+                match (value.ty(), child.payload()) {
+                    (Type::Double, Payload::Const64(a)) => {
+                        Some(Folded::F64(f64::from_bits(a as u64)))
+                    }
+                    (Type::Int64, Payload::ConstDouble(a)) => Some(Folded::I64(a.to_bits() as i64)),
+                    (Type::Float, Payload::Const32(a)) => {
+                        Some(Folded::F32(f32::from_bits(a as u32)))
+                    }
+                    (Type::Int32, Payload::ConstFloat(a)) => Some(Folded::I32(a.to_bits() as i32)),
                     _ => None,
                 }
             }

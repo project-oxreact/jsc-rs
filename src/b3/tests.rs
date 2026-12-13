@@ -2523,3 +2523,102 @@ fn itod_builder_rejects_wrong_opcode_in_all_builds() {
         })
     ));
 }
+
+// ---- BitwiseCast (Int32<->Float, Int64<->Double) through the SSA representation ----
+
+#[test]
+fn bitwise_cast_validates_supported_shapes_and_origin() {
+    let mut proc = Procedure::new();
+    // All four supported shapes.
+    let i64v = proc.add_const64(Origin::bytecode(2400), -1);
+    let d = proc.add_const_double(Origin::bytecode(2401), -1.0);
+    let i32v = proc.add_const32(Origin::bytecode(2402), -1);
+    let f = proc.add_const_float(Origin::bytecode(2403), -1.0);
+    let shapes = [
+        (i64v, Type::Double),
+        (d, Type::Int64),
+        (i32v, Type::Float),
+        (f, Type::Int32),
+    ];
+    for (child, want_ty) in shapes {
+        let id = proc
+            .add_bitwise_cast(Origin::bytecode(2404), child)
+            .unwrap();
+        let v = proc.value(id);
+        assert_eq!(v.opcode(), Opcode::BitwiseCast);
+        assert_eq!(v.num_children(), 1);
+        assert_eq!(v.ty(), want_ty, "result type is the paired type");
+        assert_ne!(
+            v.ty(),
+            proc.value(child).ty(),
+            "type must differ (B3Validate)"
+        );
+        assert_eq!(v.origin().bytecode_index(), Some(2404));
+    }
+    // Unsupported: Void child (a Return) rejected by the public builder check.
+    let ret = proc.add_return(Origin::NONE, None).unwrap();
+    assert!(matches!(
+        proc.add_bitwise_cast(Origin::NONE, ret),
+        Err(ValueError::BadType {
+            opcode: Opcode::BitwiseCast,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn bitwise_cast_folds_exact_bit_patterns() {
+    let mut proc = Procedure::new();
+    // Int64 -> Double: payload is the exact bits.
+    // (int64 payload, the f64 whose bits equal that payload).
+    let cases64: [(i64, u64); 5] = [
+        (-1, 0xffff_ffff_ffff_ffff), // all-ones int -> NaN-pattern double bits
+        (0, 0),                      // +0 -> +0.0 bits
+        (i64::MIN, 0x8000_0000_0000_0000), // MIN int -> -0.0 bits
+        (0x7ff8_0000_0000_0001u64 as i64, 0x7ff8_0000_0000_0001), // NaN payload int -> same bits
+        (0x3ff0_0000_0000_0000u64 as i64, 0x3ff0_0000_0000_0000), // 1.0 bits both ways
+    ];
+    for (i, d_bits) in cases64 {
+        let c = proc.add_const64(Origin::NONE, i);
+        let id = proc.add_bitwise_cast(Origin::NONE, c).unwrap();
+        match proc.fold_binary(id).expect("cast folds") {
+            Folded::F64(x) => assert_eq!(x.to_bits(), d_bits, "I64->F64({i})"),
+            other => panic!("{other:?}"),
+        }
+    }
+    // Double -> Int64: exact reverse.
+    for (i, d_bits) in cases64 {
+        let c = proc.add_const_double(Origin::NONE, f64::from_bits(d_bits));
+        let id = proc.add_bitwise_cast(Origin::NONE, c).unwrap();
+        match proc.fold_binary(id).expect("cast folds") {
+            Folded::I64(x) => assert_eq!(x, i, "F64->I64({d_bits:016x})"),
+            other => panic!("{other:?}"),
+        }
+    }
+    // Int32 -> Float and Float -> Int32.
+    // (int32 payload, the f32 whose bits equal that payload).
+    let cases32: [(i32, u32); 4] = [
+        (-1, 0xffff_ffff),                    // all-ones int -> NaN-pattern f32 bits
+        (0, 0),                               // +0 -> +0.0f bits
+        (0x7fc0_0001u32 as i32, 0x7fc0_0001), // NaN payload int -> same bits
+        (0x8000_0000u32 as i32, 0x8000_0000), // MIN int -> -0.0f bits
+    ];
+    for (i, f_bits) in cases32 {
+        let c = proc.add_const32(Origin::NONE, i);
+        let id = proc.add_bitwise_cast(Origin::NONE, c).unwrap();
+        match proc.fold_binary(id).expect("cast folds") {
+            Folded::F32(x) => assert_eq!(x.to_bits(), f_bits, "I32->F32({i})"),
+            other => panic!("{other:?}"),
+        }
+        let c = proc.add_const_float(Origin::NONE, f32::from_bits(f_bits));
+        let id = proc.add_bitwise_cast(Origin::NONE, c).unwrap();
+        match proc.fold_binary(id).expect("cast folds") {
+            Folded::I32(x) => assert_eq!(x, i, "F32->I32({f_bits:08x})"),
+            other => panic!("{other:?}"),
+        }
+    }
+    // Non-constant child: no fold.
+    let arg = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let id = proc.add_bitwise_cast(Origin::NONE, arg).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+}

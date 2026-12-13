@@ -122,6 +122,7 @@ pub enum Opcode {
     DoubleToFloat,
     IToD,
     IToF,
+    BitwiseCast,
     Return,
 }
 
@@ -476,7 +477,8 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::FloatToDouble
         | Opcode::DoubleToFloat
         | Opcode::IToD
-        | Opcode::IToF => num_args == 1,
+        | Opcode::IToF
+        | Opcode::BitwiseCast => num_args == 1,
         Opcode::Return => num_args <= 1,
     };
     if ok {
@@ -766,6 +768,28 @@ pub(crate) fn type_for(
                 });
             }
             Type::Float
+        }
+        // BitwiseCast: pinned typeFor maps Int64<->Double and Int32<->Float by
+        // bit reinterpretation; B3Validate pins exactly those four shapes and
+        // requires the result type to differ from the child type.
+        Opcode::BitwiseCast => {
+            let child = children[0].ty;
+            let result = match child {
+                Type::Int64 => Some(Type::Double),
+                Type::Double => Some(Type::Int64),
+                Type::Int32 => Some(Type::Float),
+                Type::Float => Some(Type::Int32),
+                Type::Void => None,
+            };
+            match result {
+                Some(ty) => ty,
+                None => {
+                    return Err(ValueError::BadType {
+                        opcode,
+                        detail: "BitwiseCast supports only Int64<->Double and Int32<->Float",
+                    });
+                }
+            }
         }
         Opcode::Return => Type::Void,
     };
