@@ -301,8 +301,10 @@ fn callee_text(site: Site<'_>) -> String {
             _ => {}
         }
     }
-    opened
-        .map_or(&text[..], |index| &text[..index])
-        .trim()
+    let callee = opened.map_or(&text[..], |index| &text[..index]).trim();
+    callee
+        .strip_suffix("?.")
+        .unwrap_or(callee)
+        .trim_end()
         .to_owned()
 }

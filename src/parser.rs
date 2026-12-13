@@ -9,7 +9,7 @@
 //! object bindings, defaults and rest in parameters and binding patterns,
 //! classic for, for-in, for-of, while and do-while loops, lexical
 //! and var declarations, if/else, switch, unlabeled jumps, returns, throw, try, new,
-//! templates, regexp literals, arrays, object literals and spread elements.
+//! optional chains, templates, regexp literals, arrays, object literals and spread elements.
 //! Classes support heritage, methods and accessors,
 //! fields, static blocks, private names and private brand checks.
 //! Strict directives apply to scripts and function bodies.
@@ -19,8 +19,7 @@
 //!
 //! Block functions are lexical, with Annex B aliases in sloppy code.
 //! Excludes modules, decorators, async/generator functions,
-//! destructuring assignments and catch patterns, labels,
-//! for-await-of and optional chains.
+//! destructuring assignments and catch patterns, labels and for-await-of.
 //! Assignment and update targets must be identifiers or members, even in
 //! sloppy scripts where JSC defers certain call-target errors to runtime.
 //! Names and control flow are checked within a script, without a host global

@@ -11,58 +11,130 @@ impl Compiler<'_> {
     pub(super) fn member_call(
         &mut self,
         p: &Program,
-        (object, property): (ExprId, &Property),
+        id: ExprId,
+        member: ExprId,
         host: Option<Host>,
-        arguments: &[ExprId],
-        call: (usize, usize),
         depth: u16,
     ) -> Result<i32> {
-        // Globals and intrinsic prototypes do not expose first-class native
-        // functions in this VM. Keep unresolved paths explicit.
-        if host.is_none() && self.unsupported_member_call(p, object) {
+        let expr = p.expr(id);
+        let call = (expr.span.start.offset, expr.span.end.offset);
+        let ExprKind::Call {
+            callee,
+            arguments,
+            optional,
+        } = &expr.kind
+        else {
+            unreachable!()
+        };
+        let ExprKind::Member {
+            object,
+            property,
+            optional: optional_base,
+        } = &p.expr(member).kind
+        else {
+            unreachable!()
+        };
+        let grouped = *callee != member;
+        if host.is_none()
+            && !optional_base
+            && !optional
+            && !grouped
+            && self.unsupported_member_call(p, *object)
+        {
             return Err(Error::Unsupported {
                 offset: call.0,
                 feature: "call target",
             });
         }
-        let (receiver, key) = self.member(p, object, property, depth)?;
-        // A known intrinsic is a fallback only. Distinguish an absent
-        // property from a shadow whose value is explicitly undefined.
-        // Resolve and snapshot the function before any argument can change
-        // the base, key, property or prototype.
-        let mut inputs = vec![receiver];
-        let Some(host) = host else {
-            let key = if matches!(property, Property::Computed(_)) {
-                self.property_key(key)?
-            } else {
-                key
-            };
-            let function = self.get_member((receiver, key))?;
-            for &argument in arguments {
-                inputs.push(self.expr(p, argument, depth)?);
-            }
-            return self.script_method(function, &inputs, Some(key), call);
-        };
+        // (obj?.m)(arg) ends the chain before evaluating arg. For
+        // (obj?.m)?.(arg) both nullish checks can use the outer exit.
+        let boundary = (grouped && !optional).then(|| {
+            let short = self.out.new_label();
+            (short, self.optional_target.replace(short))
+        });
+        let (receiver, mut key) = self.member(p, member, depth)?;
+        if host.is_none() && matches!(property, Property::Computed(_)) {
+            key = self.property_key(key)?;
+        }
 
-        let found = self.emit_call(
-            Callee::Host(Host::HasMethod(host.method_home())),
-            &[key, receiver],
-            call,
-            false,
-        )?;
-        let absent = self.out.new_label();
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(found)], absent)?;
+        // Resolve the function before arguments can change the base, key,
+        // property or prototype. An intrinsic has no function register to
+        // test, but a script shadow (including undefined) takes precedence.
+        let dispatch = if let Some(host) = host {
+            let found = self.emit_call(
+                Callee::Host(Host::HasMethod {
+                    home: host.method_home(),
+                    optional: *optional || grouped,
+                }),
+                &[key, receiver],
+                call,
+                false,
+            )?;
+            let absent = self.out.new_label();
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(found)], absent)?;
+            Some((host, found, absent))
+        } else {
+            None
+        };
         let function = self.get_member((receiver, key))?;
-        self.out.bind(absent)?;
-        if !arguments.is_empty() {
+        if *optional {
+            if host.is_none()
+                && let Property::Computed(id) = property
+                && !matches!(p.expr(*id).kind, ExprKind::String(_) | ExprKind::Number(_))
+            {
+                self.emit_call(
+                    Callee::Host(Host::CheckOptionalKey),
+                    &[function, receiver, key],
+                    call,
+                    false,
+                )?;
+            }
+            self.guard_nullish(function)?;
+        }
+        if let Some((_, _, absent)) = dispatch {
+            self.out.bind(absent)?;
+        }
+        if let Some((short, outer)) = boundary {
+            self.optional_target = outer;
+            let ready = self.out.new_label();
+            self.out.branch(opcode("op_jmp"), &[], ready)?;
+            self.out.bind(short)?;
+            let undefined = self.constant(Word::UNDEFINED)?;
+            self.mov(function, undefined)?;
+            if let Some((_, found, _)) = dispatch {
+                let yes = self.constant(Word::TRUE)?;
+                self.mov(found, yes)?;
+            }
+            self.out.bind(ready)?;
+        }
+
+        if spread::contains(p, arguments) {
+            let list = self.spread_list(
+                p,
+                arguments.iter().copied().map(Some),
+                depth,
+                spread::List::Arguments,
+            )?;
+            return self.emit_varargs(Callee::Register(function), receiver, list);
+        }
+        let mut inputs = vec![receiver];
+        let skip = if host.is_some() && !grouped && !optional && !arguments.is_empty() {
             // Nullish intrinsic receivers use the existing host diagnostic.
             let skip = self.out.new_label();
             self.out
                 .branch(opcode("op_jundefined_or_null"), &[Register(receiver)], skip)?;
-            for &argument in arguments {
-                inputs.push(self.expr(p, argument, depth)?);
-            }
+            Some(skip)
+        } else {
+            None
+        };
+        for &argument in arguments {
+            inputs.push(self.expr(p, argument, depth)?);
+        }
+        let Some((host, found, _)) = dispatch else {
+            return self.script_method(function, &inputs, (!grouped).then_some(key), call);
+        };
+        if let Some(skip) = skip {
             self.out.bind(skip)?;
         }
         let script = self.out.new_label();

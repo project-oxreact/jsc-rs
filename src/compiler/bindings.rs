@@ -549,9 +549,7 @@ impl Compiler<'_> {
         let offset = e.span.start.offset;
         match &e.kind {
             ExprKind::Identifier(name) => Ok(Target::Name(name, offset)),
-            ExprKind::Member { object, property } => {
-                Ok(Target::Member(self.member(p, *object, property, depth)?))
-            }
+            ExprKind::Member { .. } => Ok(Target::Member(self.member(p, id, depth)?)),
             _ => Err(Error::Unsupported {
                 offset,
                 feature: "assignment target",

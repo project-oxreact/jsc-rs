@@ -5,20 +5,79 @@ use super::*;
 use crate::parser::{MethodKind, ObjectKey, ObjectProperty, Property};
 
 impl Compiler<'_> {
-    pub(super) fn member(
+    // Each optional step skips the entire remaining chain. Nested chains
+    // (including those in keys and arguments) have independent exits.
+    pub(super) fn optional_chain(
         &mut self,
         p: &Program,
-        object: ExprId,
-        key: &Property,
+        inner: ExprId,
         depth: u16,
-    ) -> Result<(i32, i32)> {
-        let base = self.expr(p, object, depth)?;
+        delete: bool,
+    ) -> Result<i32> {
+        let short = self.out.new_label();
+        let outer = self.optional_target.replace(short);
+        let value = if delete && matches!(p.expr(inner).kind, ExprKind::Member { .. }) {
+            self.delete_member(p, inner, depth)?
+        } else {
+            let value = self.expr(p, inner, depth)?;
+            if delete {
+                self.constant(Word::TRUE)?
+            } else {
+                value
+            }
+        };
+        self.optional_target = outer;
+        let result = self.snapshot(value)?;
+        let end = self.out.new_label();
+        self.out.branch(opcode("op_jmp"), &[], end)?;
+        self.out.bind(short)?;
+        let fallback = self.constant(if delete { Word::TRUE } else { Word::UNDEFINED })?;
+        self.mov(result, fallback)?;
+        self.out.bind(end)?;
+        Ok(result)
+    }
+
+    pub(super) fn guard_nullish(&mut self, value: i32) -> Result<()> {
+        let target = self.optional_target.expect("optional step inside a chain");
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(value)], target)?;
+        Ok(())
+    }
+
+    pub(super) fn delete_member(&mut self, p: &Program, id: ExprId, depth: u16) -> Result<i32> {
+        let (base, key) = self.member(p, id, depth)?;
+        let dst = self.local()?;
+        self.emit(
+            "op_del_by_val",
+            &[
+                Register(dst),
+                Register(base),
+                Register(key),
+                Unsigned(u32::from(!self.strict)),
+            ],
+        )?;
+        Ok(dst)
+    }
+
+    pub(super) fn member(&mut self, p: &Program, id: ExprId, depth: u16) -> Result<(i32, i32)> {
+        let ExprKind::Member {
+            object,
+            property: key,
+            optional,
+        } = &p.expr(id).kind
+        else {
+            unreachable!()
+        };
+        let base = self.expr(p, *object, depth)?;
+        if *optional {
+            self.guard_nullish(base)?;
+        }
         let key = match key {
             Property::Named(key) => self.constant(RuntimeValue::text(key))?,
             Property::Computed(id) => self.expr(p, *id, depth)?,
             Property::Private(_) => {
                 return Err(Error::Unsupported {
-                    offset: p.expr(object).span.start.offset,
+                    offset: p.expr(*object).span.start.offset,
                     feature: "private field access",
                 });
             }

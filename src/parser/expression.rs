@@ -287,9 +287,13 @@ impl Parser<'_> {
         if let Some(op) = prefix {
             self.bump();
             let argument = self.expression(PREFIX, true)?;
+            let target = match self.program.expr(argument).kind {
+                ExprKind::OptionalChain(inner) => inner,
+                _ => argument,
+            };
             if op == UnaryOp::Delete
                 && matches!(
-                    self.program.expr(argument).kind,
+                    self.program.expr(target).kind,
                     ExprKind::Member {
                         property: Property::Private(_),
                         ..
@@ -365,8 +369,21 @@ impl Parser<'_> {
             }
             constructors.push(base_start);
         };
+        let mut chain = false;
         loop {
-            let kind = if self.eat(".") {
+            let optional = self.eat("?.");
+            if optional {
+                if !constructors.is_empty() {
+                    return Err(self.error("cannot construct an optional chain"));
+                }
+                chain = true;
+            }
+            let dot = if optional {
+                !self.at("[") && !self.at("(")
+            } else {
+                self.eat(".")
+            };
+            let kind = if dot {
                 let property = if matches!(self.token.kind, TokenKind::PrivateName(_)) {
                     if matches!(self.program.expr(base).kind, ExprKind::Super) {
                         return Err(self.error("cannot access a private name on super"));
@@ -376,6 +393,7 @@ impl Parser<'_> {
                     Property::Named(self.property_name()?)
                 };
                 ExprKind::Member {
+                    optional,
                     object: base,
                     property,
                 }
@@ -383,6 +401,7 @@ impl Parser<'_> {
                 let key = self.expression(COMMA, true)?;
                 self.expect("]")?;
                 ExprKind::Member {
+                    optional,
                     object: base,
                     property: Property::Computed(key),
                 }
@@ -408,11 +427,15 @@ impl Parser<'_> {
                     }
                 } else {
                     ExprKind::Call {
+                        optional,
                         callee: base,
                         arguments,
                     }
                 }
             } else if matches!(self.token.kind, TokenKind::Template { .. }) {
+                if chain {
+                    return Err(self.error("cannot tag a template in an optional chain"));
+                }
                 let template = self.template(true)?;
                 ExprKind::TaggedTemplate {
                     tag: base,
@@ -422,6 +445,9 @@ impl Parser<'_> {
                 break;
             };
             base = self.add_expr(base_start, kind);
+        }
+        if chain {
+            return Ok(self.add_expr(base_start, ExprKind::OptionalChain(base)));
         }
         while let Some(pos) = constructors.pop() {
             base = self.add_expr(

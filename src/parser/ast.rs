@@ -139,7 +139,11 @@ pub enum ExprKind {
         target: ExprId,
         value: ExprId,
     },
+    /// Encloses the full sequence skipped by any optional step, including
+    /// subsequent ordinary members and calls. Parentheses end the sequence.
+    OptionalChain(ExprId),
     Member {
+        optional: bool,
         object: ExprId,
         property: Property,
     },
@@ -148,6 +152,7 @@ pub enum ExprKind {
         arguments: Vec<ExprId>,
     },
     Call {
+        optional: bool,
         callee: ExprId,
         arguments: Vec<ExprId>,
     },

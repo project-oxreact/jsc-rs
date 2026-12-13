@@ -21,8 +21,10 @@
 //! sloppy boxing of primitive receivers are unsupported.
 //! Ordinary object literal methods allocate script functions with the
 //! enclosing lexical environment. Member calls retain the receiver and
-//! selected method across argument evaluation. Known intrinsic names
-//! fall back to host dispatch when no script property shadows them.
+//! selected method across argument evaluation. Optional chains branch before
+//! computed keys or arguments and retain the receiver for grouped calls.
+//! Known intrinsic names fall back to host dispatch when no script property
+//! shadows them.
 //! Computed method keys support primitive values, excluding symbols.
 //! Script construction snapshots the callee before arguments, then uses
 //! the current prototype for the receiver. Ordinary functions can construct.
@@ -42,7 +44,7 @@
 //! arguments, strings, Map, Set and collection iterators. Spread in array
 //! literals and ordinary script calls is bounded to 2^20 output slots.
 //! Custom iterators, typed array iteration, object spread and spread into
-//! constructors, host functions and method calls are unsupported.
+//! constructors and calls with intrinsic dispatch are unsupported.
 //! Object rest copies enumerable own string keys, with work charged to the
 //! instruction and key snapshot budgets.
 //! Date is described in the `date` module: UTC always, local time with `system-icu`.
@@ -228,6 +230,7 @@ struct Compiler<'a> {
     pending_environments: Vec<(usize, usize)>,
     annex: HashMap<parser::FunctionId, bindings::Slot>,
     controls: Vec<Control>,
+    optional_target: Option<Label>,
     finalizers: Vec<finally::Finally>,
     handlers: Vec<interpreter::Handler>,
     completion: i32,
@@ -322,6 +325,7 @@ impl<'a> Compiler<'a> {
             pending_environments: vec![],
             annex: HashMap::new(),
             controls: vec![],
+            optional_target: None,
             finalizers: vec![],
             handlers: vec![],
             completion: -1,
@@ -695,7 +699,9 @@ impl<'a> Compiler<'a> {
             ExprKind::Object(_) | ExprKind::ObjectLiteral(_) | ExprKind::Array(_) => {
                 self.literal(p, e, next)
             }
-            ExprKind::Member { object, property } => {
+            ExprKind::Member {
+                object, property, ..
+            } => {
                 if let Some(kind) = self.prototype_kind(p, *object, property) {
                     return self.emit_call(
                         Callee::Host(Host::Prototype(kind)),
@@ -707,29 +713,21 @@ impl<'a> Compiler<'a> {
                 if let Some(value) = self.static_constant(p, *object, property)? {
                     return Ok(value);
                 }
-                let pair = self.member(p, *object, property, next)?;
+                let pair = self.member(p, id, next)?;
                 self.get_member(pair)
             }
+            ExprKind::OptionalChain(inner) => self.optional_chain(p, *inner, next, false),
             ExprKind::Unary {
                 op: UnaryOp::Delete,
                 argument,
-            } if matches!(p.expr(*argument).kind, ExprKind::Member { .. }) => {
-                let ExprKind::Member { object, property } = &p.expr(*argument).kind else {
-                    unreachable!()
-                };
-                let (base, key) = self.member(p, *object, property, next)?;
-                let dst = self.local()?;
-                self.emit(
-                    "op_del_by_val",
-                    &[
-                        Register(dst),
-                        Register(base),
-                        Register(key),
-                        Unsigned(u32::from(!self.strict)),
-                    ],
-                )?;
-                Ok(dst)
-            }
+            } => match p.expr(*argument).kind {
+                ExprKind::OptionalChain(inner) => self.optional_chain(p, inner, next, true),
+                ExprKind::Member { .. } => self.delete_member(p, *argument, next),
+                _ => Err(Error::Unsupported {
+                    offset,
+                    feature: "unary operator",
+                }),
+            },
             ExprKind::Number(n) => self.constant(Word::from_number_purified(*n)),
             ExprKind::BigInt { digits, radix } => {
                 let value = crate::bigint::BigInt::from_str_radix(digits, u32::from(*radix))
@@ -867,45 +865,24 @@ impl<'a> Compiler<'a> {
             ExprKind::Assignment { op, target, value } => {
                 self.assignment(p, *op, *target, *value, next)
             }
-            ExprKind::Construct { callee, arguments }
+            ExprKind::Construct { callee, .. }
                 if matches!(&p.expr(*callee).kind,
-                    ExprKind::Member { object, property }
+                    ExprKind::Member { object, property, .. }
                         if matches!(self.method(p, *object, property), Some(Host::WebAssembly(_)))) =>
             {
-                self.call(
-                    p,
-                    *callee,
-                    arguments,
-                    (offset, e.span.end.offset),
-                    next,
-                    true,
-                )
+                self.call(p, id, next)
             }
             // Preserve construction mode for RegExp identity and specialize only
             // direct construction of unshadowed globals.
-            ExprKind::Construct { callee, arguments }
+            ExprKind::Construct { callee, .. }
                 if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name)
                     if (matches!(name.as_str(), "Array" | "Object" | "RegExp" | "Map" | "Set" | "BigInt" | "Symbol")
                         || builtins::is_buffer_constructor(name))
                         && self.binding(name).is_none()) =>
             {
-                self.call(
-                    p,
-                    *callee,
-                    arguments,
-                    (offset, e.span.end.offset),
-                    next,
-                    true,
-                )
+                self.call(p, id, next)
             }
-            ExprKind::Call { callee, arguments } => self.call(
-                p,
-                *callee,
-                arguments,
-                (offset, e.span.end.offset),
-                next,
-                false,
-            ),
+            ExprKind::Call { .. } => self.call(p, id, next),
             ExprKind::Update {
                 op,
                 argument,
@@ -1055,7 +1032,9 @@ impl<'a> Compiler<'a> {
                 // Only specialize unshadowed constructors with no options or
                 // additional arguments. Evaluate the message at the throw site.
                 if let ExprKind::Construct { callee, arguments }
-                | ExprKind::Call { callee, arguments } = &p.expr(*value).kind
+                | ExprKind::Call {
+                    callee, arguments, ..
+                } = &p.expr(*value).kind
                     && arguments.len() <= 1
                     && let ExprKind::Identifier(name) = &p.expr(*callee).kind
                     && self.binding(name).is_none()

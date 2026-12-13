@@ -82,8 +82,12 @@ pub(super) enum Host {
     StringMethod(StringMethod),
     IsArray,
     ArrayIteration(Iteration),
-    HasMethod(Option<PrototypeKind>),
+    HasMethod {
+        home: Option<PrototypeKind>,
+        optional: bool,
+    },
     CheckMethod,
+    CheckOptionalKey,
     ConstructorMember,
     CheckFunctionMethod,
     Forward(bool),
@@ -451,25 +455,76 @@ impl Compiler<'_> {
     }
 }
 
+fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
+    use StringMethod::*;
+    if receiver.as_scalar().is_some_and(Word::is_undefined_or_null) {
+        return None;
+    }
+    let name = key.as_utf16().filter(|units| units.len() <= 32)?;
+    let host = Compiler::receiver_method(&String::from_utf16_lossy(name))?;
+    let object = match receiver {
+        RuntimeValue::Object(o) => Some(o),
+        _ => None,
+    };
+    let typed = object.is_some_and(|o| o.is_typed_array());
+    let present = match host {
+        Host::ObjectPrototype(_) | Host::StringMethod(ToString | ValueOf) => true,
+        Host::Forward(_) => object.is_some_and(|o| o.is_callback()),
+        Host::StringMethod(method) => {
+            receiver.is_string_like()
+                || (matches!(
+                    method,
+                    At | Slice | Concat | IndexOf | LastIndexOf | Includes
+                ) && receiver.is_array())
+                || (typed && matches!(method, At | Slice | IndexOf | LastIndexOf | Includes))
+        }
+        Host::ArrayMethod(method) => {
+            receiver.is_array()
+                || (typed
+                    && matches!(
+                        method,
+                        ArrayMethod::Join
+                            | ArrayMethod::Reverse
+                            | ArrayMethod::Fill
+                            | ArrayMethod::CopyWithin
+                            | ArrayMethod::Sort
+                            | ArrayMethod::ToReversed
+                            | ArrayMethod::ToSorted
+                            | ArrayMethod::With
+                    ))
+        }
+        Host::ArrayIteration(method) => {
+            receiver.is_array()
+                || (typed && method != Iteration::FlatMap)
+                || (method == Iteration::ForEach && receiver.collection_kind().is_some())
+        }
+        Host::NumberMethod(_) => receiver.as_scalar().is_some_and(Word::is_number),
+        Host::CollectionMethod(method) => {
+            receiver
+                .collection_kind()
+                .is_some_and(|kind| method.applies_to(kind))
+                || (method == CollectionMethod::Set && typed)
+        }
+        Host::CollectionIterator(method) => {
+            matches!(method.receiver(receiver), Receiver::Valid)
+        }
+        Host::Date(_) => object.is_some_and(|o| o.date_value().is_some()),
+        Host::RegExpMethod(_) => object.is_some_and(|o| o.is_regexp()),
+        Host::BufferResize => object.is_some_and(|o| o.is_array_buffer()),
+        Host::TypedSubarray => typed,
+        Host::DataViewAccess { .. } => object.is_some_and(|o| o.is_data_view()),
+        _ => false,
+    };
+    present.then_some(host)
+}
+
 fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
     if matches!(receiver, RuntimeValue::Object(o) if o.is_callback() || o.is_typed() ||
         o.collection_kind().is_some() || o.date_value().is_some() || o.is_regexp())
     {
         return true;
     }
-    let Some(key) = key.as_utf16().filter(|units| units.len() <= 32) else {
-        return false;
-    };
-    match Compiler::receiver_method(&String::from_utf16_lossy(key)) {
-        Some(
-            Host::ObjectPrototype(_)
-            | Host::StringMethod(StringMethod::ValueOf | StringMethod::ToString),
-        ) => true,
-        Some(Host::ArrayMethod(_) | Host::ArrayIteration(_)) => receiver.is_array(),
-        Some(Host::StringMethod(_)) => receiver.is_array() || receiver.is_string_like(),
-        Some(Host::NumberMethod(_)) => receiver.as_scalar().is_some_and(Word::is_number),
-        _ => false,
-    }
+    virtual_method(receiver, key).is_some()
 }
 
 /// The numeric typed array constructors. BigInt elements need BigInt values.
@@ -659,9 +714,30 @@ impl Builtin {
             }
             return Err(number_receiver_error(first, &runtime, site));
         }
-        if let Host::HasMethod(home) = self.host {
-            let present = runtime.has_method(argument(args, 1), first, home, site)?;
-            return Ok(Word::from_bool(present).into());
+        if let Host::HasMethod { home, optional } = self.host {
+            let receiver = argument(args, 1);
+            let concrete = runtime.has_method(receiver, first, home, site)?;
+            // An optional call must distinguish an absent property from a
+            // virtual method, e.g. ({}).map?.() versus [].map?.(fn).
+            let lookup = concrete || (optional && virtual_method(receiver, first).is_none());
+            return Ok(Word::from_bool(lookup).into());
+        }
+        if let Host::CheckOptionalKey = self.host {
+            // A dynamic key can select a virtual intrinsic. An undefined
+            // shadow short-circuits, but an unrepresented native function
+            // must remain explicit, just as for an ordinary computed call.
+            let receiver = argument(args, 1);
+            let key = argument(args, 2);
+            if first.as_scalar().is_some_and(Word::is_undefined)
+                && let Some(host) = virtual_method(receiver, key)
+                && !runtime.has_method(receiver, key, host.method_home(), site)?
+            {
+                return Err(Error::Unsupported {
+                    offset: self.offset,
+                    opcode: "op_call",
+                });
+            }
+            return Ok(Word::UNDEFINED.into());
         }
         if let Host::CheckMethod = self.host {
             if matches!(first, RuntimeValue::Object(o) if o.is_callback()) {
@@ -959,8 +1035,9 @@ impl Builtin {
             }
             Host::ArrayIteration(_)
             | Host::MapGetOrInsertComputed
-            | Host::HasMethod(_)
+            | Host::HasMethod { .. }
             | Host::CheckMethod
+            | Host::CheckOptionalKey
             | Host::ConstructorMember
             | Host::Forward(_)
             | Host::CheckFunctionMethod => unreachable!(),

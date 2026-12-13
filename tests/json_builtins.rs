@@ -453,8 +453,8 @@ const UPSTREAM: &[(&str, Option<&str>)] = &[
         Some("Invalid or unsupported binding json1"),
     ),
     ("json-fast-stringifier-on-cyclic-structure.js", None),
-    // Parsing now reaches the optional chain in this.g.Number?.MAX_VALUE.
-    ("json-range-error.js", Some("13:56: expected ')'")),
+    // The optional chain parses. The shell lacks createGlobalObject().
+    ("json-range-error.js", Some("Unsupported call target")),
 ];
 
 #[test]

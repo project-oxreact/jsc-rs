@@ -81,6 +81,7 @@ fn grouped_operators_and_assignment_references() {
     let ExprKind::Member {
         object,
         property: Property::Named(ref name),
+        ..
     } = p.expr(target).kind
     else {
         panic!()
@@ -89,6 +90,7 @@ fn grouped_operators_and_assignment_references() {
     let ExprKind::Member {
         object,
         property: Property::Computed(_),
+        ..
     } = p.expr(object).kind
     else {
         panic!()
@@ -98,6 +100,51 @@ fn grouped_operators_and_assignment_references() {
     };
     assert_eq!(arguments.len(), 2);
     binary(&p, arguments[1], BinaryOp::Comma);
+}
+
+#[test]
+fn optional_chain_ends_at_grouping() {
+    let source = "(obj?.[key].m)?.(arg).x";
+    let p = script(source).unwrap();
+    let ExprKind::OptionalChain(tail) = p.expr(expression(&p, p.body[0])).kind else {
+        panic!("expected outer chain")
+    };
+    let ExprKind::Member {
+        object,
+        optional: false,
+        ..
+    } = p.expr(tail).kind
+    else {
+        panic!("expected ordinary continuation")
+    };
+    let ExprKind::Call {
+        callee,
+        optional: true,
+        ..
+    } = p.expr(object).kind
+    else {
+        panic!("expected optional call")
+    };
+    let ExprKind::OptionalChain(inner) = p.expr(callee).kind else {
+        panic!("expected grouped chain")
+    };
+    assert_eq!(&source[p.expr(callee).span.range()], "(obj?.[key].m)");
+    let ExprKind::Member {
+        object,
+        optional: false,
+        ..
+    } = p.expr(inner).kind
+    else {
+        panic!("expected ordinary member")
+    };
+    assert!(matches!(
+        p.expr(object).kind,
+        ExprKind::Member {
+            property: Property::Computed(_),
+            optional: true,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -292,6 +339,9 @@ fn switch_clause_spans_and_tests() {
 }
 
 const VALID: &[&str] = &[
+    "a?.b.c?.[k](x)?.(y); (a?.b)(); (a?.b).c = x",
+    "delete a?.b; new (a?.C)(); new A()?.default; false?.4:5",
+    "a\n?.b; (a?.tag)`template`",
     "{function f(){}}",
     "'use strict';{f();function f(){}}",
     "{function f(){} function f(){}}",
@@ -513,6 +563,20 @@ const VALID: &[&str] = &[
 ];
 
 const INVALID: &[&str] = &[
+    "a?.",
+    "a?..b",
+    "a?.[]",
+    "a?.b = 1",
+    "a?.b.c += 1",
+    "(a?.b) ??= x",
+    "++a?.[k]",
+    "a?.b().x--",
+    "for (a?.b of xs) {}",
+    "new a?.b()",
+    "new a?.[k]",
+    "new a?.()",
+    "a?.`x`",
+    "a?.b()`x`",
     "'use strict'; {function f(){} function f(){}}",
     "'use strict'; if(1)function f(){}",
     "while(false)function f(){}",
@@ -867,7 +931,6 @@ const UNSUPPORTED: &[&str] = &[
     "class C{async f(){}}",
     "class C{*f(){}}",
     "@dec class C{}",
-    "a?.b",
     "({a}=b)",
     "([a] = x)",
     "for ([a] of xs) {}",

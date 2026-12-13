@@ -146,12 +146,14 @@ impl Compiler<'_> {
         depth: u16,
     ) -> Result<i32> {
         let expr = p.expr(id);
-        if let ExprKind::Member { object, property } = &expr.kind
+        if let ExprKind::Member {
+            object, property, ..
+        } = &expr.kind
             && (matches!(property, parser::Property::Computed(_))
                 || matches!(property, parser::Property::Named(name) if name == "constructor"))
             && self.prototype_kind(p, *object, property).is_none()
         {
-            let (base, key) = self.member(p, *object, property, depth + 1)?;
+            let (base, key) = self.member(p, id, depth + 1)?;
             let key = self.property_key(key)?;
             return self.emit_call(
                 Callee::Host(Host::ConstructorMember),
@@ -163,29 +165,57 @@ impl Compiler<'_> {
         self.expr(p, id, depth)
     }
 
-    pub(super) fn call(
-        &mut self,
-        p: &Program,
-        callee: ExprId,
-        arguments: &[ExprId],
-        call: (usize, usize),
-        next: u16,
-        construct: bool,
-    ) -> Result<i32> {
-        let offset = call.0;
+    pub(super) fn call(&mut self, p: &Program, id: ExprId, next: u16) -> Result<i32> {
+        let expr = p.expr(id);
+        let (callee, arguments, optional, construct) = match &expr.kind {
+            ExprKind::Call {
+                callee,
+                arguments,
+                optional,
+            } => (*callee, arguments, *optional, false),
+            ExprKind::Construct { callee, arguments } => (*callee, arguments, false, true),
+            _ => unreachable!(),
+        };
+        let offset = expr.span.start.offset;
+        let call = (offset, expr.span.end.offset);
         let unsupported = || Error::Unsupported {
             offset,
             feature: "call target",
         };
         let spread = spread::contains(p, arguments);
-        if spread && (construct || matches!(p.expr(callee).kind, ExprKind::Member { .. })) {
+        if spread && construct {
             return Err(Error::Unsupported {
                 offset,
                 feature: "spread in constructor or method call",
             });
         }
+        // Parentheses preserve a member reference, but a chain ending in
+        // a call produces a plain value with no receiver.
+        let member = match p.expr(callee).kind {
+            ExprKind::OptionalChain(inner)
+                if matches!(p.expr(inner).kind, ExprKind::Member { .. }) =>
+            {
+                inner
+            }
+            _ => callee,
+        };
         let mut inputs = Vec::new();
-        let callee = match &p.expr(callee).kind {
+        let callee = match &p.expr(member).kind {
+            ExprKind::Member {
+                object, property, ..
+            } => {
+                let host = self.method(p, *object, property);
+                if spread && host.is_some() {
+                    return Err(Error::Unsupported {
+                        offset,
+                        feature: "spread in constructor or method call",
+                    });
+                }
+                match host {
+                    Some(host) if !host.takes_receiver() => Callee::Host(host),
+                    _ => return self.member_call(p, id, member, host, next),
+                }
+            }
             ExprKind::Function(id) if p.function(*id).name.is_some() => {
                 Callee::Register(self.expr(p, callee, next)?)
             }
@@ -205,7 +235,7 @@ impl Compiler<'_> {
                         name.as_str(),
                         "noInline" | "neverInlineFunction" | "noDFG" | "noFTL"
                     )
-                    && let [arg] = arguments
+                    && let [arg] = arguments.as_slice()
                     && let ExprKind::Identifier(id) = &p.expr(*arg).kind
                     && matches!(
                         self.resolve(id)?,
@@ -216,22 +246,22 @@ impl Compiler<'_> {
                 }
                 None => match self.builtin(name) {
                     Some(host) => Callee::Host(host),
+                    None if optional => Callee::Register(self.identifier(name, offset)?),
                     None if self.is_hidden_name(name) => return self.missing_in_default(name),
                     None => return Err(unsupported()),
                 },
                 _ => return Err(unsupported()),
             },
-            ExprKind::Member { object, property } => match self.method(p, *object, property) {
-                Some(host) if !host.takes_receiver() => Callee::Host(host),
-                host => {
-                    return self.member_call(p, (*object, property), host, arguments, call, next);
-                }
-            },
-            ExprKind::Construct { .. } | ExprKind::Call { .. } | ExprKind::Conditional { .. } => {
-                Callee::Register(self.expr(p, callee, next)?)
-            }
+            ExprKind::Construct { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::Conditional { .. }
+            | ExprKind::OptionalChain(_) => Callee::Register(self.expr(p, callee, next)?),
+            _ if optional => Callee::Register(self.expr(p, callee, next)?),
             _ => return Err(unsupported()),
         };
+        if optional && let Callee::Register(function) = callee {
+            self.guard_nullish(function)?;
+        }
         if spread {
             let target = match callee {
                 Callee::Function(index) => Callee::Function(index),
@@ -354,7 +384,12 @@ impl Compiler<'_> {
         )
     }
 
-    fn emit_varargs(&mut self, callee: Callee<Builtin>, receiver: i32, list: i32) -> Result<i32> {
+    pub(super) fn emit_varargs(
+        &mut self,
+        callee: Callee<Builtin>,
+        receiver: i32,
+        list: i32,
+    ) -> Result<i32> {
         // Like op_call, static calls use a symbolic callee register.
         let target = match callee {
             Callee::Register(reg) => reg,
