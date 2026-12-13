@@ -2255,7 +2255,7 @@ impl Builtin {
                 return Err(runtime.group_by_iterator_error(kind, site));
             }
             Host::FromEntriesIteratorError => {
-                return Err(runtime.from_entries_iterator_error(first, site));
+                return Err(runtime.invalid_entries_iterator(first, site));
             }
             Host::IteratorKeyHooks => Word::from_bool(runtime.iterator_key_hooks(first)?),
             Host::GroupByPrepare(kind) => {

@@ -73,7 +73,7 @@ fn not_iterable_message(items: &R) -> &'static str {
 }
 
 impl Runtime<'_> {
-    pub(crate) fn from_entries_iterator_error(&self, items: &R, site: Site<'_>) -> Error {
+    pub(crate) fn invalid_entries_iterator(&self, items: &R, site: Site<'_>) -> Error {
         self.throw_type_error(not_iterable_message(items), site)
     }
 
