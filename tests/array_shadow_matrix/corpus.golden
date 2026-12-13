@@ -1,0 +1,845 @@
+own
+TypeError: [1,2,3].at is not a function. (In '[1,2,3].at(1)', '[1,2,3].at' is undefined)
+TypeError: [1,2,3].at is not a function. (In '[1,2,3].at(1)', '[1,2,3].at' is undefined)
+proto
+2 G
+2 at,length,1
+TypeError: Array.prototype.at requires that |this| not be null or undefined
+b
+2
+2
+TypeError: Array.prototype.at requires that |this| not be null or undefined
+2
+2
+2
+2
+2
+2
+function
+undefined
+sub
+2
+2
+own
+TypeError: [1,2,3].concat is not a function. (In '[1,2,3].concat([4])', '[1,2,3].concat' is undefined)
+TypeError: [1,2,3].concat is not a function. (In '[1,2,3].concat([4])', '[1,2,3].concat' is undefined)
+proto
+1,2,3,4 G
+1,2,3,4 concat,constructor,Symbol(Symbol.isConcatSpreadable),length,has 0,0,has 1,1,has 2,2
+TypeError: Array.prototype.concat requires that |this| not be null or undefined
+[object Object],4
+1,2,3,4
+1,2,3,4
+TypeError: Array.prototype.concat requires that |this| not be null or undefined
+1,2,3,4
+1,2,3,4
+1,2,3,4
+1,2,3,4
+1,2,3,4
+1,2,3,4
+undefined
+undefined
+sub
+1,2,3,4true
+[object Arguments],4
+own
+TypeError: [1,2,3].copyWithin is not a function. (In '[1,2,3].copyWithin(0,1)', '[1,2,3].copyWithin' is undefined)
+TypeError: [1,2,3].copyWithin is not a function. (In '[1,2,3].copyWithin(0,1)', '[1,2,3].copyWithin' is undefined)
+proto
+2,3,3 G
+2,3,3 copyWithin,length,has 1,1,set 0,def 0,has 2,2,set 1,def 1,join,length,0,1,2
+TypeError: Array.prototype.copyWithin requires that |this| not be null or undefined
+obj
+2,3,3
+2,3,3
+TypeError: Array.prototype.copyWithin requires that |this| not be null or undefined
+2,3,3
+2,3,3
+2,3,3
+2,3,3
+2,3,3
+2,3,3
+function
+undefined
+sub
+2,3,3true
+obj
+own
+TypeError: [1,2,3].entries is not a function. (In '[1,2,3].entries()', '[1,2,3].entries' is undefined)
+TypeError: [1,2,3].entries is not a function. (In '[1,2,3].entries()', '[1,2,3].entries' is undefined)
+proto
+[object Array Iterator] G
+obj entries
+TypeError: null is not an object (evaluating 'Array.prototype.entries.call(null)')
+obj
+obj
+obj
+TypeError: undefined is not an object (evaluating '(0,a.entries)()')
+obj
+obj
+obj
+obj
+obj
+obj
+function
+undefined
+sub
+obj
+obj
+own
+TypeError: [1,2,3].every is not a function. (In '[1,2,3].every(function(x){return x>0})', '[1,2,3].every' is undefined)
+TypeError: [1,2,3].every is not a function. (In '[1,2,3].every(function(x){return x>0})', '[1,2,3].every' is undefined)
+proto
+true G
+true every,length,has 0,0,has 1,1,has 2,2
+TypeError: Array.prototype.every requires that |this| not be null or undefined
+false
+true
+true
+TypeError: Array.prototype.every requires that |this| not be null or undefined
+true
+true
+true
+true
+true
+true
+function
+undefined
+sub
+true
+true
+own
+TypeError: [1,2,3].fill is not a function. (In '[1,2,3].fill(9)', '[1,2,3].fill' is undefined)
+TypeError: [1,2,3].fill is not a function. (In '[1,2,3].fill(9)', '[1,2,3].fill' is undefined)
+proto
+9,9,9 G
+9,9,9 fill,length,set 0,def 0,set 1,def 1,set 2,def 2,join,length,0,1,2
+TypeError: Array.prototype.fill requires that |this| not be null or undefined
+obj
+9,9,9
+9,9,9
+TypeError: Array.prototype.fill requires that |this| not be null or undefined
+9,9,9
+9,9,9
+9,9,9
+9,9,9
+9,9,9
+9,9,9
+function
+undefined
+sub
+9,9,9true
+obj
+own
+TypeError: [1,2,3].filter is not a function. (In '[1,2,3].filter(function(x){return x>1})', '[1,2,3].filter' is undefined)
+TypeError: [1,2,3].filter is not a function. (In '[1,2,3].filter(function(x){return x>1})', '[1,2,3].filter' is undefined)
+proto
+2,3 G
+2,3 filter,length,constructor,has 0,0,has 1,1,has 2,2
+TypeError: Array.prototype.filter requires that |this| not be null or undefined
+
+2,3
+2,3
+TypeError: Array.prototype.filter requires that |this| not be null or undefined
+2,3
+2,3
+2,3
+2,3
+2,3
+2,3
+function
+undefined
+sub
+2,3true
+2,3
+own
+TypeError: [1,2,3].find is not a function. (In '[1,2,3].find(function(x){return x>1})', '[1,2,3].find' is undefined)
+TypeError: [1,2,3].find is not a function. (In '[1,2,3].find(function(x){return x>1})', '[1,2,3].find' is undefined)
+proto
+2 G
+2 find,length,0,1
+TypeError: Array.prototype.find requires that |this| not be null or undefined
+undefined
+2
+2
+TypeError: Array.prototype.find requires that |this| not be null or undefined
+2
+2
+2
+2
+2
+2
+function
+undefined
+sub
+2
+2
+own
+TypeError: [1,2,3].findIndex is not a function. (In '[1,2,3].findIndex(function(x){return x>1})', '[1,2,3].findIndex' is undefined)
+TypeError: [1,2,3].findIndex is not a function. (In '[1,2,3].findIndex(function(x){return x>1})', '[1,2,3].findIndex' is undefined)
+proto
+1 G
+1 findIndex,length,0,1
+TypeError: Array.prototype.findIndex requires that |this| not be null or undefined
+-1
+1
+1
+TypeError: Array.prototype.findIndex requires that |this| not be null or undefined
+1
+1
+1
+1
+1
+1
+function
+undefined
+sub
+1
+1
+own
+TypeError: [1,2,3].findLast is not a function. (In '[1,2,3].findLast(function(x){return x>1})', '[1,2,3].findLast' is undefined)
+TypeError: [1,2,3].findLast is not a function. (In '[1,2,3].findLast(function(x){return x>1})', '[1,2,3].findLast' is undefined)
+proto
+3 G
+3 findLast,length,2
+TypeError: Array.prototype.findLast requires that |this| not be null or undefined
+undefined
+3
+3
+TypeError: Array.prototype.findLast requires that |this| not be null or undefined
+3
+3
+3
+3
+3
+3
+function
+undefined
+sub
+3
+3
+own
+TypeError: [1,2,3].findLastIndex is not a function. (In '[1,2,3].findLastIndex(function(x){return x>1})', '[1,2,3].findLastIndex' is undefined)
+TypeError: [1,2,3].findLastIndex is not a function. (In '[1,2,3].findLastIndex(function(x){return x>1})', '[1,2,3].findLastIndex' is undefined)
+proto
+2 G
+2 findLastIndex,length,2
+TypeError: Array.prototype.findLastIndex requires that |this| not be null or undefined
+-1
+2
+2
+TypeError: Array.prototype.findLastIndex requires that |this| not be null or undefined
+2
+2
+2
+2
+2
+2
+function
+undefined
+sub
+2
+2
+own
+TypeError: [1,2,3].flat is not a function. (In '[1,2,3].flat()', '[1,2,3].flat' is undefined)
+TypeError: [1,2,3].flat is not a function. (In '[1,2,3].flat()', '[1,2,3].flat' is undefined)
+proto
+1,2,3 G
+1,2,3 flat,length,constructor,has 0,0,has 1,1,has 2,2
+TypeError: Array.prototype.flat requires that |this| not be null or undefined
+a,b,c
+1,2,3
+1,2,3
+TypeError: Array.prototype.flat requires that |this| not be null or undefined
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+undefined
+undefined
+sub
+1,2,3true
+1,2,3
+own
+TypeError: [1,2,3].flatMap is not a function. (In '[1,2,3].flatMap(function(x){return [x]})', '[1,2,3].flatMap' is undefined)
+TypeError: [1,2,3].flatMap is not a function. (In '[1,2,3].flatMap(function(x){return [x]})', '[1,2,3].flatMap' is undefined)
+proto
+1,2,3 G
+1,2,3 flatMap,length,constructor,has 0,0,has 1,1,has 2,2
+TypeError: Array.prototype.flatMap requires that |this| not be null or undefined
+a,b,c
+1,2,3
+1,2,3
+TypeError: Array.prototype.flatMap requires that |this| not be null or undefined
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+undefined
+undefined
+sub
+1,2,3true
+1,2,3
+own
+TypeError: [1,2,3].forEach is not a function. (In '[1,2,3].forEach(function(x){})', '[1,2,3].forEach' is undefined)
+TypeError: [1,2,3].forEach is not a function. (In '[1,2,3].forEach(function(x){})', '[1,2,3].forEach' is undefined)
+proto
+undefined G
+undefined forEach,length,has 0,0,has 1,1,has 2,2
+TypeError: Array.prototype.forEach requires that |this| not be null or undefined
+undefined
+undefined
+undefined
+TypeError: Array.prototype.forEach requires that |this| not be null or undefined
+undefined
+undefined
+undefined
+undefined
+undefined
+undefined
+function
+undefined
+sub
+undefined
+undefined
+own
+TypeError: [1,2,3].includes is not a function. (In '[1,2,3].includes(2)', '[1,2,3].includes' is undefined)
+TypeError: [1,2,3].includes is not a function. (In '[1,2,3].includes(2)', '[1,2,3].includes' is undefined)
+proto
+true G
+true includes,length,0,1
+TypeError: Array.prototype.includes requires that |this| not be null or undefined
+false
+true
+true
+TypeError: Array.prototype.includes requires that |this| not be null or undefined
+true
+true
+true
+true
+true
+true
+function
+undefined
+sub
+true
+true
+own
+TypeError: [1,2,3].indexOf is not a function. (In '[1,2,3].indexOf(2)', '[1,2,3].indexOf' is undefined)
+TypeError: [1,2,3].indexOf is not a function. (In '[1,2,3].indexOf(2)', '[1,2,3].indexOf' is undefined)
+proto
+1 G
+1 indexOf,length,has 0,0,has 1,1
+TypeError: null is not an object (evaluating 'Array.prototype.indexOf.call(null,2)')
+-1
+1
+1
+TypeError: undefined is not an object (evaluating '(0,a.indexOf)(2)')
+1
+1
+1
+1
+1
+1
+function
+undefined
+sub
+1
+1
+own
+TypeError: [1,2,3].join is not a function. (In '[1,2,3].join('-')', '[1,2,3].join' is undefined)
+TypeError: [1,2,3].join is not a function. (In '[1,2,3].join('-')', '[1,2,3].join' is undefined)
+proto
+1-2-3 G,G
+1-2-3 join,length,0,1,2
+TypeError: null is not an object (evaluating 'Array.prototype.join.call(null,'-')')
+a-b-c
+1-2-3
+1-2-3
+TypeError: undefined is not an object (evaluating '(0,a.join)('-')')
+1-2-3
+1-2-3
+1-2-3
+1-2-3
+1-2-3
+1-2-3
+function
+undefined
+sub
+1-2-3
+1-2-3
+own
+TypeError: [1,2,3].keys is not a function. (In '[1,2,3].keys()', '[1,2,3].keys' is undefined)
+TypeError: [1,2,3].keys is not a function. (In '[1,2,3].keys()', '[1,2,3].keys' is undefined)
+proto
+[object Array Iterator] G
+obj keys
+TypeError: null is not an object (evaluating 'Array.prototype.keys.call(null)')
+obj
+obj
+obj
+TypeError: undefined is not an object (evaluating '(0,a.keys)()')
+obj
+obj
+obj
+obj
+obj
+obj
+function
+undefined
+sub
+obj
+obj
+own
+TypeError: [1,2,3].lastIndexOf is not a function. (In '[1,2,3].lastIndexOf(2)', '[1,2,3].lastIndexOf' is undefined)
+TypeError: [1,2,3].lastIndexOf is not a function. (In '[1,2,3].lastIndexOf(2)', '[1,2,3].lastIndexOf' is undefined)
+proto
+1 G
+1 lastIndexOf,length,has 2,2,has 1,1
+TypeError: null is not an object (evaluating 'Array.prototype.lastIndexOf.call(null,2)')
+-1
+1
+1
+TypeError: undefined is not an object (evaluating '(0,a.lastIndexOf)(2)')
+1
+1
+1
+1
+1
+1
+function
+undefined
+sub
+1
+1
+own
+TypeError: [1,2,3].map is not a function. (In '[1,2,3].map(function(x){return x})', '[1,2,3].map' is undefined)
+TypeError: [1,2,3].map is not a function. (In '[1,2,3].map(function(x){return x})', '[1,2,3].map' is undefined)
+proto
+1,2,3 G
+1,2,3 map,length,constructor,has 0,0,has 1,1,has 2,2
+TypeError: Array.prototype.map requires that |this| not be null or undefined
+a,b,c
+1,2,3
+1,2,3
+TypeError: Array.prototype.map requires that |this| not be null or undefined
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+function
+undefined
+sub
+1,2,3true
+1,2,3
+own
+TypeError: [1,2,3].pop is not a function. (In '[1,2,3].pop()', '[1,2,3].pop' is undefined)
+TypeError: [1,2,3].pop is not a function. (In '[1,2,3].pop()', '[1,2,3].pop' is undefined)
+proto
+3 G
+3 pop,length,2,del 2,set length,def length
+TypeError: null is not an object (evaluating 'Array.prototype.pop.call(null)')
+c
+3
+3
+TypeError: undefined is not an object (evaluating '(0,a.pop)()')
+3
+3
+3
+3
+3
+3
+undefined
+undefined
+sub
+3
+3
+own
+TypeError: [1,2,3].push is not a function. (In '[1,2,3].push(9)', '[1,2,3].push' is undefined)
+TypeError: [1,2,3].push is not a function. (In '[1,2,3].push(9)', '[1,2,3].push' is undefined)
+proto
+RangeError: Maximum call stack size exceeded.
+4 push,length,set 3,def 3,set length,def length
+TypeError: null is not an object (evaluating 'Array.prototype.push.call(null,9)')
+4
+4
+4
+TypeError: undefined is not an object (evaluating '(0,a.push)(9)')
+4
+4
+4
+4
+4
+4
+undefined
+undefined
+sub
+4
+4
+own
+TypeError: [1,2,3].reduce is not a function. (In '[1,2,3].reduce(function(a,b){return a+b})', '[1,2,3].reduce' is undefined)
+TypeError: [1,2,3].reduce is not a function. (In '[1,2,3].reduce(function(a,b){return a+b})', '[1,2,3].reduce' is undefined)
+proto
+6 G
+6 reduce,length,has 0,0,has 1,1,has 2,2
+TypeError: Array.prototype.reduce requires that |this| not be null or undefined
+abc
+6
+6
+TypeError: Array.prototype.reduce requires that |this| not be null or undefined
+6
+6
+6
+6
+6
+6
+function
+undefined
+sub
+6
+6
+own
+TypeError: [1,2,3].reduceRight is not a function. (In '[1,2,3].reduceRight(function(a,b){return a+b})', '[1,2,3].reduceRight' is undefined)
+TypeError: [1,2,3].reduceRight is not a function. (In '[1,2,3].reduceRight(function(a,b){return a+b})', '[1,2,3].reduceRight' is undefined)
+proto
+6 G
+6 reduceRight,length,has 2,2,has 1,1,has 0,0
+TypeError: Array.prototype.reduceRight requires that |this| not be null or undefined
+cba
+6
+6
+TypeError: Array.prototype.reduceRight requires that |this| not be null or undefined
+6
+6
+6
+6
+6
+6
+function
+undefined
+sub
+6
+6
+own
+TypeError: [1,2,3].reverse is not a function. (In '[1,2,3].reverse()', '[1,2,3].reverse' is undefined)
+TypeError: [1,2,3].reverse is not a function. (In '[1,2,3].reverse()', '[1,2,3].reverse' is undefined)
+proto
+3,2,1 G
+3,2,1 reverse,length,has 0,0,has 2,2,set 0,def 0,set 2,def 2,join,length,0,1,2
+TypeError: null is not an object (evaluating 'Array.prototype.reverse.call(null)')
+obj
+3,2,1
+3,2,1
+TypeError: undefined is not an object (evaluating '(0,a.reverse)()')
+3,2,1
+3,2,1
+3,2,1
+3,2,1
+3,2,1
+3,2,1
+function
+undefined
+sub
+3,2,1true
+obj
+own
+TypeError: [1,2,3].shift is not a function. (In '[1,2,3].shift()', '[1,2,3].shift' is undefined)
+TypeError: [1,2,3].shift is not a function. (In '[1,2,3].shift()', '[1,2,3].shift' is undefined)
+proto
+1 G
+1 shift,length,0,has 1,1,set 0,def 0,has 2,2,set 1,def 1,del 2,set length,def length
+TypeError: null is not an object (evaluating 'Array.prototype.shift.call(null)')
+a
+1
+1
+TypeError: undefined is not an object (evaluating '(0,a.shift)()')
+1
+1
+1
+1
+1
+1
+undefined
+undefined
+sub
+1
+1
+own
+TypeError: [1,2,3].slice is not a function. (In '[1,2,3].slice(1)', '[1,2,3].slice' is undefined)
+TypeError: [1,2,3].slice is not a function. (In '[1,2,3].slice(1)', '[1,2,3].slice' is undefined)
+proto
+2,3 G
+2,3 slice,length,constructor,has 1,1,has 2,2
+TypeError: null is not an object (evaluating 'Array.prototype.slice.call(null,1)')
+b,c
+2,3
+2,3
+TypeError: undefined is not an object (evaluating '(0,a.slice)(1)')
+2,3
+2,3
+2,3
+2,3
+2,3
+2,3
+function
+undefined
+sub
+2,3true
+2,3
+own
+TypeError: [1,2,3].some is not a function. (In '[1,2,3].some(function(x){return x>2})', '[1,2,3].some' is undefined)
+TypeError: [1,2,3].some is not a function. (In '[1,2,3].some(function(x){return x>2})', '[1,2,3].some' is undefined)
+proto
+true G
+true some,length,has 0,0,has 1,1,has 2,2
+TypeError: Array.prototype.some requires that |this| not be null or undefined
+false
+true
+true
+TypeError: Array.prototype.some requires that |this| not be null or undefined
+true
+true
+true
+true
+true
+true
+function
+undefined
+sub
+true
+true
+own
+TypeError: [1,2,3].sort is not a function. (In '[1,2,3].sort()', '[1,2,3].sort' is undefined)
+TypeError: [1,2,3].sort is not a function. (In '[1,2,3].sort()', '[1,2,3].sort' is undefined)
+proto
+1,2,3 G
+1,2,3 sort,length,has 0,0,has 1,1,has 2,2,set 0,def 0,set 1,def 1,set 2,def 2,join,length,0,1,2
+TypeError: null is not an object (evaluating 'Array.prototype.sort.call(null)')
+obj
+1,2,3
+1,2,3
+TypeError: undefined is not an object (evaluating '(0,a.sort)()')
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+function
+undefined
+sub
+1,2,3true
+obj
+own
+TypeError: [1,2,3].splice is not a function. (In '[1,2,3].splice(1,1)', '[1,2,3].splice' is undefined)
+TypeError: [1,2,3].splice is not a function. (In '[1,2,3].splice(1,1)', '[1,2,3].splice' is undefined)
+proto
+2 G
+2 splice,length,constructor,has 1,1,has 2,2,set 1,def 1,del 2,set length,def length
+TypeError: null is not an object (evaluating 'Array.prototype.splice.call(null,1,1)')
+b
+2
+2
+TypeError: undefined is not an object (evaluating '(0,a.splice)(1,1)')
+2
+2
+2
+2
+2
+2
+undefined
+undefined
+sub
+2true
+2
+own
+1,2,3
+TypeError: [1,2,3].toLocaleString is not a function. (In '[1,2,3].toLocaleString()', '[1,2,3].toLocaleString' is undefined)
+proto
+1,2,3 G
+1,2,3 toLocaleString,length,0,1,2
+TypeError: null is not an object (evaluating 'Array.prototype.toLocaleString.call(null)')
+a,b,c
+1,2,3
+1,2,3
+TypeError: undefined is not an object (evaluating '(0,a.toLocaleString)()')
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+function
+sub
+1,2,3
+1,2,3
+own
+TypeError: [1,2,3].toReversed is not a function. (In '[1,2,3].toReversed()', '[1,2,3].toReversed' is undefined)
+TypeError: [1,2,3].toReversed is not a function. (In '[1,2,3].toReversed()', '[1,2,3].toReversed' is undefined)
+proto
+3,2,1 G
+3,2,1 toReversed,length,2,1,0
+TypeError: Array.prototype.toReversed requires that |this| not be null or undefined
+c,b,a
+3,2,1
+3,2,1
+TypeError: Array.prototype.toReversed requires that |this| not be null or undefined
+3,2,1
+3,2,1
+3,2,1
+3,2,1
+3,2,1
+3,2,1
+function
+undefined
+sub
+3,2,1false
+3,2,1
+own
+TypeError: [1,2,3].toSorted is not a function. (In '[1,2,3].toSorted()', '[1,2,3].toSorted' is undefined)
+TypeError: [1,2,3].toSorted is not a function. (In '[1,2,3].toSorted()', '[1,2,3].toSorted' is undefined)
+proto
+1,2,3 G
+1,2,3 toSorted,length,0,1,2
+TypeError: Array.prototype.toSorted requires that |this| not be null or undefined
+a,b,c
+1,2,3
+1,2,3
+TypeError: Array.prototype.toSorted requires that |this| not be null or undefined
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+function
+undefined
+sub
+1,2,3false
+1,2,3
+own
+TypeError: [1,2,3].toSpliced is not a function. (In '[1,2,3].toSpliced(1,1)', '[1,2,3].toSpliced' is undefined)
+TypeError: [1,2,3].toSpliced is not a function. (In '[1,2,3].toSpliced(1,1)', '[1,2,3].toSpliced' is undefined)
+proto
+1,3 G
+1,3 toSpliced,length,0,2
+TypeError: Array.prototype.toSpliced requires that |this| not be null or undefined
+a,c
+1,3
+1,3
+TypeError: Array.prototype.toSpliced requires that |this| not be null or undefined
+1,3
+1,3
+1,3
+1,3
+1,3
+1,3
+undefined
+undefined
+sub
+1,3false
+1,3
+own
+[object Array]
+TypeError: [1,2,3].toString is not a function. (In '[1,2,3].toString()', '[1,2,3].toString' is undefined)
+proto
+1,2,3 G
+1,2,3 toString,join,length,0,1,2
+TypeError: null is not an object (evaluating 'Array.prototype.toString.call(null)')
+[object Object]
+1,2,3
+1,2,3
+TypeError: undefined is not an object (evaluating '(0,a.toString)()')
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+1,2,3
+function
+function
+sub
+1,2,3
+[object Arguments]
+own
+TypeError: [1,2,3].unshift is not a function. (In '[1,2,3].unshift(0)', '[1,2,3].unshift' is undefined)
+TypeError: [1,2,3].unshift is not a function. (In '[1,2,3].unshift(0)', '[1,2,3].unshift' is undefined)
+proto
+4 G
+4 unshift,length,has 2,2,set 3,def 3,has 1,1,set 2,def 2,has 0,0,set 1,def 1,set 0,def 0,set length,def length
+TypeError: null is not an object (evaluating 'Array.prototype.unshift.call(null,0)')
+4
+4
+4
+TypeError: undefined is not an object (evaluating '(0,a.unshift)(0)')
+4
+4
+4
+4
+4
+4
+undefined
+undefined
+sub
+4
+4
+own
+TypeError: [1,2,3].values is not a function. (In '[1,2,3].values()', '[1,2,3].values' is undefined)
+TypeError: [1,2,3].values is not a function. (In '[1,2,3].values()', '[1,2,3].values' is undefined)
+proto
+[object Array Iterator] G
+obj values
+TypeError: null is not an object (evaluating 'Array.prototype.values.call(null)')
+obj
+obj
+obj
+TypeError: undefined is not an object (evaluating '(0,a.values)()')
+obj
+obj
+obj
+obj
+obj
+obj
+function
+undefined
+sub
+obj
+obj
+own
+TypeError: [1,2,3].with is not a function. (In '[1,2,3].with(0,5)', '[1,2,3].with' is undefined)
+TypeError: [1,2,3].with is not a function. (In '[1,2,3].with(0,5)', '[1,2,3].with' is undefined)
+proto
+5,2,3 G
+5,2,3 with,length,1,2
+TypeError: Array.prototype.with requires that |this| not be null or undefined
+5,b,c
+5,2,3
+5,2,3
+TypeError: Array.prototype.with requires that |this| not be null or undefined
+5,2,3
+5,2,3
+5,2,3
+5,2,3
+5,2,3
+5,2,3
+function
+undefined
+sub
+5,2,3false
+5,2,3
+2
+3
+true
+bc
+c
+abcd
+undefined,undefined,undefined,undefined,undefined
+1
+true
+a,b

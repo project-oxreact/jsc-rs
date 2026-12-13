@@ -27,7 +27,12 @@ impl Compiler<'_> {
                 self.primitive(first - 1, (0, 0), conversion::Hint::Join)?,
                 0,
             ),
-            ArrayBuiltin::Join => (self.array_join(&[first - 1, first], (0, 0))?, 1),
+            ArrayBuiltin::Join => {
+                // `null` and `undefined` give the error of the pinned engine, which names the call.
+                let receiver =
+                    self.slice_step(array_slice::Step::Receiver, &[first - 1], (0, 0))?;
+                (self.array_join(&[receiver, first], (0, 0))?, 1)
+            }
             ArrayBuiltin::ToString => (self.array_to_string(first - 1)?, 0),
             ArrayBuiltin::At => (self.borrowed_at(&[first - 1, first], false, (0, 0))?, 1),
             ArrayBuiltin::Construct => {

@@ -144,7 +144,6 @@ fn traps_share_the_instruction_budget() {
 fn unimplemented_internal_methods_are_not_ordinary_operations() {
     for operation in [
         "new Proxy(new ArrayBuffer(8), {})",
-        "String(p)",
         "Object.assign({}, new Proxy({x:1}, {ownKeys(){return new Map()}}))",
     ] {
         let source = format!("let p = new Proxy({{x:1}},{{}}); {operation}");

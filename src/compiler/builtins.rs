@@ -1282,8 +1282,14 @@ impl Builtin {
         }
         if let Host::CheckVirtualMethod = self.host {
             let key = argument(args, 1);
+            // `pop` and `shift` are functions of `Array.prototype`; a spread call reads the
+            // function and calls it like any other, and a missing one fails there.
             if !matches!(first,RuntimeValue::Object(o) if o.concrete_view_method(key))
                 && let Some(host) = virtual_method(first, key)
+                && !matches!(
+                    host,
+                    Host::ArrayMethod(ArrayMethod::Pop | ArrayMethod::Shift)
+                )
                 && !runtime.has_method(first, key, host.method_home(), site)?
             {
                 return Err(Error::Unsupported {

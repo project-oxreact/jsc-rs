@@ -80,6 +80,7 @@ impl Compiler<'_> {
             Some(argument) => self.expr(p, *argument, depth)?,
             None => undefined,
         };
+        let receiver = self.slice_step(array_slice::Step::Receiver, &[receiver], call)?;
         let separator = if method == "call" {
             match arguments.get(1) {
                 Some(argument) => self.expr(p, *argument, depth)?,

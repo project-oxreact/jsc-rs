@@ -332,12 +332,24 @@ impl Runtime<'_> {
                     object.has_array_storage()
                         || (!object.is_typed()
                             && !object.is_proxy()
+                            // A `String` object keeps the methods of strings.
+                            && !object.is_string_wrapper()
                             && receiver.collection_kind().is_none()
                             && receiver.date_value().is_none())
                 }
                 R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => true,
                 _ => false,
             }
+        {
+            return Ok(true);
+        }
+        // `entries`, `keys` and `values` of an array are functions of `Array.prototype` that a call
+        // finds by [[Get]]: one that was deleted is the `TypeError` of the call, and no iterator.
+        if home.is_none()
+            && receiver.is_array()
+            && (key.key()? == PropertyKey::from("entries")
+                || key.key()? == PropertyKey::from("keys")
+                || key.key()? == PropertyKey::from("values"))
         {
             return Ok(true);
         }
@@ -413,17 +425,15 @@ impl Runtime<'_> {
         };
         let mut cursor = Some(start);
         while let Some(step) = cursor {
-            if let Some(property) = space
+            if space
                 .get_own_property(step, &key)
                 .map_err(|error| self.fail(error, site))?
+                .is_some()
             {
                 // Array.prototype.toString is virtual. Ordinary objects
                 // must call the actual function so @@toStringTag getters
                 // run in a VM frame and can throw or reenter the engine.
-                return Ok(!(home == Some(PrototypeKind::Object)
-                    && key == PropertyKey::from("toString")
-                    && (forwarded.is_some() || receiver.is_array())
-                    && self.realm.default_object_string(step, &property)));
+                return Ok(true);
             }
             // Virtual methods also exist on the corresponding prototype
             // from another global, after checking its concrete overrides.
@@ -440,7 +450,14 @@ impl Runtime<'_> {
                         _ => false,
                     })
             {
-                return Ok(false);
+                // Every method of `Array.prototype` is a function of the realm. One that is no
+                // longer there is absent: the lookup goes on, and an absent one is the
+                // `TypeError` of the call.
+                // `toLocaleString` is the exception: with it gone the call reaches
+                // `Object.prototype.toLocaleString`, which is not a function of this engine yet,
+                // so the host step stands in for it.
+                return Ok(home == Some(PrototypeKind::Array)
+                    && key != PropertyKey::from("toLocaleString"));
             }
             cursor = space
                 .get_prototype_of(step)

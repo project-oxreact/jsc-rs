@@ -185,8 +185,15 @@ fn script_functions_keep_source_text() {
 }
 
 #[test]
-fn a_proxy_is_refused_since_its_traps_would_run() {
-    refused("String(new Proxy({}, {}))", "Proxy operation");
+fn a_proxy_is_converted_through_its_traps() {
+    assert_eq!(text("String(new Proxy({}, {}))"), "[object Object]");
+    assert_eq!(text("String(new Proxy([1, [2]], {}))"), "1,2");
+    assert_eq!(
+        text(
+            "var log = []; String(new Proxy({}, { get(t, k, r) { log.push(String(k)); return Reflect.get(t, k, r) } })); log.join()"
+        ),
+        "Symbol(Symbol.toPrimitive),toString,Symbol(Symbol.toStringTag)"
+    );
     assert_eq!(text("new String(new Proxy([1], {})).length"), "1");
 }
 
