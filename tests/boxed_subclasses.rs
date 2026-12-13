@@ -269,8 +269,16 @@ fn a_promise_subclass_checks_the_executor() {
 }
 
 #[test]
+fn array_subclasses_keep_their_storage_and_prototype() {
+    let result = eval(
+        "class X extends Array {} let x=new X(1,2); x instanceof X && Array.isArray(x) && x.length===2",
+    );
+    assert_eq!(result.unwrap().to_string(), "true");
+}
+
+#[test]
 fn unsupported_native_bases_are_refused() {
-    for base in ["Map", "Array", "Error", "RegExp", "BigInt", "Symbol"] {
+    for base in ["Map", "Error", "RegExp", "BigInt", "Symbol"] {
         let source = format!("class X extends {base} {{}} new X");
         let error = eval(&source).expect_err(&source);
         assert!(
