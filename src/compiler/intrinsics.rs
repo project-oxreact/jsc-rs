@@ -381,6 +381,7 @@ impl Compiler<'_> {
         let first = FIRST_ARGUMENT as i32;
         let call = (0, 0);
         let (host, inputs) = match method {
+            FunctionArguments => return Ok((self.function_arguments()?, 0)),
             AsyncIteratorIdentity => return Ok((first - 1, 0)),
             AsyncFromSync(mode, supplied) => return self.adapt_sync_step(mode, supplied),
             AsyncDispose => return self.async_iterator_dispose(first - 1),

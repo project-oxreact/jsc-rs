@@ -115,11 +115,9 @@ pub(crate) struct DynamicSource {
 pub(crate) enum DynamicGoal {
     Eval,
     Function(std::ops::Range<usize>),
-    Convert,
 }
 
 pub(super) enum Input<'a> {
-    Convert,
     Eval(&'a RuntimeValue),
     Function {
         args: &'a [RuntimeValue],
@@ -167,7 +165,6 @@ impl Input<'_> {
             Ok(())
         };
         let goal = match self {
-            Self::Convert => DynamicGoal::Convert,
             Self::Eval(value) => {
                 append(value, &mut text)?;
                 DynamicGoal::Eval

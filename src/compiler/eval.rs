@@ -8,7 +8,6 @@ use interpreter::{DynamicCode, DynamicGoal, Error as VmError, Runtime, Site};
 enum Goal {
     Eval,
     Function(parser::FunctionId),
-    Convert,
 }
 
 struct Context {
@@ -139,7 +138,6 @@ impl Context {
         let (tree, goal) = match &input.goal {
             DynamicGoal::Function(range) => parser::parse_dynamic_function(source, range.clone())
                 .map(|(tree, id)| (tree, Goal::Function(id))),
-            DynamicGoal::Convert => Ok((Program::default(), Goal::Convert)),
             DynamicGoal::Eval => {
                 // Arrows inherit the nearest ordinary function's super
                 // binding. An ordinary nested function hides that of its
@@ -254,7 +252,6 @@ impl Context {
             );
         }
         match goal {
-            Goal::Convert => eval.function_arguments()?,
             Goal::Function(id) => {
                 // The public name does not create an "anonymous" binding.
                 let slot = eval.direct_function(tree, id, None, 0)?;

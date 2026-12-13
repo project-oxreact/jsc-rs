@@ -27,6 +27,7 @@ pub(super) enum Hint {
     /// String hint for `ToPropertyKey`, with the virtual object tag fallback
     /// that a property key needs.
     PropertyKey,
+    Source,
     Specifier,
     Join,
     /// Number hint for `ToBigInt`, whose fallback keeps an object's string
@@ -37,9 +38,9 @@ pub(super) enum Hint {
 impl Compiler<'_> {
     // The original intrinsic stays in CALLEE even if a getter replaces the
     // global. Forward only strings so this call never needs another converter.
-    pub(super) fn function_arguments(&mut self) -> Result<()> {
+    pub(super) fn function_arguments(&mut self) -> Result<i32> {
         let args = self.local()?;
-        self.emit("op_create_cloned_arguments", &[Register(args)])?;
+        self.emit("op_create_rest", &[Register(args), Unsigned(0)])?;
         let key = self.constant(RuntimeValue::text("length"))?;
         let length = self.get_member((args, key))?;
         let zero = self.constant(Word::from_i32(0))?;
@@ -53,22 +54,43 @@ impl Compiler<'_> {
             done,
         )?;
         let input = self.get_member((args, index))?;
-        let value = self.primitive(input, (0, 0), Hint::String)?;
+        let value = self.primitive(input, (0, 0), Hint::Source)?;
         let text = self.emit_call(Callee::Host(Host::FunctionString), &[value], (0, 0), false)?;
         self.set_member((args, index), text, false)?;
         self.emit("op_inc", &[Register(index), Unsigned(0)])?;
         self.out.branch(opcode("op_jmp"), &[], step)?;
         self.out.bind(done)?;
         let target = self.snapshot(interpreter::CALLEE as i32)?;
-        let new_target = self.snapshot(interpreter::NEW_TARGET as i32)?;
-        let result = self.emit_varargs(
+        let new_target = FIRST_ARGUMENT as i32 - 1;
+        self.emit_varargs(
             Callee::Register(target),
             new_target,
             args,
             (0, 0),
             CallKind::Construct,
+        )
+    }
+
+    // Both virtual methods perform observable property reads. In particular,
+    // a tag getter can throw before the next argument is converted.
+    fn source_default_string(&mut self, input: i32, call: (usize, usize)) -> Result<i32> {
+        let ordinary = self.out.new_label();
+        let done = self.out.new_label();
+        let regexp = self.emit_call(
+            Callee::Host(Host::InheritsRegExpPrototype),
+            &[input],
+            call,
+            false,
         )?;
-        self.emit("op_ret", &[Register(result)])
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(regexp)], ordinary)?;
+        let result = self.regexp_to_string_generic(&[input], call)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(ordinary)?;
+        let text = self.borrowed_object_to_string(&[input], call)?;
+        self.mov(result, text)?;
+        self.out.bind(done)?;
+        Ok(result)
     }
 
     pub(super) fn conversion_test(&mut self, op: &str, value: i32) -> Result<i32> {
@@ -198,7 +220,7 @@ impl Compiler<'_> {
             Hint::Number | Hint::BigInt | Hint::Element | Hint::Compare => {
                 ("number", ["valueOf", "toString"])
             }
-            Hint::String | Hint::PropertyKey | Hint::Specifier | Hint::Join => {
+            Hint::String | Hint::PropertyKey | Hint::Specifier | Hint::Source | Hint::Join => {
                 ("string", ["toString", "valueOf"])
             }
         };
@@ -254,6 +276,7 @@ impl Compiler<'_> {
                         | Hint::Default
                         | Hint::Compare
                         | Hint::Join
+                        | Hint::Source
                         | Hint::BigInt
                 )
             {
@@ -281,6 +304,7 @@ impl Compiler<'_> {
             if matches!(
                 hint,
                 Hint::String
+                    | Hint::Source
                     | Hint::Join
                     | Hint::Default
                     | Hint::Compare
@@ -289,8 +313,6 @@ impl Compiler<'_> {
             ) && name == "toString"
             {
                 // A virtual default toString takes precedence over valueOf.
-                // Joins can format ordinary values while dynamic source
-                // conversion retains its stricter host boundary.
                 let concrete = self.emit_call(
                     Callee::Host(Host::HasMethod {
                         home: Some(PrototypeKind::Object),
@@ -303,33 +325,23 @@ impl Compiler<'_> {
                 let read = self.out.new_label();
                 self.out
                     .branch(opcode("op_jtrue"), &[Register(concrete)], read)?;
-                self.virtual_function_tag(input, result, done, call)?;
-                match hint {
+                if !matches!(hint, Hint::Source) {
+                    self.virtual_function_tag(input, result, done, call)?;
+                }
+                let text = match hint {
+                    Hint::Source => self.source_default_string(input, call)?,
                     Hint::Specifier | Hint::Join | Hint::Default | Hint::Compare => {
-                        let text = self.emit_call(
-                            Callee::Host(Host::ToStringValue),
-                            &[input],
-                            call,
-                            false,
-                        )?;
-                        self.mov(result, text)?;
-                        self.out.branch(opcode("op_jmp"), &[], done)?;
+                        self.emit_call(Callee::Host(Host::ToStringValue), &[input], call, false)?
                     }
                     Hint::PropertyKey => {
-                        let text = self.emit_call(
-                            Callee::Host(Host::SymbolForDefault),
-                            &[input],
-                            call,
-                            false,
-                        )?;
-                        self.mov(result, text)?;
-                        self.out.branch(opcode("op_jmp"), &[], done)?;
+                        self.emit_call(Callee::Host(Host::SymbolForDefault), &[input], call, false)?
                     }
                     _ => {
-                        // Function source arguments reject virtual defaults.
-                        self.emit_call(Callee::Host(Host::FunctionString), &[input], call, false)?;
+                        self.emit_call(Callee::Host(Host::FunctionString), &[input], call, false)?
                     }
-                }
+                };
+                self.mov(result, text)?;
+                self.out.branch(opcode("op_jmp"), &[], done)?;
                 self.out.bind(read)?;
             }
             let method = self.get_member((input, key))?;
@@ -387,7 +399,7 @@ impl Compiler<'_> {
                 )?;
                 self.mov(result, value)?;
             }
-            Hint::String | Hint::PropertyKey | Hint::Specifier | Hint::Join => {
+            Hint::String | Hint::PropertyKey | Hint::Specifier | Hint::Source | Hint::Join => {
                 self.throw_error("TypeError", "No default value")?
             }
         }

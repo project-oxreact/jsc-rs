@@ -1996,23 +1996,47 @@ fn execute_script_inner<B: ScriptHost>(
                         Some((dynamic::Input::Eval(input), direct))
                     }
                     Some(kind) if let Some(prefix) = kind.dynamic_function_prefix() => {
-                        let input = if args
+                        if args
                             .iter()
                             .any(|arg| matches!(arg, RuntimeValue::Object(_)))
                         {
-                            dynamic::Input::Convert
-                        } else {
+                            // Coerce the complete argument list in a shared builtin frame.
+                            // Its receiver carries new.target, even across nested calls.
+                            let target = if construct {
+                                receiver
+                            } else {
+                                function.clone().ok_or(Error::Heap)?
+                            };
+                            active.call_site = offset;
+                            active.dst = Destination::Register(dst);
+                            stack.enter_builtin(
+                                BuiltinFrame::FunctionArguments,
+                                target,
+                                function,
+                                &args,
+                                &realm,
+                                &mut available,
+                            )?;
+                            continue;
+                        }
+                        // The builtin forwards strings to its own callee. The
+                        // original caller already records this native frame.
+                        if active.builtin_origin.is_some()
+                            && function.as_ref() == Some(&active.registers[block.locals + CALLEE])
+                        {
+                            active.native_call = None;
+                        }
+                        Some((
                             dynamic::Input::Function {
                                 args: &args,
                                 prefix,
-                            }
-                        };
-                        Some((input, None))
+                            },
+                            None,
+                        ))
                     }
                     _ => None,
                 };
                 if let Some((input, direct)) = request {
-                    let conversion = matches!(input, dynamic::Input::Convert);
                     let compiler = direct.or(if realm.current_global() == 0 {
                         main.global_eval.as_ref()
                     } else {
@@ -2035,16 +2059,6 @@ fn execute_script_inner<B: ScriptHost>(
                     };
                     active.call_site = offset;
                     active.dst = Destination::Register(dst);
-                    // The converter forwards a construct with the original
-                    // intrinsic as the default new.target. Only a distinct
-                    // new.target needs a prototype lookup after parsing.
-                    let new_target = if construct {
-                        (conversion || function.as_ref() != Some(&receiver)).then_some(receiver)
-                    } else if conversion {
-                        function.clone()
-                    } else {
-                        None
-                    };
                     // Builtin forwarding frames do not have a script lexical
                     // level. Indirect eval and dynamic functions always use
                     // the global environment, independent of call depth.
@@ -2057,16 +2071,11 @@ fn execute_script_inner<B: ScriptHost>(
                         let hops = if direct.is_some() { 0 } else { block.level };
                         stack.ancestor(hops).ok_or(Error::Heap)?
                     };
-                    let actuals = if conversion { args.as_slice() } else { &[] };
                     if let Some(mut child) =
-                        stack.activate(code, actuals, parent, None, &realm, &mut available)?
+                        stack.activate(code, &[], parent, None, &realm, &mut available)?
                     {
-                        if conversion {
-                            child.registers[child.block.locals + CALLEE] =
-                                function.ok_or(Error::Heap)?;
-                        }
-                        if let Some(value) = new_target {
-                            child.registers[child.block.locals + NEW_TARGET] = value;
+                        if construct && function.as_ref() != Some(&receiver) {
+                            child.registers[child.block.locals + NEW_TARGET] = receiver;
                         }
                         stack.push(child);
                     }

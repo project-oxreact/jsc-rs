@@ -66,6 +66,7 @@ pub(crate) enum BuiltinFrame {
     ErrorToString,
     CaptureStackTrace,
     Bind,
+    FunctionArguments,
     FunctionToString,
     FunctionCall,
     FunctionApply,

@@ -140,6 +140,7 @@ const CASES: &[(&str, &str)] = &[
         return Function('a','b','return [a+b,x,typeof anonymous,this===globalThis,arguments.length].join()')}
        let f=make();x=2;print(f(3,4),f.name,f.length,typeof f,Function.length,Function.name,Function===globalThis.Function)",
        "7,2,undefined,true,2 anonymous 2 function 1 Function true"),
+    ("print(Function(['return 2'])())", "2"),
     ("let F=Function;let C=new F('a,b','this.sum=a+b; this.ctor=new.target');
        let c=new C(3,4);print(c.sum,c.ctor===C,c instanceof C,Function()(),new Function('return 9')())",
        "7 true true undefined 9"),
@@ -266,10 +267,6 @@ fn dynamic_execution_limits() {
         (
             "class C { #v=3; f(){return eval('this.#v')} } new C().f()",
             "eval syntax",
-        ),
-        (
-            "Function(['return 2'])",
-            "Function intrinsic object conversion",
         ),
     ] {
         assert!(

@@ -38,6 +38,34 @@ function N(){}let b=Function.bind(null,'x'),z=Reflect.construct(b,['return x*2']
         r#"let n=0,N=new Proxy(function(){},{get(){n++;throw 7}});for(let C of [Function,(async()=>{}).constructor,(function*(){}).constructor,(async function*(){}).constructor]){try{Reflect.construct(C,[{toString(){throw 6}}],N)}catch(e){print(e,n)}try{Reflect.construct(C,[''],N)}catch(e){print(e,n)}}"#,
         "6 0\n7 1\n6 1\n7 2\n6 2\n7 3\n6 3\n7 4",
     ),
+    (
+        r#"let log='';function v(t){log+='e';return {get [Symbol.toPrimitive](){log+='g';return function(h){log+=h;gc();return t}}}}
+for (let C of [Function,(async()=>{}).constructor,(function*(){}).constructor,(async function*(){}).constructor]){log='';let f=C(v('x'),v('y'),v('return x+y'));print(f.length,log,f.name)}"#,
+        "2 eeegstringgstringgstring anonymous\n2 eeegstringgstringgstring anonymous\n2 eeegstringgstringgstring anonymous\n2 eeegstringgstringgstring anonymous",
+    ),
+    (
+        r#"let a=['x','y'], b=[{toString(){gc();return "return x+y"}}];print(Function(a,b)(2,3));
+let log='',o={get [Symbol.toStringTag](){log+='t';throw 7}},last={toString(){log+='X';return ''}};try{Function(o,last)}catch(e){print(e,log)}
+let v={get toString(){log+='s';return ()=>({})},valueOf(){log+='v';return 'return 8'}};print(Function(v)(),log);print(Function(/ab/).toString().includes('/ab/'))"#,
+        "5\n7 t\n8 tsv\ntrue",
+    ),
+    (
+        r#"let log='',p=new Proxy({toString(){return 'return 6'}},{get(t,k){log+=typeof k==='symbol'?'P':k;return t[k]},has(){throw 5}});print(Function(p)(),log);
+let a=[];a.join=function(){return 'return 9'};print(Function(a)());try{Function(Object.create(null))}catch(e){print(e.name)}"#,
+        "6 PtoString\n9\nTypeError",
+    ),
+    (
+        r#"let r=createGlobalObject(),cs=r.eval('[Function,(async()=>{}).constructor,(function*(){}).constructor,(async function*(){}).constructor]');
+for(let C of cs){
+ for(let x of [Symbol(),{[Symbol.toPrimitive](){return Symbol()}},{toString(){return {}},valueOf(){return {}}}])try{C(x)}catch(e){print(e.name,e instanceof r.TypeError)}
+ try{C({toString(){return ')'}})}catch(e){print(e instanceof r.SyntaxError,e.line,e.stack.split('\n').filter(x=>x.includes(C.name+'@')).length)}
+}"#,
+        "TypeError true\nTypeError true\nTypeError true\ntrue 3 1\nTypeError true\nTypeError true\nTypeError true\ntrue 3 1\nTypeError true\nTypeError true\nTypeError true\ntrue 3 1\nTypeError true\nTypeError true\nTypeError true\ntrue 3 1",
+    ),
+    (
+        r#"let log='', f=Function({toString(){log+='A';return 'a//'}},{toString(){log+='B';return 'b'}}, {toString(){log+='C';return 'return a'}});print(f.length,f(3),log);let t={toString(){log+='!';return 'return 4'}};try{Function(Symbol(),t)}catch(e){print(e.name,log)}"#,
+        "1 3 ABC\nTypeError ABC",
+    ),
 ];
 
 fn run(source: &str) -> String {
