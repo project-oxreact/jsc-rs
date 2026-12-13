@@ -593,6 +593,13 @@ fn assign_refusals_are_type_errors_with_jsc_messages() {
     space.freeze(frozen).unwrap();
     assert_eq!(space.assign(frozen, &[source]), type_error(NOT_EXTENSIBLE));
 
+    // JavaScriptCore's indexed path reports a plain readonly target.
+    let noext = object(&space, &scope, None);
+    space.prevent_extensions(noext).unwrap();
+    let indexed = object(&space, &scope, None);
+    put(&space, indexed, "0", num(1));
+    assert_eq!(space.assign(noext, &[indexed]), type_error(READONLY));
+
     // Writing the value it already has is still refused when it is read-only.
     let same = object(&space, &scope, None);
     space.freeze(same).unwrap();

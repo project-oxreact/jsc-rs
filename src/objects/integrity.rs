@@ -95,6 +95,16 @@ const fn is_nullish(value: Value) -> bool {
     matches!(value, Value::Scalar(bits) if bits.is_undefined_or_null())
 }
 
+fn assign_refusal_message(key: &PropertyKey, refusal: SetRefusal) -> &'static str {
+    // JavaScriptCore's indexed assignment path reports a plain read-only
+    // target rather than the ordinary not-extensible message.
+    if key.array_index().is_some() && refusal == SetRefusal::NotExtensible {
+        SetRefusal::ReadOnly.message()
+    } else {
+        refusal.message()
+    }
+}
+
 impl ObjectSpace {
     /// `SetIntegrityLevel(object, level)`: prevents extensions, then makes
     /// every own property non-configurable (and, when frozen, every data
@@ -272,6 +282,20 @@ impl ObjectSpace {
         }
     }
 
+    /// One `Object.assign` write. Indexed keys use JavaScriptCore's
+    /// readonly message when the target is not extensible.
+    pub fn assign_key(
+        &self,
+        target: Value,
+        key: &PropertyKey,
+        value: Value,
+    ) -> Result<(), ObjError> {
+        match self.set_detailed(target, key, value, target)? {
+            Ok(()) => Ok(()),
+            Err(refusal) => Err(ObjError::TypeError(assign_refusal_message(key, refusal))),
+        }
+    }
+
     /// `Object.assign(target, ...sources)`: copies each source's enumerable own
     /// properties, strings and symbols, onto `target` with `[[Set]]`, reading
     /// through getters and writing through setters. Sources that are
@@ -306,9 +330,7 @@ impl ObjectSpace {
                 // definition below, and a setter roots its own arguments, so the
                 // value needs no root of its own.
                 let value = self.get(source, &key, source)?;
-                if let Err(refusal) = self.set_detailed(target, &key, value, target)? {
-                    return Err(ObjError::TypeError(refusal.message()));
-                }
+                self.assign_key(target, &key, value)?;
             }
         }
         Ok(target)

@@ -493,6 +493,32 @@ impl ObjectRef {
         }
     }
 
+    /// The live element count of a numeric typed array, or `None` for any other
+    /// object. A detached or out-of-bounds view has no enumerable indices.
+    pub(super) fn typed_array_length(&self) -> Option<u64> {
+        let view = self.typed_array_view()?;
+        if view.is_detached() || view.is_out_of_bounds() {
+            Some(0)
+        } else {
+            Some(view.length() as u64)
+        }
+    }
+
+    /// One element of a numeric typed array. The caller has checked the index.
+    pub(super) fn typed_array_element(&self, index: u64) -> Result<R, Error> {
+        let view = self.typed_array_view().ok_or(Error::Property)?;
+        Ok(match view.get(index) {
+            Some(buffers::Value::Number(number)) => Word::from_number_purified(number).into(),
+            Some(buffers::Value::BigInt64(value)) => {
+                crate::interpreter::bigint::make(crate::bigint::BigInt::from_i64(value))
+            }
+            Some(buffers::Value::BigUint64(value)) => {
+                crate::interpreter::bigint::make(crate::bigint::BigInt::from_u64(value))
+            }
+            None => Word::UNDEFINED.into(),
+        })
+    }
+
     /// Whether this is a typed array or a `DataView`, as `ArrayBuffer.isView` asks.
     pub(crate) fn is_typed_view(&self) -> bool {
         matches!(self.typed_slot(), Some(Slot::View(_) | Slot::DataView(_)))

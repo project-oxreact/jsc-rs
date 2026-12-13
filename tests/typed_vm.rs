@@ -329,7 +329,8 @@ fn unsupported_paths_fail_explicitly() {
         "Object.keys(new Uint8Array(2))",
         "Object.getPrototypeOf(new Uint8Array(2))",
         "Object.freeze(new Uint8Array(2))",
-        "Object.assign({}, new Uint8Array(2))",
+        // Typed array targets would write their virtual elements.
+        "Object.assign(new Uint8Array(2), {0: 7})",
         // Converting an object needs user code.
         "new Uint8Array(1)[0] = {valueOf: 1}",
         // The value converts before the index is checked, so an invalid index does not excuse it.
@@ -465,6 +466,7 @@ fn native_runs_what_this_engine_refuses() {
         "print(new Uint8Array(2).constructor === Uint8Array)",
         "let r = 0; for (let k in new Uint8Array(2)) r += 1; print(r)",
         "print(Object.keys(new Uint8Array(2)))",
+        "let a = new Uint8Array(2); Object.assign(a, {0: 7}); print(a[0])",
         "print(new ArrayBuffer(4).slice(1).byteLength)",
     ]
     .into_iter()

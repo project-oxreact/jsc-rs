@@ -9,6 +9,8 @@
 //!
 //! Accessor definitions that would succeed remain unsupported. Check for
 //! ordinary rejections first, since refusing a definition needs no callback.
+//! Own descriptor reads include a typed array's virtual indices as ordinary
+//! writable, enumerable and configurable data properties.
 
 use super::{Runtime, Site};
 use crate::array::Error as ArrayError;
@@ -236,12 +238,26 @@ pub(super) fn define(runtime: &Runtime<'_>, args: &[R], site: Site<'_>) -> Resul
 
 fn own_keys(runtime: &Runtime<'_>, target: &R, site: Site<'_>) -> Result<Vec<PropertyKey>, Error> {
     match target {
-        R::Object(object) => runtime
-            .realm()
-            .space
-            .own_keys(object.0.id)
-            .map(|keys| runtime.realm().script_keys(keys))
-            .map_err(|error| fail(runtime, error, site)),
+        R::Object(object) => {
+            let realm = runtime.realm();
+            let mut keys = realm.script_keys(
+                realm
+                    .space
+                    .own_keys(object.0.id)
+                    .map_err(|error| fail(runtime, error, site))?,
+            );
+            if let Some(length) = object.typed_array_length() {
+                let mut indexed = Vec::with_capacity(
+                    usize::try_from(length).map_err(|_| Error::Heap)? + keys.len(),
+                );
+                for index in 0..length {
+                    indexed.push(PropertyKey::from(index.to_string()));
+                }
+                indexed.append(&mut keys);
+                keys = indexed;
+            }
+            Ok(keys)
+        }
         R::String(_) | R::Rope(_) => {
             let length = target.string_len().unwrap_or(0);
             if length > HOST_STRING_LIMIT {
@@ -280,6 +296,15 @@ fn own_descriptor(
     let realm = runtime.realm();
     match target {
         R::Object(object) => {
+            if let (Some(length), Some(index)) =
+                (object.typed_array_length(), property.array_index())
+            {
+                if u64::from(index) >= length {
+                    return Ok(UNDEFINED);
+                }
+                let value = object.typed_array_element(u64::from(index))?;
+                return descriptor_object(runtime, value, true, true, true, site);
+            }
             let Some(found) = realm
                 .space
                 .get_own_property(object.0.id, property)

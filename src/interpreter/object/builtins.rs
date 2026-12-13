@@ -15,8 +15,10 @@
 //!
 //! # Limits
 //!
-//! Object.assign cannot box a primitive target. String subjects expose
-//! indexed properties and length. Prototype objects lack general methods.
+//! Object.assign cannot box a primitive target and cannot write a typed-array
+//! target. Typed-array sources contribute their virtual indices and any
+//! ordinary own properties the script added. String subjects expose indexed
+//! properties and length. Prototype objects lack general methods.
 
 use super::{ObjectRef, Realm};
 use crate::interpreter::{Error, PrototypeKind, RuntimeValue as R, Word};
@@ -315,9 +317,16 @@ impl Runtime<'_> {
     ) -> Result<R, Error> {
         let arg = |index: usize| args.get(index).unwrap_or(&UNDEFINED);
         // An ArrayBuffer or typed array has internal slots and virtual
-        // elements that the property operations below do not see. Only
-        // identity is safe.
-        if method != ObjectMethod::Is
+        // elements that the property operations below do not see. Assign and
+        // descriptor reads handle the supported virtual indices themselves.
+        let typed_guard = !matches!(
+            method,
+            ObjectMethod::Is
+                | ObjectMethod::Assign
+                | ObjectMethod::GetOwnPropertyDescriptor
+                | ObjectMethod::GetOwnPropertyDescriptors
+        );
+        if typed_guard
             && args
                 .iter()
                 .any(|value| matches!(value, R::Object(object) if object.is_typed()))
@@ -604,28 +613,73 @@ impl Runtime<'_> {
             // The result would be a wrapper object around the primitive.
             return Err(self.unsupported(site));
         };
+        // Writing through the target's virtual elements is a separate,
+        // unsupported operation for now.
+        if object.is_typed() {
+            return Err(self.unsupported(site));
+        }
         let space = &self.realm.space;
         for source in args.iter().skip(1) {
             match source {
+                R::Object(source) if source.is_typed_array() => {
+                    self.assign_typed_array(object, source, site)?;
+                }
                 R::Object(source) => {
                     space
                         .assign(object.0.id, &[source.0.id])
                         .map_err(|error| self.fail(error, site))?;
                 }
-                R::String(text) => {
-                    for (index, unit) in text.iter().enumerate() {
-                        let value = self.realm.store(R::String(Arc::from([*unit])))?;
-                        space
-                            .set_or_throw(object.0.id, &index_key(index), value, object.0.id)
-                            .map_err(|error| self.fail(error, site))?;
-                    }
+                R::String(text) => self.assign_string(object, text, site)?,
+                R::Rope(_) => {
+                    let units = source.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+                    self.assign_string(object, &units, site)?;
                 }
                 R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => {}
-                R::Rope(_) => return Err(Error::StringLimit),
                 R::RegExp { .. } => return Err(self.unsupported(site)),
             }
         }
         Ok(target.clone())
+    }
+
+    fn assign_string(
+        &self,
+        target: &ObjectRef,
+        units: &[u16],
+        site: Site<'_>,
+    ) -> Result<(), Error> {
+        let space = &self.realm.space;
+        for (index, unit) in units.iter().enumerate() {
+            let value = self.realm.store(R::String(Arc::from([*unit])))?;
+            space
+                .assign_key(target.0.id, &index_key(index), value)
+                .map_err(|error| self.fail(error, site))?;
+        }
+        Ok(())
+    }
+
+    /// A typed array's own enumerable keys are its virtual indices, followed by
+    /// any ordinary own properties the script added.
+    fn assign_typed_array(
+        &self,
+        target: &ObjectRef,
+        source: &ObjectRef,
+        site: Site<'_>,
+    ) -> Result<(), Error> {
+        let length = source.typed_array_length().ok_or(Error::Property)?;
+        let space = &self.realm.space;
+        for index in 0..length {
+            let key = PropertyKey::from(index.to_string());
+            let value = source.typed_array_element(index)?;
+            let value = self.realm.store(value)?;
+            space
+                .assign_key(target.0.id, &key, value)
+                .map_err(|error| self.fail(error, site))?;
+        }
+        self.realm
+            .space
+            .assign(target.0.id, &[source.0.id])
+            .map(|_| ())
+            .map_err(|error| self.fail(error, site))
     }
 
     fn set_prototype_of(&self, target: &R, proto: &R, site: Site<'_>) -> Result<R, Error> {
