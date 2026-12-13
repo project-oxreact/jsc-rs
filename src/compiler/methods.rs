@@ -27,7 +27,6 @@ pub(super) struct MethodLookup {
 #[derive(Clone, Copy)]
 enum Borrowed {
     Join,
-    Concat,
     At,
     Includes,
     IndexOf,
@@ -139,7 +138,7 @@ impl Compiler<'_> {
             let short = self.out.new_label();
             (short, self.optional_target.replace(short))
         });
-        // A virtual Array.prototype.concat or Array.prototype.at has no
+        // A virtual Array.prototype.at has no
         // function object on which to look up .call/.apply. A concrete
         // replacement uses normal dispatch.
         let borrowed = if spread {
@@ -166,10 +165,6 @@ impl Compiler<'_> {
                 self.object_prototype_keyed_shadow(p, *object, depth, call, "propertyIsEnumerable")?
             {
                 Some((Borrowed::PropertyIsEnumerable, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.array_method_shadow(p, *object, depth, call, "concat")?
-            {
-                Some((Borrowed::Concat, shadow, args))
             } else if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
                 Some((Borrowed::At, shadow, args))
             } else if let Some((shadow, args)) = self.includes_shadow(p, *object, depth, call)? {
@@ -552,7 +547,7 @@ impl Compiler<'_> {
             Host::StringMethod(StringMethod::ToString) => {
                 self.regexp_to_string_call(&inputs, call)?
             }
-            Host::StringMethod(StringMethod::Concat) => self.direct_concat(host, &inputs, call)?,
+            Host::StringMethod(StringMethod::Concat) => self.string_concat(&inputs, call)?,
             Host::StringMethod(StringMethod::At) => {
                 // Arrays use the generic algorithm so a length getter or an
                 // object index conversion stays observable. Other receivers
@@ -656,7 +651,6 @@ impl Compiler<'_> {
             self.out.branch(opcode("op_jmp"), &[], done)?;
             self.out.bind(intrinsic)?;
             let copy = match borrowed {
-                Some((Borrowed::Concat, _, _)) => self.borrowed_concat(&inputs[1..], call)?,
                 Some((Borrowed::Join, _, _)) => {
                     if matches!(host, Host::Forward(true)) && inputs.len() > 2 {
                         let separator = self.emit_call(

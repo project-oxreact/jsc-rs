@@ -12,6 +12,7 @@ pub(crate) enum ArrayBuiltin {
     JoinElement,
     Slice,
     Splice,
+    Concat,
     At,
     Construct,
     From,
@@ -105,7 +106,7 @@ impl Runtime<'_> {
         // GetPrototypeFromConstructor is observable even when validation of
         // the single numeric length will fail.
         let derived = self.realm.derived_prototype(new_target, |p| p.array)?;
-        let result = self.construct_array(args, false, offset)?;
+        let result = self.construct_array(args, offset)?;
         self.apply_array_prototype(result, derived.as_ref())
     }
 
@@ -121,7 +122,7 @@ impl Runtime<'_> {
         let result = if array.array_length()? == 1 {
             let value = array.array_get(0)?;
             if value.as_scalar().is_some_and(Word::is_number) {
-                self.construct_array(&[value], false, offset)?
+                self.construct_array(&[value], offset)?
             } else {
                 items.clone()
             }

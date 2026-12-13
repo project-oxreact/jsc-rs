@@ -25,7 +25,8 @@ pub(super) enum Step {
     ForeignArray,
     PlainRange,
     PlainSplice,
-    GenericConcat,
+    PlainConcat,
+    ConcatReceiver,
     BoxReceiver,
     SpliceReceiver,
     WritableLength,
@@ -207,10 +208,19 @@ impl Step {
             Self::ForeignArray => {
                 return Ok(Word::from_bool(runtime.is_foreign_array_constructor(first)?).into());
             }
-            Self::GenericConcat => {
-                return Ok(
-                    Word::from_bool(super::array_concat::needs_script(args, runtime)?).into(),
-                );
+            // The array the host concatenation copies as the pinned engine does, with nothing
+            // that can run script while it reads: the arguments are in a rest array.
+            Self::PlainConcat => {
+                return Ok(Word::from_bool(super::array_concat::plain(args, runtime)?).into());
+            }
+            Self::ConcatReceiver => {
+                if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                    return Err(runtime.throw_type_error(
+                        "Array.prototype.concat requires that |this| not be null or undefined",
+                        site,
+                    ));
+                }
+                return runtime.construct_object(Some(first), site.offset);
             }
             // The receiver is an array that the host method copies as the pinned engine does:
             // nothing observable can run while it reads the range.
@@ -280,7 +290,7 @@ impl Compiler<'_> {
     /// `String.prototype.concat` on a non-array receiver: `RequireObjectCoercible`
     /// first, then `ToString` of the receiver and each argument in order.
     /// Object arguments run their coercion hooks in the caller's frame.
-    fn string_concat(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
+    pub(super) fn string_concat(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let receiver = inputs.first().copied().unwrap_or(undefined);
         let ok = self.out.new_label();
@@ -301,45 +311,6 @@ impl Compiler<'_> {
             let combined = self.binary(BinaryOp::Add, result, text, call.0)?;
             self.mov(result, combined)?;
         }
-        Ok(result)
-    }
-
-    pub(super) fn direct_concat(
-        &mut self,
-        host: Host,
-        inputs: &[i32],
-        call: (usize, usize),
-    ) -> Result<i32> {
-        let generic = self.slice_step(Step::GenericConcat, inputs, call)?;
-        let slow = self.out.new_label();
-        let done = self.out.new_label();
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(generic)], slow)?;
-        let result = if matches!(host, Host::StringMethod(builtins::StringMethod::Concat)) {
-            // An array keeps the array concat host; a string receiver and its
-            // arguments convert through ToPropertyKey-like string hooks.
-            let array = self.emit_call(Callee::Host(Host::IsArray), &inputs[..1], call, false)?;
-            let string = self.out.new_label();
-            let value = self.local()?;
-            self.out
-                .branch(opcode("op_jfalse"), &[Register(array)], string)?;
-            let array_value = self.emit_call(Callee::Host(host), inputs, call, false)?;
-            self.mov(value, array_value)?;
-            let joined = self.out.new_label();
-            self.out.branch(opcode("op_jmp"), &[], joined)?;
-            self.out.bind(string)?;
-            let string_value = self.string_concat(inputs, call)?;
-            self.mov(value, string_value)?;
-            self.out.bind(joined)?;
-            value
-        } else {
-            self.emit_call(Callee::Host(host), inputs, call, false)?
-        };
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-        self.out.bind(slow)?;
-        let copy = self.borrowed_concat(inputs, call)?;
-        self.mov(result, copy)?;
-        self.out.bind(done)?;
         Ok(result)
     }
 

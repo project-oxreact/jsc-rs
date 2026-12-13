@@ -285,11 +285,9 @@ impl Runtime<'_> {
         self.realm.symbol_object()
     }
 
-    /// With a single numeric argument Array creates holes. Array.of
-    /// always stores its arguments, even a single number.
-    pub(crate) fn construct_array(&self, args: &[R], of: bool, offset: usize) -> Result<R, Error> {
-        if !of
-            && let [R::Scalar(word)] = args
+    /// With a single numeric argument Array creates holes.
+    pub(crate) fn construct_array(&self, args: &[R], offset: usize) -> Result<R, Error> {
+        if let [R::Scalar(word)] = args
             && let Some(length) = word.as_number()
         {
             let size = length as u32;

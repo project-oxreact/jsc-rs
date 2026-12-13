@@ -808,6 +808,15 @@ impl R {
         array.array_get(index as u32)
     }
 
+    /// `array_concat` with the arguments of the call in the array `rest`.
+    pub(crate) fn array_concat_rest(&self, rest: &R) -> Result<R, Error> {
+        let rest = rest.object()?;
+        let values = (0..rest.array_length()?)
+            .map(|index| rest.array_get(index))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.array_concat(&values)
+    }
+
     pub(crate) fn array_concat(&self, args: &[R]) -> Result<R, Error> {
         const DENSE_CONCAT_LIMIT: u32 = 1 << 20;
         let array = self.object()?;

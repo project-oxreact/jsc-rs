@@ -12,6 +12,7 @@ impl Compiler<'_> {
         Ok(match method {
             ArrayBuiltin::Slice => (self.slice_frame()?, 2),
             ArrayBuiltin::Splice => (self.splice_frame()?, 2),
+            ArrayBuiltin::Concat => (self.concat_frame()?, 1),
             ArrayBuiltin::JoinElement => (
                 self.primitive(first - 1, (0, 0), conversion::Hint::Join)?,
                 0,

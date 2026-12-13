@@ -112,12 +112,14 @@ pub(super) enum Host {
     PlainArguments,
     ArgumentCount,
     Array,
-    ArrayOf,
     CustomArrayConstructor,
     ArrayFromRest,
     /// `[receiver, rest]`: the host splice of a plain array, with the arguments of the call in
     /// the rest array.
     SpliceRest,
+    /// `[receiver, rest]`: the host concatenation of a plain array, with the arguments of the
+    /// call in the rest array.
+    ConcatRest,
     BoundTarget,
     IsOrdinaryInstance,
     InstanceofNotCallable,
@@ -892,10 +894,10 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
         Host::StringMethod(method) => {
             receiver.is_string_like()
                 || object.is_some_and(|o| o.is_string_wrapper())
-                // `slice` of an array is a function of `Array.prototype` to find.
+                // `slice` and `concat` of an array are functions of `Array.prototype` to find.
                 || (matches!(
                     method,
-                    At | Concat | IndexOf | LastIndexOf | Includes
+                    At | IndexOf | LastIndexOf | Includes
                 ) && receiver.is_array())
                 || (typed && matches!(method, At | Slice | IndexOf | LastIndexOf | Includes))
         }
@@ -1783,13 +1785,7 @@ impl Builtin {
                 }
                 math_builtins::apply(math, args)
             }
-            Host::Array | Host::ArrayOf => {
-                return runtime.construct_array(
-                    args,
-                    matches!(self.host, Host::ArrayOf),
-                    self.offset,
-                );
-            }
+            Host::Array => return runtime.construct_array(args, self.offset),
             Host::ArrayCursorIndex => return runtime.array_cursor_index(first),
             Host::AdvanceBorrowedArray => {
                 return runtime.advance_borrowed_array(first, argument(args, 1), argument(args, 2));
@@ -1823,6 +1819,7 @@ impl Builtin {
                 return runtime.array_from_rest(first, argument(args, 1), self.offset);
             }
             Host::SpliceRest => return first.array_splice_rest(argument(args, 1)),
+            Host::ConcatRest => return first.array_concat_rest(argument(args, 1)),
             Host::CustomArrayConstructor => {
                 Word::from_bool(runtime.array_factory_constructor(first)?)
             }

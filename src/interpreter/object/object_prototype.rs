@@ -254,12 +254,14 @@ impl Runtime<'_> {
                 return Ok(true);
             }
         }
-        // `slice` is shared with strings and typed views, whose virtual method stays: only an
+        // `slice` and `concat` are shared with strings (and `slice` with typed views), whose virtual
+        // method stays: only an
         // array finds the function of `Array.prototype` without looking, and a call on `null`
         // reads the property and fails as any other.
         if home == Some(PrototypeKind::Array)
             && (receiver.is_array() || is_nullish(receiver))
-            && key.key()? == PropertyKey::from("slice")
+            && (key.key()? == PropertyKey::from("slice")
+                || key.key()? == PropertyKey::from("concat"))
         {
             return Ok(true);
         }

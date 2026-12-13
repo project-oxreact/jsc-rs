@@ -734,6 +734,14 @@ impl ObjectRef {
                     realm.refuse("TypeError", error.message());
                     Err(Error::Property)
                 }
+                // An element beyond the length of an array whose length cannot change.
+                Err(ObjError::Array(crate::array::Error::LengthNotWritable)) => {
+                    realm.refuse(
+                        "TypeError",
+                        "Attempting to define numeric property on array with non-writable length property.",
+                    );
+                    Err(Error::Property)
+                }
                 Err(_) => Err(Error::Property),
             };
         }

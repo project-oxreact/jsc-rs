@@ -6,46 +6,79 @@ use super::array_slice::Step;
 use super::*;
 use crate::interpreter::{Error as VmError, Runtime, WellKnown};
 
-pub(super) fn needs_script(
+/// Whether `receiver.concat(...rest)` is a plain copy: the receiver is an array that the host
+/// copies as the pinned engine does, and no argument can run script when it is looked at or
+/// read (a proxy, a spreadability override, an array that is not plain).
+pub(super) fn plain(
     args: &[RuntimeValue],
     runtime: &Runtime<'_>,
 ) -> std::result::Result<bool, VmError> {
-    let RuntimeValue::Object(source) = &args[0] else {
+    let (RuntimeValue::Object(source), RuntimeValue::Object(rest)) = (&args[0], &args[1]) else {
         return Ok(false);
     };
-    if !source.is_array()? {
+    // The receiver is the first element of the walk, so its own flag decides too.
+    if !source.is_array()?
+        || source.has_well_known(WellKnown::IsConcatSpreadable)?
+        || !runtime.plain_array_copy(source)?
+    {
         return Ok(false);
     }
-    if !runtime.plain_array_copy(source)? {
-        return Ok(true);
-    }
-    for item in args {
-        if let RuntimeValue::Object(object) = item
+    for index in 0..rest.array_length()? {
+        if let RuntimeValue::Object(object) = rest.array_get(index)?
             && (object.is_proxy()
                 || object.has_well_known(WellKnown::IsConcatSpreadable)?
                 || (object.is_array()? && !object.plain_search(None)?))
         {
-            return Ok(true);
+            return Ok(false);
         }
     }
-    Ok(false)
+    Ok(true)
 }
 
 impl Compiler<'_> {
-    pub(super) fn borrowed_concat(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let receiver = inputs.first().copied().unwrap_or(undefined);
-        let source = self.slice_step(Step::BoxReceiver, &[receiver], call)?;
+    /// The frame of `Array.prototype.concat`. The arguments are in a rest array, which is the
+    /// private, dense snapshot that the algorithm walks. A plain array with plain arguments is
+    /// copied by the host in one step; anything else, which can run script while it reads
+    /// (a species constructor, a spreadability getter, a proxy trap, an accessor), takes the
+    /// generic algorithm in this frame, so its exceptions show the native function in their
+    /// stack.
+    pub(super) fn concat_frame(&mut self) -> Result<i32> {
+        let call = (0, 0);
+        let receiver = FIRST_ARGUMENT as i32 - 1;
+        let begin = self.out.position();
+        let rest = self.local()?;
+        self.emit("op_create_rest", &[Register(rest), Unsigned(0)])?;
+        let plain = self.slice_step(Step::PlainConcat, &[receiver, rest], call)?;
+        let generic = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(plain)], generic)?;
+        let result = self.emit_call(
+            Callee::Host(Host::ConcatRest),
+            &[receiver, rest],
+            call,
+            false,
+        )?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(generic)?;
+        let copy = self.generic_concat(receiver, rest, call)?;
+        self.mov(result, copy)?;
+        self.out.bind(done)?;
+        self.native_frames
+            .push((begin..self.out.position(), "concat"));
+        Ok(result)
+    }
+
+    /// `receiver.concat(...rest)` by the algorithm of the specification, each read and write
+    /// observable.
+    fn generic_concat(&mut self, receiver: i32, rest: i32, call: (usize, usize)) -> Result<i32> {
+        let source = self.slice_step(Step::ConcatReceiver, &[receiver], call)?;
         let zero = self.constant(Word::from_i32(0))?;
+        let undefined = self.constant(Word::UNDEFINED)?;
         let result = self.local()?;
         self.array_species_create(source, zero, result, call)?;
-        // A private, dense argument snapshot avoids running an iterator or
-        // consulting Array.of on the user's constructor.
-        let items = inputs.get(1..).unwrap_or_default();
-        let list = self.emit_call(Callee::Host(Host::ArrayOf), items, call, false)?;
-        let count = self.constant(Word::from_i32(
-            i32::try_from(items.len()).map_err(|_| Error::Limit)?,
-        ))?;
+        let list = rest;
+        let count = self.iterator_member(rest, "length")?;
         let key = self.emit_call(
             Callee::Host(Host::WellKnownSymbol(WellKnown::IsConcatSpreadable)),
             &[],
@@ -122,7 +155,7 @@ impl Compiler<'_> {
         self.emit("op_inc", &[Register(arg), Unsigned(0)])?;
         self.out.branch(opcode("op_jmp"), &[], step)?;
         self.out.bind(done)?;
-        self.set_array_result_length(result, out)?;
+        self.set_builtin_length(result, out, call)?;
         Ok(result)
     }
 
