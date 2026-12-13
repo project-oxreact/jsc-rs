@@ -231,3 +231,76 @@ fn sub_no_feedback_predicts_generic_value() {
     assert_eq!(prediction.kind, ResultKind::Value);
     assert_eq!(prediction.arith_mode, ArithMode::NotSet);
 }
+
+#[test]
+fn pow_no_feedback_predicts_conservative_value_pow_catch_all() {
+    use crate::dfg::predict_pow;
+    // No profile: the pinned ValuePow propagation catch-all is
+    // SpecBytecodeDouble | SpecBigInt (never SpecString — pow coerces through
+    // ToNumeric), and pow has no checked-integer result kind, so no Int32.
+    let prediction = predict_pow(
+        crate::baseline::OperandTypes::new(ResultType::unknown(), ResultType::unknown()),
+        None,
+        NodeFlags::empty(),
+    );
+    assert_eq!(prediction.kind, ResultKind::Value);
+    assert_eq!(prediction.arith_mode, ArithMode::NotSet);
+    assert_eq!(
+        prediction.result.bits(),
+        SpeculatedType::INT32_ONLY | SpeculatedType::BYTECODE_DOUBLE | SpeculatedType::HEAP_BIGINT
+    );
+    assert!(!prediction.speculates_int32());
+}
+
+#[test]
+fn pow_both_bigint_operands_predict_heap_bigint() {
+    use crate::dfg::predict_pow;
+    let results = ObservedResults::from_bits(ObservedResults::HEAP_BIGINT).unwrap();
+    let p = profile(ObservedType::NON_NUMBER, ObservedType::NON_NUMBER, results);
+    let prediction = predict_pow(
+        crate::baseline::OperandTypes::new(ResultType::bigint(), ResultType::bigint()),
+        Some(p),
+        NodeFlags::empty(),
+    );
+    assert_eq!(prediction.kind, ResultKind::HeapBigInt);
+    assert_eq!(prediction.result.bits(), SpeculatedType::HEAP_BIGINT);
+}
+
+#[test]
+fn pow_full_number_operands_predict_bytecode_double() {
+    use crate::dfg::predict_pow;
+    // ArithPow case (both operands number-or-any-int, NodeResultDouble):
+    // full number-or-boolean operand predictions narrow to SpecBytecodeDouble.
+    let p = profile(
+        ObservedType::INT32,
+        ObservedType::NUMBER,
+        ObservedResults::from_bits(ObservedResults::NON_NEG_ZERO_DOUBLE).unwrap(),
+    );
+    let prediction = predict_pow(
+        crate::baseline::OperandTypes::new(ResultType::number(), ResultType::number()),
+        Some(p),
+        NodeFlags::empty(),
+    );
+    assert_eq!(prediction.kind, ResultKind::Double);
+    assert_eq!(prediction.result.bits(), SpeculatedType::BYTECODE_DOUBLE);
+    assert!(!prediction.speculates_int32());
+}
+
+#[test]
+fn pow_never_predicts_string() {
+    use crate::dfg::predict_pow;
+    // Even with non-numeric result observations (mixed BigInt/number throws),
+    // the ValuePow catch-all keeps double-or-BigInt, never SpecString.
+    let p = profile(
+        ObservedType::NON_NUMBER,
+        ObservedType::INT32,
+        ObservedResults::from_bits(ObservedResults::NON_NUMERIC).unwrap(),
+    );
+    let prediction = predict_pow(
+        crate::baseline::OperandTypes::new(ResultType::unknown(), ResultType::unknown()),
+        Some(p),
+        NodeFlags::empty(),
+    );
+    assert_ne!(prediction.kind, ResultKind::String);
+    assert!(!prediction.result.intersects(SpeculatedType::STRING));
+}

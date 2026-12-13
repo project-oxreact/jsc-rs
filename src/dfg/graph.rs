@@ -8,7 +8,7 @@
 
 //! Minimal straight-line DFG graph built from interpreter bytecode.
 //!
-//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`/`op_greater`/`op_greatereq`), strict equality (`op_stricteq`/`op_nstricteq`), non-strict equality (`op_eq`/`op_neq`), `op_to_number`, `op_typeof`, `op_to_numeric`, `op_to_string`, `op_to_primitive`/`op_to_property_key`, `op_is_empty`/`op_is_callable`, `op_to_property_key_or_number`, and `op_ret` are supported,
+//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_pow`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`/`op_greater`/`op_greatereq`), strict equality (`op_stricteq`/`op_nstricteq`), non-strict equality (`op_eq`/`op_neq`), `op_to_number`, `op_typeof`, `op_to_numeric`, `op_to_string`, `op_to_primitive`/`op_to_property_key`, `op_is_empty`/`op_is_callable`, `op_to_property_key_or_number`, and `op_ret` are supported,
 //! which covers a function body of moves, arithmetic over arguments/constants
 //! and a single return value. Everything else is a structured
 //! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
@@ -27,7 +27,9 @@
 //! - `op_add`/`op_sub`/`op_mul`/`op_div` attach the real
 //!   [`super::AddResultPrediction`] / [`super::SubResultPrediction`] / mul /
 //!   div prediction from the interpreter profile table, as
-//!   `makeSafe(addToGraph(ValueAdd, ...))` does;
+//!   `makeSafe(addToGraph(ValueAdd, ...))` does; `op_mod`/`op_pow` have no
+//!   profile operands in this engine's schema and attach the conservative
+//!   no-feedback prediction;
 //! - every node carries its [`CodeOrigin`] (bytecode offset), and the block
 //!   ends in a [`NodeKind::Return`] terminal, as `case op_ret` does.
 //!
@@ -49,6 +51,7 @@ pub const OP_SUB: u8 = 164;
 pub const OP_MUL: u8 = 162;
 pub const OP_DIV: u8 = 163;
 pub const OP_MOD: u8 = 158;
+pub const OP_POW: u8 = 159;
 pub const OP_NEGATE: u8 = 185;
 pub const OP_BITAND: u8 = 165;
 pub const OP_BITOR: u8 = 166;
@@ -197,6 +200,10 @@ pub enum NodeKind {
     /// operands in this engine's schema, so the prediction is the
     /// conservative fallback.
     ValueMod,
+    /// `ValuePow` before fixup; carries the pow prediction. `op_pow` has no
+    /// profile operands in this engine's schema, so the prediction is the
+    /// conservative `ValuePow` catch-all (`SpecBytecodeDouble | SpecBigInt`).
+    ValuePow,
     /// `ValueNegate` before fixup; carries the unary negate prediction.
     ValueNegate,
     /// `ValueBitAnd`/`ValueBitOr`/`ValueBitXor` before fixup; carries the
@@ -283,6 +290,7 @@ pub enum Prediction {
     Mul(AddResultPrediction),
     Div(AddResultPrediction),
     Mod(AddResultPrediction),
+    Pow(AddResultPrediction),
     Negate(AddResultPrediction),
     Bitwise(AddResultPrediction),
     Shift(AddResultPrediction),
@@ -808,6 +816,61 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                 let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
                 builder.push(Node {
                     kind: NodeKind::ValueMod,
+                    origin: CodeOrigin::new(offset),
+                    children: vec![lhs_node, rhs_node],
+                    def: Some(dst_reg),
+                    prediction: Some(prediction),
+                });
+            }
+            OP_POW => {
+                // op_pow schema: dst, lhs, rhs — no profileIndex/operandTypes
+                // (a plain BinaryOp in the pinned BytecodeList.rb). The
+                // parser reads m_lhs first and m_rhs second, so the children
+                // stay in `lhs ** rhs` (base ** exponent) order, exactly as
+                // `case op_pow` does.
+                let mut operands = inst.operands();
+                let mismatch = || GraphError::SchemaMismatch {
+                    offset,
+                    opcode: inst.opcode(),
+                };
+                let Value::Register(dst) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(lhs) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(rhs) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                if operands.next().is_some() {
+                    return Err(mismatch());
+                }
+                let lhs_reg =
+                    VirtualRegister::from_offset(lhs).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let rhs_reg =
+                    VirtualRegister::from_offset(rhs).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let lhs_node = builder.get(offset, lhs_reg)?;
+                let rhs_node = builder.get(offset, rhs_reg)?;
+                // No profile slot for op_pow: conservative prediction with no
+                // feedback (predict_pow(None, ...)), the pinned ValuePow
+                // catch-all.
+                let prediction = Prediction::Pow(super::pow::predict_pow(
+                    crate::baseline::OperandTypes::new(
+                        crate::baseline::ResultType::unknown(),
+                        crate::baseline::ResultType::unknown(),
+                    ),
+                    None,
+                    super::NodeFlags::empty(),
+                ));
+                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
+                builder.push(Node {
+                    kind: NodeKind::ValuePow,
                     origin: CodeOrigin::new(offset),
                     children: vec![lhs_node, rhs_node],
                     def: Some(dst_reg),

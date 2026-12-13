@@ -60,6 +60,7 @@ mod mul;
 mod negate;
 mod node_flags;
 mod phis;
+mod pow;
 mod predict;
 mod rem;
 mod shifts;
@@ -95,6 +96,10 @@ pub use node_flags::{NodeFlags, RareCaseProfilingSource};
 pub use phis::{
     DefSource, PhiInput, PhiPlacement, PhiPlan, PhiWithInputs, PlanPhisError, local_def_blocks,
     phi_inputs, plan_block_phi_inputs, plan_block_phis, plan_phis, plan_phis_live_in,
+};
+pub use pow::{
+    DfgPowPlan, DfgPowSite, OP_POW, lower_block_pows, lower_function_pows, lower_pow_instruction,
+    lower_script_pows, lower_stream_pows, predict_pow,
 };
 pub use predict::{
     AddOperandSpeculation, AddResultPrediction, DfgAddPlan, DfgAddSite, DfgError, ResultKind,
