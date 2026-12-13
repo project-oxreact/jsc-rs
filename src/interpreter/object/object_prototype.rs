@@ -274,7 +274,7 @@ impl Runtime<'_> {
                 return Ok(true);
             }
         }
-        // `push`, `pop` and `shift` of an array stay a host step while the property that
+        // `push`, `pop`, `shift` and `unshift` of an array stay a host step while the property that
         // the call finds is the original function and the array is an ordinary one; a function that
         // is anything else is called. Nothing else has a virtual one: a proxy, an object that is
         // not an array and a primitive read the property like any other, and an absent one is the
@@ -285,6 +285,7 @@ impl Runtime<'_> {
                 ("push", ArrayBuiltin::Push),
                 ("pop", ArrayBuiltin::Pop),
                 ("shift", ArrayBuiltin::Shift),
+                ("unshift", ArrayBuiltin::Unshift),
             ]
             .into_iter()
             .find(|(candidate, _)| name == PropertyKey::from(*candidate))

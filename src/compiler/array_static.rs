@@ -16,6 +16,7 @@ impl Compiler<'_> {
             ArrayBuiltin::Push => (self.push_frame()?, 1),
             ArrayBuiltin::Pop => (self.pop_frame()?, 0),
             ArrayBuiltin::Shift => (self.shift_frame()?, 0),
+            ArrayBuiltin::Unshift => (self.unshift_frame()?, 1),
             ArrayBuiltin::JoinElement => (
                 self.primitive(first - 1, (0, 0), conversion::Hint::Join)?,
                 0,

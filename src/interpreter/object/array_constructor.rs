@@ -16,6 +16,7 @@ pub(crate) enum ArrayBuiltin {
     Push,
     Pop,
     Shift,
+    Unshift,
     At,
     Construct,
     From,
@@ -206,7 +207,7 @@ impl Runtime<'_> {
             ArrayBuiltin::Push => "push",
             ArrayBuiltin::Pop => "pop",
             ArrayBuiltin::Shift => "shift",
-            _ => "shift",
+            _ => "unshift",
         };
         let key = PropertyKey::from(name);
         let space = &self.realm.space;
@@ -231,7 +232,8 @@ impl Runtime<'_> {
                     && match builtin {
                         ArrayBuiltin::Push => array.plain_push_pop(true)?,
                         ArrayBuiltin::Pop => array.plain_push_pop(false)?,
-                        _ => array.plain_shift_unshift(false)?,
+                        ArrayBuiltin::Shift => array.plain_shift_unshift(false)?,
+                        _ => array.plain_shift_unshift(true)?,
                     };
                 return Ok(!plain);
             }

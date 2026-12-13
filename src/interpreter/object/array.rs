@@ -729,6 +729,16 @@ impl R {
         Ok(Word::from_u32(new_length).into())
     }
 
+    /// `Array.prototype.unshift` with the arguments in a dense list array, as the rest array of
+    /// the function frame.
+    pub(crate) fn array_unshift_list(&self, items: &R) -> Result<R, Error> {
+        let items = items.object()?;
+        let values = (0..items.array_length()?)
+            .map(|index| items.array_get(index))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.array_unshift(&values)
+    }
+
     pub(crate) fn array_reverse(&self) -> Result<R, Error> {
         let array = self.object()?;
         let length = array.array_length()?;

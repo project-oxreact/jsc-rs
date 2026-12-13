@@ -1,0 +1,224 @@
+function,1,unshift
+{"writable":true,"enumerable":false,"configurable":true}function
+true,true,true
+function unshift() {
+    [native code]
+}
+[object Function]
+length,name
+false
+TypeError: function is not a constructor (evaluating 'new Un()')
+TypeError: Reflect.construct requires the first argument be a constructor
+{"value":1,"writable":false,"enumerable":false,"configurable":true}{"value":"unshift","writable":false,"enumerable":false,"configurable":true}
+bound unshift,1,0
+-1,true,false
+undefined
+undefined,undefined
+true
+1
+true,false,true
+length,name,1
+true
+true,1,unshift
+3,9,1,2
+3,9,1,2
+3,9,1,2,true
+3,9,1,2|3
+true,false,null is not an object (evaluating 'Gr.Array.prototype.unshift.call(null)')
+true,false,Attempted to assign to readonly property.
+true,false,unshift cannot produce an array of length larger than (2 ** 53) - 1
+false,true
+3,9,5,6
+2,gr,3
+3,9,1,2|3
+3,9,1,2|3
+foreign
+3,9,1,2|3
+TypeError: a.unshift is not a function. (In 'a.unshift(9)', 'a.unshift' is undefined)
+TypeError: o.unshift is not a function. (In 'o.unshift(9)', 'o.unshift' is undefined)
+3,9,1,2|3
+TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it,true
+TypeError: Attempted to assign to readonly property.
+number,3
+4,9,3,1,2|4
+1,9|1
+TypeError: null is not an object (evaluating 'Un.call(null)')
+TypeError: undefined is not an object (evaluating 'Un.call(undefined, 1)')
+TypeError: undefined is not an object (evaluating 'Un.call()')
+TypeError: undefined is not an object (evaluating 'Un([1, 2])')
+TypeError: null is not an object (evaluating 'a.unshift')
+TypeError: undefined is not an object (evaluating 'a.unshift')
+undefined
+3,9,1,2
+3,9,1,2
+3,9,1,2
+3,9,1,2
+3,9,1,2
+3,9,1,2
+3,9,1,2
+undefined
+TypeError: o.unshift is not a function. (In 'o.unshift(9)', 'o.unshift' is undefined)
+TypeError: n2.unshift is not a function. (In 'n2.unshift(1)', 'n2.unshift' is undefined)
+TypeError: u8.unshift is not a function. (In 'u8.unshift(1)', 'u8.unshift' is undefined)
+1
+1
+1
+1
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.,3
+TypeError: Attempted to assign to readonly property.
+3,{"0":9,"1":"a","2":"b","length":3}
+1,{"0":9,"1":"b","length":1}
+4,{"0":9,"1":"a","2":"b","3":"c","length":4}
+3,{"0":9,"1":"a","2":"b","length":3}
+1,{"0":9,"length":1}
+1,{"0":9,"length":1}
+1,{"0":9,"length":1}
+2,{"0":9,"1":"a","length":2}
+3,{"0":9,"1":"a","2":"b","length":3}
+1001,1001
+16,16
+4,4,9,3,1,2
+TypeError: Attempted to assign to readonly property.
+false,3,3
+3,3,0,1,2,length
+4,9,1,2,3|4,4
+number
+1
+1,1
+1,1
+1,2,2
+number
+3,1,2,3|3
+4,undefined,1,2,3|4
+11,7,8,9,10,11,12,13,14,1,2,3|11
+4,8,9,1,2|4
+4,b1,b2,1,2|4
+3,3,1,2|3
+TypeError: undefined is not an object (evaluating 'f(0)')
+5,2,3,a,b,1|5
+1,1|1
+own,2,3
+100,99,0
+19,-19,18,-18,17,-17,16,-16,15,-15,14,-14,13,-13,12,-12,11,-11,10,-10,9,-9,8,-8,7,-7,6,-6,5,-5,4,-4,3,-3,2,-2,1,-1,0,0
+4,true
+5,x,-,2,-,4|5
+a,b,-,-,-,x,-,-,-,y|10
+101,undefined,z,0,100
+4,{"0":"x","1":"y","2":"a","3":"b","length":4}
+3,{"0":"x","1":"a","length":3}
+1,{"0":"x","length":1}
+1,{"0":"x","length":1}
+2,{"0":"x","1":"a","length":2}
+2,{"0":"x","1":"a","length":2}len,
+RangeError: v
+TypeError: Attempted to assign to readonly property.{"0":1,"length":0}
+TypeError: Attempted to assign to readonly property.
+4,getlen,get1,set3=b,get0,set2=a,set0=x,set1=y,setlen4
+TypeError: unshift cannot produce an array of length larger than (2 ** 53) - 1
+9007199254740991,9007199254740991
+9007199254740991,9007199254740991
+TypeError: unshift cannot produce an array of length larger than (2 ** 53) - 1
+TypeError: unshift cannot produce an array of length larger than (2 ** 53) - 1
+RangeError: Length exceeded the maximum array length,4294967295
+4294967295
+RangeError: Length exceeded the maximum array length,4294967294
+RangeError: Length exceeded the maximum array length,4294967295
+4294967295,4294967295
+4,x,1,inh,3|4
+3,x,1,2|3
+3,x,o,2|3
+TypeError: Attempted to assign to readonly property.
+3,asetter2,x,1,-|3
+TypeError: Attempted to assign to readonly property.1,2|2
+TypeError: Attempted to assign to readonly property.
+4,g2,x,1,-,got|4
+g21,2,acc|3
+TypeError: Attempted to assign to readonly property.1,ro,ro,3|4
+TypeError: Attempted to assign to readonly property.1,2,3,nc,nc|5
+TypeError: Attempted to assign to readonly property.,1,2,3|3
+TypeError: Attempted to assign to readonly property.,|0
+TypeError: Attempted to assign to readonly property.,1,2,3|3
+TypeError: Attempted to assign to readonly property.,1,2,3|3
+3
+TypeError: Attempted to assign to readonly property.,1,2,3|3
+TypeError: Attempted to assign to readonly property.,1,2,3|3
+3,0,1,2|3true
+2sub,
+3|get:length,has:1,get:1,set:2=2,getOwnPropertyDescriptor:2,defineProperty:2,has:0,get:0,set:1=1,getOwnPropertyDescriptor:1,defineProperty:1,set:0=9,getOwnPropertyDescriptor:0,defineProperty:0,set:length=3,getOwnPropertyDescriptor:length,defineProperty:length,
+3|get:unshift,get:length,has:1,get:1,set:2=2,getOwnPropertyDescriptor:2,defineProperty:2,has:0,get:0,set:1=1,getOwnPropertyDescriptor:1,defineProperty:1,set:0=9,getOwnPropertyDescriptor:0,defineProperty:0,set:length=3,getOwnPropertyDescriptor:length,defineProperty:length,
+3|get:length,has:1,get:1,set:2=b,getOwnPropertyDescriptor:2,defineProperty:2,has:0,get:0,set:1=a,getOwnPropertyDescriptor:1,defineProperty:1,set:0=9,getOwnPropertyDescriptor:0,defineProperty:0,set:length=3,getOwnPropertyDescriptor:length,defineProperty:length,
+1|get:length,set:0=9,getOwnPropertyDescriptor:0,defineProperty:0,set:length=1,getOwnPropertyDescriptor:length,defineProperty:length,
+1|get:length,set:0=9,getOwnPropertyDescriptor:0,defineProperty:0,set:length=1,getOwnPropertyDescriptor:length,defineProperty:length,
+true,4,9,1,2,3|4
+3,9,1|2
+plen
+TypeError: Proxy object's 'set' trap returned falsy value for property '3',set:3,
+4,set:3,set:2,set:1,set:0,set:length,1,2,3|3
+trap
+4,9,1,2,3|4
+4,def:3,def:2,def:1,def:0,def:length,9,1,2,3|4
+4,gopd:3,gopd:2,gopd:1,gopd:0,gopd:length,9,1,2,3|4
+TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+TypeError: Attempted to assign to readonly property.
+2get:length,set:0,set:length,
+trueget:unshift,
+trapped,3
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+2,2,
+3,3,get,
+3,77,len,setlen3,
+RangeError: Maximum call stack size exceeded.,true
+RangeError: Maximum call stack size exceeded.,true
+4,2,3|2
+30,number
+2,2,2
+TypeError: Attempted to assign to readonly property.
+4,50,undefined
+lengthGetter@:188:119 unshift@native @:188:147 T@:9:32 global code@:188:10
+lengthOf@:189:90 unshift@native @:189:119 T@:9:32 global code@:189:10
+getter@:190:284 unshift@native @:190:389 T@:9:32 global code@:190:10
+lengthSetter@:191:130 unshift@native @:191:189 T@:9:32 global code@:191:10
+unshift@native @:192:32 T@:9:32 global code@:192:10
+unshift@native @:193:60 T@:9:32 global code@:193:10
+unshift@native @:194:65 T@:9:32 global code@:194:10
+trap@:195:87 unshift@native @:195:182 T@:9:32 global code@:195:10
+lengthGetter@:196:119 unshift@native outer@:196:167 @:196:187 T@:9:32 global code@:196:10
+lengthGetter@:197:132 unshift@native outer@:197:182 @:197:199 T@:9:32 global code@:197:10
+lengthGetter@:198:119 unshift@native outer@:198:168 @:198:190 T@:9:32 global code@:198:10
+own,3
+replaced,3
+TypeError: [1].unshift is not a function. (In '[1].unshift(9)', '[1].unshift' is undefined)
+undefined,false,3
+3,2,1|3
+3,9,1,2|3
+3,get,9,1,2|3
+function,3
+gotown get,
+TypeError: a.unshift is not a function. (In 'a.unshift(9)', 'a.unshift' is 5)
+TypeError: a.unshift is not a function. (In 'a.unshift(9)', 'a.unshift' is undefined)
+undefined
+3,0,9,1,2|3
+3
+3
+function
+4
+TypeError: undefined is not an object (evaluating 'f(9)')
+TypeError: undefined is not an object (evaluating 'f(9)')
+3,9,1,2
+1,{"0":9,"length":1}
+1,{"0":9,"length":1}
+3,9,1,2
+3,9,1,2
+5,1,undefined
+44850,0
+50
+3,2,1
+4,1,2,1,2|4
+numbernumber
+2
+2
+xundefined

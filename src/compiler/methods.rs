@@ -112,7 +112,10 @@ impl Compiler<'_> {
         let grouped = *callee != member;
         let spread = spread::contains(p, arguments);
         let virtual_push_spread = spread
-            && matches!(host, Some(Host::ArrayMethod(ArrayMethod::Push)))
+            && matches!(
+                host,
+                Some(Host::ArrayMethod(ArrayMethod::Push | ArrayMethod::Unshift))
+            )
             && !grouped
             && !*optional
             && !*optional_base;
@@ -412,7 +415,7 @@ impl Compiler<'_> {
 
         if spread {
             if virtual_push_spread {
-                // `Array.prototype.push` is variadic but has no function value
+                // `Array.prototype.push` and `unshift` are variadic but have no function value
                 // in the virtual method path. A concrete shadow calls normally;
                 // the virtual method consumes the spread list through array storage.
                 let found = self.emit_call(
@@ -430,12 +433,13 @@ impl Compiler<'_> {
                 let result = self.local()?;
                 self.out
                     .branch(opcode("op_jtrue"), &[Register(found)], script)?;
-                let value = self.emit_call(
-                    Callee::Host(Host::ArrayPushList),
-                    &[receiver, list],
-                    call,
-                    false,
-                )?;
+                let list_host = if matches!(host, Some(Host::ArrayMethod(ArrayMethod::Unshift))) {
+                    Host::ArrayUnshiftList
+                } else {
+                    Host::ArrayPushList
+                };
+                let value =
+                    self.emit_call(Callee::Host(list_host), &[receiver, list], call, false)?;
                 self.mov(result, value)?;
                 self.out.branch(opcode("op_jmp"), &[], done)?;
                 self.out.bind(script)?;
