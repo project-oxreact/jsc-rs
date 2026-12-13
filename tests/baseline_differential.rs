@@ -538,6 +538,62 @@ const CASES: &[DifferentialCase] = &[
         expect_slow_exit: true,
         expect_refusal: false,
     },
+    DifferentialCase {
+        name: "broadened_comparison_branches_nullish_not_and_switch",
+        source: "
+            function branchLoop(n) {
+                var acc = 0;
+                for (var i = 0; i < n; i++) {
+                    var mod = i % 4;
+                    var maybe = mod === 0 ? null : (mod === 1 ? undefined : mod);
+                    var picked = maybe ?? 10;
+                    if (!mod) {
+                        acc = acc + picked;
+                    } else {
+                        switch (mod) {
+                            case 1: acc = acc + picked + 1; break;
+                            case 2: acc = acc + picked + 2; break;
+                            default: acc = acc + picked + 3; break;
+                        }
+                    }
+                    if (maybe == null) {
+                        acc = acc + 5;
+                    }
+                }
+                return acc;
+            }
+            function strictCheck(a, b) { return a === b; }
+            function looseNullCheck(a) { return a == null; }
+            function notVal(x) { return !x; }
+            for (var i = 0; i < 45; i++) {
+                strictCheck(i, i);
+                looseNullCheck(i);
+                notVal(i);
+            }
+            __emit('branch_osr', branchLoop(650));
+            __emit('branch_entry', branchLoop(40));
+            __emit('st_null_undef', strictCheck(null, undefined));
+            __emit('st_null_null', strictCheck(null, null));
+            __emit('st_true_1', strictCheck(true, 1));
+            __emit('st_nz_0', strictCheck(-0, 0));
+            __emit('st_nan', strictCheck(NaN, NaN));
+            __emit('st_str', strictCheck('hi', 'hi'));
+            __emit('ln_null', looseNullCheck(null));
+            __emit('ln_undef', looseNullCheck(undefined));
+            __emit('ln_zero', looseNullCheck(0));
+            __emit('ln_str', looseNullCheck(''));
+            __emit('not_0', notVal(0));
+            __emit('not_null', notVal(null));
+            __emit('not_undef', notVal(undefined));
+            __emit('not_str', notVal(''));
+            __emit('not_nz', notVal(-0));
+            branchLoop(40);
+        ",
+        budget: 1_000_000,
+        expect_osr: true,
+        expect_slow_exit: true,
+        expect_refusal: false,
+    },
 ];
 
 fn full_source(case: &DifferentialCase) -> String {

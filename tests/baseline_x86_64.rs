@@ -1519,6 +1519,8 @@ fn mul_div_mod_encodings_match_gnu_as() {
         for imm in [-128i32, -1, 0, 127, 128, -129, i32::MIN, i32::MAX] {
             enc.cmpl_ir(imm, reg);
             asm.push_str(&format!("cmp {}, {imm}\n", gpr_name_32(reg)));
+            enc.andq_ir(imm, reg);
+            asm.push_str(&format!("and {}, {imm}\n", reg.name()));
         }
     }
 
@@ -1527,11 +1529,16 @@ fn mul_div_mod_encodings_match_gnu_as() {
 
     let mut branch_enc = X86_64Encoder::new();
     let jns_site = branch_enc.jns_rel32();
+    let jbe_site = branch_enc.jbe_rel32();
     let target = branch_enc.len();
     branch_enc
         .patch_rel32(jns_site, target)
         .expect("patch jns rel32");
+    branch_enc
+        .patch_rel32(jbe_site, target)
+        .expect("patch jbe rel32");
     let disasm = disassemble_x86_64(branch_enc.bytes());
-    assert_eq!(disasm.len(), 1);
-    assert_eq!(disasm[0].text, "jns 0x6");
+    assert_eq!(disasm.len(), 2);
+    assert_eq!(disasm[0].text, "jns 0xc");
+    assert_eq!(disasm[1].text, "jbe 0xc");
 }

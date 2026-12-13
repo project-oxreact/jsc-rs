@@ -496,11 +496,24 @@ fn native_slow_exit_covers_overflow_neg_zero_string_and_non_int32_condition() {
         "op_inc"
     );
 
-    // Non-boolean/non-Int32 condition (`-0.0`, `"nonempty"`, `null`) in `if (c)`.
+    // Null and undefined are handled natively as falsy in `if (c)` (`op_jfalse`), while
+    // doubles (`-0.0`, `1.5`) and strings (`"ok"`) take `NonInt32OrBooleanCondition` slow exits.
+    for falsy in [
+        RuntimeValue::Scalar(ValueBits::NULL),
+        RuntimeValue::Scalar(ValueBits::UNDEFINED),
+    ] {
+        let NativeExecution::Return { value, .. } =
+            cond_test.execute_entry(&[falsy], 10_000).unwrap()
+        else {
+            panic!("expected native falsy return for null/undefined in op_jfalse");
+        };
+        assert_eq!(value, i32_val(2));
+    }
+
     for val in [
         neg_zero,
         str_val("ok"),
-        RuntimeValue::Scalar(ValueBits::NULL),
+        RuntimeValue::Scalar(ValueBits::from_number_purified(1.5)),
     ] {
         let NativeExecution::SlowExit { pc, reason, .. } =
             cond_test.execute_entry(&[val], 10_000).unwrap()
@@ -1058,6 +1071,169 @@ fn native_executes_mul_div_mod_with_exact_js_semantics_and_slow_exits() {
     let inst = decode_at(&script.function_block(6).unwrap().bytecode().bytes, pc).unwrap();
     assert_eq!(inst.opcode().name, "op_mul");
     assert!(locals.contains(&i32_val(50_000)));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_executes_broadened_comparison_branches_nullish_not_and_switch() {
+    let source = "
+        function nullishPick(a, fallback) {
+            return a ?? fallback;
+        }
+        function invertFlag(x) {
+            if (!x) return 10;
+            return 20;
+        }
+        function switchDispatch(k) {
+            switch (k) {
+                case 0: return 100;
+                case 1: return 200;
+                case null: return 300;
+                case undefined: return 400;
+                case true: return 500;
+                default: return 999;
+            }
+        }
+        function strictPair(a, b) {
+            return a === b;
+        }
+        function looseNull(a) {
+            if (a == null) return 1;
+            return 0;
+        }
+    ";
+    let script = compile_js(source);
+    let nullish = compile_script_function(&script, 0).expect("compile nullishPick");
+    let invert = compile_script_function(&script, 1).expect("compile invertFlag");
+    let switch_fn = compile_script_function(&script, 2).expect("compile switchDispatch");
+    let strict_pair = compile_script_function(&script, 3).expect("compile strictPair");
+    let loose_null = compile_script_function(&script, 4).expect("compile looseNull");
+
+    for compiled in [&nullish, &invert, &switch_fn, &strict_pair, &loose_null] {
+        verify_objdump_decodes_all(compiled.code_bytes());
+    }
+
+    // `a ?? fallback` executes natively across null, undefined, 0, false, and strings!
+    for (input, expect) in [
+        (RuntimeValue::Scalar(ValueBits::NULL), i32_val(77)),
+        (RuntimeValue::Scalar(ValueBits::UNDEFINED), i32_val(77)),
+        (i32_val(0), i32_val(0)),
+        (
+            RuntimeValue::Scalar(ValueBits::from_bool(false)),
+            RuntimeValue::Scalar(ValueBits::from_bool(false)),
+        ),
+        (str_val("keep"), str_val("keep")),
+    ] {
+        let NativeExecution::Return { value, .. } = nullish
+            .execute_entry(&[input, i32_val(77)], 10_000)
+            .unwrap()
+        else {
+            panic!("expected native return for nullishPick");
+        };
+        assert_eq!(value, expect);
+    }
+
+    // `!x` (`op_not`) executes natively for int32, bool, null, undefined; slow-exits on string.
+    for (input, expect) in [
+        (i32_val(0), 10),
+        (i32_val(5), 20),
+        (RuntimeValue::Scalar(ValueBits::from_bool(false)), 10),
+        (RuntimeValue::Scalar(ValueBits::from_bool(true)), 20),
+        (RuntimeValue::Scalar(ValueBits::NULL), 10),
+        (RuntimeValue::Scalar(ValueBits::UNDEFINED), 10),
+    ] {
+        let NativeExecution::Return { value, .. } = invert.execute_entry(&[input], 10_000).unwrap()
+        else {
+            panic!("expected native return for invertFlag");
+        };
+        assert_eq!(value, i32_val(expect));
+    }
+    assert!(matches!(
+        invert.execute_entry(&[str_val("x")], 10_000).unwrap(),
+        NativeExecution::SlowExit {
+            reason: SlowExitReason::NonInt32OrBooleanCondition,
+            ..
+        }
+    ));
+
+    // `switch (k)` (`op_jstricteq`) executes natively for Int32, null, undefined, true, false!
+    for (input, expect) in [
+        (i32_val(0), 100),
+        (i32_val(1), 200),
+        (RuntimeValue::Scalar(ValueBits::NULL), 300),
+        (RuntimeValue::Scalar(ValueBits::UNDEFINED), 400),
+        (RuntimeValue::Scalar(ValueBits::from_bool(true)), 500),
+        (RuntimeValue::Scalar(ValueBits::from_bool(false)), 999),
+        (i32_val(42), 999),
+    ] {
+        let NativeExecution::Return { value, .. } =
+            switch_fn.execute_entry(&[input], 10_000).unwrap()
+        else {
+            panic!("expected native return for switchDispatch");
+        };
+        assert_eq!(value, i32_val(expect));
+    }
+
+    // Variable `a === b`: fast path for Int32 and misc immediates against any JSValue,
+    // slow exit for doubles (`-0.0`, `NaN`) and two strings.
+    for (a, b, expect) in [
+        (i32_val(5), i32_val(5), true),
+        (
+            RuntimeValue::Scalar(ValueBits::NULL),
+            RuntimeValue::Scalar(ValueBits::NULL),
+            true,
+        ),
+        (
+            RuntimeValue::Scalar(ValueBits::NULL),
+            RuntimeValue::Scalar(ValueBits::UNDEFINED),
+            false,
+        ),
+        (
+            RuntimeValue::Scalar(ValueBits::from_bool(true)),
+            i32_val(1),
+            false,
+        ),
+        (
+            RuntimeValue::Scalar(ValueBits::NULL),
+            str_val("null"),
+            false,
+        ),
+    ] {
+        let NativeExecution::Return { value, .. } =
+            strict_pair.execute_entry(&[a, b], 10_000).unwrap()
+        else {
+            panic!("expected native return for strictPair");
+        };
+        assert_eq!(value, RuntimeValue::Scalar(ValueBits::from_bool(expect)));
+    }
+    assert!(matches!(
+        strict_pair
+            .execute_entry(&[str_val("a"), str_val("a")], 10_000)
+            .unwrap(),
+        NativeExecution::SlowExit {
+            reason: SlowExitReason::LhsNotInt32,
+            ..
+        }
+    ));
+
+    // `a == null` executes natively across all JSValues including strings and doubles.
+    for (input, expect) in [
+        (RuntimeValue::Scalar(ValueBits::NULL), 1),
+        (RuntimeValue::Scalar(ValueBits::UNDEFINED), 1),
+        (i32_val(0), 0),
+        (str_val(""), 0),
+        (
+            RuntimeValue::Scalar(ValueBits::from_number_purified(-0.0)),
+            0,
+        ),
+    ] {
+        let NativeExecution::Return { value, .. } =
+            loose_null.execute_entry(&[input], 10_000).unwrap()
+        else {
+            panic!("expected native return for looseNull");
+        };
+        assert_eq!(value, i32_val(expect));
+    }
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]

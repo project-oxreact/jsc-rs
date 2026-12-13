@@ -133,6 +133,7 @@ pub enum Condition {
     Below = 0x2,
     Equal = 0x4,
     NotEqual = 0x5,
+    BelowOrEqual = 0x6,
     Signed = 0x8,
     NotSigned = 0x9,
     Less = 0xc,
@@ -757,6 +758,22 @@ impl X86_64Encoder {
         }
     }
 
+    /// Emit `andq imm32, dst` (sign-extended 32-bit immediate AND on 64-bit `dst`, `X86Assembler::andq_ir`).
+    pub fn andq_ir(&mut self, imm: i32, dst: Gpr) {
+        if let Ok(imm8) = i8::try_from(imm) {
+            self.one_byte_op64_rr(OP_GROUP1_EV_IB, GROUP1_OP_AND, dst);
+            self.bytes.push(imm8 as u8);
+        } else {
+            if dst == Gpr::Rax {
+                self.emit_rex(true, 0, Gpr::Rax);
+                self.bytes.push(OP_AND_EAX_IV);
+            } else {
+                self.one_byte_op64_rr(OP_GROUP1_EV_IZ, GROUP1_OP_AND, dst);
+            }
+            self.bytes.extend_from_slice(&imm.to_le_bytes());
+        }
+    }
+
     /// Emit `orl src, dst` (`OP_OR_EvGv = 0x09`, zero-extends bits 32..63, `X86Assembler::orl_rr`).
     pub fn orl_rr(&mut self, src: Gpr, dst: Gpr) {
         self.one_byte_op32_rr(OP_OR_EV_GV, src.code(), dst);
@@ -1030,6 +1047,11 @@ impl X86_64Encoder {
     /// Emit `jb rel32` (`0F 82 00 00 00 00`) with placeholder displacement `0` (`X86Assembler::jb`).
     pub fn jb_rel32(&mut self) -> BranchSite {
         self.jcc_rel32(CONDITION_BELOW, BranchKind::JbRel32)
+    }
+
+    /// Emit `jbe rel32` (`0F 86 00 00 00 00`).
+    pub fn jbe_rel32(&mut self) -> BranchSite {
+        self.jcc_rel32_cond(Condition::BelowOrEqual)
     }
 
     /// Emit `jo rel32` (`0F 80 00 00 00 00`) with placeholder displacement `0` (`X86Assembler::jo`).

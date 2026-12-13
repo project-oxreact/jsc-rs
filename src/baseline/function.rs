@@ -31,7 +31,9 @@ use crate::bytecode::{DecodeError, Instruction, Opcode, Value, instructions, val
 use crate::compiler::{BaselineCandidate, BlockView, LoopLivenessError, Script};
 use crate::interpreter::RuntimeValue;
 use crate::tiering::Event;
-use crate::values::{NOT_CELL_MASK, VALUE_FALSE, VALUE_TRUE, VALUE_UNDEFINED, ValueBits};
+use crate::values::{
+    NOT_CELL_MASK, UNDEFINED_TAG, VALUE_FALSE, VALUE_NULL, VALUE_TRUE, VALUE_UNDEFINED, ValueBits,
+};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -1663,13 +1665,80 @@ fn compile_validated_block(
                 enc.decq_r(Gpr::R13);
                 emit_store_local(&mut enc, Gpr::Rax, slot)?;
             }
-            "op_less" | "op_lesseq" | "op_greater" | "op_greatereq" | "op_eq" | "op_neq"
-            | "op_stricteq" | "op_nstricteq" => {
+            "op_not" => {
+                let dst = expect_local(inst, 0, locals)?;
+                let src = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                emit_load_vreg(&mut enc, src, Gpr::Rsi)?;
+
+                // Fast paths for booleans, null/undefined (falsy -> true), and Int32.
+                enc.cmpq_ir(VALUE_TRUE as i32, Gpr::Rsi);
+                let is_true_1 = enc.je_rel32();
+                enc.cmpq_ir(VALUE_FALSE as i32, Gpr::Rsi);
+                let is_false_1 = enc.je_rel32();
+                enc.movq_rr(Gpr::Rsi, Gpr::Rax);
+                enc.andq_ir(!(UNDEFINED_TAG as i32), Gpr::Rax);
+                enc.cmpq_ir(VALUE_NULL as i32, Gpr::Rax);
+                let is_nullish = enc.je_rel32();
+                let not_int = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                pending_slows.push(PendingSlow {
+                    site: not_int,
+                    pc,
+                    reason: SlowExitReason::NonInt32OrBooleanCondition,
+                });
+                enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
+                let is_true_2 = enc.jne_rel32();
+
+                // Falsy operand -> result is VALUE_TRUE.
+                let falsy_label = enc.len();
+                enc.patch_rel32(is_false_1, falsy_label)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                enc.patch_rel32(is_nullish, falsy_label)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                enc.movl_i32r(VALUE_TRUE as i32, Gpr::Rax);
+                let done = enc.jmp_rel32();
+
+                // Truthy operand -> result is VALUE_FALSE.
+                let truthy_label = enc.len();
+                enc.patch_rel32(is_true_1, truthy_label)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                enc.patch_rel32(is_true_2, truthy_label)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                enc.movl_i32r(VALUE_FALSE as i32, Gpr::Rax);
+
+                let store_label = enc.len();
+                enc.patch_rel32(done, store_label)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                enc.decq_r(Gpr::R13);
+                emit_store_local(&mut enc, Gpr::Rax, dst)?;
+            }
+            "op_eq_null" | "op_is_undefined_or_null" | "op_neq_null" => {
+                let dst = expect_local(inst, 0, locals)?;
+                let src = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let cond = if opcode.name == "op_neq_null" {
+                    Condition::NotEqual
+                } else {
+                    Condition::Equal
+                };
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                emit_load_vreg(&mut enc, src, Gpr::Rax)?;
+                enc.andq_ir(!(UNDEFINED_TAG as i32), Gpr::Rax);
+                enc.cmpq_ir(VALUE_NULL as i32, Gpr::Rax);
+                enc.setcc_r(cond, Gpr::Rax);
+                enc.movzbl_rr(Gpr::Rax, Gpr::Rax);
+                enc.addl_ir(VALUE_FALSE as i32, Gpr::Rax);
+                enc.decq_r(Gpr::R13);
+                emit_store_local(&mut enc, Gpr::Rax, dst)?;
+            }
+            "op_below" | "op_beloweq" => {
                 let dst = expect_local(inst, 0, locals)?;
                 let lhs = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
                 let rhs = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
-                let cond = comparison_condition(opcode.name);
-
+                let cond = if opcode.name == "op_below" {
+                    Condition::Below
+                } else {
+                    Condition::BelowOrEqual
+                };
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
                 emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
                 emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
@@ -1685,8 +1754,143 @@ fn compile_validated_block(
                     pc,
                     reason: SlowExitReason::RhsNotInt32,
                 });
+                // `Word::get_u32()` requires both Int32 values to be non-negative.
+                enc.movl_rr(Gpr::Rsi, Gpr::Rcx);
+                enc.orl_rr(Gpr::Rdx, Gpr::Rcx);
+                enc.testl_rr(Gpr::Rcx, Gpr::Rcx);
+                let neg = enc.js_rel32();
+                pending_slows.push(PendingSlow {
+                    site: neg,
+                    pc,
+                    reason: SlowExitReason::Int32Overflow,
+                });
                 enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
                 enc.setcc_r(cond, Gpr::Rax);
+                enc.movzbl_rr(Gpr::Rax, Gpr::Rax);
+                enc.addl_ir(VALUE_FALSE as i32, Gpr::Rax);
+                enc.decq_r(Gpr::R13);
+                emit_store_local(&mut enc, Gpr::Rax, dst)?;
+            }
+            "op_less" | "op_lesseq" | "op_greater" | "op_greatereq" | "op_eq" | "op_neq"
+            | "op_stricteq" | "op_nstricteq" => {
+                let dst = expect_local(inst, 0, locals)?;
+                let lhs = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let rhs = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
+                let cond = comparison_condition(opcode.name);
+                let is_strict = matches!(opcode.name, "op_stricteq" | "op_nstricteq");
+                let is_loose_eq = matches!(opcode.name, "op_eq" | "op_neq");
+                let lhs_misc = const_misc_immediate(lhs, block.constants());
+                let rhs_misc = const_misc_immediate(rhs, block.constants());
+                let lhs_int = const_int32(lhs, block.constants());
+                let rhs_int = const_int32(rhs, block.constants());
+
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+
+                if is_strict && (lhs_misc.is_some() || rhs_misc.is_some()) {
+                    let (var, imm) = match (lhs_misc, rhs_misc) {
+                        (Some(imm), _) => (rhs, imm),
+                        (None, Some(imm)) => (lhs, imm),
+                        (None, None) => unreachable!(),
+                    };
+                    emit_load_vreg(&mut enc, var, Gpr::Rsi)?;
+                    enc.cmpq_ir(imm as i32, Gpr::Rsi);
+                    enc.setcc_r(cond, Gpr::Rax);
+                } else if is_loose_eq
+                    && (lhs_misc.is_some_and(is_nullish_bits)
+                        || rhs_misc.is_some_and(is_nullish_bits))
+                {
+                    let var = if lhs_misc.is_some_and(is_nullish_bits) {
+                        rhs
+                    } else {
+                        lhs
+                    };
+                    emit_load_vreg(&mut enc, var, Gpr::Rax)?;
+                    enc.andq_ir(!(UNDEFINED_TAG as i32), Gpr::Rax);
+                    enc.cmpq_ir(VALUE_NULL as i32, Gpr::Rax);
+                    enc.setcc_r(cond, Gpr::Rax);
+                } else if !is_strict && (lhs_int.is_some() || rhs_int.is_some()) {
+                    match (lhs_int, rhs_int) {
+                        (Some(lc), Some(rc)) => {
+                            let res = eval_int32_cond(cond, lc, rc);
+                            enc.movl_i32r(if res { 1 } else { 0 }, Gpr::Rax);
+                        }
+                        (None, Some(rc)) => {
+                            emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                            let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                            pending_slows.push(PendingSlow {
+                                site: lhs_bad,
+                                pc,
+                                reason: SlowExitReason::LhsNotInt32,
+                            });
+                            enc.cmpl_ir(rc, Gpr::Rsi);
+                            enc.setcc_r(cond, Gpr::Rax);
+                        }
+                        (Some(lc), None) => {
+                            emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                            let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                            pending_slows.push(PendingSlow {
+                                site: rhs_bad,
+                                pc,
+                                reason: SlowExitReason::RhsNotInt32,
+                            });
+                            enc.cmpl_ir(lc, Gpr::Rdx);
+                            enc.setcc_r(swap_condition(cond), Gpr::Rax);
+                        }
+                        (None, None) => unreachable!(),
+                    }
+                } else if is_strict {
+                    // Variable strict equality: fast path for both Int32 OR either operand a misc
+                    // immediate (`null`, `undefined`, `true`, `false` -> `word <= VALUE_UNDEFINED`).
+                    emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                    emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                    enc.cmpq_ir(VALUE_UNDEFINED as i32, Gpr::Rsi);
+                    let lhs_is_misc = enc.jbe_rel32();
+                    enc.cmpq_ir(VALUE_UNDEFINED as i32, Gpr::Rdx);
+                    let rhs_is_misc = enc.jbe_rel32();
+                    let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                    pending_slows.push(PendingSlow {
+                        site: lhs_bad,
+                        pc,
+                        reason: SlowExitReason::LhsNotInt32,
+                    });
+                    let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                    pending_slows.push(PendingSlow {
+                        site: rhs_bad,
+                        pc,
+                        reason: SlowExitReason::RhsNotInt32,
+                    });
+                    enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
+                    let done_int = enc.jmp_rel32();
+
+                    let misc_cmp = enc.len();
+                    enc.patch_rel32(lhs_is_misc, misc_cmp)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    enc.patch_rel32(rhs_is_misc, misc_cmp)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    enc.cmpq_rr(Gpr::Rdx, Gpr::Rsi);
+
+                    let done_cmp = enc.len();
+                    enc.patch_rel32(done_int, done_cmp)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    enc.setcc_r(cond, Gpr::Rax);
+                } else {
+                    emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                    emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                    let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                    pending_slows.push(PendingSlow {
+                        site: lhs_bad,
+                        pc,
+                        reason: SlowExitReason::LhsNotInt32,
+                    });
+                    let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                    pending_slows.push(PendingSlow {
+                        site: rhs_bad,
+                        pc,
+                        reason: SlowExitReason::RhsNotInt32,
+                    });
+                    enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
+                    enc.setcc_r(cond, Gpr::Rax);
+                }
                 enc.movzbl_rr(Gpr::Rax, Gpr::Rax);
                 enc.addl_ir(VALUE_FALSE as i32, Gpr::Rax);
                 enc.decq_r(Gpr::R13);
@@ -1702,6 +1906,27 @@ fn compile_validated_block(
                     target_bc,
                 });
             }
+            "op_jeq_null" | "op_jundefined_or_null" | "op_jneq_null" | "op_jnundefined_or_null" => {
+                let val_reg = expect_source(inst, 0, locals, arg_limit, block.constants().len())?;
+                let target_bc = resolve_target(inst, lookup)?;
+                let jump_on_nullish =
+                    matches!(opcode.name, "op_jeq_null" | "op_jundefined_or_null");
+
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                emit_load_vreg(&mut enc, val_reg, Gpr::Rax)?;
+                enc.decq_r(Gpr::R13);
+                enc.andq_ir(!(UNDEFINED_TAG as i32), Gpr::Rax);
+                enc.cmpq_ir(VALUE_NULL as i32, Gpr::Rax);
+                let taken = if jump_on_nullish {
+                    enc.je_rel32()
+                } else {
+                    enc.jne_rel32()
+                };
+                pending_jumps.push(PendingJump {
+                    site: taken,
+                    target_bc,
+                });
+            }
             "op_jtrue" | "op_jfalse" => {
                 let cond_reg = expect_source(inst, 0, locals, arg_limit, block.constants().len())?;
                 let target_bc = resolve_target(inst, lookup)?;
@@ -1710,11 +1935,16 @@ fn compile_validated_block(
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
                 emit_load_vreg(&mut enc, cond_reg, Gpr::Rsi)?;
 
-                // Fast path for boxed booleans (VALUE_TRUE=7, VALUE_FALSE=6) and boxed Int32.
+                // Fast path for booleans (VALUE_TRUE=7, VALUE_FALSE=6), null/undefined (falsy),
+                // and boxed Int32.
                 enc.cmpq_ir(VALUE_TRUE as i32, Gpr::Rsi);
                 let is_true_1 = enc.je_rel32();
                 enc.cmpq_ir(VALUE_FALSE as i32, Gpr::Rsi);
                 let is_false_1 = enc.je_rel32();
+                enc.movq_rr(Gpr::Rsi, Gpr::Rax);
+                enc.andq_ir(!(UNDEFINED_TAG as i32), Gpr::Rax);
+                enc.cmpq_ir(VALUE_NULL as i32, Gpr::Rax);
+                let is_nullish = enc.je_rel32();
                 let not_int = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
                 pending_slows.push(PendingSlow {
                     site: not_int,
@@ -1726,6 +1956,8 @@ fn compile_validated_block(
 
                 let false_label = enc.len();
                 enc.patch_rel32(is_false_1, false_label)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                enc.patch_rel32(is_nullish, false_label)
                     .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 enc.decq_r(Gpr::R13);
                 let skip_true = if jump_on_true {
@@ -1762,13 +1994,15 @@ fn compile_validated_block(
                         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 }
             }
-            "op_jless" | "op_jlesseq" | "op_jgreater" | "op_jgreatereq" | "op_jnless"
-            | "op_jnlesseq" | "op_jngreater" | "op_jngreatereq" | "op_jeq" | "op_jneq"
-            | "op_jstricteq" | "op_jnstricteq" => {
+            "op_jbelow" | "op_jbeloweq" => {
                 let lhs = expect_source(inst, 0, locals, arg_limit, block.constants().len())?;
                 let rhs = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
                 let target_bc = resolve_target(inst, lookup)?;
-                let cond = fused_jump_condition(opcode.name);
+                let cond = if opcode.name == "op_jbelow" {
+                    Condition::Below
+                } else {
+                    Condition::BelowOrEqual
+                };
 
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
                 emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
@@ -1785,6 +2019,15 @@ fn compile_validated_block(
                     pc,
                     reason: SlowExitReason::RhsNotInt32,
                 });
+                enc.movl_rr(Gpr::Rsi, Gpr::Rcx);
+                enc.orl_rr(Gpr::Rdx, Gpr::Rcx);
+                enc.testl_rr(Gpr::Rcx, Gpr::Rcx);
+                let neg = enc.js_rel32();
+                pending_slows.push(PendingSlow {
+                    site: neg,
+                    pc,
+                    reason: SlowExitReason::Int32Overflow,
+                });
                 enc.decq_r(Gpr::R13);
                 enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
                 let taken = enc.jcc_rel32_cond(cond);
@@ -1792,6 +2035,168 @@ fn compile_validated_block(
                     site: taken,
                     target_bc,
                 });
+            }
+            "op_jless" | "op_jlesseq" | "op_jgreater" | "op_jgreatereq" | "op_jnless"
+            | "op_jnlesseq" | "op_jngreater" | "op_jngreatereq" | "op_jeq" | "op_jneq"
+            | "op_jstricteq" | "op_jnstricteq" => {
+                let lhs = expect_source(inst, 0, locals, arg_limit, block.constants().len())?;
+                let rhs = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let target_bc = resolve_target(inst, lookup)?;
+                let cond = fused_jump_condition(opcode.name);
+                let is_strict = matches!(opcode.name, "op_jstricteq" | "op_jnstricteq");
+                let is_loose_eq = matches!(opcode.name, "op_jeq" | "op_jneq");
+                let lhs_misc = const_misc_immediate(lhs, block.constants());
+                let rhs_misc = const_misc_immediate(rhs, block.constants());
+                let lhs_int = const_int32(lhs, block.constants());
+                let rhs_int = const_int32(rhs, block.constants());
+
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+
+                if is_strict && (lhs_misc.is_some() || rhs_misc.is_some()) {
+                    let (var, imm) = match (lhs_misc, rhs_misc) {
+                        (Some(imm), _) => (rhs, imm),
+                        (None, Some(imm)) => (lhs, imm),
+                        (None, None) => unreachable!(),
+                    };
+                    emit_load_vreg(&mut enc, var, Gpr::Rsi)?;
+                    enc.decq_r(Gpr::R13);
+                    enc.cmpq_ir(imm as i32, Gpr::Rsi);
+                    let taken = enc.jcc_rel32_cond(cond);
+                    pending_jumps.push(PendingJump {
+                        site: taken,
+                        target_bc,
+                    });
+                } else if is_loose_eq
+                    && (lhs_misc.is_some_and(is_nullish_bits)
+                        || rhs_misc.is_some_and(is_nullish_bits))
+                {
+                    let var = if lhs_misc.is_some_and(is_nullish_bits) {
+                        rhs
+                    } else {
+                        lhs
+                    };
+                    emit_load_vreg(&mut enc, var, Gpr::Rax)?;
+                    enc.decq_r(Gpr::R13);
+                    enc.andq_ir(!(UNDEFINED_TAG as i32), Gpr::Rax);
+                    enc.cmpq_ir(VALUE_NULL as i32, Gpr::Rax);
+                    let taken = enc.jcc_rel32_cond(cond);
+                    pending_jumps.push(PendingJump {
+                        site: taken,
+                        target_bc,
+                    });
+                } else if !is_strict && (lhs_int.is_some() || rhs_int.is_some()) {
+                    match (lhs_int, rhs_int) {
+                        (Some(lc), Some(rc)) => {
+                            enc.decq_r(Gpr::R13);
+                            if eval_int32_cond(cond, lc, rc) {
+                                let taken = enc.jmp_rel32();
+                                pending_jumps.push(PendingJump {
+                                    site: taken,
+                                    target_bc,
+                                });
+                            }
+                        }
+                        (None, Some(rc)) => {
+                            emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                            let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                            pending_slows.push(PendingSlow {
+                                site: lhs_bad,
+                                pc,
+                                reason: SlowExitReason::LhsNotInt32,
+                            });
+                            enc.decq_r(Gpr::R13);
+                            enc.cmpl_ir(rc, Gpr::Rsi);
+                            let taken = enc.jcc_rel32_cond(cond);
+                            pending_jumps.push(PendingJump {
+                                site: taken,
+                                target_bc,
+                            });
+                        }
+                        (Some(lc), None) => {
+                            emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                            let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                            pending_slows.push(PendingSlow {
+                                site: rhs_bad,
+                                pc,
+                                reason: SlowExitReason::RhsNotInt32,
+                            });
+                            enc.decq_r(Gpr::R13);
+                            enc.cmpl_ir(lc, Gpr::Rdx);
+                            let taken = enc.jcc_rel32_cond(swap_condition(cond));
+                            pending_jumps.push(PendingJump {
+                                site: taken,
+                                target_bc,
+                            });
+                        }
+                        (None, None) => unreachable!(),
+                    }
+                } else if is_strict {
+                    emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                    emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                    enc.cmpq_ir(VALUE_UNDEFINED as i32, Gpr::Rsi);
+                    let lhs_is_misc = enc.jbe_rel32();
+                    enc.cmpq_ir(VALUE_UNDEFINED as i32, Gpr::Rdx);
+                    let rhs_is_misc = enc.jbe_rel32();
+                    let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                    pending_slows.push(PendingSlow {
+                        site: lhs_bad,
+                        pc,
+                        reason: SlowExitReason::LhsNotInt32,
+                    });
+                    let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                    pending_slows.push(PendingSlow {
+                        site: rhs_bad,
+                        pc,
+                        reason: SlowExitReason::RhsNotInt32,
+                    });
+                    enc.decq_r(Gpr::R13);
+                    enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
+                    let taken_int = enc.jcc_rel32_cond(cond);
+                    pending_jumps.push(PendingJump {
+                        site: taken_int,
+                        target_bc,
+                    });
+                    let fallthrough = enc.jmp_rel32();
+
+                    let misc_cmp = enc.len();
+                    enc.patch_rel32(lhs_is_misc, misc_cmp)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    enc.patch_rel32(rhs_is_misc, misc_cmp)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    enc.decq_r(Gpr::R13);
+                    enc.cmpq_rr(Gpr::Rdx, Gpr::Rsi);
+                    let taken_misc = enc.jcc_rel32_cond(cond);
+                    pending_jumps.push(PendingJump {
+                        site: taken_misc,
+                        target_bc,
+                    });
+
+                    let after = enc.len();
+                    enc.patch_rel32(fallthrough, after)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                } else {
+                    emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                    emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                    let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                    pending_slows.push(PendingSlow {
+                        site: lhs_bad,
+                        pc,
+                        reason: SlowExitReason::LhsNotInt32,
+                    });
+                    let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                    pending_slows.push(PendingSlow {
+                        site: rhs_bad,
+                        pc,
+                        reason: SlowExitReason::RhsNotInt32,
+                    });
+                    enc.decq_r(Gpr::R13);
+                    enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
+                    let taken = enc.jcc_rel32_cond(cond);
+                    pending_jumps.push(PendingJump {
+                        site: taken,
+                        target_bc,
+                    });
+                }
             }
             "op_ret" => {
                 let src = expect_source(inst, 0, locals, arg_limit, block.constants().len())?;
@@ -2123,6 +2528,41 @@ fn const_int32(vreg: VirtualRegister, constants: &[RuntimeValue]) -> Option<i32>
         .get(index as usize)
         .and_then(RuntimeValue::as_scalar)
         .and_then(ValueBits::as_i32)
+}
+
+fn const_misc_immediate(vreg: VirtualRegister, constants: &[RuntimeValue]) -> Option<u64> {
+    let index = vreg.constant_index()?;
+    let raw = constants
+        .get(index as usize)
+        .and_then(RuntimeValue::as_scalar)?
+        .raw();
+    matches!(raw, VALUE_NULL | VALUE_FALSE | VALUE_TRUE | VALUE_UNDEFINED).then_some(raw)
+}
+
+fn is_nullish_bits(raw: u64) -> bool {
+    matches!(raw, VALUE_NULL | VALUE_UNDEFINED)
+}
+
+fn swap_condition(cond: Condition) -> Condition {
+    match cond {
+        Condition::Less => Condition::Greater,
+        Condition::LessOrEqual => Condition::GreaterOrEqual,
+        Condition::Greater => Condition::Less,
+        Condition::GreaterOrEqual => Condition::LessOrEqual,
+        other => other,
+    }
+}
+
+fn eval_int32_cond(cond: Condition, lhs: i32, rhs: i32) -> bool {
+    match cond {
+        Condition::Less => lhs < rhs,
+        Condition::LessOrEqual => lhs <= rhs,
+        Condition::Greater => lhs > rhs,
+        Condition::GreaterOrEqual => lhs >= rhs,
+        Condition::Equal => lhs == rhs,
+        Condition::NotEqual => lhs != rhs,
+        _ => unreachable!(),
+    }
 }
 
 fn validate_binary_profile(
