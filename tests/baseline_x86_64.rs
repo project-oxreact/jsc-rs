@@ -1590,10 +1590,42 @@ fn sse2_number_extraction_and_purified_boxing_encodings_match_gnu_as() {
         asm.push_str(&format!("divsd {}, {}\n", dst.name(), src.name()));
         enc.ucomisd_rr(src, dst);
         asm.push_str(&format!("ucomisd {}, {}\n", dst.name(), src.name()));
+        enc.xorpd_rr(src, dst);
+        asm.push_str(&format!("xorpd {}, {}\n", dst.name(), src.name()));
+    }
+
+    for (cond, mnem) in [
+        (jsc_rs::baseline::x86_64::Condition::Above, "seta"),
+        (jsc_rs::baseline::x86_64::Condition::AboveOrEqual, "setae"),
+        (jsc_rs::baseline::x86_64::Condition::Parity, "setp"),
+        (jsc_rs::baseline::x86_64::Condition::NotParity, "setnp"),
+    ] {
+        for (gpr, name8) in [
+            (Gpr::Rax, "al"),
+            (Gpr::Rcx, "cl"),
+            (Gpr::Rsi, "sil"),
+            (Gpr::R10, "r10b"),
+        ] {
+            enc.setcc_r(cond, gpr);
+            asm.push_str(&format!("{mnem} {name8}\n"));
+        }
     }
 
     let expected = assemble_x86_64_intel(&asm);
     assert_eq!(enc.bytes(), expected.as_slice());
+
+    let mut branch_enc = X86_64Encoder::new();
+    let ja = branch_enc.ja_rel32();
+    let jae = branch_enc.jae_rel32();
+    let jp = branch_enc.jp_rel32();
+    let jnp = branch_enc.jnp_rel32();
+    let end_branches = branch_enc.len();
+    for site in [ja, jae, jp, jnp] {
+        branch_enc.patch_rel32(site, end_branches).expect("patch");
+    }
+    let branch_disasm = disassemble_x86_64(branch_enc.bytes());
+    let branch_texts: Vec<&str> = branch_disasm.iter().map(|i| i.text.as_str()).collect();
+    assert_eq!(branch_texts, ["ja 0x18", "jae 0x18", "jp 0x18", "jnp 0x18"]);
 
     // Verify macro helpers (`extract_number_to_xmm` + `box_number_purified`) disassemble cleanly
     // with `jp` NaN purification and `testq` number-tag guard.

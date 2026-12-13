@@ -99,6 +99,7 @@ const OP_GROUP5_EV: u8 = 0xff;
 const OP2_CVTSI2SD_VSD_ED: u8 = 0x2a;
 const OP2_CVTTSD2SI_GD_WSD: u8 = 0x2c;
 const OP2_UCOMISD_VSD_WSD: u8 = 0x2e;
+const OP2_XORPD_VPD_WPD: u8 = 0x57;
 const OP2_ADDSD_VSD_WSD: u8 = 0x58;
 const OP2_MULSD_VSD_WSD: u8 = 0x59;
 const OP2_SUBSD_VSD_WSD: u8 = 0x5c;
@@ -143,12 +144,15 @@ const CONDITION_BELOW: u8 = 0x2; // X86Assembler::ConditionB
 pub enum Condition {
     Overflow = 0x0,
     Below = 0x2,
+    AboveOrEqual = 0x3,
     Equal = 0x4,
     NotEqual = 0x5,
     BelowOrEqual = 0x6,
+    Above = 0x7,
     Signed = 0x8,
     NotSigned = 0x9,
     Parity = 0xa,
+    NotParity = 0xb,
     Less = 0xc,
     GreaterOrEqual = 0xd,
     LessOrEqual = 0xe,
@@ -1153,6 +1157,16 @@ impl X86_64Encoder {
         self.jcc_rel32_cond(Condition::BelowOrEqual)
     }
 
+    /// Emit `ja rel32` (`0F 87 00 00 00 00`, unsigned above / ordered greater, `X86Assembler::ja`).
+    pub fn ja_rel32(&mut self) -> BranchSite {
+        self.jcc_rel32_cond(Condition::Above)
+    }
+
+    /// Emit `jae rel32` (`0F 83 00 00 00 00`, unsigned above-or-equal / ordered >=, `X86Assembler::jae`).
+    pub fn jae_rel32(&mut self) -> BranchSite {
+        self.jcc_rel32_cond(Condition::AboveOrEqual)
+    }
+
     /// Emit `jo rel32` (`0F 80 00 00 00 00`) with placeholder displacement `0` (`X86Assembler::jo`).
     pub fn jo_rel32(&mut self) -> BranchSite {
         self.jcc_rel32(CONDITION_OVERFLOW, BranchKind::JoRel32)
@@ -1161,6 +1175,16 @@ impl X86_64Encoder {
     /// Emit `jp rel32` (`0F 8A 00 00 00 00`, parity / unordered NaN branch, `X86Assembler::jp`).
     pub fn jp_rel32(&mut self) -> BranchSite {
         self.jcc_rel32_cond(Condition::Parity)
+    }
+
+    /// Emit `jnp rel32` (`0F 8B 00 00 00 00`, not-parity / ordered branch, `X86Assembler::jnp`).
+    pub fn jnp_rel32(&mut self) -> BranchSite {
+        self.jcc_rel32_cond(Condition::NotParity)
+    }
+
+    /// Emit `xorpd dst, src` (`66 0F 57 /r`, `X86Assembler::xorpd_rr`).
+    pub fn xorpd_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, false, OP2_XORPD_VPD_WPD, dst.code(), src.code());
     }
 
     /// Emit `movq dst_xmm, src_gpr` (`66 REX.W 0F 6E /r`, `X86Assembler::movq_rr(RegisterID, XMMRegisterID)`).
