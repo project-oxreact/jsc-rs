@@ -2059,6 +2059,127 @@ mod tests {
     }
 
     #[test]
+    fn scientific_carry_with_significant_digits() {
+        assert_eq!(
+            format_number(
+                9.999,
+                options_with(|options| {
+                    options.notation = Some(Notation::Scientific);
+                    options.minimum_significant_digits = Some(3);
+                    options.maximum_significant_digits = Some(3);
+                })
+            ),
+            "1.00E1"
+        );
+        assert_eq!(
+            format_number(
+                9_999.0,
+                options_with(|options| {
+                    options.notation = Some(Notation::Engineering);
+                    options.minimum_significant_digits = Some(3);
+                    options.maximum_significant_digits = Some(3);
+                })
+            ),
+            "10.0E3"
+        );
+        assert_eq!(
+            format_number(
+                9_999.0,
+                options_with(|options| {
+                    options.minimum_significant_digits = Some(3);
+                    options.maximum_significant_digits = Some(3);
+                })
+            ),
+            "10,000"
+        );
+    }
+
+    #[test]
+    fn notation_thresholds_and_special_values() {
+        let scientific = options_with(|options| options.notation = Some(Notation::Scientific));
+        assert_eq!(format_number(1000.0, scientific.clone()), "1E3");
+        assert_eq!(format_number(1e-7, scientific), "1E-7");
+        assert_eq!(
+            format_number(
+                -0.0001,
+                options_with(|options| options.maximum_fraction_digits = Some(2))
+            ),
+            "-0"
+        );
+        assert_eq!(
+            format_number(
+                f64::INFINITY,
+                options_with(|options| options.style = Some(Style::Percent))
+            ),
+            "\u{221e}%"
+        );
+        let resolved = NumberFormat::new(options_with(|options| {
+            options.minimum_significant_digits = Some(2);
+            options.maximum_significant_digits = Some(6);
+        }))
+        .unwrap()
+        .resolved()
+        .clone();
+        assert_eq!(resolved.minimum_significant_digits, 2);
+        assert_eq!(resolved.maximum_significant_digits, 6);
+        assert_eq!(resolved.rounding_type, RoundingType::SignificantDigits);
+    }
+
+    #[test]
+    fn bounded_option_value_matrix_keeps_parts_consistent() {
+        let values = [
+            0.0,
+            -0.0,
+            1.25,
+            -1234.5,
+            1e-7,
+            1e21,
+            f64::NAN,
+            f64::INFINITY,
+        ];
+        let notations = [
+            Notation::Standard,
+            Notation::Scientific,
+            Notation::Engineering,
+        ];
+        let styles = [Style::Decimal, Style::Percent];
+        let signs = [
+            SignDisplay::Auto,
+            SignDisplay::Always,
+            SignDisplay::ExceptZero,
+            SignDisplay::Negative,
+        ];
+        let mut checked = 0;
+        for value in values {
+            for notation in notations {
+                for style in styles {
+                    for sign_display in signs {
+                        let options = options_with(|options| {
+                            options.notation = Some(notation);
+                            options.style = Some(style);
+                            options.sign_display = Some(sign_display);
+                        });
+                        let format = NumberFormat::new(options).unwrap();
+                        let text = format.format(NumberInput::Number(value)).unwrap();
+                        let joined: String = format
+                            .format_to_parts(NumberInput::Number(value))
+                            .unwrap()
+                            .into_iter()
+                            .map(|part| part.value)
+                            .collect();
+                        assert_eq!(text, joined, "{value} {notation:?} {style:?}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            checked,
+            values.len() * notations.len() * styles.len() * signs.len()
+        );
+    }
+
+    #[test]
     fn malformed_inputs_are_rejected() {
         for text in ["", "-", "12x", "1.5", "+1"] {
             assert!(matches!(
