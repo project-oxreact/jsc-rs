@@ -84,7 +84,7 @@ fn the_funcref_corpus_prints_what_the_native_shell_printed() {
         assert_eq!(got, want, "output line {}", index + 1);
     }
     assert_eq!(out.len(), expected.len());
-    assert!(expected.len() > 120, "{} lines", expected.len());
+    assert!(expected.len() > 135, "{} lines", expected.len());
 }
 
 /// Programs over the funcref corpus modules and what the native shell printed for each.

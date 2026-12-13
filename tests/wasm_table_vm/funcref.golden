@@ -124,3 +124,16 @@ var e=E(); var t=FT(3); for (var i=0;i<3;i++) t.set(i,e.tab.get(i)); return [t.g
 var e=E(); var t=FT(2); t.set(0,e.seven); var g=t.get(0); t.set(0,null); return [g(),t.get(0)]; => [7,null]
 var e=E(); return typeof e.tab.get(0); => "function"
 var e=E(); return String(e.tab.get(0)).slice(0,8); => "function"
+var e=E(); return e.seven; => undefined
+var e=E(); return JSON.stringify(e.seven); => undefined
+var e=E(); return JSON.stringify(e.tab.get(2)); => undefined
+var e=E(); return JSON.stringify({a:e.seven,b:e.tab.get(2),c:1}); => "{\"c\":1}"
+var e=E(); return JSON.stringify([e.inc,e.tab.get(2),null]); => "[null,null,null]"
+var e=E(); return JSON.stringify({a:[e.tab.get(1)],b:{c:e.seven}},null,2); => "{\n  \"a\": [\n    null\n  ],\n  \"b\": {}\n}"
+var e=E(); return JSON.stringify(e.tab.get(0),null,2); => undefined
+var e=E(); return JSON.stringify({f:e.tab.get(0),g:1},["f","g"]); => "{\"g\":1}"
+var e=E(); return JSON.stringify(e); => "{\"tab\":{},\"tab2\":{}}"
+var e=E(); return JSON.stringify(e.tab); => "{}"
+return JSON.stringify(FT(1)); => "{}"
+var e=E(); var t=FT(1,e.seven); return JSON.stringify([t.get(0),{x:t.get(0)}]); => "[null,{}]"
+var e=E(); return typeof JSON.stringify(e.seven); => "undefined"

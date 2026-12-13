@@ -421,6 +421,12 @@ impl Realm {
         self.held_at(from, 0)?.ok_or(Error::Heap)
     }
 
+    /// Whether `cell` is an exported function of an instance, which is
+    /// callable, as the serializers of values must know.
+    pub(super) fn is_wasm_function_cell(&self, cell: Value) -> bool {
+        !self.wasm.is_empty() && matches!(self.wasm.get(cell), Some(Slot::Function(_)))
+    }
+
     /// The hidden object that keeps the function objects of an instance, a
     /// property for each index of the function index space, made when first
     /// needed. A function object that a script holds is found here again, so

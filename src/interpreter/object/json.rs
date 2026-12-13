@@ -280,6 +280,7 @@ impl super::Runtime<'_> {
                 return Err(super::proxy::unsupported());
             }
             cell if realm.callbacks.borrow().contains_key(&cell)
+                || realm.is_wasm_function_cell(cell)
                 || realm.symbol_id(cell).is_some() =>
             {
                 Node::Undefined

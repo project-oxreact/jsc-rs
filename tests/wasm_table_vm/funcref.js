@@ -158,3 +158,16 @@ t('var e=E(); var t=FT(3); for (var i=0;i<3;i++) t.set(i,e.tab.get(i)); return [
 t('var e=E(); var t=FT(2); t.set(0,e.seven); var g=t.get(0); t.set(0,null); return [g(),t.get(0)];',function(){ var e=E(); var t=FT(2); t.set(0,e.seven); var g=t.get(0); t.set(0,null); return [g(),t.get(0)]; });
 t('var e=E(); return typeof e.tab.get(0);',function(){ var e=E(); return typeof e.tab.get(0); });
 t('var e=E(); return String(e.tab.get(0)).slice(0,8);',function(){ var e=E(); return String(e.tab.get(0)).slice(0,8); });
+t('var e=E(); return e.seven;',function(){ var e=E(); return e.seven; });
+t('var e=E(); return JSON.stringify(e.seven);',function(){ var e=E(); return JSON.stringify(e.seven); });
+t('var e=E(); return JSON.stringify(e.tab.get(2));',function(){ var e=E(); return JSON.stringify(e.tab.get(2)); });
+t('var e=E(); return JSON.stringify({a:e.seven,b:e.tab.get(2),c:1});',function(){ var e=E(); return JSON.stringify({a:e.seven,b:e.tab.get(2),c:1}); });
+t('var e=E(); return JSON.stringify([e.inc,e.tab.get(2),null]);',function(){ var e=E(); return JSON.stringify([e.inc,e.tab.get(2),null]); });
+t('var e=E(); return JSON.stringify({a:[e.tab.get(1)],b:{c:e.seven}},null,2);',function(){ var e=E(); return JSON.stringify({a:[e.tab.get(1)],b:{c:e.seven}},null,2); });
+t('var e=E(); return JSON.stringify(e.tab.get(0),null,2);',function(){ var e=E(); return JSON.stringify(e.tab.get(0),null,2); });
+t('var e=E(); return JSON.stringify({f:e.tab.get(0),g:1},["f","g"]);',function(){ var e=E(); return JSON.stringify({f:e.tab.get(0),g:1},["f","g"]); });
+t('var e=E(); return JSON.stringify(e);',function(){ var e=E(); return JSON.stringify(e); });
+t('var e=E(); return JSON.stringify(e.tab);',function(){ var e=E(); return JSON.stringify(e.tab); });
+t('return JSON.stringify(FT(1));',function(){ return JSON.stringify(FT(1)); });
+t('var e=E(); var t=FT(1,e.seven); return JSON.stringify([t.get(0),{x:t.get(0)}]);',function(){ var e=E(); var t=FT(1,e.seven); return JSON.stringify([t.get(0),{x:t.get(0)}]); });
+t('var e=E(); return typeof JSON.stringify(e.seven);',function(){ var e=E(); return typeof JSON.stringify(e.seven); });
