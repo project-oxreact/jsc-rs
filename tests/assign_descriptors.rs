@@ -295,6 +295,57 @@ t('assign-number-identity', function () {
     let r = Object.assign(7, {});
     return [r !== 7, r == 7, r === r, Object.assign(7, {}) === r].join('|');
 });
+t('assign-symbol-target', function () {
+    let s = Symbol('s');
+    let r = Object.assign(s, {x: 1});
+    return [typeof r, r instanceof Symbol, Object.getPrototypeOf(r) === Symbol.prototype,
+        r.valueOf() === s, r.x, keys(r), desc(r, 'x')].join('|');
+});
+t('assign-symbol-target-symbol-key', function () {
+    let s = Symbol('s'), k = Symbol('k'), src = {};
+    src[k] = 2;
+    let r = Object.assign(s, src);
+    let syms = Object.getOwnPropertySymbols(r);
+    return [r[k], syms.length, syms[0] === k, desc(r, k), keys(r)].join('|');
+});
+t('assign-symbol-target-empty', function () {
+    let s = Symbol('s');
+    let r = Object.assign(s);
+    return [r.valueOf() === s, Object.keys(r).join(','), Object.getOwnPropertySymbols(r).length,
+        Reflect.ownKeys(r).length].join('|');
+});
+t('assign-symbol-target-identity', function () {
+    let s = Symbol('s');
+    let r = Object.assign(s, {});
+    return [r !== s, r == s, r === r, Object.assign(s, {}) === r].join('|');
+});
+t('assign-symbol-target-getter', function () {
+    let s = Symbol('s'), log = [], src = {get a(){ log.push('a'); return 1 }};
+    let r = Object.assign(s, src);
+    return [r.a, log.join('+')].join('|');
+});
+t('assign-symbol-target-multi-source', function () {
+    let s = Symbol('s');
+    let r = Object.assign(s, null, undefined, 5, true, 'ab');
+    return [r.valueOf() === s, r[0], r[1], keys(r)].join('|');
+});
+t('assign-symbol-target-getter-throw', function () {
+    let s = Symbol('s');
+    try { Object.assign(s, {get b(){ throw new RangeError('x') }}); return 'no'; }
+    catch (e) { return [e.name, e.message].join(':'); }
+});
+t('assign-symbol-target-readonly', function () {
+    let s = Symbol('s');
+    Object.defineProperty(Symbol.prototype, 'ro', {value: 1, writable: false, configurable: true});
+    try { Object.assign(s, {ro: 2}); return 'no'; }
+    catch (e) { return [e.name, e.message].join('|'); }
+    finally { delete Symbol.prototype.ro; }
+});
+t('assign-symbol-target-hidden', function () {
+    let s = Symbol('s');
+    let r = Object.assign(s, {a: 1});
+    return [Reflect.ownKeys(r).length, Object.getOwnPropertySymbols(r).length, JSON.stringify(r)].join('|');
+});
 t('assign-string-target', function () {
     let r = Object.assign('ab', {x: 1});
     return [typeof r, r instanceof String, Object.getPrototypeOf(r) === String.prototype, r.valueOf(), r.x,
@@ -400,6 +451,15 @@ const EXPECTED: &[&str] = &[
     "assign-number-mutation:ok:1||3|a,c|a",
     "assign-number-typed-source:ok:7|8|5|0,1",
     "assign-number-identity:ok:true|true|true|false",
+    "assign-symbol-target:ok:object|true|true|true|1|x|1,true,true,true",
+    "assign-symbol-target-symbol-key:ok:2|1|true|2,true,true,true|sym:k",
+    "assign-symbol-target-empty:ok:true||0|0",
+    "assign-symbol-target-identity:ok:true|true|true|false",
+    "assign-symbol-target-getter:ok:1|a",
+    "assign-symbol-target-multi-source:ok:true|a|b|0,1",
+    "assign-symbol-target-getter-throw:ok:RangeError:x",
+    "assign-symbol-target-readonly:ok:TypeError|Attempted to assign to readonly property.",
+    "assign-symbol-target-hidden:ok:1|0|{\"a\":1}",
     "assign-string-target:ok:object|true|true|ab|1|0,1,length,x|0,1,x|a,false,true,false|2,false,false,false",
     "assign-string-empty:ok:|0|length|true",
     "assign-string-index-readonly:ok:TypeError|Attempted to assign to readonly property.",

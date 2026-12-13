@@ -9,16 +9,16 @@
 //! The behaviour follows `objectConstructorAssign` in the pinned
 //! `Source/JavaScriptCore/runtime/ObjectConstructor.cpp`, but no WebKit text is
 //! copied, so only the repository BSD-3-Clause license applies. Number,
-//! Boolean and String primitive targets use the existing wrapper objects;
-//! other primitive targets remain unsupported.
+//! Boolean, String and Symbol primitive targets use the existing wrapper
+//! objects; BigInt and other primitive targets remain unsupported.
 
 use super::*;
 
 impl Runtime<'_> {
     /// Validate the target before any source is processed and return it as the
-    /// write receiver. Nullish targets throw, Number, Boolean and String
-    /// primitives are boxed with the existing wrapper objects, and other
-    /// primitive or typed targets remain unsupported.
+    /// write receiver. Nullish targets throw, Number, Boolean, String and
+    /// Symbol primitives are boxed with the existing wrapper objects, and
+    /// other primitive or typed targets remain unsupported.
     pub(crate) fn object_assign_prepare(&self, target: &R, site: Site<'_>) -> Result<R, Error> {
         let R::Object(object) = target else {
             match target {
@@ -32,6 +32,7 @@ impl Runtime<'_> {
                     return self.box_primitive(*word);
                 }
                 R::String(_) | R::Rope(_) => return self.box_string(target, site.offset),
+                R::Symbol(symbol) => return symbol.to_wrapper(),
                 _ => return Err(self.unsupported(site)),
             }
         };

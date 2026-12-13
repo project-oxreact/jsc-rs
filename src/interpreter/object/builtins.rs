@@ -17,12 +17,12 @@
 //!
 //! # Limits
 //!
-//! Object.assign boxes Number, Boolean and String primitive targets into the
-//! existing wrapper objects, but cannot box other primitive targets and cannot
-//! write a typed-array target. Typed-array sources contribute their virtual
-//! indices and any ordinary own properties the script added. String subjects
-//! expose indexed properties and length. Prototype objects lack general
-//! methods.
+//! Object.assign boxes Number, Boolean, String and Symbol primitive targets
+//! into the existing wrapper objects, but cannot box other primitive targets
+//! and cannot write a typed-array target. Typed-array sources contribute their
+//! virtual indices and any ordinary own properties the script added. String
+//! subjects expose indexed properties and length. Prototype objects lack
+//! general methods.
 
 use super::{ObjectRef, Realm};
 use crate::interpreter::{Error, PrototypeKind, RuntimeValue as R, Word};
@@ -778,10 +778,13 @@ impl Runtime<'_> {
     }
 
     fn assign(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
-        let target = args.first().unwrap_or(&UNDEFINED);
+        let mut target = args.first().unwrap_or(&UNDEFINED).clone();
         let message = "Object.assign requires that input parameter not be null or undefined";
-        let R::Object(object) = target else {
-            if is_nullish(target) {
+        if let R::Symbol(symbol) = &target {
+            target = symbol.to_wrapper()?;
+        }
+        let R::Object(object) = &target else {
+            if is_nullish(&target) {
                 return Err(self.throw("TypeError", message, site));
             }
             // The result would be a wrapper object around the primitive.
@@ -812,7 +815,7 @@ impl Runtime<'_> {
                 R::RegExp { .. } => return Err(self.unsupported(site)),
             }
         }
-        Ok(target.clone())
+        Ok(target)
     }
 
     fn assign_string(
