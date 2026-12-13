@@ -122,6 +122,7 @@ mod tests {
             kind: FunctionKind::default(),
             function_info: None,
             derived_this: None,
+            async_result_then: None,
             global_eval: None,
             shell_eval: None,
             module_plan: None,

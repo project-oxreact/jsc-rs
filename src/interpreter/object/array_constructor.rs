@@ -183,35 +183,47 @@ impl Runtime<'_> {
         Err(self.throw_type_error("Species construction did not get a valid constructor", site))
     }
 
+    pub(crate) fn array_factory_constructor(&self, receiver: &R) -> Result<bool, Error> {
+        let R::Object(o) = receiver else {
+            return Ok(false);
+        };
+        // A foreign Array must allocate in the constructor's realm. Keep
+        // this factory check independent of the species fast paths.
+        if o.is_array_constructor() {
+            return Ok(o.identity() != self.realm.prototypes()?.array_constructor);
+        }
+        Ok(self.custom_array_constructor(receiver)?
+            || matches!(
+                o.collection_function(),
+                Some((_, CollectionFunction::Symbol(SymbolMethod::Create)))
+            )
+            || matches!(o.host_constructor(), Some(HostConstructor::Wasm(f)) if f.is_constructor())
+            || matches!(
+                o.host_constructor(),
+                Some(
+                    HostConstructor::Iterator
+                        | HostConstructor::ArrayBuffer
+                        | HostConstructor::DataView
+                        | HostConstructor::TypedArray(_)
+                        | HostConstructor::BigInt
+                        | HostConstructor::Function
+                        | HostConstructor::GeneratorFunction
+                        | HostConstructor::Proxy
+                )
+            ))
+    }
+
     pub(crate) fn custom_array_constructor(&self, receiver: &R) -> Result<bool, Error> {
         if let R::Object(o) = receiver {
-            // Only the current realm's intrinsic Array can use the direct
-            // allocation path. A foreign Array must allocate in its own realm.
-            if o.is_array_constructor() {
-                return Ok(o.identity() != self.realm.prototypes()?.array_constructor);
-            }
             if o.bound_constructor()
                 || o.callback_info().is_some_and(|info| info.constructible)
                 || o.is_promise_constructor()
                 || o.is_boxing_constructor()
-                || o.host_constructor() == Some(HostConstructor::BigInt)
-                || matches!(
-                    o.collection_function(),
-                    Some((_, CollectionFunction::Symbol(SymbolMethod::Create)))
-                )
-                || matches!(o.host_constructor(), Some(HostConstructor::Wasm(f)) if f.is_constructor())
                 || matches!(
                     o.host_constructor(),
                     Some(
                         HostConstructor::Error(_)
                             | HostConstructor::Date
-                            | HostConstructor::Iterator
-                            | HostConstructor::ArrayBuffer
-                            | HostConstructor::DataView
-                            | HostConstructor::TypedArray(_)
-                            | HostConstructor::Function
-                            | HostConstructor::GeneratorFunction
-                            | HostConstructor::Proxy
                             | HostConstructor::Object
                             | HostConstructor::RegExp
                             | HostConstructor::Collection(_)

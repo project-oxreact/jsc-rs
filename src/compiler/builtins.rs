@@ -111,6 +111,7 @@ pub(super) enum Host {
     ArraySpreadLimit,
     ArrayFromPrepare,
     ArrayFromLimit,
+    ArrayFromTypedIndex,
     Prototype(PrototypeKind),
     ObjectValue,
     DerivedObject,
@@ -1718,7 +1719,23 @@ impl Builtin {
                 return runtime.array_from_rest(first, argument(args, 1), self.offset);
             }
             Host::CustomArrayConstructor => {
-                Word::from_bool(runtime.custom_array_constructor(first)?)
+                Word::from_bool(runtime.array_factory_constructor(first)?)
+            }
+            Host::ArrayFromTypedIndex => {
+                let RuntimeValue::Object(target) = first else {
+                    return Err(Error::Heap);
+                };
+                let Some(length) = target.typed_array_length() else {
+                    return Ok(Word::FALSE.into());
+                };
+                let index = argument(args, 1)
+                    .as_scalar()
+                    .and_then(Word::get_u32)
+                    .ok_or(Error::Heap)?;
+                if u64::from(index) >= length {
+                    return Err(runtime.throw_type_error(&format!("Attempting to store out-of-bounds property on a typed array at index: {index}"),site));
+                }
+                Word::TRUE
             }
             Host::ArrayFromIteratorError => return Err(runtime.array_from_iterator_error(site)),
             Host::ArrayFromPrepare => {

@@ -35,6 +35,13 @@ fn compile_frame(method: BuiltinFrame) -> Result<Block<Builtin>> {
     compiler.strict = true;
     compiler.emit("op_enter", &[])?;
     let (value, parameters) = compiler.intrinsic(method)?;
+    // Array.fromAsync always returns an object. Its constructor may have
+    // produced a proxy, so run Get(result, "then") as an ordinary VM read.
+    let async_result_then = if method == BuiltinFrame::Array(interpreter::ArrayBuiltin::FromAsync) {
+        Some(compiler.iterator_member(value, "then")?)
+    } else {
+        None
+    };
     compiler.emit("op_ret", &[Register(value)])?;
     // Async builtins get a realm-owned promise and suspend on the same
     // stack as script async functions. Their function objects stay native.
@@ -47,7 +54,9 @@ fn compile_frame(method: BuiltinFrame) -> Result<Block<Builtin>> {
     } else {
         FunctionKind::Callable
     };
-    compiler.finish(parameters, kind)
+    let mut block = compiler.finish(parameters, kind)?;
+    block.async_result_then = async_result_then;
+    Ok(block)
 }
 
 impl Compiler<'_> {

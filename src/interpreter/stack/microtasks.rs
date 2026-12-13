@@ -264,6 +264,18 @@ impl Tasks {
         self.finish(result);
     }
 
+    /// Array.fromAsync has already performed the observable Get(then).
+    /// Continue at the existing getter completion without an extra job.
+    pub(super) fn finish_collection(&mut self, target: R, object: R, then: R) {
+        self.after.push(After::Return(target.clone()));
+        self.after.push(After::Getter {
+            target,
+            object,
+            original: None,
+        });
+        self.finish(Ok(then));
+    }
+
     fn finish(&mut self, result: Outcome) {
         self.next = Some(Step::Complete(result));
     }

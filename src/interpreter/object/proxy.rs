@@ -98,6 +98,17 @@ impl ObjectRef {
         self.access(key, R::Object(self.clone()), None, false, false)
     }
 
+    // CreateDataPropertyOrThrow defines all three attributes, even on
+    // an existing key. Skip both the set trap and receiver descriptor query.
+    pub(super) fn proxy_create_data_property(
+        &self,
+        key: PropertyKey,
+        value: R,
+    ) -> Result<(), Error> {
+        self.define_write(self.key_value(key)?, value, None, true)
+            .map(drop)
+    }
+
     pub(super) fn proxy_set(&self, key: PropertyKey, value: R, strict: bool) -> Result<(), Error> {
         self.access(key, R::Object(self.clone()), Some(value), strict, false)
             .map(drop)

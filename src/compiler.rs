@@ -727,6 +727,7 @@ impl<'a> Compiler<'a> {
             kind,
             function_info: None,
             derived_this: self.derived_this,
+            async_result_then: None,
             calls: self.calls,
             eval_sites: self.eval_sites,
             global_eval: self.global_eval,

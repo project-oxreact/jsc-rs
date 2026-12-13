@@ -246,6 +246,7 @@ fn native_async_module_graphs() {
         EARLY,
         FAILED_CYCLE,
         ASYNC_LOOP,
+        ASYNC_COLLECTION,
         SUBCLASS,
     ]
     .into_iter()
@@ -382,4 +383,52 @@ fn async_loop_waits_for_generator_cleanup_before_importers_run() {
     let (state, log) = run(ASYNC_LOOP);
     assert_eq!(log, "closed\nsum 5\nready 5");
     assert_eq!(export(state, "total"), "5");
+}
+
+const ASYNC_COLLECTION: Files = &[
+    (
+        "main",
+        "import {values,closed} from './collect';
+        export const answer=values.join(':');print(answer,closed)",
+    ),
+    (
+        "collect",
+        "import {stream,read} from './source';
+        try {await Array.fromAsync(stream(), async x=>{if(x===2)throw 7;return x})}
+        catch(e){print('caught',e,read())}
+        export const values=await Array.fromAsync(stream(),async (x,i)=>{await 0;gc();return x+i});
+        export const closed=read()",
+    ),
+    (
+        "source",
+        "let n=0;export function read(){return n}
+        export async function* stream(){try{yield 1;yield 2;yield 3}
+            finally{await 0;gc();print('close',++n)}}",
+    ),
+];
+
+#[test]
+fn async_collection_settles_before_importer() {
+    let (state, log) = run(ASYNC_COLLECTION);
+    assert_eq!(log, "close 1\ncaught 7 1\nclose 2\n1:3:5 2");
+    assert_eq!(export(state, "answer"), "1:3:5");
+}
+
+#[test]
+fn async_collection_preserves_pending_and_rejected_module_states() {
+    let (state, log) = run(&[(
+        "main",
+        "await Array.fromAsync([1],()=>new Promise(()=>{}));print('unexpected')",
+    )]);
+    assert!(matches!(state, Evaluation::Pending));
+    assert!(log.is_empty());
+    let (state, log) = run(&[(
+        "main",
+        "await Array.fromAsync([Promise.reject(51)]);print('unexpected')",
+    )]);
+    let Evaluation::Rejected(e) = state else {
+        panic!("{state:?}")
+    };
+    assert_eq!(e.to_number(), 51.);
+    assert!(log.is_empty());
 }

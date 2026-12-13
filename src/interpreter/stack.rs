@@ -163,6 +163,9 @@ pub(crate) struct Block<B> {
     pub function_info: Option<FunctionInfo>,
     /// Local shared by the derived constructor and arrows that can call super.
     pub derived_this: Option<i32>,
+    /// A collecting builtin can read its object's then method in bytecode
+    /// so proxy traps run before the activation releases its registers.
+    pub async_result_then: Option<i32>,
     pub handlers: Vec<Handler>,
     pub environments: Vec<Vec<i32>>,
     pub calls: HashMap<usize, (i32, Callee<B>)>,
@@ -1285,11 +1288,14 @@ fn execute_script_inner<B: ScriptHost>(
                 active.dst = Destination::Register(dst);
                 // Drop only the dynamic call link. The reaction owns the frame
                 // index and its registers stay charged until reclaimed.
-                let parent = active.parent.ok_or(Error::Heap)?;
+                // Builtins entered directly as jobs have no lexical parent.
+                let parent = active.parent;
                 stack.retired_words += active.words();
                 // Direct calls can bypass creation of a function object.
                 // Suspension still turns the lexical link into a capture.
-                stack.capture(parent);
+                if let Some(parent) = parent {
+                    stack.capture(parent);
+                }
                 let id = stack.live.pop().ok_or(Error::Heap)?;
                 stack.tasks.await_value(&realm, id, value, promise)?;
             }
@@ -1434,8 +1440,17 @@ fn execute_script_inner<B: ScriptHost>(
                 };
                 if active.job_callback {
                     let promise = active.async_promise.take();
+                    let then = block
+                        .async_result_then
+                        .map(|slot| active.frame().0.read(slot))
+                        .transpose()?;
                     stack.pop(&mut available);
-                    stack.tasks.finish_callback(promise, result);
+                    match (promise, result, then) {
+                        (Some(target), Ok(object), Some(then)) if target != object => {
+                            stack.tasks.finish_collection(target, object, then);
+                        }
+                        (promise, result, _) => stack.tasks.finish_callback(promise, result),
+                    }
                     continue;
                 }
                 stack.pop(&mut available);

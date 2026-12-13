@@ -94,3 +94,115 @@ fn pinned_array_from_async() {
         assert_eq!(run(&body), "ok", "{suffix}");
     }
 }
+
+const COMPLETION: &[(&str, &str)] = &[
+    (
+        "Promise.resolve([1,2]).then(Array.fromAsync).then(a=>print(a.join()))",
+        "1,2",
+    ),
+    (
+        "let reads=0;function C(){return new Proxy({}, {get(t,k,r){print(k,++reads);gc();return function(done){print(this===out);done(91)}}})}
+let out;function D(){return out=new C()}
+Array.fromAsync.call(D,[]).then(v=>print(v,reads));print('sync')",
+        "sync\nthen 1\ntrue\n91 1",
+    ),
+    (
+        "let n=0,closes=0,src={[Symbol.asyncIterator](){return this},
+next(){return {done:n++>0,value:1}},get return(){print('get');return function(){print('close',this===src,arguments.length,++closes);return Promise.reject(42)}}};
+async function run(){
+function C(){return Object.freeze({})}
+try{await Array.fromAsync.call(C,src)}catch(e){print(e.name,closes)}
+n=0;try{await Array.fromAsync(src,()=>Promise.reject('mapping'))}catch(e){print(e,closes)}
+}
+run()",
+        "get\nclose true 0 1\nTypeError 1\nget\nclose true 0 2\nmapping 2",
+    ),
+    (
+        "async function go(){
+let it={[Symbol.iterator](){return this},next(){return {value:Promise.reject('original')}},return(){print('close');throw 'cleanup'}};
+try{await Array.fromAsync(it)}catch(e){print(e)}
+for(let next of [()=>Promise.reject(1),()=>({get done(){throw 2}}),()=>({get value(){throw 3}})])
+try{await Array.fromAsync({[Symbol.asyncIterator](){return this},next,get return(){print('bad')}})}catch(e){print(e)}
+let src={get 0(){throw 4},length:1,get return(){print('bad')}};try{await Array.fromAsync(src)}catch(e){print(e)}
+}
+go()",
+        "close\noriginal\n1\n2\n3\n4",
+    ),
+    (
+        "function C(){return new Proxy({}, {defineProperty(t,k,d){gc();print('define',k,d.value,d.enumerable,d.writable,d.configurable);Object.defineProperty(t,k,d);return true},set(t,k,v){print('set',k,v);t[k]=v;return true}})}
+Array.fromAsync.call(C,[11]).then(v=>print(v[0]),e=>print(e.name,e.message))",
+        "define 0 11 true true true\nset length 1\n11",
+    ),
+    (
+        "function C(){return new Proxy({}, {defineProperty(){throw 3}})}
+async function* it(){try{yield 1;yield 2}finally{gc();await 1;print('closed')}}
+async function run(){try{await Array.fromAsync.call(C,it())}catch(e){print(e)}
+try{await Array.fromAsync.call(Uint8Array,it())}catch(e){print(e.name)}
+let storage;
+function D(n){return storage=new Uint8Array(n)}
+try{await Array.fromAsync.call(D,{length:1,0:{valueOf(){print('convert');return 258}}})}catch(e){print(e.name,storage[0])}}
+run()",
+        "closed\n3\nclosed\nTypeError\nconvert\nTypeError 2",
+    ),
+    (
+        "let resolve,gate=new Promise(ok=>resolve=ok),n=0;
+let src={[Symbol.asyncIterator](){return this},next(){return {value:1,done:n++>0}},
+return(){print('close');return gate}};
+Array.fromAsync(src,()=>{throw 5}).catch(e=>print('caught',e));
+drainMicrotasks();gc();print('release');resolve({});drainMicrotasks();
+function C(){return {then(resolve){gc();print('adopt',this[0],this.length);resolve(77)}}}
+Array.fromAsync.call(C,[4]).then(v=>print(v))",
+        "close\nrelease\ncaught 5\nadopt 4 1\n77",
+    ),
+    (
+        "let g=createGlobalObject(),release,gate=new Promise(r=>release=r),out;
+class Dest extends g.Array {constructor(){super();out=this}}
+let p=g.Array.fromAsync.call(Dest,[{x:3}, {x:5}],async (v,i)=>{gc();if(i===1)await gate;return v});
+drainMicrotasks();gc();print(p instanceof g.Promise,out.length,out[0].x);
+release();p.then(a=>print(a===out,a instanceof Dest,a instanceof g.Array,a.length,a[1].x))",
+        "true 1 3\ntrue true true 2 5",
+    ),
+];
+
+#[test]
+fn abrupt_completion_and_adoption() {
+    check(COMPLETION, false);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn live_abrupt_completion_and_adoption() {
+    check(COMPLETION, true);
+}
+
+#[test]
+fn suspended_collection_shares_limits() {
+    use jsc_rs::interpreter::Error;
+    let source = "Array.fromAsync({length:32},async (_,i)=>{await 0;print(i);return i});42";
+    let code = super::compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    let run = |budget| {
+        let mut calls = 0;
+        let result = code.execute_value_with_output(budget, |_| calls += 1);
+        (calls, result)
+    };
+    let (count, err) = run(600);
+    assert!((1..32).contains(&count), "{count}");
+    let Err(Error::BudgetExceeded(at)) = err else {
+        panic!("{err:?}")
+    };
+    let (again, err) = run(600);
+    assert_eq!(count, again);
+    assert!(matches!(err,Err(Error::BudgetExceeded(offset)) if offset==at));
+    let (count, result) = run(30_000);
+    assert_eq!((count, result.unwrap().to_number()), (32, 42.0));
+    let oversized = super::compile(
+        &"Array.fromAsync({length:1048577})"
+            .encode_utf16()
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert!(matches!(
+        oversized.execute_value(500),
+        Err(Error::StringLimit)
+    ));
+}

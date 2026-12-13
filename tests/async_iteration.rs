@@ -93,28 +93,26 @@ fn live_async_iterator_prototype() {
 #[test]
 #[ignore = "requires bounded NATIVE_JSC, WEBKIT_SOURCE and WEBKIT_RELEASE"]
 fn pinned_async_dispose() {
-    let root = PathBuf::from(env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
-        .join("JSTests/stress");
     for suffix in ["", "-return-argument", "-return-null"] {
-        let file = format!("asynciterator-prototype-symbol-async-dispose{suffix}.js");
-        let source = std::fs::read_to_string(root.join(&file)).unwrap();
+        let file = format!("asynciterator-prototype-symbol-async-dispose{suffix}");
+        let source = pinned(&file);
         let reference = native(&source);
-        // The last block uses a separate grammar proposal. Compare every
-        // disposal case here and run the original file in the native shell.
+        // Run the original in JSC. In Rust, express the one await-using
+        // declaration as its explicit disposal call until syntax lands.
         let script = if suffix == "-return-null" {
-            let (script, syntax) = source
-                .split_once("// await using with")
-                .expect("pinned boundary");
-            assert!(syntax.contains("await using x = iter"));
-            script
+            assert_eq!(source.matches("await using x = iter;").count(), 1);
+            source.replace(
+                "await using x = iter;",
+                "await iter[Symbol.asyncDispose]();",
+            )
         } else {
-            &source
+            source
         };
-        assert_eq!(run(script), reference, "{file}");
+        assert_eq!(run(&script), reference, "{file}");
     }
 }
 
-const SYNC: &[(&str,&str)] = &[
+const SYNC: &[(&str, &str)] = &[
     (
         "let source={[Symbol.iterator](){return this},
 get next(){print('lookup');return function(v){gc();print('next',arguments.length,v);return {value:Promise.resolve(1)}}},

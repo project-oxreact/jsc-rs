@@ -640,7 +640,7 @@ impl ObjectRef {
     ) -> Result<(), Error> {
         if self.is_proxy() {
             if direct {
-                return Err(proxy::unsupported());
+                return self.proxy_create_data_property(key, value);
             }
             return self.proxy_set(key, value, strict);
         }
