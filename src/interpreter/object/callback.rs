@@ -52,6 +52,19 @@ impl ObjectRef {
             || self.is_wasm_function()
     }
 
+    /// Whether the object is callable in this model, including native functions
+    /// represented only by an object-space callback.
+    pub(crate) fn is_callable(&self) -> Result<bool, Error> {
+        if self.is_callback() {
+            return Ok(true);
+        }
+        self.0
+            .realm
+            .space
+            .is_callable(self.0.id)
+            .map_err(|_| Error::Heap)
+    }
+
     pub(in crate::interpreter) fn collection_function(
         &self,
     ) -> Option<(CollectionKind, CollectionFunction)> {

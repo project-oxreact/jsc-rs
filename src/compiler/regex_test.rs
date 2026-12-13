@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
+//
+// Original jsc-rs code is BSD 3-Clause (see LICENSE). The `RegExp.prototype.test`
+// dispatch order and errors are adapted from WebKit at revision
+// 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+//
+//   Source/JavaScriptCore/runtime/RegExpPrototype.cpp
+//
+// That file is available under the GNU Lesser General Public License, version 2
+// or later. See COPYING.LIB in this repository.
+//
+// Copyright (C) 1999-2000 Harri Porten (porten@kde.org)
+// Copyright (C) 2003-2024 Apple Inc. All rights reserved.
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License as published by the Free Software Foundation; either
+// version 2 of the License, or (at your option) any later version.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+//! Lower `RegExp.prototype.test` into the observable `RegExpExec` sequence.
+//!
+//! The receiver must be an object, the argument is converted to a string, then
+//! `exec` is read. A callable `exec` runs with the receiver and string; its
+//! result must be null or an object. A non-callable `exec` falls back to the
+//! built-in matcher, which requires a real RegExp receiver.
+
+use super::*;
+
+impl Compiler<'_> {
+    pub(super) fn regexp_test(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
+        let receiver = inputs[0];
+        let undefined = self.constant(RuntimeValue::Scalar(super::Word::UNDEFINED))?;
+        let argument = inputs.get(1).copied().unwrap_or(undefined);
+
+        self.emit_call(
+            Callee::Host(Host::RegExpTestReceiver),
+            &[receiver],
+            call,
+            false,
+        )?;
+        let input = self.emit_call(
+            Callee::Host(Host::RegExpTestInput),
+            &[argument],
+            call,
+            false,
+        )?;
+
+        let key = self.constant(RuntimeValue::text("exec"))?;
+        let exec = self.get_member((receiver, key))?;
+        let callable = self.emit_call(Callee::Host(Host::IsCallable), &[exec], call, false)?;
+
+        let result = self.local()?;
+        let builtin = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(callable)], builtin)?;
+
+        let matched = self.emit_call_with_receiver(
+            Callee::Register(exec),
+            &[input],
+            call,
+            false,
+            Some(receiver),
+        )?;
+        let value = self.emit_call(
+            Callee::Host(Host::RegExpTestResult),
+            &[matched],
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(builtin)?;
+        let value = self.emit_call(
+            Callee::Host(Host::RegExpTestBuiltin),
+            &[receiver, input],
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+}

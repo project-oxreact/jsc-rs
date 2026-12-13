@@ -85,6 +85,7 @@ mod object_spread;
 mod private;
 mod properties;
 mod regex_literal;
+mod regex_test;
 mod shell;
 mod spread;
 mod switch;

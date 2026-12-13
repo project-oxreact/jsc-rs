@@ -345,7 +345,7 @@ impl Runtime<'_> {
         self.realm.create_regex(&source, flags, site.offset)
     }
 
-    fn regexp_string(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
+    pub(crate) fn regexp_string(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
         if value.is_symbol() {
             return Err(super::symbol_string_error());
         }

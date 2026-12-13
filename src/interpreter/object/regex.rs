@@ -418,6 +418,21 @@ impl ObjectRef {
         self.0.realm.regexes.get(self.0.id).is_some()
     }
 
+    /// Whether `RegExp.prototype` appears on this object's prototype chain.
+    /// It is the home of the virtual `test` method for non-branded receivers.
+    pub(crate) fn inherits_regexp_prototype(&self) -> Result<bool, Error> {
+        let realm = &self.0.realm;
+        let regexp = realm.prototypes()?.regexp;
+        let mut current = Some(self.0.id);
+        while let Some(id) = current {
+            if id == regexp {
+                return Ok(true);
+            }
+            current = realm.space.get_prototype_of(id).map_err(|_| Error::Heap)?;
+        }
+        Ok(false)
+    }
+
     pub(crate) fn regex_search(&self, input: &[u16], offset: usize) -> Result<R, Error> {
         let Some(regex) = self.0.realm.regexes.get(self.0.id) else {
             return Err(unsupported(offset));

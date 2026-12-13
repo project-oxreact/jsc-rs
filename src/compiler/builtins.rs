@@ -108,6 +108,12 @@ pub(super) enum Host {
     ProxyRevocable,
     RegExpConstructor,
     RegExpValue,
+    /// Steps used by the bytecode lowering of `RegExp.prototype.test`.
+    RegExpTestReceiver,
+    RegExpTestInput,
+    RegExpTestResult,
+    RegExpTestBuiltin,
+    IsCallable,
     Date(Date),
     ArrayBuffer,
     IsView,
@@ -1330,6 +1336,63 @@ impl Builtin {
             }
             Host::ProxyRevocable => return runtime.revocable_proxy(args, site),
             Host::ProxyConstructor => return runtime.construct_proxy(args, self.construct, site),
+            Host::RegExpTestReceiver => {
+                let RuntimeValue::Object(object) = first else {
+                    return Err(runtime.throw_type_error(
+                        "RegExp.prototype.test requires that |this| be an Object",
+                        site,
+                    ));
+                };
+                if !object.is_regexp() && !object.inherits_regexp_prototype()? {
+                    return Err(regex_receiver_error(&runtime, site));
+                }
+                Word::UNDEFINED
+            }
+            Host::RegExpTestInput => {
+                let text = runtime.regexp_string(first, site)?;
+                let input = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+                return Ok(RuntimeValue::String(input.into_owned().into()));
+            }
+            Host::RegExpTestResult => {
+                if first.as_scalar().is_some_and(Word::is_null) {
+                    Word::FALSE
+                } else if matches!(first, RuntimeValue::Object(_)) {
+                    Word::TRUE
+                } else {
+                    return Err(runtime.throw_type_error(
+                        "The result of RegExp exec must be null or an object",
+                        site,
+                    ));
+                }
+            }
+            Host::RegExpTestBuiltin => {
+                let RuntimeValue::Object(object) = first else {
+                    return Err(runtime.throw_type_error(
+                        "Builtin RegExp exec can only be called on a RegExp object",
+                        site,
+                    ));
+                };
+                if !object.is_regexp() {
+                    return Err(runtime.throw_type_error(
+                        "Builtin RegExp exec can only be called on a RegExp object",
+                        site,
+                    ));
+                }
+                let RuntimeValue::String(input) = argument(args, 1) else {
+                    return Err(runtime.throw_type_error(
+                        "Builtin RegExp exec can only be called on a RegExp object",
+                        site,
+                    ));
+                };
+                return RuntimeValue::Object(object.clone()).regex_test(input, self.offset);
+            }
+            Host::IsCallable => {
+                let callable = match first {
+                    RuntimeValue::Object(object) => object.is_callable()?,
+                    _ => false,
+                };
+                Word::from_bool(callable)
+            }
             Host::RegExpConstructor => {
                 return runtime.construct_regex(args, self.construct, site);
             }
