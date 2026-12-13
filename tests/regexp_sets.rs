@@ -47,8 +47,16 @@ fn compare(source: &str) {
 fn pinned(name: &str) {
     let root = PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"));
     eprintln!("checking {name}");
-    let script =
+    let mut script =
         std::fs::read_to_string(root.join("JSTests/stress").join(format!("{name}.js"))).unwrap();
+    if name == "regexp-vflag-property-of-strings" {
+        // The fixture's diagnostic helpers assign implicit globals.
+        // Predeclare them in both shells for the static compiler.
+        assert!(
+            script.contains("firstEntry = true;") && script.contains("groupStr = objectToString")
+        );
+        script.insert_str(0, "var firstEntry,groupStr;\n");
+    }
     compare(
         &script
             .replace("i < 1e4", "i < 4")
@@ -183,4 +191,32 @@ fn native_string_members() {
     ] {
         pinned(name)
     }
+}
+
+const EMOJI: &str = r#"
+const family="👨‍👩‍👧‍👦", wave="👋🏽";
+let r=/\p{RGI_Emoji}/dgv,s="a"+family+wave+"!";
+let a=r.exec(s),b=r.exec(s);
+print(a[0]===family,a.indices[0].join(','),b[0]===wave,r.lastIndex);
+print(/^\p{Basic_Emoji}$/v.test("❤️"),/^\p{Emoji_Keycap_Sequence}$/v.test("1️⃣"));
+print(/^\p{RGI_Emoji_Flag_Sequence}$/v.test("🇺🇳"),/^\p{RGI_Emoji_Modifier_Sequence}$/v.test(wave));
+print(/^\p{RGI_Emoji_ZWJ_Sequence}$/v.test(family),/^\p{RGI_Emoji_Tag_Sequence}$/v.test("🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}"));
+print(/^[\p{RGI_Emoji}--\p{Basic_Emoji}]$/v.test(wave),/^[\p{RGI_Emoji}&&\p{ASCII}]$/v.test("a"));
+print(/(?<=\p{RGI_Emoji})x/v.exec(wave+'x').index);
+for(let [p,f] of [['\\P{RGI_Emoji}','v'],['\\p{Basic_Emoji}','u'],['[^\\p{Emoji_Keycap_Sequence}]','v']])try{new RegExp(p,f)}catch(e){print(e.name,e.message)}
+"#;
+
+#[test]
+fn emoji_properties() {
+    assert_eq!(
+        run(EMOJI),
+        "true 1,12 true 16\ntrue true\ntrue true\ntrue true\ntrue false\n4\nSyntaxError Invalid regular expression: negated class set may contain strings\nSyntaxError Invalid regular expression: invalid property expression\nSyntaxError Invalid regular expression: negated class set may contain strings"
+    );
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn native_properties_of_strings() {
+    compare(EMOJI);
+    pinned("regexp-vflag-property-of-strings");
 }

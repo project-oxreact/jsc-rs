@@ -112,6 +112,7 @@
 //! OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //! ```
 
+mod emoji;
 mod fold;
 mod sets;
 

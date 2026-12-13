@@ -236,6 +236,38 @@ impl Parser<'_> {
             .is_some_and(|ch| b"dDsSwWpP".contains(&ch))
     }
 
+    // Only lone property names may refer to sequences. Test the exact
+    // spelling before resolving ordinary binary/category/script properties.
+    fn emoji_property(&mut self, inverted: bool) -> Result<Option<Set>> {
+        let suffix = &self.pattern[self.index..];
+        let Some(end) = suffix.iter().position(|&ch| ch == u16::from(b'}')) else {
+            return Ok(None);
+        };
+        let matches = |name: &str| name.encode_utf16().eq(suffix[..end].iter().copied());
+        let all = matches("RGI_Emoji");
+        if !all && !emoji::PROPERTIES.iter().any(|p| matches(p.name)) {
+            return Ok(None);
+        }
+        if inverted {
+            return Err(CompileError::NegatedClassSetMayContainStrings);
+        }
+        self.index += end + 1;
+        let mut set = if all || matches("Basic_Emoji") {
+            self.point_set(emoji::BASIC, false)?
+        } else {
+            Set::default()
+        };
+        for property in emoji::PROPERTIES {
+            if all || matches(property.name) {
+                self.charge_set(property.words.len())?;
+                for word in property.words.split(|&c| c == 0).filter(|w| !w.is_empty()) {
+                    set.add_member(word.to_vec());
+                }
+            }
+        }
+        Ok(Some(set))
+    }
+
     pub(super) fn set_escape(&mut self) -> Result<Set> {
         let code = self.consume() as u8;
         let ranges = match code.to_ascii_lowercase() {
@@ -245,6 +277,9 @@ impl Parser<'_> {
             b'p' => {
                 if !self.eat(b'{') {
                     return Err(CompileError::InvalidUnicodePropertyExpression);
+                }
+                if let Some(set) = self.emoji_property(code == b'P')? {
+                    return Ok(set);
                 }
                 match self.parse_unicode_property_expression()? {
                     Resolution::Ranges(ranges) => ranges,
@@ -306,6 +341,9 @@ impl Parser<'_> {
                 frame.push(set, self)?;
                 continue;
             }
+            if self.peek() == Some(u16::from(b'-')) && self.index + 1 == self.pattern.len() {
+                return Err(CompileError::CharacterClassUnmatched);
+            }
             if self.doubled(b'&') || self.doubled(b'-') {
                 let c = self.consume();
                 self.index += 1;
@@ -331,6 +369,9 @@ impl Parser<'_> {
                 self.index += 1;
                 if self.eat(b'q') {
                     let term = self.string_disjunction()?;
+                    if self.peek() == Some(u16::from(b'-')) && !self.doubled(b'-') {
+                        return Err(BadOp);
+                    }
                     frame.push(term, self)?;
                     continue;
                 }
