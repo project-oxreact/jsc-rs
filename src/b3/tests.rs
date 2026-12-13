@@ -1235,3 +1235,142 @@ fn shift_rotate_folds_mask_the_count() {
         "Identity(const) is not a Const payload"
     );
 }
+
+// ---- Integer equality and signed/unsigned comparisons through the SSA layer ----
+
+use super::value::COMPARE_OPCODES;
+
+#[test]
+fn compare_opcodes_validate_and_return_bool() {
+    let mut proc = Procedure::new();
+    let a = proc.add_const32(Origin::bytecode(100), -1);
+    let b = proc.add_const32(Origin::bytecode(101), 1);
+    for op in COMPARE_OPCODES {
+        let id = proc.add_compare(op, Origin::bytecode(102), a, b).unwrap();
+        let v = proc.value(id);
+        assert_eq!(v.ty(), Type::Int32, "{op:?} result is Int32 bool");
+        assert!(v.returns_bool(), "{op:?} returnsBool()");
+        assert_eq!(v.num_children(), 2);
+        assert!(!v.exits_sideways());
+        assert_eq!(v.origin().bytecode_index(), Some(102));
+    }
+    // Int64 operands work and still return Int32.
+    let a64 = proc.add_const64(Origin::NONE, -1);
+    let b64 = proc.add_const64(Origin::NONE, 1);
+    let id = proc
+        .add_compare(Opcode::LessThan, Origin::NONE, a64, b64)
+        .unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Int32);
+    // Mismatched types rejected.
+    assert!(matches!(
+        proc.add_compare(Opcode::Equal, Origin::NONE, a, b64),
+        Err(ValueError::BadType {
+            opcode: Opcode::Equal,
+            ..
+        })
+    ));
+    // Float operands rejected (this port's comparisons are integer-only).
+    let f = proc.add_const_float(Origin::NONE, 1.0);
+    assert!(matches!(
+        proc.add_compare(Opcode::Above, Origin::NONE, f, f),
+        Err(ValueError::BadType {
+            opcode: Opcode::Above,
+            ..
+        })
+    ));
+    // But two Int32 floats-typed doubles are also rejected.
+    let d = proc.add_const_double(Origin::NONE, 1.0);
+    assert!(matches!(
+        proc.add_compare(Opcode::LessThan, Origin::NONE, d, d),
+        Err(ValueError::BadType {
+            opcode: Opcode::LessThan,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn compare_folds_match_signed_and_unsigned_semantics() {
+    let mut proc = Procedure::new();
+    // (a, b) edge pairs covering signed and unsigned corners.
+    let pairs: [(i32, i32); 6] = [
+        (i32::MIN, i32::MAX),
+        (-1, 1),
+        (0, -1),
+        (i32::MAX, i32::MIN),
+        (5, 5),
+        (0, 0),
+    ];
+    for (a, b) in pairs {
+        let ca = proc.add_const32(Origin::NONE, a);
+        let cb = proc.add_const32(Origin::NONE, b);
+        for op in COMPARE_OPCODES {
+            let id = proc.add_compare(op, Origin::NONE, ca, cb).unwrap();
+            let (ua, ub) = (a as u32, b as u32);
+            let expected = match op {
+                Opcode::Equal => a == b,
+                Opcode::NotEqual => a != b,
+                Opcode::LessThan => a < b,
+                Opcode::GreaterThan => a > b,
+                Opcode::LessEqual => a <= b,
+                Opcode::GreaterEqual => a >= b,
+                Opcode::Above => ua > ub,
+                Opcode::Below => ua < ub,
+                Opcode::AboveEqual => ua >= ub,
+                Opcode::BelowEqual => ua <= ub,
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                proc.fold_binary(id),
+                Some(Folded::I32(expected as i32)),
+                "{op:?}({a}, {b})"
+            );
+        }
+    }
+    // Int64 boundary shortcuts: MAX < x is false even for non-constant other,
+    // MIN > x is false, MIN <= x and MAX >= x are true.
+    let cmax = proc.add_const64(Origin::NONE, i64::MAX);
+    let cmin = proc.add_const64(Origin::NONE, i64::MIN);
+    let arg = proc.add_argument_reg(Origin::NONE, Reg::gpr(1).unwrap());
+    let id = proc
+        .add_compare(Opcode::LessThan, Origin::NONE, cmax, arg)
+        .unwrap();
+    assert_eq!(proc.fold_binary(id), Some(Folded::I32(0)));
+    let id = proc
+        .add_compare(Opcode::GreaterThan, Origin::NONE, cmin, arg)
+        .unwrap();
+    assert_eq!(proc.fold_binary(id), Some(Folded::I32(0)));
+    let id = proc
+        .add_compare(Opcode::LessEqual, Origin::NONE, cmin, arg)
+        .unwrap();
+    assert_eq!(proc.fold_binary(id), Some(Folded::I32(1)));
+    let id = proc
+        .add_compare(Opcode::GreaterEqual, Origin::NONE, cmax, arg)
+        .unwrap();
+    assert_eq!(proc.fold_binary(id), Some(Folded::I32(1)));
+    // Unsigned: -1 (UINT64_MAX) is below nothing, 0 below nothing; both are
+    // above-equal / below-equal everything.
+    let cm1 = proc.add_const64(Origin::NONE, -1);
+    let zero = proc.add_const64(Origin::NONE, 0);
+    let id = proc
+        .add_compare(Opcode::Below, Origin::NONE, cm1, zero)
+        .unwrap();
+    assert_eq!(proc.fold_binary(id), Some(Folded::I32(0)));
+    let id = proc
+        .add_compare(Opcode::AboveEqual, Origin::NONE, cm1, zero)
+        .unwrap();
+    assert_eq!(proc.fold_binary(id), Some(Folded::I32(1)));
+    let id = proc
+        .add_compare(Opcode::Below, Origin::NONE, zero, cm1)
+        .unwrap();
+    assert_eq!(proc.fold_binary(id), Some(Folded::I32(1)));
+    let id = proc
+        .add_compare(Opcode::BelowEqual, Origin::NONE, zero, zero)
+        .unwrap();
+    assert_eq!(proc.fold_binary(id), Some(Folded::I32(1)));
+    // Ordinary pair with a non-constant other: no fold.
+    let id = proc
+        .add_compare(Opcode::Equal, Origin::NONE, cmax, arg)
+        .unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+}

@@ -285,6 +285,20 @@ impl Procedure {
         self.add_binary(opcode, false, origin, value, count)
     }
 
+    /// A comparison opcode (Equal .. BelowEqual): two same-typed operands,
+    /// result is Int32 bool. Like the pinned `Value(Kind, Origin, left,
+    /// right)` constructor with `typeFor` returning Int32.
+    pub fn add_compare(
+        &mut self,
+        opcode: Opcode,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        debug_assert!(super::value::COMPARE_OPCODES.contains(&opcode));
+        self.add_binary(opcode, false, origin, left, right)
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -420,6 +434,111 @@ impl Procedure {
                 // Identity(x) folds to whatever x folds to (the pinned
                 // Value::foldIdentity).
                 self.fold_binary(value.child(0))
+            }
+            // Comparisons fold to a bool constant (Int32 0/1) through the
+            // landed Const32/Const64 comparison folds, including the pinned
+            // boundary shortcuts for Int32/Int64 and the unsigned Above/
+            // Below family (which compare the bit patterns).
+            Opcode::Equal
+            | Opcode::NotEqual
+            | Opcode::LessThan
+            | Opcode::GreaterThan
+            | Opcode::LessEqual
+            | Opcode::GreaterEqual
+            | Opcode::Above
+            | Opcode::Below
+            | Opcode::AboveEqual
+            | Opcode::BelowEqual => {
+                let (left, right) = (value.child(0), value.child(1));
+                let lv = self.value(left);
+                let rv = self.value(right);
+                // The pinned boundary shortcuts fire before the operand
+                // check, so a boundary constant folds even against a
+                // non-constant other operand.
+                let boundary = |r: Option<bool>| r.map(|b| Folded::I32(b as i32));
+                let left_ty = match lv.payload() {
+                    Payload::Const32(_) => Type::Int32,
+                    Payload::Const64(_) => Type::Int64,
+                    _ => value.ty(),
+                };
+                match (lv.payload(), rv.payload(), left_ty) {
+                    (Payload::Const64(a), _, Type::Int64) => {
+                        let x = Const64::new(a);
+                        let r = match value.opcode() {
+                            Opcode::LessThan => x.less_than(None),
+                            Opcode::GreaterThan => x.greater_than(None),
+                            Opcode::LessEqual => x.less_equal(None),
+                            Opcode::GreaterEqual => x.greater_equal(None),
+                            Opcode::Above => x.above(None),
+                            Opcode::Below => x.below(None),
+                            Opcode::AboveEqual => x.above_equal(None),
+                            Opcode::BelowEqual => x.below_equal(None),
+                            _ => None,
+                        };
+                        if let Some(f) = boundary(r) {
+                            return Some(f);
+                        }
+                        match rv.payload() {
+                            Payload::Const64(b) => {
+                                let y = Const64::new(b);
+                                let r = match value.opcode() {
+                                    Opcode::Equal => x.equal(Some(y)),
+                                    Opcode::NotEqual => x.not_equal(Some(y)),
+                                    Opcode::LessThan => x.less_than(Some(y)),
+                                    Opcode::GreaterThan => x.greater_than(Some(y)),
+                                    Opcode::LessEqual => x.less_equal(Some(y)),
+                                    Opcode::GreaterEqual => x.greater_equal(Some(y)),
+                                    Opcode::Above => x.above(Some(y)),
+                                    Opcode::Below => x.below(Some(y)),
+                                    Opcode::AboveEqual => x.above_equal(Some(y)),
+                                    Opcode::BelowEqual => x.below_equal(Some(y)),
+                                    _ => None,
+                                };
+                                r.map(|b| Folded::I32(b as i32))
+                            }
+                            _ => None,
+                        }
+                    }
+                    (Payload::Const32(a), _, Type::Int32) => {
+                        let _ = a;
+                        let x = Const32::new(a);
+                        let r = match value.opcode() {
+                            Opcode::LessThan => x.less_than(None),
+                            Opcode::GreaterThan => x.greater_than(None),
+                            Opcode::LessEqual => x.less_equal(None),
+                            Opcode::GreaterEqual => x.greater_equal(None),
+                            Opcode::Above => x.above(None),
+                            Opcode::Below => x.below(None),
+                            Opcode::AboveEqual => x.above_equal(None),
+                            Opcode::BelowEqual => x.below_equal(None),
+                            _ => None,
+                        };
+                        if let Some(f) = boundary(r) {
+                            return Some(f);
+                        }
+                        match rv.payload() {
+                            Payload::Const32(b) => {
+                                let y = Const32::new(b);
+                                let r = match value.opcode() {
+                                    Opcode::Equal => x.equal(Some(y)),
+                                    Opcode::NotEqual => x.not_equal(Some(y)),
+                                    Opcode::LessThan => x.less_than(Some(y)),
+                                    Opcode::GreaterThan => x.greater_than(Some(y)),
+                                    Opcode::LessEqual => x.less_equal(Some(y)),
+                                    Opcode::GreaterEqual => x.greater_equal(Some(y)),
+                                    Opcode::Above => x.above(Some(y)),
+                                    Opcode::Below => x.below(Some(y)),
+                                    Opcode::AboveEqual => x.above_equal(Some(y)),
+                                    Opcode::BelowEqual => x.below_equal(Some(y)),
+                                    _ => None,
+                                };
+                                r.map(|b| Folded::I32(b as i32))
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
             }
             // Checked arithmetic does not fold to a plain value here; see
             // fold_checked, which preserves the overflow exit.

@@ -92,6 +92,16 @@ pub enum Opcode {
     ZShr,
     RotR,
     RotL,
+    Equal,
+    NotEqual,
+    LessThan,
+    GreaterThan,
+    LessEqual,
+    GreaterEqual,
+    Above,
+    Below,
+    AboveEqual,
+    BelowEqual,
     Return,
 }
 
@@ -254,6 +264,24 @@ impl Value {
         )
     }
 
+    /// `Value::returnsBool()`: comparison opcodes always return bool
+    /// (Int32 0/1) in the pinned `Value::returnsBool`.
+    pub const fn returns_bool(&self) -> bool {
+        matches!(
+            self.kind.opcode(),
+            Opcode::Equal
+                | Opcode::NotEqual
+                | Opcode::LessThan
+                | Opcode::GreaterThan
+                | Opcode::LessEqual
+                | Opcode::GreaterEqual
+                | Opcode::Above
+                | Opcode::Below
+                | Opcode::AboveEqual
+                | Opcode::BelowEqual
+        )
+    }
+
     /// `Value::opcode()`.
     pub const fn opcode(&self) -> Opcode {
         self.kind.opcode()
@@ -396,6 +424,18 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul => num_args == 2,
         // Shifts and rotates are binary: value and (Int32) count.
         Opcode::Shl | Opcode::SShr | Opcode::ZShr | Opcode::RotR | Opcode::RotL => num_args == 2,
+        // Comparisons are binary and always return Int32 (bool) per
+        // Value::typeFor.
+        Opcode::Equal
+        | Opcode::NotEqual
+        | Opcode::LessThan
+        | Opcode::GreaterThan
+        | Opcode::LessEqual
+        | Opcode::GreaterEqual
+        | Opcode::Above
+        | Opcode::Below
+        | Opcode::AboveEqual
+        | Opcode::BelowEqual => num_args == 2,
         Opcode::Return => num_args <= 1,
     };
     if ok {
@@ -495,7 +535,46 @@ pub(crate) fn type_for(
             }
             first
         }
+        // Comparisons: `typeFor` returns Int32 for every comparison opcode.
+        // Operands must share a non-Void numeric type; signed vs unsigned is
+        // a property of the opcode (Above/Below/... are unsigned).
+        Opcode::Equal
+        | Opcode::NotEqual
+        | Opcode::LessThan
+        | Opcode::GreaterThan
+        | Opcode::LessEqual
+        | Opcode::GreaterEqual
+        | Opcode::Above
+        | Opcode::Below
+        | Opcode::AboveEqual
+        | Opcode::BelowEqual => {
+            let first = children[0].ty;
+            let second = children[1].ty;
+            // The integer comparisons in this port are Int-only (the pinned
+            // integer *Constant fold family lives on Const32/Const64).
+            if !first.is_int() || first != second {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "integer comparisons require two Int operands of the same type",
+                });
+            }
+            Type::Int32
+        }
         Opcode::Return => Type::Void,
     };
     Ok(ty)
 }
+
+/// All comparison opcodes in scope (signed and unsigned).
+pub const COMPARE_OPCODES: [Opcode; 10] = [
+    Opcode::Equal,
+    Opcode::NotEqual,
+    Opcode::LessThan,
+    Opcode::GreaterThan,
+    Opcode::LessEqual,
+    Opcode::GreaterEqual,
+    Opcode::Above,
+    Opcode::Below,
+    Opcode::AboveEqual,
+    Opcode::BelowEqual,
+];
