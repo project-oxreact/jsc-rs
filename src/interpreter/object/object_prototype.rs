@@ -500,6 +500,23 @@ impl Realm {
         value: &R,
         site: Site<'_>,
     ) -> Result<R, Error> {
+        // A tagged call's expression span ends at its closing backtick.
+        // There is no argument list to strip. Keep the exact UTF-16 source
+        // in the diagnostic, including any unpaired surrogates.
+        if site.text.last() == Some(&u16::from(b'`')) {
+            let mut message = Vec::new();
+            if let R::String(text) = value {
+                message.push(u16::from(b'"'));
+                message.extend_from_slice(text);
+                message.push(u16::from(b'"'));
+            } else {
+                message.extend(value.diagnostic_text().encode_utf16());
+            }
+            message.extend(" is not a function (near '...".encode_utf16());
+            message.extend_from_slice(site.text);
+            message.extend("...')".encode_utf16());
+            return self.exception("TypeError", R::String(message.into()));
+        }
         self.exception("TypeError", R::text(&call_error_message(site, value)))
     }
 }

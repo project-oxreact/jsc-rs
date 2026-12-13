@@ -46,6 +46,18 @@ fn check(cases: &[Case], live: bool) {
 
 const BASIC: &[Case] = &[
     (
+        r#"let t={toString(){throw 2}};try{t`x${String(1)}`}catch(e){print(e.message)}try{(null?.t)``}catch(e){print(e.message)}"#,
+        "Object is not a function (near '...t`x${String(1)}`...')\nundefined is not a function (near '...(null?.t)``...')",
+    ),
+    (
+        r#"let t=a=>a;let r=t`\u{}${1}\0${2}\9${3}\u{10000000}${4}\xG${5}\07`;print(JSON.stringify(r),JSON.stringify(r.raw))"#,
+        r#"[null,"\u0000",null,null,null,null] ["\\u{}","\\0","\\9","\\u{10000000}","\\xG","\\07"]"#,
+    ),
+    (
+        r#"function t(a){return function(){this.x=a[0]}}print(new t`abc`().x,eval`a`[0]);let f=a=>a;class A{x=f`x`;static m(){return f`x`}}let a=new A,b=new A;function g(x=f`x`){return x}print(a.x===b.x,a.x!==A.m(),g()===g(),g()!==b.x)"#,
+        "abc a\ntrue true true true",
+    ),
+    (
         r#"function tag(a,...v){print(JSON.stringify(a),JSON.stringify(a.raw),v.length,v[0]===o,v[1]===s)}let o={toString(){throw 42}},s=Symbol();tag`\x61${o}\n${s}`"#,
         r#"["a","\n",""] ["\\x61","\\n",""] 2 true true"#,
     ),
@@ -100,6 +112,19 @@ fn code_units_and_line_terminators() {
     expected.extend([0xd800, 0, 0xdfff]);
     expected.extend(units("\nA\nB\\\nC\u{2028}D\u{2029}"));
     assert_eq!(value.as_utf16().unwrap(), expected);
+}
+
+#[test]
+fn diagnostic_preserves_unpaired_surrogates() {
+    let mut source = units("let m;try{'");
+    source.extend([0xd800, 39, 96, 0xdc00, 96]);
+    source.extend(units("}catch(e){m=e.message}m"));
+    let text = compile(&source).unwrap().execute_value(4000).unwrap();
+    let mut expected = vec![34, 0xd800, 34];
+    expected.extend(units(" is not a function (near '..."));
+    expected.extend([39, 0xd800, 39, 96, 0xdc00, 96]);
+    expected.extend(units("...')"));
+    assert_eq!(text.as_utf16().unwrap(), expected);
 }
 
 #[test]
@@ -187,6 +212,7 @@ fn stress(name: &str) {
 #[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
 fn live_template_syntax_and_receivers() {
     for name in [
+        "lift-template-literal",
         "optional-chaining-parenthesized-tagged-template-nullish",
         "optional-chaining-parenthesized-tagged-template-this",
         "tagged-template-call-resolve",
@@ -286,6 +312,14 @@ fn live_pinned_site_identity() {
 }
 
 const RAW: &[Case] = &[
+    (
+        r#"Object.defineProperty(Boolean.prototype,'raw',{get(){'use strict';print(typeof this);return 'ab'}});print(String.raw(true,'!'));let p=new Proxy({toString(){return 'x'}},{get(t,k,r){print(String(k));return Reflect.get(t,k,r)}});print(String.raw({raw:[p]},Symbol()))"#,
+        "object\na!b\nSymbol(Symbol.toPrimitive)\ntoString\nx",
+    ),
+    (
+        r#"let f=new Proxy(String.raw,{apply(t,r,args){print(r.x,args[0].raw[0]);return Reflect.apply(t,r,args)}});let o={x:7,f};print(o.f`hi`);print(String.raw?.({raw:'ok'}),String['raw'](...[{raw:'ok'}]));delete String.raw;print(typeof String.raw)"#,
+        "7 hi\nhi\nok ok\nundefined",
+    ),
     (
         r#"let raw=String.raw,d=Object.getOwnPropertyDescriptor(String,'raw');print(raw.name,raw.length,d.value===raw,d.writable,d.enumerable,d.configurable);print(raw`\x61${3}\n${4}\u{z}`);let t={raw:'xy'};print(raw.call(null,t,1),raw.apply({},[t,2]),raw.bind({},t)(3),Reflect.apply(raw,null,[t,4]));String.raw=()=>7;print(String.raw(t),raw(t));try{new raw(t)}catch(e){print(e.name)}"#,
         "raw 1 true true false true\n\\x613\\n4\\u{z}\nx1y x2y x3y x4y\n7 xy\nTypeError",
