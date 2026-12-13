@@ -178,26 +178,6 @@ impl Runtime<'_> {
         self.realm.symbol_object()
     }
 
-    /// `Array.from` without a map function; the algorithm lives in
-    /// `object/array/from.rs`.
-    pub(crate) fn array_from(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
-        self.realm.array_from(args, site)
-    }
-
-    /// Validate and classify the callback form of `Array.from`.
-    pub(crate) fn array_from_prepare(
-        &self,
-        items: &R,
-        map_fn: &R,
-        site: Site<'_>,
-    ) -> Result<R, Error> {
-        self.realm.array_from_prepare(items, map_fn, site)
-    }
-
-    pub(crate) fn array_from_limit(&self, items: &R, index: &R) -> Result<R, Error> {
-        self.realm.array_from_limit(items, index)
-    }
-
     /// With a single numeric argument Array creates holes. Array.of
     /// always stores its arguments, even a single number.
     pub(crate) fn construct_array(&self, args: &[R], of: bool, offset: usize) -> Result<R, Error> {

@@ -419,10 +419,9 @@ impl Compiler<'_> {
             self.prepare_json_gap(&mut inputs, call)?;
         }
         if let Callee::Host(Host::ArrayFrom) = callee
-            && !inputs.is_empty()
             && !construct
         {
-            return self.array_from_callback(&inputs, call);
+            return self.array_from(&inputs, call);
         }
         if let Callee::Host(Host::MapGetOrInsertComputed) = callee {
             return self.map_get_or_insert_computed(&inputs, call);

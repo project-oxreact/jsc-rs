@@ -27,7 +27,8 @@ impl Compiler<'_> {
         )?;
         let zero = self.constant(Word::from_i32(0))?;
         let index = self.snapshot(zero)?;
-        let iterator = self.open_iterator(items, true)?;
+        let iterator =
+            self.open_sync_iterator(items, true, enumeration::Consumer::GroupBy(kind))?;
         let step = self.out.new_label();
         let done = self.out.new_label();
         self.out.bind(step)?;
@@ -42,6 +43,11 @@ impl Compiler<'_> {
             false,
             None,
         )?;
+        let key = if kind == GroupByKind::Object {
+            self.iterator_property_key(key, call)?
+        } else {
+            key
+        };
         self.emit_call(
             Callee::Host(Host::GroupByAdd(kind)),
             &[result, key, iterator.item],

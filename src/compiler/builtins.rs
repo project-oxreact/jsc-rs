@@ -91,7 +91,11 @@ pub(super) enum Host {
     IntrinsicDelegate,
     NeedsIteratorCursor,
     IteratorCursorMode,
-    GeneratorIterable,
+    ArrayFromIteratorError,
+    GroupByIteratorError(GroupByKind),
+    FromEntriesIteratorError,
+    IteratorKeyHooks,
+    ArrayFromLength,
     IteratorError(&'static str),
     ArraySpreadLimit,
     ArrayFromPrepare,
@@ -1129,10 +1133,8 @@ impl Builtin {
             offset: self.offset,
             text: source.get(self.call.0..self.call.1).unwrap_or_default(),
         };
-        if matches!(
-            self.host,
-            Host::String | Host::Number | Host::ArrayFromPrepare
-        ) && matches!(first, RuntimeValue::Object(o) if o.is_proxy())
+        if matches!(self.host, Host::String | Host::Number)
+            && matches!(first, RuntimeValue::Object(o) if o.is_proxy())
         {
             return Err(Error::Unsupported {
                 offset: self.offset,
@@ -1539,9 +1541,6 @@ impl Builtin {
                     self.offset,
                 );
             }
-            Host::GeneratorIterable => {
-                Word::from_bool(matches!(first,RuntimeValue::Object(o) if o.generator_iterable()?))
-            }
             Host::IteratorCursorMode => {
                 return runtime.iterator_cursor_mode(first, argument(args, 1));
             }
@@ -1558,12 +1557,19 @@ impl Builtin {
                     opcode: "array spread materialization limit",
                 });
             }
-            Host::ArrayFrom => return runtime.array_from(args, site),
-            Host::ArrayFromPrepare => {
-                return runtime.array_from_prepare(argument(args, 0), argument(args, 1), site);
+            Host::ArrayFrom => {
+                return Err(Error::Unsupported {
+                    offset: self.offset,
+                    opcode: "op_call",
+                });
             }
+            Host::ArrayFromIteratorError => return Err(runtime.array_from_iterator_error(site)),
+            Host::ArrayFromPrepare => {
+                return runtime.array_from_prepare(first, argument(args, 1), site);
+            }
+            Host::ArrayFromLength => return runtime.array_from_length(first),
             Host::ArrayFromLimit => {
-                return runtime.array_from_limit(argument(args, 0), argument(args, 1));
+                return runtime.array_from_limit(first, argument(args, 1), argument(args, 2));
             }
             Host::Prototype(kind) => return runtime.prototype_object(kind),
             Host::ObjectPrototype(method) => {
@@ -2239,6 +2245,13 @@ impl Builtin {
                     opcode: "op_call",
                 });
             }
+            Host::GroupByIteratorError(kind) => {
+                return Err(runtime.group_by_iterator_error(kind, site));
+            }
+            Host::FromEntriesIteratorError => {
+                return Err(runtime.from_entries_iterator_error(first, site));
+            }
+            Host::IteratorKeyHooks => Word::from_bool(runtime.iterator_key_hooks(first)?),
             Host::GroupByPrepare(kind) => {
                 return runtime.group_by_prepare(kind, argument(args, 0), argument(args, 1), site);
             }

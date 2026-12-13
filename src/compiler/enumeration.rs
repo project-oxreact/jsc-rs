@@ -15,11 +15,18 @@ pub(super) enum Kind {
     Async,
 }
 
+pub(super) enum Consumer {
+    Ordinary,
+    ArrayFrom(Label),
+    GroupBy(GroupByKind),
+    FromEntries,
+}
+
 pub(super) struct IteratorRegs {
     asynchronous: Option<asynchronous::AsyncIterator>,
     // undefined calls next, false advances a cursor, true also creates
     // an array entry pair after the indexed read completes.
-    cursor_mode: i32,
+    pub cursor_mode: i32,
     // An observable iterator needs closing even if next was optimized.
     pub script: i32,
     source: i32,
@@ -38,19 +45,10 @@ pub(super) struct KeyRegs {
 }
 
 impl Compiler<'_> {
-    pub(super) fn generator_iterable(&mut self, source: i32) -> Result<i32> {
-        self.emit_call(
-            Callee::Host(Host::GeneratorIterable),
-            &[source],
-            (0, 0),
-            false,
-        )
-    }
-
     // The script path stores the iterator and its cached next method
     // in the slots used by intrinsic iterators for state and cursor.
     pub(super) fn open_iterator(&mut self, source: i32, immediate: bool) -> Result<IteratorRegs> {
-        self.open_sync_iterator(source, immediate, None)
+        self.open_sync_iterator(source, immediate, Consumer::Ordinary)
     }
 
     // An optional array-like fallback applies only to a nullish method.
@@ -59,7 +57,7 @@ impl Compiler<'_> {
         &mut self,
         source: i32,
         immediate: bool,
-        indexed: Option<Label>,
+        consumer: Consumer,
     ) -> Result<IteratorRegs> {
         let begin = self.out.position();
         let spread = self.spread_sites.last() == Some(&begin);
@@ -94,7 +92,7 @@ impl Compiler<'_> {
             intrinsic,
         )?;
         let method = self.iterator_method(source, (0, 0))?;
-        if let Some(indexed) = indexed {
+        if let Consumer::ArrayFrom(indexed) = consumer {
             self.out.branch(
                 opcode("op_jundefined_or_null"),
                 &[Register(method)],
@@ -105,14 +103,16 @@ impl Compiler<'_> {
         let valid = self.out.new_label();
         self.out
             .branch(opcode("op_jtrue"), &[Register(callable)], valid)?;
-        self.iterator_error(
-            if spread {
-                "Spread syntax requires ...iterable[Symbol.iterator] to be a function"
-            } else {
-                "Value is not iterable"
-            },
-            (0, 0),
-        )?;
+        let failure = match consumer {
+            Consumer::ArrayFrom(_) => Host::ArrayFromIteratorError,
+            Consumer::GroupBy(kind) => Host::GroupByIteratorError(kind),
+            Consumer::FromEntries => Host::FromEntriesIteratorError,
+            Consumer::Ordinary if spread => Host::IteratorError(
+                "Spread syntax requires ...iterable[Symbol.iterator] to be a function",
+            ),
+            Consumer::Ordinary => Host::IteratorError("Value is not iterable"),
+        };
+        self.emit_call(Callee::Host(failure), &[source], (0, 0), false)?;
         self.out.bind(valid)?;
         let (iterator, next) = self.call_iterator_method(source, method, (0, 0))?;
         self.mov(regs.state, iterator)?;

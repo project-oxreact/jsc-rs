@@ -286,16 +286,12 @@ fn group_by_covers_null_prototypes_keys_order_live_changes_and_abrupt_completion
 }
 
 #[test]
-fn group_by_rejects_user_object_key_conversion_explicitly() {
+fn group_by_runs_user_object_key_conversion() {
     let source = "var key = {}; key.toString = function () { return 'x'; };
-        Object.groupBy([1], function () { return key; });";
+        print(Object.groupBy([1], function () { return key; }).x[0]);";
     let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, source);
-    assert!(!output.status.success(), "{source}");
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("Unsupported"),
-        "{source}: {:?}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success("rust", &output);
+    assert_eq!(output.stdout, b"1\n");
 }
 
 #[test]

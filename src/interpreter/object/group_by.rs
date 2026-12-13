@@ -54,11 +54,9 @@
 //!
 //! # Limits
 //!
-//! A group key whose string form needs a user `toString`/`valueOf` call, or an
-//! object tag this host path does not produce, is reported as unsupported
-//! instead of using a default string. `Map.groupBy` uses the same collection
-//! keys as `Map`, including value-equal BigInts. The compiler emits the
-//! close hook for generator sources on abrupt completion.
+//! The compiler invokes script conversion hooks for object groups.
+//! Map grouping keeps the key itself. Unsupported intrinsic conversions
+//! are rejected explicitly.
 
 use super::*;
 use crate::objects::CollectionKind;
@@ -152,11 +150,25 @@ impl GroupByKind {
 }
 
 impl Runtime<'_> {
-    /// Validate the two `groupBy` arguments and make the result container.
-    ///
-    /// The source is checked with the same intrinsic iterator resolution as
-    /// `for-of`. A source that is not iterable gets the `groupBy`-specific
-    /// message natively produced before iterator creation.
+    pub(crate) fn iterator_key_hooks(&self, key: &R) -> Result<bool, Error> {
+        let R::Object(object) = key else {
+            return Ok(false);
+        };
+        let symbol = self
+            .realm()
+            .well_known_key(WellKnown::ToPrimitive)
+            .map_err(|_| Error::Heap)?;
+        Ok(object.is_proxy()
+            || object.has(symbol)?
+            || object.has("toString".into())?
+            || (!self.inherits_object_prototype(object)? && object.has("valueOf".into())?))
+    }
+
+    pub(crate) fn group_by_iterator_error(&self, kind: GroupByKind, site: Site<'_>) -> Error {
+        self.throw_type_error(&format!("{}.groupBy requires that the property of the first argument, items[Symbol.iterator] be a function",kind.name()),site)
+    }
+
+    /// Validate the arguments before bytecode looks up the iterator.
     pub(crate) fn group_by_prepare(
         &self,
         kind: GroupByKind,
@@ -178,24 +190,6 @@ impl Runtime<'_> {
                 &format!("{name}.groupBy requires that the second argument must be a function"),
                 site,
             ));
-        }
-        // Typed arrays are iterable even when their view is detached; opening
-        // the iterator reports that later, as the native builtin does.
-        let typed_array = matches!(items, R::Object(object) if object.is_typed_array());
-        if !typed_array && !matches!(items,R::Object(o) if o.generator_iterable()?) {
-            match self.realm().open_iteration(items, site.offset, false) {
-                Ok(_) => {}
-                Err(Error::Unsupported { .. }) => return Err(unsupported(site)),
-                Err(Error::Thrown { .. }) => {
-                    return Err(self.throw_type_error(
-                        &format!(
-                            "{name}.groupBy requires that the property of the first argument, items[Symbol.iterator] be a function"
-                        ),
-                        site,
-                    ));
-                }
-                Err(error) => return Err(error),
-            }
         }
         match kind {
             GroupByKind::Object => {

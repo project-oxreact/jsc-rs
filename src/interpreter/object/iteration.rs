@@ -202,19 +202,6 @@ impl ObjectRef {
             )?)
     }
 
-    pub(super) fn inherits_array_iterator(&self) -> Result<bool, Error> {
-        let realm = &self.0.realm;
-        let array = realm.prototypes()?.array;
-        let mut current = Some(self.0.id);
-        while let Some(id) = current {
-            if id == array {
-                return Ok(true);
-            }
-            current = realm.space.get_prototype_of(id).map_err(|_| Error::Heap)?;
-        }
-        Ok(false)
-    }
-
     fn iteration_length(&self) -> Result<u32, Error> {
         if let Some(length) = self
             .0

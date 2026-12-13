@@ -52,19 +52,10 @@
 //!
 //! # Limits
 //!
-//! Entry property reads are ordinary `Get` operations. A key whose string form
-//! needs a user `toString`/`valueOf` call, or an object tag this host path does
-//! not produce, is reported as unsupported instead of using a default string.
-//! The compiler handles generator iterators. Other custom sources are unsupported.
+//! The compiler reads entries and runs explicit property-key hooks.
+//! Intrinsic key conversion retains the limits documented in group_by.rs.
 
 use super::*;
-
-fn unsupported(site: Site<'_>) -> Error {
-    Error::Unsupported {
-        offset: site.offset,
-        opcode: "op_call",
-    }
-}
 
 fn not_iterable_message(items: &R) -> &'static str {
     match items {
@@ -82,6 +73,10 @@ fn not_iterable_message(items: &R) -> &'static str {
 }
 
 impl Runtime<'_> {
+    pub(crate) fn from_entries_iterator_error(&self, items: &R, site: Site<'_>) -> Error {
+        self.throw_type_error(not_iterable_message(items), site)
+    }
+
     /// Validate the source and make the fresh ordinary result object.
     pub(crate) fn object_from_entries_prepare(
         &self,
@@ -94,19 +89,6 @@ impl Runtime<'_> {
             }
             if word.is_null() {
                 return Err(self.throw_type_error("null is not an object", site));
-            }
-        }
-        // A typed array's iterator reports a detached or out-of-bounds view
-        // when it is opened, before any entry is checked.
-        let typed_array = matches!(items, R::Object(object) if object.is_typed_array());
-        if !typed_array && !matches!(items,R::Object(o) if o.generator_iterable()?) {
-            match self.realm().open_iteration(items, site.offset, false) {
-                Ok(_) => {}
-                Err(Error::Unsupported { .. }) => return Err(unsupported(site)),
-                Err(Error::Thrown { .. }) => {
-                    return Err(self.throw_type_error(not_iterable_message(items), site));
-                }
-                Err(error) => return Err(error),
             }
         }
         self.realm().create(None)

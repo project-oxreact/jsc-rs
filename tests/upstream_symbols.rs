@@ -60,38 +60,35 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("symbol-should-not-break-for-in.js", Passes),
     ("symbol-with-json.js", Passes),
     ("typeof-symbol.js", Passes),
-    // Well-known symbols that are read, keyed and defined now run. These stop at
-    // what stays unsupported: an iterator replaced by a script function, a
-    // replaced `Symbol.prototype[Symbol.toPrimitive]`, accessor descriptors,
-    // and the bindings and calls the script needs besides.
+    // Lookup honors replacements on sources and iterator prototypes.
     (
         "array-from-map-iterator-symbol-iterator-override.js",
-        Fails("opcode: \"op_iterator_open\""),
+        Passes,
     ),
     (
         "array-from-set-iterator-symbol-iterator-override.js",
-        Fails("opcode: \"op_iterator_open\""),
+        Passes,
     ),
     (
         "array-iterator-fast-iterator-proto-symbol-iterator-overridden.js",
-        Fails("opcode: \"op_iterator_open\""),
+        Passes,
     ),
     (
         "array-iterator-fast-own-symbol-iterator-on-instance.js",
-        Fails("opcode: \"op_iterator_open\""),
+        Passes,
     ),
     (
         "array-iterator-fast-watchpoint-invalidate-symbol-iterator.js",
-        Fails("opcode: \"op_iterator_open\""),
+        Passes,
     ),
     (
         "map-iterator-fast-iterator-proto-symbol-iterator-overridden.js",
-        Fails("opcode: \"op_iterator_open\""),
+        Passes,
     ),
     ("object-constructor-symbol-edge.js", Passes),
     (
         "set-iterator-fast-iterator-proto-symbol-iterator-overridden.js",
-        Fails("opcode: \"op_iterator_open\""),
+        Passes,
     ),
     ("string-symbol-customization.js", Passes),
     ("symbol-and-string-constructor.js", Passes),
@@ -159,12 +156,12 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "map-iterator-fast-watchpoint-invalidate-symbol-iterator.js",
-        Fails("opcode: \"op_iterator_open\""),
+        Passes,
     ),
     ("megamorphic-get-private-field-different-symbols.js", Passes),
     (
         "set-iterator-fast-watchpoint-invalidate-symbol-iterator.js",
-        Fails("opcode: \"op_iterator_open\""),
+        Passes,
     ),
     (
         "validate-assert-uid-is-not-index-or-it-is-symbol.js",

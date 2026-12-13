@@ -7,6 +7,20 @@
 use super::*;
 
 impl Compiler<'_> {
+    // Coercion belongs inside the consumer's close guard. The existing
+    // host conversion handles intrinsic keys, including virtual toString.
+    pub(super) fn iterator_property_key(&mut self, key: i32, call: (usize, usize)) -> Result<i32> {
+        let result = self.snapshot(key)?;
+        let hooks = self.emit_call(Callee::Host(Host::IteratorKeyHooks), &[key], call, false)?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(hooks)], done)?;
+        let converted = self.primitive(key, call, conversion::Hint::String)?;
+        self.mov(result, converted)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
     pub(super) fn object_from_entries(
         &mut self,
         inputs: &[i32],
@@ -20,7 +34,7 @@ impl Compiler<'_> {
             call,
             false,
         )?;
-        let iterator = self.open_iterator(items, true)?;
+        let iterator = self.open_sync_iterator(items, true, enumeration::Consumer::FromEntries)?;
         let zero = self.constant(Word::from_i32(0))?;
         let one = self.constant(Word::from_i32(1))?;
         let step = self.out.new_label();
@@ -38,6 +52,7 @@ impl Compiler<'_> {
         )?;
         let key = self.get_member((entry, zero))?;
         let value = self.get_member((entry, one))?;
+        let key = self.iterator_property_key(key, call)?;
         self.emit_call(
             Callee::Host(Host::ObjectFromEntriesAdd),
             &[result, key, value],

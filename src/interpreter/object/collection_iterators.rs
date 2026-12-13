@@ -26,20 +26,9 @@
 //! view-relative indexes, values or pairs, as their intrinsic iterators do. A
 //! typed array whose buffer has detached or shrunk below the view reports the
 //! native `TypeError` on `next`, and a fixed-length view can resume after the
-//! buffer grows back. Iterating a collection, an array iterator, or an
-//! iterator, goes through the same intrinsic `op_iterator_open` and
-//! `op_iterator_next` path as arrays, so nothing here looks up a method or runs
-//! user code.
-//!
-//! # Limits
-//!
-//! A script `Symbol.iterator` function, `return` and iterator helpers remain
-//! unsupported. The built-in `Symbol.iterator` members are real properties
-//! (Map and Set prototypes, array and iterator prototypes) and a source is
-//! iterated intrinsically only while it still resolves to them.
-//! The non-mapping form of `Array.from` drains its input, at
-//! most [`MAX_DRAIN_ITEMS`] items, so a collection (itself bounded) always fits.
-//! BigInt typed-array constructors are not exposed.
+//! buffer grows back. The synchronous consumers cache the actual next
+//! method and use these cursors when that method and receiver match.
+//! Iterator helpers and BigInt typed-array constructors remain separate.
 
 use super::iteration::{ARRAY_VALUES, IDENTITY};
 use super::typed::OUT_OF_BOUNDS_VIEW;
@@ -51,9 +40,6 @@ use crate::objects::{CollectionKind, IterationKind, IterationStep};
 /// The message of the `TypeError` when `Array.from` finds a `Symbol.iterator`
 /// that is not a function.
 pub(super) const ARRAY_FROM_ITERATOR: &str = "Array.from requires that the property of the first argument, items[Symbol.iterator], when exists, be a function";
-
-/// The most items `Array.from` takes from a collection or an iterator.
-pub(super) const MAX_DRAIN_ITEMS: usize = 1 << 20;
 
 /// The calls that make or advance a collection iterator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -361,28 +347,6 @@ impl Realm {
             None => Ok(None),
         }
     }
-
-    /// Every item of a collection, collection iterator, array iterator or
-    /// typed array, for `Array.from`. `None` when the object is none of those.
-    /// Fails past [`MAX_DRAIN_ITEMS`].
-    pub(super) fn drain_collection(
-        self: &Rc<Self>,
-        source: &ObjectRef,
-    ) -> Result<Option<Vec<R>>, Error> {
-        let Some(R::Object(iterator)) =
-            self.open_collection_iteration(&R::Object(source.clone()), Some(ARRAY_FROM_ITERATOR))?
-        else {
-            return Ok(None);
-        };
-        let mut items = Vec::new();
-        while let Some(item) = iterator.iterator_step()? {
-            if items.len() == MAX_DRAIN_ITEMS {
-                return Err(Error::StringLimit);
-            }
-            items.push(item);
-        }
-        Ok(Some(items))
-    }
 }
 
 impl Runtime<'_> {
@@ -596,10 +560,6 @@ impl Runtime<'_> {
     }
 }
 
-// A collection never holds more than `Array.from` will drain, so the limit is
-// a guard against a bug rather than a way for a script to fail.
-const _: () = assert!(MAX_DRAIN_ITEMS >= crate::objects::MAX_COLLECTION_ENTRIES);
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,12 +612,14 @@ mod tests {
             }
             assert_eq!(seen, ["k0", "k1", "k2"]);
             assert!(iterator.iterator_step().unwrap().is_none());
-            // A map drains to one fresh pair per entry.
             let again = realm
-                .drain_collection(target)
+                .open_collection_iteration(&map, None)
                 .unwrap()
-                .expect("a map drains");
-            assert_eq!(again.len(), 3);
+                .unwrap();
+            for _ in 0..3 {
+                assert!(again.object().unwrap().iterator_step().unwrap().is_some());
+            }
+            assert!(again.object().unwrap().iterator_step().unwrap().is_none());
         }
         assert_eq!(cells(&realm), baseline);
     }
@@ -666,8 +628,12 @@ mod tests {
     fn only_collections_and_iterators_are_drained() {
         let realm = Rc::new(Realm::default());
         let plain = realm.create(None).unwrap();
-        let R::Object(plain) = &plain else { panic!() };
-        assert!(realm.drain_collection(plain).unwrap().is_none());
+        assert!(
+            realm
+                .open_collection_iteration(&plain, None)
+                .unwrap()
+                .is_none()
+        );
         assert!(
             realm
                 .open_collection_iteration(&R::text("text"), None)
@@ -675,7 +641,6 @@ mod tests {
                 .is_none()
         );
         let set = realm.create_collection(CollectionKind::Set).unwrap();
-        let R::Object(target) = &set else { panic!() };
         // An iterator is its own iterable, so loops share its place.
         let iterator = realm
             .open_collection_iteration(&set, None)
@@ -686,6 +651,13 @@ mod tests {
             realm.open_collection_iteration(&iterator, None).unwrap(),
             Some(iterator.clone())
         );
-        assert_eq!(realm.drain_collection(target).unwrap(), Some(vec![]));
+        assert!(
+            iterator
+                .object()
+                .unwrap()
+                .iterator_step()
+                .unwrap()
+                .is_none()
+        );
     }
 }

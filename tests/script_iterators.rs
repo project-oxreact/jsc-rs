@@ -183,7 +183,13 @@ fn next_and_consumer_share_instruction_limits() {
 #[test]
 fn opt_in_baseline_preserves_suspensions_and_limits() {
     use jsc_rs::baseline::execute_script_with_baseline_and_output;
-    for &(source, expected) in PROTOCOL.iter().chain(ACCESSORS).chain(LIFETIME) {
+    for &(source, expected) in PROTOCOL
+        .iter()
+        .chain(ACCESSORS)
+        .chain(LIFETIME)
+        .chain(ARRAY_FROM)
+        .chain(CONSUMERS)
+    {
         let mut lines = Vec::new();
         execute_script_with_baseline_and_output(&script(source), 200_000, |args| {
             lines.push(
@@ -206,4 +212,89 @@ fn opt_in_baseline_preserves_suspensions_and_limits() {
         ));
         assert!((1..12).contains(&observed), "{observed}");
     }
+}
+
+const ARRAY_FROM: &[(&str, &str)] = &[
+    (
+        "let src={get [Symbol.iterator](){print('method');return function(){let n=0;return {get next(){print('next');return function(){return {done:++n>2,value:n}}}}}},get length(){throw 'unexpected'}};
+         try{Array.from(src,null)}catch(e){print(e.name)}
+         print(Array.from(src).join());print(Array.from(src,function(x,i){return x+this.n+i},{n:2}).join())",
+        "TypeError\nmethod\nnext\n1,2\nmethod\nnext\n3,5",
+    ),
+    (
+        "let src={get [Symbol.iterator](){print('method');return null},get length(){print('length');return {valueOf(){print('coerce');return 2.9}}},get 0(){print('zero');return 8},get 1(){print('one');return 9}};
+         print(Array.from(src,x=>{print('map',x);return x}).join())",
+        "method\nlength\ncoerce\nzero\nmap 8\none\nmap 9\n8,9",
+    ),
+    (
+        "let it={n:0,[Symbol.iterator](){return this},next(){return {value:this.n++,done:this.n>2}},get return(){gc();print('closed');throw 'secondary'}};
+         try{Array.from(it,x=>{throw 'primary'})}catch(e){print(e)}
+         let a=[1,2];a[Symbol.iterator]=undefined;print(Array.from(a).join());
+         let b=[0];b[Symbol.iterator]=function(){return [3,4].values()};print(Array.from(b,undefined).join())",
+        "closed\nprimary\n1,2\n3,4",
+    ),
+    (
+        "let src=new Proxy({0:8,length:1},{get(t,k){print(k===Symbol.iterator?'iterator':k);return t[k]}});print(Array.from(src).join());
+         let it=new Map([[2,3]]).keys();Object.defineProperty(it,Symbol.iterator,{value(){return [9].values()}});print(Array.from(it).join())",
+        "iterator\nlength\n0\n8\n9",
+    ),
+    (
+        "let n=0;let it={get [Symbol.iterator](){n++;return 1},get length(){throw 5}};try{Array.from(it)}catch(e){print(e.name,n)}
+         let s=new Set([4]);s[Symbol.iterator]=null;print(Array.from(s).length);String.prototype[Symbol.iterator]=function(){return [7].values()};print(Array.from('xx').join())",
+        "TypeError 1\n0\n7",
+    ),
+];
+
+#[test]
+fn script_iterators_array_from() {
+    check(ARRAY_FROM, false)
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_array_from() {
+    check(ARRAY_FROM, true)
+}
+
+const CONSUMERS: &[(&str, &str)] = &[
+    (
+        "let src={get [Symbol.iterator](){print('method');return function(){return [1,2,3].values()}}};
+         try{Map.groupBy(src,0)}catch(e){print(e.name)}
+         let groups=Object.groupBy(src,(x,i)=>i%2);print(groups[0].join(),groups[1].join());
+         let k={};print(Map.groupBy(src,x=>k).get(k).join());print(Math.sumPrecise(src))",
+        "TypeError\nmethod\n1,3 2\nmethod\n1,2,3\nmethod\n6",
+    ),
+    (
+        "let n=0;let src={[Symbol.iterator](){n=0;return this},next(){return {done:++n>2,value:n}},return(){print('close',n);throw 'cleanup'}};
+         try{Map.groupBy(src,x=>{throw 'map'})}catch(e){print(e)}
+         try{Object.groupBy(src,x=>({toString(){throw 'key'}}))}catch(e){print(e)}
+         try{Object.fromEntries(src)}catch(e){print(e.name)}",
+        "close 1\nmap\nclose 1\nkey\nclose 1\nTypeError",
+    ),
+    (
+        "let key={[Symbol.toPrimitive](hint){print(hint);return 'x'}};let pair={get 0(){print('key');return key},get 1(){print('value');gc();return 8}};
+         let src={get [Symbol.iterator](){print('open');return function(){return [pair].values()}}};print(Object.fromEntries(src).x)",
+        "open\nkey\nvalue\nstring\n8",
+    ),
+    (
+        "let n=0;let it={[Symbol.iterator](){return this},next(){return {done:++n>1,value:{get 0(){print('key');return 'a'},get 1(){throw 'value'}}}},return(){print('return');return {}}};try{Object.fromEntries(it)}catch(e){print(e)}",
+        "key\nreturn\nvalue",
+    ),
+    (
+        "let a=[5];a[Symbol.iterator]=function(){return [['k',4]].values()};print(Object.fromEntries(a).k);
+         let s=new Set([7]);s[Symbol.iterator]=function(){return [8].values()};print(Object.groupBy(s,x=>'a').a[0]);
+         let m=new Map([[1,2]]);m[Symbol.iterator]=function(){return [4].values()};print(Map.groupBy(m,x=>0).get(0)[0])",
+        "4\n8\n4",
+    ),
+];
+
+#[test]
+fn script_iterators_consumers() {
+    check(CONSUMERS, false)
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_consumers() {
+    check(CONSUMERS, true)
 }
