@@ -238,6 +238,13 @@ pub(super) struct TypedStore {
 }
 
 impl TypedStore {
+    pub(super) fn view(&self, id: Value) -> Option<TypedArray> {
+        match self.slots.borrow().get(&id) {
+            Some(Slot::View(view)) => Some(view.clone()),
+            _ => None,
+        }
+    }
+
     fn get(&self, id: Value) -> Option<Slot> {
         self.slots.borrow().get(&id).cloned()
     }
@@ -306,7 +313,7 @@ pub(super) fn canonical_numeric(key: &[u16]) -> Option<f64> {
 }
 
 /// `IsValidIntegerIndex` for a canonical numeric name.
-fn valid_index(value: f64, length: usize) -> Option<u64> {
+pub(super) fn valid_index(value: f64, length: usize) -> Option<u64> {
     let integral = value == value.trunc() && !(value == 0.0 && value.is_sign_negative());
     (integral && value >= 0.0 && value < length as f64).then_some(value as u64)
 }
@@ -339,7 +346,7 @@ pub(crate) fn element_number(value: &R) -> Result<f64, Error> {
 }
 
 /// The element of `view` at the valid `index`, a Number or a BigInt.
-fn element_value(view: &TypedArray, index: u64) -> R {
+pub(super) fn element_value(view: &TypedArray, index: u64) -> R {
     element_result(view.get(index))
 }
 

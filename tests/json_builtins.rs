@@ -66,6 +66,24 @@ function outer(s){ try { return middle(s) } catch(e){ return 'caught '+e.name } 
 print(outer('['), outer('[1]'));
 "#;
 
+const TYPED: &str = r#"
+var view=new Int32Array([1,2,3,4,5]);
+print(JSON.stringify([].copyWithin.call(view,0,3,4)));
+view.label='name';
+print(JSON.stringify({v:view}));
+print(JSON.stringify(view,['label',2,'0','-0','10',2]));
+print(JSON.stringify(new Float64Array([NaN,-0,Infinity,1.5])));
+try { JSON.stringify(new BigInt64Array([1n])) } catch(e){ print(e.name); }
+print(JSON.stringify(new BigInt64Array([1n]),['x']));
+var buf=new ArrayBuffer(3,{maxByteLength:5});
+var fixed=new Uint8Array(buf,0,3), track=new Uint8Array(buf);
+fixed.extra=1; track[0]=7;
+buf.resize(1);
+print(JSON.stringify([fixed,track]));
+buf.transfer();
+print(JSON.stringify([fixed,track]));
+"#;
+
 const STRINGIFY: &str = r#"
 var o={a:[1,{b:undefined,c:null,d:'x"y\n',e:[undefined,NaN,Infinity,-0,1e21,0.1,true,false]}],f:{},g:[]};
 print(strOf(o));
@@ -191,6 +209,7 @@ fn scripts() -> Vec<(&'static str, String)> {
         ("parse", PARSE),
         ("parse_errors", PARSE_ERRORS),
         ("stringify", STRINGIFY),
+        ("typed", TYPED),
         ("indent", INDENT),
         ("boxed_gap", BOXED_GAP),
         ("replacer", REPLACER),
@@ -222,6 +241,7 @@ const EXPECTED: &[(&str, &str)] = &[
         include_str!("json_builtins/parse_errors.txt"),
     ),
     ("stringify", include_str!("json_builtins/stringify.txt")),
+    ("typed", include_str!("json_builtins/typed.txt")),
     ("indent", include_str!("json_builtins/indent.txt")),
     ("boxed_gap", include_str!("json_builtins/boxed_gap.txt")),
     ("replacer", include_str!("json_builtins/replacer.txt")),

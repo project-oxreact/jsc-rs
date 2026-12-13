@@ -27,7 +27,8 @@
 //! for an over-long result) and a step limit of [`MAX_STEPS`] that bounds the
 //! work of shared structures and property lists.
 
-use super::{ObjectRef, Realm, Site};
+use super::{ObjectRef, Realm, Site, typed};
+use crate::buffers::TypedArray;
 use crate::handles::Value;
 use crate::interpreter::{Error, RuntimeValue as R, Word};
 use crate::json::Writer;
@@ -282,14 +283,21 @@ enum Frame {
 /// The members an object writes: its own enumerable string keys, or the names
 /// an array `replacer` listed.
 enum Members {
-    Own(Vec<(PropertyKey, Value)>),
+    // Indexed elements live in the view's backing buffer. Stream them before
+    // ordinary properties so a large view needs no auxiliary vector of keys.
+    Own {
+        view: Option<TypedArray>,
+        entries: Vec<(PropertyKey, Value)>,
+    },
     Listed(Rc<[Vec<u16>]>),
 }
 
 impl Members {
     fn len(&self) -> usize {
         match self {
-            Self::Own(entries) => entries.len(),
+            Self::Own { view, entries } => {
+                entries.len() + view.as_ref().map_or(0, TypedArray::length)
+            }
             Self::Listed(names) => names.len(),
         }
     }
@@ -548,12 +556,13 @@ impl super::Runtime<'_> {
                         } else {
                             let members = match &list {
                                 Some(names) => Members::Listed(names.clone()),
-                                None => Members::Own(
-                                    realm
+                                None => Members::Own {
+                                    view: realm.typed.view(id),
+                                    entries: realm
                                         .space
                                         .enumerable_own_entries(id)
                                         .map_err(|error| self.fail(error, site))?,
-                                ),
+                                },
                             };
                             steps += members.len();
                             if steps > MAX_STEPS {
@@ -609,21 +618,41 @@ impl super::Runtime<'_> {
                     } else {
                         let at = *next;
                         *next += 1;
-                        let (name, cell) = match members {
-                            Members::Own(entries) => {
-                                let (key, cell) = &entries[at];
-                                (key.as_string().map(<[u16]>::to_vec), *cell)
+                        let (name, node) = match members {
+                            Members::Own {
+                                view: Some(view), ..
+                            } if at < view.length() => {
+                                let element = typed::element_value(view, at as u64);
+                                (
+                                    Some(at.to_string().encode_utf16().collect()),
+                                    self.json_root(&element)?,
+                                )
+                            }
+                            Members::Own { view, entries } => {
+                                let start = view.as_ref().map_or(0, TypedArray::length);
+                                let (key, cell) = &entries[at - start];
+                                (key.as_string().map(<[u16]>::to_vec), self.json_node(*cell)?)
                             }
                             Members::Listed(names) => {
-                                let name = names[at].clone();
-                                let cell = realm
-                                    .space
-                                    .get(*id, &PropertyKey::string(name.clone()), *id)
-                                    .map_err(|error| self.fail(error, site))?;
-                                (Some(name), cell)
+                                let name = &names[at];
+                                let node = if let Some(index) = typed::canonical_numeric(name)
+                                    && let Some(view) = realm.typed.view(*id)
+                                {
+                                    let Some(index) = typed::valid_index(index, view.length())
+                                    else {
+                                        continue;
+                                    };
+                                    self.json_root(&typed::element_value(&view, index))?
+                                } else {
+                                    let cell = realm
+                                        .space
+                                        .get(*id, &PropertyKey::string(name.clone()), *id)
+                                        .map_err(|error| self.fail(error, site))?;
+                                    self.json_node(cell)?
+                                };
+                                (Some(name.clone()), node)
                             }
                         };
-                        let node = self.json_node(cell)?;
                         // A member whose value is undefined is left out.
                         if let (Some(name), false) = (name, matches!(node, Node::Undefined)) {
                             writer.member(!*wrote);
