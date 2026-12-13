@@ -121,6 +121,22 @@ impl Modules {
 }
 
 impl Tasks {
+    pub(in crate::interpreter::stack) fn import(
+        &mut self,
+        realm: &Rc<Realm>,
+        args: Vec<R>,
+        rejected: bool,
+    ) -> Result<R, Error> {
+        let promise = realm.new_promise()?;
+        let reason = if rejected {
+            args.into_iter().next().ok_or(Error::Heap)?
+        } else {
+            realm.exception("TypeError", R::text("No module loader for this script"))?
+        };
+        realm.settle(&promise, true, reason)?;
+        Ok(promise)
+    }
+
     pub(in crate::interpreter::stack) fn start_modules(&mut self, graph: Modules) -> R {
         let result = graph.capability.clone();
         self.modules = Some(Box::new(graph));

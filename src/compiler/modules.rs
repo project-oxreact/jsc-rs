@@ -241,6 +241,44 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    pub(super) fn dynamic_import(
+        &mut self,
+        p: &Program,
+        specifier: ExprId,
+        depth: u16,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        // GetValue of the argument can throw synchronously. Conversion
+        // exceptions instead become the new promise's rejection reason.
+        let input = self.expr(p, specifier, depth)?;
+        let reason = self.local()?;
+        let result = self.local()?;
+        let first = self.locals as usize;
+        let start = self.out.position();
+        let primitive = self.primitive(input, call, conversion::Hint::String)?;
+        let text = self.emit_call(
+            Callee::Host(Host::FunctionString),
+            &[primitive],
+            call,
+            false,
+        )?;
+        let end = self.out.position();
+        let promise = self.emit_call(Callee::Import { rejected: false }, &[text], call, false)?;
+        self.mov(result, promise)?;
+        let done = self.out.new_label();
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.handlers.push(interpreter::Handler {
+            range: start..end,
+            target: self.out.position(),
+            binding: reason,
+            temporaries: first..self.locals as usize,
+        });
+        let promise = self.emit_call(Callee::Import { rejected: true }, &[reason], call, false)?;
+        self.mov(result, promise)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
     fn module_metadata(&mut self, unit: &Unit) -> Result<()> {
         let expressions = &unit.syntax.program.expressions;
         if expressions

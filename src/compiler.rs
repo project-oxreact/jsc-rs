@@ -1423,10 +1423,9 @@ impl<'a> Compiler<'a> {
             ExprKind::This => self.identifier("this", offset),
             ExprKind::NewTarget => self.identifier("new.target", offset),
             ExprKind::ImportMeta => self.static_identifier("import.meta", offset),
-            ExprKind::DynamicImport(_) => Err(Error::Unsupported {
-                offset,
-                feature: "dynamic import",
-            }),
+            ExprKind::DynamicImport(specifier) => {
+                self.dynamic_import(p, *specifier, next, (offset, e.span.end.offset))
+            }
             ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } => {
                 let index = self.direct_function(p, *id, None, next)?;
                 // Top-level module declarations are observable through imports,

@@ -359,7 +359,7 @@ impl Compiler<'_> {
             let target = match callee {
                 Callee::Function(index) => Callee::Function(index),
                 Callee::Register(reg) => Callee::Register(reg),
-                Callee::Host(_) => {
+                Callee::Import { .. } | Callee::Host(_) => {
                     return Err(Error::Unsupported {
                         offset,
                         feature: "spread in host call",
@@ -756,6 +756,7 @@ impl Compiler<'_> {
             ],
         )?;
         let callee = match callee {
+            Callee::Import { rejected } => Callee::Import { rejected },
             Callee::Host(host) => Callee::Host(Builtin {
                 host,
                 offset: site.offset(),

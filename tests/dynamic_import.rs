@@ -125,3 +125,30 @@ fn metadata_belongs_to_the_defining_module() {
         assert_eq!(lines, ["app/main", "app/lib"]);
     }
 }
+
+#[test]
+fn script_without_a_loader_returns_rejected_promises() {
+    let source = "function fail(){throw 'argument'}
+        try{import(fail())}catch(e){print(e)}
+        const p=import({toString(){print('convert');throw 'coercion'}});
+        print(p instanceof Promise); p.catch(print);
+        import('missing').catch(e=>print(e.name));
+        import(Symbol()).catch(e=>print(e.name));print('sync')";
+    let mut lines = Vec::new();
+    jsc_rs::compiler::compile(&units(source))
+        .unwrap()
+        .execute_value_with_output(10000, |args| lines.push(args[0].to_string()))
+        .unwrap();
+    assert_eq!(
+        lines,
+        [
+            "argument",
+            "convert",
+            "true",
+            "sync",
+            "coercion",
+            "TypeError",
+            "TypeError"
+        ]
+    );
+}

@@ -48,6 +48,7 @@ const MAX_STACK_WORDS: usize = 1 << 20;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Callee<B> {
+    Import { rejected: bool },
     Host(B),
     Function(usize),
     Register(i32),
@@ -1183,6 +1184,11 @@ fn execute_script_inner<B: Copy>(
                     return Err(unsupported);
                 }
                 active.pc = resume;
+                if let Callee::Import { rejected } = target {
+                    let promise = stack.tasks.import(&realm, args, rejected)?;
+                    stack.frame(id).frame().0.write(dst, promise)?;
+                    continue;
+                }
                 if let Callee::Register(reg) = target {
                     let function = active.frame().0.read(reg)?;
                     if function
@@ -1576,7 +1582,7 @@ fn execute_script_inner<B: Copy>(
                                 };
                                 (info.index, info.parent, Some(value))
                             }
-                            Callee::Host(_) => unreachable!(),
+                            Callee::Import { .. } | Callee::Host(_) => unreachable!(),
                         };
                         let callee = functions.get(index).ok_or(unsupported)?;
                         // Reject even indirect calls before parameter initializers
@@ -1631,7 +1637,7 @@ fn execute_script_inner<B: Copy>(
                         child.registers[callee.locals + FIRST_ARGUMENT - 1] = receiver;
                         stack.push(child);
                     }
-                    (None, Callee::Host(_)) => return Err(unsupported),
+                    (None, Callee::Import { .. } | Callee::Host(_)) => return Err(unsupported),
                 }
             }
             #[cfg(feature = "baseline-jit")]
