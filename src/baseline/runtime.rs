@@ -24,11 +24,33 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
+/// Inline cache state for a compiled Baseline `op_call` site (mirrors `JSC::CallLinkInfo`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CallSiteState {
+    #[default]
+    Unlinked,
+    Monomorphic,
+    Polymorphic,
+    Megamorphic,
+}
+
+/// Inspectable per-call-site callee feedback and inline cache counters.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CallSiteFeedback {
+    pub state: CallSiteState,
+    pub targets: Vec<usize>,
+    pub hits: usize,
+    pub polymorphic_hits: usize,
+    pub misses: usize,
+    pub invalidations: usize,
+}
+
 /// Why a compiled Baseline block was jettisoned back to the interpreter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JettisonReason {
     Explicit,
     ExcessiveSlowExits,
+    ExcessiveCallInvalidations,
     ExcessivePropertyInvalidations,
     ExcessiveArrayInvalidations,
     ExcessiveScopeInvalidations,
@@ -47,6 +69,10 @@ pub struct BlockTransitionCounters {
     pub returns: usize,
     pub call_handoffs: usize,
     pub call_resumes: usize,
+    pub call_ic_hits: usize,
+    pub call_ic_polymorphic_hits: usize,
+    pub call_ic_misses: usize,
+    pub call_ic_invalidations: usize,
     pub property_handoffs: usize,
     pub property_resumes: usize,
     pub property_cache_hits: usize,
@@ -77,6 +103,10 @@ pub struct BaselineStats {
     pub native_osr_entries: usize,
     pub native_call_handoffs: usize,
     pub native_call_resumes: usize,
+    pub call_ic_hits: usize,
+    pub call_ic_polymorphic_hits: usize,
+    pub call_ic_misses: usize,
+    pub call_ic_invalidations: usize,
     pub native_property_handoffs: usize,
     pub native_property_resumes: usize,
     pub property_cache_hits: usize,
@@ -160,6 +190,7 @@ pub struct BaselineTier<'a> {
     script: &'a Script,
     cache: HashMap<Option<usize>, BlockSlot>,
     block_counters: BTreeMap<Option<usize>, BlockTransitionCounters>,
+    call_feedback: BTreeMap<(Option<usize>, usize), CallSiteFeedback>,
     property_caches: HashMap<(Option<usize>, usize), PropertyInlineCache>,
     array_profiles: HashMap<(Option<usize>, usize), ArrayAccessProfile>,
     scope_caches: HashMap<(Option<usize>, usize), ScopeInlineCache>,
@@ -175,6 +206,7 @@ impl<'a> BaselineTier<'a> {
             script,
             cache: HashMap::new(),
             block_counters: BTreeMap::new(),
+            call_feedback: BTreeMap::new(),
             property_caches: HashMap::new(),
             array_profiles: HashMap::new(),
             scope_caches: HashMap::new(),
@@ -272,6 +304,8 @@ impl<'a> BaselineTier<'a> {
         self.array_profiles
             .retain(|(id, _), _| *id != function_index);
         self.scope_caches.retain(|(id, _), _| *id != function_index);
+        self.call_feedback
+            .retain(|(id, _), _| *id != function_index);
         self.stats.jettisons += 1;
         let counters = self.counters_mut(function_index);
         counters.jettisons += 1;
@@ -371,6 +405,24 @@ impl<'a> BaselineTier<'a> {
     #[must_use]
     pub const fn all_block_stats(&self) -> &BTreeMap<Option<usize>, BlockTransitionCounters> {
         &self.block_counters
+    }
+
+    /// Per-call-site callee feedback for `(function_index, pc)`.
+    #[must_use]
+    pub fn call_site_feedback(
+        &self,
+        function_index: Option<usize>,
+        pc: usize,
+    ) -> Option<&CallSiteFeedback> {
+        self.call_feedback.get(&(function_index, pc))
+    }
+
+    /// All recorded per-call-site feedback snapshots in deterministic `(block_id, pc)` order.
+    #[must_use]
+    pub const fn all_call_site_feedback(
+        &self,
+    ) -> &BTreeMap<(Option<usize>, usize), CallSiteFeedback> {
+        &self.call_feedback
     }
 
     /// Accumulated compilation and native execution statistics for this session.

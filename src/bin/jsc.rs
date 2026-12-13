@@ -51,7 +51,7 @@ fn ensure_baseline_supported() -> Result<(), String> {
 #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
 fn write_baseline_stats(stats: &jsc_rs::baseline::BaselineStats) {
     eprintln!(
-        "baseline-jit: compiled={} refused={} jettisons={} recompilations={} entries={} osr={} returns={} call_handoffs={} call_resumes={} property_handoffs={} property_resumes={} ic_hits={} ic_misses={} ic_invalidations={} array_hits={} array_misses={} array_invalidations={} scope_handoffs={} scope_resumes={} scope_hits={} scope_misses={} scope_invalidations={} slow_exits={} slow_resumes={} abrupt={} budget_exits={}",
+        "baseline-jit: compiled={} refused={} jettisons={} recompilations={} entries={} osr={} returns={} call_handoffs={} call_resumes={} call_ic_hits={} call_ic_poly_hits={} call_ic_misses={} call_ic_invalidations={} property_handoffs={} property_resumes={} ic_hits={} ic_misses={} ic_invalidations={} array_hits={} array_misses={} array_invalidations={} scope_handoffs={} scope_resumes={} scope_hits={} scope_misses={} scope_invalidations={} slow_exits={} slow_resumes={} abrupt={} budget_exits={}",
         stats.compiled_blocks,
         stats.refused_blocks,
         stats.jettisons,
@@ -61,6 +61,10 @@ fn write_baseline_stats(stats: &jsc_rs::baseline::BaselineStats) {
         stats.native_returns,
         stats.native_call_handoffs,
         stats.native_call_resumes,
+        stats.call_ic_hits,
+        stats.call_ic_polymorphic_hits,
+        stats.call_ic_misses,
+        stats.call_ic_invalidations,
         stats.native_property_handoffs,
         stats.native_property_resumes,
         stats.property_cache_hits,

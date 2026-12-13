@@ -202,6 +202,18 @@ pub(crate) struct ScopeSite {
     pub resume_pc: usize,
 }
 
+/// Static operand metadata for a compiled `op_call` site (`jit/JITCall.cpp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct CallSite {
+    pub dst_local: u32,
+    pub callee: VirtualRegister,
+    pub callee_raw_reg: i32,
+    pub arg_count_including_this: u32,
+    pub this_local: u32,
+    pub resume_pc: usize,
+}
+
 /// Property access opcode kind recorded at a Baseline property-handoff site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PropertyAccessKind {
@@ -386,7 +398,7 @@ pub struct CompiledBaselineBlock {
     constants: Vec<RuntimeValue>,
     primary_osr_offset: Option<usize>,
     osr_entries: BTreeMap<usize, usize>,
-    call_sites: BTreeSet<usize>,
+    call_sites: BTreeMap<usize, CallSite>,
     call_resume_entries: BTreeMap<usize, usize>,
     property_resume_entries: BTreeMap<usize, usize>,
     property_sites: BTreeMap<usize, PropertySite>,
@@ -480,6 +492,17 @@ impl CompiledBaselineBlock {
         self.call_resume_entries.contains_key(&resume_pc)
     }
 
+    /// Sorted bytecode offsets of compiled `op_call` sites in this block.
+    #[must_use]
+    pub fn call_site_offsets(&self) -> Vec<usize> {
+        self.call_sites.keys().copied().collect()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn call_site(&self, pc: usize) -> Option<&CallSite> {
+        self.call_sites.get(&pc)
+    }
+
     /// Sorted bytecode offsets of compiled post-property continuation entries.
     #[must_use]
     pub fn property_resume_offsets(&self) -> Vec<usize> {
@@ -541,7 +564,7 @@ impl CompiledBaselineBlock {
         if let Some(site) = self.scope_sites.get(&pc) {
             return Some(BaselineSiteKind::ScopeHandoff(site.kind));
         }
-        if self.call_sites.contains(&pc) {
+        if self.call_sites.contains_key(&pc) {
             return Some(BaselineSiteKind::CallHandoff);
         }
         if self.osr_entries.contains_key(&pc) {
@@ -1110,7 +1133,7 @@ fn compile_validated_block(
     let mut pending_slows: Vec<PendingSlow> = Vec::new();
     let mut linear_slow_candidates: BTreeMap<usize, usize> = BTreeMap::new();
     let mut pending_calls: Vec<PendingCall> = Vec::new();
-    let mut call_sites: BTreeSet<usize> = BTreeSet::new();
+    let mut call_sites: BTreeMap<usize, CallSite> = BTreeMap::new();
     let mut pending_properties: Vec<PendingProperty> = Vec::new();
     let mut property_sites: BTreeMap<usize, PropertySite> = BTreeMap::new();
     let mut pending_scopes: Vec<PendingScope> = Vec::new();
@@ -3438,8 +3461,16 @@ fn compile_validated_block(
                 // Validate destination, callee, and reversed argument window bounds matching
                 // `interpreter.rs`, then hand off to the VM call dispatcher at exact `pc`
                 // with materialized locals and pre-call budget; re-enter at `resume_pc`.
-                let _dst = expect_local(inst, 0, locals)?;
-                let _callee = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let dst = expect_local(inst, 0, locals)?;
+                let callee = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let Some(Value::Register(callee_raw_reg)) =
+                    inst.operands().nth(1).map(|op| op.value)
+                else {
+                    return Err(CompileError::Refused(RefusalReason::InvalidRegister {
+                        offset: pc,
+                        register: 0,
+                    }));
+                };
                 let Some(Value::Unsigned(count)) = inst.operands().nth(2).map(|op| op.value) else {
                     return Err(CompileError::Refused(RefusalReason::InvalidRegister {
                         offset: pc,
@@ -3453,14 +3484,14 @@ fn compile_validated_block(
                         register: 0,
                     }));
                 };
-                let count = count as usize;
+                let count_usize = count as usize;
                 let end = (argv_offset as usize)
                     .checked_sub(FIRST_ARGUMENT_REGISTER as usize)
                     .ok_or(CompileError::Refused(RefusalReason::InvalidRegister {
                         offset: pc,
                         register: argv_offset as i32,
                     }))?;
-                if count == 0 || end >= locals || count - 1 > end {
+                if count_usize == 0 || end >= locals || count_usize - 1 > end {
                     return Err(CompileError::Refused(RefusalReason::RegisterOutOfRange {
                         offset: pc,
                         register: VirtualRegister::Local(end as u32),
@@ -3469,7 +3500,17 @@ fn compile_validated_block(
                 let resume_pc = pc + inst.size();
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
                 let site = enc.jmp_rel32();
-                call_sites.insert(pc);
+                call_sites.insert(
+                    pc,
+                    CallSite {
+                        dst_local: dst,
+                        callee,
+                        callee_raw_reg,
+                        arg_count_including_this: count,
+                        this_local: end as u32,
+                        resume_pc,
+                    },
+                );
                 pending_calls.push(PendingCall {
                     site,
                     pc,

@@ -2630,3 +2630,27 @@ fn checked_site_eligibility_multi_loop_osr_and_slow_resume_reentry() {
     // 100 + (0+1+2+3=6) + (0+2+4+6=12) = 118
     assert_eq!(value, i32_val(118));
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn compiled_block_records_checked_call_site_offsets_and_eligibility() {
+    use jsc_rs::baseline::BaselineSiteKind;
+
+    let script = compile_js(
+        "
+        function helper(a, b) { return a + b; }
+        function caller(fn, x) {
+            let p = helper(x, 1);
+            let q = fn(p, 2, 3);
+            return p + q;
+        }
+        ",
+    );
+    let caller = compile_script_function(&script, 1).expect("compile caller");
+    let call_pcs = caller.call_site_offsets();
+    assert_eq!(call_pcs.len(), 2, "expected 2 call sites: {call_pcs:?}");
+    assert_eq!(caller.call_resume_offsets().len(), 2);
+    for &pc in &call_pcs {
+        assert_eq!(caller.site_kind(pc), Some(BaselineSiteKind::CallHandoff));
+    }
+}

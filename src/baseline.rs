@@ -100,8 +100,9 @@ pub use profile::{
 };
 #[cfg(feature = "baseline-jit")]
 pub use runtime::{
-    BaselineRunResult, BaselineStats, BaselineTier, BlockTransitionCounters, JettisonReason,
-    execute_script_with_baseline, execute_script_with_baseline_and_output,
+    BaselineRunResult, BaselineStats, BaselineTier, BlockTransitionCounters, CallSiteFeedback,
+    CallSiteState, JettisonReason, execute_script_with_baseline,
+    execute_script_with_baseline_and_output,
 };
 
 /// Pinned JS opcode ID for `op_add` (`Bytecodes.h` / `src/bytecode/schema.rs`).
