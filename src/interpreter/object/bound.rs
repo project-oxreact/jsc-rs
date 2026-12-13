@@ -269,11 +269,7 @@ impl Realm {
             && receiver.object()?.identity() != target.identity()
             && matches!(
                 target.host_constructor(),
-                Some(
-                    HostConstructor::ArrayBuffer
-                        | HostConstructor::DataView
-                        | HostConstructor::RegExp
-                )
+                Some(HostConstructor::DataView | HostConstructor::RegExp)
             )
         {
             return Err(Error::Unsupported {

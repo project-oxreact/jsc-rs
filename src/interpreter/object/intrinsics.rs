@@ -216,7 +216,6 @@ pub(crate) enum BuiltinFrame {
     ObjectDefineSetter,
     ObjectLookupGetter,
     ObjectLookupSetter,
-    BufferLength,
     Atomic(super::AtomicMethod),
     Buffer(super::BufferMethod),
     /// `WebAssembly.Module.customSections` with a name that is an object,
@@ -379,10 +378,19 @@ impl BuiltinFrame {
                 return Some(Self::String { construct });
             }
             Some(HostConstructor::SharedArrayBuffer) if construct => {
-                return Some(Self::Buffer(super::BufferMethod::Construct));
+                return Some(Self::Buffer(super::BufferMethod::Construct { shared: true }));
             }
-            Some(HostConstructor::ArrayBuffer) if construct && input_object => {
-                return Some(Self::BufferLength);
+            // The length and the options convert in script, and a distinct new.target
+            // chooses the prototype, so only those constructions leave the host path.
+            Some(HostConstructor::ArrayBuffer)
+                if construct
+                    && (input_object
+                        || matches!(args.get(1), Some(R::Object(_)))
+                        || new_target.is_some_and(|target| {
+                            matches!(target, R::Object(t) if t.identity() != object.identity())
+                        })) =>
+            {
+                return Some(Self::Buffer(super::BufferMethod::Construct { shared: false }));
             }
             Some(HostConstructor::RegExp) if matches!(new_target, Some(R::Object(target)) if target.identity() != object.identity()) =>
             {

@@ -42,7 +42,7 @@ impl Compiler<'_> {
         use BufferMethod::*;
         let receiver = first - 1;
         let result = match method {
-            Construct => {
+            Construct { shared } => {
                 // Convert and check each length before the next observable read.
                 let input = self.primitive(first, (0, 0), Hint::Number)?;
                 let length = self.buffer_step(BufferOp::Length, &[input])?;
@@ -65,7 +65,7 @@ impl Compiler<'_> {
                 self.out.bind(done)?;
                 let proto = self.iterator_member(receiver, "prototype")?;
                 let object =
-                    self.buffer_step(BufferOp::Construct, &[length, max, receiver, proto])?;
+                    self.buffer_step(BufferOp::Construct(shared), &[length, max, receiver, proto])?;
                 return Ok((object, 2));
             }
             ByteLength { .. } | MaxByteLength { .. } | Growable | Resizable | Detached => {

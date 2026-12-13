@@ -218,6 +218,7 @@ impl Runtime<'_> {
                                 | HostConstructor::Date
                                 | HostConstructor::RegExp
                                 | HostConstructor::SharedArrayBuffer
+                                | HostConstructor::ArrayBuffer
                                 | HostConstructor::TypedArray(_)
                                 | HostConstructor::DataView
                         )

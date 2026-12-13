@@ -860,12 +860,9 @@ fn unsupported_paths_fail_explicitly() {
             other => panic!("{source}: {other:?}"),
         }
     }
-    for source in [
+    {
         // The typed array prototypes have functions this engine cannot hold.
-        "new Uint8Array(2).hasOwnProperty",
-        "new ArrayBuffer({valueOf: 1})",
-        "new ArrayBuffer(1, {maxByteLength: {valueOf: 1}})",
-    ] {
+        let source = "new Uint8Array(2).hasOwnProperty";
         let result = script(source).execute_value(10_000);
         assert!(
             matches!(result, Err(Error::Unsupported { .. })),

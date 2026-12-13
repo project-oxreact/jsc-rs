@@ -155,6 +155,7 @@ impl Runtime<'_> {
                                 | super::HostConstructor::WeakReference(_)
                                 | super::HostConstructor::Disposable(_)
                                 | super::HostConstructor::SharedArrayBuffer
+                                | super::HostConstructor::ArrayBuffer
                                 | super::HostConstructor::Date
                                 | super::HostConstructor::RegExp
                                 | super::HostConstructor::TypedArray(_)
@@ -171,7 +172,7 @@ impl Runtime<'_> {
                 // implement script newTarget semantics.
                 if matches!(
                     object.host_constructor(),
-                    Some(super::HostConstructor::ArrayBuffer | super::HostConstructor::DataView)
+                    Some(super::HostConstructor::DataView)
                 ) {
                     native = true;
                     return Ok(());

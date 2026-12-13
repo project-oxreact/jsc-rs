@@ -29,7 +29,7 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(crate) enum BufferMethod {
-    Construct,
+    Construct { shared: bool },
     ByteLength { shared: bool },
     MaxByteLength { shared: bool },
     Resizable,
@@ -44,14 +44,15 @@ pub(crate) enum BufferMethod {
 impl BufferMethod {
     pub(crate) fn length(self) -> u32 {
         match self {
-            Self::Construct | Self::Grow | Self::Resize => 1,
+            Self::Construct { .. } | Self::Grow | Self::Resize => 1,
             Self::Slice { .. } => 2,
             _ => 0,
         }
     }
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Construct => "SharedArrayBuffer",
+            Self::Construct { shared: true } => "SharedArrayBuffer",
+            Self::Construct { shared: false } => "ArrayBuffer",
             Self::ByteLength { .. } => "get byteLength",
             Self::MaxByteLength { .. } => "get maxByteLength",
             Self::Growable => "get growable",
@@ -76,7 +77,7 @@ impl Realm {
         let function = roots.function_prototype;
         let ctor = self.dynamic_intrinsic(
             function,
-            Construct.name(),
+            Construct { shared: true }.name(),
             HostConstructor::SharedArrayBuffer,
         )?;
         let data = |value, mutable| {
@@ -88,10 +89,10 @@ impl Realm {
         self.install_buffer_methods(prototype, function, true)?;
         self.space
             .define_own_property(prototype, &"constructor".into(), &data(ctor, true))?;
-        self.define_tag(prototype, Construct.name())?;
+        self.define_tag(prototype, Construct { shared: true }.name())?;
         self.space.define_own_property(
             roots.global,
-            &Construct.name().into(),
+            &Construct { shared: true }.name().into(),
             &data(ctor, true),
         )?;
         Ok((prototype, ctor))
@@ -146,7 +147,7 @@ impl Realm {
 pub(crate) enum BufferOp {
     Length,
     Maximum,
-    Construct,
+    Construct(bool),
     Get(BufferMethod),
     CheckGrow,
     CheckOrdinary(BufferMethod),
@@ -193,7 +194,7 @@ impl Runtime<'_> {
                 }
                 Ok(Word::from_number_purified(max as f64).into())
             }
-            Construct => {
+            Construct(shared) => {
                 let [length, maximum, target, prototype] = args else {
                     return Err(Error::Heap);
                 };
@@ -211,16 +212,33 @@ impl Runtime<'_> {
                         while target.object()?.is_proxy() {
                             target = self.realm.load(target.object()?.live_slots()?.0)?;
                         }
-                        self.realm
+                        let roots = self
+                            .realm
                             .constructor_roots(&target)?
                             .buffers
-                            .ok_or(Error::Heap)?
-                            .shared_buffer
+                            .ok_or(Error::Heap)?;
+                        if shared {
+                            roots.shared_buffer
+                        } else {
+                            roots.buffer
+                        }
                     }
                 };
                 let reserved = self.allocate(max.unwrap_or(length), site)?;
-                let Some(buffer) = ArrayBuffer::new_shared(length as usize, max.map(|_| reserved))
-                else {
+                let made = if shared {
+                    ArrayBuffer::new_shared(length as usize, max.map(|_| reserved))
+                } else if max.is_some() {
+                    match ArrayBuffer::new_resizable(length as usize, reserved) {
+                        Ok(buffer) => Some(buffer),
+                        Err(error) => {
+                            self.realm.unreserve(reserved);
+                            return Err(self.buffer_error(error, site));
+                        }
+                    }
+                } else {
+                    Some(ArrayBuffer::new(reserved))
+                };
+                let Some(buffer) = made else {
                     self.realm.unreserve(reserved);
                     return Err(Error::Heap);
                 };

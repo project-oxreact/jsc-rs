@@ -1209,10 +1209,6 @@ impl Compiler<'_> {
             }
             Atomic(method) => return self.atomic_frame(method, first),
             Buffer(method) => return self.buffer_frame(method, first),
-            BufferLength => {
-                let length = self.numeric_input(first)?;
-                (Host::ArrayBuffer, vec![length, first + 1])
-            }
             DollarGlobalObjectFor => {
                 let args = self.local()?;
                 self.emit("op_create_rest", &[Register(args), Unsigned(0)])?;
@@ -1286,7 +1282,7 @@ impl Compiler<'_> {
             }
         };
         Ok((
-            self.emit_call(Callee::Host(host), &inputs, call, method == BufferLength)?,
+            self.emit_call(Callee::Host(host), &inputs, call, false)?,
             inputs.len(),
         ))
     }

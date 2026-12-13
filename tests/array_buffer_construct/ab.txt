@@ -1,0 +1,37 @@
+len obj => 4
+len obj symbol !! TypeError: Cannot convert a symbol to a number
+len obj throws !! RangeError: x
+len neg !! RangeError: length cannot be negative
+len nan => 0
+len str => 3
+len frac => 2
+len bigint !! TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+len undef => 0
+no args => 0
+call !! TypeError: calling ArrayBuffer constructor without new is invalid
+order => len,max,maxconv
+options not object => [false,2]
+options undefined max => [false]
+options max obj => [true,6]
+options max too small !! RangeError: ArrayBuffer length exceeds maxByteLength option
+options max neg !! RangeError: maxByteLength cannot be negative
+options max throws !! SyntaxError: g
+options getter after len throws => first
+options proxy => 3
+options proto getter => 9
+sab len obj => 4
+sab order => len,max
+sab max => [true,6]
+sab too small !! RangeError: ArrayBuffer length exceeds maxByteLength option
+sab call !! TypeError: calling ArrayBuffer constructor without new is invalid
+sab neg !! RangeError: length cannot be negative
+newtarget proto => [true,null]
+newtarget proto getter => len,prototype
+newtarget order after conv !! TypeError: Attempting to change access mechanism for an unconfigurable property.
+newtarget range before proto !! TypeError: Attempting to change access mechanism for an unconfigurable property.
+subclass => [true,3,true]
+subclass sab => [true,3]
+subclass resizable => [5,true]
+subclass len conv => [3,6]
+valueOf not callable => 0
+max valueOf not callable !! RangeError: ArrayBuffer length exceeds maxByteLength option
