@@ -47,6 +47,7 @@
 //! the original does when `binaryArithProfileForBytecodeIndex` returns null.
 
 mod arith_mode;
+pub mod arm64_numeric;
 mod bitnot;
 mod bitwise;
 mod cfg;
