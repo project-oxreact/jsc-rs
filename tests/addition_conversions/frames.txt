@@ -1,0 +1,14 @@
+recursive hook RangeError: Maximum call stack size exceeded.
+recursive template RangeError: Maximum call stack size exceeded.
+recursive caught RangeError
+generator 10
+async undefined
+in constructor 5
+in getter 4
+in class field 7
+in static block 8
+hook adds 3 2
+this in hook 11
+derived constructor 3
+sort comparator 1,2,3
+map callback 11,12

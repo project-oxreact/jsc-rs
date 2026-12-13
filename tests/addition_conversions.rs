@@ -46,6 +46,11 @@ const SCRIPTS: &[(&str, &str, &str)] = &[
         include_str!("addition_conversions/compound.txt"),
     ),
     (
+        "frames",
+        include_str!("addition_conversions/frames.js"),
+        include_str!("addition_conversions/frames.txt"),
+    ),
+    (
         "template",
         include_str!("addition_conversions/template.js"),
         include_str!("addition_conversions/template.txt"),
