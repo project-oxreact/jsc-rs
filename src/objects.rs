@@ -490,6 +490,16 @@ impl ObjectSpace {
         })?)
     }
 
+    pub(crate) fn array_has_only_data(&self, object: Value) -> Result<bool, ObjError> {
+        Ok(self.vm.read(object, |object| {
+            object.array.as_ref().is_some_and(|elements| {
+                elements
+                    .iter()
+                    .all(|(_, slot)| matches!(slot, Slot::Data(_)))
+            })
+        })?)
+    }
+
     pub(crate) fn array_present_count(&self, object: Value) -> Result<Option<usize>, ObjError> {
         Ok(self.vm.read(object, |object| {
             object.array.as_ref().map(|array| array.iter().count())

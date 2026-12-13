@@ -249,3 +249,28 @@ fn pinned_includes_programs_match_native() {
         assert_same_output(name, &expected, &actual);
     }
 }
+
+#[test]
+fn data_only_searches_stay_bounded_and_observe_later_hooks() {
+    let text = r#"
+        let a = new Array(1024);
+        for(let i=0;i<a.length;i++) a[i]=i;
+        function search() {
+            if(a.includes(-1) || a.indexOf(-1)!==-1 || a.lastIndexOf(-1)!==-1)
+                throw 1;
+        }
+        for(let i=0;i<12;i++) search();
+        let reads=0;
+        Object.defineProperty(a, 0, {get(){reads++;return -1}});
+        if(!a.includes(-1) || a.indexOf(-1)!==0 || a.lastIndexOf(-1,0)!==0 || reads!==3)
+            throw 2;
+        let b=[1,2,3];
+        let start={valueOf(){b[0]=4;return 0}};
+        if(!b.includes(4,start)) throw 3;
+    "#;
+    let source: Vec<_> = text.encode_utf16().collect();
+    jsc_rs::compiler::compile(&source)
+        .unwrap()
+        .execute_value(100_000)
+        .unwrap();
+}

@@ -290,65 +290,35 @@ impl Compiler<'_> {
                 self.out.bind(done)?;
                 value
             }
-            Host::StringMethod(StringMethod::Includes) => {
-                // Arrays use the generic algorithm so length and fromIndex
-                // conversions, holes and prototype indexed properties stay
-                // observable. Strings and typed arrays keep their own paths.
-                let array =
-                    self.emit_call(Callee::Host(Host::IsArray), &[inputs[0]], call, false)?;
+            Host::StringMethod(
+                method @ (StringMethod::Includes
+                | StringMethod::IndexOf
+                | StringMethod::LastIndexOf),
+            ) => {
+                let needs_script = self.emit_call(
+                    Callee::Host(Host::NeedsGenericSearch),
+                    &inputs[..inputs.len().min(3)],
+                    call,
+                    false,
+                )?;
                 let generic = self.out.new_label();
                 let done = self.out.new_label();
                 let value = self.local()?;
                 self.out
-                    .branch(opcode("op_jtrue"), &[Register(array)], generic)?;
+                    .branch(opcode("op_jtrue"), &[Register(needs_script)], generic)?;
                 let intrinsic = self.emit_call(Callee::Host(host), &inputs, call, false)?;
                 self.mov(value, intrinsic)?;
                 self.out.branch(opcode("op_jmp"), &[], done)?;
                 self.out.bind(generic)?;
-                let includes = self.borrowed_includes(&inputs, false, call)?;
-                self.mov(value, includes)?;
-                self.out.bind(done)?;
-                value
-            }
-            Host::StringMethod(StringMethod::IndexOf) => {
-                // Arrays use the generic algorithm so length and fromIndex
-                // conversions, holes, prototype indexed properties and
-                // accessors stay observable. Strings and typed arrays keep
-                // their own paths.
-                let array =
-                    self.emit_call(Callee::Host(Host::IsArray), &[inputs[0]], call, false)?;
-                let generic = self.out.new_label();
-                let done = self.out.new_label();
-                let value = self.local()?;
-                self.out
-                    .branch(opcode("op_jtrue"), &[Register(array)], generic)?;
-                let intrinsic = self.emit_call(Callee::Host(host), &inputs, call, false)?;
-                self.mov(value, intrinsic)?;
-                self.out.branch(opcode("op_jmp"), &[], done)?;
-                self.out.bind(generic)?;
-                let index = self.borrowed_index_of(&inputs, false, call)?;
-                self.mov(value, index)?;
-                self.out.bind(done)?;
-                value
-            }
-            Host::StringMethod(StringMethod::LastIndexOf) => {
-                // Arrays use the generic descending algorithm so length and
-                // fromIndex conversions, holes, prototype indexed properties
-                // and accessors stay observable. Strings and typed arrays
-                // keep their own paths.
-                let array =
-                    self.emit_call(Callee::Host(Host::IsArray), &[inputs[0]], call, false)?;
-                let generic = self.out.new_label();
-                let done = self.out.new_label();
-                let value = self.local()?;
-                self.out
-                    .branch(opcode("op_jtrue"), &[Register(array)], generic)?;
-                let intrinsic = self.emit_call(Callee::Host(host), &inputs, call, false)?;
-                self.mov(value, intrinsic)?;
-                self.out.branch(opcode("op_jmp"), &[], done)?;
-                self.out.bind(generic)?;
-                let index = self.borrowed_last_index_of(&inputs, false, call)?;
-                self.mov(value, index)?;
+                let result = match method {
+                    StringMethod::Includes => self.borrowed_includes(&inputs, false, call)?,
+                    StringMethod::IndexOf => self.borrowed_index_of(&inputs, false, call)?,
+                    StringMethod::LastIndexOf => {
+                        self.borrowed_last_index_of(&inputs, false, call)?
+                    }
+                    _ => unreachable!(),
+                };
+                self.mov(value, result)?;
                 self.out.bind(done)?;
                 value
             }

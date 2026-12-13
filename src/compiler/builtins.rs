@@ -119,6 +119,7 @@ pub(super) enum Host {
     /// Whether the created RegExp exposes the protocol symbol at all.
     SymbolHasMethod(WellKnown),
     IsArray,
+    NeedsGenericSearch,
     ArrayIteration(Iteration),
     BorrowedSlice(super::array_slice::Step),
     FunctionString,
@@ -1640,6 +1641,16 @@ impl Builtin {
             }
             Host::TypedIteration(step) => {
                 return runtime.typed_callback_step(step, args, site);
+            }
+            Host::NeedsGenericSearch => {
+                let generic = match first {
+                    RuntimeValue::Object(obj) if obj.is_proxy() => obj.proxy_is_array()?,
+                    RuntimeValue::Object(obj) if obj.is_array()? => {
+                        !obj.plain_search(args.get(2))?
+                    }
+                    _ => false,
+                };
+                Word::from_bool(generic)
             }
             Host::IsArray => {
                 if let RuntimeValue::Object(obj) = first

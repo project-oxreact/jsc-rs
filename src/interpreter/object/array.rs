@@ -221,6 +221,19 @@ fn same_value_zero(left: &R, right: &R) -> bool {
 }
 
 impl ObjectRef {
+    /// Without indexed hooks or an observable index conversion the existing
+    /// array search can run to completion without suspending for script.
+    pub(crate) fn plain_search(&self, from: Option<&R>) -> Result<bool, Error> {
+        if !matches!(from, None | Some(R::Scalar(_))) || self.has_inherited_indexed_properties()? {
+            return Ok(false);
+        }
+        self.0
+            .realm
+            .space
+            .array_has_only_data(self.0.id)
+            .map_err(|_| Error::Property)
+    }
+
     pub(crate) fn has_array_storage(&self) -> bool {
         self.0
             .realm
