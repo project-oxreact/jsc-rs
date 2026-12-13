@@ -1,0 +1,24 @@
+distinct functions false,false,false,false
+same behavior 1.00,1.23e+4,0.00012,ff
+other realm numbers 1.00,1.23e+4,0.00012,ff
+other realm hooks in a local call 1.5,ff []
+local hooks in a foreign call 1.5,1.50,1.50e+0,ff [d,p,e,r]
+foreign order 1.5 d
+foreign receiver in local method 2.5 [d]
+local wrapper in foreign method 2.5 [p]
+foreign wrapper in foreign method 2.5e+0
+foreign hook throws true/false,true/false,true/false,true/false
+foreign hook throws in a foreign call true/false,true/false,true/false,true/false
+range errors come from the function's realm false/true,true/false,false/true,true/false,true/false,true/false
+range errors after a hook true/false,true/false,false/true
+receiver errors come from the function's realm false/true,true/false,true/false,true/false,true/false
+symbol and bigint errors false/true,true/false,true/false,false/true,true/false
+bound foreign 1.5 ff [d,r]
+apply foreign 1.50 [p]
+replace in the other realm far,1.5,far
+replace in this realm only 1.5,near
+not constructors true/false,true/false,true/false,true/false
+prototype of the foreign function true,false
+foreign realm statements 1.50,1.5,1.50e+0,11111111,1.50
+foreign realm errors TypeError: Cannot convert a symbol to a number | RangeError: toPrecision() argument must be between 1 and 100 | TypeError: thisNumberValue called on incompatible string
+foreign proxies 1.50 1.5 []

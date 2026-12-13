@@ -1,0 +1,101 @@
+fixed hook 1.5 [d]
+fixed variable receiver 1.3 [d]
+fixed wrapper receiver 1.3 [d]
+fixed call 1.5 [d]
+fixed apply 1.5 [d]
+fixed bound 1.5 [d]
+fixed bound receiver only 1.50 [d]
+fixed reflect 1.5 [d]
+fixed alias 2.5 [d]
+fixed optional call 1.5 [d]
+fixed computed key 1.5 [d]
+fixed spread 1.5 [d]
+fixed toString hook 1.5 [d]
+fixed valueOf then toString 1.5 [v,s]
+fixed toPrimitive hint 1.23 [number]
+fixed hook once 1.5,2.5 [a,b]
+fixed receiver evaluated first 1.5 [recv,arg,d]
+fixed extra args ignored 1.5 []
+fixed extra args evaluated 1.5 [extra,d]
+fixed hook throws RangeError: hook
+fixed hook throws any value number7
+fixed hook returns symbol TypeError: Cannot convert a symbol to a number
+fixed hook returns bigint TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+fixed hook returns object TypeError: No default value
+fixed hook returns undefined 2 [u]
+fixed hook out of range RangeError: toFixed() argument must be between 0 and 100
+fixed hook negative RangeError: toFixed() argument must be between 0 and 100
+fixed hook infinity RangeError: toFixed() argument must be between 0 and 100
+fixed hook nan 2 [d]
+fixed symbol arg TypeError: Cannot convert a symbol to a number
+fixed bigint arg TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+fixed symbol wrapper arg TypeError: Cannot convert a symbol to a number
+fixed bigint wrapper arg TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+exponential hook 1.50e+0 [e]
+exponential call 1.50e+0 [e]
+exponential hook undefined result 2e+0 [e]
+exponential plain undefined 1.5e+0 1.2345e+4
+exponential hook out of range RangeError: toExponential() argument must be between 0 and 100
+exponential symbol TypeError: Cannot convert a symbol to a number
+exponential bigint TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+precision hook 1.50 [p]
+precision call 1.50 [p]
+precision hook too small RangeError: toPrecision() argument must be between 1 and 100
+precision hook too large RangeError: toPrecision() argument must be between 1 and 100
+precision hook undefined RangeError: toPrecision() argument must be between 1 and 100
+precision symbol TypeError: Cannot convert a symbol to a number
+precision bigint TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+radix hook ff [r]
+radix call ff [r]
+radix hook undefined RangeError: toString() radix argument must be between 2 and 36
+radix hook range RangeError: toString() radix argument must be between 2 and 36
+radix hook fraction ff [r]
+radix symbol TypeError: Cannot convert a symbol to a number
+radix bigint TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+nan precision order NaN [p]
+infinity precision order Infinity [p]
+nan exponential order NaN [e]
+neg infinity exponential order -Infinity [e]
+nan fixed order RangeError: toFixed() argument must be between 0 and 100
+infinity fixed order Infinity [d]
+nan radix order RangeError: toString() radix argument must be between 2 and 36
+nan radix valid NaN [r]
+infinity radix -Infinity [r]
+nan with symbol TypeError: Cannot convert a symbol to a number
+receiver branded before hook fixed TypeError: thisNumberValue called on incompatible string
+receiver branded before hook exp TypeError: thisNumberValue called on incompatible object
+receiver branded before hook prec TypeError: thisNumberValue called on incompatible object
+receiver branded before hook radix TypeError: thisNumberValue called on incompatible boolean
+receiver undefined TypeError: thisNumberValue called on incompatible undefined
+receiver symbol TypeError: thisNumberValue called on incompatible symbol
+receiver bigint TypeError: thisNumberValue called on incompatible bigint
+receiver array TypeError: thisNumberValue called on incompatible object
+receiver other wrapper TypeError: thisNumberValue called on incompatible object
+receiver boolean wrapper TypeError: thisNumberValue called on incompatible object
+receiver is not a function TypeError: s.toFixed is not a function. (In 's.toFixed(rec("d", 1))', 's.toFixed' is undefined)
+receiver boolean not a function TypeError: b.toPrecision is not a function. (In 'b.toPrecision(rec("d", 1))', 'b.toPrecision' is undefined)
+receiver object not a function TypeError: o.toExponential is not a function. (In 'o.toExponential(rec("d", 1))', 'o.toExponential' is undefined)
+wrapper valueOf override 1.5 [d]
+wrapper mutated by hook 1.50
+wrapper receiver resolved before hook 1.50
+reenter same method 2.500
+reenter other methods 2.500000000000
+reenter through radix 3333
+hook calls the same hook object 1.5000000 4
+hook replaces the method 1.5
+hook deletes the method 1.50
+hook changes the prototype 1.5
+hook returns another hook object 1.5
+hook runs gc 1.5
+hook runs gc radix ff
+hook runs gc precision 1.500
+hook runs gc exponential 1.5000e+0
+proxy hook 1.50 [sym,valueOf,v]
+proxy trap throws RangeError: trap
+revoked proxy TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+array argument 1.5,1.5,1.5e+0,ff
+array argument hooks 1.500 1.50
+date argument 1.50
+string wrapper argument 1.50 ff 1.50
+boolean wrapper argument 1.5
+typed array argument RangeError: toPrecision() argument must be between 1 and 100

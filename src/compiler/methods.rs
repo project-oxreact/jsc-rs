@@ -733,6 +733,14 @@ impl Compiler<'_> {
                 self.out.bind(done)?;
                 value
             }
+            Host::NumberMethod(_) => {
+                // A number's own prototype holds these functions, so the
+                // intrinsic path is a lookup that found nothing: the function
+                // was deleted or the receiver is no number. Either way the
+                // call is an ordinary one and reports the missing function,
+                // after its arguments, without converting any of them.
+                self.script_method(function, &inputs, None, call)?
+            }
             Host::ArrayMethod(ArrayMethod::Join) => self.array_join(&inputs, call)?,
             Host::ArrayMethod(ArrayMethod::ToLocaleString) => self.locale_string(&inputs, call)?,
             _ => self.emit_call(Callee::Host(host), &inputs, call, false)?,

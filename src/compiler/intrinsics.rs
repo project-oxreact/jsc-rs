@@ -667,8 +667,9 @@ impl Compiler<'_> {
             BigIntToString => {
                 return Ok((self.bigint_to_string_call(&[first - 1, first], call)?, 1));
             }
-            NumberToString => {
-                // Check the receiver before invoking a radix conversion hook.
+            NumberToString | NumberToFixed | NumberToExponential | NumberToPrecision => {
+                // Check the receiver before invoking a radix, digits or
+                // precision conversion hook.
                 let number = self.emit_call(
                     Callee::Host(Host::NumberReceiver),
                     &[first - 1],

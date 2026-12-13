@@ -1,0 +1,65 @@
+lengths and names toFixed/1,toExponential/1,toPrecision/1,toString/1
+descriptors on the prototype truefalsetruefunction,truefalsetruefunction,truefalsetruefunction,truefalsetruefunction
+function descriptors falsefalsetrue/falsefalsetrue,falsefalsetrue/falsefalsetrue,falsefalsetrue/falsefalsetrue,falsefalsetrue/falsefalsetrue
+not constructors TypeError: function is not a constructor (evaluating 'new P[k]()') | TypeError: function is not a constructor (evaluating 'new P[k]()') | TypeError: function is not a constructor (evaluating 'new P[k]()') | TypeError: function is not a constructor (evaluating 'new P[k]()')
+no prototype false,false,false,false
+function prototype true,true,true,true
+toString text function toFixed() {
+    [native code]
+}|function toExponential() {
+    [native code]
+}|function toPrecision() {
+    [native code]
+}|function toString() {
+    [native code]
+}
+distinct functions false,false,false,true,true
+alias detached 1.00,1.23e+4,0.00012,11111111
+detached without receiver TypeError: thisNumberValue called on incompatible undefined
+detached with undefined receiver TypeError: thisNumberValue called on incompatible undefined
+detached on object TypeError: thisNumberValue called on incompatible object
+detached on object toString TypeError: thisNumberValue called on incompatible object
+method of a number property 2.5 [d]
+method of an element 2.5 [p]
+method of a call result ff [r]
+call 1.00,1.23e+4,0.00012,ff
+apply 1.00,1.23e+4,0.00012,ff
+apply array like 1.00,ff
+apply hooks of list 1.5 [get,d]
+bind 1.00,1.23e+4,0.00012,ff
+bind names bound toFixed,0,bound toString
+bind twice 1.5 [d]
+bound receiver wrapper 1.5 [p]
+bound bad receiver TypeError: thisNumberValue called on incompatible string
+reflect 1.00,ff
+reflect construct TypeError
+callbacks RangeError: toString() radix argument must be between 2 and 36
+map with the method 2,2.5
+map toString radix RangeError: toString() radix argument must be between 2 and 36
+in a hot loop 6476
+in a hot loop with hooks 803 160
+override toFixed mine,object,2,mine
+override keeps hooks unconverted object []
+override toExponential e e
+override toString ts2,tsundefined,5
+delete and restore TypeError 1.5
+shadow on Object.prototype object
+own property on a wrapper own 1.5
+prototype swapped on a wrapper other 1.5
+subclass 2.5 2.5 1010 [d,p,r]
+subclass override sub2.5 [d]
+number method on Number itself TypeError: undefined is not an object (evaluating 'Number.toFixed.call')
+toLocaleString unaffected 1,234.5,1
+valueOf unaffected 1.5,2
+string conversion of numbers 0.30000000000000004,1e+21,0,0.3333333333333333,123456789012345680000,1e-7
+shadowed Number 1.5ff
+strict mode 1.53 [d,e]
+eval 1.5 ff
+new Function 1.50
+generator 1.5
+class field 1.5ff
+hook yields in a generator 1.5
+template and concatenation 1.52.5
+async hook 1.5
+getter hook 1.50 [g]
+argument expression order 1.5 [a,b,d]

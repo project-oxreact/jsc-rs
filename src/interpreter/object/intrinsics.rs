@@ -150,6 +150,9 @@ pub(crate) enum BuiltinFrame {
     },
     BigIntToString,
     NumberToString,
+    NumberToFixed,
+    NumberToExponential,
+    NumberToPrecision,
     Number {
         construct: bool,
     },
@@ -320,13 +323,24 @@ impl BuiltinFrame {
             {
                 Some(Self::BigIntToString)
             }
-            CollectionFunction::PrimitivePrototype(PrimitiveMethod::NumberToString)
-                if matches!(
-                    args.first(),
-                    Some(R::Object(_) | R::BigInt(_) | R::Symbol(_))
-                ) =>
+            // The radix, digits or precision converts by ToIntegerOrInfinity,
+            // which runs the hooks of an object and refuses a BigInt or symbol.
+            CollectionFunction::PrimitivePrototype(
+                method @ (PrimitiveMethod::NumberToString
+                | PrimitiveMethod::NumberToFixed
+                | PrimitiveMethod::NumberToExponential
+                | PrimitiveMethod::NumberToPrecision),
+            ) if matches!(
+                args.first(),
+                Some(R::Object(_) | R::BigInt(_) | R::Symbol(_))
+            ) =>
             {
-                Some(Self::NumberToString)
+                Some(match method {
+                    PrimitiveMethod::NumberToFixed => Self::NumberToFixed,
+                    PrimitiveMethod::NumberToExponential => Self::NumberToExponential,
+                    PrimitiveMethod::NumberToPrecision => Self::NumberToPrecision,
+                    _ => Self::NumberToString,
+                })
             }
             CollectionFunction::NumberStatic(NumberStatic::ParseInt) => Some(Self::ParseInt),
             CollectionFunction::NumberStatic(NumberStatic::ParseFloat) => Some(Self::ParseFloat),
