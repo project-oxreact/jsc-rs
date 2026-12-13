@@ -139,3 +139,4 @@ Object.keys(BAD).forEach(function(k){
 });
 t('replacement char', () => [WebAssembly.Module.customSections(U, '\ufffd').length, WebAssembly.Module.customSections(U, '\ud83d').length, WebAssembly.Module.customSections(U, '\ude00').length, WebAssembly.Module.customSections(U, '\ud7ff').length, WebAssembly.Module.customSections(U, '\ue000').length]);
 t('cs transfer',()=>{var b=WebAssembly.Module.customSections(M,'a')[0];var c=b.transfer();return [b.byteLength,c.byteLength,b.detached,c.detached,new Uint8Array(c).length]});
+t('cs ctor',()=>WebAssembly.Module.customSections(M,'a')[0].constructor===ArrayBuffer);

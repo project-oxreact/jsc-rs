@@ -235,7 +235,6 @@ fn many_sections(size: usize, count: usize) -> String {
 
 /// Programs that run natively and require an unsupported interface here.
 const REFUSED: &[&str] = &[
-    r#"t('cs ctor',()=>WebAssembly.Module.customSections(M,'a')[0].constructor===ArrayBuffer);"#,
     r#"t('cs name obj',()=>WebAssembly.Module.customSections(M,{toString(){return 'a'}}).length);"#,
     r#"t('obj tostring order',()=>{var l=[];WebAssembly.Module.customSections(S,{toString(){l.push('ts');return 'a'}});return l});"#,
     r#"t('obj throws',()=>WebAssembly.Module.customSections(S,{toString(){throw new RangeError('boom')}}));"#,
