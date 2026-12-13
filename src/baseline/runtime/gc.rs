@@ -6,6 +6,7 @@
 //! without a second stack of strong handles or any machine stack walk.
 
 mod bridge;
+mod exit;
 #[cfg(test)]
 mod tests;
 pub(in crate::baseline) use bridge::FrameScratch;

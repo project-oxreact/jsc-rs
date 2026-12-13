@@ -125,6 +125,16 @@ pub fn compile_function(
     signature: &[Rep],
     stop: &AtomicBool,
 ) -> Result<NativeFunction, NativeError> {
+    compile_version(script, index, signature, stop, None)
+}
+
+pub(super) fn compile_version(
+    script: &Script,
+    index: usize,
+    signature: &[Rep],
+    stop: &AtomicBool,
+    widen: Option<usize>,
+) -> Result<NativeFunction, NativeError> {
     poll(stop)?;
     let view = script
         .function_block(index)
@@ -138,13 +148,33 @@ pub fn compile_function(
     if let Some(kind) = script.block_unsupported_kind(Some(index)) {
         return Err(NativeError::FunctionKind(kind));
     }
-    let code = prepare_typed_block(view, signature, stop)?.emit(stop)?;
+    let mut plan = prepare_typed_block(view, signature, stop)?;
+    if let Some(id) = widen {
+        let source = &mut plan.0;
+        if source.reps.get(id) != Some(&Rep::Int32) || !widenable(source.nodes[id].kind) {
+            return Err(NativeError::InvalidPlan);
+        }
+        source.reps[id] = Rep::Double;
+        source.resolve_joins(stop, true)?;
+    }
+    let code = plan.emit(stop)?;
     let plan = Checked::new(view, code)?;
     let image = Image::compile(plan, stop)?;
     poll(stop)?;
     Ok(NativeFunction { index, image })
 }
+fn widenable(kind: K) -> bool {
+    matches!(
+        kind,
+        K::ValueAdd | K::ValueSub | K::ValueMul | K::ValueDiv | K::ValueMod | K::ValueNegate
+    )
+}
+
 impl NativeFunction {
+    pub(super) fn widening_site(&self, id: usize) -> bool {
+        let source = &self.lowered().source;
+        source.reps.get(id) == Some(&Rep::Int32) && widenable(source.nodes[id].kind)
+    }
     pub fn index(&self) -> usize {
         self.index
     }

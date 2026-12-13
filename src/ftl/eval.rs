@@ -288,7 +288,8 @@ impl Lowered {
                     _ if !matches!(
                         n.kind,
                         K::ValueBitNot | K::ValueBitwise(_) | K::ValueShift(_)
-                    ) && n.children.iter().any(|&id| s.reps[id] == Rep::Double) =>
+                    ) && (s.reps[i] == Rep::Double
+                        || n.children.iter().any(|&id| s.reps[id] == Rep::Double)) =>
                     {
                         let mut operands = [0.; 2];
                         for (slot, &id) in operands.iter_mut().zip(&n.children) {

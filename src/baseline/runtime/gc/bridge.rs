@@ -3,6 +3,7 @@
 //! name slots, never pointers. The input banks stay live and immovable
 //! during the call. No reference or handle escapes to a VM callback.
 
+use super::exit::{Phase, Writeback};
 use crate::baseline::{ExecError, is_valid_js_scalar};
 use crate::interpreter::RuntimeValue;
 use crate::values::{NOT_CELL_MASK, ValueBits};
@@ -61,6 +62,7 @@ impl Cells {
 
 #[derive(Default)]
 pub(in crate::baseline) struct FrameScratch {
+    pub(super) phase: Phase,
     pub(super) cells: Cells,
     pub(in crate::baseline) words: Vec<u64>,
     pub(in crate::baseline) non_scalars: Vec<Source>,
@@ -90,6 +92,12 @@ impl FrameScratch {
     }
 
     pub(in crate::baseline) fn recycle(&mut self) {
+        // The tier owns this outstanding writeback until it has decoded
+        // the exit PC. No script or collection can run in between.
+        if self.phase == Phase::Pending {
+            return;
+        }
+        self.phase = Phase::Direct;
         fn clear<T>(v: &mut Vec<T>) {
             if v.capacity() > MAX_RETAINED_BYTES / size_of::<T>() {
                 *v = Vec::new();
@@ -169,6 +177,21 @@ impl FrameScratch {
         constants: &[RuntimeValue],
         returned: Option<u64>,
     ) -> Result<Option<RuntimeValue>, ExecError> {
+        if self.phase == Phase::Native && returned.is_none() {
+            self.phase = Phase::Pending;
+            return Ok(None);
+        }
+        self.restore(locals, args, constants, returned, None)
+    }
+
+    pub(super) fn restore(
+        &mut self,
+        locals: &mut [RuntimeValue],
+        args: &[RuntimeValue],
+        constants: &[RuntimeValue],
+        returned: Option<u64>,
+        mut filter: Option<Writeback<'_>>,
+    ) -> Result<Option<RuntimeValue>, ExecError> {
         // Evacuate only overwritten sources before writing any destination.
         // An unchanged source continues to own its original root guard.
         for (k, source) in self.non_scalars.iter_mut().enumerate() {
@@ -196,7 +219,13 @@ impl FrameScratch {
                 }
                 self.cells.record(i, &locals[i], &mut self.growths);
             } else {
-                locals[i] = scalar(word)?;
+                let value = scalar(word)?;
+                if let Some(select) = &mut filter
+                    && select.skip(i, &locals[i], word)
+                {
+                    continue;
+                }
+                locals[i] = value;
             }
         }
         returned

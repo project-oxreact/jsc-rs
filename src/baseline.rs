@@ -65,6 +65,7 @@ use crate::values::ValueBits;
 pub mod aarch64;
 mod add;
 pub mod capacity;
+pub mod deopt;
 #[cfg(feature = "baseline-jit")]
 #[path = "ftl/x86.rs"]
 pub(crate) mod ftl_x86;

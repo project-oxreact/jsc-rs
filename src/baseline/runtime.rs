@@ -269,6 +269,8 @@ pub struct BaselineTier<'a> {
     scratch: FrameScratch,
     session: Rc<TierSession>,
     roots: gc::Maps,
+    recovery: super::deopt::Mode,
+    writes: super::deopt::WriteStats,
     weak: super::weak::CodeRoots,
 }
 
@@ -302,6 +304,8 @@ impl<'a> BaselineTier<'a> {
             typed_sites: HashMap::new(),
             scratch: Default::default(),
             roots: gc::Maps::default(),
+            recovery: Default::default(),
+            writes: Default::default(),
             weak: super::weak::CodeRoots::default(),
         }
     }
@@ -710,15 +714,7 @@ impl BaselineHook for BaselineTier<'_> {
                 }
             }
         }
-        let incoming = self.roots.enter(
-            block_id,
-            entry,
-            frame.locals.len(),
-            frame.arguments,
-            frame.captured,
-        );
-        let result =
-            compiled.execute_incoming(entry, frame.locals, incoming, budget, &mut self.scratch);
+        let result = self.dispatch_exit(compiled, block_id, entry, &mut frame, budget);
         self.roots.stats.bridge_growths = self.scratch.growths;
         self.roots.stats.borrowed_inputs = self.scratch.borrowed_inputs;
         self.roots.stats.output_clones = self.scratch.output_clones;

@@ -85,6 +85,13 @@ fn exact_vm_fuel_across_retry() {
             other => panic!("budget {fuel} {other:?}"),
         }
     }
-    assert_eq!(tier.stats().compiled, 1);
+    assert_eq!(
+        (
+            tier.stats().compiled,
+            tier.stats().retired,
+            tier.stats().widened
+        ),
+        (2, 1, 1)
+    );
     assert!(tier.stats().budget_exits > 0 && tier.stats().exits > 0);
 }

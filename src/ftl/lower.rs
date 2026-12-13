@@ -190,7 +190,14 @@ pub(super) fn emit(source: Source, stop: &AtomicBool) -> Result<Lowered, Error> 
                         p.add_compare(op, o, input(0), input(1))?
                     }
                 }
-                K::ValueNegate if source.reps[i] == Rep::Double => p.add_neg(o, input(0))?,
+                K::ValueNegate if source.reps[i] == Rep::Double => {
+                    let x = if source.reps[node.children[0]] == Rep::Int32 {
+                        p.add_itod(o, input(0))?
+                    } else {
+                        input(0)
+                    };
+                    p.add_neg(o, x)?
+                }
                 K::ValueAdd | K::ValueSub | K::ValueMul | K::ValueDiv | K::ValueMod
                     if source.reps[i] == Rep::Double =>
                 {

@@ -481,7 +481,7 @@ pub fn prepare_typed_block(
         }
     }
     poll(stop)?;
-    source.resolve_joins(stop)?;
+    source.resolve_joins(stop, false)?;
     Ok(Eligible(source))
 }
 
@@ -489,11 +489,12 @@ pub fn prepare_typed_block(
 // A widening flows to dependent operations and around backedges. Each
 // definition can be queued at most once and the only promotion is I -> D.
 impl Source {
-    fn resolve_joins(&mut self, stop: &AtomicBool) -> Result<(), Error> {
-        if self
-            .incoming
-            .iter()
-            .all(|edge| self.reps[edge.value] == self.reps[edge.phi])
+    pub(super) fn resolve_joins(&mut self, stop: &AtomicBool, forced: bool) -> Result<(), Error> {
+        if !forced
+            && self
+                .incoming
+                .iter()
+                .all(|edge| self.reps[edge.value] == self.reps[edge.phi])
         {
             return Ok(());
         }

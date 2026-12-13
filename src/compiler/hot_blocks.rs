@@ -36,6 +36,20 @@ pub enum LoopLivenessError {
 }
 
 impl Script {
+    /// Recovery must include lexical captures independently of normal
+    /// successors. Without exceptional edges, require a complete image.
+    pub(crate) fn deopt_block(&self, id: Option<usize>) -> Option<(BlockView<'_>, &[usize], bool)> {
+        let block = match id {
+            None => &self.main,
+            Some(i) => self.functions.get(i)?,
+        };
+        Some((
+            BlockView::from_block(block),
+            &block.captured,
+            !block.handlers.is_empty() || !block.eval_sites.is_empty(),
+        ))
+    }
+
     /// Indexed counterpart for an executing block. A cache miss must not
     /// rescan unrelated functions. Keep the same hotness check as enumeration.
     #[cfg(feature = "baseline-jit")]

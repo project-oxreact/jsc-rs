@@ -2,6 +2,7 @@
 //! Dedicated FTL session for one Script. Uses the VM's existing warm
 //! function and loop hooks. Only eligible script frames enter native
 //! code. Call, property and lexical handoffs remain in the interpreter.
+mod deopt;
 use super::*;
 use crate::{
     baseline::{EntryKind, ExecError, FIRST_ARGUMENT_REGISTER, NativeExecution, SlowExitReason},
@@ -15,6 +16,11 @@ use super::select::Cache;
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Stats {
     pub compiled: usize,
+    pub cache_hits: usize,
+    pub retired: usize,
+    pub widened: usize,
+    pub resident_bytes: usize,
+    pub version_limit: usize,
     pub refused: usize,
     pub code_bytes: usize,
     pub native_calls: usize,
@@ -37,6 +43,7 @@ pub struct FtlTier<'a> {
     script: &'a Script,
     cache: Cache,
     stats: Stats,
+    exits: deopt::Exits<'a>,
 }
 impl<'a> FtlTier<'a> {
     pub fn new(script: &'a Script) -> Self {
@@ -44,7 +51,14 @@ impl<'a> FtlTier<'a> {
             script,
             cache: Cache::default(),
             stats: Stats::default(),
+            exits: deopt::Exits::default(),
         }
+    }
+    pub fn exit_writes(&self) -> crate::baseline::deopt::WriteStats {
+        self.exits.counts
+    }
+    pub fn set_recovery_mode(&mut self, mode: crate::baseline::deopt::Mode) {
+        self.exits.mode = mode;
     }
     pub fn stats(&self) -> &Stats {
         &self.stats
@@ -93,13 +107,12 @@ impl<'a> FtlTier<'a> {
             return None;
         }
         let args = arguments.get(first..first + view.parameters())?;
-        let f = self
+        let result = self
             .cache
-            .select(self.script, index, args, &mut self.stats)?;
-        let result = match osr {
-            Some(pc) => f.run_osr(pc, locals, args, budget, &ACTIVE),
-            None => f.run(args, budget, &ACTIVE),
-        };
+            .run(self.script, index, args, &mut self.stats, |f| match osr {
+                Some(pc) => f.run_osr(pc, locals, args, budget, &ACTIVE),
+                None => f.run(args, budget, &ACTIVE),
+            })?;
         let run = match result {
             Err(NativeError::MissingOsr(_) | NativeError::OsrLocal(_)) => return None,
             Ok(run) => run,
@@ -139,11 +152,7 @@ impl<'a> FtlTier<'a> {
                     stats.errors += 1;
                     return None;
                 }
-                for (local, saved) in locals.iter_mut().zip(snapshot.saved()) {
-                    if let Some((_, value)) = saved {
-                        *local = RuntimeValue::Scalar(value.boxed());
-                    }
-                }
+                self.exits.restore(self.script, index, &snapshot, locals);
                 stats.exits += 1;
                 stats.last_exit = Some((index, site));
                 // The hook uses a single integer-promotion exit for out-of-domain

@@ -10,6 +10,8 @@ mod live;
 mod osr;
 #[path = "ftl/polling.rs"]
 mod polling;
+#[path = "ftl/versions.rs"]
+mod versions;
 use jsc_rs::{
     compiler::{Script, compile},
     ftl::{
