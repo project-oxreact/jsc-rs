@@ -8,6 +8,84 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let seen;let p={get x(){'use strict';return this},set x(v){'use strict';seen=this+v}};
+         print(Reflect.get(p,'x',17),Reflect.set(p,'x','b','a'),seen);
+         let log='';let o={set __proto__(x){log+=x},__proto__:p};
+         print(Object.getPrototypeOf(o)===p,o.x===o,log.length);o.__proto__='z';print(log)",
+        "17 true ab\ntrue true 0\nz",
+    ),
+    (
+        "let trace='';let o={get v(){trace+='g';return 1},set v(x){trace+='s'+x}};
+         function base(){trace+='b';return o} function key(){trace+='k';return 'v'}
+         function rhs(){trace+='r';return 2}
+         print(base()[key()]+=rhs(),trace); trace='';print(base()[key()]=rhs(),trace);
+         let a={get x(){throw 1},x(){return this===a}};print(a.x())",
+        "3 bkgrs3\n2 bkrs2\ntrue",
+    ),
+    (
+        "let n=0; let o={get x(){++n;return this.v},set x(a){this.v=a;return 99},v:1};
+         let d=Object.getOwnPropertyDescriptor(o,'x');
+         print(n,Object.keys(o).join(),Object.keys(d).join(),d.enumerable,d.configurable);
+         print(d.get.name,d.get.length,d.set.name,d.set.length,typeof d.get.prototype);
+         print(d.get===Reflect.getOwnPropertyDescriptor(o,'x').get,
+               d.set===Object.getOwnPropertyDescriptors(o).x.set);
+         print(o.x,o.x=3,o.x,n,delete o.x,'x' in o)",
+        "0 x,v get,set,enumerable,configurable true true\nget x 0 set x 1 undefined\ntrue true\n1 3 3 2 true false",
+    ),
+    (
+        "let log='';function k(i){log+=i;return 'x'}
+         let o={get [k(1)](){return 1},set x(v){log+='a'},y:(log+='d'),
+            get x(){return 2},set [k(3)](v){log+='s'+v},get [k(4)](){return 7}};
+         print(log,Object.keys(o).join(),o.x);o.x=5;print(log);
+         let a={get x(){throw 1},set x(v){throw 2},x:4,set x(v){this.y=v}};
+         print(a.x,a.x=9,a.y,Object.getOwnPropertyDescriptor(a,'x').get);
+         let b={set x(v){throw 1},get x(){throw 2},x:8};
+         print(b.x,b.x=7,b.x,Object.getOwnPropertyDescriptor(b,'x').writable)",
+        "1d34 x,y 7\n1d34s5\nundefined 9 9 undefined\n8 7 7 true",
+    ),
+    (
+        "let s=Symbol('item');let o={get [s](){return this.v},set [s](n){this.v=n},
+           get 2(){return 4},set ['2'](n){this.n=n},get ['__proto__'](){return 7},__proto__:null};
+         let d=Object.getOwnPropertyDescriptor(o,s);o[s]=9;o[2]=6;
+         print(o[s],d.get.name,d.set.name,o['2'],o.n,Object.getPrototypeOf(o)===null,o.__proto__);
+         print(Object.keys(o).join(),Object.getOwnPropertySymbols(o)[0]===s)",
+        "9 get [item] set [item] 4 6 true 7\n2,__proto__,v,n true",
+    ),
+    (
+        "let p={v:1,get x(){return this.v},set x(n){this.v=n;return false}};
+         let o=Object.create(p), t={v:4};print(o.x++,o.x,p.x,o.hasOwnProperty('x'));
+         print(Reflect.get(p,'x',t),Reflect.set(p,'x',7,t),t.v,p.v);
+         let d=Object.getOwnPropertyDescriptor(p,'x');print(d.get.call(t),d.set.call(t,8),t.v);
+         Object.freeze(p); print(o.x+=3,o.v,Object.getOwnPropertyDescriptor(p,'x').configurable)",
+        "1 2 1 false\n4 true 7 1\n7 false 8\n5 5 false",
+    ),
+    (
+        "let log='';let o={get x(){log+='g';throw 12},set x(v){log+='s';throw v}};
+         function rhs(){log+='r';return 3}
+         try{o.x+=rhs()}catch(e){print(e,log)}
+         try{o.x=rhs()}catch(e){print(e,log)}
+         try{Reflect.set(o,'x',8)}catch(e){print(e,log)}
+         function key(){log+='k';throw 'stop'}
+         try{({a:rhs(), get [key()](){}, b:rhs()})}catch(e){print(e,log)}",
+        "12 g\n3 grs\n8 grss\nstop grssrk",
+    ),
+    (
+        "function make(k,n){return {get [arguments[0]](){return n+arguments.length},
+            set [k](v=4){n=v+arguments.length}}}
+         let a=make('x',1),b=make('x',2);a.x=undefined;
+         print(a.x,b.x,Object.getOwnPropertyDescriptor(a,'x').set.length);
+         let o={get only(){return 2},set put({v}){this.v=v}};o.only=7;o.put={v:9};
+         print(o.only,o.put,o.v);try{function f(){'use strict';o.only=1}f()}catch(e){print(e.name)}",
+        "5 2 0\n2 undefined 9\nTypeError",
+    ),
+    (
+        "let log='';let o={n:5,get f(){log+='g';return function(x){return this.n+x}},
+            get once(){delete this.once;return 9}};
+         print(o.f((log+='a',2)),log,o.once,o.once);
+         let d=Object.getOwnPropertyDescriptor(o,'f');try{new d.get()}catch(e){print(e.name)}",
+        "7 ga 9 undefined\nTypeError",
+    ),
+    (
         "let o={[Symbol.iterator](){return this},[Symbol.toStringTag]:'M',n:1};
          print(o[Symbol.iterator]()===o,Object.keys(o).join(),Object.getOwnPropertySymbols(o).length,
            Object.getOwnPropertyDescriptor(o,Symbol.iterator).enumerable,String(o))",
@@ -172,9 +250,8 @@ fn literal_and_dynamic_calls() {
 #[test]
 fn unsupported_method_forms() {
     for source in [
-        "({get x(){return 1}})",
-        "({set x(v){}})",
         "({m(){return super.x}}).m()",
+        "({get x(){return super.x}}).x",
     ] {
         assert!(
             matches!(
@@ -236,4 +313,60 @@ fn native_object_methods() {
             "{source}"
         );
     }
+}
+
+#[test]
+fn accessor_frames_obey_execution_and_recursion_limits() {
+    let source = "let o={get x(){return this.x}};try{o.x}catch(e){e.name}";
+    let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    assert!(matches!(
+        code.execute_value(48),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert_eq!(
+        code.execute_value(20_000).unwrap().to_string(),
+        "RangeError"
+    );
+}
+
+#[test]
+fn accessor_definitions_emit_ordered_property_bytecodes() {
+    let source = "let k='x';({set x(v){}, get [k](){}, set [k](v){}})";
+    let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    let ops: Vec<_> = jsc_rs::bytecode::instructions(&code.bytecode().bytes)
+        .map(|inst| inst.unwrap().opcode().name)
+        .filter(|op| matches!(*op, "op_put_getter_by_val" | "op_put_setter_by_val"))
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            "op_put_setter_by_val",
+            "op_put_getter_by_val",
+            "op_put_setter_by_val"
+        ]
+    );
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE and NATIVE_JSC"]
+fn upstream_accessor_name_clash_with_constant() {
+    let file =
+        std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
+            .join("JSTests/stress/object-literal-accessor-name-clash-with-constant.js");
+    let source = std::fs::read_to_string(&file).unwrap();
+    let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+    let output = Command::new("timeout")
+        .arg("20s")
+        .arg(native)
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && output.stdout.is_empty() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    compile(&source.encode_utf16().collect::<Vec<_>>())
+        .unwrap()
+        .execute_value(20_000)
+        .unwrap();
 }

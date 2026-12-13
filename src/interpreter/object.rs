@@ -3,6 +3,7 @@
 //! externally held results root objects. Heap edges are handles, so storing
 //! an object inside itself does not introduce a reference-count cycle.
 
+mod accessor;
 mod arguments;
 pub(super) use arguments::CallArguments;
 mod array;
@@ -462,6 +463,7 @@ impl ObjectRef {
             .space
             .get(*id, &PropertyKey::string(key), *id)
             .map_err(|error| match error {
+                ObjError::ScriptAccessor { .. } => realm.accessor_call(error, false),
                 // A getter on a prototype rejected its receiver.
                 ObjError::TypeError(message) => {
                     realm.refuse("TypeError", message);
@@ -479,7 +481,13 @@ impl ObjectRef {
     /// Reads a symbol-keyed property of an object, through its prototypes.
     pub(super) fn get_symbol(&self, key: &PropertyKey) -> Result<R, Error> {
         let Root { realm, id, .. } = &*self.0;
-        let value = realm.space.get(*id, key, *id).map_err(|_| Error::Heap)?;
+        let value = realm
+            .space
+            .get(*id, key, *id)
+            .map_err(|error| match error {
+                ObjError::ScriptAccessor { .. } => realm.accessor_call(error, false),
+                _ => Error::Heap,
+            })?;
         realm.load(value)
     }
 
@@ -512,6 +520,7 @@ impl ObjectRef {
         };
         match result {
             Ok(()) => Ok(()),
+            Err(error @ ObjError::ScriptAccessor { .. }) => Err(realm.accessor_call(error, false)),
             // An invalid array length throws in both modes.
             Err(ObjError::Array(error)) if error.js_name() == "RangeError" => {
                 realm.refuse("RangeError", "Invalid array length");

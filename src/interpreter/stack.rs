@@ -42,6 +42,9 @@ pub(crate) struct Handler {
 pub(crate) enum FunctionKind {
     #[default]
     Callable,
+    Accessor {
+        length: u32,
+    },
     Ordinary,
     ClassConstructor(Option<String>),
     ClassMethod,
@@ -88,6 +91,12 @@ pub(super) struct Link {
     version: usize,
 }
 
+enum Destination {
+    Register(i32),
+    Discard,
+    ReflectSet(i32),
+}
+
 struct Activation<'a, B> {
     block: &'a Block<B>,
     // Stack index of the lexical parent, which can differ from the caller.
@@ -102,7 +111,7 @@ struct Activation<'a, B> {
     call_site: usize,
     constructing: bool,
     // When suspended, this is the destination in this frame for op_ret.
-    dst: i32,
+    dst: Destination,
 }
 
 impl<'a, B> Activation<'a, B> {
@@ -135,7 +144,7 @@ impl<'a, B> Activation<'a, B> {
             pc: 0,
             call_site: 0,
             constructing: false,
-            dst: 0,
+            dst: Destination::Discard,
         })
     }
 
@@ -217,6 +226,70 @@ struct Stack<'a, B> {
 }
 
 impl<'a, B> Stack<'a, B> {
+    // Ordinary calls and property accessors share the same depth limit,
+    // register budget, reclamation and catchable stack overflow.
+    fn activate(
+        &mut self,
+        callee: &'a Block<B>,
+        args: &[RuntimeValue],
+        parent: Link,
+        realm: &std::rc::Rc<Realm>,
+        available: &mut usize,
+    ) -> Result<Option<Activation<'a, B>>, Error> {
+        let child = if self.live.len() > MAX_CALLS {
+            Err(Error::StackOverflow)
+        } else {
+            match Activation::new(callee, args, *available, Some(parent)) {
+                Err(Error::StackOverflow) if self.retired_words != 0 => {
+                    self.reclaim(realm, available)?;
+                    Activation::new(callee, args, *available, Some(parent))
+                }
+                result => result,
+            }
+        };
+        match child {
+            Ok(child) => {
+                *available -= child.registers.len();
+                Ok(Some(child))
+            }
+            Err(Error::StackOverflow) => {
+                let value = realm.exception(
+                    "RangeError",
+                    RuntimeValue::text("Maximum call stack size exceeded."),
+                )?;
+                let offset = self.last_mut().unwrap().call_site;
+                if unwind(self, available, offset, value)?.is_some() {
+                    return Err(Error::StackOverflow);
+                }
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn accessor(
+        &mut self,
+        call: super::AccessorCall,
+        functions: &'a [Block<B>],
+        realm: &std::rc::Rc<Realm>,
+        available: &mut usize,
+    ) -> Result<(), Error> {
+        let info = call.function.callback_info().ok_or(Error::Heap)?;
+        let callee = functions.get(info.index).ok_or(Error::Heap)?;
+        if let Some(mut child) = self.activate(
+            callee,
+            call.argument.as_slice(),
+            info.parent,
+            realm,
+            available,
+        )? {
+            child.registers[callee.locals + CALLEE] = RuntimeValue::Object(call.function);
+            child.registers[callee.locals + FIRST_ARGUMENT - 1] = call.receiver;
+            self.push(child);
+        }
+        Ok(())
+    }
+
     fn push(&mut self, child: Activation<'a, B>) {
         let id = if let Some(id) = self.free.pop() {
             self.frames[id] = Some(child);
@@ -361,6 +434,17 @@ pub(crate) fn execute_script<B: Copy>(
             continue;
         }
         match result? {
+            Exit::Accessor {
+                offset,
+                resume,
+                dst,
+                call,
+            } => {
+                active.pc = resume;
+                active.call_site = offset;
+                active.dst = dst.map_or(Destination::Discard, Destination::Register);
+                stack.accessor(*call, functions, &realm, &mut available)?;
+            }
             Exit::Environment {
                 offset,
                 resume,
@@ -460,8 +544,13 @@ pub(crate) fn execute_script<B: Copy>(
                 let Some(caller) = stack.last_mut() else {
                     return Ok(value);
                 };
-                let dst = caller.dst;
-                caller.frame().0.write(dst, value)?;
+                match caller.dst {
+                    Destination::Register(dst) => caller.frame().0.write(dst, value)?,
+                    Destination::ReflectSet(dst) => {
+                        caller.frame().0.write(dst, Word::TRUE.into())?
+                    }
+                    Destination::Discard => {}
+                }
             }
             Exit::Scope {
                 offset,
@@ -578,6 +667,16 @@ pub(crate) fn execute_script<B: Copy>(
                     (Some(result), _) => {
                         match result {
                             Ok(value) => active.frame().0.write(dst, value)?,
+                            Err(Error::Accessor(call)) if call.reflect => {
+                                active.call_site = offset;
+                                active.dst = if call.argument.is_some() {
+                                    Destination::ReflectSet(dst)
+                                } else {
+                                    Destination::Register(dst)
+                                };
+                                stack.accessor(*call, functions, &realm, &mut available)?;
+                            }
+                            Err(Error::Accessor(_)) => return Err(unsupported),
                             // A builtin's exception is thrown from its call
                             // instruction and may be caught by a handler.
                             Err(Error::Thrown { offset, value }) => {
@@ -644,7 +743,7 @@ pub(crate) fn execute_script<B: Copy>(
                         }
                     }
                     (None, Callee::Function(_) | Callee::Register(_)) => {
-                        active.dst = dst;
+                        active.dst = Destination::Register(dst);
                         active.call_site = offset;
                         let (index, parent, identity) = match target {
                             Callee::Function(index) => {
@@ -752,34 +851,11 @@ pub(crate) fn execute_script<B: Copy>(
                             }
                             continue;
                         }
-                        let child = if stack.live.len() > MAX_CALLS {
-                            Err(Error::StackOverflow)
-                        } else {
-                            match Activation::new(callee, &args, available, Some(parent)) {
-                                // A large frame can exhaust the remaining budget
-                                // before the periodic reachability check is due.
-                                Err(Error::StackOverflow) if stack.retired_words != 0 => {
-                                    stack.reclaim(&realm, &mut available)?;
-                                    Activation::new(callee, &args, available, Some(parent))
-                                }
-                                result => result,
-                            }
+                        let Some(mut child) =
+                            stack.activate(callee, &args, parent, &realm, &mut available)?
+                        else {
+                            continue;
                         };
-                        let child = match child {
-                            Ok(child) => child,
-                            Err(Error::StackOverflow) => {
-                                let value = realm.exception(
-                                    "RangeError",
-                                    RuntimeValue::text("Maximum call stack size exceeded."),
-                                )?;
-                                if unwind(&mut stack, &mut available, offset, value)?.is_some() {
-                                    return Err(Error::StackOverflow);
-                                }
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        };
-                        let mut child = child;
                         if let Some(identity) = identity {
                             if construct {
                                 child.constructing = true;
@@ -796,7 +872,6 @@ pub(crate) fn execute_script<B: Copy>(
                             child.registers[callee.locals + CALLEE] = identity;
                         }
                         child.registers[callee.locals + FIRST_ARGUMENT - 1] = receiver;
-                        available -= child.registers.len();
                         stack.push(child);
                     }
                     (None, Callee::Host(_)) => return Err(unsupported),

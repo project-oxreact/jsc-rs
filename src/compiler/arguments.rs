@@ -42,7 +42,21 @@ pub(super) fn references(p: &Program) -> Vec<References> {
             ExprKind::This => events.push((expr.span.start.offset, Event::Receiver)),
             ExprKind::ObjectLiteral(properties) => {
                 for property in properties {
-                    if let parser::ObjectProperty::Method { key, function, .. } = property {
+                    if let parser::ObjectProperty::Method {
+                        key,
+                        function,
+                        kind,
+                    } = property
+                    {
+                        if *kind != parser::MethodKind::Ordinary {
+                            let default = p
+                                .parameter_patterns
+                                .get(function)
+                                .and_then(|params| params.first())
+                                .is_some_and(|param| param.init.is_some());
+                            let length = u32::from(*kind == parser::MethodKind::Setter && !default);
+                            needed[function.0].kind = FunctionKind::Accessor { length };
+                        }
                         // The key still belongs to the enclosing function.
                         // Parameter defaults and the body belong to the method.
                         let start = match key {

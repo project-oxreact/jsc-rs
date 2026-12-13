@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-use jsc_rs::compiler::{self, Script, compile};
+use jsc_rs::compiler::{Script, compile};
 use jsc_rs::interpreter::Error;
 use std::{ffi::OsStr, path::PathBuf, process::Command};
 
@@ -10,6 +10,11 @@ fn script(source: &str) -> Script {
 }
 
 const CASES: &[(&str, &str)] = &[
+    (
+        "let calls=0;let {x,...r}={get x(){return ++calls},get y(){return ++calls}};
+         print(x,r.y,calls,Object.getOwnPropertyDescriptor(r,'y').writable)",
+        "1 2 2 true",
+    ),
     (
         "let calls=0; function source(){++calls;return {key:'x',x:4,rest:5}}
          const {key,[key]:v,...r}=source();
@@ -225,18 +230,6 @@ fn bounded_rest_and_sparse_sources() {
 
 #[test]
 fn unsupported_protocols_do_not_fall_back_to_plain_data() {
-    for source in [
-        "let {x}={get x(){return 1}}",
-        "let {...r}={get x(){return 1}}",
-    ] {
-        assert!(
-            matches!(
-                compile(&source.encode_utf16().collect::<Vec<_>>()),
-                Err(compiler::Error::Unsupported { .. })
-            ),
-            "{source}"
-        );
-    }
     // A script `Symbol.iterator` compiles, and running it is refused.
     for source in [
         "function f([a]){return a} f({[Symbol.iterator](){return {}}})",

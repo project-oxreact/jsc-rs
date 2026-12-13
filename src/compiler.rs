@@ -25,7 +25,8 @@
 //! computed keys or arguments and retain the receiver for grouped calls.
 //! Known intrinsic names fall back to host dispatch when no script property
 //! shadows them.
-//! Computed method keys support primitive values, including symbols.
+//! Literal getters and setters use ordinary call frames. Computed method
+//! and accessor keys support primitive values including symbols.
 //! Script construction snapshots the callee before arguments, then uses
 //! the current prototype for the receiver. Ordinary functions can construct.
 //! Arrows and concise methods remain callable even without that capability.
@@ -1571,6 +1572,6 @@ mod tests {
         assert!(compile_str("let x = ;").is_err());
         assert!(compile_str("const f=()=>1; f=2").is_err());
         assert!(compile_str("unknown + 1").is_err());
-        assert!(compile_str("({get a(){}})").is_err());
+        assert!(compile_str("({get a(v){}})").is_err());
     }
 }

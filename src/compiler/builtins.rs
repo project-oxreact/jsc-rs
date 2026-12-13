@@ -81,6 +81,7 @@ pub(super) enum Host {
     ArrayFromLimit,
     Prototype(PrototypeKind),
     NewObject,
+    LiteralPrototype,
     NumberMethod(NumberMethod),
     Json(JsonMethod),
     StringMethod(StringMethod),
@@ -1144,6 +1145,15 @@ impl Builtin {
                 return runtime.object_prototype_method(method, args, site);
             }
             Host::NewObject => return runtime.construct_object(args.first(), self.offset),
+            Host::LiteralPrototype => {
+                let proto = argument(args, 1);
+                if matches!(proto, RuntimeValue::Object(_))
+                    || proto.as_scalar().is_some_and(Word::is_null)
+                {
+                    return runtime.object_method(ObjectMethod::SetPrototypeOf, args, site);
+                }
+                return Ok(first.clone());
+            }
             Host::Object(method) => {
                 return object_builtins::call(method, args, runtime, site.offset, site.text);
             }

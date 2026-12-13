@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! `Object.defineProperty` and `Object.getOwnPropertyDescriptor` for own data
-//! descriptors.
+//! Data property definitions and inspection of own data and script accessor descriptors.
 //!
 //! Descriptor conversion follows `ToPropertyDescriptor`: fields are read with
 //! ordinary `HasProperty`/`Get` so inherited descriptor fields and getters are
@@ -44,12 +43,13 @@ pub(super) fn fail(runtime: &Runtime<'_>, error: ObjError, site: Site<'_>) -> Er
             runtime.throw_range_error("Invalid array length", site)
         }
         ObjError::Array(error) => runtime.throw_error(error.js_name(), &error.to_string(), site),
-        ObjError::NotAnObject | ObjError::NotCallable | ObjError::ObjectToNumber => {
-            Error::Unsupported {
-                offset: site.offset,
-                opcode: "op_call",
-            }
-        }
+        ObjError::ScriptAccessor { .. }
+        | ObjError::NotAnObject
+        | ObjError::NotCallable
+        | ObjError::ObjectToNumber => Error::Unsupported {
+            offset: site.offset,
+            opcode: "op_call",
+        },
         ObjError::StackOverflow => Error::StackOverflow,
         _ => Error::Heap,
     }
@@ -131,18 +131,28 @@ fn descriptor_object(
     configurable: bool,
     site: Site<'_>,
 ) -> Result<R, Error> {
+    let fields = [
+        ("value", value),
+        ("writable", Word::from_bool(writable).into()),
+    ];
+    descriptor_fields(runtime, fields, enumerable, configurable, site)
+}
+
+fn descriptor_fields(
+    runtime: &Runtime<'_>,
+    fields: [(&str, R); 2],
+    enumerable: bool,
+    configurable: bool,
+    site: Site<'_>,
+) -> Result<R, Error> {
     let realm = runtime.realm();
     let result = realm.create(None)?;
-    let R::Object(object) = &result else {
-        unreachable!("object creation yields an object")
-    };
-    let value = realm.store(value).map_err(|_| Error::Heap)?;
-    for (name, value) in [
-        ("value", value),
-        ("writable", Value::Scalar(Word::from_bool(writable))),
-        ("enumerable", Value::Scalar(Word::from_bool(enumerable))),
-        ("configurable", Value::Scalar(Word::from_bool(configurable))),
-    ] {
+    let object = result.object()?;
+    for (name, value) in fields.into_iter().chain([
+        ("enumerable", Word::from_bool(enumerable).into()),
+        ("configurable", Word::from_bool(configurable).into()),
+    ]) {
+        let value = realm.store(value)?;
         let key = PropertyKey::from(name);
         realm
             .space
@@ -194,8 +204,8 @@ fn define_one(
 ) -> Result<bool, Error> {
     let space = &runtime.realm().space;
     let result = if descriptor.is_accessor() {
-        // Script callbacks live in the realm, outside ObjectSpace's native
-        // callback table. Validate without installing an unusable accessor.
+        // General script functions have no ObjectSpace callback. Keep
+        // descriptor-based definitions separate from literal accessors.
         let current = space
             .get_own_property(target, property)
             .map_err(|e| fail(runtime, e, site))?;
@@ -326,10 +336,33 @@ fn own_descriptor(
                     configurable,
                     site,
                 ),
-                Property::Accessor { .. } => Err(Error::Unsupported {
-                    offset: site.offset,
-                    opcode: "op_call",
-                }),
+                Property::Accessor {
+                    get,
+                    set,
+                    enumerable,
+                    configurable,
+                } => {
+                    // Native hooks such as __proto__ have no script function
+                    // identity. Never expose those internal cells as objects.
+                    let callbacks = realm.callbacks.borrow();
+                    if [get, set]
+                        .iter()
+                        .any(|id| *id != Value::UNDEFINED && !callbacks.contains_key(id))
+                    {
+                        return Err(Error::Unsupported {
+                            offset: site.offset,
+                            opcode: "op_call",
+                        });
+                    }
+                    drop(callbacks);
+                    descriptor_fields(
+                        runtime,
+                        [("get", realm.load(get)?), ("set", realm.load(set)?)],
+                        enumerable,
+                        configurable,
+                        site,
+                    )
+                }
             }
         }
         R::String(_) | R::Rope(_) => {

@@ -19,7 +19,11 @@ impl Realm {
         parent: Link,
         kind: &FunctionKind,
     ) -> Result<R, Error> {
-        let value = self.create(None)?;
+        let value = if let FunctionKind::Accessor { length } = kind {
+            self.accessor_function(*length)?
+        } else {
+            self.create(None)?
+        };
         let id = value.object()?.identity();
         // Class declarations define their own read-only prototype in bytecode.
         if matches!(kind, FunctionKind::Ordinary) {

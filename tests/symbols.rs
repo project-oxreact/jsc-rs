@@ -191,8 +191,6 @@ fn unsupported_forms_are_rejected_not_faked() {
         "Symbol({toString: 1})",
         // Methods of the prototype read as values.
         "Symbol.prototype.toString.call(Symbol('a'))",
-        // Symbol-keyed accessors.
-        "var s = Symbol(); ({get [s]() { return 1 }})",
     ] {
         assert!(eval(source).is_err(), "{source}");
     }

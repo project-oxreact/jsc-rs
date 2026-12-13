@@ -180,17 +180,43 @@ impl Compiler<'_> {
                         }
                         ObjectProperty::Method {
                             key,
-                            kind: MethodKind::Ordinary,
+                            kind,
                             function,
                         } => {
                             let key = self.literal_key(p, key, depth)?;
                             let index = self.direct_function(p, *function, None, depth)?;
-                            (key, self.function_value(index, false)?)
+                            let value = self.function_value(index, false)?;
+                            let op = match kind {
+                                MethodKind::Ordinary => {
+                                    self.set_member((dst, key), value, true)?;
+                                    continue;
+                                }
+                                MethodKind::Getter => "op_put_getter_by_val",
+                                MethodKind::Setter => "op_put_setter_by_val",
+                            };
+                            // Define each half in source order. Even a computed
+                            // key can update a pair or replace a data property.
+                            self.emit(
+                                op,
+                                &[
+                                    Register(dst),
+                                    Register(key),
+                                    Unsigned(interpreter::ACCESSOR_ATTRIBUTE),
+                                    Register(value),
+                                ],
+                            )?;
+                            continue;
                         }
                         ObjectProperty::Prototype(id) => {
                             let value = self.expr(p, *id, depth)?;
-                            let key = self.constant(RuntimeValue::text("__proto__"))?;
-                            self.set_member((dst, key), value, false)?;
+                            // Prototype syntax changes the link even when an
+                            // earlier property defines its own __proto__ setter.
+                            self.emit_call(
+                                Callee::Host(Host::LiteralPrototype),
+                                &[dst, value],
+                                (offset, e.span.end.offset),
+                                false,
+                            )?;
                             continue;
                         }
                         ObjectProperty::Shorthand(id) => {
@@ -202,7 +228,7 @@ impl Compiler<'_> {
                                 self.expr(p, *id, depth)?,
                             )
                         }
-                        ObjectProperty::Method { .. } | ObjectProperty::Spread(_) => {
+                        ObjectProperty::Spread(_) => {
                             return Err(Error::Unsupported {
                                 offset,
                                 feature: "object property",

@@ -187,7 +187,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // Accessors, private names and user-defined coercion.
     (
         "by-val-symbol-key-collected-in-slow-path.js",
-        Fails("Unsupported object property"),
+        Fails("Unsupported call target at UTF-16 offset 724"),
     ),
     (
         "dfg-put-by-val-string-or-symbol-should-check-direct.js",
@@ -195,7 +195,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "get-by-val-with-symbol-getter.js",
-        Fails("Unsupported object property"),
+        Fails("Execution error: Unsupported { offset: 56, opcode: \"op_call\" }"),
     ),
     (
         "get-private-name-with-constant-symbol.js",

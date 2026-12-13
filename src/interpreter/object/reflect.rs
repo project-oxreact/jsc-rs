@@ -6,8 +6,7 @@
 //! return a boolean in JavaScript (`set`, `deleteProperty`, `setPrototypeOf`,
 //! `preventExtensions`, `defineProperty`) return `false` for a refused
 //! operation, while a non-object target, malformed descriptor or real
-//! exception is thrown. Only own data descriptors are supported, matching the
-//! existing `Object.defineProperty` subset.
+//! exception is thrown. Literal accessors run with the supplied receiver.
 
 use super::define_property;
 use super::{ObjectRef, Runtime, Site};
@@ -132,6 +131,10 @@ pub(crate) fn call(
     let object = target(runtime, argument(args, 0), method, site)?;
     let realm = runtime.realm();
     let space = &realm.space;
+    let access_error = |error| match error {
+        crate::objects::ObjError::ScriptAccessor { .. } => realm.accessor_call(error, true),
+        _ => define_property::fail(runtime, error, site),
+    };
     match method {
         ReflectMethod::Get => {
             let property = key(argument(args, 1), site)?;
@@ -141,7 +144,7 @@ pub(crate) fn call(
             };
             let value = space
                 .get(object.0.id, &property, receiver)
-                .map_err(|error| define_property::fail(runtime, error, site))?;
+                .map_err(access_error)?;
             realm.load(value).map_err(|_| Error::Heap)
         }
         ReflectMethod::Has => {
@@ -156,13 +159,14 @@ pub(crate) fn call(
             let value = realm
                 .store(argument(args, 2).clone())
                 .map_err(|_| Error::Heap)?;
+            // The stored argument may still be an unrooted string cell.
             let receiver = match args.get(3) {
-                Some(value) => realm.store(value.clone()).map_err(|_| Error::Heap)?,
+                Some(value) => realm.store_with(value.clone(), false)?,
                 None => object.0.id,
             };
             let result = space
                 .set(object.0.id, &property, value, receiver)
-                .map_err(|error| define_property::fail(runtime, error, site))?;
+                .map_err(access_error)?;
             Ok(boolean(result))
         }
         ReflectMethod::DeleteProperty => {

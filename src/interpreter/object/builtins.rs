@@ -500,9 +500,10 @@ impl Runtime<'_> {
             ObjError::Array(error) if error.js_name() == "RangeError" => {
                 self.throw("RangeError", "Invalid array length", site)
             }
-            ObjError::NotAnObject | ObjError::NotCallable | ObjError::ObjectToNumber => {
-                self.unsupported(site)
-            }
+            ObjError::ScriptAccessor { .. }
+            | ObjError::NotAnObject
+            | ObjError::NotCallable
+            | ObjError::ObjectToNumber => self.unsupported(site),
             _ => Error::Heap,
         }
     }

@@ -132,6 +132,12 @@ pub enum ObjError {
     NotAnObject,
     /// A callable was required.
     NotCallable,
+    /// A script accessor must run on its interpreter's activation stack.
+    ScriptAccessor {
+        callee: Value,
+        receiver: Value,
+        argument: Option<Value>,
+    },
     /// An array exotic rejection from [`crate::array`]: a `RangeError` for an
     /// invalid length ([`ArrayError::js_name`]), otherwise a refused definition.
     Array(ArrayError),
@@ -158,6 +164,7 @@ impl fmt::Display for ObjError {
             Self::Descriptor(error) => error.fmt(f),
             Self::NotAnObject => f.write_str("an object is required"),
             Self::NotCallable => f.write_str("a function is required"),
+            Self::ScriptAccessor { .. } => f.write_str("script accessor requires a VM frame"),
             Self::TypeError(message) => f.write_str(message),
             Self::Thrown(_) => f.write_str("an exception is pending"),
             Self::StackOverflow => f.write_str("callbacks are nested too deeply"),

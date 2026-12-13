@@ -138,6 +138,7 @@ impl Realm {
             .space
             .get(owner, &key, receiver)
             .map_err(|error| match error {
+                ObjError::ScriptAccessor { .. } => self.accessor_call(error, false),
                 ObjError::TypeError(message) => {
                     self.refuse("TypeError", message);
                     Error::Property

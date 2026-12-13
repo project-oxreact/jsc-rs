@@ -63,6 +63,9 @@ pub(crate) const FUNCTION_INFO_ATTRIBUTES: u32 = HAS_VALUE | NO_ENUMERABLE | 1;
 pub(crate) const METHOD_ATTRIBUTES: u32 = FUNCTION_INFO_ATTRIBUTES | (1 << 4);
 pub(crate) const FIELD_ATTRIBUTES: u32 = HAS_VALUE | (1 << 4) | (1 << 2) | 1;
 
+// PropertyAttribute::Accessor in runtime/PropertySlot.h.
+pub(crate) const ACCESSOR_ATTRIBUTE: u32 = 1 << 4;
+
 pub(crate) const UNINITIALIZED_THIS: &str = "'super()' must be called in derived constructor before accessing |this| or returning non-object.";
 
 // Pinned JavaScriptCore interpreter/Interpreter.h maxArguments.
@@ -84,7 +87,17 @@ pub(crate) enum PrototypeKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessorCall {
+    function: ObjectRef,
+    receiver: RuntimeValue,
+    argument: Option<RuntimeValue>,
+    reflect: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
+    /// Internal suspension at a property access, consumed by the VM.
+    Accessor(Box<AccessorCall>),
     Decode(DecodeError),
     BadRegister(i32),
     InvalidValue(u64),
@@ -162,6 +175,12 @@ impl CallKind {
 }
 
 enum Exit {
+    Accessor {
+        offset: usize,
+        resume: usize,
+        dst: Option<i32>,
+        call: Box<AccessorCall>,
+    },
     Environment {
         offset: usize,
         resume: usize,
@@ -399,6 +418,10 @@ impl Frame<'_> {
             Exit::NewCallback { offset, .. } => Err(Error::Unsupported {
                 offset,
                 opcode: "op_new_func_exp",
+            }),
+            Exit::Accessor { offset, .. } => Err(Error::Unsupported {
+                offset,
+                opcode: "accessor",
             }),
             Exit::Call { offset, kind, .. } => Err(Error::Unsupported {
                 offset,
@@ -740,6 +763,18 @@ where
                     };
                     self.write(reg(0)?, realm.create_regex(&source, flags, inst.offset())?)?;
                 }
+                "put_getter_by_val" | "put_setter_by_val" => {
+                    if inst.operands().nth(2).unwrap().raw != ACCESSOR_ATTRIBUTE {
+                        return Err(unsupported);
+                    }
+                    realm.define_accessor(
+                        read(0)?,
+                        read(1)?,
+                        read(3)?,
+                        op == "put_setter_by_val",
+                        inst.offset(),
+                    )?;
+                }
                 "define_data_property" | "set_function_name" => {
                     let (key, value, attributes) = if op == "set_function_name" {
                         let name = match read(1)? {
@@ -852,6 +887,18 @@ where
                         }
                     })();
                     match property_result {
+                        Err(Error::Accessor(call)) => {
+                            return Ok(Exit::Accessor {
+                                offset: inst.offset(),
+                                resume: pc,
+                                dst: if call.argument.is_some() {
+                                    None
+                                } else {
+                                    Some(reg(0)?)
+                                },
+                                call,
+                            });
+                        }
                         Ok(Some(result)) => self.write(reg(0)?, result)?,
                         Ok(None) => {}
                         Err(Error::Property) => {
