@@ -1366,7 +1366,10 @@ impl TypedArray {
 mod base64;
 mod hex;
 
-pub use base64::{Base64EncodeOptions, encoded_len as base64_encoded_len};
+pub use base64::{
+    Base64DecodeOptions, Base64EncodeOptions, DecodeError, LastChunkHandling,
+    decode as base64_decode, encoded_len as base64_encoded_len, from_base64,
+};
 pub use hex::{HexError, from_hex};
 
 /// A DataView over an ArrayBuffer.

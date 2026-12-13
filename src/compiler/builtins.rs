@@ -259,8 +259,10 @@ pub(super) enum Host {
     TypedToHex,
     TypedSetFromHex,
     TypedToBase64,
-    /// `Uint8Array.fromHex(string)`, a static of the unshadowed `Uint8Array`.
+    /// `Uint8Array.fromHex(string)` and `Uint8Array.fromBase64(string)`,
+    /// statics of the unshadowed `Uint8Array`.
     Uint8FromHex,
+    Uint8FromBase64,
     /// A step of the loop `forEach`, `map` and `filter` run on a typed array.
     TypedIteration(TypedStep),
     DataView,
@@ -599,6 +601,7 @@ impl Compiler<'_> {
                 "Array" if key == "isArray" => return Some(Host::IsArray),
                 "ArrayBuffer" if key == "isView" => return Some(Host::IsView),
                 "Uint8Array" if key == "fromHex" => return Some(Host::Uint8FromHex),
+                "Uint8Array" if key == "fromBase64" => return Some(Host::Uint8FromBase64),
                 "Object" if key == "fromEntries" => return Some(Host::ObjectFromEntries),
                 "Object" if key == "groupBy" => {
                     return Some(Host::GroupBy(GroupByKind::Object));
@@ -2106,7 +2109,7 @@ impl Builtin {
             Host::ArrayBuffer => {
                 return runtime.construct_array_buffer(args, self.construct, site);
             }
-            Host::Uint8FromHex => {
+            Host::Uint8FromHex | Host::Uint8FromBase64 => {
                 // A static, not a constructor: `new` on it is the pinned refusal.
                 if self.construct {
                     return Err(runtime.throw_type_error(
@@ -2117,7 +2120,10 @@ impl Builtin {
                         site,
                     ));
                 }
-                return runtime.uint8_from_hex(args, site);
+                if matches!(self.host, Host::Uint8FromHex) {
+                    return runtime.uint8_from_hex(args, site);
+                }
+                return runtime.uint8_from_base64(args, site);
             }
             Host::TypedArray(element) => {
                 return runtime.construct_typed_array(element, args, self.construct, site);

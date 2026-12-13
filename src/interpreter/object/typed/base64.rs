@@ -4,10 +4,13 @@
 // LICENSE.
 //
 // This file adapts the argument checks and order of operations of
-// `Uint8Array.prototype.toBase64` from WebKit:
+// `Uint8Array.prototype.toBase64` and `Uint8Array.fromBase64` from WebKit:
 //
 //   Source/JavaScriptCore/runtime/JSGenericTypedArrayViewPrototype.cpp
 //     uint8ArrayPrototypeToBase64
+//
+//   Source/JavaScriptCore/runtime/JSGenericTypedArrayViewConstructor.cpp
+//     uint8ArrayConstructorFromBase64
 //
 // at WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b.
 /*
@@ -52,11 +55,18 @@
 //! `Unsupported`, as everywhere else in this engine.
 
 use super::*;
-use crate::buffers::Base64EncodeOptions;
+use crate::buffers::{
+    ArrayBuffer, Base64DecodeOptions, Base64EncodeOptions, ElementType, LastChunkHandling,
+    TypedArray,
+};
+use crate::interpreter::HOST_STRING_LIMIT;
 use crate::objects::ObjError;
 
 /// The pinned context of every `toBase64` error message.
 const CONTEXT: &str = "Uint8Array.prototype.toBase64";
+
+/// The pinned context of every `fromBase64` error message.
+const FROM_CONTEXT: &str = "Uint8Array.fromBase64";
 
 /// The pinned detached-or-out-of-bounds message, shared with the other view
 /// methods.
@@ -126,6 +136,103 @@ impl Runtime<'_> {
         }
         if omit_padding.truthy() {
             options.omit_padding = true;
+        }
+        Ok(options)
+    }
+
+    /// `Uint8Array.fromBase64(string, options)`: a fresh `Uint8Array` of the
+    /// decoded bytes.
+    ///
+    /// The pinned order: the string check, then the options object, its
+    /// `alphabet`, and its `lastChunkHandling`, all before any decoding. The
+    /// result's storage reserves through the realm's buffer budget like any
+    /// other buffer.
+    pub(crate) fn uint8_from_base64(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let argument = args.first().unwrap_or(&UNDEFINED);
+        if !argument.is_string_like() {
+            return Err(self.throw_type_error(&format!("{FROM_CONTEXT} requires a string"), site));
+        }
+        let options = self.base64_decode_options(args.get(1).unwrap_or(&UNDEFINED), site)?;
+        let units = argument.try_string_units(HOST_STRING_LIMIT)?;
+        let decoded = crate::buffers::base64_decode(&units, options).map_err(|_| {
+            self.throw_error(
+                "SyntaxError",
+                &format!("{FROM_CONTEXT} requires a valid base64 string"),
+                site,
+            )
+        })?;
+        let count = decoded.len();
+        let reserved = self.allocate(count as u64, site)?;
+        let buffer = ArrayBuffer::new(reserved);
+        let view = TypedArray::new(&buffer, ElementType::Uint8, 0, Some(reserved))
+            .map_err(|error| self.buffer_error(error, site))?;
+        let mut decoded = decoded;
+        if !view.write_view_bytes(0, &mut decoded) {
+            self.realm().unreserve(reserved);
+            return Err(self.unsupported(site));
+        }
+        let object = self.realm().new_buffer_object(buffer, reserved)?;
+        self.realm().new_view_object(&object, view)
+    }
+
+    /// Reads the `alphabet` and `lastChunkHandling` of a `fromBase64` options
+    /// argument, in the pinned order and with the pinned errors.
+    fn base64_decode_options(
+        &self,
+        value: &R,
+        site: Site<'_>,
+    ) -> Result<Base64DecodeOptions, Error> {
+        if value.as_scalar().is_some_and(Word::is_undefined) {
+            return Ok(Base64DecodeOptions::default());
+        }
+        let R::Object(object) = value else {
+            return Err(self.throw_type_error(
+                &format!("{FROM_CONTEXT} requires that options be an object"),
+                site,
+            ));
+        };
+        let mut options = Base64DecodeOptions::default();
+        let alphabet = self.intrinsic_option(object, "alphabet", site)?;
+        if !alphabet.as_scalar().is_some_and(Word::is_undefined) {
+            let Some(units) = alphabet.as_utf16() else {
+                return Err(self.throw_type_error(
+                    &format!(
+                        "{FROM_CONTEXT} requires that alphabet be \"base64\" or \"base64url\""
+                    ),
+                    site,
+                ));
+            };
+            if units == "base64url".encode_utf16().collect::<Vec<_>>() {
+                options.url = true;
+            } else if units != "base64".encode_utf16().collect::<Vec<_>>() {
+                return Err(self.throw_type_error(
+                    &format!(
+                        "{FROM_CONTEXT} requires that alphabet be \"base64\" or \"base64url\""
+                    ),
+                    site,
+                ));
+            }
+        }
+        let handling = self.intrinsic_option(object, "lastChunkHandling", site)?;
+        if !handling.as_scalar().is_some_and(Word::is_undefined) {
+            let Some(units) = handling.as_utf16() else {
+                return Err(self.throw_type_error(
+                    &format!(
+                        "{FROM_CONTEXT} requires that lastChunkHandling be \"loose\", \"strict\", or \"stop-before-partial\""
+                    ),
+                    site,
+                ));
+            };
+            let wanted = "Uint8Array.fromBase64 requires that lastChunkHandling be \"loose\", \"strict\", or \"stop-before-partial\"";
+            let text = String::from_utf16_lossy(units);
+            options.last_chunk_handling = match text.as_str() {
+                "strict" => LastChunkHandling::Strict,
+                "stop-before-partial" => LastChunkHandling::StopBeforePartial,
+                "loose" => LastChunkHandling::Loose,
+                _ => {
+                    return Err(self.throw_type_error(wanted, site));
+                }
+            };
         }
         Ok(options)
     }

@@ -88,6 +88,14 @@ attempt(() => { var b = new ArrayBuffer(8, {maxByteLength: 8}); var f = new Uint
 attempt(() => { var b = new ArrayBuffer(8, {maxByteLength: 8}); var f = new Uint8Array(b, 4, 4); b.resize(2); return f.toHex() });
 attempt(() => { var b = new ArrayBuffer(8, {maxByteLength: 8}); var f = new Uint8Array(b, 4, 4); b.resize(2); return f.length });"#;
 
+/// A non-Uint8 view does not have the method at all: it reads as undefined.
+const OTHER_VIEW: &str = "let a = new Uint16Array(2); print(a.toHex); print('toHex' in a)";
+
+#[test]
+fn other_views_do_not_inherit_the_uint8_method() {
+    assert_eq!(lines(OTHER_VIEW), ["undefined", "false"]);
+}
+
 fn script(source: &str) -> Script {
     compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap()
 }
