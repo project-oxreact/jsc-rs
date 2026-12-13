@@ -505,6 +505,22 @@ fn parse_date_completes_the_fallback_with_the_zone_closure() {
 }
 
 #[test]
+fn date_only_forms_take_a_trailing_zone() {
+    // With no time of day the parser still reads the zone after the year. These forms are not
+    // in the recorded corpus, which mostly pairs a zone with a time.
+    let gmt = legacy("Jan 1 2000 GMT");
+    assert_eq!(gmt.value, 946_684_800_000.0);
+    assert!(!gmt.is_local_time);
+    assert_eq!(legacy("Jan 1 2000 UTC").value, 946_684_800_000.0);
+    assert_eq!(legacy("Jan 1 2000 GMT+0100").value, 946_681_200_000.0);
+    // A named zone applies its own offset: 00:00 EST is 05:00 UTC.
+    assert_eq!(legacy("Jan 1 2000 EST").value, 946_702_800_000.0);
+    assert_eq!(legacy("12/31/1999 GMT").value, 946_598_400_000.0);
+    // A space between GMT and the numeric offset leaves trailing garbage.
+    assert!(legacy("Jan 1 2000 GMT +0100").value.is_nan());
+}
+
+#[test]
 fn non_ascii_input_is_normalised_before_the_legacy_parser() {
     let expected = date_parse(&units("January 1, 2000, 12:00:00 AM"), utc_zone);
     assert_eq!(expected, 946_684_800_000.0);
