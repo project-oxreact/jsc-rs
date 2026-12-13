@@ -122,6 +122,7 @@ mod tests {
             kind: FunctionKind::default(),
             derived_this: None,
             global_eval: None,
+            module_plan: None,
             constants: vec![],
             handlers: vec![],
             environments: vec![],
