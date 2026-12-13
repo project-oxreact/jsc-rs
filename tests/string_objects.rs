@@ -269,9 +269,11 @@ fn a_replaced_primitive_hook_is_unsupported_not_ignored() {
 #[test]
 fn an_index_past_the_string_can_hold_an_accessor() {
     assert_eq!(
-        text("let s=new String('ab'); Object.defineProperty(s, '5', {
+        text(
+            "let s=new String('ab'); Object.defineProperty(s, '5', {
                  get: function () { return this.length + 1 }, configurable: true
-             }); s[5]"),
+             }); s[5]"
+        ),
         "3"
     );
 }
