@@ -15,6 +15,7 @@ pub(crate) enum ArrayBuiltin {
     Concat,
     Push,
     Pop,
+    Shift,
     At,
     Construct,
     From,
@@ -191,17 +192,23 @@ impl Runtime<'_> {
         ) && source.plain_search(None)?)
     }
 
-    /// Whether a call of `push` (or `pop`) on this array may skip the function of the property:
-    /// the property that the call finds is the original function of a realm and the array is
-    /// one that the host method handles exactly. Anything else, a replacement, an alias in
-    /// another place, a proxy, a frozen array, a subclass with an indexed prototype, is called
-    /// as the function value that it is.
-    pub(crate) fn array_push_pop_uses_function(
+    /// Whether a call of `push`, `pop`, `shift` or `unshift` on this array may skip the function
+    /// of the property: the property that the call finds is the original function of a realm and
+    /// the array is one that the host method handles exactly. Anything else, a replacement, an
+    /// alias in another place, a proxy, a frozen array, a subclass with an indexed prototype, is
+    /// called as the function value that it is.
+    pub(crate) fn array_mutator_uses_function(
         &self,
         array: &ObjectRef,
-        push: bool,
+        builtin: ArrayBuiltin,
     ) -> Result<bool, Error> {
-        let key = PropertyKey::from(if push { "push" } else { "pop" });
+        let name = match builtin {
+            ArrayBuiltin::Push => "push",
+            ArrayBuiltin::Pop => "pop",
+            ArrayBuiltin::Shift => "shift",
+            _ => "shift",
+        };
+        let key = PropertyKey::from(name);
         let space = &self.realm.space;
         let mut cursor = Some(array.identity());
         while let Some(step) = cursor {
@@ -214,13 +221,19 @@ impl Runtime<'_> {
                         self.realm.load(*value)?,
                         R::Object(function) if matches!(
                             function.host_constructor(),
-                            Some(HostConstructor::Builtin(BuiltinFrame::Array(builtin)))
-                                if builtin == if push { ArrayBuiltin::Push } else { ArrayBuiltin::Pop }
+                            Some(HostConstructor::Builtin(BuiltinFrame::Array(found)))
+                                if found == builtin
                         )
                     ),
                     None => false,
                 };
-                return Ok(!(original && array.plain_push_pop(push)?));
+                let plain = original
+                    && match builtin {
+                        ArrayBuiltin::Push => array.plain_push_pop(true)?,
+                        ArrayBuiltin::Pop => array.plain_push_pop(false)?,
+                        _ => array.plain_shift_unshift(false)?,
+                    };
+                return Ok(!plain);
             }
             cursor = space.get_prototype_of(step).map_err(|_| Error::Property)?;
         }

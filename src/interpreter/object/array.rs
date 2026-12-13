@@ -389,6 +389,39 @@ impl ObjectRef {
                 return Ok(false);
             }
         }
+        self.has_ordinary_prototypes()
+    }
+
+    /// Whether `shift` or `unshift` of this array, with the host method, can run no script and
+    /// meets no other exotic behaviour: an extensible array whose elements are all data
+    /// properties with the default attributes, whose length can change, whose prototypes are
+    /// ordinary objects without an indexed property, and, for `unshift`, which has room, by the most
+    /// arguments a call can have, for the length that it makes.
+    pub(crate) fn plain_shift_unshift(&self, unshift: bool) -> Result<bool, Error> {
+        let space = &self.0.realm.space;
+        let fail = |_| Error::Property;
+        if !self.has_array_storage() || !space.is_extensible(self.0.id).map_err(fail)? {
+            return Ok(false);
+        }
+        let headroom = u32::try_from(crate::interpreter::MAX_ARGUMENTS).unwrap_or(u32::MAX);
+        if unshift && self.array_length()?.checked_add(headroom).is_none() {
+            return Ok(false);
+        }
+        let writable = space
+            .get_own_property(self.0.id, &length_key())
+            .map_err(fail)?
+            .is_some_and(|property| property.writable() == Some(true));
+        if !writable || !space.array_has_default_data(self.0.id).map_err(fail)? {
+            return Ok(false);
+        }
+        self.has_ordinary_prototypes()
+    }
+
+    /// Every prototype is an ordinary object or an array, with no indexed property of its own.
+    fn has_ordinary_prototypes(&self) -> Result<bool, Error> {
+        let realm = &self.0.realm;
+        let space = &realm.space;
+        let fail = |_| Error::Property;
         let mut current = space.get_prototype_of(self.0.id).map_err(fail)?;
         while let Some(id) = current {
             let R::Object(prototype) = realm.load(id)? else {

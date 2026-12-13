@@ -284,7 +284,10 @@ impl BuiltinFrame {
                 "reverse" | "toReversed" | "entries" | "keys" | "toString" | "toLocaleString",
                 _,
             ) => 0,
-            Self::Array(ArrayBuiltin::Reverse | ArrayBuiltin::ToReversed | ArrayBuiltin::Pop)
+            Self::Array(ArrayBuiltin::Reverse
+                | ArrayBuiltin::ToReversed
+                | ArrayBuiltin::Pop
+                | ArrayBuiltin::Shift)
             | Self::Array(ArrayBuiltin::ToString)
             | Self::CaptureStackTrace
             | Self::RegExpToString

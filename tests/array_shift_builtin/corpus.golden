@@ -1,0 +1,221 @@
+function,0,shift
+{"writable":true,"enumerable":false,"configurable":true}function
+true,true,true
+function shift() {
+    [native code]
+}
+[object Function]
+length,name
+false
+TypeError: function is not a constructor (evaluating 'new Sh()')
+TypeError: Reflect.construct requires the first argument be a constructor
+{"value":0,"writable":false,"enumerable":false,"configurable":true}{"value":"shift","writable":false,"enumerable":false,"configurable":true}
+bound shift,0,0
+-1,true,false
+undefined
+undefined,undefined
+true
+1
+true,false,true
+length,name,0
+true
+true,0,shift
+1,2
+1,2
+1,2,true
+1,2|1
+true,false,null is not an object (evaluating 'Gr.Array.prototype.shift.call(null)')
+true,false,Unable to delete property.
+false,true
+5,6
+1,gr,1
+1,2|1
+1,2|1
+foreign
+1,2|1
+TypeError: a.shift is not a function. (In 'a.shift()', 'a.shift' is undefined)
+TypeError: o.shift is not a function. (In 'o.shift()', 'o.shift' is undefined)
+1,2|1
+TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it,true
+TypeError: Unable to delete property.
+object,1
+3,1,2|2
+undefined,|0
+TypeError: null is not an object (evaluating 'Sh.call(null)')
+TypeError: undefined is not an object (evaluating 'Sh.call(undefined, 1)')
+TypeError: undefined is not an object (evaluating 'Sh.call()')
+TypeError: undefined is not an object (evaluating 'Sh([1, 2])')
+TypeError: null is not an object (evaluating 'a.shift')
+TypeError: undefined is not an object (evaluating 'a.shift')
+undefined
+1,2
+1,2
+1,2
+1,2
+1,2
+1,2
+1,2
+undefined
+TypeError: o.shift is not a function. (In 'o.shift()', 'o.shift' is undefined)
+TypeError: n2.shift is not a function. (In 'n2.shift(1)', 'n2.shift' is undefined)
+TypeError: u8.shift is not a function. (In 'u8.shift(1)', 'u8.shift' is undefined)
+undefined
+undefined
+undefined
+undefined
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.,3
+TypeError: Attempted to assign to readonly property.
+a,{"0":"b","length":1}
+undefined,{"0":"a","1":"b","length":0}
+a,{"0":"b","1":"c","length":2}
+a,{"0":"b","2":"c","length":1}
+undefined,{"0":"a","length":0}
+undefined,{"0":"a","length":0}
+undefined,{"0":"a","length":0}
+a,{"length":0}
+a,{"0":"b","length":1}
+undefined,999
+undefined,14
+3,2,1,2
+TypeError: Unable to delete property.
+false,x,1
+1,1,0,length
+1,2,3|2,2
+true
+undefined
+undefined,0
+undefined,0
+undefined,undefined,0
+symbol
+1,2,3|2
+1,2,3|2
+1,2,3|2
+1,2,3|2
+TypeError: undefined is not an object (evaluating 'f()')
+1,2,3|1
+4950,0
+1,0,1,2,3,4,5,6,7,8,9,10,11|12,13,14,15,16,17,18,19
+1,3,0
+undefined,2|1
+undefined,2,-,4|3
+-,-,4|3
+undefined,0
+0,false
+-,-,x,-,-,-,y|7
+99,z,98
+1,2|1
+a,{"0":"b","1":"c","length":2}
+a,{"1":"c","length":2}
+undefined,{"0":"a","1":"b","length":0}
+undefined,{"0":"a","length":0}
+a,{"0":"b","length":1}
+a,{"0":"b","length":1}
+a,{"0":"b","length":1}len,
+RangeError: v
+TypeError: Cannot convert a symbol to a number
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.{"0":"b","length":2}
+a,getlen,get0,get1,set0=b,get2,set1=c,setlen2
+TypeError: Unable to delete property.,1
+TypeError: Unable to delete property.,2
+TypeError: Attempted to assign to readonly property.,{"0":"x","1":"y","length":2}
+1,inh,3|2
+1,2|1
+o,2|1
+TypeError: Attempted to assign to readonly property.
+1,undefined|1
+TypeError: Attempted to assign to readonly property.
+first,g0,-,-|2
+TypeError: Attempted to assign to readonly property.
+g22,2,acc|3
+TypeError: Attempted to assign to readonly property.ro,ro,3|3
+1,nc,3|2
+TypeError: Unable to delete property.2,nc,nc|3
+TypeError: Attempted to assign to readonly property.,1,2,3|3
+TypeError: Attempted to assign to readonly property.,|0
+TypeError: Unable to delete property.,2,3,3|3
+TypeError: Unable to delete property.,1|1
+1,2,3|2
+TypeError: Attempted to assign to readonly property.,-,-,3|3
+TypeError: Attempted to assign to readonly property.,2,3,-|3
+TypeError: Attempted to assign to readonly property.,|0
+1,2|1true
+1sub,1
+skip
+1|get:length,get:0,has:1,get:1,set:0=2,getOwnPropertyDescriptor:0,defineProperty:0,deleteProperty:1,set:length=1,getOwnPropertyDescriptor:length,defineProperty:length,
+1|get:shift,get:length,get:0,has:1,get:1,set:0=2,getOwnPropertyDescriptor:0,defineProperty:0,deleteProperty:1,set:length=1,getOwnPropertyDescriptor:length,defineProperty:length,
+a|get:length,get:0,has:1,get:1,set:0=b,getOwnPropertyDescriptor:0,defineProperty:0,deleteProperty:1,set:length=1,getOwnPropertyDescriptor:length,defineProperty:length,
+undefined|get:length,set:length=0,getOwnPropertyDescriptor:length,defineProperty:length,
+undefined|get:length,set:length=0,getOwnPropertyDescriptor:length,defineProperty:length,
+true,1,2,3|2
+1,2,-|2
+plen
+TypeError: Proxy object's 'set' trap returned falsy value for property '0',set:0,
+1,set:0,set:1,set:length,1,2,-|3
+trap
+1,del:2,2,3|2
+1,def:0,def:1,def:length,2,3|2
+1,gopd:0,gopd:1,gopd:length,2,3|2
+TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+TypeError: Attempted to assign to readonly property.
+undefinedget:length,get:0,set:length,
+trueget:shift,
+trapped,1
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+undefined,0,
+undefined,1,get,
+undefined,77,len,setlen1,
+RangeError: Maximum call stack size exceeded.,true
+RangeError: Maximum call stack size exceeded.,true
+4,2,3|2
+30,object
+1,0,undefined
+TypeError: Attempted to assign to readonly property.
+2,50,2
+lengthGetter@:185:119 shift@native @:185:147 T@:8:32 global code@:185:10
+lengthOf@:186:90 shift@native @:186:119 T@:8:32 global code@:186:10
+getter@:187:284 shift@native @:187:389 T@:8:32 global code@:187:10
+lengthSetter@:188:130 shift@native @:188:189 T@:8:32 global code@:188:10
+shift@native @:189:32 T@:8:32 global code@:189:10
+shift@native @:190:60 T@:8:32 global code@:190:10
+trap2@:191:154 shift@native @:191:182 T@:8:32 global code@:191:10
+lengthGetter@:192:119 shift@native outer@:192:167 @:192:186 T@:8:32 global code@:192:10
+lengthGetter@:193:130 shift@native outer@:193:178 @:193:194 T@:8:32 global code@:193:10
+lengthGetter@:194:119 shift@native outer@:194:168 @:194:189 T@:8:32 global code@:194:10
+own,1
+replaced,1
+TypeError: [1].shift is not a function. (In '[1].shift()', '[1].shift' is undefined)
+undefined,false,1
+3,2,1|3
+1,2|1
+1,get,2|1
+function,1
+gotown get,
+TypeError: a.shift is not a function. (In 'a.shift()', 'a.shift' is 5)
+TypeError: a.shift is not a function. (In 'a.shift()', 'a.shift' is undefined)
+undefined
+1,0,2|1
+1
+1
+function
+1
+TypeError: undefined is not an object (evaluating 'f()')
+TypeError: undefined is not an object (evaluating 'f()')
+1,2
+undefined,{"0":"z","length":0}
+undefined,{"length":0}
+1,2
+1,2
+5,1,undefined
+44850,0
+50
+3,2,1
+4,1,2,1,2|4
+numbernumber
+2
+2
+xundefined

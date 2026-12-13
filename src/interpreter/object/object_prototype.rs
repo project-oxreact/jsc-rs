@@ -274,19 +274,29 @@ impl Runtime<'_> {
                 return Ok(true);
             }
         }
-        // `push` and `pop` of an array stay a host step while the property that the call finds is
-        // the original function and the array is an ordinary one; a function that is anything
-        // else is called.
-        // Nothing else has a virtual `push` or `pop`: a proxy, an object that is not an array and a
-        // primitive read the property like any other, and an absent one is the `TypeError` of the call.
-        if home == Some(PrototypeKind::Array)
-            && (key.key()? == PropertyKey::from("push") || key.key()? == PropertyKey::from("pop"))
-        {
-            return match receiver {
-                R::Object(array) if array.has_array_storage() => self
-                    .array_push_pop_uses_function(array, key.key()? == PropertyKey::from("push")),
-                _ => Ok(true),
-            };
+        // `push`, `pop` and `shift` of an array stay a host step while the property that
+        // the call finds is the original function and the array is an ordinary one; a function that
+        // is anything else is called. Nothing else has a virtual one: a proxy, an object that is
+        // not an array and a primitive read the property like any other, and an absent one is the
+        // `TypeError` of the call.
+        if home == Some(PrototypeKind::Array) {
+            let name = key.key()?;
+            let builtin = [
+                ("push", ArrayBuiltin::Push),
+                ("pop", ArrayBuiltin::Pop),
+                ("shift", ArrayBuiltin::Shift),
+            ]
+            .into_iter()
+            .find(|(candidate, _)| name == PropertyKey::from(*candidate))
+            .map(|(_, builtin)| builtin);
+            if let Some(builtin) = builtin {
+                return match receiver {
+                    R::Object(array) if array.has_array_storage() => {
+                        self.array_mutator_uses_function(array, builtin)
+                    }
+                    _ => Ok(true),
+                };
+            }
         }
         // `slice` and `concat` are shared with strings (and `slice` with typed views), whose virtual
         // method stays: only an

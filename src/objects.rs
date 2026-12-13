@@ -564,6 +564,20 @@ impl ObjectSpace {
         })?)
     }
 
+    /// Whether every element is a data property with the default attributes: writable,
+    /// enumerable and configurable, so that a store or a deletion of any of them succeeds.
+    pub(crate) fn array_has_default_data(&self, object: Value) -> Result<bool, ObjError> {
+        Ok(self.vm.read(object, |object| {
+            object.array.as_ref().is_some_and(|elements| {
+                elements.iter().all(|(index, slot)| {
+                    matches!(slot, Slot::Data(_))
+                        && elements.attributes(u64::from(index))
+                            == Some(crate::array::ElementAttributes::all())
+                })
+            })
+        })?)
+    }
+
     pub(crate) fn array_present_count(&self, object: Value) -> Result<Option<usize>, ObjError> {
         Ok(self.vm.read(object, |object| {
             object.array.as_ref().map(|array| array.iter().count())

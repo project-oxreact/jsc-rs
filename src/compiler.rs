@@ -100,6 +100,7 @@ pub use lazy::{FunctionKey, ReparsableScript};
 mod array_at;
 mod array_concat;
 mod array_push_pop;
+mod array_shift_unshift;
 mod array_copy_within;
 mod array_fill;
 mod array_from;
