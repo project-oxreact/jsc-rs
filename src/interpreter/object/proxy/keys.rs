@@ -18,8 +18,15 @@ impl ObjectRef {
     }
 
     pub(super) fn proxy_keys(&self, keys: Keys) -> Result<R, Error> {
-        let target = self.prepare(Kind::OwnKeys(keys), vec![], true)?;
-        keys.filter(&target, target.visible_keys()?)
+        let mut current = self.clone();
+        for _ in 0..super::MAX_PROXY_CHAIN {
+            let target = current.prepare(Kind::OwnKeys(keys), vec![], true)?;
+            if !target.is_proxy() {
+                return keys.filter(&target, target.visible_keys()?);
+            }
+            current = target;
+        }
+        Err(Error::StackOverflow)
     }
 
     pub(super) fn visible_keys(&self) -> Result<Vec<PropertyKey>, Error> {

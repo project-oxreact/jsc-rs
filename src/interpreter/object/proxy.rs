@@ -426,7 +426,10 @@ impl Trap {
             .realm
             .space
             .is_extensible(self.target.identity())
-            .map_err(|_| Error::Heap)
+            .map_err(|error| match error {
+                ObjError::UnsupportedProxy => unsupported(),
+                _ => Error::Heap,
+            })
     }
 
     // The inner result is the normal or throwing completion consumed by
