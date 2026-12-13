@@ -170,10 +170,10 @@ impl Compiler<'_> {
         )
     }
 
-    /// `startsWith`/`endsWith` convert the receiver, run IsRegExp on the
-    /// search value (including an observable `Symbol.match` get), convert the
+    /// `startsWith`/`endsWith`/`includes` convert the receiver, run IsRegExp
+    /// on the search value (including an observable `Symbol.match` get), convert the
     /// search string, then convert the position.
-    pub(super) fn borrowed_string_starts_ends(
+    pub(super) fn borrowed_string_pattern(
         &mut self,
         method: StringMethod,
         inputs: &[i32],
@@ -211,7 +211,8 @@ impl Compiler<'_> {
         )
     }
 
-    /// IsRegExp then ToString for a `startsWith`/`endsWith` search value. A
+    /// IsRegExp then ToString for a `startsWith`/`endsWith`/`includes` search
+    /// value. A
     /// `Symbol.match` getter and an own RegExp slot both throw before the
     /// search string is converted.
     pub(super) fn string_pattern_value(
@@ -250,7 +251,8 @@ impl Compiler<'_> {
         let name = match method {
             StringMethod::StartsWith => "startsWith",
             StringMethod::EndsWith => "endsWith",
-            _ => unreachable!("only startsWith and endsWith use pattern values"),
+            StringMethod::Includes => "includes",
+            _ => unreachable!("only startsWith, endsWith and includes use pattern values"),
         };
         self.throw_error(
             "TypeError",

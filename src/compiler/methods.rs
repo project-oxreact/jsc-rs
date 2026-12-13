@@ -48,6 +48,7 @@ enum Borrowed {
     StringLastIndexOf,
     StringStartsWith,
     StringEndsWith,
+    StringIncludes,
 }
 
 impl Compiler<'_> {
@@ -240,9 +241,13 @@ impl Compiler<'_> {
                 self.string_at_shadow(p, *object, depth, call, "startsWith")?
             {
                 Some((Borrowed::StringStartsWith, shadow, args))
-            } else {
+            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "endsWith")?
-                    .map(|(shadow, args)| (Borrowed::StringEndsWith, shadow, args))
+            {
+                Some((Borrowed::StringEndsWith, shadow, args))
+            } else {
+                self.string_at_shadow(p, *object, depth, call, "includes")?
+                    .map(|(shadow, args)| (Borrowed::StringIncludes, shadow, args))
             }
         } else if matches!(host, Some(Host::Forward(true))) {
             if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
@@ -305,9 +310,13 @@ impl Compiler<'_> {
                 self.string_at_shadow(p, *object, depth, call, "startsWith")?
             {
                 Some((Borrowed::StringStartsWith, shadow, args))
-            } else {
+            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "endsWith")?
-                    .map(|(shadow, args)| (Borrowed::StringEndsWith, shadow, args))
+            {
+                Some((Borrowed::StringEndsWith, shadow, args))
+            } else {
+                self.string_at_shadow(p, *object, depth, call, "includes")?
+                    .map(|(shadow, args)| (Borrowed::StringIncludes, shadow, args))
             }
         } else {
             None
@@ -682,14 +691,20 @@ impl Compiler<'_> {
                     matches!(host, Host::Forward(true)),
                     call,
                 )?,
-                Some((Borrowed::StringStartsWith, _, _)) => self.borrowed_string_starts_ends(
+                Some((Borrowed::StringStartsWith, _, _)) => self.borrowed_string_pattern(
                     StringMethod::StartsWith,
                     &inputs[1..],
                     matches!(host, Host::Forward(true)),
                     call,
                 )?,
-                Some((Borrowed::StringEndsWith, _, _)) => self.borrowed_string_starts_ends(
+                Some((Borrowed::StringEndsWith, _, _)) => self.borrowed_string_pattern(
                     StringMethod::EndsWith,
+                    &inputs[1..],
+                    matches!(host, Host::Forward(true)),
+                    call,
+                )?,
+                Some((Borrowed::StringIncludes, _, _)) => self.borrowed_string_pattern(
+                    StringMethod::Includes,
                     &inputs[1..],
                     matches!(host, Host::Forward(true)),
                     call,
@@ -1531,7 +1546,7 @@ impl Compiler<'_> {
     /// `startsWith`/`endsWith` run IsRegExp and ToString on the search value
     /// before converting the position. The receiver is already a string-like
     /// value on the dynamic path.
-    fn string_starts_ends_inputs(
+    fn string_pattern_inputs(
         &mut self,
         method: StringMethod,
         inputs: &[i32],
@@ -1571,6 +1586,7 @@ impl Compiler<'_> {
         let native_last_index_of = self.out.new_label();
         let native_starts_with = self.out.new_label();
         let native_ends_with = self.out.new_label();
+        let native_includes = self.out.new_label();
         let done = self.out.new_label();
         let result = self.local()?;
         let zero = self.constant(Word::from_i32(0))?;
@@ -1584,6 +1600,7 @@ impl Compiler<'_> {
         let eight = self.constant(Word::from_i32(8))?;
         let nine = self.constant(Word::from_i32(9))?;
         let ten = self.constant(Word::from_i32(10))?;
+        let eleven = self.constant(Word::from_i32(11))?;
         let count = self.constant(Word::from_i32(DYNAMIC_STRING_METHOD_COUNT))?;
         let not_applicable = self.binary(BinaryOp::Lt, mode, zero, call.0)?;
         self.out
@@ -1636,6 +1653,9 @@ impl Compiler<'_> {
         let ends_with = self.binary(BinaryOp::StrictEq, mode, ten, call.0)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(ends_with)], native_ends_with)?;
+        let includes = self.binary(BinaryOp::StrictEq, mode, eleven, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(includes)], native_includes)?;
         self.out.branch(opcode("op_jmp"), &[], native_substr)?;
 
         self.out.bind(native_slice)?;
@@ -1736,7 +1756,7 @@ impl Compiler<'_> {
 
         self.out.bind(native_starts_with)?;
         let starts_with_inputs =
-            self.string_starts_ends_inputs(StringMethod::StartsWith, inputs, call)?;
+            self.string_pattern_inputs(StringMethod::StartsWith, inputs, call)?;
         let value = self.emit_call(
             Callee::Host(Host::StringMethod(StringMethod::StartsWith)),
             &starts_with_inputs,
@@ -1747,11 +1767,21 @@ impl Compiler<'_> {
         self.out.branch(opcode("op_jmp"), &[], done)?;
 
         self.out.bind(native_ends_with)?;
-        let ends_with_inputs =
-            self.string_starts_ends_inputs(StringMethod::EndsWith, inputs, call)?;
+        let ends_with_inputs = self.string_pattern_inputs(StringMethod::EndsWith, inputs, call)?;
         let value = self.emit_call(
             Callee::Host(Host::StringMethod(StringMethod::EndsWith)),
             &ends_with_inputs,
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(native_includes)?;
+        let includes_inputs = self.string_pattern_inputs(StringMethod::Includes, inputs, call)?;
+        let value = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::Includes)),
+            &includes_inputs,
             call,
             false,
         )?;
