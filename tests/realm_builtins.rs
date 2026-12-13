@@ -31,6 +31,15 @@ const BUFFERS: &[(&str, &str)] = &[
 ];
 
 const NUMERIC: &[(&str, &str)] = &[
+    ("function round(x){return Math.ceil(x)}
+      print(round(2.1)); let saved = Math.ceil;
+      Math.ceil = function(x){return this === Math ? x+10 : 0};
+      print(round(2), saved(2.1));
+      print(Math.ceil((Math.ceil = saved, 1)), round(1.1));
+      let alias = Math; alias.pow = (x,y)=>x+y; print(Math.pow(2,3))",
+     "3\n12 3\n11 2\n5"),
+    ("let old = Math; Math = { PI: 7, floor(x){return this.PI + x} };
+      print(Math.PI, Math.floor(2), old.floor(2.5))", "7 9 2"),
     ("const g=createGlobalObject(),m=g.Math,f=m.abs;gc();
       print(m!==Math,m instanceof g.Object,f!==Math.abs,f instanceof g.Function,f.name,f.length,m.pow.length);
       print(m.PI===Math.PI,m.sqrt(16),m.pow(3,2),m.clz32(1),m.hypot(3,4),m.trunc(-3.4),m.imul(2,3));

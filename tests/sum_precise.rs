@@ -158,15 +158,7 @@ fn sum_precise_unsupported_paths_are_explicit() {
     let not_iterable =
         "var a=[1]; a[Symbol.iterator]=5; var r; try{Math.sumPrecise(a)}catch(e){r=e.name} r";
     assert_eq!(text(not_iterable), "TypeError");
-    // Spread into the host call is refused at compile time.
-    let spread = "Math.sumPrecise(...[[1,2]])";
-    match compile(&spread.encode_utf16().collect::<Vec<_>>()) {
-        Err(jsc_rs::compiler::Error::Unsupported { feature, .. }) => {
-            assert_eq!(feature, "spread in host call")
-        }
-        Err(other) => panic!("expected compile Unsupported, got {other:?}"),
-        Ok(_) => panic!("expected compile Unsupported, got a script"),
-    }
+    assert_eq!(text("Math.sumPrecise(...[[1,2]])"), "3");
     // A shadowed Math is honored (the script-level `var Math` binding is
     // itself rejected, so shadow through a parameter instead).
     assert_eq!(

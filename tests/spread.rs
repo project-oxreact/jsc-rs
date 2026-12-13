@@ -11,6 +11,10 @@ fn script(source: &str) -> Script {
 
 const CASES: &[(&str, &str)] = &[
     (
+        "print(Math.max(...[1,3,2]), Math.sumPrecise(...[[1,2]]))",
+        "3 3",
+    ),
+    (
         "let m = new Map; print(m.getOrInsertComputed?.(...[1, () => 2]), m.get(1))",
         "2 2",
     ),
@@ -365,15 +369,10 @@ fn expansion_uses_iterator_bytecode_and_shared_limits() {
 
 #[test]
 fn unsupported_spreads() {
-    for source in ["print(...[1])", "Math.max(...[1])"] {
-        assert!(
-            matches!(
-                compile(&source.encode_utf16().collect::<Vec<_>>()),
-                Err(jsc_rs::compiler::Error::Unsupported { .. })
-            ),
-            "{source}"
-        );
-    }
+    assert!(matches!(
+        compile(&"print(...[1])".encode_utf16().collect::<Vec<_>>()),
+        Err(jsc_rs::compiler::Error::Unsupported { .. })
+    ));
     // These keys may resolve to script shadows. Reject virtual builtins
     // at lookup, before a missing value can silently short-circuit.
     for source in [

@@ -846,11 +846,7 @@ impl<'a> Compiler<'a> {
         let scope = self.scopes.len() - 1;
         for (name, offset, init) in Self::var_bindings(p, body) {
             // A script var declaration reuses the existing global property.
-            if self.base == 0
-                && !self.eval
-                && !self.module_body
-                && matches!(name, "Array" | "Map" | "Set" | "Iterator" | "Object")
-            {
+            if self.base == 0 && !self.eval && !self.module_body && self.mutable_intrinsic(name) {
                 continue;
             }
             if matches!(
@@ -1156,7 +1152,7 @@ impl<'a> Compiler<'a> {
             });
         }
         let value = match name.as_str() {
-            "Math" => math_builtins::constant(key),
+            "Math" if !self.shell => math_builtins::constant(key),
             "Number" => number_constant(key),
             _ => return Ok(None),
         };

@@ -752,13 +752,10 @@ impl Compiler<'_> {
                 }
                 "WebAssembly" => return super::wasm_builtins::resolve(key).map(Host::WebAssembly),
                 "Symbol" => return SymbolMethod::from_name(key).map(Host::Symbol),
-                "Math"
-                    if self.shell
-                        && self.argument_references.dynamic
-                        && !matches!(key, "min" | "max" | "sumPrecise") =>
-                {
-                    return None;
-                }
+                // The shell exposes a mutable Math object. Resolve the
+                // actual method before evaluating arguments, even when
+                // the program never creates another realm.
+                "Math" if self.shell => return None,
                 "Math" if key == "random" => return Some(Host::MathRandom),
                 "Math" if key == "sumPrecise" => return Some(Host::SumPrecise),
                 "Math" => {
