@@ -4,6 +4,21 @@ use std::process::Command;
 
 const REGISTRY_CASES: &[(&str, &str)] = &[
     (
+        r#"let registry = new FinalizationRegistry(value => {
+            print("cleanup", value);
+            Promise.resolve().then(() => print("from cleanup"));
+        });
+        setTimeout(() => print("timer"), 0);
+        function add() { registry.register({}, 123); }
+        add();
+        releaseWeakRefs();
+        gc();
+        gc();
+        Promise.resolve().then(() => print("microtask"));
+        print("script");"#,
+        "script\nmicrotask\ncleanup 123\nfrom cleanup\ntimer",
+    ),
+    (
         "let p=FinalizationRegistry.prototype,r=new FinalizationRegistry(()=>{});print(p.register.name,p.register.length,p.unregister.length);for(let a of [()=>new FinalizationRegistry(3),()=>r.register(12),()=>r.register(r,r),()=>r.register({},2,0),()=>r.unregister(),()=>p.unregister.call(1,{}),()=>p.register.call({})])try{a()}catch(e){print(e.message)}",
         "register 2 1\nFirst argument to FinalizationRegistry should be a function\nregister requires an object or a non-registered symbol as the target\nregister expects the target object and the holdings parameter are not the same. Otherwise, the target can never be collected\nregister requires an object or a non-registered symbol as the unregistration token\nunregister requires an object or a non-registered symbol as the unregistration token\nCalled FinalizationRegistry function on non-object\nCalled FinalizationRegistry function on a non-FinalizationRegistry object",
     ),

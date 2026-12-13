@@ -1078,6 +1078,16 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
             if self.tasks.queue.is_empty() {
                 std::mem::swap(&mut self.tasks.queue, &mut self.tasks.imports);
             }
+            // Ready cleanup jobs precede timers, even zero-delay timers
+            // registered before the collection. Give cleanup its own
+            // continuation so its reactions drain before the next timer.
+            if self.tasks.queue.is_empty()
+                && self.tasks.wasm.is_empty()
+                && let Some(registry) = realm.next_registry()?
+            {
+                realm.clear_kept_objects()?;
+                return self.tasks.cleanup(realm, registry);
+            }
             self.tasks.after.push(After::Job);
             let Some(job) = self.tasks.queue.pop_front() else {
                 // A task of the event loop starts once the microtasks and the
