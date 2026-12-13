@@ -146,12 +146,12 @@
 //! What cannot run is refused with `Error::Unsupported`, not run differently:
 //! * Modules over the size bound, and modules the executor does not model
 //!   (SIMD, atomics, exceptions, tail calls, a second memory, and the like).
-//! * Exports that are not functions, memories, `externref` tables or globals of a
-//!   numeric type: a table of functions has no object to hand out, and neither
-//!   do globals of reference types.
-//! * Tables: a function of one instance set into, grown into or exported by the
-//!   table of another instance (the table of an instance holds indices of its own
-//!   functions), importing a `funcref` table, 64-bit tables, growth past the room reserved for the table (the most a table
+//! * Exports that are not functions, memories, tables or globals of a numeric
+//!   type: globals of reference types have no object here.
+//! * Tables: a function of one instance set into or grown into the table of
+//!   another instance (the table of an instance holds indices of its own
+//!   functions), importing a `funcref` table, 64-bit tables, growth past the
+//!   room reserved for the table (the most a table
 //!   without a maximum has is [`MAX_TABLE_ENTRIES`] entries, though one may be
 //!   made with up to what the buffer budget holds), and more than a fixed
 //!   number of distinct values held by tables at once. `grow` of a table by
