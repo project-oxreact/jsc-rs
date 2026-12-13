@@ -554,7 +554,6 @@ impl ObjectRef {
                 .any(|name| key.iter().copied().eq(name.encode_utf16()))
                 || (!self.callback_info().is_some_and(|info| info.class_member)
                     && self.host_constructor().is_none()
-                    && self.error_constructor_kind().is_none()
                     && ["name", "length"]
                         .iter()
                         .any(|name| key.iter().copied().eq(name.encode_utf16()))))
@@ -922,13 +921,18 @@ pub(crate) const ERROR_NAMES: [&str; 7] = [
 // namespaced. Keep their names out of the compiler's global bindings.
 const WASM_ERRORS: [&str; 3] = ["CompileError", "LinkError", "RuntimeError"];
 pub(crate) const AGGREGATE_ERROR: usize = ERROR_NAMES.len() + WASM_ERRORS.len();
-pub(crate) const ERROR_KIND_COUNT: usize = AGGREGATE_ERROR + 1;
+pub(crate) const SUPPRESSED_ERROR: usize = AGGREGATE_ERROR + 1;
+pub(crate) const ERROR_KIND_COUNT: usize = SUPPRESSED_ERROR + 1;
+
+pub(crate) fn is_error_global(name: &str) -> bool {
+    ERROR_NAMES.contains(&name) || matches!(name, "AggregateError" | "SuppressedError")
+}
 
 pub(crate) fn error_kinds() -> impl Iterator<Item = &'static str> {
     ERROR_NAMES
         .into_iter()
         .chain(WASM_ERRORS)
-        .chain(["AggregateError"])
+        .chain(["AggregateError", "SuppressedError"])
 }
 
 impl Realm {
@@ -978,22 +982,9 @@ impl Realm {
             .map_err(|_| Error::Heap)?;
         Ok(R::Object(self.root(id)?))
     }
-
-    /// The shared constructor object for an error kind, if prototypes exist.
-    pub(super) fn error_constructor_kind(&self, id: Value) -> Option<usize> {
-        self.globals
-            .roots
-            .borrow()
-            .iter()
-            .find_map(|roots| roots.error_constructors.iter().position(|&item| item == id))
-    }
 }
 
 impl ObjectRef {
-    pub(crate) fn error_constructor_kind(&self) -> Option<usize> {
-        self.0.realm.error_constructor_kind(self.0.id)
-    }
-
     pub(crate) fn is_error(&self) -> bool {
         self.0.realm.errors.borrow().contains(&self.0.id)
     }

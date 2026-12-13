@@ -184,11 +184,11 @@ impl Runtime<'_> {
                 || o.callback_info().is_some_and(|info| info.constructible)
                 || o.is_promise_constructor()
                 || o.is_boxing_constructor()
-                || o.error_constructor_kind().is_some()
                 || matches!(
                     o.host_constructor(),
                     Some(
-                        HostConstructor::Object
+                        HostConstructor::Error(_)
+                            | HostConstructor::Object
                             | HostConstructor::RegExp
                             | HostConstructor::Collection(_)
                     )

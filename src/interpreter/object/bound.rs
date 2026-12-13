@@ -136,7 +136,6 @@ impl ObjectRef {
         self.bound_constructor()
             || self.callback_info().is_some_and(|c| c.constructible)
             || self.proxy_callable(true)
-            || self.error_constructor_kind().is_some()
             || self.is_promise_constructor()
             || matches!(
                 self.collection_function(),
@@ -150,6 +149,7 @@ impl ObjectRef {
                         | HostConstructor::ArrayBuffer
                         | HostConstructor::DataView
                         | HostConstructor::TypedArray(_)
+                        | HostConstructor::Error(_)
                         | HostConstructor::Object
                         | HostConstructor::Collection(_)
                         | HostConstructor::Function

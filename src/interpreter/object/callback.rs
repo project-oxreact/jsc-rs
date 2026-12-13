@@ -133,7 +133,6 @@ impl ObjectRef {
     pub(crate) fn is_callback(&self) -> bool {
         self.is_bound()
             || self.0.realm.callbacks.borrow().contains_key(&self.0.id)
-            || self.0.realm.error_constructor_kind(self.0.id).is_some()
             || self.collection_function().is_some()
             || self.host_constructor().is_some()
             || self.proxy_callable(false)

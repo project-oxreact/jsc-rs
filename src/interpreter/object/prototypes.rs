@@ -237,7 +237,8 @@ impl Realm {
         };
         let length = match kind {
             HostConstructor::Builtin(frame) => f64::from(frame.length()),
-            HostConstructor::TypedArray(Some(_)) => 3.0,
+            HostConstructor::Error(AGGREGATE_ERROR) => 2.0,
+            HostConstructor::Error(SUPPRESSED_ERROR) | HostConstructor::TypedArray(Some(_)) => 3.0,
             HostConstructor::TypedArray(None)
             | HostConstructor::FunctionPrototype
             | HostConstructor::Iterator
@@ -361,24 +362,13 @@ impl Realm {
                     &Descriptor::data(Some(value), Some(true), Some(false), Some(true)),
                 )?;
             }
-            let aggregate = kind == super::AGGREGATE_ERROR;
             let parent = if kind == 0 {
                 function_prototype
             } else {
                 error_constructors[0]
             };
-            let constructor = if aggregate {
-                use crate::objects::promise::{Function, Slot};
-                let id = space.new_object(Some(parent))?;
-                space.vm().write(id, |o| {
-                    o.promise = Some(Box::new(Slot::Function(Function::AggregateError)))
-                })?;
-                self.name_intrinsic(id, parent, name, 2.0)?;
-                id
-            } else {
-                self.dynamic_intrinsic(parent, name, HostConstructor::Error(kind))?
-            };
-            if kind < ERROR_NAMES.len() || aggregate {
+            let constructor = self.dynamic_intrinsic(parent, name, HostConstructor::Error(kind))?;
+            if is_error_global(name) {
                 space.define_own_property(
                     global,
                     &name.into(),

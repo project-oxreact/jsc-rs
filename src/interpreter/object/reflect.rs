@@ -163,8 +163,7 @@ impl Runtime<'_> {
                             | super::HostConstructor::DataView
                             | super::HostConstructor::RegExp
                     )
-                ) || object.error_constructor_kind().is_some()
-                {
+                ) {
                     native = true;
                     return Ok(());
                 }

@@ -4,6 +4,33 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let g=createGlobalObject(),A=g.AggregateError;class Many extends A{constructor(x){super(x,'many',{cause:4});this.target=new.target}}
+         let m=new Many([1,2]);gc();print(m.target===Many,m instanceof Many,m instanceof A,m instanceof Error,m instanceof g.Error,Error.isError(m));
+         print(m.message,m.cause,m.errors instanceof g.Array,m.errors instanceof Array,m.errors.join(),String(m));
+         let p=Object.getOwnPropertyDescriptor(m,'errors');print(p.writable,p.enumerable,p.configurable);
+         Promise.any([]).catch(e=>print(Error.isError(e),e instanceof AggregateError,e.errors.length))",
+        "true true true false true true\nmany 4 true false 1,2 AggregateError: many\ntrue false true\ntrue true 0",
+    ),
+    (
+        "let A=AggregateError,src={get [Symbol.iterator](){print('iterator');return function(){let i=0;return {get next(){print('next');return function(){gc();return {done:i===2,value:++i}}}}}}};
+         let F=new Proxy(function(){},{get(t,k){print(k);return {}}});
+         let m={toString(){print('message');return 'bad'}},o={get cause(){print('cause');return 7}};
+         let e=Reflect.construct(A,[src,m,o],F);print(e.message,e.cause,e.errors.join(),Error.isError(e),e instanceof A);
+         try{A(src,m,{get cause(){throw 5}})}catch(e){print(e)}
+         try{A({[Symbol.iterator](){return {next(){throw 1},return(){print('wrong')}}}})}catch(e){print(e)}
+         for(let v of [1,{},null])try{A(v)}catch(e){print(e.message)}",
+        "prototype\nmessage\ncause\niterator\nnext\nbad 7 1,2 true false\nmessage\n5\n1\nType error\nType error\nnull is not an object (evaluating 'A(v)')",
+    ),
+    (
+        "let S=SuppressedError,a={},b={};class D extends S{}let s=new D(a,b,{toString(){gc();return 'bad'}},{get cause(){throw 1}});
+         print(S.length,Object.getPrototypeOf(S)===Error,s instanceof D,s instanceof S,Error.isError(s),s.error===a,s.suppressed===b,String(s));
+         let x=S();print(Object.hasOwn(x,'error'),Object.hasOwn(x,'suppressed'),Object.hasOwn(x,'message'),Object.hasOwn(x,'cause'));
+         for(let k of ['error','suppressed']){let d=Object.getOwnPropertyDescriptor(x,k);print(d.writable,d.enumerable,d.configurable)}
+         let g=createGlobalObject();let v=Reflect.construct(S,[a,b,'ok'],g.Error);print(v instanceof g.Error,v.message,v.error===a);
+         let C=AggregateError;AggregateError=S;print(new AggregateError(1,2).error,C('ab').errors.join())",
+        "3 true true true true true true SuppressedError: bad\ntrue true false false\ntrue false true\ntrue false true\ntrue ok true\n1 a,b",
+    ),
+    (
         "let p=Error.prototype,s=p.toString,d=Object.getOwnPropertyDescriptor(p,'toString');print(Object.getOwnPropertyNames(p).join(),s.name,s.length,d.value===s,d.writable,d.enumerable,d.configurable);
          print(s===TypeError.prototype.toString,s instanceof Function,s.call({}),s.call({name:'',message:42}),s.apply({name:'x'},[]),s.call({name:null,message:false}));
          class E extends RangeError{toString(){return 'mine '+super.toString()}}

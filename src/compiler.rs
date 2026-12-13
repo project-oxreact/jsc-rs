@@ -1077,14 +1077,6 @@ impl<'a> Compiler<'a> {
                 (offset, offset),
                 false,
             ),
-            "AggregateError" => self.emit_call(
-                Callee::Host(builtins::Host::ErrorConstructorValue(
-                    interpreter::AGGREGATE_ERROR,
-                )),
-                &[],
-                (offset, offset),
-                false,
-            ),
             _ if self.is_hidden_name(name) && self.builtin(name).is_none() => {
                 self.missing_in_default(name)
             }
@@ -1271,7 +1263,7 @@ impl<'a> Compiler<'a> {
                         None if self.builtin(name).is_some() => Some("function"),
                         None => match name.as_str() {
                             "Math" | "globalThis" | "WebAssembly" => Some("object"),
-                            "Date" | "Promise" | "AggregateError" => Some("function"),
+                            "Date" | "Promise" => Some("function"),
                             "drainMicrotasks" | "createGlobalObject" if self.shell => {
                                 Some("function")
                             }
@@ -1480,7 +1472,6 @@ impl<'a> Compiler<'a> {
                             | "Promise"
                             | "Array"
                             | "Proxy"
-                            | "AggregateError"
                     )
                 {
                     // Keep unsupported built-in constructors explicit.

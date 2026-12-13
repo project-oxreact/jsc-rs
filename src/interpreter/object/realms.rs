@@ -121,9 +121,6 @@ impl Realm {
                 }
             }
         }
-        for constructor in roots.error_constructors {
-            owners.insert(constructor, index);
-        }
         Ok(roots)
     }
 

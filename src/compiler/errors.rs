@@ -21,17 +21,28 @@ impl Compiler<'_> {
             false,
         )?;
         let undefined = self.constant(Word::UNDEFINED)?;
-        let options = first + 1;
+        let message = match kind {
+            interpreter::AGGREGATE_ERROR => first + 1,
+            interpreter::SUPPRESSED_ERROR => first + 2,
+            _ => first,
+        };
         let skip = self.out.new_label();
         self.out.branch(
             opcode("op_jstricteq"),
-            &[Register(first), Register(undefined)],
+            &[Register(message), Register(undefined)],
             skip,
         )?;
-        let text = self.error_text(first)?;
+        let text = self.error_text(message)?;
         self.error_property(error, "message", text)?;
         self.out.bind(skip)?;
 
+        if kind == interpreter::SUPPRESSED_ERROR {
+            self.error_property(error, "error", first)?;
+            self.error_property(error, "suppressed", first + 1)?;
+            return Ok((error, 3));
+        }
+
+        let options = message + 1;
         let done = self.out.new_label();
         let object = self.conversion_test("op_is_object", options)?;
         self.out
@@ -48,7 +59,48 @@ impl Compiler<'_> {
         let cause = self.get_member((options, key))?;
         self.define_data(error, key, cause, interpreter::METHOD_ATTRIBUTES)?;
         self.out.bind(done)?;
+        if kind == interpreter::AGGREGATE_ERROR {
+            let list = self.aggregate_list(first)?;
+            self.error_property(error, "errors", list)?;
+            return Ok((error, 3));
+        }
         Ok((error, 2))
+    }
+
+    // IterableToList reads next once and propagates abrupt steps directly.
+    // Define own elements so inherited setters do not observe the copy.
+    fn aggregate_list(&mut self, source: i32) -> Result<i32> {
+        self.emit_call(
+            Callee::Host(Host::AggregateSource),
+            &[source],
+            (0, 0),
+            false,
+        )?;
+        let iter = self.open_sync_iterator(source, true, enumeration::Consumer::Collection)?;
+        let list = self.local()?;
+        let zero = self.constant(Word::from_i32(0))?;
+        self.emit("op_new_array_with_size", &[Register(list), Register(zero)])?;
+        let cursor = self.snapshot(zero)?;
+        let limit = self.constant(Word::from_i32(1 << 20))?;
+        let step = self.out.new_label();
+        let append = self.out.new_label();
+        let done = self.out.new_label();
+        self.out.bind(step)?;
+        self.iterator_next(&iter)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(iter.done)], done)?;
+        self.out.branch(
+            opcode("op_jnstricteq"),
+            &[Register(cursor), Register(limit)],
+            append,
+        )?;
+        self.emit_call(Callee::Host(Host::ArraySpreadLimit), &[], (0, 0), false)?;
+        self.out.bind(append)?;
+        self.set_member((list, cursor), iter.item, true)?;
+        self.emit("op_inc", &[Register(cursor), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.out.bind(done)?;
+        Ok(list)
     }
 
     fn error_property(&mut self, error: i32, name: &str, value: i32) -> Result<()> {

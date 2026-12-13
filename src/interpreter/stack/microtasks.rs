@@ -517,13 +517,12 @@ impl Tasks {
         args: &[R],
         construct: bool,
     ) -> Result<(), Error> {
-        if construct && !matches!(kind, Function::Constructor | Function::AggregateError) {
+        if construct && !matches!(kind, Function::Constructor) {
             return self.fail(realm, "Value is not a constructor");
         }
         let first = argument(args, 0);
         match kind {
             Function::AsyncGenerator(mode) => self.enqueue_generator(realm, receiver, mode, first),
-            Function::AggregateError => Iteration::aggregate(self, realm, args),
             Function::Constructor => {
                 if !construct {
                     return self.fail(realm, "Cannot call a constructor Promise without |new|");

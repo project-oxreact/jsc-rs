@@ -308,7 +308,7 @@ impl Compiler<'_> {
                     // Evaluate the callee before any argument can reassign it.
                     Callee::Register(self.load(slot)?)
                 }
-                None if matches!(name.as_str(), "Promise" | "AggregateError")
+                None if name == "Promise"
                     || (self.shell
                         && (matches!(name.as_str(), "drainMicrotasks" | "createGlobalObject")
                             || (self.argument_references.dynamic

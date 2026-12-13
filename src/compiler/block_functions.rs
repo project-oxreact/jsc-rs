@@ -77,7 +77,6 @@ impl Compiler<'_> {
                     | "Function"
                     | "BigInt"
                     | "Promise"
-                    | "AggregateError"
                     | "Iterator"
                     | "Map"
                     | "Set"
@@ -98,7 +97,7 @@ impl Compiler<'_> {
                         | "noFTL"
                 )
             || (self.module_body && self.shell && name == "drainMicrotasks")
-            || interpreter::ERROR_NAMES.contains(&name)
+            || interpreter::is_error_global(name)
     }
 
     // Eligible declarations share one var per name. Keep the destination

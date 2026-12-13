@@ -2048,7 +2048,6 @@ impl Compiler<'_> {
                     | "RegExp"
                     | "Array"
                     | "Promise"
-                    | "AggregateError"
                     | "Proxy"
                     | "Number"
                     | "Boolean"

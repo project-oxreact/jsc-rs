@@ -38,7 +38,6 @@ pub(crate) enum Function {
         rejected: bool,
     },
     CapabilityExecutor(Rc<Cell<[Value; 2]>>),
-    AggregateError,
     Combine(Combinator),
     Element {
         group: Rc<Group>,

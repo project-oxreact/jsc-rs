@@ -95,11 +95,6 @@ impl Runtime<'_> {
         realm.new_error(proto)
     }
 
-    pub(crate) fn error_constructor_value(&self, kind: usize) -> Result<R, Error> {
-        let id = self.realm().prototypes()?.error_constructors[kind];
-        self.realm().load(id)
-    }
-
     pub(crate) fn derived_object(&self, target: &R, prototype: &R) -> Result<R, Error> {
         self.realm.collect()?;
         self.realm

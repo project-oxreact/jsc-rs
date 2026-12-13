@@ -45,8 +45,6 @@ pub(super) fn script_constructor(value: &R) -> Result<bool, Error> {
         return Ok(false);
     };
     if object.proxy_callable(true)
-        || object.error_constructor_kind().is_some()
-        || matches!(object.promise_function(), Some(Function::AggregateError))
         || object.host_constructor().is_some_and(|kind| {
             !matches!(
                 kind,

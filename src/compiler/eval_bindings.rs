@@ -169,7 +169,7 @@ impl Compiler<'_> {
         matches!(
             name,
             "Array" | "Map" | "Set" | "Iterator" | "Object" | "Reflect"
-        ) || interpreter::ERROR_NAMES.contains(&name)
+        ) || interpreter::is_error_global(name)
             || (self.shell && name == "Math")
     }
 

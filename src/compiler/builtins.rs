@@ -271,7 +271,7 @@ pub(super) enum Host {
     IsError,
     ErrorReceiver,
     ErrorString,
-    ErrorConstructorValue(usize),
+    AggregateSource,
     CollectionForEachCheck(CollectionKind),
     MapGetOrInsertComputedKey,
     /// The host steps of Object.groupBy and Map.groupBy.
@@ -610,7 +610,6 @@ impl Compiler<'_> {
             "Map" => PrototypeKind::Map,
             "Set" => PrototypeKind::Set,
             "RegExp" => PrototypeKind::RegExp,
-            "AggregateError" => PrototypeKind::Error(crate::interpreter::AGGREGATE_ERROR),
             _ => return None,
         })
     }
@@ -2561,8 +2560,15 @@ impl Builtin {
             Host::IsError => {
                 Word::from_bool(matches!(first, RuntimeValue::Object(o) if o.is_error()))
             }
-            Host::ErrorConstructorValue(kind) => {
-                return runtime.error_constructor_value(kind);
+            Host::AggregateSource => {
+                if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                    let text = String::from_utf16_lossy(site.text);
+                    return Err(runtime.throw_type_error(
+                        &format!("{first} is not an object (evaluating '{text}')"),
+                        site,
+                    ));
+                }
+                Word::UNDEFINED
             }
             Host::AllocateCollection(kind) => {
                 return runtime.allocate_collection(kind, first, argument(args, 1));
