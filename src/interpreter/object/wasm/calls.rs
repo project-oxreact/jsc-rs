@@ -435,11 +435,11 @@ impl Invocation {
                 })
                 .map_err(|_| Error::Heap)?
             };
-            if let Some((target, index)) = handler {
+            if let Some(handler) = handler {
                 self.inputs.clear();
                 self.converted.clear();
                 call.request.results.clear();
-                if let Some(index) = index {
+                if let Some(index) = handler.tag {
                     let matched = data.tags.get(index as usize).ok_or(Error::Heap)?;
                     call.request.results.clone_from(&matched.params);
                     if matched.js {
@@ -451,17 +451,19 @@ impl Invocation {
                             .collect::<Result<_, _>>()?;
                     }
                 }
-                let key = (self.callers.len(), call.depth(), target);
-                self.caught.retain(|&(instance, depth, _), _| {
-                    instance < key.0 || (instance == key.0 && depth <= key.1)
-                });
-                if self.caught.len() >= wasm_exec::Limits::default().max_call_depth {
-                    return Err(Error::Unsupported {
-                        offset: 0,
-                        opcode: "wasm catch slots",
-                    });
+                // Only arms containing a rethrow need a JS root. Sibling
+                // arms reuse the same lexical slot on repeated transitions.
+                if let Some(slot) = handler.slot {
+                    let key = (self.callers.len(), call.depth(), slot);
+                    self.caught.retain(|&saved, _| saved < key);
+                    if self.caught.len() >= wasm_exec::Limits::default().max_call_depth {
+                        return Err(Error::Unsupported {
+                            offset: 0,
+                            opcode: "wasm catch slots",
+                        });
+                    }
+                    self.caught.insert(key, value.clone());
                 }
-                self.caught.insert(key, value.clone());
                 self.call = Some(call);
                 self.phase = Phase::Caught;
                 return Ok(true);

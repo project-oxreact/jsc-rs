@@ -815,6 +815,10 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             0x03 => self.loop_()?,
             0x04 => self.if_()?,
             0x05 => self.else_()?,
+            0x18 => {
+                self.delegate()?;
+                return self.end();
+            }
             0x1f => self.try_table(false)?,
             0x06 => {
                 let sig = self.block_type("can't get try's signature")?;
@@ -989,7 +993,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 };
             let label = self.var_u32("can't read label of try_table catch")? as usize;
             let size = self.controls.len() + self.unreachable_blocks.saturating_sub(1) as usize;
-            if label >= size {
+            if !dead && label >= size {
                 return Err(self.malformed(format!(
                     "try_table's catch target {label} exceeds control stack size {size}"
                 )));
@@ -1012,6 +1016,32 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             self.unreachable_blocks += 1;
         } else {
             self.enter(Kind::Block, sig);
+        }
+        Ok(())
+    }
+
+    // A delegate closes its own try. The label is relative to its parent.
+    fn delegate(&mut self) -> Res<()> {
+        if self.controls.len() == 1 {
+            return Err(self.malformed("can't use delegate at the top-level of a function"));
+        }
+        let target = self.var_u32("can't get delegate target")? as usize;
+        let size = self.controls.len() - 1 + self.unreachable_blocks.saturating_sub(1) as usize;
+        if target >= size {
+            return Err(self.malformed(format!(
+                "delegate target {target} exceeds control stack size {size}"
+            )));
+        }
+        if self.unreachable_blocks <= 1 {
+            if self.controls[size].kind != Kind::Try {
+                return Err(self.invalid("delegate isn't associated to a try"));
+            }
+            if !matches!(
+                self.controls[size - 1 - target].kind,
+                Kind::Try | Kind::TopLevel
+            ) {
+                return Err(self.invalid("delegate target isn't a try or the top level block"));
+            }
         }
         Ok(())
     }
@@ -1922,6 +1952,10 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         match op {
             0x00 | 0x01 | 0x0f | 0x1a | 0x1b | 0xd1 => {}
             0x05 => self.else_unreachable()?,
+            0x18 => {
+                self.delegate()?;
+                self.end_unreachable()?;
+            }
             0x1f => self.try_table(true)?,
             0x07 | 0x19 => self.catch(op == 7, true)?,
             0x08 => {
@@ -2150,12 +2184,12 @@ fn is_other_valid_kind(kind: i8) -> bool {
 
 /// Opcodes the engine decodes that this validator does not model.
 fn is_unsupported_opcode(op: u8) -> bool {
-    matches!(op, 0x0a | 0x18 | 0xd3..=0xd6 | 0xfb | 0xfd | 0xfe)
+    matches!(op, 0x0a | 0xd3..=0xd6 | 0xfb | 0xfd | 0xfe)
 }
 
 fn unsupported_message(op: u8) -> &'static str {
     match op {
-        0x0a | 0x18 => "exception handling is not supported",
+        0x0a => "throw_ref is not supported",
         0xd3..=0xd6 => "typed function references are not supported",
         0xfb => "garbage collection instructions are not supported",
         0xfd => "SIMD instructions are not supported",

@@ -16,6 +16,11 @@ use super::host::{Caller, HostError, HostFunction, Linked};
 use super::shared::{Memory, Table};
 use super::{Trap, Value, numeric};
 
+pub(crate) struct Caught {
+    pub slot: Option<usize>,
+    pub tag: Option<u32>,
+}
+
 pub(crate) enum Raise {
     Tag(u32, Vec<u64>),
     Rethrow(usize),
@@ -183,16 +188,23 @@ impl State {
         &mut self,
         funcs: &[Func],
         matches: impl Fn(u32) -> bool,
-    ) -> Result<Option<(usize, Option<u32>)>, Trap> {
+    ) -> Result<Option<Caught>, Trap> {
         for depth in (0..self.frames.len()).rev() {
             let frame = &mut self.frames[depth];
             let func = funcs.get(frame.func).ok_or(Trap::Inconsistent)?;
             let pc = frame.pc.checked_sub(1).ok_or(Trap::Inconsistent)?;
-            if let Some(handler) = func
-                .handlers
-                .iter()
-                .find(|h| h.range.contains(&pc) && h.tag.is_none_or(&matches))
-            {
+            let mut ceiling = usize::MAX;
+            for handler in &func.handlers {
+                if handler.scope > ceiling || !handler.range.contains(&pc) {
+                    continue;
+                }
+                if let Some(target) = handler.delegate {
+                    ceiling = target;
+                    continue;
+                }
+                if !handler.tag.is_none_or(&matches) {
+                    continue;
+                }
                 let top = frame.sp0.saturating_add(handler.height as usize);
                 if top > self.stack.len() {
                     return Err(Trap::Inconsistent);
@@ -200,7 +212,10 @@ impl State {
                 self.stack.truncate(top);
                 frame.pc = handler.target;
                 self.frames.truncate(depth + 1);
-                return Ok(Some((handler.target, handler.tag)));
+                return Ok(Some(Caught {
+                    slot: handler.rethrow.then_some(handler.scope),
+                    tag: handler.tag,
+                }));
             }
         }
         Ok(None)

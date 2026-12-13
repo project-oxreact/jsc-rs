@@ -112,6 +112,9 @@ pub(super) enum Op {
 #[derive(Debug)]
 pub(super) struct Handler {
     pub range: std::ops::Range<usize>,
+    pub scope: usize,
+    pub delegate: Option<usize>,
+    pub rethrow: bool,
     pub tag: Option<u32>,
     pub height: u32,
     pub target: usize,
@@ -525,9 +528,38 @@ impl Compiler<'_> {
                         .nth(depth)
                         .and_then(|control| control.catch_entry)
                         .ok_or_else(|| inconsistent("rethrow depth"))?;
-                    self.emit(Op::Rethrow(target), 0, 0)?;
+                    let handler = self
+                        .handlers
+                        .get_mut(target)
+                        .ok_or_else(|| inconsistent("rethrow handler"))?;
+                    handler.rethrow = true;
+                    let slot = handler.scope;
+                    self.emit(Op::Rethrow(slot), 0, 0)?;
                     self.become_dead();
                 }
+            }
+            0x18 => {
+                let depth = self.var_u32()? as usize;
+                if self.nested_dead == 0 {
+                    let scope = self
+                        .controls
+                        .len()
+                        .checked_sub(1)
+                        .ok_or_else(|| inconsistent("delegate scope"))?;
+                    let target = scope
+                        .checked_sub(1 + depth)
+                        .ok_or_else(|| inconsistent("delegate target"))?;
+                    self.handlers.push(Handler {
+                        range: self.controls[scope].start..self.code.len(),
+                        scope,
+                        delegate: Some(target),
+                        rethrow: false,
+                        tag: None,
+                        height: 0,
+                        target: 0,
+                    });
+                }
+                self.end()?;
             }
             0x0b => self.end()?,
             0x0c => {
@@ -845,6 +877,7 @@ impl Compiler<'_> {
             .map(|index| self.tag_arity(index))
             .transpose()?
             .unwrap_or(0);
+        let scope = self.controls.len().saturating_sub(1);
         let control = self
             .controls
             .last_mut()
@@ -855,9 +888,12 @@ impl Compiler<'_> {
             self.code.push(Op::Jump(0));
         }
         let target = self.code.len();
-        control.catch_entry = Some(target);
+        control.catch_entry = Some(self.handlers.len());
         self.handlers.push(Handler {
             range: control.start..end,
+            scope,
+            delegate: None,
+            rethrow: false,
             tag,
             height: control.height,
             target,
@@ -925,6 +961,9 @@ impl Compiler<'_> {
             let branch = self.branch(depth, Fixup::Handler(self.handlers.len()))?;
             self.handlers.push(Handler {
                 range: control.start..self.code.len(),
+                scope: self.controls.len(),
+                delegate: None,
+                rethrow: false,
                 tag,
                 height: branch.height,
                 target: branch.target as usize,

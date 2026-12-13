@@ -1248,7 +1248,7 @@ impl Suspension {
         &mut self,
         instance: &Instance,
         matches: impl Fn(u32) -> bool,
-    ) -> Result<Option<(usize, Option<u32>)>, Trap> {
+    ) -> Result<Option<interp::Caught>, Trap> {
         if !Rc::ptr_eq(&self.state.data, &instance.state.data) {
             return Err(Trap::Inconsistent);
         }

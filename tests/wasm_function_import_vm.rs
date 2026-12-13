@@ -186,6 +186,18 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "function moduleFor(d){return mod(typesec([[[],[I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0]),exports([exp('x',0,1)]),code([body([6,I32,6,I32,6,I32,16,0,24,d,25,65,2,11,25,65,3,11])]))}var o={};function fail(){throw o}print(c(moduleFor(0),fail).x(),c(moduleFor(1),fail).x(),c(moduleFor(1),function(){return 4}).x());try{c(moduleFor(2),fail).x()}catch(e){print(e===o)}print(WebAssembly.validate(moduleFor(3)))",
+        &["2 3 4", "true", "false"],
+    ),
+    (
+        "var b=mod(typesec([[[I32],[]],[[],[I32]]]),funcs([1]),sec(13,[1,0,0]),exports([exp('x',0,0)]),code([body([6,I32,6,I32,65,9,8,0,24,0,7,0,11])]));print(inst(b).exports.x())",
+        &["9"],
+    ),
+    (
+        "var b=mod(typesec([[[],[I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0]),exports([exp('x',0,1)]),code([body([6,I32,16,0,25,6,I32,16,0,25,9,1,11,11])]));var n=0,a={},z={};var q=c(b,function(){gc();throw n++?z:a});try{q.x()}catch(e){print(e===a,n)}",
+        &["true 2"],
+    ),
+    (
         "var b=mod(typesec([[[],[]],[[],[111]]]),sec(2,vec([imp('env','f',[0,0]),imp('env','g',[3,111,1])])),funcs([1]),exports([exp('x',0,1)]),code([body([35,0,16,0])]));var g=new WebAssembly.Global({value:'externref',mutable:true});g.value=(function(x){return function(){return x}})(42);var q=inst(b,{env:{g:g,f:function(){g.value=null;gc()}}}).exports;print(q.x()(),q.x()===null)",
         &["42 true"],
     ),
