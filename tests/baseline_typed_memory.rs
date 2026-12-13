@@ -1135,6 +1135,13 @@ fn range_programs<'a>(slices: &'a str, edges: &'a str) -> Vec<(&'static str, &'a
             SRC_UINT32_ACROSS_THE_INT32_LIMIT,
         ),
         ("float16_stores_then_loads", SRC_FLOAT16_STORES_THEN_LOADS),
+        (
+            "float16_stores_that_run_script",
+            SRC_FLOAT16_STORES_THAT_CAN_RUN_SCRIPT,
+        ),
+        ("strided_sweep", SRC_STRIDED_SWEEP),
+        ("forward_and_backward_sweeps", SRC_DIRECTIONAL_SWEEPS),
+        ("muted_view_beside_an_alias", SRC_MUTED_VIEW_BESIDE_AN_ALIAS),
         ("hot_slices", slices),
         ("mixed_overlap", SRC_MIXED_VIEWS_OVER_ONE_RANGE),
         ("window_edges", edges),
@@ -1191,20 +1198,140 @@ fn uint32_elements_above_the_int32_limit_load_as_doubles_in_generated_code() {
     assert!(native(&run.stats) >= 2000, "{:?}", run.stats);
 }
 
+// 256 values (16 exponents around the edges of half precision times 16 mantissa classes around
+// the rounding bit, signs alternating) stored natively into a Float16Array, and Number stores of
+// computed Int32 and double values, in at most 1,856 iterations in all. Only that a stored NaN is a
+// NaN is compared: the bits of a NaN are not hashed.
 const SRC_FLOAT16_STORES_THEN_LOADS: &str = "
-    function put(h, n) {
-        for (let i = 0; i < n; i++) { h[i & 31] = (i & 1) ? i * 0.37 - 5 : i * 1500 - 20000; }
-        let s = 0;
-        for (let i = 0; i < 32; i++) s += h[i];
-        return s;
+    const exps = [0, 1, 0x3e5, 0x3e6, 0x3e7, 0x3ee, 0x3f0, 0x3f1, 0x3ff, 0x400, 0x40d, 0x40e, 0x40f, 0x410, 0x7fe, 0x7ff];
+    const his = [0, 0, 0x1ffff, 0x200, 0x200, 0x600, 0x600, 0x3ff, 0xfffff, 0x55555, 0x201, 0x5ff, 0x400, 0x800, 0x1ff, 0x7ffff];
+    const los = [0, 1, 0xffffffff, 0, 1, 0, 0xffffffff, 0xffffffff, 0xffffffff, 0x55555555, 0, 0, 0, 0, 0, 0];
+    const f = new Float64Array(256), w = new Uint32Array(f.buffer);
+    for (let k = 0; k < 256; k++) {
+        const e = exps[k >> 4], c = k & 15;
+        w[2 * k] = los[c];
+        w[2 * k + 1] = (((k + (k >> 4)) & 1) ? 0x80000000 : 0) | (e << 20) | his[c];
     }
-    const h = new Float16Array(32);
-    print(put(h, 1500), h.join());
+    function run(f, h, g, n) {
+        for (let i = 0; i < n; i++) {
+            const k = i & 255;
+            h[k] = f[k];
+            g[i & 63] = (i & 1) ? i * 37 - 70000 : i * 0.37 - 5;
+        }
+        return 0;
+    }
+    const h = new Float16Array(256), g = new Float16Array(64);
+    run(f, h, g, 1280);
+    let x = 0, nans = 0;
+    const hu = new Uint16Array(h.buffer), gu = new Uint16Array(g.buffer);
+    for (let k = 0; k < 256; k++) { if (h[k] !== h[k]) nans++; else x = (x * 31 + hu[k]) | 0; }
+    for (let k = 0; k < 64; k++) { if (g[k] !== g[k]) nans++; else x = (x * 31 + gu[k]) | 0; }
+    print(x, nans, h[0], Object.is(h[0], 0), Object.is(g[0], -0), h[2], h[3], h[16], h[17], h[255]);
 ";
 
 #[test]
-fn float16_stores_leave_for_the_host_and_their_loads_are_read_in_generated_code() {
+fn float16_stores_round_in_generated_code_as_the_host_rounds_them() {
     let run = both(SRC_FLOAT16_STORES_THEN_LOADS);
-    assert_eq!(run.stats.typed_native.stores, 0, "{:?}", run.stats);
-    assert!(run.stats.typed_store_hits >= 500, "{:?}", run.stats);
+    // Both arrays take their stores natively: the host answers none of them once the loop is in
+    // generated code, apart from the first iterations before it is entered.
+    assert!(run.stats.typed_native.stores >= 1000, "{:?}", run.stats);
+    assert_eq!(run.stats.typed_native.write_failures, 0);
+}
+
+const SRC_FLOAT16_STORES_THAT_CAN_RUN_SCRIPT: &str = "
+    let calls = 0;
+    const objects = [{ valueOf() { calls++; return 1.5; } }, '2.5', undefined, true, null, [3], 1e999, -1e-9];
+    function put(h, n) {
+        for (let i = 0; i < n; i++) h[i & 31] = (i & 7) === 7 ? objects[(i >> 3) & 7] : i * 0.1;
+        return 0;
+    }
+    const h = new Float16Array(32);
+    put(h, 1200);
+    let big = 'none';
+    try { h[0] = 1n; } catch (e) { big = e.constructor.name; }
+    print(calls, h[7], h[15], h[23], h[31], big, Object.is(h[31], -0));
+";
+
+#[test]
+fn float16_stores_of_values_that_are_not_numbers_leave_for_the_host_and_run_their_script_there() {
+    let run = both(SRC_FLOAT16_STORES_THAT_CAN_RUN_SCRIPT);
+    // Every eighth store leaves, so the windows are judged not to pay and the view is muted
+    // after a few entries: what is asserted is that generated code did store, and that the
+    // host answered the rest.
+    assert!(run.stats.typed_native.stores > 0, "{:?}", run.stats);
+    assert!(
+        run.stats.typed_store_hits + run.stats.typed_misses > 100,
+        "{:?}",
+        run.stats
+    );
+}
+
+// ---- locality and backoff ----------------------------------------------------------------------------
+
+const SRC_STRIDED_SWEEP: &str = "
+    function run(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i & 8191] = i; s += a[(i * 7) & 8191]; } return s; }
+    const a = new Float64Array(16384);
+    print(run(a, 1800), a[0], a[1], a[1799], a[1800], a[8191]);
+";
+
+#[test]
+fn a_large_view_swept_wider_than_a_window_stops_being_copied_once_its_windows_do_not_pay() {
+    let run = both(SRC_STRIDED_SWEEP);
+    let stats = &run.stats.typed_native;
+    // Cold: the loop enters generated code after about 500 iterations, and each miss until the
+    // view is muted costs a fill. Nothing like a fill per miss: 1,800 iterations would copy
+    // far more than the two million bytes this bounds.
+    assert!(stats.muted > 0, "{stats:?}");
+    assert!(stats.unprofitable > 0, "{stats:?}");
+    assert!(stats.bytes_copied < 1_000_000, "{stats:?}");
+    // What the muted view's accesses cost is the host's answers, which are counted as such.
+    assert!(
+        run.stats.typed_load_hits + run.stats.typed_store_hits > 1000,
+        "{:?}",
+        run.stats
+    );
+    assert_eq!(stats.write_failures, 0);
+}
+
+const SRC_DIRECTIONAL_SWEEPS: &str = "
+    function up(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i * 3] = i; s += a[i * 3 + 1]; } return s; }
+    function down(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[16000 - i * 3] = i; s += a[16001 - i * 3]; } return s; }
+    const a = new Float64Array(16384), b = new Float64Array(16384);
+    print(up(a, 1000), down(b, 1000), a[0], a[2], a[3], a[2997], b[16000], b[15997], b[13003], b[13004]);
+";
+
+#[test]
+fn windows_over_a_sweep_are_placed_ahead_of_it_in_either_direction() {
+    let run = both(SRC_DIRECTIONAL_SWEEPS);
+    let stats = &run.stats.typed_native;
+    assert!(native(&run.stats) >= 1500, "{:?}", run.stats);
+    // A window of 1,024 doubles is 8 KiB; windows ahead of the sweep serve long runs, so the
+    // fills are few and a view's windows cover it more than once at most.
+    assert!(stats.fills <= 12, "{stats:?}");
+    assert!(stats.bytes_copied < 160_000, "{stats:?}");
+    assert_eq!(stats.write_failures, 0);
+}
+
+const SRC_MUTED_VIEW_BESIDE_AN_ALIAS: &str = "
+    function run(a, b, n) {
+        let s = 0;
+        for (let i = 0; i < n; i++) {
+            a[i & 31] = i;
+            s += a[(i * 3) & 31];
+            if ((i & 63) === 0) { b[(i >> 6) & 7] = s; s += b[((i >> 6) + 1) & 7]; }
+        }
+        return s;
+    }
+    const buffer = new ArrayBuffer(1 << 17);
+    const a = new Float64Array(buffer), b = new Float64Array(buffer, 8, 16000);
+    print(run(a, b, 1900), a[0], a[1], a[7], a[8], a[31], b[0], b[7]);
+    const c = new Uint8Array(buffer, 0, 64);
+    print(run(a, b, 300), c[0], c[8], c[9], c[63]);
+";
+
+#[test]
+fn a_muted_view_is_answered_by_the_host_from_a_buffer_its_windowed_alias_has_written_back() {
+    let run = both(SRC_MUTED_VIEW_BESIDE_AN_ALIAS);
+    assert!(native(&run.stats) >= 1000, "{:?}", run.stats);
+    assert_eq!(run.stats.typed_native.write_failures, 0);
 }

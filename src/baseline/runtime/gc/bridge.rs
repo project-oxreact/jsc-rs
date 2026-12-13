@@ -91,6 +91,18 @@ impl FrameScratch {
             + self.non_scalars.capacity() * size_of::<Source>()
     }
 
+    /// The handle word of the register at `position` of the marshaled frame (locals, then
+    /// arguments, then constants), or `None` if the register holds a scalar.
+    pub(in crate::baseline) fn handle_of(&self, position: usize) -> Option<u64> {
+        let k = self
+            .non_scalars
+            .partition_point(|source| matches!(source, Source::Slot(i) if *i < position));
+        match self.non_scalars.get(k) {
+            Some(Source::Slot(i)) if *i == position => Some((k as u64 + 2) * 8),
+            _ => None,
+        }
+    }
+
     pub(in crate::baseline) fn recycle(&mut self) {
         // The tier owns this outstanding writeback until it has decoded
         // the exit PC. No script or collection can run in between.

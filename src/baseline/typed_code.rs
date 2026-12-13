@@ -35,8 +35,8 @@
 use super::platform::CTX_TYPED_PTR_OFFSET;
 use super::typed_window::{
     COUNTER_LOADS, COUNTER_MEMBERS, COUNTER_STORES, D_BYTE_LENGTH, D_BYTE_OFFSET, D_CELL, D_COUNT,
-    D_DATA, D_DIRTY_HI, D_DIRTY_LO, D_FIRST, D_HINT, D_KIND, D_LENGTH, D_MEMBERS, DESCRIPTOR_COUNT,
-    DESCRIPTOR_STRIDE, FIRST_DESCRIPTOR, TypedPlan, member_bit,
+    D_DATA, D_DIRTY_HI, D_DIRTY_LO, D_FIRST, D_HINT, D_KIND, D_LENGTH, D_MEMBERS, D_USES,
+    DESCRIPTOR_COUNT, DESCRIPTOR_STRIDE, FIRST_DESCRIPTOR, TypedPlan, member_bit,
 };
 use super::x86_64::{BranchSite, Gpr, X86_64Encoder, Xmm};
 use super::{CompileError, RefusalReason, VirtualRegister};
@@ -148,6 +148,107 @@ fn guard_cell(
     link(enc, found, here)
 }
 
+/// The constants of `WTF::convertFloat64ToFloat16`, as the host's `f64_to_f16_bits` has them.
+const HALF_INFINITY_AND_NAN_INFIMUM: u64 = (1023 + 16) << 52;
+const HALF_MIN_NORMAL: u64 = (1023 - 14) << 52;
+const HALF_DENORMAL_MAGIC: u64 = ((1023 - 14) + (52 - 10)) << 52;
+const HALF_REBIAS_AND_ROUND: u64 =
+    (15u64.wrapping_sub(1023) << 52).wrapping_add((1 << ((52 - 10) - 1)) - 1);
+const DOUBLE_INFINITY: u64 = 2047 << 52;
+
+/// Rounds the double whose bits are in `rax` to the bits of a half precision float in `rax`,
+/// round to nearest and ties to even, with the same steps as the host. Uses `rcx`, `r9`,
+/// `xmm0` and `xmm1`.
+///
+/// The sign is kept in `r9` and the magnitude rounded by one of three ways: a magnitude of
+/// 2^16 or more is an infinity or a NaN (`0x7c00`, `0x7e00`); one below the smallest half
+/// normal is added to 2^28 (a power of two chosen so the hardware add rounds it to a multiple
+/// of 2^-24 in the low bits, ties to even, and a subnormal result needs no other work); and any
+/// other is rebased in place, the rounding bias carrying into the exponent as it must.
+fn emit_double_to_half(enc: &mut X86_64Encoder) -> Result<()> {
+    enc.movq_rr(Gpr::Rax, Gpr::R9);
+    // shr r9, 48
+    enc.append_raw_verified_fast_path(&[0x49, 0xC1, 0xE9, 48]);
+    enc.andl_ir(0x8000, Gpr::R9);
+    // shl rax, 1; shr rax, 1 clears the sign
+    enc.append_raw_verified_fast_path(&[0x48, 0xD1, 0xE0, 0x48, 0xD1, 0xE8]);
+
+    enc.movq_i64r(HALF_INFINITY_AND_NAN_INFIMUM, Gpr::Rcx);
+    enc.cmpq_rr(Gpr::Rcx, Gpr::Rax);
+    let big = enc.jae_rel32();
+    enc.movq_i64r(HALF_MIN_NORMAL, Gpr::Rcx);
+    enc.cmpq_rr(Gpr::Rcx, Gpr::Rax);
+    let small = enc.jb_rel32();
+
+    // A normal number: add the low bit of the half mantissa and the rebias-and-round constant,
+    // then drop the 42 bits the half does not keep.
+    enc.movq_rr(Gpr::Rax, Gpr::Rcx);
+    // shr rcx, 42
+    enc.append_raw_verified_fast_path(&[0x48, 0xC1, 0xE9, 42]);
+    enc.andl_ir(1, Gpr::Rcx);
+    enc.addq_rr(Gpr::Rcx, Gpr::Rax);
+    enc.movq_i64r(HALF_REBIAS_AND_ROUND, Gpr::Rcx);
+    enc.addq_rr(Gpr::Rcx, Gpr::Rax);
+    // shr rax, 42
+    enc.append_raw_verified_fast_path(&[0x48, 0xC1, 0xE8, 42]);
+    let normal_done = enc.jmp_rel32();
+
+    let big_at = enc.len();
+    link(enc, big, big_at)?;
+    enc.movq_i64r(DOUBLE_INFINITY, Gpr::Rcx);
+    enc.cmpq_rr(Gpr::Rcx, Gpr::Rax);
+    let nan = enc.ja_rel32();
+    enc.movl_i32r(0x7C00, Gpr::Rax);
+    let infinity_done = enc.jmp_rel32();
+    let nan_at = enc.len();
+    link(enc, nan, nan_at)?;
+    enc.movl_i32r(0x7E00, Gpr::Rax);
+    let nan_done = enc.jmp_rel32();
+
+    let small_at = enc.len();
+    link(enc, small, small_at)?;
+    enc.movq_gpr_xmm(Gpr::Rax, Xmm::Xmm0);
+    enc.movq_i64r(HALF_DENORMAL_MAGIC, Gpr::Rcx);
+    enc.movq_gpr_xmm(Gpr::Rcx, Xmm::Xmm1);
+    enc.addsd_rr(Xmm::Xmm1, Xmm::Xmm0);
+    enc.movq_xmm_gpr(Xmm::Xmm0, Gpr::Rax);
+    enc.subq_rr(Gpr::Rcx, Gpr::Rax);
+    // movzx eax, ax
+    enc.append_raw_verified_fast_path(&[0x0F, 0xB7, 0xC0]);
+
+    let joined = enc.len();
+    for site in [normal_done, infinity_done, nan_done] {
+        link(enc, site, joined)?;
+    }
+    enc.orq_rr(Gpr::R9, Gpr::Rax);
+    Ok(())
+}
+
+/// The steps of [`emit_double_to_half`] in Rust, for the tests to check against the host's
+/// conversion over every case that matters without running any script.
+#[cfg(test)]
+fn model_double_to_half(value: u64) -> u16 {
+    let sign = ((value >> 48) & 0x8000) as u16;
+    let magnitude = value << 1 >> 1;
+    let bits = if magnitude >= HALF_INFINITY_AND_NAN_INFIMUM {
+        if magnitude > DOUBLE_INFINITY {
+            0x7E00
+        } else {
+            0x7C00
+        }
+    } else if magnitude < HALF_MIN_NORMAL {
+        let rounded = f64::from_bits(magnitude) + f64::from_bits(HALF_DENORMAL_MAGIC);
+        (rounded.to_bits().wrapping_sub(HALF_DENORMAL_MAGIC) & 0xFFFF) as u16
+    } else {
+        let odd = (magnitude >> 42) & 1;
+        (magnitude
+            .wrapping_add(odd)
+            .wrapping_add(HALF_REBIAS_AND_ROUND)
+            >> 42) as u16
+    };
+    bits | sign
+}
+
 /// Decodes the half precision float in the low 16 bits of `rax` to the boxed Number in `rax`.
 ///
 /// The sign is moved to bit 63. A zero stays a zero; a subnormal is its significand times 2^-24,
@@ -216,6 +317,9 @@ fn guard_window(enc: &mut X86_64Encoder, guards: &mut Vec<BranchSite>) {
     enc.movq_mr(D_COUNT, Gpr::R8, Gpr::Rax);
     enc.cmpq_rr(Gpr::Rax, Gpr::Rdx);
     guards.push(enc.jae_rel32());
+    // inc qword [r8 + D_USES]: the window answered one more access.
+    let [a, b, c, d] = D_USES.to_le_bytes();
+    enc.append_raw_verified_fast_path(&[0x49, 0xFF, 0x80, a, b, c, d]);
 }
 
 /// Widens the range of window-relative indices stored to, `[lo, hi)`, to take in the index in
@@ -396,9 +500,7 @@ pub(super) fn emit_store(
     enc.movq_mr(D_KIND, Gpr::R8, Gpr::Rcx);
 
     let mut done = Vec::new();
-    // A Float16 store rounds by rules the host owns, so its descriptor kind is not one of these
-    // and the store leaves.
-    for kind in LOAD_ORDER.into_iter().filter(|kind| *kind != Kind::Float16) {
+    for kind in LOAD_ORDER {
         enc.cmpq_ir(kind as i32, Gpr::Rcx);
         let next = enc.jne_rel32();
         match kind {
@@ -418,7 +520,19 @@ pub(super) fn emit_store(
                     enc.append_raw_verified_fast_path(&[0xF2, 0x0F, 0x11, 0x06]);
                 }
             }
-            Kind::Float16 => unreachable!("filtered out above"),
+            Kind::Float16 => {
+                // Any Number rounds to half precision as the host rounds it; a value that is
+                // not a Number leaves, since converting it can run script.
+                guards.push(
+                    enc.extract_number_to_xmm(Gpr::R9, Gpr::Rax, Xmm::Xmm0, Gpr::R14)
+                        .map_err(link_err)?,
+                );
+                enc.movq_xmm_gpr(Xmm::Xmm0, Gpr::Rax);
+                emit_double_to_half(enc)?;
+                shl_rdx(enc, kind.shift());
+                enc.addq_rr(Gpr::Rdx, Gpr::Rsi);
+                enc.append_raw_verified_fast_path(&[0x66, 0x89, 0x06]);
+            }
             _ => {
                 // An integer element takes an Int32 and keeps the bits its width holds, which
                 // is `ToInt8`, `ToUint16` and the others for an Int32; Uint8Clamped clamps.
@@ -487,4 +601,120 @@ pub(super) fn emit_member(
     enc.orq_rr(Gpr::R14, Gpr::Rax);
     finish(enc, COUNTER_MEMBERS, Some(dst))?;
     Ok(guards)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::buffers::{f16_to_f64, f64_to_f16_bits};
+
+    fn check(bits: u64) {
+        let value = f64::from_bits(bits);
+        assert_eq!(
+            model_double_to_half(bits),
+            f64_to_f16_bits(value),
+            "bits {bits:016x}"
+        );
+    }
+
+    #[test]
+    fn the_steps_agree_with_the_host_for_every_half_its_midpoints_and_their_neighbours() {
+        for half in 0..=u16::MAX {
+            let exact = f16_to_f64(half);
+            if exact.is_nan() {
+                continue;
+            }
+            let bits = exact.to_bits();
+            // The value itself, and one double ulp either side of it.
+            for near in [bits.wrapping_sub(1), bits, bits.wrapping_add(1)] {
+                check(near);
+            }
+            // The midpoint with the next half up in magnitude, an exact tie, and its neighbours.
+            let next = f16_to_f64(half.wrapping_add(1));
+            if !next.is_nan()
+                && half & 0x7FFF != 0x7FFF
+                && (half >> 15) == (half.wrapping_add(1) >> 15)
+            {
+                let mid = ((exact + next) / 2.0).to_bits();
+                for near in [mid.wrapping_sub(1), mid, mid.wrapping_add(1)] {
+                    check(near);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_steps_agree_with_the_host_at_the_edges_of_the_double_range() {
+        let patterns: [u64; 24] = [
+            0,
+            1 << 63,
+            1,
+            (1 << 63) | 1,
+            0x000F_FFFF_FFFF_FFFF,
+            0x0010_0000_0000_0000,
+            // 2^-25, the largest value that rounds to zero, and the next double up
+            0x3E60_0000_0000_0000,
+            0x3E60_0000_0000_0001,
+            // 2^-24, the smallest half subnormal, and 1.5 of it (a tie to even)
+            0x3E70_0000_0000_0000,
+            0x3E78_0000_0000_0000,
+            // the largest subnormal half and the smallest normal one
+            0x3F0F_F800_0000_0000,
+            0x3F10_0000_0000_0000,
+            // the largest half, the tie with 2^16 (rounds to infinity), and just below it
+            0x40EF_FC00_0000_0000,
+            0x40EF_FE00_0000_0000,
+            0x40EF_FDFF_FFFF_FFFF,
+            0x40F0_0000_0000_0000,
+            0x7FEF_FFFF_FFFF_FFFF,
+            DOUBLE_INFINITY,
+            DOUBLE_INFINITY | 1 << 63,
+            DOUBLE_INFINITY | 1,
+            0x7FF8_0000_0000_0000,
+            0xFFF8_0000_0000_0000,
+            0x7FF0_0000_0000_0001,
+            0xFFFF_FFFF_FFFF_FFFF,
+        ];
+        for bits in patterns {
+            check(bits);
+            check(bits ^ (1 << 63));
+        }
+    }
+
+    #[test]
+    fn the_steps_agree_with_the_host_over_a_spread_of_exponents_and_mantissas() {
+        // Every exponent, with mantissas whose rounding bits are all zeros, all ones, a tie
+        // and either side of one: 2,048 exponents of both signs, 8 mantissas each.
+        let mantissas: [u64; 8] = [
+            0,
+            1,
+            (1 << 41) - 1,
+            1 << 41,
+            (1 << 41) + 1,
+            (1 << 42) | (1 << 41),
+            (1 << 52) - 1,
+            0x5_5555_5555_5555,
+        ];
+        for exponent in 0..2048u64 {
+            for mantissa in mantissas {
+                for sign in [0, 1 << 63] {
+                    check(sign | exponent << 52 | mantissa);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ties_go_to_even_and_a_negative_zero_stays_negative() {
+        let tie = |bits: u64| model_double_to_half(bits);
+        // 1 + 2^-11 is halfway between 1 and 1 + 2^-10: even is 1.
+        assert_eq!(tie(0x3FF0_0200_0000_0000), 0x3C00);
+        // 1 + 3 * 2^-11 is halfway between 1 + 2^-10 and 1 + 2^-9: even is the latter.
+        assert_eq!(tie(0x3FF0_0600_0000_0000), 0x3C02);
+        assert_eq!(tie(1 << 63), 0x8000);
+        assert_eq!(tie(0x8000_0000_0000_0001), 0x8000);
+        // 2^-25 ties to zero and 3 * 2^-25 ties to 2^-23.
+        assert_eq!(tie(0x3E60_0000_0000_0000), 0);
+        assert_eq!(tie(0x3E78_0000_0000_0000), 2);
+    }
 }

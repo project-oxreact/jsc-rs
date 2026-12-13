@@ -64,6 +64,10 @@ use crate::values::ValueBits;
 
 pub mod aarch64;
 mod add;
+#[cfg(feature = "baseline-jit")]
+mod array_frame;
+#[cfg(feature = "baseline-jit")]
+mod array_native;
 pub mod capacity;
 pub mod deopt;
 #[cfg(feature = "baseline-jit")]
@@ -104,6 +108,8 @@ pub use add::{
     lower_script_function_adds, lower_script_function_arith, lower_script_function_subs,
     lower_script_subs, lower_stream_adds, lower_stream_arith, lower_stream_subs,
 };
+#[cfg(feature = "baseline-jit")]
+pub use array_frame::{NativeArrayStats, Refusals};
 #[cfg(feature = "baseline-jit")]
 pub(crate) use function::EntryKind;
 #[cfg(feature = "baseline-jit")]

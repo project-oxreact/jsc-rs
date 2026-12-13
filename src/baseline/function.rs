@@ -12,6 +12,7 @@
 //! Linux x86-64 Baseline compiler and strict-W^X native executor for validated
 //! compiler-produced numeric bytecode blocks.
 
+use super::array_frame::{ArrayPlan, NativeArrayStats};
 use super::platform::{
     CTX_ARGS_PTR_OFFSET, CTX_BUDGET_OFFSET, CTX_CONSTANTS_PTR_OFFSET, CTX_EXIT_KIND_OFFSET,
     CTX_EXIT_PC_OFFSET, CTX_EXIT_REASON_OFFSET, CTX_LOCALS_PTR_OFFSET, EXIT_KIND_BUDGET_EXCEEDED,
@@ -428,6 +429,8 @@ pub struct CompiledBaselineBlock {
     buffer: ExecutableBuffer,
     /// The arrays the typed sites of this block index, and how well their windows pay.
     typed: TypedPlan,
+    /// The arrays the sites of this block read natively, and how well their copies pay.
+    arrays: ArrayPlan,
 }
 
 impl fmt::Debug for CompiledBaselineBlock {
@@ -735,6 +738,11 @@ impl CompiledBaselineBlock {
         self.execute_activation_frame(EntryKind::SlowResume(resume_pc), locals, &arg_slots, budget)
     }
 
+    /// What native array reads did in this block since the last call.
+    pub(crate) fn take_array_stats(&self) -> NativeArrayStats {
+        self.arrays.take_stats()
+    }
+
     /// What typed array windows did in this block since the last call.
     pub(crate) fn take_typed_stats(&self) -> NativeTypedStats {
         self.typed.take_stats()
@@ -822,8 +830,16 @@ impl CompiledBaselineBlock {
         // Finish growing the allocation before deriving any bank pointer.
         scratch.marshal(locals, arguments, &self.constants)?;
         let arguments = incoming.recover(locals, scratch);
+        // The copies of the arrays native reads take follow the constants, so the words native
+        // code finds there are at a distance it knows from the constants base.
+        let admission = if self.arrays.reads() {
+            Some(self.arrays.enter(scratch, locals, arguments)?)
+        } else {
+            None
+        };
         let (local_words, rest) = scratch.words.split_at_mut(locals.len());
-        let (arg_words, const_words) = rest.split_at(arguments.len());
+        let (arg_words, rest) = rest.split_at(arguments.len());
+        let const_words = &rest[..self.constants.len()];
 
         let mut ctx = NativeFrameContext {
             locals_ptr: local_words.as_mut_ptr(),
@@ -848,6 +864,9 @@ impl CompiledBaselineBlock {
         let called = self.buffer.call(native_entry, &mut ctx);
         if let Some(windows) = windows {
             windows.leave(&self.typed)?;
+        }
+        if let Some(admission) = &admission {
+            self.arrays.leave(scratch, admission);
         }
         let raw_return = called.map_err(ExecError::Platform)?;
 
@@ -1236,6 +1255,8 @@ fn compile_validated_block(
     let mut pending_budgets: Vec<PendingBudget> = Vec::new();
     let mut pending_returns: Vec<BranchSite> = Vec::new();
     let mut typed_plan = TypedPlan::default();
+    let mut array_plan = ArrayPlan::default();
+    let mut register_moves: Vec<(VirtualRegister, VirtualRegister)> = Vec::new();
 
     // Entry 0: standard System V AMD64 prologue.
     emit_prologue(&mut enc);
@@ -1305,6 +1326,7 @@ fn compile_validated_block(
                 enc.decq_r(Gpr::R13);
                 emit_load_vreg(&mut enc, src, Gpr::Rax)?;
                 emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                register_moves.push((VirtualRegister::Local(dst), src));
             }
             "op_add" | "op_sub" => {
                 let double_op = if opcode.name == "op_add" {
@@ -3437,6 +3459,33 @@ fn compile_validated_block(
                 // leaves for the host at this instruction, and passing them all falls through
                 // to the next instruction having charged this one.
                 // The membership operation shares this handler but must return a Boolean.
+                // An element or the `length` of an array copied into the frame is answered
+                // before the typed array path is tried. Membership is never answered here.
+                let array = if opcode.name == "op_get_by_val"
+                    && !matches!(base, VirtualRegister::Constant(_))
+                {
+                    let named = match key {
+                        VirtualRegister::Constant(index) => block
+                            .constants()
+                            .get(index as usize)
+                            .and_then(RuntimeValue::as_utf16)
+                            .map(|units| units.iter().copied().eq("length".encode_utf16())),
+                        _ => None,
+                    };
+                    let constants = block.constants().len();
+                    match named {
+                        Some(true) => Some(super::array_native::emit_length_read(
+                            &mut enc, constants, dst, base,
+                        )?),
+                        Some(false) => None,
+                        None => Some(super::array_native::emit_element_read(
+                            &mut enc, constants, dst, base, key,
+                        )?),
+                    }
+                } else {
+                    None
+                };
+                let typed_at = enc.len();
                 let mut sites = if opcode.name == "op_in_by_val" {
                     Vec::new()
                 } else {
@@ -3451,6 +3500,11 @@ fn compile_validated_block(
                 };
                 if sites.is_empty() {
                     sites.push(enc.jmp_rel32());
+                }
+                if let Some(array) = array {
+                    let after = enc.len();
+                    super::array_native::link_branches(&mut enc, array, typed_at, after)?;
+                    array_plan.use_base(base);
                 }
                 property_sites.insert(
                     pc,
@@ -4265,6 +4319,7 @@ fn compile_validated_block(
     let verified = VerifiedCode::from_compiler(code_bytes, valid_entries);
     let buffer = ExecutableBuffer::map(&verified).map_err(CompileError::Platform)?;
     let snapshot = verified.bytes().to_vec();
+    array_plan.close(&register_moves);
 
     Ok(CompiledBaselineBlock {
         function_index,
@@ -4285,6 +4340,7 @@ fn compile_validated_block(
         code_bytes: snapshot,
         buffer,
         typed: typed_plan,
+        arrays: array_plan,
     })
 }
 

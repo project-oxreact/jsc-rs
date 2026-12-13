@@ -79,6 +79,8 @@
 //! objects, and no `__proto__` accessor. Symbol keys are bare [`SymbolId`]s.
 
 mod array_exotic;
+#[cfg(feature = "baseline-jit")]
+pub(crate) mod array_native;
 mod collection;
 mod finalization;
 mod integrity;

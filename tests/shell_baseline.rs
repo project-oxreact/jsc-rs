@@ -473,6 +473,31 @@ mod linux_x86_64 {
 
         let cases: &[(&str, &str)] = &[
             (
+                "native_numeric_array_reads",
+                "
+                function loop4(arr) { let x = 0; for (let i = 0; i < 560; i++) { x = (x + arr[i & 3] + i) & 65535; } return x; }
+                function total(a) { let s = 0; for (let i = 0; i < a.length; i++) { s += a[i]; } return s; }
+                function pick(a, n) { let s = 0; for (let i = 0; i < n; i++) { const v = a[i % 6]; s += v === void 0 ? 1000 : v; } return s; }
+                let arr = [7, 9, 11, 13], big = [];
+                for (let i = 0; i < 100; i++) { big[i] = i * 3 - 100; }
+                let t = 0;
+                for (let k = 0; k < 2; k++) { t += loop4(arr) + total(big) + total(arr); }
+                let mixed = [1.5, -0, 2, NaN, 0.1, 3, -4.25, 1e300, Infinity];
+                let a = [1, 2, 3, 4];
+                let rows = [];
+                for (let k = 0; k < 3; k++) { rows.push(pick(a, 100)); a.push(k); a[1] = a[1] + 100; a.length = a.length - 1; }
+                let holes = [1, , 3, 4];
+                rows.push(pick(holes, 30));
+                Array.prototype[1] = 50; rows.push(pick(holes, 30)); delete Array.prototype[1];
+                let accessor = [1, 2, 3, 4];
+                Object.defineProperty(accessor, 2, { get() { return 30; }, configurable: true });
+                rows.push(pick(accessor, 30), pick([1, '2', 3, 4], 30), pick(new Uint8Array([5, 6, 7, 8]), 30));
+                rows.push(pick(Object.freeze([4, 5, 6]), 30), total(Object.seal([1, 2, 3])), total(mixed), 1 / mixed[1]);
+                rows.push(pick(new Proxy([1, 2, 3, 4], {}), 30), (2 in a), (9 in a));
+                print('native_reads', t, rows.join());
+                ",
+            ),
+            (
                 "hot_arith_double_osr_and_calls",
                 "
                 function leaf(a, b) { return a * 3 + b - 0.5; }
@@ -1070,7 +1095,13 @@ mod linux_x86_64 {
         let stats = parse_baseline_stats(&jit_stats.stderr);
         assert!(stat(&stats, "compiled") >= 3, "{stats:?}");
         assert!(stat(&stats, "osr") >= 1, "{stats:?}");
-        assert!(stat(&stats, "array_hits") >= 100, "{stats:?}");
+        assert!(
+            stat(&stats, "array_hits")
+                + stat(&stats, "array_native_gets")
+                + stat(&stats, "array_native_lengths")
+                >= 100,
+            "{stats:?}"
+        );
         assert!(stat(&stats, "array_invalidations") >= 1, "{stats:?}");
         assert!(stat(&stats, "slow_resumes") >= 10, "{stats:?}");
         assert!(stat(&stats, "abrupt") >= 2, "{stats:?}");

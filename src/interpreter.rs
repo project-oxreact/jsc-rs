@@ -51,6 +51,8 @@ pub(crate) use object::{
 };
 use std::rc::Rc;
 mod stack;
+#[cfg(feature = "baseline-jit")]
+pub(crate) use crate::objects::array_native::Snapshot;
 #[cfg(test)]
 pub(crate) use stack::HostCall;
 #[cfg(test)]

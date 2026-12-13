@@ -49,7 +49,7 @@ pub(super) const COUNTER_MEMBERS: i32 = 16;
 pub(super) const DESCRIPTOR_COUNT: i32 = 24;
 
 /// Words of one descriptor, and what each holds.
-const DESCRIPTOR_WORDS: usize = 12;
+const DESCRIPTOR_WORDS: usize = 13;
 /// The cell word of the view.
 pub(super) const D_CELL: i32 = 0;
 /// The address of the element at `D_FIRST`.
@@ -68,6 +68,8 @@ pub(super) const D_DIRTY_LO: i32 = 72;
 pub(super) const D_DIRTY_HI: i32 = 80;
 /// The last index (not window-relative) an access tried, or [`NO_HINT`].
 pub(super) const D_HINT: i32 = 88;
+/// How many accesses passed the window check, which is the work the window did.
+pub(super) const D_USES: i32 = 96;
 
 /// The byte offset of the first descriptor and the bytes between descriptors.
 pub(super) const FIRST_DESCRIPTOR: i32 = (HEADER_WORDS * 8) as i32;
@@ -89,8 +91,10 @@ const ALIGN_ELEMENTS: usize = 64;
 
 /// Entries in a row that find no view before the plan stops looking for a while.
 const EMPTY_AFTER: u32 = 4;
-/// Entries watched before the plan judges what its windows earn.
+/// Entries watched before the plan judges what its windows earn, and before one view's window
+/// is judged on what it earned for that view alone.
 const JUDGE_AFTER: u32 = 16;
+const JUDGE_VIEW_AFTER: u32 = 8;
 /// The longest a plan goes without windows before it tries again.
 const MAX_BACKOFF: u32 = 4096;
 
@@ -147,6 +151,8 @@ pub struct NativeTypedStats {
     pub left_out: usize,
     /// Windows that an access missed and that were moved or grown for the next entry.
     pub window_moves: usize,
+    /// View windows left out of an entry because the view's last windows did not pay.
+    pub muted: usize,
 }
 
 impl NativeTypedStats {
@@ -165,6 +171,7 @@ impl NativeTypedStats {
         self.descriptors += other.descriptors;
         self.left_out += other.left_out;
         self.window_moves += other.window_moves;
+        self.muted += other.muted;
     }
 }
 
@@ -184,11 +191,28 @@ fn readable_members(base: &RuntimeValue, wanted: u64) -> u64 {
     .fold(0, |bits, member| bits | member_bit(member))
 }
 
-/// Where the next window of the view at one position of the frame is placed, and how big.
+/// What the plan has learned about the view at one position of the frame: where its next window
+/// is placed and how big, which way its accesses have been moving, and whether its windows pay.
+/// All of it is a guess, which can only cost speed: a window never changes what code computes.
 #[derive(Debug, Default)]
-struct Hint {
+struct ViewState {
+    /// The last index native code tried in the view the last time it ran, and whether there was
+    /// one.
     center: Cell<u64>,
+    placed: Cell<bool>,
     span_bytes: Cell<u32>,
+    /// -1, 0 or 1: whether the last index moved down, stayed or moved up between the last two
+    /// entries. A window is placed mostly ahead of a sweep, so one fill serves the longest run.
+    direction: Cell<i8>,
+    /// What the view's windows have cost and done since they were last judged: entries, accesses
+    /// they answered and bytes they covered.
+    entries: Cell<u32>,
+    uses: Cell<u64>,
+    bytes: Cell<u64>,
+    /// Entries left in which the view is not windowed, after its windows did not pay, and the
+    /// length of the stretch to start next.
+    skip: Cell<u32>,
+    backoff: Cell<u32>,
 }
 
 /// What a block's typed sites ask of windows, and how well they have paid.
@@ -198,7 +222,7 @@ pub(super) struct TypedPlan {
     sites: bool,
     /// The members those sites read.
     members: u64,
-    hints: [Hint; MAX_DESCRIPTORS],
+    views: [ViewState; MAX_DESCRIPTORS],
     health: Health,
     pending: Cell<NativeTypedStats>,
 }
@@ -283,10 +307,10 @@ impl TypedPlan {
     }
 
     /// The elements of a view of `length` elements of `size` bytes that its window covers, given
-    /// the hint of its position in the frame.
+    /// what the plan has learned about the view at `ordinal` in the frame.
     fn window_of(&self, ordinal: usize, length: usize, size: usize) -> (usize, usize) {
-        let hint = &self.hints[ordinal];
-        let span = match hint.span_bytes.get() {
+        let state = &self.views[ordinal];
+        let span = match state.span_bytes.get() {
             0 => START_SPAN_BYTES,
             span => span,
         } as usize;
@@ -294,10 +318,17 @@ impl TypedPlan {
         if length <= elements {
             return (0, length);
         }
-        let center = usize::try_from(hint.center.get())
+        let center = usize::try_from(state.center.get())
             .unwrap_or(0)
             .min(length - 1);
-        let mut first = center.saturating_sub(elements / 2) & !(ALIGN_ELEMENTS - 1);
+        // An eighth of the window behind the last index when the accesses move up, an eighth
+        // ahead of it when they move down, and half either side when they do neither.
+        let behind = match state.direction.get() {
+            1 => elements / 8,
+            -1 => elements - elements / 8,
+            _ => elements / 2,
+        };
+        let mut first = center.saturating_sub(behind) & !(ALIGN_ELEMENTS - 1);
         if first + elements > length {
             first = length - elements;
         }
@@ -354,7 +385,14 @@ impl TypedPlan {
         };
         let mut admitted: Vec<(Candidate, usize)> = Vec::new();
         let mut left_out = 0usize;
+        let mut muted = 0usize;
         for (ordinal, (word, view, members)) in views.into_iter().enumerate() {
+            let state = &self.views[ordinal];
+            if state.skip.get() > 0 {
+                state.skip.set(state.skip.get() - 1);
+                muted += 1;
+                continue;
+            }
             let size = view.element.size();
             let (first, count) = self.window_of(ordinal, view.length, size);
             let start = view.byte_offset + first * size;
@@ -411,6 +449,7 @@ impl TypedPlan {
             table[base + 9] = u64::MAX;
             table[base + 10] = 0;
             table[base + 11] = NO_HINT;
+            table[base + 12] = 0;
             described.push(Described {
                 ordinal: candidate.ordinal,
                 image: image_index,
@@ -422,7 +461,10 @@ impl TypedPlan {
             });
         }
         if described.is_empty() {
-            self.note(|stats| stats.left_out += left_out);
+            self.note(|stats| {
+                stats.left_out += left_out;
+                stats.muted += muted;
+            });
             self.found_nothing();
             return None;
         }
@@ -435,6 +477,7 @@ impl TypedPlan {
             stats.bytes_copied += image_bytes;
             stats.descriptors += described.len();
             stats.left_out += left_out;
+            stats.muted += muted;
         });
         Some(Windows {
             table,
@@ -491,20 +534,52 @@ impl TypedPlan {
         }
     }
 
-    /// Places the window of the view at `ordinal` for the next entry, given the last index an
-    /// access tried and the window it tried it in: where it was working, and a larger span when
-    /// it was working outside the window.
-    fn learn(&self, ordinal: usize, tried: u64, window: &Described) {
-        if tried == NO_HINT || tried >= window.length as u64 {
+    /// Learns from one view's run: where the next window of the view at `ordinal` belongs, given
+    /// the last index an access tried and the window it tried it in, which way the accesses are
+    /// moving, a larger span when they were working outside the window, and whether the window
+    /// earned the bytes it cost. A view whose windows do not pay is not windowed for a while,
+    /// which is how it was before windows existed, and a longer while each time it fails again.
+    fn learn(&self, ordinal: usize, tried: u64, uses: u64, window: &Described) {
+        let state = &self.views[ordinal];
+        if tried != NO_HINT && tried < window.length as u64 {
+            if state.placed.get() {
+                let direction = match tried.cmp(&state.center.get()) {
+                    std::cmp::Ordering::Greater => 1,
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => state.direction.get(),
+                };
+                state.direction.set(direction);
+            }
+            state.placed.set(true);
+            state.center.set(tried);
+            let inside =
+                (window.first as u64..(window.first + window.count) as u64).contains(&tried);
+            if !inside {
+                let span = state.span_bytes.get().max(START_SPAN_BYTES);
+                state.span_bytes.set((span * 2).min(MAX_SPAN_BYTES));
+                self.note(|stats| stats.window_moves += 1);
+            }
+        }
+        state.entries.set(state.entries.get() + 1);
+        state.uses.set(state.uses.get() + uses);
+        state
+            .bytes
+            .set(state.bytes.get() + (window.count * window.size) as u64);
+        if state.entries.get() < JUDGE_VIEW_AFTER {
             return;
         }
-        let hint = &self.hints[ordinal];
-        hint.center.set(tried);
-        let inside = (window.first as u64..(window.first + window.count) as u64).contains(&tried);
-        if !inside {
-            let span = hint.span_bytes.get().max(START_SPAN_BYTES);
-            hint.span_bytes.set((span * 2).min(MAX_SPAN_BYTES));
-            self.note(|stats| stats.window_moves += 1);
+        let entries = u64::from(state.entries.get());
+        let paid = state.uses.get() >= entries * 4 + state.bytes.get() / 1024;
+        state.entries.set(0);
+        state.uses.set(0);
+        state.bytes.set(0);
+        if paid {
+            state.backoff.set(0);
+        } else {
+            let next = (state.backoff.get().max(16) * 2).min(MAX_BACKOFF);
+            state.backoff.set(next);
+            state.skip.set(next);
+            self.note(|stats| stats.unprofitable += 1);
         }
     }
 }
@@ -569,7 +644,12 @@ impl Windows {
                     None => range,
                 });
             }
-            plan.learn(window.ordinal, self.table[base + 11], window);
+            plan.learn(
+                window.ordinal,
+                self.table[base + 11],
+                self.table[base + 12],
+                window,
+            );
         }
         for (image, range) in self.images.iter_mut().zip(dirty) {
             let (Some(image), Some((from, to))) = (image.as_mut(), range) else {
@@ -587,5 +667,147 @@ impl Windows {
         }
         plan.account(&self, counts);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn described(first: usize, count: usize, length: usize, size: usize) -> Described {
+        Described {
+            ordinal: 0,
+            image: 0,
+            offset: 0,
+            size,
+            first,
+            count,
+            length,
+        }
+    }
+
+    fn plan() -> TypedPlan {
+        let mut plan = TypedPlan::default();
+        plan.use_site(None);
+        plan
+    }
+
+    #[test]
+    fn a_window_is_all_of_a_small_view_and_a_span_of_a_large_one() {
+        let plan = plan();
+        assert_eq!(plan.window_of(0, 100, 8), (0, 100));
+        // 1 KiB of doubles: 128 elements, around element 0 until something is learned.
+        assert_eq!(plan.window_of(0, 16384, 8), (0, 128));
+        assert_eq!(plan.window_of(0, 128, 8), (0, 128));
+        assert_eq!(plan.window_of(0, 129, 8), (0, 128));
+    }
+
+    #[test]
+    fn a_window_is_placed_ahead_of_a_sweep_and_behind_a_backward_one_and_stays_inside_the_view() {
+        let plan = plan();
+        let state = &plan.views[0];
+        state.placed.set(true);
+        state.center.set(5000);
+        state.span_bytes.set(8192);
+        // 1,024 doubles, aligned to 64 elements.
+        state.direction.set(0);
+        let (first, count) = plan.window_of(0, 16384, 8);
+        assert_eq!((first, count), (4480, 1024));
+        assert!(first <= 5000 && 5000 < first + count);
+        state.direction.set(1);
+        let (first, count) = plan.window_of(0, 16384, 8);
+        assert_eq!((first, count), (4864, 1024));
+        assert!(5000 - first < count / 8 + 64 && first + count - 5000 > count * 3 / 4);
+        state.direction.set(-1);
+        let (first, count) = plan.window_of(0, 16384, 8);
+        assert!(first + count - 5000 < count / 8 + 64 && 5000 - first > count * 3 / 4);
+        // At either end of the view the window is moved to fit, not made smaller.
+        state.center.set(16383);
+        state.direction.set(1);
+        assert_eq!(plan.window_of(0, 16384, 8), (15360, 1024));
+        state.center.set(0);
+        state.direction.set(-1);
+        assert_eq!(plan.window_of(0, 16384, 8), (0, 1024));
+        // A hint beyond the view is clamped to it.
+        state.center.set(u64::MAX - 1);
+        let (first, count) = plan.window_of(0, 16384, 8);
+        assert!(first + count <= 16384 && count == 1024);
+    }
+
+    #[test]
+    fn a_missed_window_grows_a_hit_one_does_not_and_the_direction_follows_the_last_two_runs() {
+        let plan = plan();
+        let window = described(0, 128, 16384, 8);
+        plan.learn(0, 10, 100, &window);
+        assert_eq!(plan.views[0].span_bytes.get(), 0);
+        assert_eq!(plan.views[0].direction.get(), 0);
+        plan.learn(0, 4000, 100, &window);
+        assert_eq!(plan.views[0].span_bytes.get(), 2048);
+        assert_eq!(plan.views[0].direction.get(), 1);
+        plan.learn(0, 3900, 100, &window);
+        assert_eq!(plan.views[0].direction.get(), -1);
+        plan.learn(0, 3900, 100, &window);
+        assert_eq!(plan.views[0].direction.get(), -1);
+        // No index tried, or one beyond the view, teaches nothing about where.
+        plan.learn(0, NO_HINT, 100, &window);
+        plan.learn(0, 16384, 100, &window);
+        assert_eq!(plan.views[0].center.get(), 3900);
+        // The span stops at the largest window.
+        for _ in 0..10 {
+            plan.learn(0, 9000, 100, &window);
+        }
+        assert_eq!(plan.views[0].span_bytes.get(), MAX_SPAN_BYTES);
+    }
+
+    #[test]
+    fn a_view_whose_windows_do_not_pay_is_left_out_for_longer_each_time_and_one_that_pays_is_not() {
+        let plan = plan();
+        let window = described(0, 128, 16384, 8);
+        // Two accesses an entry, 1 KiB a window: eight entries judge it, and it is muted.
+        for entry in 0..JUDGE_VIEW_AFTER {
+            assert_eq!(plan.views[0].skip.get(), 0, "entry {entry}");
+            plan.learn(0, 3, 2, &window);
+        }
+        assert_eq!(plan.views[0].skip.get(), 32);
+        assert_eq!(plan.take_stats().unprofitable, 1);
+        // Muted for 32 entries; the next run that is judged and fails doubles the stretch.
+        plan.views[0].skip.set(0);
+        for _ in 0..JUDGE_VIEW_AFTER {
+            plan.learn(0, 3, 2, &window);
+        }
+        assert_eq!(plan.views[0].skip.get(), 64);
+        // A run that earns its bytes clears the back-off.
+        plan.views[0].skip.set(0);
+        for _ in 0..JUDGE_VIEW_AFTER {
+            plan.learn(0, 3, 1000, &window);
+        }
+        assert_eq!(
+            (plan.views[0].skip.get(), plan.views[0].backoff.get()),
+            (0, 0)
+        );
+        // The stretch is capped.
+        for _ in 0..20 {
+            plan.views[0].skip.set(0);
+            for _ in 0..JUDGE_VIEW_AFTER {
+                plan.learn(0, 3, 0, &window);
+            }
+        }
+        assert_eq!(plan.views[0].skip.get(), MAX_BACKOFF);
+    }
+
+    #[test]
+    fn a_larger_window_must_earn_its_extra_bytes() {
+        let plan = plan();
+        // 32 KiB windows, 8 entries: 8 * 4 + 8 * 32 = 288 accesses are needed to pay.
+        let window = described(0, 4096, 16384, 8);
+        for _ in 0..JUDGE_VIEW_AFTER {
+            plan.learn(0, 3, 35, &window);
+        }
+        assert_eq!(plan.views[0].skip.get(), 32, "280 accesses do not pay");
+        plan.views[0].skip.set(0);
+        for _ in 0..JUDGE_VIEW_AFTER {
+            plan.learn(0, 3, 36, &window);
+        }
+        assert_eq!(plan.views[0].skip.get(), 0, "288 accesses do");
     }
 }

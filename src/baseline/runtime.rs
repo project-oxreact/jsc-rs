@@ -164,6 +164,9 @@ pub struct BaselineStats {
     /// What typed array windows did in generated code: the loads, stores and member reads it
     /// answered without leaving, and the windows built, withheld and judged not worth it.
     pub typed_native: crate::baseline::NativeTypedStats,
+    /// What native array reads did in generated code: the element and `length` reads it
+    /// answered from copies without leaving, and the copies made, skipped and refused.
+    pub array_native: crate::baseline::NativeArrayStats,
     pub native_scope_handoffs: usize,
     pub native_scope_resumes: usize,
     pub scope_cache_hits: usize,
@@ -720,6 +723,7 @@ impl BaselineHook for BaselineTier<'_> {
         self.roots.stats.output_clones = self.scratch.output_clones;
         self.roots.stats.scratch_bytes = self.scratch.retained();
         self.stats.typed_native.absorb(compiled.take_typed_stats());
+        self.stats.array_native.absorb(compiled.take_array_stats());
         if let Ok(exit) = &result {
             self.roots.exit(block_id, exit, &mut frame, &self.scratch);
         }

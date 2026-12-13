@@ -8,6 +8,8 @@ mod arguments;
 pub(super) use arguments::CallArguments;
 mod array;
 mod array_constructor;
+#[cfg(feature = "baseline-jit")]
+mod array_native;
 mod bound;
 mod callback;
 mod constructors;
