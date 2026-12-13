@@ -286,9 +286,6 @@ fn check_error_prototype(
     keys: &[PropertyKey],
     index: usize,
 ) -> Result<(), Failure> {
-    if keys != ["name".into(), "message".into(), "constructor".into()] {
-        return Err(Failure::Unsupported);
-    }
     let read = |key| {
         let property = object
             .own_data_property(key)
@@ -298,11 +295,25 @@ fn check_error_prototype(
         }
         Ok(property.value)
     };
-    // The callable itself cannot cross the data-only boundary. Verify
-    // its identity before omitting the constructor slot.
+    let keys = if index == 0 {
+        let Some((key, rest)) = keys.split_first() else {
+            return Err(Failure::Unsupported);
+        };
+        if *key != "toString".into()
+            || !object.pristine_error_member("toString", index, &read(key)?)
+        {
+            return Err(Failure::Unsupported);
+        }
+        rest
+    } else {
+        keys
+    };
+    if keys != ["name".into(), "message".into(), "constructor".into()] {
+        return Err(Failure::Unsupported);
+    }
     if read(&keys[0])? != RuntimeValue::text(error_kinds().nth(index).ok_or(Failure::Unsupported)?)
         || read(&keys[1])? != RuntimeValue::text("")
-        || !matches!(read(&keys[2])?, RuntimeValue::Object(o) if o.error_constructor_kind() == Some(index))
+        || !object.pristine_error_member("constructor", index, &read(&keys[2])?)
     {
         return Err(Failure::Unsupported);
     }

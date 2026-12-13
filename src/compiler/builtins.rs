@@ -269,6 +269,8 @@ pub(super) enum Host {
     CollectionMethod(CollectionMethod),
     AllocateError(usize),
     IsError,
+    ErrorReceiver,
+    ErrorString,
     ErrorConstructorValue(usize),
     CollectionForEachCheck(CollectionKind),
     MapGetOrInsertComputedKey,
@@ -1468,6 +1470,7 @@ impl Builtin {
                     | Host::StringMethodReceiver
                     | Host::StringRepeatReceiver
                     | Host::ToNumber
+                    | Host::ErrorString
                     | Host::ToStringValue
                     | Host::ToStringSymbolCheck
                     | Host::IsUndefined
@@ -2543,6 +2546,13 @@ impl Builtin {
             Host::AllocateError(kind) => {
                 return runtime.allocate_error(kind, first, argument(args, 1));
             }
+            Host::ErrorReceiver => {
+                if !matches!(first, RuntimeValue::Object(_)) {
+                    return Err(runtime.throw_type_error("Type error", site));
+                }
+                return Ok(first.clone());
+            }
+            Host::ErrorString => return runtime.error_string(first, argument(args, 1)),
             Host::IsError => {
                 Word::from_bool(matches!(first, RuntimeValue::Object(o) if o.is_error()))
             }

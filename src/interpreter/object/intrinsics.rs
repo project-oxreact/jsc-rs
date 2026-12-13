@@ -12,6 +12,7 @@ pub(crate) enum BuiltinFrame {
     ObjectValue,
     NativeError { kind: usize, construct: bool },
     IsError,
+    ErrorToString,
     Bind,
     ForwardBound { construct: bool },
     InstanceOf { ordinary: bool },
@@ -63,7 +64,7 @@ impl BuiltinFrame {
             Self::TypedPrototype("reverse" | "toReversed" | "entries" | "keys" | "toString", _) => {
                 0
             }
-            Self::TypedOf | Self::Math("random") => 0,
+            Self::ErrorToString | Self::TypedOf | Self::Math("random") => 0,
             Self::ParseInt | Self::Math("atan2" | "hypot" | "imul" | "min" | "max" | "pow") => 2,
             _ => 1,
         }
@@ -373,6 +374,7 @@ impl HostConstructor {
                 | Self::Error(_)
                 | Self::Builtin(
                     IsError
+                        | ErrorToString
                         | Object(_)
                         | ObjectFromEntries
                         | ObjectGroupBy

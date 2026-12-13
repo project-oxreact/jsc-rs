@@ -4,6 +4,28 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let p=Error.prototype,s=p.toString,d=Object.getOwnPropertyDescriptor(p,'toString');print(Object.getOwnPropertyNames(p).join(),s.name,s.length,d.value===s,d.writable,d.enumerable,d.configurable);
+         print(s===TypeError.prototype.toString,s instanceof Function,s.call({}),s.call({name:'',message:42}),s.apply({name:'x'},[]),s.call({name:null,message:false}));
+         class E extends RangeError{toString(){return 'mine '+super.toString()}}
+         let e=new E('no');print(e.toString(),String(e),Object.prototype.toString.call(e));
+         try{s()}catch(e){print(e.name,e.message)}try{new s()}catch(e){print(e.name)}",
+        "toString,name,message,constructor toString 0 true true false true\ntrue true Error 42 x null: false\nmine RangeError: no mine RangeError: no [object Error]\nTypeError Type error\nTypeError",
+    ),
+    (
+        "let s=Error.prototype.toString;
+         let x={get name(){print('name');return {[Symbol.toPrimitive](hint){gc();print(hint);return 'E'}}},get message(){print('message');return {toString(){print('text');return 'bad'}}}};
+         print(s.call(x));let proxy=new Proxy({name:'X',message:'m'},{get(t,k){print(k);return t[k]}});
+         print(Reflect.apply(s,proxy,[]));try{s.call({name:Symbol(),get message(){print('wrong')}})}catch(e){print(e.name)}
+         let e=new Error();Object.defineProperty(e,'name',{get(){throw 'getter'}});print(Error.isError(e),Object.prototype.toString.call(e));try{String(e)}catch(x){print(x)}",
+        "name\nstring\nmessage\ntext\nE: bad\nname\nmessage\nX: m\nTypeError\ntrue [object Error]\ngetter",
+    ),
+    (
+        "let g=createGlobalObject(),s=g.Error.prototype.toString;print(s!==Error.prototype.toString,s instanceof g.Function,s.call(new TypeError('n')));
+         try{s.call(1)}catch(e){print(e instanceof g.TypeError,e instanceof TypeError)}
+         let t=new Error('x');t.name='';print(t.toString());delete t.name;Error.prototype.toString=()=> 'changed';print(t.toString(),String(t),s.call(t))",
+        "true true TypeError: n\ntrue false\nx\nchanged changed Error: x",
+    ),
+    (
         "for(let C of [Error,EvalError,RangeError,ReferenceError,SyntaxError,TypeError,URIError]){
          let p=C.prototype,d=Object.getOwnPropertyDescriptor(C,'prototype'),x=C.call({},'ok');
          if(globalThis[C.name]!==C||C.length!==1||Object.getPrototypeOf(C)!==(C===Error?Function.prototype:Error)||!(C instanceof Function)||p.constructor!==C||x.name!==C.name||!(x instanceof C)||!(x instanceof Error)||d.writable||d.enumerable||d.configurable)throw C.name;
@@ -80,24 +102,58 @@ fn error_subclasses() {
 #[test]
 #[ignore = "requires bounded NATIVE_JSC and timeout"]
 fn native_error_subclasses() {
-    let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
     for &(source, _) in CASES {
-        let result = Command::new("timeout")
-            .arg("20s")
-            .arg(&native)
-            .args(["-e", source])
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success() && result.stderr.is_empty(),
-            "{source}\n{result:?}"
-        );
-        assert_eq!(
-            output(source),
-            String::from_utf8(result.stdout)
-                .unwrap()
-                .trim_end_matches('\n'),
-            "{source}"
-        );
+        compare(source);
+    }
+}
+
+fn compare(source: &str) {
+    let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+    let result = Command::new("timeout")
+        .arg("20s")
+        .arg(&native)
+        .args(["-e", source])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success() && result.stderr.is_empty(),
+        "{source}\n{result:?}"
+    );
+    assert_eq!(
+        output(source),
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .trim_end_matches('\n'),
+        "{source}"
+    );
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn pinned_error_subclasses_and_iterator_close() {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
+            .join("JSTests/stress");
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+
+    // The pinned checkout groups Error with unrelated native constructors.
+    // Run its declaration and prototype check independently.
+    let misc = read("class-subclassing-misc.js");
+    let class = misc
+        .lines()
+        .find(|s| s.starts_with("class E extends Error"))
+        .unwrap();
+    let check = &misc[misc.find("e = new E();").unwrap()..misc.find("n = new N(").unwrap()];
+    compare(&format!("{class}\nvar e; {check}"));
+
+    for name in [
+        "iterator-helper-close-timing.js",
+        "iterator-helpers-close-for-invalid-argument.js",
+        "iterator-helpers-flatmap-close-iterator.js",
+        "iterator-helpers-flatmap-close-iterator-on-throw.js",
+        "iterator-helpers-some-every-find-close-iterator.js",
+    ] {
+        let source = read(name).replace("testLoopCount", "2");
+        compare(&source);
     }
 }

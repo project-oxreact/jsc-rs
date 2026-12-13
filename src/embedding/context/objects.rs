@@ -733,6 +733,9 @@ mod tests {
         let name = ctx.get_property(error, &units("name")).unwrap();
         let count = ctx.values.lock().unwrap().len();
         for script in [
+            "delete Error.prototype.toString; new Error()",
+            "Error.prototype.toString=function(){}; new TypeError()",
+            "Object.defineProperty(Error.prototype,'toString',{enumerable:true}); new Error()",
             "TypeError.prototype.name='other'; new TypeError()",
             "Error.prototype.message='changed'; new TypeError()",
             "TypeError.prototype.constructor=RangeError; TypeError.prototype",

@@ -301,10 +301,11 @@ impl RuntimeValue {
                     let flags = object.get(&"flags".encode_utf16().collect::<Vec<_>>())?;
                     return Ok(Some(slash.concat(&source)?.concat(&slash)?.concat(&flags)?));
                 }
-                if let Some(text) = object.error_string()? {
-                    return Ok(Some(text));
-                }
-                object.tagged_object_string()
+                // Without a concrete toString an error uses the ordinary
+                // object tag, including an explicit Symbol.toStringTag.
+                Ok(object
+                    .tagged_object_string()?
+                    .or_else(|| object.is_error().then(|| Self::text("[object Error]"))))
             }
             Self::RegExp { .. } => Ok(None),
             // Implicit conversion is an error; `String(symbol)` is not one.

@@ -67,6 +67,17 @@ impl ObjectRef {
 }
 
 impl Runtime<'_> {
+    pub(crate) fn error_string(&self, name: &R, message: &R) -> Result<R, Error> {
+        // Concatenate code units directly to preserve unpaired surrogates.
+        if name.string_len() == Some(0) {
+            Ok(message.clone())
+        } else if message.string_len() == Some(0) {
+            Ok(name.clone())
+        } else {
+            name.concat(&R::text(": "))?.concat(message)
+        }
+    }
+
     pub(crate) fn allocate_error(
         &self,
         kind: usize,

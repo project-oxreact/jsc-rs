@@ -997,28 +997,18 @@ impl ObjectRef {
         self.0.realm.errors.borrow().contains(&self.0.id)
     }
 
-    // Preserve code units in Error.prototype.toString. Rendering through
-    // Display would replace unpaired surrogates before script comparison.
-    pub(super) fn error_string(&self) -> Result<Option<R>, Error> {
-        if !self.0.realm.errors.borrow().contains(&self.0.id) {
-            return Ok(None);
-        }
-        let field = |key: &str, default: &str| -> Result<R, Error> {
-            match self.get(&key.encode_utf16().collect::<Vec<_>>())? {
-                R::Scalar(w) if w.is_undefined() => Ok(R::text(default)),
-                R::Object(_) => Err(Error::Property),
-                value => Ok(value.to_js_string()),
-            }
+    // A snapshot may omit callable members only from a pristine prototype
+    // in its own realm. A foreign intrinsic with the same name is distinct.
+    pub(crate) fn pristine_error_member(&self, key: &str, index: usize, value: &R) -> bool {
+        let Some(roots) = self.0.realm.prototypes.get() else {
+            return false;
         };
-        let name = field("name", "Error")?;
-        let message = field("message", "")?;
-        Ok(Some(if name.string_len() == Some(0) {
-            message
-        } else if message.string_len() == Some(0) {
-            name
-        } else {
-            name.concat(&R::text(": "))?.concat(&message)?
-        }))
+        let expected = match key {
+            "toString" if index == 0 => roots.error_to_string,
+            "constructor" => roots.error_constructors[index],
+            _ => return false,
+        };
+        matches!(value, R::Object(o) if o.identity() == expected)
     }
 
     // Keep the tag as a JS string. Formatting it as Rust text here would

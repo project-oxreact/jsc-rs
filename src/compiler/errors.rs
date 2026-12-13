@@ -56,6 +56,43 @@ impl Compiler<'_> {
         self.define_data(error, key, value, interpreter::METHOD_ATTRIBUTES)
     }
 
+    pub(super) fn error_to_string(&mut self, receiver: i32) -> Result<(i32, usize)> {
+        let object = self.emit_call(
+            Callee::Host(Host::ErrorReceiver),
+            &[receiver],
+            (0, 0),
+            false,
+        )?;
+        // Finish converting name before even fetching message. The first
+        // getter or conversion may replace the second property.
+        let name = self.error_member(object, "name", "Error")?;
+        let message = self.error_member(object, "message", "")?;
+        let text = self.emit_call(
+            Callee::Host(Host::ErrorString),
+            &[name, message],
+            (0, 0),
+            false,
+        )?;
+        Ok((text, 0))
+    }
+
+    fn error_member(&mut self, receiver: i32, key: &str, fallback: &str) -> Result<i32> {
+        let value = self.iterator_member(receiver, key)?;
+        let default = self.constant(RuntimeValue::text(fallback))?;
+        let result = self.snapshot(default)?;
+        let done = self.out.new_label();
+        let undefined = self.constant(Word::UNDEFINED)?;
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(value), Register(undefined)],
+            done,
+        )?;
+        let text = self.error_text(value)?;
+        self.mov(result, text)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
     fn error_text(&mut self, input: i32) -> Result<i32> {
         let value = self.primitive(input, (0, 0), Hint::Join)?;
         self.emit_call(

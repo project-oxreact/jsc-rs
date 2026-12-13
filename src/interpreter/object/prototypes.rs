@@ -89,6 +89,7 @@ pub(super) struct Prototypes {
     /// `Symbol.prototype`, the prototype of every symbol and wrapper.
     pub(super) symbol_prototype: Value,
     pub(super) errors: [Value; super::ERROR_KIND_COUNT],
+    pub(super) error_to_string: Value,
     pub(super) error_constructors: [Value; super::ERROR_KIND_COUNT],
 }
 
@@ -146,6 +147,7 @@ impl Prototypes {
         .chain(self.iterator.values())
         .chain(self.collection_constructors)
         .chain(self.errors)
+        .chain([self.error_to_string])
         .chain(self.error_constructors)
     }
 }
@@ -320,6 +322,11 @@ impl Realm {
             self.init_bigint_objects(object, global, (bigint, bigint_constructor))?;
         let function_prototype =
             self.dynamic_intrinsic(object, "", HostConstructor::FunctionPrototype)?;
+        let error_to_string = self.dynamic_intrinsic(
+            function_prototype,
+            "toString",
+            HostConstructor::Builtin(BuiltinFrame::ErrorToString),
+        )?;
         let mut errors = [Value::NULL; super::ERROR_KIND_COUNT];
         let mut error_constructors = [Value::NULL; super::ERROR_KIND_COUNT];
         for (kind, name) in super::error_kinds().enumerate() {
@@ -328,6 +335,13 @@ impl Realm {
             } else {
                 space.new_object(Some(errors[0]))?
             };
+            if kind == 0 {
+                space.define_own_property(
+                    prototype,
+                    &"toString".into(),
+                    &Descriptor::data(Some(error_to_string), Some(true), Some(false), Some(true)),
+                )?;
+            }
             for (key, value) in [
                 ("name", self.prototype_string(name)?),
                 ("message", self.prototype_string("")?),
@@ -955,6 +969,7 @@ impl Realm {
             regexp_string_iterator,
             errors,
             error_constructors,
+            error_to_string,
             symbol,
             symbol_prototype,
         };

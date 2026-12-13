@@ -95,6 +95,7 @@ impl Compiler<'_> {
             }
             ObjectFromEntries => return Ok((self.object_from_entries(&[first], call)?, 1)),
             NativeError { kind, construct } => return self.error_frame(kind, construct),
+            ErrorToString => return self.error_to_string(first - 1),
             IsError => (Host::IsError, vec![first]),
             ObjectValue => (Host::ObjectValue, vec![first]),
             DerivedObject => {
