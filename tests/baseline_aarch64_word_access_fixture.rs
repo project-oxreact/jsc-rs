@@ -140,3 +140,129 @@ fn dense_int32_load_plan_matches_clang() {
     );
     assert_eq!(clang[0], word);
 }
+
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "requires clang with ARM64 Mach-O support and llvm-otool"
+)]
+fn typed_view_load_words_match_clang() {
+    for (kind, assembly, word) in [
+        (
+            TypedKind::Int8,
+            "ldrsb w0, [x12]",
+            load_signed_unsigned_word(MemSize::B, Gpr::X0, Gpr::X12, 0).unwrap(),
+        ),
+        (
+            TypedKind::Uint8,
+            "ldrb w0, [x12]",
+            load_store_unsigned_word(MemSize::B, MemOp::Load, Gpr::X0, Gpr::X12, 0).unwrap(),
+        ),
+        (
+            TypedKind::Uint8Clamped,
+            "ldrb w0, [x12]",
+            load_store_unsigned_word(MemSize::B, MemOp::Load, Gpr::X0, Gpr::X12, 0).unwrap(),
+        ),
+        (
+            TypedKind::Int16,
+            "ldrsh w0, [x12]",
+            load_signed_unsigned_word(MemSize::H, Gpr::X0, Gpr::X12, 0).unwrap(),
+        ),
+        (
+            TypedKind::Uint16,
+            "ldrh w0, [x12]",
+            load_store_unsigned_word(MemSize::H, MemOp::Load, Gpr::X0, Gpr::X12, 0).unwrap(),
+        ),
+        (
+            TypedKind::Int32,
+            "ldr w0, [x12]",
+            load_store_unsigned_word(MemSize::W, MemOp::Load, Gpr::X0, Gpr::X12, 0).unwrap(),
+        ),
+        (
+            TypedKind::Uint32,
+            "ldr w0, [x12]",
+            load_store_unsigned_word(MemSize::W, MemOp::Load, Gpr::X0, Gpr::X12, 0).unwrap(),
+        ),
+        (
+            TypedKind::Float32,
+            "ldr s16, [x12]",
+            fp_load_store_unsigned_word_32(MemOp::Load, Fpr::D16, Gpr::X12, 0).unwrap(),
+        ),
+        (
+            TypedKind::Float64,
+            "ldr x0, [x12]",
+            load_store_unsigned_word(MemSize::X, MemOp::Load, Gpr::X0, Gpr::X12, 0).unwrap(),
+        ),
+    ] {
+        let plan = compile_plan(view(kind), AccessKind::Load, 3, 1).unwrap();
+        assert!(plan.words.contains(&word), "{kind:?}");
+        let clang = assemble_arm64(
+            &format!("typed_load_{kind:?}"),
+            &format!(".text\n.globl _f\n_f:\n  {assembly}\n  ret\n"),
+        );
+        assert_eq!(clang[0], word, "{kind:?}");
+    }
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "requires clang with ARM64 Mach-O support and llvm-otool"
+)]
+fn typed_view_store_words_match_clang() {
+    for (kind, assembly, word) in [
+        (
+            TypedKind::Int8,
+            "strb w6, [x12]",
+            load_store_unsigned_word(MemSize::B, MemOp::Store, Gpr::X6, Gpr::X12, 0).unwrap(),
+        ),
+        (
+            TypedKind::Uint8,
+            "strb w6, [x12]",
+            load_store_unsigned_word(MemSize::B, MemOp::Store, Gpr::X6, Gpr::X12, 0).unwrap(),
+        ),
+        (
+            TypedKind::Uint8Clamped,
+            "strb w6, [x12]",
+            load_store_unsigned_word(MemSize::B, MemOp::Store, Gpr::X6, Gpr::X12, 0).unwrap(),
+        ),
+        (
+            TypedKind::Int16,
+            "strh w6, [x12]",
+            load_store_unsigned_word(MemSize::H, MemOp::Store, Gpr::X6, Gpr::X12, 0).unwrap(),
+        ),
+        (
+            TypedKind::Uint16,
+            "strh w6, [x12]",
+            load_store_unsigned_word(MemSize::H, MemOp::Store, Gpr::X6, Gpr::X12, 0).unwrap(),
+        ),
+        (
+            TypedKind::Int32,
+            "str w6, [x12]",
+            load_store_unsigned_word(MemSize::W, MemOp::Store, Gpr::X6, Gpr::X12, 0).unwrap(),
+        ),
+        (
+            TypedKind::Uint32,
+            "str w6, [x12]",
+            load_store_unsigned_word(MemSize::W, MemOp::Store, Gpr::X6, Gpr::X12, 0).unwrap(),
+        ),
+        (
+            TypedKind::Float32,
+            "str s16, [x12]",
+            fp_load_store_unsigned_word_32(MemOp::Store, Fpr::D16, Gpr::X12, 0).unwrap(),
+        ),
+        (
+            TypedKind::Float64,
+            "str x6, [x12]",
+            load_store_unsigned_word(MemSize::X, MemOp::Store, Gpr::X6, Gpr::X12, 0).unwrap(),
+        ),
+    ] {
+        let plan = compile_plan(view(kind), AccessKind::Store, 3, 1).unwrap();
+        assert!(plan.words.contains(&word), "{kind:?}");
+        let clang = assemble_arm64(
+            &format!("typed_store_{kind:?}"),
+            &format!(".text\n.globl _f\n_f:\n  {assembly}\n  ret\n"),
+        );
+        assert_eq!(clang[0], word, "{kind:?}");
+    }
+}

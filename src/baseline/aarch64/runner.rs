@@ -187,6 +187,7 @@ struct TypedView {
     byte_offset: u32,
     buffer: usize,
     detached: bool,
+    length_tracking: bool,
     epoch: u64,
 }
 
@@ -292,6 +293,50 @@ impl RuntimeObjects {
             byte_offset,
             buffer: buffer as usize,
             detached: false,
+            length_tracking: false,
+            epoch: 1,
+        }));
+        Ok(id)
+    }
+
+    /// Add a resizable view whose length follows its backing buffer.
+    pub fn add_tracking_view(
+        &mut self,
+        shape: u32,
+        prototype: u32,
+        kind: TypedKind,
+        buffer: ObjectId,
+        byte_offset: u32,
+        detachable: bool,
+    ) -> Result<ObjectId, RunnerError> {
+        self.check_object_count()?;
+        let Some(backing) = self.buffers.get(buffer as usize) else {
+            return Err(RunnerError::InvalidObject {
+                raw: u64::from(buffer),
+            });
+        };
+        let element_size = u64::from(kind.element_size());
+        let available = (backing.bytes.len() as u64).saturating_sub(u64::from(byte_offset));
+        let length = (available / element_size) as u32;
+        TypedViewDescriptor::new(
+            shape,
+            prototype,
+            kind,
+            length,
+            byte_offset,
+            buffer,
+            detachable,
+        )?;
+        let id = self.objects.len() as ObjectId;
+        self.objects.push(Object::View(TypedView {
+            shape,
+            prototype,
+            kind,
+            length,
+            byte_offset,
+            buffer: buffer as usize,
+            detached: false,
+            length_tracking: true,
             epoch: 1,
         }));
         Ok(id)
@@ -341,15 +386,18 @@ impl RuntimeObjects {
                 array.elements.iter().any(Option::is_none),
                 ValueBits::from_i32(HOLE_SENTINEL as i32).raw(),
             )?)),
-            Object::View(view) => Ok(AccessDescriptor::TypedView(TypedViewDescriptor::new(
-                view.shape,
-                view.prototype,
-                view.kind,
-                view.length,
-                view.byte_offset,
-                view.buffer as u32,
-                true,
-            )?)),
+            Object::View(view) => Ok(AccessDescriptor::TypedView(
+                TypedViewDescriptor::new(
+                    view.shape,
+                    view.prototype,
+                    view.kind,
+                    view.length,
+                    view.byte_offset,
+                    view.buffer as u32,
+                    true,
+                )?
+                .with_length_tracking(view.length_tracking),
+            )),
         }
     }
 
@@ -543,12 +591,25 @@ impl RuntimeObjects {
     }
 
     pub fn resize_view(&mut self, id: ObjectId, length: u32) -> Result<(), RunnerError> {
+        let buffer = match self.object(id)? {
+            Object::View(view) => view.buffer,
+            _ => return Err(RunnerError::InvalidObject { raw: u64::from(id) }),
+        };
+        let capacity = self.buffers[buffer].bytes.len() as u32;
         match self.object_mut(id)? {
             Object::View(view) => {
-                if length > view.length {
+                let element_size = u32::from(view.kind.element_size());
+                let limit = (capacity.saturating_sub(view.byte_offset)) / element_size;
+                if length > view.length && (!view.length_tracking || length > limit) {
                     return Err(RunnerError::Runtime {
                         pc: 0,
                         reason: "view length cannot grow",
+                    });
+                }
+                if length > limit {
+                    return Err(RunnerError::Runtime {
+                        pc: 0,
+                        reason: "view exceeds its backing buffer",
                     });
                 }
                 view.length = length;
@@ -556,6 +617,24 @@ impl RuntimeObjects {
             }
             _ => return Err(RunnerError::InvalidObject { raw: u64::from(id) }),
         }
+        Ok(())
+    }
+
+    /// Bump a buffer generation so dependent view plans are invalidated.
+    pub fn mutate_buffer(
+        &mut self,
+        id: ObjectId,
+        index: usize,
+        byte: u8,
+    ) -> Result<(), RunnerError> {
+        let Some(buffer) = self.buffers.get_mut(id as usize) else {
+            return Err(RunnerError::InvalidObject { raw: u64::from(id) });
+        };
+        if index >= buffer.bytes.len() {
+            return Err(RunnerError::InvalidObject { raw: u64::from(id) });
+        }
+        buffer.bytes[index] = byte;
+        buffer.epoch = buffer.epoch.saturating_add(1);
         Ok(())
     }
 

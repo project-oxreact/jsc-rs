@@ -20,14 +20,14 @@ use crate::interpreter::RuntimeValue;
 use crate::values::ValueBits;
 
 use super::Gpr;
-use super::access::{
-    AccessDescriptor, AccessError, AccessGuard, AccessKind, AccessOutcome, StableDescriptorCache,
-};
+use super::access::{AccessError, AccessGuard, AccessKind, AccessOutcome, StableDescriptorCache};
 use super::runner::{ObjectId, RunnerConfig, RunnerError, RuntimeObjects, descriptor_tag};
 use super::script::{
     BlockClass, CompiledScriptBlock, OsrEntry, ScriptError, ScriptHome, ScriptSlowExitKind,
     TypedStackValue, compile_block,
 };
+
+const SHADOW_STACK_BASE: u64 = 0x1_0000;
 
 fn word_at(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([
@@ -105,7 +105,10 @@ pub struct WordCounters {
     pub invalidations: usize,
     pub hook_events: usize,
     pub snippet_loads: usize,
+    pub snippet_stores: usize,
     pub snippet_steps: usize,
+    pub call_aborts: usize,
+    pub registers_restored: usize,
 }
 
 /// One explicit call argument derived from the bytecode's argument temporaries.
@@ -166,6 +169,12 @@ pub struct ShadowFrame {
     pub dst_home: Option<ScriptHome>,
     pub saved_callee: Vec<(Gpr, u64)>,
     pub caller_sp: u64,
+    pub spill_base: u64,
+    pub spill_end: u64,
+    pub receiver_slot: u64,
+    pub return_slot: u64,
+    pub argument_slots: Vec<u64>,
+    pub caller_saved: Vec<(Gpr, u64)>,
     pub bytes: usize,
 }
 
@@ -200,10 +209,12 @@ pub struct WordAccessSlow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WordAccessSnippet {
     pub pc: usize,
+    pub kind: AccessKind,
     pub slow_offset: usize,
     pub decoder_pcs: Vec<usize>,
     pub steps: usize,
     pub loaded: bool,
+    pub stored: bool,
 }
 
 /// One linked call with its resume metadata and returned value.
@@ -216,6 +227,11 @@ pub struct WordCallTrace {
     pub resume_live: usize,
     pub dst_home: Option<ScriptHome>,
     pub return_value: Option<u64>,
+    pub spill_base: u64,
+    pub spill_end: u64,
+    pub receiver_slot: u64,
+    pub return_slot: u64,
+    pub argument_slots: Vec<u64>,
 }
 
 /// Architectural state after a bounded decoded run.
@@ -321,6 +337,8 @@ pub struct WordRunner<'a> {
     call_depth: usize,
     shared_nested: Rc<Cell<usize>>,
     shared_shadow_bytes: Rc<Cell<usize>>,
+    shared_stack_top: Rc<Cell<u64>>,
+    last_state: Option<WordState>,
 }
 
 impl<'a> WordRunner<'a> {
@@ -428,6 +446,8 @@ impl<'a> WordRunner<'a> {
             call_depth: 0,
             shared_nested: Rc::new(Cell::new(config.max_nested_steps)),
             shared_shadow_bytes: Rc::new(Cell::new(0)),
+            shared_stack_top: Rc::new(Cell::new(SHADOW_STACK_BASE)),
+            last_state: None,
         })
     }
 
@@ -585,18 +605,35 @@ impl<'a> WordRunner<'a> {
     where
         F: FnMut(&WordEvent, &mut RuntimeObjects) -> Result<WordHookAction, WordError>,
     {
+        self.shared_nested.set(self.config.max_nested_steps);
+        self.shared_shadow_bytes.set(0);
+        self.shared_stack_top.set(SHADOW_STACK_BASE);
+        self.run_with_events_at_sp(arguments, objects, hook, 0x1000)
+    }
+
+    fn run_with_events_at_sp<F>(
+        &mut self,
+        arguments: &[WordArg],
+        objects: &mut RuntimeObjects,
+        hook: &mut F,
+        sp: u64,
+    ) -> Result<WordOutcome, WordError>
+    where
+        F: FnMut(&WordEvent, &mut RuntimeObjects) -> Result<WordHookAction, WordError>,
+    {
         self.counters = WordCounters::default();
         self.access_slows.clear();
         self.access_snippets.clear();
         self.call_traces.clear();
         self.abi_args = [0; 8];
         self.shadow.clear();
+        self.last_state = None;
         let mut state = WordState {
             x: [0; 32],
             fpr: [0.0; 32],
             memory: BTreeMap::new(),
             flags: WordFlags::default(),
-            sp: 0x1000,
+            sp,
         };
         state.x[27] = ValueBits::from_i32(0).raw();
         state.x[28] = self.config.budget;
@@ -1117,32 +1154,32 @@ impl<'a> WordRunner<'a> {
                 cache.refresh(descriptor);
                 self.counters.refreshes += 1;
             }
-            let dense_load =
-                matches!(descriptor, AccessDescriptor::Dense(_)) && site.kind == AccessKind::Load;
-            let outcome = if dense_load {
-                match cache.plan(site.kind, site.pc) {
-                    Ok(plan) => {
-                        let (outcome, decoder_pcs) = plan.execute_with_trace(&context, 64);
-                        let loaded = matches!(outcome, AccessOutcome::Loaded { .. });
-                        self.counters.snippet_steps += decoder_pcs.len();
-                        if loaded {
-                            self.counters.snippet_loads += 1;
-                        }
-                        if self.access_snippets.len() < self.config.runner.max_slow_events {
-                            self.access_snippets.push(WordAccessSnippet {
-                                pc: site.pc,
-                                slow_offset: plan.slow_offset,
-                                steps: decoder_pcs.len(),
-                                decoder_pcs,
-                                loaded,
-                            });
-                        }
-                        outcome
+            let outcome = match cache.plan(site.kind, site.pc) {
+                Ok(plan) => {
+                    let (outcome, decoder_pcs) = plan.execute_with_trace(&context, 64);
+                    let loaded = matches!(outcome, AccessOutcome::Loaded { .. });
+                    let stored = matches!(outcome, AccessOutcome::Stored { .. });
+                    self.counters.snippet_steps += decoder_pcs.len();
+                    if loaded {
+                        self.counters.snippet_loads += 1;
                     }
-                    Err(_) => cache.execute(site.kind, site.pc, &context, 64),
+                    if stored {
+                        self.counters.snippet_stores += 1;
+                    }
+                    if self.access_snippets.len() < self.config.runner.max_slow_events {
+                        self.access_snippets.push(WordAccessSnippet {
+                            pc: site.pc,
+                            kind: site.kind,
+                            slow_offset: plan.slow_offset,
+                            steps: decoder_pcs.len(),
+                            decoder_pcs,
+                            loaded,
+                            stored,
+                        });
+                    }
+                    outcome
                 }
-            } else {
-                cache.execute(site.kind, site.pc, &context, 64)
+                Err(_) => cache.execute(site.kind, site.pc, &context, 64),
             };
             match outcome {
                 AccessOutcome::Loaded { value, .. } => {
@@ -1272,8 +1309,42 @@ impl<'a> WordRunner<'a> {
             };
             argument_values.push(value);
         }
-        let trace_index = if self.call_traces.len() < self.config.runner.max_slow_events {
-            let index = self.call_traces.len();
+        let saved_callee: Vec<(Gpr, u64)> = self
+            .compiled
+            .saved_gprs
+            .iter()
+            .map(|register| (*register, state.x[register.code() as usize]))
+            .collect();
+        let caller_saved: Vec<(Gpr, u64)> = (0..=18u8)
+            .map(|code| {
+                let register = Gpr::new(code).expect("caller register");
+                (register, state.x[code as usize])
+            })
+            .collect();
+        let argument_count = argument_values.len();
+        let record_bytes = (2 + argument_count + saved_callee.len()) * 8;
+        let spill_base = self.shared_stack_top.get();
+        let receiver_slot = spill_base;
+        let return_slot = spill_base + 8;
+        let argument_slots: Vec<u64> = (0..argument_count)
+            .map(|index| spill_base + 16 + index as u64 * 8)
+            .collect();
+        let saved_base = spill_base + 16 + argument_count as u64 * 8;
+        let child_sp = (spill_base + record_bytes as u64).next_multiple_of(16);
+        let child_spill = u64::from(leaf.compiled.linked.frame.spill_bytes);
+        let spill_end = (child_sp + child_spill.max(8)).next_multiple_of(16);
+        let frame_bytes = (spill_end - spill_base) as usize;
+        let total_shadow_bytes = self.shared_shadow_bytes.get();
+        if self.call_depth + 1 > self.config.max_shadow_frames
+            || total_shadow_bytes + frame_bytes > self.config.max_shadow_bytes
+        {
+            return Err(WordError::Limit {
+                what: "shadow-stack",
+                limit: self.config.max_shadow_frames,
+                actual: self.shadow.len() + 1,
+            });
+        }
+        if self.call_traces.len() < self.config.runner.max_slow_events {
             self.call_traces.push(WordCallTrace {
                 pc: site.pc,
                 resume_pc: site.resume_pc,
@@ -1282,11 +1353,13 @@ impl<'a> WordRunner<'a> {
                 resume_live: descriptor.resume_map.len(),
                 dst_home: descriptor.dst_home,
                 return_value: None,
+                spill_base,
+                spill_end,
+                receiver_slot,
+                return_slot,
+                argument_slots: argument_slots.clone(),
             });
-            Some(index)
-        } else {
-            None
-        };
+        }
         self.counters.hook_events += 1;
         let action = hook(
             &WordEvent::Call {
@@ -1303,23 +1376,16 @@ impl<'a> WordRunner<'a> {
             self.counters.invalidations += 1;
             return Err(WordError::InvalidatedCode { pc: site.pc });
         }
-        let saved_callee: Vec<(Gpr, u64)> = self
-            .compiled
-            .saved_gprs
-            .iter()
-            .map(|register| (*register, state.x[register.code() as usize]))
-            .collect();
-        let frame_bytes = 64 + argument_values.len() * 8 + saved_callee.len() * 8;
-        let total_shadow_bytes = self.shared_shadow_bytes.get();
-        if self.call_depth + 1 > self.config.max_shadow_frames
-            || total_shadow_bytes + frame_bytes > self.config.max_shadow_bytes
-        {
-            return Err(WordError::Limit {
-                what: "shadow-stack",
-                limit: self.config.max_shadow_frames,
-                actual: self.shadow.len() + 1,
-            });
+
+        state.memory.insert(receiver_slot, receiver);
+        state.memory.insert(return_slot, ValueBits::UNDEFINED.raw());
+        for (slot, value) in argument_slots.iter().zip(&argument_values) {
+            state.memory.insert(*slot, *value);
         }
+        for (index, (_, value)) in saved_callee.iter().enumerate() {
+            state.memory.insert(saved_base + index as u64 * 8, *value);
+        }
+
         self.shadow.push(ShadowFrame {
             call_pc: site.pc,
             resume_pc: site.resume_pc,
@@ -1329,10 +1395,17 @@ impl<'a> WordRunner<'a> {
             dst_home: descriptor.dst_home,
             saved_callee: saved_callee.clone(),
             caller_sp: state.sp,
+            spill_base,
+            spill_end,
+            receiver_slot,
+            return_slot,
+            argument_slots: argument_slots.clone(),
+            caller_saved: caller_saved.clone(),
             bytes: frame_bytes,
         });
         self.shared_shadow_bytes
             .set(total_shadow_bytes + frame_bytes);
+        self.shared_stack_top.set(spill_end);
         self.counters.shadow_bytes_peak = self
             .counters
             .shadow_bytes_peak
@@ -1349,14 +1422,39 @@ impl<'a> WordRunner<'a> {
         leaf_runner.call_depth = self.call_depth + 1;
         leaf_runner.shared_nested = self.shared_nested.clone();
         leaf_runner.shared_shadow_bytes = self.shared_shadow_bytes.clone();
-        let outcome = leaf_runner.run_with_events(
+        leaf_runner.shared_stack_top = self.shared_stack_top.clone();
+        let leaf_result = leaf_runner.run_with_events_at_sp(
             &argument_values
                 .iter()
                 .map(|value| WordArg::Number(*value))
                 .collect::<Vec<_>>(),
             objects,
             hook,
-        )?;
+            child_sp,
+        );
+        let outcome = match leaf_result {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.counters.nested_steps += leaf_runner.counters().steps;
+                self.counters.hook_throws += leaf_runner.counters().hook_throws;
+                self.counters.call_aborts += 1;
+                let frame = self.shadow.pop().expect("shadow frame");
+                self.shared_shadow_bytes
+                    .set(self.shared_shadow_bytes.get().saturating_sub(frame.bytes));
+                self.shared_stack_top.set(frame.spill_base);
+                for (register, value) in &frame.caller_saved {
+                    state.x[register.code() as usize] = *value;
+                }
+                for (register, value) in &frame.saved_callee {
+                    state.x[register.code() as usize] = *value;
+                }
+                self.counters.registers_restored +=
+                    frame.caller_saved.len() + frame.saved_callee.len();
+                self.counters.shadow_pops += 1;
+                self.last_state = Some(state.clone());
+                return Err(error);
+            }
+        };
         self.counters.nested_steps += outcome.steps + outcome.counters.nested_steps;
         self.counters.calls += 1 + outcome.counters.calls;
         self.counters.shadow_pushes += outcome.counters.shadow_pushes;
@@ -1368,6 +1466,8 @@ impl<'a> WordRunner<'a> {
         self.counters.revoked_targets += outcome.counters.revoked_targets;
         self.counters.invalidations += outcome.counters.invalidations;
         self.counters.returns += outcome.counters.returns;
+        self.counters.call_aborts += outcome.counters.call_aborts;
+        self.counters.registers_restored += outcome.counters.registers_restored;
         self.counters.max_shadow_depth = self
             .counters
             .max_shadow_depth
@@ -1382,15 +1482,21 @@ impl<'a> WordRunner<'a> {
             }
             self.call_traces.push(trace.clone());
         }
-        if let Some(index) = trace_index {
+        if let Some(index) = self
+            .call_traces
+            .iter()
+            .rposition(|trace| trace.pc == site.pc && trace.return_value.is_none())
+        {
             self.call_traces[index].return_value = Some(outcome.value);
         }
+        state.memory.insert(return_slot, outcome.value);
         let frame = self.shadow.pop().expect("shadow frame");
         self.shared_shadow_bytes
             .set(self.shared_shadow_bytes.get().saturating_sub(frame.bytes));
+        self.shared_stack_top.set(frame.spill_base);
         // A linked callee may clobber every caller-saved register. The compiler
         // keeps cross-call values in saved callee registers or spill slots.
-        for register in 0..=15 {
+        for register in 0..=18 {
             state.x[register] = 0xDEAD_BEEF_0000_0000 | register as u64;
         }
         for (register, value) in frame.saved_callee {
@@ -1432,6 +1538,12 @@ impl<'a> WordRunner<'a> {
     #[must_use]
     pub fn counters(&self) -> WordCounters {
         self.counters
+    }
+
+    /// The caller state captured after an aborted linked call.
+    #[must_use]
+    pub fn last_state(&self) -> Option<&WordState> {
+        self.last_state.as_ref()
     }
 }
 

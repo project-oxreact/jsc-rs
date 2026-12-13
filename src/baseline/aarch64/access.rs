@@ -239,6 +239,8 @@ pub struct TypedViewDescriptor {
     pub byte_offset: u32,
     pub buffer_id: u32,
     pub detachable: bool,
+    /// A resizable view whose logical length follows its backing buffer.
+    pub length_tracking: bool,
 }
 
 impl TypedViewDescriptor {
@@ -286,7 +288,15 @@ impl TypedViewDescriptor {
             byte_offset,
             buffer_id,
             detachable,
+            length_tracking: false,
         })
+    }
+
+    /// Mark this view as following its backing buffer's live length.
+    #[must_use]
+    pub fn with_length_tracking(mut self, tracking: bool) -> Self {
+        self.length_tracking = tracking;
+        self
     }
 }
 
@@ -319,6 +329,14 @@ impl AccessDescriptor {
         match self {
             Self::Dense(descriptor) => descriptor.length,
             Self::TypedView(descriptor) => descriptor.length,
+        }
+    }
+
+    #[must_use]
+    pub fn tracks_length(&self) -> bool {
+        match self {
+            Self::Dense(_) => false,
+            Self::TypedView(descriptor) => descriptor.length_tracking,
         }
     }
 
@@ -385,6 +403,7 @@ pub struct StableGuard {
     pub shape: u32,
     pub prototype: u32,
     pub length: u32,
+    pub length_tracking: bool,
 }
 
 impl StableGuard {
@@ -395,6 +414,7 @@ impl StableGuard {
             shape: descriptor.shape(),
             prototype: descriptor.prototype(),
             length: descriptor.length(),
+            length_tracking: descriptor.tracks_length(),
         }
     }
 
@@ -403,7 +423,7 @@ impl StableGuard {
         context.epoch == self.epoch
             && context.shape_id == self.shape
             && context.prototype_id == self.prototype
-            && context.length == self.length
+            && (self.length_tracking || context.length == self.length)
     }
 }
 

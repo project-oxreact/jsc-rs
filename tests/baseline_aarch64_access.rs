@@ -1192,3 +1192,58 @@ fn reference_store_clamps_numbers_and_purifies_nan() {
     reference_store(float64, 0, double(f64::NAN), &mut storage, 0x8000).unwrap();
     assert_eq!(read_bytes(&storage, 0x8000, 8), 0x7ff8_0000_0000_0000);
 }
+
+#[test]
+fn typed_view_plans_decline_out_of_bounds_for_every_width() {
+    for kind in [
+        TypedKind::Int8,
+        TypedKind::Uint8,
+        TypedKind::Uint8Clamped,
+        TypedKind::Int16,
+        TypedKind::Uint16,
+        TypedKind::Int32,
+        TypedKind::Uint32,
+        TypedKind::Float32,
+        TypedKind::Float64,
+    ] {
+        let descriptor = view(kind, 2, 0, true);
+        let load = compile_plan(descriptor, AccessKind::Load, 9, 1).unwrap();
+        let store = compile_plan(descriptor, AccessKind::Store, 10, 1).unwrap();
+        let mut context = dense_context(descriptor, int(2), &[]);
+        context.store_value = int(1);
+        assert!(matches!(
+            load.execute(&context, 64),
+            AccessOutcome::GuardFailed {
+                reason: AccessGuard::InBounds { .. },
+                pc: 9,
+                ..
+            }
+        ));
+        assert!(matches!(
+            store.execute(&context, 64),
+            AccessOutcome::GuardFailed {
+                reason: AccessGuard::InBounds { .. },
+                pc: 10,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn tracking_view_guard_follows_live_length() {
+    let descriptor = AccessDescriptor::TypedView(
+        TypedViewDescriptor::new(3, 4, TypedKind::Uint8, 4, 0, 5, true)
+            .unwrap()
+            .with_length_tracking(true),
+    );
+    assert!(descriptor.tracks_length());
+    let guard = StableGuard::new(descriptor, 7);
+    let mut context = dense_context(descriptor, int(0), &[]);
+    context.epoch = 7;
+    assert!(guard.check(&context));
+    context.length = 8;
+    assert!(guard.check(&context));
+    context.epoch = 8;
+    assert!(!guard.check(&context));
+}
