@@ -8,6 +8,7 @@ use crate::b3::{Opcode::*, Value, ValueId};
 use crate::wasm_exec::{Trap, compile::Op, numeric};
 
 impl Plan {
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
     #[inline(never)]
     pub(crate) fn execute(
         &self,
