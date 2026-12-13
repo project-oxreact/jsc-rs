@@ -300,6 +300,8 @@ pub(super) enum Host {
     SymbolForDefault,
     /// Validate `Object.hasOwn`'s target before converting its key.
     ObjectHasOwnTarget,
+    /// Refuse a prototype chain that never reaches null.
+    PrototypeChainLimit,
     /// `Symbol.iterator` and the other well-known symbols.
     WellKnownSymbol(WellKnown),
     /// `Symbol` read as a value.
@@ -2590,6 +2592,12 @@ impl Builtin {
             Host::SymbolObject => return runtime.symbol_object(),
             Host::SymbolForDefault => return runtime.symbol_for_default(first, site),
             Host::ObjectHasOwnTarget => return runtime.object_has_own_target(first, site),
+            Host::PrototypeChainLimit => {
+                return Err(Error::Unsupported {
+                    offset: self.offset,
+                    opcode: "prototype chain limit",
+                });
+            }
             Host::Symbol(method) => {
                 if self.construct {
                     return Err(runtime.throw_type_error(

@@ -6,8 +6,13 @@
 
 use super::builtins::{ArrayMethod, RegExpMethod, StringMethod};
 use super::*;
-use crate::interpreter::{ObjectPrototypeMethod, PrototypeKind, SymbolMethod, WellKnown};
+use crate::interpreter::{
+    ObjectPrototypeMethod, PrototypeKind, ReflectMethod, SymbolMethod, WellKnown,
+};
 use parser::Property;
+
+/// A safety bound for a malicious prototype chain that never reaches null.
+const MAX_PROTOTYPE_CHAIN: i32 = 1 << 16;
 
 /// A virtual array method whose explicit `.call`/`.apply` form is lowered.
 #[derive(Clone, Copy)]
@@ -24,6 +29,7 @@ enum Borrowed {
     Every,
     RegExpToString,
     HasOwnProperty,
+    IsPrototypeOf,
     PropertyIsEnumerable,
     ForEach,
     Find,
@@ -136,6 +142,10 @@ impl Compiler<'_> {
                 self.object_prototype_keyed_shadow(p, *object, depth, call, "hasOwnProperty")?
             {
                 Some((Borrowed::HasOwnProperty, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.object_prototype_keyed_shadow(p, *object, depth, call, "isPrototypeOf")?
+            {
+                Some((Borrowed::IsPrototypeOf, shadow, args))
             } else if let Some((shadow, args)) =
                 self.object_prototype_keyed_shadow(p, *object, depth, call, "propertyIsEnumerable")?
             {
@@ -513,6 +523,9 @@ impl Compiler<'_> {
                     &inputs[1..],
                     call,
                 )?,
+                Some((Borrowed::IsPrototypeOf, _, _)) => {
+                    self.borrowed_is_prototype_of(&inputs[1..], call)?
+                }
                 Some((Borrowed::PropertyIsEnumerable, _, _)) => self
                     .borrowed_object_prototype_keyed(
                         ObjectPrototypeMethod::PropertyIsEnumerable,
@@ -1186,6 +1199,66 @@ impl Compiler<'_> {
             call,
             false,
         )
+    }
+
+    fn borrowed_is_prototype_of(&mut self, args: &[i32], call: (usize, usize)) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let receiver = args.first().copied().unwrap_or(undefined);
+        let value = args.get(1).copied().unwrap_or(undefined);
+        let result = self.local()?;
+        let no = self.constant(Word::FALSE)?;
+        self.mov(result, no)?;
+        let done = self.out.new_label();
+        let object = self.conversion_test("op_is_object", value)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], done)?;
+        // JSC checks the argument before converting thisValue, so a primitive
+        // argument returns false even for a null or undefined receiver.
+        self.emit_call(
+            Callee::Host(Host::ObjectHasOwnTarget),
+            &[receiver],
+            call,
+            false,
+        )?;
+        let current = self.emit_call(
+            Callee::Host(Host::Reflect(ReflectMethod::GetPrototypeOf)),
+            &[value],
+            call,
+            false,
+        )?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let limit = self.constant(Word::from_i32(MAX_PROTOTYPE_CHAIN))?;
+        let depth = self.snapshot(zero)?;
+        let step = self.out.new_label();
+        let next = self.out.new_label();
+        self.out.bind(step)?;
+        let current_object = self.conversion_test("op_is_object", current)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(current_object)], done)?;
+        let equal = self.binary(BinaryOp::StrictEq, current, receiver, call.0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(equal)], next)?;
+        let yes = self.constant(Word::TRUE)?;
+        self.mov(result, yes)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(next)?;
+        self.emit("op_inc", &[Register(depth), Unsigned(0)])?;
+        let too_deep = self.binary(BinaryOp::Gt, depth, limit, call.0)?;
+        let limit_hit = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(too_deep)], limit_hit)?;
+        let prototype = self.emit_call(
+            Callee::Host(Host::Reflect(ReflectMethod::GetPrototypeOf)),
+            &[current],
+            call,
+            false,
+        )?;
+        self.mov(current, prototype)?;
+        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.out.bind(limit_hit)?;
+        self.emit_call(Callee::Host(Host::PrototypeChainLimit), &[], call, false)?;
+        self.out.bind(done)?;
+        Ok(result)
     }
 
     // The observable ToString of a Symbol key or description. Primitives use

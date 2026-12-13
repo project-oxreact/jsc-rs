@@ -1135,6 +1135,83 @@ fn native_object_prototype_has_own_property_call_proxies() {
     differential(OBJECT_HAS_OWN_PROPERTY);
 }
 
+const OBJECT_IS_PROTOTYPE_OF: &[(&str, &str)] = &[
+    (
+        r#"
+        function show(name, f) { try { print(name + ':' + f()); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+        show('basic', function () { return [Object.prototype.isPrototypeOf.call(Object.prototype, {}), Object.prototype.isPrototypeOf.call({}, {})].join('|'); });
+        show('primitive-receiver', function () { return [Object.prototype.isPrototypeOf.call(1, {}), Object.prototype.isPrototypeOf.call('x', {})].join('|'); });
+        show('primitive-argument', function () { return [Object.prototype.isPrototypeOf.call(Object.prototype, 1), Object.prototype.isPrototypeOf.call(Object.prototype, 'x')].join('|'); });
+        show('null-argument', function () { return Object.prototype.isPrototypeOf.call(Object.prototype, null); });
+        show('undefined-argument', function () { return Object.prototype.isPrototypeOf.call(Object.prototype, undefined); });
+        show('null-receiver', function () { var log = [], value = {get x(){log.push('get');return 1}}; try { Object.prototype.isPrototypeOf.call(null, value); return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+        show('undefined-receiver', function () { try { Object.prototype.isPrototypeOf.call(undefined, {}); return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+        show('proxy-trap', function () { var log = [], target = {a: 1}; var p = new Proxy(target, {getPrototypeOf: function (t) { log.push('proto'); return Object.getPrototypeOf(t); }}); return [Object.prototype.isPrototypeOf.call(Object.prototype, p), log.join(',')].join('|'); });
+        show('proxy-false', function () { var log = [], p = new Proxy({}, {getPrototypeOf: function () { log.push('proto'); return null; }}); return [Object.prototype.isPrototypeOf.call(Object.prototype, p), log.join(',')].join('|'); });
+        show('proxy-throws', function () { var p = new Proxy({}, {getPrototypeOf: function () { throw new RangeError('proto'); }}); try { Object.prototype.isPrototypeOf.call(Object.prototype, p); return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+        show('proxy-revoked', function () { var pair = Proxy.revocable({}, {}); pair.revoke(); try { Object.prototype.isPrototypeOf.call(Object.prototype, pair.proxy); return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+        show('proxy-deep', function () { var log = [], proto = {p: 1}; var p = new Proxy(Object.create(proto), {getPrototypeOf: function (t) { log.push('proto'); return Object.getPrototypeOf(t); }}); return [Object.prototype.isPrototypeOf.call(proto, p), log.join(',')].join('|'); });
+        show('proxy-null', function () { var p = new Proxy({}, {getPrototypeOf: function () { return null; }}); return Object.prototype.isPrototypeOf.call(Object.prototype, p); });
+        show('long', function () { var head = {}, p = head; for (var i = 0; i < 1000; i++) { p = Object.create(p); } return [Object.prototype.isPrototypeOf.call(head, p), Object.prototype.isPrototypeOf.call(Object.prototype, p)].join('|'); });
+        "#,
+        "basic:true|false\n\
+         primitive-receiver:false|false\n\
+         primitive-argument:false|false\n\
+         null-argument:false\n\
+         undefined-argument:false\n\
+         null-receiver:TypeError|null is not an object (evaluating 'Object.prototype.isPrototypeOf.call(null, value)')|\n\
+         undefined-receiver:TypeError|undefined is not an object (evaluating 'Object.prototype.isPrototypeOf.call(undefined, {})')\n\
+         proxy-trap:true|proto\n\
+         proxy-false:false|proto\n\
+         proxy-throws:RangeError|proto\n\
+         proxy-revoked:TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it\n\
+         proxy-deep:true|proto\n\
+         proxy-null:false\n\
+         long:true|true",
+    ),
+    (
+        r#"
+        var old = Object.prototype.isPrototypeOf, log = [];
+        Object.prototype.isPrototypeOf = function (v) { log.push('shadow'); return 'x'; };
+        try {
+            print([Object.prototype.isPrototypeOf.call(Object.prototype, {}), log.join(',')].join('|'));
+            Object.prototype.isPrototypeOf = 1;
+            try { Object.prototype.isPrototypeOf.call(Object.prototype, {}); print('no') }
+            catch (e) { print(e.name + '|' + e.message) }
+        } finally { delete Object.prototype.isPrototypeOf; Object.prototype.isPrototypeOf = old; }
+        "#,
+        "x|shadow\nTypeError|Object.prototype.isPrototypeOf.call is not a function. (In 'Object.prototype.isPrototypeOf.call(Object.prototype, {})', 'Object.prototype.isPrototypeOf.call' is undefined)",
+    ),
+];
+
+#[test]
+fn object_prototype_is_prototype_of_call() {
+    check(OBJECT_IS_PROTOTYPE_OF);
+}
+
+#[test]
+fn is_prototype_of_call_stops_a_cycle() {
+    let source = "var p = new Proxy({}, {getPrototypeOf: function () { return p; }}); \
+        Object.prototype.isPrototypeOf.call(Object.prototype, p)";
+    let result = script(source).execute_value(20_000_000);
+    assert!(
+        matches!(
+            result,
+            Err(Error::Unsupported {
+                opcode: "prototype chain limit",
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_object_prototype_is_prototype_of_call() {
+    differential(OBJECT_IS_PROTOTYPE_OF);
+}
+
 const QUERIES: &[(&str, &str)] = &[
     (
         r#"
