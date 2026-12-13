@@ -13,17 +13,29 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use super::adapter::{ExitValue, Location};
+use super::adapter::{ExitValue, Location, NumericKind};
 use super::call_frame::ArgKind;
 use super::call_sim::CallValue;
 use super::emitted::{EmittedError, EmittedOp, EmittedProgram, EmittedSnapshot};
-use super::{BailoutKind, BailoutPlan, Condition, Fpr, Gpr, Instruction, Recovery};
+use super::exit::{Move, MoveError, Position, ValueLocator, lower_parallel_moves};
+use super::{BailoutKind, BailoutPlan, Condition, Fpr, Gpr, Instruction, Machine, Recovery};
+
+pub const TAG_INT32: u32 = 1;
+pub const TAG_INT52: u32 = 2;
+pub const TAG_DOUBLE: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KernelKind {
     Int32Add,
     DoubleAdd,
     MixedAdd,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveExit {
+    pub input: usize,
+    pub kind: ArgKind,
+    pub location: Location,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +45,8 @@ pub struct GuardExit {
     pub kind: BailoutKind,
     pub expected: ArgKind,
     pub actual: Option<ArgKind>,
+    pub input: Option<usize>,
+    pub live: Vec<LiveExit>,
     pub note: &'static str,
 }
 
@@ -89,6 +103,79 @@ impl KernelPlan {
     pub fn new(kind: KernelKind, bytecode_pc: u32) -> Self {
         let mut ops = Vec::new();
         let mut guards = Vec::new();
+        let (tag0, tag1, live0, live1) = match kind {
+            KernelKind::Int32Add => (
+                TAG_INT32,
+                TAG_INT32,
+                LiveExit {
+                    input: 0,
+                    kind: ArgKind::Int32,
+                    location: Location::Gpr(Gpr(0)),
+                },
+                LiveExit {
+                    input: 1,
+                    kind: ArgKind::Int32,
+                    location: Location::Gpr(Gpr(1)),
+                },
+            ),
+            KernelKind::DoubleAdd => (
+                TAG_DOUBLE,
+                TAG_DOUBLE,
+                LiveExit {
+                    input: 0,
+                    kind: ArgKind::Double,
+                    location: Location::Fpr(Fpr(0)),
+                },
+                LiveExit {
+                    input: 1,
+                    kind: ArgKind::Double,
+                    location: Location::Fpr(Fpr(1)),
+                },
+            ),
+            KernelKind::MixedAdd => (
+                TAG_INT32,
+                TAG_DOUBLE,
+                LiveExit {
+                    input: 0,
+                    kind: ArgKind::Int32,
+                    location: Location::Gpr(Gpr(0)),
+                },
+                LiveExit {
+                    input: 1,
+                    kind: ArgKind::Double,
+                    location: Location::Fpr(Fpr(1)),
+                },
+            ),
+        };
+        for (index, (tag, live)) in [(tag0, live0), (tag1, live1)].into_iter().enumerate() {
+            ops.push(EmittedOp::Dfg(Instruction::MovImm32 {
+                dst: Gpr(10),
+                value: tag,
+            }));
+            ops.push(EmittedOp::Dfg(Instruction::Cmp32 {
+                lhs: Gpr(if index == 0 { 8 } else { 9 }),
+                rhs: Gpr(10),
+            }));
+            guards.push(GuardExit {
+                emitted_pc: ops.len(),
+                bytecode_pc,
+                kind: BailoutKind::BadType,
+                expected: live.kind,
+                actual: None,
+                input: Some(index),
+                live: vec![live],
+                note: if index == 0 {
+                    "input 0 tag"
+                } else {
+                    "input 1 tag"
+                },
+            });
+            ops.push(EmittedOp::Dfg(Instruction::BailoutIf(BailoutPlan {
+                kind: BailoutKind::BadType,
+                condition: Condition::Ne,
+                recovery: Recovery::None,
+            })));
+        }
         let result = match kind {
             KernelKind::Int32Add => {
                 ops.push(EmittedOp::Dfg(Instruction::Add32 {
@@ -102,6 +189,8 @@ impl KernelPlan {
                     kind: BailoutKind::Overflow,
                     expected: ArgKind::Int32,
                     actual: None,
+                    input: None,
+                    live: vec![live0, live1],
                     note: "int32 overflow",
                 });
                 ops.push(EmittedOp::Dfg(Instruction::BailoutIf(BailoutPlan {
@@ -143,6 +232,8 @@ impl KernelPlan {
                     kind: BailoutKind::Nan,
                     expected: ArgKind::Double,
                     actual: None,
+                    input: None,
+                    live: vec![live0, live1],
                     note: "double NaN",
                 });
                 ops.push(EmittedOp::Dfg(Instruction::BailoutIf(BailoutPlan {
@@ -179,6 +270,8 @@ impl KernelPlan {
                     kind: BailoutKind::NegativeZero,
                     expected: ArgKind::Double,
                     actual: None,
+                    input: None,
+                    live: vec![live0, live1],
                     note: "double negative zero",
                 });
                 ops.push(EmittedOp::Dfg(Instruction::BailoutIf(BailoutPlan {
@@ -233,6 +326,21 @@ impl KernelPlan {
         self
     }
 
+    /// Encode the flat DFG part of the kernel and expose the genuine exit stubs.
+    pub fn encoded_words(
+        &self,
+    ) -> Result<super::encode::EncodedProgram, super::encode::EncodeError> {
+        let instructions: Vec<Instruction> = self
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                EmittedOp::Dfg(instruction) => Some(instruction.clone()),
+                _ => None,
+            })
+            .collect();
+        super::encode::encode(&instructions)
+    }
+
     pub fn validate_guards(&self) -> bool {
         self.guards.iter().all(|guard| {
             self.ops.get(guard.emitted_pc).is_some_and(|op| {
@@ -250,90 +358,71 @@ impl KernelPlan {
         if inputs.len() != 2 {
             return Err(KernelError::TypeMismatch);
         }
-        let (first, second) = (inputs[0], inputs[1]);
-        let (input_ops, expected) = match self.kind {
+        let first = inputs[0];
+        let second = inputs[1];
+        let mut input_ops = vec![
+            (Location::Gpr(Gpr(8)), CallValue::Int32(tag(first) as i32)),
+            (Location::Gpr(Gpr(9)), CallValue::Int32(tag(second) as i32)),
+        ];
+        let result_kind = match self.kind {
             KernelKind::Int32Add => {
-                if first.kind() != ArgKind::Int32 || second.kind() != ArgKind::Int32 {
-                    let actual = if first.kind() != ArgKind::Int32 {
-                        first.kind()
+                input_ops.push((
+                    Location::Gpr(Gpr(0)),
+                    if first.kind() == ArgKind::Int32 {
+                        first
                     } else {
-                        second.kind()
-                    };
-                    return Err(KernelError::Guard {
-                        guard: GuardExit {
-                            emitted_pc: 0,
-                            bytecode_pc: self.bytecode_pc,
-                            kind: BailoutKind::BadType,
-                            expected: ArgKind::Int32,
-                            actual: Some(actual),
-                            note: "expected int32 inputs",
-                        },
-                        snapshot: None,
-                    });
-                }
-                (
-                    vec![
-                        (Location::Gpr(Gpr(0)), first),
-                        (Location::Gpr(Gpr(1)), second),
-                    ],
-                    ArgKind::Int32,
-                )
+                        CallValue::Int32(0)
+                    },
+                ));
+                input_ops.push((
+                    Location::Gpr(Gpr(1)),
+                    if second.kind() == ArgKind::Int32 {
+                        second
+                    } else {
+                        CallValue::Int32(0)
+                    },
+                ));
+                ArgKind::Int32
             }
             KernelKind::DoubleAdd => {
-                if first.kind() != ArgKind::Double || second.kind() != ArgKind::Double {
-                    return Err(KernelError::Guard {
-                        guard: GuardExit {
-                            emitted_pc: 0,
-                            bytecode_pc: self.bytecode_pc,
-                            kind: BailoutKind::BadType,
-                            expected: ArgKind::Double,
-                            actual: Some(if first.kind() != ArgKind::Double {
-                                first.kind()
-                            } else {
-                                second.kind()
-                            }),
-                            note: "expected double inputs",
-                        },
-                        snapshot: None,
-                    });
-                }
-                (
-                    vec![
-                        (Location::Fpr(Fpr(0)), first),
-                        (Location::Fpr(Fpr(1)), second),
-                    ],
-                    ArgKind::Double,
-                )
+                input_ops.push((
+                    Location::Fpr(Fpr(0)),
+                    if first.kind() == ArgKind::Double {
+                        first
+                    } else {
+                        CallValue::Double(0.0)
+                    },
+                ));
+                input_ops.push((
+                    Location::Fpr(Fpr(1)),
+                    if second.kind() == ArgKind::Double {
+                        second
+                    } else {
+                        CallValue::Double(0.0)
+                    },
+                ));
+                ArgKind::Double
             }
             KernelKind::MixedAdd => {
-                let int = match (first, second) {
-                    (CallValue::Int32(value), CallValue::Double(double)) => Some((value, double)),
-                    (CallValue::Double(double), CallValue::Int32(value)) => Some((value, double)),
-                    _ => None,
+                let (int, double) = match (first, second) {
+                    (CallValue::Int32(int), CallValue::Double(double)) => (Some(int), Some(double)),
+                    (CallValue::Double(double), CallValue::Int32(int)) => (Some(int), Some(double)),
+                    _ => (None, None),
                 };
-                let Some((int, double)) = int else {
-                    return Err(KernelError::Guard {
-                        guard: GuardExit {
-                            emitted_pc: 0,
-                            bytecode_pc: self.bytecode_pc,
-                            kind: BailoutKind::BadType,
-                            expected: ArgKind::Double,
-                            actual: Some(first.kind()),
-                            note: "expected mixed int/double inputs",
-                        },
-                        snapshot: None,
-                    });
-                };
-                (
-                    vec![
-                        (Location::Gpr(Gpr(0)), CallValue::Int32(int)),
-                        (Location::Fpr(Fpr(1)), CallValue::Double(double)),
-                    ],
-                    ArgKind::Double,
-                )
+                input_ops.push((
+                    Location::Gpr(Gpr(0)),
+                    int.map(CallValue::Int32).unwrap_or(CallValue::Int32(0)),
+                ));
+                input_ops.push((
+                    Location::Fpr(Fpr(1)),
+                    double
+                        .map(CallValue::Double)
+                        .unwrap_or(CallValue::Double(0.0)),
+                ));
+                ArgKind::Double
             }
         };
-        let program = EmittedProgram::new(self.ops.clone(), Some(expected), 4096);
+        let program = EmittedProgram::new(self.ops.clone(), Some(result_kind), 4096);
         match program.run_with_inputs(&input_ops, 1) {
             Ok(run) => Ok(KernelRun {
                 result: run.result.ok_or(KernelError::TypeMismatch)?,
@@ -344,12 +433,19 @@ impl KernelPlan {
                 snapshot: run.snapshot,
             }),
             Err(EmittedError::Bailout { pc, kind, snapshot }) => {
-                let guard = self
+                let mut guard = self
                     .guards
                     .iter()
                     .find(|guard| guard.emitted_pc == pc && guard.kind == kind)
                     .cloned()
                     .ok_or(KernelError::TypeMismatch)?;
+                if let Some(index) = guard.input {
+                    guard.actual = Some(if index == 0 {
+                        first.kind()
+                    } else {
+                        second.kind()
+                    });
+                }
                 Err(KernelError::Guard {
                     guard,
                     snapshot: Some(snapshot),
@@ -360,9 +456,18 @@ impl KernelPlan {
     }
 }
 
+fn tag(value: CallValue) -> u32 {
+    match value {
+        CallValue::Int32(_) => TAG_INT32,
+        CallValue::Int52(_) => TAG_INT52,
+        CallValue::Double(_) => TAG_DOUBLE,
+    }
+}
+
 /// Loop entry and precise limit-exit metadata over a real bytecode loop.
 #[derive(Clone, Debug)]
 pub struct LoopKernelPlan {
+    pub header: u32,
     pub entry_values: BTreeMap<super::exit::ValueId, ExitValue>,
     pub limit_exit: GuardExit,
     pub input_value: super::exit::ValueId,
@@ -400,6 +505,7 @@ impl LoopKernelPlan {
             .ok_or(LoopKernelError::MissingLoop)?;
         let bytecode_pc = lowered.cfg.blocks[real_header].bytes.start as u32;
         Ok(Self {
+            header,
             entry_values,
             limit_exit: GuardExit {
                 emitted_pc: limit_pc,
@@ -407,6 +513,8 @@ impl LoopKernelPlan {
                 kind: BailoutKind::BadType,
                 expected: ArgKind::Int32,
                 actual: None,
+                input: None,
+                live: Vec::new(),
                 note: "loop limit",
             },
             input_value,
@@ -419,6 +527,270 @@ impl LoopKernelPlan {
         inputs.insert(self.input_value, ExitValue::Int32(limit));
         Ok(self.plan.run_with_inputs(&inputs)?)
     }
+
+    /// Build a direct OSR entry at the actual loop header.
+    ///
+    /// Imported live values are copied from their caller locations into the
+    /// allocator's header-entry locations. Register-to-register imports become
+    /// parallel moves; frame imports and spills are lowered to explicit loads
+    /// and stores so the entry can resume even under pressure.
+    pub fn osr_entry(
+        &self,
+        imports: &BTreeMap<super::exit::ValueId, (Location, ExitValue)>,
+    ) -> Result<OsrEntry, LoopKernelError> {
+        let entry_pc = self
+            .plan
+            .code
+            .iter()
+            .position(
+                |instruction| matches!(instruction, Instruction::Label(id) if *id == self.header),
+            )
+            .ok_or(LoopKernelError::MissingLoop)?;
+        let header_position = Position {
+            block: self.header,
+            index: 0,
+        };
+        let mut moves = Vec::new();
+        let mut parallel = Vec::new();
+        for (value, (source, _)) in imports {
+            let destination = self
+                .plan
+                .allocation
+                .location_at(*value, header_position)
+                .ok_or(LoopKernelError::MissingLocation(*value))?;
+            let kind = self
+                .plan
+                .program
+                .value_kinds
+                .get(value)
+                .copied()
+                .ok_or(LoopKernelError::MissingLocation(*value))?;
+            match (*source, destination) {
+                (Location::Gpr(_), Location::Gpr(_)) | (Location::Fpr(_), Location::Fpr(_)) => {
+                    parallel.push(Move {
+                        dst: destination,
+                        src: *source,
+                        kind,
+                    });
+                }
+                (Location::Frame(slot), Location::Gpr(register)) => {
+                    moves.push(frame_load_gpr(slot, register, kind)?);
+                }
+                (Location::Frame(slot), Location::Fpr(register)) => {
+                    if kind != NumericKind::Double {
+                        return Err(LoopKernelError::UnsupportedHome);
+                    }
+                    moves.push(Instruction::LoadFrameFpr {
+                        dst: register,
+                        slot,
+                    });
+                }
+                (Location::Gpr(register), Location::Frame(slot)) => {
+                    moves.push(frame_store_gpr(register, slot, kind)?);
+                }
+                (Location::Fpr(register), Location::Frame(slot)) => {
+                    if kind != NumericKind::Double {
+                        return Err(LoopKernelError::UnsupportedHome);
+                    }
+                    moves.push(Instruction::StoreFrameFpr {
+                        src: register,
+                        slot,
+                    });
+                }
+                (Location::Frame(source), Location::Frame(destination)) => {
+                    moves.extend(frame_copy(source, destination, kind)?);
+                }
+                _ => return Err(LoopKernelError::UnsupportedHome),
+            }
+        }
+        moves.extend(lower_parallel_moves(&parallel)?);
+        Ok(OsrEntry {
+            header: self.header,
+            entry_pc,
+            code: self.plan.code.clone(),
+            moves,
+            imports: imports.clone(),
+            plan: self.plan.clone(),
+            limit_exit: self.limit_exit.clone(),
+        })
+    }
+}
+
+fn frame_load_gpr(
+    slot: u32,
+    register: Gpr,
+    kind: NumericKind,
+) -> Result<Instruction, LoopKernelError> {
+    match kind {
+        NumericKind::Int32 => Ok(Instruction::LoadFrame32 {
+            dst: register,
+            slot,
+        }),
+        NumericKind::Int52 => Ok(Instruction::LoadFrame64 {
+            dst: register,
+            slot,
+        }),
+        NumericKind::Double => Err(LoopKernelError::UnsupportedHome),
+    }
+}
+
+fn frame_store_gpr(
+    register: Gpr,
+    slot: u32,
+    kind: NumericKind,
+) -> Result<Instruction, LoopKernelError> {
+    match kind {
+        NumericKind::Int32 => Ok(Instruction::StoreFrame32 {
+            src: register,
+            slot,
+        }),
+        NumericKind::Int52 => Ok(Instruction::StoreFrame64 {
+            src: register,
+            slot,
+        }),
+        NumericKind::Double => Err(LoopKernelError::UnsupportedHome),
+    }
+}
+
+fn frame_copy(
+    source: u32,
+    destination: u32,
+    kind: NumericKind,
+) -> Result<Vec<Instruction>, LoopKernelError> {
+    Ok(match kind {
+        NumericKind::Int32 => vec![
+            Instruction::LoadFrame32 {
+                dst: Gpr(super::exit::SPILL_SCRATCH_GPR),
+                slot: source,
+            },
+            Instruction::StoreFrame32 {
+                src: Gpr(super::exit::SPILL_SCRATCH_GPR),
+                slot: destination,
+            },
+        ],
+        NumericKind::Int52 => vec![
+            Instruction::LoadFrame64 {
+                dst: Gpr(super::exit::SPILL_SCRATCH_GPR),
+                slot: source,
+            },
+            Instruction::StoreFrame64 {
+                src: Gpr(super::exit::SPILL_SCRATCH_GPR),
+                slot: destination,
+            },
+        ],
+        NumericKind::Double => vec![
+            Instruction::LoadFrameFpr {
+                dst: Fpr(super::exit::SPILL_SCRATCH_FPR),
+                slot: source,
+            },
+            Instruction::StoreFrameFpr {
+                src: Fpr(super::exit::SPILL_SCRATCH_FPR),
+                slot: destination,
+            },
+        ],
+    })
+}
+
+#[derive(Clone, Debug)]
+pub struct OsrEntry {
+    pub header: u32,
+    pub entry_pc: usize,
+    pub code: Vec<Instruction>,
+    pub moves: Vec<Instruction>,
+    pub imports: BTreeMap<super::exit::ValueId, (Location, ExitValue)>,
+    pub plan: super::interval::LoweredIntervalPlan,
+    pub limit_exit: GuardExit,
+}
+
+#[derive(Clone, Debug)]
+pub struct OsrRun {
+    pub values: BTreeMap<super::exit::ValueId, ExitValue>,
+    pub limit_exit: GuardExit,
+}
+
+impl OsrEntry {
+    pub fn run(&self) -> Result<OsrRun, LoopKernelError> {
+        let mut machine = Machine::new();
+        machine.ensure_frame(self.plan.allocation.frame.len());
+        for (location, value) in self.imports.values() {
+            set_location(&mut machine, *location, *value)?;
+        }
+        if let super::RunOutcome::Bailed(kind) = machine.run(&self.moves) {
+            return Err(LoopKernelError::Bailed(kind));
+        }
+        if let super::RunOutcome::Bailed(kind) = machine.run_from(&self.code, self.entry_pc) {
+            return Err(LoopKernelError::Bailed(kind));
+        }
+        let block = &self.plan.program.blocks[self.plan.result_block];
+        let position = Position {
+            block: block.id,
+            index: block.instructions.len() as u32,
+        };
+        let mut values = BTreeMap::new();
+        for value in &self.plan.result_values {
+            let kind = self.plan.program.value_kinds[value];
+            if let Some(location) = self.plan.allocation.location_at(*value, position) {
+                values.insert(*value, read_location(&machine, location, kind)?);
+            } else if let Some(remat) = self.plan.allocation.remat_at(*value, position)
+                && let Some(computed) = remat.evaluate()
+            {
+                values.insert(*value, computed);
+            }
+        }
+        Ok(OsrRun {
+            values,
+            limit_exit: self.limit_exit.clone(),
+        })
+    }
+}
+
+fn set_location(
+    machine: &mut Machine,
+    location: Location,
+    value: ExitValue,
+) -> Result<(), LoopKernelError> {
+    match (location, value) {
+        (Location::Gpr(register), ExitValue::Int32(value)) => {
+            machine.set_u64(register, u64::from(value as u32));
+        }
+        (Location::Gpr(register), ExitValue::Int52(value)) => {
+            machine.set_u64(register, value as u64);
+        }
+        (Location::Fpr(register), ExitValue::Double(value)) => machine.set_f64(register, value),
+        (Location::Frame(slot), ExitValue::Int32(value)) => {
+            machine.set_frame_u64(slot, u64::from(value as u32));
+        }
+        (Location::Frame(slot), ExitValue::Int52(value)) => {
+            machine.set_frame_u64(slot, value as u64);
+        }
+        (Location::Frame(slot), ExitValue::Double(value)) => machine.set_frame_f64(slot, value),
+        _ => return Err(LoopKernelError::UnsupportedHome),
+    }
+    Ok(())
+}
+
+fn read_location(
+    machine: &Machine,
+    location: Location,
+    kind: NumericKind,
+) -> Result<ExitValue, LoopKernelError> {
+    Ok(match (location, kind) {
+        (Location::Gpr(register), NumericKind::Int32) => {
+            ExitValue::Int32(machine.u64(register) as u32 as i32)
+        }
+        (Location::Gpr(register), NumericKind::Int52) => {
+            ExitValue::Int52(machine.u64(register) as i64)
+        }
+        (Location::Fpr(register), NumericKind::Double) => ExitValue::Double(machine.f64(register)),
+        (Location::Frame(slot), NumericKind::Int32) => {
+            ExitValue::Int32(machine.frame_u64(slot) as u32 as i32)
+        }
+        (Location::Frame(slot), NumericKind::Int52) => {
+            ExitValue::Int52(machine.frame_u64(slot) as i64)
+        }
+        (Location::Frame(slot), NumericKind::Double) => ExitValue::Double(machine.frame_f64(slot)),
+        _ => return Err(LoopKernelError::UnsupportedHome),
+    })
 }
 
 #[derive(Debug)]
@@ -427,6 +799,10 @@ pub enum LoopKernelError {
     MissingLoop,
     MissingInput,
     MissingLimitExit,
+    MissingLocation(super::exit::ValueId),
+    UnsupportedHome,
+    Bailed(BailoutKind),
+    Move(MoveError),
     Bytecode(super::bytecode_loop::BytecodeLoopError),
     Interval(super::interval::IntervalError),
 }
@@ -438,6 +814,10 @@ impl fmt::Display for LoopKernelError {
             Self::MissingLoop => write!(f, "missing loop header"),
             Self::MissingInput => write!(f, "missing loop input"),
             Self::MissingLimitExit => write!(f, "missing loop limit exit"),
+            Self::MissingLocation(value) => write!(f, "no location for loop value {value}"),
+            Self::UnsupportedHome => write!(f, "unsupported OSR import or value home"),
+            Self::Bailed(kind) => write!(f, "osr bailed with {kind:?}"),
+            Self::Move(error) => write!(f, "osr move: {error}"),
             Self::Bytecode(error) => write!(f, "bytecode: {error}"),
             Self::Interval(error) => write!(f, "interval: {error}"),
         }
@@ -445,6 +825,12 @@ impl fmt::Display for LoopKernelError {
 }
 
 impl std::error::Error for LoopKernelError {}
+
+impl From<MoveError> for LoopKernelError {
+    fn from(error: MoveError) -> Self {
+        Self::Move(error)
+    }
+}
 
 impl From<super::bytecode_loop::BytecodeLoopError> for LoopKernelError {
     fn from(error: super::bytecode_loop::BytecodeLoopError) -> Self {

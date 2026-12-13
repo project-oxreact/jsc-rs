@@ -28,6 +28,9 @@ use super::{
     BailoutKind, BailoutPlan, Condition, Fpr, Gpr, Instruction, Machine, Recovery, RunOutcome,
 };
 
+/// Upper bound on modelled machine steps for one `run_with_inputs` call.
+const STEP_LIMIT: usize = 1_000_000;
+
 const CALLEE_GPR_START: u8 = 19;
 const CALLEE_GPR_END: u8 = 25;
 const CALLEE_FPR_START: u8 = 8;
@@ -115,6 +118,29 @@ impl IntervalAllocation {
 pub enum IntervalError {
     MissingKind(ValueId),
     NoLocation(ValueId, Position),
+    KindMismatch {
+        value: ValueId,
+        position: Position,
+        location: Location,
+    },
+    ClobberedInput {
+        value: ValueId,
+        position: Position,
+        location: Location,
+    },
+    ConflictingInputs {
+        first: ValueId,
+        second: ValueId,
+        location: Location,
+    },
+    InputInCycle {
+        value: ValueId,
+        block: u32,
+    },
+    RematUnavailable(ValueId),
+    NoReturn,
+    MultipleReturns(usize),
+    StepLimit,
     Frame(super::exit::FrameError),
     Exit(ExitError),
 }
@@ -126,6 +152,41 @@ impl fmt::Display for IntervalError {
             Self::NoLocation(value, position) => {
                 write!(f, "value {value} has no location at {position:?}")
             }
+            Self::KindMismatch {
+                value,
+                position,
+                location,
+            } => write!(f, "value {value} at {position:?} does not fit {location:?}"),
+            Self::ClobberedInput {
+                value,
+                position,
+                location,
+            } => write!(
+                f,
+                "input {value} at {position:?} is clobbered in {location:?} before its block"
+            ),
+            Self::ConflictingInputs {
+                first,
+                second,
+                location,
+            } => write!(
+                f,
+                "inputs {first} and {second} both want {location:?} at entry"
+            ),
+            Self::InputInCycle { value, block } => {
+                write!(
+                    f,
+                    "input {value} is defined inside a cycle at block {block}"
+                )
+            }
+            Self::RematUnavailable(value) => {
+                write!(f, "rematerialized value {value} is not representable")
+            }
+            Self::NoReturn => write!(f, "program has no return block"),
+            Self::MultipleReturns(count) => {
+                write!(f, "program has {count} return blocks")
+            }
+            Self::StepLimit => write!(f, "execution exceeded the bounded step limit"),
             Self::Frame(error) => write!(f, "frame: {error}"),
             Self::Exit(error) => write!(f, "exit: {error}"),
         }
@@ -946,14 +1007,23 @@ impl LoweredIntervalPlan {
             .liveness()
             .map_err(|_| IntervalError::MissingKind(0))?;
         let allocation = allocate(&program, &liveness)?;
-        let result_block = program
+        let returns: Vec<usize> = program
             .blocks
             .iter()
-            .position(|block| matches!(block.terminator, super::exit::Terminator::Return))
-            .ok_or(IntervalError::MissingKind(0))?;
+            .enumerate()
+            .filter_map(|(index, block)| {
+                matches!(block.terminator, super::exit::Terminator::Return).then_some(index)
+            })
+            .collect();
+        let result_block = match returns.as_slice() {
+            [] => return Err(IntervalError::NoReturn),
+            [only] => *only,
+            _ => return Err(IntervalError::MultipleReturns(returns.len())),
+        };
         let mut code = Vec::new();
         let mut exits = BTreeMap::new();
-        let mut next_label = program.blocks.len() as u32 + 1;
+        let terminal_label = program.blocks.len() as u32 + 1;
+        let mut next_label = terminal_label + 1;
         let mut next_exit = 0u32;
         for block in &program.blocks {
             code.push(Instruction::Label(block.id));
@@ -1049,9 +1119,14 @@ impl LoweredIntervalPlan {
                     )?);
                     code.push(Instruction::B { target: taken });
                 }
-                super::exit::Terminator::Return => {}
+                super::exit::Terminator::Return => {
+                    code.push(Instruction::B {
+                        target: terminal_label,
+                    });
+                }
             }
         }
+        code.push(Instruction::Label(terminal_label));
         Ok(Self {
             result_values: program.result_values.clone(),
             program,
@@ -1082,49 +1157,54 @@ impl LoweredIntervalPlan {
         &self,
         inputs: &BTreeMap<ValueId, ExitValue>,
     ) -> Result<IntervalRun, IntervalError> {
+        let placed = self.input_placement(inputs)?;
         let mut machine = Machine::new();
         machine.ensure_frame(self.allocation.frame.len());
-        let mut input_positions = BTreeMap::new();
-        for block in &self.program.blocks {
-            for (index, op) in block.instructions.iter().enumerate() {
-                if let Op::Input32 { dst } | Op::Input64 { dst } | Op::InputDouble { dst } = op {
-                    input_positions.insert(
-                        *dst,
-                        Position {
-                            block: block.id,
-                            index: index as u32 + 1,
-                        },
-                    );
-                }
-            }
-        }
-        for (value, position) in input_positions {
-            let kind = self.program.value_kinds[&value];
+        for (value, (position, location)) in &placed {
             let input = inputs
-                .get(&value)
+                .get(value)
                 .copied()
-                .ok_or(IntervalError::NoLocation(value, position))?;
-            if input.kind() != kind {
-                return Err(IntervalError::NoLocation(value, position));
-            }
-            if let Some(location) = self.allocation.location_at(value, position) {
-                set_value(&mut machine, location, input);
-            }
+                .ok_or(IntervalError::NoLocation(*value, *position))?;
+            set_value(&mut machine, *location, input).map_err(|_| IntervalError::KindMismatch {
+                value: *value,
+                position: *position,
+                location: *location,
+            })?;
         }
-        let outcome = machine.run(&self.code);
+        let outcome = machine
+            .try_run_from(&self.code, 0, STEP_LIMIT)
+            .ok_or(IntervalError::StepLimit)?;
         if outcome == RunOutcome::Completed {
-            let block = &self.program.blocks[self.result_block];
+            let block = self
+                .program
+                .blocks
+                .get(self.result_block)
+                .ok_or(IntervalError::NoReturn)?;
             let position = Position {
                 block: block.id,
                 index: block.instructions.len() as u32,
             };
             let mut values = BTreeMap::new();
             for value in &self.result_values {
-                let kind = self.program.value_kinds[value];
+                let kind = *self
+                    .program
+                    .value_kinds
+                    .get(value)
+                    .ok_or(IntervalError::MissingKind(*value))?;
                 if let Some(location) = self.allocation.location_at(*value, position) {
-                    values.insert(*value, read_value(&machine, location, kind));
+                    let read = read_value(&machine, location, kind).ok_or(
+                        IntervalError::KindMismatch {
+                            value: *value,
+                            position,
+                            location,
+                        },
+                    )?;
+                    values.insert(*value, read);
                 } else if let Some(remat) = self.allocation.remat_at(*value, position) {
-                    values.insert(*value, remat_value(remat));
+                    let read = remat
+                        .evaluate()
+                        .ok_or(IntervalError::RematUnavailable(*value))?;
+                    values.insert(*value, read);
                 }
             }
             return Ok(IntervalRun {
@@ -1147,6 +1227,150 @@ impl LoweredIntervalPlan {
             exit: Some(exit),
             state: Some(state),
         })
+    }
+
+    /// Every input must be pre-seeded at entry, so a late input's home must be
+    /// free of earlier writes on every path that reaches its block.
+    ///
+    /// Inputs normally live in the entry block. When one is defined later, the
+    /// allocator may prefer a register or spill slot that an earlier block
+    /// rewrites; seeding it at entry would then silently lose the value. Refuse
+    /// that shape (and inputs inside cycles) instead of returning a wrong result.
+    fn input_placement(
+        &self,
+        inputs: &BTreeMap<ValueId, ExitValue>,
+    ) -> Result<BTreeMap<ValueId, (Position, Location)>, IntervalError> {
+        let mut placed = BTreeMap::new();
+        for block in &self.program.blocks {
+            for (index, op) in block.instructions.iter().enumerate() {
+                let dst = match op {
+                    Op::Input32 { dst } | Op::Input64 { dst } | Op::InputDouble { dst } => *dst,
+                    _ => continue,
+                };
+                let kind = *self
+                    .program
+                    .value_kinds
+                    .get(&dst)
+                    .ok_or(IntervalError::MissingKind(dst))?;
+                let position = Position {
+                    block: block.id,
+                    index: index as u32 + 1,
+                };
+                let input = inputs
+                    .get(&dst)
+                    .copied()
+                    .ok_or(IntervalError::NoLocation(dst, position))?;
+                if input.kind() != kind {
+                    return Err(IntervalError::NoLocation(dst, position));
+                }
+                let location = self
+                    .allocation
+                    .location_at(dst, position)
+                    .ok_or(IntervalError::NoLocation(dst, position))?;
+                if self.block_in_cycle(block.id) {
+                    return Err(IntervalError::InputInCycle {
+                        value: dst,
+                        block: block.id,
+                    });
+                }
+                if self.home_clobbered_before(block.id, position, location, dst) {
+                    return Err(IntervalError::ClobberedInput {
+                        value: dst,
+                        position,
+                        location,
+                    });
+                }
+                placed.insert(dst, (position, location));
+            }
+        }
+        let mut homes = BTreeMap::new();
+        for (value, (_, location)) in &placed {
+            if let Some(other) = homes.insert(*location, *value) {
+                return Err(IntervalError::ConflictingInputs {
+                    first: other,
+                    second: *value,
+                    location: *location,
+                });
+            }
+        }
+        Ok(placed)
+    }
+
+    fn block_in_cycle(&self, block: u32) -> bool {
+        let mut stack = self
+            .program
+            .blocks
+            .get(block as usize)
+            .map(Block::successors)
+            .unwrap_or_default();
+        let mut seen = BTreeSet::new();
+        while let Some(next) = stack.pop() {
+            if next == block {
+                return true;
+            }
+            if seen.insert(next)
+                && let Some(successor) = self.program.blocks.get(next as usize)
+            {
+                stack.extend(successor.successors());
+            }
+        }
+        false
+    }
+
+    fn home_clobbered_before(
+        &self,
+        block: u32,
+        position: Position,
+        location: Location,
+        value: ValueId,
+    ) -> bool {
+        let predecessors = self.program.predecessors();
+        let mut before = BTreeSet::new();
+        if let Some(list) = predecessors.get(block as usize) {
+            let mut stack = list.clone();
+            while let Some(pred) = stack.pop() {
+                if before.insert(pred)
+                    && let Some(more) = predecessors.get(pred as usize)
+                {
+                    stack.extend(more.iter().copied());
+                }
+            }
+        }
+        for (other, segments) in &self.allocation.segments {
+            if *other == value {
+                continue;
+            }
+            for segment in segments {
+                if segment.location != location {
+                    continue;
+                }
+                let overlaps = if segment.block == block {
+                    segment.start < position.index
+                } else {
+                    before.contains(&segment.block)
+                };
+                if overlaps {
+                    return true;
+                }
+            }
+        }
+        let caller_saved = match location {
+            Location::Gpr(register) => register.0 < CALLEE_GPR_START,
+            Location::Fpr(register) => register.0 < CALLEE_FPR_START,
+            Location::Frame(_) => false,
+        };
+        caller_saved
+            && before.iter().any(|index| {
+                self.program
+                    .blocks
+                    .get(*index as usize)
+                    .is_some_and(|block| {
+                        block
+                            .instructions
+                            .iter()
+                            .any(|op| matches!(op, Op::Call { .. }))
+                    })
+            })
     }
 }
 
@@ -2063,8 +2287,8 @@ fn store_location(
     }
 }
 
-fn read_value(machine: &Machine, location: Location, kind: NumericKind) -> ExitValue {
-    match (location, kind) {
+fn read_value(machine: &Machine, location: Location, kind: NumericKind) -> Option<ExitValue> {
+    Some(match (location, kind) {
         (Location::Gpr(register), NumericKind::Int32) => {
             ExitValue::Int32(machine.u64(register) as u32 as i32)
         }
@@ -2079,11 +2303,11 @@ fn read_value(machine: &Machine, location: Location, kind: NumericKind) -> ExitV
             ExitValue::Int52(machine.frame_u64(slot) as i64)
         }
         (Location::Frame(slot), NumericKind::Double) => ExitValue::Double(machine.frame_f64(slot)),
-        _ => panic!("location kind does not match"),
-    }
+        _ => return None,
+    })
 }
 
-fn set_value(machine: &mut Machine, location: Location, value: ExitValue) {
+fn set_value(machine: &mut Machine, location: Location, value: ExitValue) -> Result<(), ()> {
     match (location, value) {
         (Location::Gpr(register), ExitValue::Int32(value)) => {
             machine.set_u64(register, u64::from(value as u32));
@@ -2099,10 +2323,7 @@ fn set_value(machine: &mut Machine, location: Location, value: ExitValue) {
             machine.set_frame_u64(slot, value as u64);
         }
         (Location::Frame(slot), ExitValue::Double(value)) => machine.set_frame_f64(slot, value),
-        _ => panic!("input kind does not match"),
+        _ => return Err(()),
     }
-}
-
-fn remat_value(remat: Remat) -> ExitValue {
-    remat.evaluate().expect("remat expression is safe")
+    Ok(())
 }

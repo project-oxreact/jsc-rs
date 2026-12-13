@@ -5,6 +5,7 @@
 use jsc_rs::compiler::{Script, compile};
 use jsc_rs::dfg::arm64_numeric::BailoutKind;
 use jsc_rs::dfg::arm64_numeric::adapter::ExitValue;
+use jsc_rs::dfg::arm64_numeric::call_frame::ArgKind;
 use jsc_rs::dfg::arm64_numeric::call_sim::CallValue;
 use jsc_rs::dfg::arm64_numeric::kernel::{KernelError, KernelKind, KernelPlan, LoopKernelPlan};
 use jsc_rs::dfg::{NodeKind, build_function_graph};
@@ -29,8 +30,19 @@ fn guards_tie_emitted_offsets_to_real_bytecode_pcs() {
     let pc = add_pc(&int_script);
     let int_kernel = KernelPlan::new(KernelKind::Int32Add, pc);
     assert!(int_kernel.validate_guards());
-    assert_eq!(int_kernel.guards[0].emitted_pc, 1);
-    assert_eq!(int_kernel.guards[0].bytecode_pc, pc);
+    let overflow = int_kernel
+        .guards
+        .iter()
+        .find(|guard| guard.kind == BailoutKind::Overflow)
+        .unwrap();
+    assert_eq!(overflow.emitted_pc, 7);
+    assert_eq!(overflow.bytecode_pc, pc);
+    assert!(
+        int_kernel
+            .guards
+            .iter()
+            .any(|guard| guard.kind == BailoutKind::BadType && guard.emitted_pc > 0)
+    );
     let run = int_kernel
         .run(&[CallValue::Int32(1), CallValue::Int32(2)])
         .unwrap();
@@ -78,13 +90,13 @@ fn guard_failures_are_typed_and_exact() {
     let error = int_kernel
         .run(&[CallValue::Double(1.0), CallValue::Int32(2)])
         .unwrap_err();
-    assert!(matches!(
-        error,
-        KernelError::Guard {
-            guard: _,
-            snapshot: None
-        }
-    ));
+    let KernelError::Guard { guard, snapshot } = error else {
+        panic!("expected tag guard");
+    };
+    assert_eq!(guard.kind, BailoutKind::BadType);
+    assert_eq!(guard.actual, Some(ArgKind::Double));
+    assert!(guard.emitted_pc > 0);
+    assert!(snapshot.is_some());
 
     let double_kernel = KernelPlan::new(KernelKind::DoubleAdd, 20);
     let error = double_kernel
@@ -188,6 +200,32 @@ fn spill_and_elided_move_counts_are_recorded() {
     assert_eq!(run.elided_moves, 3);
     assert_eq!(run.spill_loads, kernel.spill_loads);
     assert_eq!(run.spill_stores, kernel.spill_stores);
+}
+
+#[test]
+fn kernel_exit_stubs_are_genuine_and_mapped() {
+    use jsc_rs::dfg::arm64_numeric::encode::BranchKind;
+
+    for kind in [
+        KernelKind::Int32Add,
+        KernelKind::DoubleAdd,
+        KernelKind::MixedAdd,
+    ] {
+        let kernel = KernelPlan::new(kind, 70);
+        let encoded = kernel.encoded_words().unwrap();
+        for guard in &kernel.guards {
+            assert!(encoded.bailout_offsets.contains_key(&guard.kind));
+            assert!(encoded.relocations.iter().any(|relocation| {
+                matches!(
+                    relocation.kind,
+                    BranchKind::Bailout(bailout) if bailout == guard.kind
+                )
+            }));
+        }
+        for offset in encoded.bailout_offsets.values() {
+            assert_eq!(encoded.words[*offset], 0xd65f_03c0);
+        }
+    }
 }
 
 #[test]

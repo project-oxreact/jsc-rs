@@ -595,7 +595,24 @@ impl Machine {
     }
 
     pub fn run(&mut self, code: &[Instruction]) -> RunOutcome {
-        self.pc = 0;
+        self.run_from(code, 0)
+    }
+
+    /// Run `code` starting at `start`, used for OSR entry at a loop header.
+    pub fn run_from(&mut self, code: &[Instruction], start: usize) -> RunOutcome {
+        self.try_run_from(code, start, 1_000_000)
+            .expect("ARM64 model step limit")
+    }
+
+    /// Bounded variant of [`Machine::run_from`]. Returns `None` instead of
+    /// panicking when the step budget is exhausted.
+    pub fn try_run_from(
+        &mut self,
+        code: &[Instruction],
+        start: usize,
+        max_steps: usize,
+    ) -> Option<RunOutcome> {
+        self.pc = start;
         self.outcome = RunOutcome::Completed;
         self.bailout_pc = None;
         let labels: Vec<(u32, usize)> = code
@@ -616,7 +633,9 @@ impl Machine {
         let mut steps = 0usize;
         while self.pc < code.len() {
             steps += 1;
-            assert!(steps <= 1_000_000, "ARM64 model step limit");
+            if steps > max_steps {
+                return None;
+            }
             let instruction = &code[self.pc];
             match instruction {
                 Instruction::Label(_) => {}
@@ -634,7 +653,7 @@ impl Machine {
                     if condition_holds(plan.condition, self.flags) {
                         self.outcome = RunOutcome::Bailed(plan.kind);
                         self.bailout_pc = Some(self.pc);
-                        return self.outcome;
+                        return Some(self.outcome);
                     }
                 }
                 Instruction::Fadd { dst, lhs, rhs } => {
@@ -925,7 +944,7 @@ impl Machine {
             }
             self.pc += 1;
         }
-        self.outcome
+        Some(self.outcome)
     }
 }
 
