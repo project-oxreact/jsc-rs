@@ -8,7 +8,7 @@
 
 //! Minimal straight-line DFG graph built from interpreter bytecode.
 //!
-//! Only `op_enter`, `op_mov`, `op_add`, `op_sub`, `op_mul`, `op_div` and `op_ret` are supported,
+//! Only `op_enter`, `op_mov`, `op_add`, `op_sub`, `op_mul`, `op_div`, `op_mod` and `op_ret` are supported,
 //! which covers a function body of moves, arithmetic over arguments/constants
 //! and a single return value. Everything else is a structured
 //! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
@@ -47,6 +47,7 @@ pub const OP_ADD: u8 = 161;
 pub const OP_SUB: u8 = 164;
 pub const OP_MUL: u8 = 162;
 pub const OP_DIV: u8 = 163;
+pub const OP_MOD: u8 = 158;
 pub const OP_RET: u8 = 107;
 
 /// `CodeOrigin` for a node: the bytecode offset of the instruction that
@@ -82,6 +83,10 @@ pub enum NodeKind {
     ValueMul,
     /// `ValueDiv` before fixup; carries the div prediction.
     ValueDiv,
+    /// `ValueMod` before fixup; carries the mod prediction. Has no profile
+    /// operands in this engine's schema, so the prediction is the
+    /// conservative fallback.
+    ValueMod,
     /// Terminal `Return` (`DFGNodeType.h` `Return`).
     Return,
 }
@@ -108,6 +113,7 @@ pub enum Prediction {
     Sub(SubResultPrediction),
     Mul(AddResultPrediction),
     Div(AddResultPrediction),
+    Mod(AddResultPrediction),
 }
 
 /// The built graph: nodes in creation order plus the definition map
@@ -354,6 +360,56 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     prediction: None,
                 });
             }
+            OP_MOD => {
+                // op_mod schema: dst, lhs, rhs — no profileIndex/operandTypes.
+                let mut operands = inst.operands();
+                let mismatch = || GraphError::SchemaMismatch {
+                    offset,
+                    opcode: inst.opcode(),
+                };
+                let Value::Register(dst) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(lhs) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(rhs) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                if operands.next().is_some() {
+                    return Err(mismatch());
+                }
+                let lhs_reg =
+                    VirtualRegister::from_offset(lhs).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let rhs_reg =
+                    VirtualRegister::from_offset(rhs).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let lhs_node = builder.get(offset, lhs_reg)?;
+                let rhs_node = builder.get(offset, rhs_reg)?;
+                // No profile slot for op_mod: conservative prediction with no
+                // feedback (predict_mod(None, ...)).
+                let prediction = Prediction::Mod(super::rem::predict_mod(
+                    crate::baseline::OperandTypes::new(
+                        crate::baseline::ResultType::unknown(),
+                        crate::baseline::ResultType::unknown(),
+                    ),
+                    None,
+                    super::NodeFlags::empty(),
+                ));
+                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
+                builder.push(Node {
+                    kind: NodeKind::ValueMod,
+                    origin: CodeOrigin::new(offset),
+                    children: vec![lhs_node, rhs_node],
+                    def: Some(dst_reg),
+                    prediction: Some(prediction),
+                });
+            }
             OP_ADD | OP_SUB | OP_MUL | OP_DIV => {
                 let mut operands = inst.operands();
                 let mismatch = || GraphError::SchemaMismatch {
@@ -423,6 +479,7 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                         super::NodeFlags::empty(),
                     )),
                 };
+                let _ = profile_index;
                 let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
                 let kind = match id {
                     OP_ADD => NodeKind::ValueAdd,

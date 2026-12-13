@@ -458,3 +458,49 @@ fn graph_div_heap_bigint_and_conservative_fallback() {
     assert_eq!(pred.kind, ResultKind::Value);
     assert!(!pred.speculates_int32());
 }
+
+#[test]
+fn graph_mod_has_conservative_prediction_without_profile() {
+    // op_mod has no profile operands in this engine's schema, so the graph
+    // prediction is always the conservative fallback — but it still covers
+    // the operator: negative zero, fractions and zero divisors are handled at
+    // runtime; here we assert the prediction shape.
+    for expression in ["7 % 2", "0 % (0 - 1)", "7.5 % 2", "7 % 0", "5 % 2.5"] {
+        let program = script(&format!("let x = {expression}; x"));
+        program.execute(100).unwrap();
+        let graph = build_script_graph(&program).unwrap();
+        let rem = graph
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::ValueMod)
+            .expect("a ValueMod node");
+        let Prediction::Mod(pred) = rem.prediction.unwrap() else {
+            panic!("mod carries a mod prediction")
+        };
+        // No feedback: generic value, no Int32/Int52 speculation.
+        assert_eq!(pred.kind, ResultKind::Value, "{expression}");
+        assert!(!pred.speculates_int32(), "{expression}");
+        assert_eq!(
+            pred.arith_mode,
+            jsc_rs::dfg::ArithMode::NotSet,
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn graph_mod_def_use_chain() {
+    // function m(a,b){ return a % b } — def/use wiring matches add/sub/mul/div.
+    let program = script("function m(a,b){ return a % b } m(7,2)");
+    program.execute(1_000).unwrap();
+    let graph = build_function_graph(&program, 0).unwrap();
+    let rem = graph
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::ValueMod)
+        .expect("ValueMod present");
+    let node = &graph.nodes[rem];
+    assert_eq!(node.children.len(), 2);
+    assert_eq!(graph.nodes[graph.return_node].children[0], rem);
+    assert!(graph.uses_of(rem).contains(&graph.return_node));
+}
