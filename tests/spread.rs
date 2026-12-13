@@ -166,6 +166,34 @@ const CASES: &[(&str, &str)] = &[
         "k1,a,k2 12",
     ),
     (
+        "var log=[];var src={get b(){log.push('b');return 2;},get a(){log.push('a');return 1;}};var o={...src};print(log.join(','),o.a+o.b)",
+        "b,a 3",
+    ),
+    (
+        "var log=[];var src={get a(){log.push('a');delete src.b;src.c=3;return 1;},get b(){log.push('b');return 2;}};var o={...src};print(log.join(','),Object.keys(o).join(','),o.a,o.c)",
+        "a a 1 undefined",
+    ),
+    (
+        "var src={get a(){src.b=9;return 1;},b:2};var o={...src};print(o.a,o.b)",
+        "1 9",
+    ),
+    (
+        "var src={get a(){Object.defineProperty(src,'b',{value:2,enumerable:false});return 1;},b:2};var o={...src};print(Object.keys(o).join(','),o.b)",
+        "a undefined",
+    ),
+    (
+        "var k=Symbol('k'),log=[];var src={get a(){log.push('a');return 1;},get [k](){log.push('k');return 2;}};var o={...src};print(log.join(','),Object.keys(o).join(','),Object.getOwnPropertySymbols(o).length,o[k])",
+        "a,k a 1 2",
+    ),
+    (
+        "var log=[];var src={a:1,get b(){log.push('b');throw new Error('boom')},c:3};try{var o={...src}}catch(e){print(e.name+'|'+e.message+'|'+log.join(',')+'|'+log.length)}",
+        "Error|boom|b|1",
+    ),
+    (
+        "var src={get a(){return {...src}}};try{var o={...src}}catch(e){print(e.name+'|'+e.message)}",
+        "RangeError|Maximum call stack size exceeded.",
+    ),
+    (
         "let log='',xs=[1,2],o={v:4,push(...ys){log+='m';return this.v+':'+ys.join()}};
          function base(){log+='b';return o}
          function key(){log+='k';return 'push'}

@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Object literal spread: ECMAScript `CopyDataProperties` over the supported
-//! script values. The behaviour follows the specification and the pinned
-//! JavaScriptCore `globalFuncCopyDataProperties`, but no WebKit text is copied,
-//! so only the repository BSD-3-Clause license applies.
+//! Object literal spread: the key snapshot and per-key enumerable check for
+//! ECMAScript `CopyDataProperties`. The value read is emitted as ordinary
+//! bytecode, so a script getter resumes in its own VM frame and can mutate the
+//! source or throw before the next key is considered.
 //!
-//! The target is the fresh object literal under construction. Every copied
-//! property is an own data property, so an own `__proto__` from the source does
-//! not change the target's prototype. Sources are enumerated in ordinary own
-//! key order (integer indices, strings, symbols), non-enumerable properties are
-//! skipped, and each value is read only when its key is reached.
+//! The behaviour follows the specification and the pinned JavaScriptCore
+//! `globalFuncCopyDataProperties`, but no WebKit text is copied, so only the
+//! repository BSD-3-Clause license applies.
 
 use super::*;
-use std::sync::Arc;
 
 fn unsupported(site: Site<'_>) -> Error {
     Error::Unsupported {
@@ -21,55 +18,72 @@ fn unsupported(site: Site<'_>) -> Error {
 }
 
 impl Runtime<'_> {
-    /// `CopyDataProperties(target, source)`, without an exclusion list.
-    pub(crate) fn copy_data_properties(
-        &self,
-        target: &R,
-        source: &R,
-        site: Site<'_>,
-    ) -> Result<(), Error> {
-        let R::Object(target) = target else {
-            return Err(Error::Property);
-        };
+    /// Snapshot the source's own property names in `CopyDataProperties` order.
+    /// Integer keys come first, then strings, then script-visible symbols.
+    pub(crate) fn object_spread_keys(&self, source: &R, site: Site<'_>) -> Result<R, Error> {
+        let mut keys = Vec::new();
         match source {
-            R::Scalar(word) if word.is_undefined_or_null() => Ok(()),
-            R::String(text) => self.copy_string_properties(target, text),
+            R::Scalar(word) if word.is_undefined_or_null() => {}
+            R::String(text) => {
+                for index in 0..text.len() {
+                    keys.push(R::text(&index.to_string()));
+                }
+            }
             R::Rope(_) => {
                 let units = source.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
-                self.copy_string_properties(target, &units)
+                for index in 0..units.len() {
+                    keys.push(R::text(&index.to_string()));
+                }
             }
             R::Object(object) => {
                 // A typed array's indexed elements are virtual own properties.
                 if let Some(length) = object.typed_array_length() {
                     for index in 0..length {
-                        target.put(
-                            PropertyKey::from(index.to_string()),
-                            object.typed_array_element(index)?,
-                            true,
-                            true,
-                        )?;
+                        keys.push(R::text(&index.to_string()));
                     }
                 }
-                self.realm()
-                    .space
-                    .copy_data_properties(target.0.id, object.0.id)
-                    .map(|_| ())
-                    .map_err(|error| self.fail(error, site))
+                let realm = self.realm();
+                for key in
+                    realm.script_keys(realm.space.own_keys(object.0.id).map_err(|_| Error::Heap)?)
+                {
+                    keys.push(match key {
+                        PropertyKey::String(units) => R::String(units.into()),
+                        PropertyKey::Symbol(id) => realm.symbol_value(id)?.ok_or(Error::Heap)?,
+                    });
+                }
             }
-            R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => Ok(()),
-            R::RegExp { .. } => Err(unsupported(site)),
+            R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => {}
+            R::RegExp { .. } => return Err(unsupported(site)),
         }
+        self.array(keys)
     }
 
-    fn copy_string_properties(&self, target: &ObjectRef, units: &[u16]) -> Result<(), Error> {
-        for (index, unit) in units.iter().enumerate() {
-            target.put(
-                PropertyKey::from(index.to_string()),
-                R::String(Arc::from([*unit])),
-                true,
-                true,
-            )?;
-        }
-        Ok(())
+    /// Whether the snapshot key is still an enumerable own property when its
+    /// turn arrives. Typed array indices are always enumerable while in range.
+    pub(crate) fn object_spread_allowed(
+        &self,
+        source: &R,
+        key: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let key = key.key().map_err(|_| unsupported(site))?;
+        let allowed = match source {
+            R::String(_) | R::Rope(_) => true,
+            R::Object(object) => {
+                if let (Some(length), Some(index)) =
+                    (object.typed_array_length(), key.array_index())
+                {
+                    u64::from(index) < length
+                } else {
+                    self.realm()
+                        .space
+                        .get_own_property(object.0.id, &key)
+                        .map_err(|_| Error::Heap)?
+                        .is_some_and(|property| property.enumerable())
+                }
+            }
+            _ => false,
+        };
+        Ok(Word::from_bool(allowed).into())
     }
 }

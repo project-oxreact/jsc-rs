@@ -231,12 +231,7 @@ impl Compiler<'_> {
                         ObjectProperty::Spread(id) => {
                             let source = self.expr(p, *id, depth)?;
                             let span = p.expr(*id).span;
-                            self.emit_call(
-                                Callee::Host(Host::CopyDataProperties),
-                                &[dst, source],
-                                (span.start.offset, span.end.offset),
-                                false,
-                            )?;
+                            self.object_spread(dst, source, (span.start.offset, span.end.offset))?;
                             continue;
                         }
                     };

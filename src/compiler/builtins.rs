@@ -127,8 +127,9 @@ pub(super) enum Host {
     ObjectFromEntriesPrepare,
     ObjectFromEntriesEntry,
     ObjectFromEntriesAdd,
-    /// `CopyDataProperties` for an object literal's spread source.
-    CopyDataProperties,
+    /// The own-key snapshot and per-key enumerable check for object spread.
+    ObjectSpreadKeys,
+    ObjectSpreadAllowed,
     /// `subarray`, which only the typed arrays have. The other typed array methods
     /// share the names of `Map.set`, `Array.fill`, `Array.copyWithin` and `slice`.
     TypedSubarray,
@@ -1386,10 +1387,11 @@ impl Builtin {
                     )
                     .map(|()| Word::UNDEFINED.into());
             }
-            Host::CopyDataProperties => {
-                return runtime
-                    .copy_data_properties(argument(args, 0), argument(args, 1), site)
-                    .map(|()| Word::UNDEFINED.into());
+            Host::ObjectSpreadKeys => {
+                return runtime.object_spread_keys(argument(args, 0), site);
+            }
+            Host::ObjectSpreadAllowed => {
+                return runtime.object_spread_allowed(argument(args, 0), argument(args, 1), site);
             }
             Host::CollectionMethod(method) => {
                 // A method of the other collection, or of anything else, is
