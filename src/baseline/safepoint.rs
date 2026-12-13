@@ -8,6 +8,8 @@
 //! Saved indices identify JS value spills, never raw ABI register numbers.
 
 use crate::interpreter::RuntimeValue;
+mod plan;
+pub use plan::{FramePlan, PlanError};
 
 /// Bounds include the call frame header in the argument bank.
 pub const MAX_FRAME_SLOTS: usize = 4096;

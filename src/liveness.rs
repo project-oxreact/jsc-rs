@@ -33,6 +33,13 @@ use std::ops::Range;
 mod effects;
 use effects::Control;
 pub use effects::supports;
+pub(crate) fn decode_operation(
+    ins: crate::bytecode::Instruction<'_>,
+    frame: Frame,
+    out: &mut impl FnMut(usize) -> Option<i32>,
+) -> Result<Operation, Error> {
+    effects::decode(ins, frame, out)
+}
 
 pub type Locals = BTreeSet<u32>;
 
