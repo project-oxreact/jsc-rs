@@ -366,6 +366,44 @@ impl Compiler<'_> {
         Ok(answer)
     }
 
+    // RegExp string iterators have no executing lock. A nested next can
+    // finish the iterator. Never restore a stale done flag on return.
+    pub(super) fn regexp_string_next_frame(&mut self, iterator: i32) -> Result<i32> {
+        let answer = self.regex_step(RegexStep::IteratorStart, &[iterator])?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jnundefined_or_null"), &[Register(answer)], done)?;
+        let matcher = self.regex_step(RegexStep::IteratorMatcher, &[iterator])?;
+        let input = self.regex_step(RegexStep::IteratorInput, &[iterator])?;
+        let (result, found) = self.protocol_exec(matcher, input)?;
+        let complete = self.out.new_label();
+        let emit = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(found)], complete)?;
+        let global = self.regex_step(RegexStep::IteratorGlobal, &[iterator])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(global)], complete)?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let value = self.get_member((result, zero))?;
+        let text = self.protocol_text(value)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(text)], emit)?;
+        let key = self.constant(RuntimeValue::text("lastIndex"))?;
+        let index = self.get_member((matcher, key))?;
+        let index = self.numeric_input(index)?;
+        let unicode = self.regex_step(RegexStep::IteratorUnicode, &[iterator])?;
+        let next = self.regex_step(RegexStep::Advance, &[input, index, unicode])?;
+        self.set_member((matcher, key), next, false)?;
+        self.out.branch(opcode("op_jmp"), &[], emit)?;
+        self.out.bind(complete)?;
+        self.regex_step(RegexStep::IteratorDone, &[iterator])?;
+        self.out.bind(emit)?;
+        let item = self.regex_step(RegexStep::IteratorYield, &[result])?;
+        self.mov(answer, item)?;
+        self.out.bind(done)?;
+        Ok(answer)
+    }
+
     fn split_limit(&mut self, value: i32) -> Result<i32> {
         let max = self.constant(Word::from_u32(u32::MAX))?;
         let limit = self.snapshot(max)?;

@@ -838,6 +838,7 @@ impl Compiler<'_> {
                     2,
                 ));
             }
+            RegExpStringNext => return Ok((self.regexp_string_next_frame(first - 1)?, 0)),
             RegExpMatch => return Ok((self.regexp_match_frame(first)?, 1)),
             StringMatch => {
                 return Ok((

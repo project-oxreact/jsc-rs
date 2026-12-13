@@ -387,6 +387,10 @@ impl Realm {
             Ok(regex) => regex,
             Err(error) => return Err(self.syntax_error(error, offset)),
         };
+        self.create_compiled_regex(regex)
+    }
+
+    pub(super) fn create_compiled_regex(self: &Rc<Self>, regex: RegExp) -> Result<R, Error> {
         let roots = self.prototypes()?;
         self.collect()?;
         let id = self
@@ -540,6 +544,15 @@ impl ObjectRef {
         let Some(matched) = self.regex_exec_match(input, index, offset)? else {
             return Ok(R::Scalar(Word::NULL));
         };
+        self.materialize_match(&matched, input, offset)
+    }
+
+    pub(super) fn materialize_match(
+        &self,
+        matched: &crate::regex_exec::ExecResult,
+        input: &Arc<[u16]>,
+        offset: usize,
+    ) -> Result<R, Error> {
         let regex_cell = self
             .0
             .realm
@@ -548,7 +561,7 @@ impl ObjectRef {
             .ok_or_else(|| unsupported(offset))?;
         self.0
             .realm
-            .regex_exec_result(&matched, input, offset, regex_cell.borrow().named_groups())
+            .regex_exec_result(matched, input, offset, regex_cell.borrow().named_groups())
     }
 
     pub(super) fn regex_exec_match(

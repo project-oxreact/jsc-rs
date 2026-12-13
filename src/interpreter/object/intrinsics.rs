@@ -167,6 +167,7 @@ pub(crate) enum BuiltinFrame {
     FromCodePoint,
     RegExpSplit,
     StringSplit,
+    RegExpStringNext,
     RegExpMatch,
     StringMatch,
     RegExpSearch,
@@ -231,7 +232,7 @@ impl BuiltinFrame {
             | Self::StringReplace(_) => 2,
             Self::WeakReference(op) => op.length(),
             Self::Global("gc" | "fullGC" | "edenGC") => 0,
-            Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
+            Self::RegExpStringNext | Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
             Self::DateMethod(name, _) => dates::arity(name),
             Self::Atomic(method) => method.length(),
             Self::Agent(method) => method.length(),
@@ -375,6 +376,7 @@ impl BuiltinFrame {
         }
         match object.collection_function()?.1 {
             CollectionFunction::BuiltinFrame(method) => Some(method),
+            CollectionFunction::RegExpStringNext if !construct => Some(Self::RegExpStringNext),
             CollectionFunction::RegExpProtoFlags if !construct => Some(Self::RegExpFlagsGetter),
             CollectionFunction::Symbol(SymbolMethod::Create) => Some(Self::SymbolCreate),
             CollectionFunction::Symbol(SymbolMethod::For) => Some(Self::SymbolFor),

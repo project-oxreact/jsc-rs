@@ -1,0 +1,16 @@
+next 0 true false true true
+true RegExp String Iterator true
+TypeError %RegExpStringIteratorPrototype%.next requires |this| to be an Object
+TypeError %RegExpStringIteratorPrototype%.next requires |this| to be a RegExp String Iterator instance
+TypeError %RegExpStringIteratorPrototype%.next requires |this| to be a RegExp String Iterator instance
+TypeError %RegExpStringIteratorPrototype%.next requires |this| to be a RegExp String Iterator instance
+a false 0 a
+exec 1 aba true 1
+0 2 3 0
+throw 41
+empty aba
+false 4
+true
+true true
+lookup
+custom|c

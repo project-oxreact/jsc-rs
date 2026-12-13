@@ -436,15 +436,11 @@ impl Runtime<'_> {
             let cell = realm.regexes.get(object.identity()).ok_or(missing)?;
             (cell.borrow().clone(), 0)
         };
-        let named_groups: Arc<[crate::yarr::NamedGroup]> = Arc::from(regex.named_groups());
-        let iterator = realm.create_regex_string_iterator(
-            &regex,
-            last_index,
-            string,
-            named_groups.as_ref(),
-            site.offset,
-        )?;
-        Ok(R::Object(iterator))
+        let unicode =
+            regex.flags().contains(Flags::UNICODE) || regex.flags().contains(Flags::UNICODE_SETS);
+        let matcher = realm.create_compiled_regex(regex)?;
+        matcher.object()?.set_last_index(last_index)?;
+        realm.create_regex_string_iterator(matcher.object()?, string.into(), true, unicode)
     }
 
     pub(crate) fn symbol_has_method(&self, value: &R, kind: super::WellKnown) -> Result<R, Error> {

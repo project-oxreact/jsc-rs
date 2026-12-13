@@ -31,6 +31,13 @@ use crate::regex_exec::advance_string_index;
 
 #[derive(Clone, Copy)]
 pub(crate) enum RegexStep {
+    IteratorStart,
+    IteratorMatcher,
+    IteratorInput,
+    IteratorGlobal,
+    IteratorUnicode,
+    IteratorDone,
+    IteratorYield,
     CheckSpecies,
     Sticky,
     Limit,
@@ -54,6 +61,12 @@ impl Runtime<'_> {
     ) -> Result<R, Error> {
         use RegexStep::*;
         match (step, args) {
+            (
+                IteratorStart | IteratorMatcher | IteratorInput | IteratorGlobal | IteratorUnicode
+                | IteratorDone,
+                [iterator],
+            ) => self.regex_iterator_op(step, iterator, site),
+            (IteratorYield, [value]) => self.regex_iterator_result(value.clone()),
             (CheckSpecies, [value]) => {
                 if matches!(value, R::Object(o) if o.is_array_constructor())
                     || self.array_factory_constructor(value)?
@@ -95,22 +108,7 @@ impl Runtime<'_> {
                 Ok(R::String(units.into()))
             }
             (NativeExec, [R::Object(rx)]) => {
-                let proto = self.realm().prototypes()?.regexp;
-                let object = self.realm().root(proto)?;
-                let valid = rx.is_regexp()
-                    && self
-                        .realm()
-                        .space
-                        .get_prototype_of(rx.identity())
-                        .map_err(|_| Error::Heap)?
-                        == Some(proto)
-                    && rx.own_keys()?.len() == 1
-                    && matches!(
-                        object.own_data_property(&"exec".into()),
-                        Ok(DataProperty { value: R::Object(f), .. })
-                            if f.host_constructor() == Some(HostConstructor::Builtin(BuiltinFrame::RegExpExec))
-                                && self.realm().intrinsic_global(&f) == Some(self.realm().current_global())
-                    );
+                let valid = self.realm().native_regex_exec(rx)?;
                 Ok(Word::from_bool(valid).into())
             }
             (Split, [input, sep, limit]) => {
@@ -164,5 +162,26 @@ fn shared_input(input: &R) -> Result<Arc<[u16]>, Error> {
             .try_string_units(HOST_STRING_LIMIT)?
             .into_owned()
             .into()),
+    }
+}
+
+impl Realm {
+    pub(super) fn native_regex_exec(self: &Rc<Self>, rx: &ObjectRef) -> Result<bool, Error> {
+        let proto = self.prototypes()?.regexp;
+        let object = self.root(proto)?;
+        let valid = rx.is_regexp()
+            && self
+                .space
+                .get_prototype_of(rx.identity())
+                .map_err(|_| Error::Heap)?
+                == Some(proto)
+            && rx.own_keys()?.len() == 1
+            && matches!(
+                object.own_data_property(&"exec".into()),
+                Ok(DataProperty { value: R::Object(f), .. })
+                    if f.host_constructor() == Some(HostConstructor::Builtin(BuiltinFrame::RegExpExec))
+                        && self.intrinsic_global(&f) == Some(self.current_global())
+            );
+        Ok(valid)
     }
 }

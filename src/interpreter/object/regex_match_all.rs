@@ -107,38 +107,25 @@
  *
  */
 
-//! The lazy `%RegExpStringIteratorPrototype%` state used by
-//! `String.prototype.matchAll`.
-//!
-//! The compiled iterator owns a cloned `RegExp` and a bounded copy of the
-//! input string. `next` asks `crate::regex_exec::MatchAll` for one result at a
-//! time, so no matches are collected eagerly. Empty matches advance through
-//! the existing Unicode-aware `advance_string_index` path.
-//!
-//! The iterator is an ordinary object with the realm's
-//! `%RegExpStringIteratorPrototype%`; `next` is a host function and
-//! `Symbol.iterator` is inherited from `%IteratorPrototype%`, so the intrinsic
-//! `for-of`, spread and `Array.from` paths can recognize it without running
-//! script code.
+//! Lazy RegExp string iterators. Only the iterator traces its matcher:
+//! keeping a rooted ObjectRef here would leak a cycle through custom exec.
+//! No side-table borrow spans an allocation, a getter or a call to script.
 
 use super::*;
-use crate::regex_exec;
-use crate::yarr::NamedGroup;
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::sync::Arc;
+use crate::regex_exec::advance_string_index;
+use std::cell::Cell;
 
 struct State {
-    matches: regex_exec::MatchAll<'static>,
+    matcher: Value,
     input: Arc<[u16]>,
-    named_groups: Arc<[NamedGroup]>,
+    global: bool,
+    unicode: bool,
+    done: Cell<bool>,
 }
 
-/// Side table for iterator objects. The iterator owns no traced heap values,
-/// so collection only needs to drop entries whose object is no longer live.
 #[derive(Default)]
 pub(super) struct Store {
-    map: RefCell<HashMap<Value, State>>,
+    map: RefCell<HashMap<Value, Rc<State>>>,
 }
 
 impl Store {
@@ -149,82 +136,136 @@ impl Store {
     }
 }
 
-fn unsupported(offset: usize) -> Error {
-    Error::Unsupported {
-        offset,
-        opcode: "op_call",
-    }
-}
-
 impl Realm {
     pub(super) fn create_regex_string_iterator(
         self: &Rc<Self>,
-        regex: &regex_exec::RegExp,
-        last_index: usize,
-        input: &[u16],
-        named_groups: &[NamedGroup],
-        offset: usize,
-    ) -> Result<ObjectRef, Error> {
-        let mut clone = regex.clone();
-        clone.last_index = last_index;
-        let matches = clone
-            .match_all(input.to_vec())
-            .map_err(|_| unsupported(offset))?;
+        matcher: &ObjectRef,
+        input: Arc<[u16]>,
+        global: bool,
+        unicode: bool,
+    ) -> Result<R, Error> {
         let roots = self.prototypes()?;
         self.collect()?;
         let id = self
             .space
             .new_object(Some(roots.regexp_string_iterator))
             .map_err(|_| Error::Heap)?;
-        let object = self.root(id)?;
+        let matcher = matcher.identity();
+        self.space
+            .set_edge_source(id, Rc::new(move |visit| visit(matcher)))
+            .map_err(|_| Error::Heap)?;
         self.regex_match_all.map.borrow_mut().insert(
-            object.identity(),
-            State {
-                matches,
-                input: Arc::from(input),
-                named_groups: Arc::from(named_groups),
-            },
+            id,
+            Rc::new(State {
+                matcher,
+                input,
+                global,
+                unicode,
+                done: Cell::new(false),
+            }),
         );
-        Ok(object)
+        self.load(id)
     }
+}
 
-    pub(super) fn regexp_string_iterator_step(
-        self: &Rc<Self>,
-        id: Value,
-        offset: usize,
-    ) -> Result<Option<R>, Error> {
-        let (next, input, named_groups) = {
-            let mut map = self.regex_match_all.map.borrow_mut();
-            let Some(state) = map.get_mut(&id) else {
-                return Err(Error::Property);
-            };
-            (
-                state.matches.next(),
-                state.input.clone(),
-                state.named_groups.clone(),
-            )
-        };
-        match next {
-            None => Ok(None),
-            Some(Ok(matched)) => self
-                .regex_exec_result(&matched, &input, offset, named_groups.as_ref())
-                .map(Some),
-            Some(Err(_)) => Err(unsupported(offset)),
+impl State {
+    // None requests the VM path. A null result means exhaustion. Recheck
+    // exec and lastIndex at every step, even on an initially private clone:
+    // a prototype hook may replace exec or expose that clone to script.
+    fn try_native(&self, realm: &Rc<Realm>, offset: usize) -> Result<Option<R>, Error> {
+        if self.done.get() {
+            return Ok(Some(Word::NULL.into()));
         }
+        let rx = realm.root(self.matcher)?;
+        if !realm.native_regex_exec(&rx)? {
+            return Ok(None);
+        }
+        let index = rx.own_data_property(&"lastIndex".into())?;
+        let Some(number) = index.value.as_scalar().and_then(Word::as_number) else {
+            return Ok(None);
+        };
+        let Some(matched) = rx.regex_exec_match(&self.input, regex::to_length(number), offset)?
+        else {
+            self.done.set(true);
+            return Ok(Some(Word::NULL.into()));
+        };
+        let result = rx.materialize_match(&matched, &self.input, offset)?;
+        if !self.global {
+            self.done.set(true);
+        } else if matched.index == matched.end {
+            let index = rx.last_index(offset)?;
+            rx.set_last_index(advance_string_index(&self.input, index, self.unicode))?;
+        }
+        Ok(Some(result))
     }
 }
 
 impl ObjectRef {
-    pub(crate) fn is_regexp_string_iterator(&self) -> bool {
+    fn regex_iterator_state(&self) -> Option<Rc<State>> {
         self.0
             .realm
             .regex_match_all
             .map
             .borrow()
-            .contains_key(&self.0.id)
+            .get(&self.0.id)
+            .cloned()
+    }
+
+    pub(crate) fn is_regexp_string_iterator(&self) -> bool {
+        self.regex_iterator_state().is_some()
     }
 
     pub(super) fn regexp_string_iterator_step_at(&self, offset: usize) -> Result<Option<R>, Error> {
-        self.0.realm.regexp_string_iterator_step(self.0.id, offset)
+        let state = self.regex_iterator_state().ok_or(Error::Property)?;
+        let item = state
+            .try_native(&self.0.realm, offset)?
+            .ok_or(Error::Unsupported {
+                offset,
+                opcode: "script RegExp iterator step",
+            })?;
+        Ok((!item.as_scalar().is_some_and(Word::is_null)).then_some(item))
+    }
+}
+
+impl Runtime<'_> {
+    pub(super) fn regex_iterator_result(&self, item: R) -> Result<R, Error> {
+        if item.as_scalar().is_some_and(Word::is_null) {
+            self.realm().iterator_result(Word::UNDEFINED.into(), true)
+        } else {
+            self.realm().iterator_result(item, false)
+        }
+    }
+
+    pub(super) fn regex_iterator_op(
+        &self,
+        step: RegexStep,
+        iterator: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        use RegexStep::*;
+        let R::Object(it) = iterator else {
+            return Err(self.throw_type_error(
+                "%RegExpStringIteratorPrototype%.next requires |this| to be an Object",
+                site,
+            ));
+        };
+        let Some(state) = it.regex_iterator_state() else {
+            return Err(self.throw_type_error("%RegExpStringIteratorPrototype%.next requires |this| to be a RegExp String Iterator instance",site));
+        };
+        match step {
+            IteratorStart => match state.try_native(self.realm(), site.offset)? {
+                Some(result) => self.regex_iterator_result(result),
+                None => Ok(Word::UNDEFINED.into()),
+            },
+            IteratorMatcher => self.realm().load(state.matcher),
+            IteratorInput => Ok(R::String(state.input.clone())),
+            IteratorGlobal => Ok(Word::from_bool(state.global).into()),
+            IteratorUnicode => Ok(Word::from_bool(state.unicode).into()),
+            IteratorDone => {
+                state.done.set(true);
+                Ok(Word::UNDEFINED.into())
+            }
+            _ => Err(Error::Heap),
+        }
     }
 }
