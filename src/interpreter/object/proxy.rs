@@ -102,6 +102,18 @@ impl ObjectRef {
             .map(drop)
     }
 
+    /// A `[[Set]]` from a host step such as `Object.assign`, which can suspend
+    /// for a script trap the way a reflect operation does.
+    pub(super) fn proxy_set_reflect(
+        &self,
+        key: PropertyKey,
+        value: R,
+        strict: bool,
+    ) -> Result<(), Error> {
+        self.access(key, R::Object(self.clone()), Some(value), strict, true)
+            .map(drop)
+    }
+
     pub(super) fn reflect_proxy(
         &self,
         method: ReflectMethod,

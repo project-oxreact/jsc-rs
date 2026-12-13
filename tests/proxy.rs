@@ -144,6 +144,7 @@ fn unimplemented_internal_methods_are_not_ordinary_operations() {
         "JSON.stringify({p})",
         "String(p)",
         "for(let k in p){}",
+        "Object.assign({}, new Proxy({x:1}, {ownKeys(){return new Map()}}))",
     ] {
         let source = format!("let p = new Proxy({{x:1}},{{}}); {operation}");
         let result = script(&source).execute_value(10_000);
@@ -216,6 +217,147 @@ fn revocation() {
 #[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_revocation() {
     differential(REVOCATION);
+}
+
+const OBJECT_ASSIGN: &[(&str, &str)] = &[
+    (
+        r"
+        let log = [], r = Proxy.revocable({get a(){ log.push('get'); return 1 }}, {});
+        r.revoke();
+        try { Object.assign({}, r.proxy); print('no') }
+        catch (e) { print(e.name, e.message, log.length) }
+    ",
+        "TypeError Proxy has already been revoked. No more operations are allowed to be performed on it 0",
+    ),
+    (
+        r"
+        let log = [], r = Proxy.revocable({}, {});
+        r.revoke();
+        try { Object.assign(r.proxy, {get a(){ log.push('get'); return 1 }}); print('no') }
+        catch (e) { print(e.name, e.message, log.join('+')) }
+    ",
+        "TypeError Proxy has already been revoked. No more operations are allowed to be performed on it get",
+    ),
+    (
+        r"
+        let log = [];
+        let src = new Proxy({a:1, b:2}, {
+            ownKeys(){ log.push('keys'); return ['b','a'] },
+            getOwnPropertyDescriptor(t,k){ log.push('desc:'+k); return {value:t[k],enumerable:true,configurable:true} },
+            get(t,k){ log.push('get:'+k); return t[k] }
+        });
+        let out = Object.assign({}, src);
+        print(out.a, out.b, log.join(','));
+    ",
+        "1 2 keys,desc:b,get:b,desc:a,get:a",
+    ),
+    (
+        r"
+        let log = [];
+        let src = new Proxy({a:1, b:2}, {
+            ownKeys(){ log.push('keys'); return ['a','b'] },
+            getOwnPropertyDescriptor(t,k){ log.push('desc:'+k); return k==='a' ? {value:1,enumerable:true,configurable:true} : undefined },
+            get(t,k){ log.push('get:'+k); return t[k] }
+        });
+        let out = Object.assign({}, src);
+        print(out.a, out.b, log.join(','));
+    ",
+        "1 undefined keys,desc:a,get:a,desc:b",
+    ),
+    (
+        r"
+        let k = Symbol('k'), log = [];
+        let src = new Proxy({a:1}, {
+            ownKeys(){ log.push('keys'); return [k,'a'] },
+            getOwnPropertyDescriptor(t,key){ log.push('desc:'+String(key)); return {value:key===k?2:t[key],enumerable:true,configurable:true} },
+            get(t,key){ log.push('get:'+String(key)); return key===k?2:t[key] }
+        });
+        let out = Object.assign({}, src);
+        print(out.a, out[k], log.join(','));
+    ",
+        "1 2 keys,desc:Symbol(k),get:Symbol(k),desc:a,get:a",
+    ),
+    (
+        r"
+        let log = [];
+        let pair = Proxy.revocable({a:1}, {ownKeys(){ log.push('keys'); pair.revoke(); return ['a'] }});
+        try { Object.assign({}, pair.proxy); print('no') }
+        catch (e) { print(e.name, e.message, log.join('+')) }
+    ",
+        "TypeError Proxy has already been revoked. No more operations are allowed to be performed on it keys",
+    ),
+    (
+        r"
+        let log = [];
+        let pair = Proxy.revocable({a:1}, {getOwnPropertyDescriptor(){ log.push('desc'); pair.revoke(); return {value:1,enumerable:true,configurable:true} }});
+        try { Object.assign({}, pair.proxy); print('no') }
+        catch (e) { print(e.name, e.message, log.join('+')) }
+    ",
+        "TypeError Proxy has already been revoked. No more operations are allowed to be performed on it desc",
+    ),
+    (
+        r"
+        let log = [];
+        let p = new Proxy({}, {set(t,k,v){ log.push('set:'+k+'='+v); t[k]=v; return true }});
+        let out = Object.assign(p, {a:1, b:2});
+        print(out===p, log.join(','), p.a, p.b);
+    ",
+        "true set:a=1,set:b=2 1 2",
+    ),
+    (
+        r"
+        let p = new Proxy({}, {set(){ return false }});
+        try { Object.assign(p, {a:1}); print('no') }
+        catch (e) { print(e.name, e.message) }
+    ",
+        "TypeError Proxy object's 'set' trap returned falsy value for property 'a'",
+    ),
+    (
+        r"
+        let log = [];
+        let p = new Proxy({}, {set(t,k,v){ log.push(k); if(k==='b') throw new RangeError('set'); t[k]=v; return true }});
+        try { Object.assign(p, {a:1, b:2, c:3}); print('no') }
+        catch (e) { print(e.name, e.message, log.join(','), p.a, p.c===undefined) }
+    ",
+        "RangeError set a,b 1 true",
+    ),
+    (
+        r"
+        let log = [], r = Proxy.revocable({a:1, b:2}, {});
+        let p = new Proxy({}, {set(t,k,v){ log.push('set:'+k); t[k]=v; r.revoke(); return true }});
+        try { Object.assign(p, r.proxy); print('no') }
+        catch (e) { print(e.name, e.message, log.join(','), p.a) }
+    ",
+        "TypeError Proxy has already been revoked. No more operations are allowed to be performed on it set:a 1",
+    ),
+    (
+        r"
+        let p = new Proxy({}, {});
+        let out = Object.assign(p, {a:1});
+        print(out===p, p.a);
+    ",
+        "true 1",
+    ),
+    (
+        r"
+        let log = [], target = {set x(v){ log.push(v); this.y = v }};
+        let p = new Proxy(target, {});
+        let out = Object.assign(p, {x:1});
+        print(out===p, log.join(','), target.y, p.y);
+    ",
+        "true 1 1 1",
+    ),
+];
+
+#[test]
+fn object_assign_proxies() {
+    check(OBJECT_ASSIGN);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_object_assign_proxies() {
+    differential(OBJECT_ASSIGN);
 }
 
 const QUERIES: &[(&str, &str)] = &[

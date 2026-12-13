@@ -15,7 +15,10 @@
 //! keys, which converts the value even for an out-of-bounds index and leaves
 //! invalid indices as no own property. A `DataView` or `ArrayBuffer` target is
 //! an ordinary object for expandos while its inherited layout accessors stay
-//! read-only. Named and symbol keys use the ordinary write path.
+//! read-only. A proxy target is not checked for revocation until its first
+//! write, after that source key has been read, so a revoked target reports the
+//! `TypeError` at the point the native algorithm reports it. Named and symbol
+//! keys use the ordinary write path.
 
 use super::*;
 
@@ -72,7 +75,9 @@ impl Runtime<'_> {
     }
 
     /// One `Object.assign` write with the key already converted to a property
-    /// key. Shared by the lowered write and the host fallback.
+    /// key. Shared by the lowered write and the host fallback. A proxy target
+    /// runs its `set` trap and checks revocation here, through a VM suspendable
+    /// host path.
     pub(crate) fn object_assign_write_key(
         &self,
         target: &ObjectRef,
@@ -80,6 +85,12 @@ impl Runtime<'_> {
         value: &R,
         site: Site<'_>,
     ) -> Result<(), Error> {
+        if target.is_proxy() {
+            // A live proxy runs its `set` trap. A revoked one throws the
+            // revocation `TypeError` here, as its first write is also the
+            // first operation the target sees after the source key is read.
+            return target.proxy_set_reflect(key.clone(), value.clone(), true);
+        }
         if target.typed_put(key, value, true)? {
             return Ok(());
         }
