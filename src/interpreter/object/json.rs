@@ -16,7 +16,7 @@
 //! it is natively, and an array `replacer` selects the property names of
 //! objects. Serialization supports the intrinsic Date `toJSON` but cannot
 //! run script hooks or accessors. There is no support for
-//! `JSON.rawJSON`, `JSON.isRawJSON` or `JSON[Symbol.toStringTag]`.
+//! `JSON.rawJSON` or `JSON.isRawJSON`.
 //!
 //! # Bounds
 //!

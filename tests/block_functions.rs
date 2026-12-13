@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-use jsc_rs::compiler::{self, compile};
+use jsc_rs::compiler::compile;
 use jsc_rs::interpreter::Error;
 use std::{ffi::OsStr, path::PathBuf, process::Command};
 
 const CASES: &[(&str, &str)] = &[
+    (
+        "let log=print; {function print(){return 9}} log(print(),print===globalThis.print)",
+        "9 true",
+    ),
+    (
+        "if(false)function Array(){} print(Array.isArray([]))",
+        "true",
+    ),
     (
         "'use strict';let n=0;{function f(){}}
          try{f=++n}catch(e){print(e.name,n)}
@@ -202,19 +210,6 @@ fn wide_captures_and_bounded_reentry() {
     let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
     assert!(matches!(script.execute(100), Err(Error::BudgetExceeded(_))));
     assert_eq!(script.execute_value(10_000).unwrap().to_number(), 99.);
-}
-
-#[test]
-fn unsupported_host_replacement_is_explicit() {
-    for source in ["{function print(){}}", "if(false)function Array(){}"] {
-        assert!(matches!(
-            compile(&source.encode_utf16().collect::<Vec<_>>()),
-            Err(compiler::Error::Unsupported {
-                feature: "block function replacing a host global",
-                ..
-            })
-        ));
-    }
 }
 
 fn compare(source: &str) {

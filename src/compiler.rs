@@ -612,6 +612,7 @@ pub(crate) fn compile_parsed(
 // reserves a suffix without copying or rebasing any already running code.
 #[derive(Default)]
 struct FunctionTable {
+    dynamic_globals: bool,
     base: Option<usize>,
     blocks: Vec<Option<Block<Builtin>>>,
     scope_cost: usize,
@@ -757,6 +758,10 @@ impl<'a> Compiler<'a> {
         owner: Option<parser::FunctionId>,
         depth: u16,
     ) -> Result<()> {
+        if self.base == 0 {
+            self.functions.dynamic_globals =
+                self.argument_references.dynamic || self.observes_globals(p, body);
+        }
         self.prepare_vars(p, body)?;
         self.reserve_lexicals(p, body)?;
         let mut aliases = self.reserve_hoists(p, owner)?;
@@ -765,7 +770,7 @@ impl<'a> Compiler<'a> {
         // A function can expose a dynamic constructor via its prototype,
         // even when the script never mentions Function or eval by name.
         if self.base == 0
-            && (self.argument_references.dynamic || arguments::may_use_dynamic_constructor(p))
+            && (self.functions.dynamic_globals || arguments::may_use_dynamic_constructor(p))
         {
             // Capture script lexical addresses before any initializer can
             // run. Global code may be invoked on either side of the TDZ.
@@ -1142,7 +1147,7 @@ impl<'a> Compiler<'a> {
         let ExprKind::Identifier(name) = &p.expr(object).kind else {
             return Ok(None);
         };
-        if self.binding(name).is_some() {
+        if self.binding(name).is_some() || self.dynamic_name(name) {
             return Ok(None);
         }
         let literal;
@@ -1524,7 +1529,7 @@ impl<'a> Compiler<'a> {
                     if (matches!(name.as_str(), "RegExp" | "BigInt" | "Symbol"
                         | "Number" | "Boolean" | "String")
                         || builtins::is_buffer_constructor(name) && !(self.shell && builtins::typed_array_element(name).is_some()))
-                        && self.binding(name).is_none()) =>
+                        && self.binding(name).is_none() && !self.dynamic_name(name)) =>
             {
                 self.call(p, id, next)
             }

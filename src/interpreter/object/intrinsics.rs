@@ -9,6 +9,8 @@ use prototypes::Prototypes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BuiltinFrame {
+    Json(bool),
+    Global(&'static str),
     AsyncIteratorIdentity,
     AsyncDispose,
     AsyncFromSync(crate::interpreter::ResumeMode, bool),
@@ -134,6 +136,9 @@ impl BuiltinFrame {
 
     pub(super) fn length(self) -> u32 {
         match self {
+            Self::Json(true) => 3,
+            Self::Json(false) => 2,
+            Self::Global("gc" | "fullGC" | "edenGC") => 0,
             Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
             Self::DateMethod(name, _) => dates::arity(name),
             Self::Iterator(method) => method.length(),

@@ -123,7 +123,7 @@ impl Compiler<'_> {
                 ..
             } if prototype == "prototype" => {
                 matches!(&p.expr(*base).kind, ExprKind::Identifier(name)
-                    if name == "Array" && self.binding(name).is_none())
+                    if name == "Array" && self.binding(name).is_none() && !self.dynamic_name(name))
             }
             ExprKind::Array(_) => true,
             _ => false,

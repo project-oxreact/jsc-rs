@@ -196,6 +196,43 @@ fn index_key(index: usize) -> PropertyKey {
 }
 
 impl Runtime<'_> {
+    // Declaration instantiation checks all names before defining any.
+    // Return whether the binding needs a fresh data descriptor. In
+    // particular we must never invoke an old getter or setter here.
+    pub(crate) fn global_declaration(
+        &self,
+        name: &R,
+        function: bool,
+        annex: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let global = self.realm.prototypes()?.global;
+        let space = &self.realm.space;
+        let property = space
+            .get_own_property(global, &name.key()?)
+            .map_err(|_| Error::Heap)?;
+        let define = match property {
+            Some(_) if !function => false,
+            Some(property) if property.configurable() => true,
+            Some(property) if property.enumerable() && property.writable() == Some(true) => false,
+            None if space.is_extensible(global).map_err(|_| Error::Heap)? => true,
+            None if annex => false,
+            _ => {
+                let message = if function {
+                    format!(
+                        "Can't declare global function '{name}': property must be either configurable or both writable and enumerable"
+                    )
+                } else {
+                    format!(
+                        "Can't declare global variable '{name}': global object must be extensible"
+                    )
+                };
+                return Err(self.throw_error("TypeError", &message, site));
+            }
+        };
+        Ok(Word::from_bool(define).into())
+    }
+
     pub(crate) fn finish_namespace(&self, value: &R) -> Result<R, Error> {
         let id = value.object()?.0.id;
         let key = self

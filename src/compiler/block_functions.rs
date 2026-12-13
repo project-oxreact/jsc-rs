@@ -112,7 +112,8 @@ impl Compiler<'_> {
             || self.shell
                 && matches!(
                     name,
-                    "createGlobalObject"
+                    "drainMicrotasks"
+                        | "createGlobalObject"
                         | "testLoopCount"
                         | "noInline"
                         | "neverInlineFunction"
@@ -135,12 +136,6 @@ impl Compiler<'_> {
         for &id in p.sloppy_hoists.get(&owner).into_iter().flatten() {
             let function = p.function(id);
             let name = function.name.as_deref().unwrap();
-            if self.is_script() && self.host_global(name) {
-                return Err(Error::Unsupported {
-                    offset: function.span.start.offset,
-                    feature: "block function replacing a host global",
-                });
-            }
             if self.object_vars() {
                 let owner = eval_bindings::var_scope(self.scopes).expect("prepared variable scope");
                 if self.annex_blocked(owner, name) {

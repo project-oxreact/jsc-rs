@@ -35,8 +35,7 @@ impl Compiler<'_> {
     pub(super) fn prepare_vars(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
         if !self.eval
             && ((self.base == 0
-                && (self.argument_references.dynamic
-                    || !self.block_names.mutable_names.is_empty()))
+                && (self.functions.dynamic_globals || !self.block_names.mutable_names.is_empty()))
                 || (!self.strict && self.argument_references.direct_eval))
         {
             let object = if self.base == 0 {
@@ -68,52 +67,68 @@ impl Compiler<'_> {
         let Binding::Local { slot, .. } = self.scopes[scope][VAR_OBJECT].binding else {
             unreachable!()
         };
+        let functions: HashSet<_> = body
+            .iter()
+            .filter_map(|&id| match p.stmt(id).kind {
+                StmtKind::Function(id) => p.function(id).name.as_deref(),
+                _ => None,
+            })
+            .collect();
         let mut names = declarations(p, body);
+        let explicit: HashSet<_> = names.iter().copied().collect();
         for &id in p.sloppy_hoists.get(&None).into_iter().flatten() {
             let name = p.function(id).name.as_deref().unwrap();
-            // Unlike explicit var declarations, Annex B aliases are omitted
-            // when publishing the function would cross a lexical binding.
             if !self.annex_blocked(scope, name) {
                 names.push(name);
             }
         }
         names.sort_unstable();
         names.dedup();
+        names.sort_by_key(|name| !functions.contains(name));
         if names.is_empty() {
             return Ok(());
         }
         let object = self.load(slot)?;
+        let mut bindings = Vec::new();
         for name in names {
             if self.scopes[scope].contains_key(name) {
                 continue;
             }
-            if scope == 0 && (matches!(name, "eval" | "Function") || self.mutable_intrinsic(name)) {
-                continue;
-            }
-            if self.host_global(name) && !matches!(name, "eval" | "Function") {
-                return Err(Error::Unsupported {
-                    offset: 0,
-                    feature: "eval replacing a host global",
-                });
-            }
             let key = self.constant(RuntimeValue::text(name))?;
-            let value = self.constant(Word::UNDEFINED)?;
-            if self.eval {
-                // Repeated var statements do not overwrite existing values.
-                let present = self.emit_call(
-                    Callee::Host(Host::Object(interpreter::ObjectMethod::HasOwn)),
-                    &[object, key],
-                    (0, 0),
-                    false,
-                )?;
-                let skip = self.out.new_label();
-                self.out
-                    .branch(opcode("op_jtrue"), &[Register(present)], skip)?;
-                self.define_data(object, key, value, interpreter::FIELD_ATTRIBUTES)?;
-                self.out.bind(skip)?;
+            let (condition, skip) = if scope == 0 {
+                let check = Host::GlobalDeclaration {
+                    function: functions.contains(name),
+                    annex: !explicit.contains(name),
+                };
+                (
+                    self.emit_call(Callee::Host(check), &[key], (0, 0), false)?,
+                    "op_jfalse",
+                )
             } else {
-                self.define_data(object, key, value, interpreter::GLOBAL_VAR_ATTRIBUTES)?;
-            }
+                (
+                    self.emit_call(
+                        Callee::Host(Host::Object(interpreter::ObjectMethod::HasOwn)),
+                        &[object, key],
+                        (0, 0),
+                        false,
+                    )?,
+                    "op_jtrue",
+                )
+            };
+            bindings.push((key, condition, skip));
+        }
+        let value = self.constant(Word::UNDEFINED)?;
+        let attrs = if self.eval {
+            interpreter::FIELD_ATTRIBUTES
+        } else {
+            interpreter::GLOBAL_VAR_ATTRIBUTES
+        };
+        for (key, condition, branch) in bindings {
+            let skip = self.out.new_label();
+            self.out
+                .branch(opcode(branch), &[Register(condition)], skip)?;
+            self.define_data(object, key, value, attrs)?;
+            self.out.bind(skip)?;
         }
         Ok(())
     }
@@ -125,7 +140,7 @@ impl Compiler<'_> {
     }
 
     pub(super) fn object_vars(&self) -> bool {
-        (self.eval && !self.strict) || (self.base == 0 && self.argument_references.dynamic)
+        (self.eval && !self.strict) || (self.base == 0 && self.functions.dynamic_globals)
     }
 
     pub(super) fn mutable_functions<'p>(
@@ -134,7 +149,7 @@ impl Compiler<'_> {
         body: &[StmtId],
         aliases: &mut HashSet<&'p str>,
     ) -> Result<()> {
-        let all = self.functions.base.is_some() || self.argument_references.dynamic;
+        let all = self.functions.base.is_some() || self.functions.dynamic_globals;
         if !all && self.block_names.mutable_names.is_empty() {
             return Ok(());
         }
@@ -165,6 +180,31 @@ impl Compiler<'_> {
             })
     }
 
+    // Keep the slot-only path for scripts which neither observe the global
+    // object nor redeclare or assign host bindings.
+    pub(super) fn observes_globals(&self, p: &Program, body: &[StmtId]) -> bool {
+        p.expressions.iter().any(|expr| {
+            let target = match &expr.kind {
+                ExprKind::Identifier(name) => return name == "globalThis",
+                ExprKind::Update { argument, .. }
+                | ExprKind::Unary {
+                    op: UnaryOp::Delete,
+                    argument,
+                } => *argument,
+                ExprKind::Assignment { target, .. } => *target,
+                _ => return false,
+            };
+            matches!(&p.expr(target).kind,ExprKind::Identifier(name) if self.host_global(name))
+        }) || declarations(p, body)
+            .into_iter()
+            .any(|name| self.host_global(name))
+            || p.sloppy_hoists
+                .get(&None)
+                .into_iter()
+                .flatten()
+                .any(|&id| self.host_global(p.function(id).name.as_deref().unwrap()))
+    }
+
     pub(super) fn mutable_intrinsic(&self, name: &str) -> bool {
         matches!(
             name,
@@ -180,12 +220,23 @@ impl Compiler<'_> {
             return true;
         }
         (self.functions.base.is_some()
-            || self.argument_references.dynamic
+            || self.functions.dynamic_globals
             || self.block_names.mutable_names.contains(name))
             && name != "this"
             && !name.contains('.')
             && self.var_objects(name).next().is_some()
-            && (matches!(name, "eval" | "Function") || !self.host_global(name))
+            && !matches!(self.builtin(name), Some(Host::Shell(_)))
+            && (self.shell
+                || !matches!(
+                    name,
+                    "Math"
+                        | "Symbol"
+                        | "WebAssembly"
+                        | "parseInt"
+                        | "parseFloat"
+                        | "isNaN"
+                        | "isFinite"
+                ) && !builtins::is_buffer_constructor(name))
     }
 
     // Resolve before the RHS. A call on the RHS may itself add a closer
@@ -211,7 +262,7 @@ impl Compiler<'_> {
             self.out.branch(opcode("op_jmp"), &[], done)?;
             self.out.bind(next)?;
         }
-        if self.mutable_intrinsic(name) && !self.scopes[0].contains_key(VAR_OBJECT) {
+        if self.binding(name).is_none() && !self.scopes[0].contains_key(VAR_OBJECT) {
             let global = self.global_object()?;
             let has = self.local()?;
             self.emit(
@@ -294,15 +345,8 @@ impl Compiler<'_> {
             _ if self.strict => {
                 self.missing_in_default(name)?;
             }
-            _ if self.mutable_intrinsic(name) => {
-                let global = self.global_object()?;
-                self.set_member((global, key), value, false)?;
-            }
             _ => {
-                let Binding::Local { slot, .. } = self.scopes[0][VAR_OBJECT].binding else {
-                    unreachable!()
-                };
-                let global = self.load(slot)?;
+                let global = self.global_object()?;
                 self.set_member((global, key), value, false)?;
             }
         }

@@ -7,6 +7,26 @@ use jsc_rs::{
 use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
+    ("eval('var JSON=1');print(JSON,globalThis.JSON)", "1 1"),
+    ("function f(){let before=()=>Number; eval('var Number={MAX_VALUE:8,isNaN(x){return x+3}}');
+       return [before()===Number,Number.isNaN(1),Number.MAX_VALUE].join()}
+       print(f(),Number.isNaN(1))", "true,4,8 false"),
+    ("function f(){eval('function String(x){this.x=x}');return new String(7).x}
+       print(f(),String(3),JSON.stringify([2]))", "7 3 [2]"),
+    ("let log=print; eval('function print(x){return 2*x}'); log(print(3),globalThis.print===print);
+       let d=Object.getOwnPropertyDescriptor(this,'print');log(d.enumerable,d.writable,d.configurable)",
+       "6 true\ntrue true true"),
+    ("let r=createGlobalObject();r.eval('var Number=3');print(r.Function('return eval(\\\'Number\\\')')(),typeof Number);
+       r.eval('{function JSON(){return 42}}');print(r.JSON(),typeof JSON)", "3 function\n42 object"),
+    ("let n=0;Object.defineProperty(globalThis,'isNaN',{configurable:true,get(){n++;return 9},set(v){n++}});
+       eval('var isNaN');print(n,isNaN,n);eval('function isNaN(){return 5}');print(n,isNaN())","0 9 1\n1 5"),
+    ("Object.defineProperty(this,'x',{writable:true,enumerable:true});eval('function x(){return 1}');
+       print(x(),delete x);try{eval('var a;function Infinity(){}')}catch(e){print(e.name,'a' in this)}",
+       "1 false\nTypeError false"),
+    ("let g=globalThis;globalThis=42;print(eval('globalThis'),Function('return this')()===g);delete g.JSON;
+       print(typeof JSON);try{JSON.parse('1')}catch(e){print(e.name)}", "42 true\nundefined\nReferenceError"),
+    ("var Number;print(Number===globalThis.Number); var JSON;print(JSON.parse('4')); print(delete JSON,typeof JSON)",
+       "true\n4\ntrue undefined"),
     ("eval('var Math=1');print(Math,globalThis.Math)", "1 1"),
     ("function probe(s){try{eval(s)}catch(e){print(e.name)}}
       probe('with(1)#a');probe('with( ){}');probe('with(1)');",
@@ -222,7 +242,6 @@ fn dynamic_execution_limits() {
             "class C { #v=3; f(){return eval('this.#v')} } new C().f()",
             "eval syntax",
         ),
-        ("eval('var JSON=1')", "eval replacing a host global"),
         (
             "Function(['return 2'])",
             "Function intrinsic object conversion",

@@ -48,6 +48,10 @@ pub(super) struct Builtin {
 #[derive(Clone, Copy)]
 pub(super) enum Host {
     WebAssembly(super::wasm_builtins::WasmHost),
+    GlobalDeclaration {
+        function: bool,
+        annex: bool,
+    },
     Print,
     CollectGarbage(crate::heap::CollectionScope),
     Shell(super::shell::Intrinsic),
@@ -576,7 +580,7 @@ impl Compiler<'_> {
         let ExprKind::Identifier(name) = &p.expr(object).kind else {
             return None;
         };
-        if name != "Symbol" || self.binding(name).is_some() {
+        if name != "Symbol" || self.binding(name).is_some() || self.dynamic_name(name) {
             return None;
         }
         match property {
@@ -612,7 +616,7 @@ impl Compiler<'_> {
             }
             Property::Private(_) => false,
         };
-        if !is_prototype || self.binding(name).is_some() {
+        if !is_prototype || self.binding(name).is_some() || self.dynamic_name(name) {
             return None;
         }
         Some(match name.as_str() {
@@ -656,12 +660,14 @@ impl Compiler<'_> {
             && let ExprKind::Identifier(name) = &p.expr(*namespace).kind
             && name == "WebAssembly"
             && self.binding(name).is_none()
+            && !self.dynamic_name(name)
         {
             return super::wasm_builtins::resolve_module(key).map(Host::WebAssembly);
         }
         // Only unshadowed globals have statically known constructor methods.
         if let ExprKind::Identifier(name) = &p.expr(object).kind
             && self.binding(name).is_none()
+            && !self.dynamic_name(name)
         {
             match name.as_str() {
                 "ArrayBuffer" if key == "isView" => return Some(Host::IsView),
@@ -1753,6 +1759,9 @@ impl Builtin {
             Host::ObjectValue => return runtime.construct_object(args.first(), self.offset),
             Host::DerivedObject => return runtime.derived_object(first, argument(args, 1)),
             Host::FinishNamespace => return runtime.finish_namespace(first),
+            Host::GlobalDeclaration { function, annex } => {
+                return runtime.global_declaration(first, function, annex, site);
+            }
             Host::LiteralPrototype => {
                 let proto = argument(args, 1);
                 if matches!(proto, RuntimeValue::Object(_))

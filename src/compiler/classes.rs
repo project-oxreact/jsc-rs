@@ -92,6 +92,7 @@ impl Compiler<'_> {
             if let ExprKind::Identifier(name) = &p.expr(id).kind
                 && self.binding(name).is_none()
                 && self.host_global(name)
+                && !self.dynamic_name(name)
                 && !interpreter::is_error_global(name)
                 && !(self.shell && builtins::typed_array_element(name).is_some())
                 && !matches!(

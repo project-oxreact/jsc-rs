@@ -34,7 +34,51 @@ impl Realm {
         self: &Rc<Self>,
         roots: &mut Prototypes,
     ) -> Result<(), ObjError> {
+        let json = self.space.new_object(Some(roots.object))?;
+        self.define_tag(json, "JSON")?;
+        let define = |object, name: &str, value| {
+            self.space.define_own_property(
+                object,
+                &name.into(),
+                &Descriptor::data(Some(value), Some(true), Some(false), Some(true)),
+            )
+        };
+        define(roots.global, "JSON", json)?;
+        for name in ["parse", "stringify"] {
+            let method = self.dynamic_intrinsic(
+                roots.function_prototype,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::Json(name == "stringify")),
+            )?;
+            define(json, name, method)?;
+        }
+        for name in [
+            "encodeURI",
+            "encodeURIComponent",
+            "decodeURI",
+            "decodeURIComponent",
+            "escape",
+            "unescape",
+            "gc",
+            "fullGC",
+            "edenGC",
+            "noInline",
+            "neverInlineFunction",
+            "noDFG",
+            "noFTL",
+        ] {
+            if !self.globals.shell.get() && !name.contains("URI") && !name.ends_with("escape") {
+                continue;
+            }
+            let method = self.dynamic_intrinsic(
+                roots.function_prototype,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::Global(name)),
+            )?;
+            define(roots.global, name, method)?;
+        }
         if self.globals.shell.get() {
+            define(roots.global, "testLoopCount", Value::int32(10_000))?;
             self.install_constructors(roots)?;
             self.install_builtin_methods(roots)?;
             roots.buffers = Some(self.install_buffers(roots)?);
