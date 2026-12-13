@@ -36,6 +36,7 @@ use super::common::{
     count_leading_zeros_i32, count_leading_zeros_i64, count_trailing_zeros_i32,
     count_trailing_zeros_i64, popcount_i32, popcount_i64,
 };
+use super::dominators::Dominators;
 use super::value::{
     BlockId, GraphOrder, HandleId, Kind, Opcode, Origin, Payload, Reg, Type, Value, ValueError,
     ValueId, num_children_for_kind, type_for,
@@ -67,6 +68,9 @@ pub struct Procedure {
     /// Monotonic CFG version counter bumped on every block, terminal, or
     /// edge mutation and on explicit [`Procedure::invalidate_cfg`].
     cfg_epoch: u64,
+    /// Cached dominator tree (`Procedure::m_dominators`), cleared
+    /// automatically on every CFG mutation and by [`Procedure::invalidate_cfg`].
+    dominators: Option<Dominators>,
 }
 
 impl Procedure {
@@ -79,6 +83,7 @@ impl Procedure {
             successors: Vec::new(),
             predecessors: Vec::new(),
             cfg_epoch: 0,
+            dominators: None,
         }
     }
 
@@ -91,7 +96,36 @@ impl Procedure {
     /// `Procedure::invalidateCFG()`: drop cached CFG analyses and advance
     /// the CFG epoch so any prior analysis snapshot is marked stale.
     pub fn invalidate_cfg(&mut self) {
+        self.dominators = None;
         self.cfg_epoch = self.cfg_epoch.wrapping_add(1);
+    }
+
+    /// Whether a cached dominator tree is currently held by this procedure.
+    pub fn has_cached_dominators(&self) -> bool {
+        self.dominators
+            .as_ref()
+            .is_some_and(|dom| !dom.is_stale(self))
+    }
+
+    /// `Procedure::dominators()`: lazily validate the CFG, compute and
+    /// cache the dominator tree if absent or invalidated, and return a
+    /// shared reference to it.
+    pub fn dominators(&mut self) -> Result<&Dominators, ValueError> {
+        let needs_recompute = self
+            .dominators
+            .as_ref()
+            .is_none_or(|dom| dom.is_stale(self));
+        if needs_recompute {
+            let computed = Dominators::compute(self)?;
+            self.dominators = Some(computed);
+        }
+        Ok(self.dominators.as_ref().expect("dominators just computed"))
+    }
+
+    /// Compute a fresh dominator tree without mutating or caching on this
+    /// procedure (mirrors `B3Validate`'s non-perturbing `Dominators(proc)`).
+    pub fn compute_dominators(&self) -> Result<Dominators, ValueError> {
+        Dominators::compute(self)
     }
 
     /// Number of values in the arena.

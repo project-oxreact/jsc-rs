@@ -12,6 +12,8 @@
 //       (Copyright (C) 2015-2023 / 2015 / 2016-2021 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3BasicBlock.{h,cpp}  (Copyright (C) 2015-2023 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3BasicBlockUtils.h    (Copyright (C) 2015-2016 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3CFG.h                (Copyright (C) 2015-2023 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3Dominators.h         (Copyright (C) 2015-2023 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3ArgumentRegValue.h (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3CheckValue.{h,cpp} (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3Effects.h          (Copyright (C) 2015-2017 Apple Inc.)
@@ -21,6 +23,7 @@
 //   Source/JavaScriptCore/runtime/PureNaN.h         (Copyright (C) 2014 Apple Inc.)
 //   Source/JavaScriptCore/runtime/MathCommon.{h,cpp} (Copyright (C) 2015-2023 / 2015-2016 Apple Inc.)
 //   Source/WTF/wtf/GraphOrdering.h             (Copyright (C) 2026 Apple Inc.)
+//   Source/WTF/wtf/Dominators.h                (Copyright (C) 2011-2017 Apple Inc.)
 // The pinned revision renamed B3Int32Value/B3Int64Value to B3Const32Value/B3Const64Value;
 // the same constant-folding operations are ported below. See src/b3/WEBKIT-LICENSES
 // for the complete original notices and terms.
@@ -50,6 +53,7 @@ mod const32;
 mod const64;
 mod const_double;
 mod const_float;
+pub mod dominators;
 mod float_common;
 pub mod procedure;
 pub mod value;
@@ -63,6 +67,7 @@ pub use const_double::ConstDouble;
 pub use const_float::ConstFloat;
 pub use const32::Const32;
 pub use const64::Const64;
+pub use dominators::{Dominators, MAX_NODES_FOR_SEMI_NCA, naive_dominator_sets};
 pub use float_common::{P_NAN, P_NAN_BITS, f_max, f_min, purify_nan, purify_nan_f32};
 pub use procedure::{CheckFold, CheckedFold, Folded, Procedure};
 pub use value::{
