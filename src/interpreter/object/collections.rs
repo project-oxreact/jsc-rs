@@ -96,6 +96,13 @@ const fn constructor_name(kind: CollectionKind) -> &'static str {
     }
 }
 
+fn collection_prototype(roots: prototypes::Prototypes, kind: CollectionKind) -> Value {
+    match kind {
+        CollectionKind::Map => roots.map,
+        CollectionKind::Set => roots.set,
+    }
+}
+
 fn unsupported(site: Site<'_>) -> Error {
     Error::Unsupported {
         offset: site.offset,
@@ -151,12 +158,15 @@ impl Realm {
     }
 
     pub(super) fn create_collection(self: &Rc<Self>, kind: CollectionKind) -> Result<R, Error> {
+        self.create_collection_with_prototype(kind, collection_prototype(self.prototypes()?, kind))
+    }
+
+    fn create_collection_with_prototype(
+        self: &Rc<Self>,
+        kind: CollectionKind,
+        proto: Value,
+    ) -> Result<R, Error> {
         self.collect()?;
-        let roots = self.prototypes()?;
-        let proto = match kind {
-            CollectionKind::Map => roots.map,
-            CollectionKind::Set => roots.set,
-        };
         let id = self
             .space
             .new_collection(Some(proto), kind)
@@ -289,28 +299,38 @@ impl Runtime<'_> {
         Ok(UNDEFINED)
     }
 
-    /// `new Map(iterable)` and `new Set(iterable)`.
-    pub(crate) fn construct_collection(
+    pub(crate) fn collection_call_error(&self, kind: CollectionKind, site: Site<'_>) -> Error {
+        self.throw_type_error(
+            &format!(
+                "calling {} constructor without new is invalid",
+                constructor_name(kind)
+            ),
+            site,
+        )
+    }
+
+    pub(crate) fn allocate_collection(
         &self,
         kind: CollectionKind,
-        args: &[R],
-        construct: bool,
-        site: Site<'_>,
+        target: &R,
+        prototype: &R,
     ) -> Result<R, Error> {
-        if !construct {
-            return Err(self.throw_type_error(
-                &format!(
-                    "calling {} constructor without new is invalid",
-                    constructor_name(kind)
-                ),
-                site,
-            ));
-        }
-        // Non-empty construction must pass through the bytecode loop.
-        if !args.is_empty() {
-            return Err(unsupported(site));
-        }
-        self.realm().create_collection(kind)
+        let realm = self.realm();
+        let proto = match prototype {
+            R::Object(o) if o.is_proxy() => return Err(super::proxy::unsupported()),
+            R::Object(o) => o.identity(),
+            _ => {
+                // GetFunctionRealm follows a proxy target without invoking another trap.
+                let object = target.object()?;
+                let roots = if object.is_proxy() {
+                    realm.constructor_roots(&realm.load(object.live_slots()?.0)?)?
+                } else {
+                    realm.constructor_roots(target)?
+                };
+                collection_prototype(roots, kind)
+            }
+        };
+        realm.create_collection_with_prototype(kind, proto)
     }
 
     /// A `Map` or `Set` method. `args[0]` is the receiver, which the caller

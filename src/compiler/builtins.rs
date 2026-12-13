@@ -230,7 +230,7 @@ pub(super) enum Host {
     },
     TypedArray(ElementType),
     /// `new Map` and `new Set`.
-    CollectionConstructor(CollectionKind),
+    AllocateCollection(CollectionKind),
     CollectionAdder(CollectionKind),
     CollectionSourceLimit,
     RequireMapEntry,
@@ -2420,8 +2420,8 @@ impl Builtin {
             Host::ErrorConstructorValue(kind) => {
                 return runtime.error_constructor_value(kind);
             }
-            Host::CollectionConstructor(kind) => {
-                return runtime.construct_collection(kind, args, self.construct, site);
+            Host::AllocateCollection(kind) => {
+                return runtime.allocate_collection(kind, first, argument(args, 1));
             }
             Host::MapGetOrInsertComputedKey => {
                 let receiver = argument(args, 0);

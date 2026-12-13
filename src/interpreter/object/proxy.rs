@@ -58,7 +58,7 @@ impl ObjectRef {
         self.live_slots().map(drop)
     }
 
-    fn live_slots(&self) -> Result<(Value, Value), Error> {
+    pub(super) fn live_slots(&self) -> Result<(Value, Value), Error> {
         let realm = &self.0.realm;
         match realm.space.live_proxy(self.identity()) {
             Ok(s) => Ok((s.target, s.handler)),

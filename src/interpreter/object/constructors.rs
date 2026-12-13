@@ -104,6 +104,7 @@ impl Runtime<'_> {
             // Derived host constructors allocate their instance using new.target.
             let Some(function) = base.object().ok().filter(|o| {
                 o.is_array_constructor()
+                    || matches!(o.host_constructor(), Some(HostConstructor::Collection(_)))
                     || o.is_promise_constructor()
                     || o.is_boxing_constructor()
                     || o.callback_info().is_some_and(|info| info.constructible)

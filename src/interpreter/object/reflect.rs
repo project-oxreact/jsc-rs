@@ -113,6 +113,10 @@ impl Runtime<'_> {
                     return Err(self.throw_type_error(message, site));
                 }
                 if object.is_array_constructor()
+                    || matches!(
+                        object.host_constructor(),
+                        Some(super::HostConstructor::Collection(_))
+                    )
                     || object.is_promise_constructor()
                     || object.is_boxing_constructor()
                 {
@@ -128,7 +132,6 @@ impl Runtime<'_> {
                             | super::HostConstructor::TypedArray(_)
                             | super::HostConstructor::RegExp
                             | super::HostConstructor::Object
-                            | super::HostConstructor::Collection(_)
                     )
                 ) || object.error_constructor_kind().is_some()
                 {

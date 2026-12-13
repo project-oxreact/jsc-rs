@@ -103,6 +103,8 @@ impl Compiler<'_> {
                         | "Boolean"
                         | "Promise"
                         | "Array"
+                        | "Map"
+                        | "Set"
                 )
             {
                 return Err(Error::Unsupported {

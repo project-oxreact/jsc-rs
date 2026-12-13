@@ -4,6 +4,41 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "class M extends Map{tag=3;set(k,v){print(this.tag);gc();return super.set(k,v+1)}}
+                  class Sub extends M{}let m=new Sub([[1,2],[1,5]]);
+                  print(m.get(1),m.size,m.tag,m instanceof Sub,m instanceof M,m instanceof Map,Object.getPrototypeOf(M)===Map);
+                  class S extends Set{constructor(xs){super(xs);this.target=new.target}add(x){return super.add(x*2)}}
+                  class T extends S{}let t=new T([2,1,2]);print(t.target===T,t instanceof Set,[...t].join())",
+        "undefined\nundefined\n6 1 3 true true true true\ntrue true 4,2",
+    ),
+    (
+        "function F(){}F.prototype=Object.create(Map.prototype);
+                  let m=Reflect.construct(Map,[[[1,2]]],F);
+                  print(m instanceof F,m instanceof Map,m.get(1));
+                  let s=Reflect.construct(Set,[],F);print(s instanceof Map,s instanceof Set,Set.prototype.has.call(s,1));
+                  try{Reflect.construct(Set,[[1]],F)}catch(e){print(e.name)}
+                  let g=createGlobalObject();let G=g.eval('(function G(){})');G.prototype=3;
+                  let a=Reflect.construct(Map,[[[7,8]]],G);print(a instanceof g.Map,a instanceof Map,a.get(7));
+                  class B extends g.Set{}let b=new B([1,2]);gc();print(b instanceof B,b instanceof Set,b instanceof g.Set,b.size)",
+        "true true 2\ntrue false false\nTypeError\ntrue false 8\ntrue false true 2",
+    ),
+    (
+        "function F(){}F.prototype=Object.create(Set.prototype);
+                  let T=new Proxy(F,{get(t,k){print(k);gc();return t[k]}});
+                  let xs={get [Symbol.iterator](){print('iterator');return function(){return [1,2].values()}}};
+                  let s=Reflect.construct(Set,{length:1,get 0(){print('arg');return xs}},T);
+                  print(s instanceof F,s.size);
+                  try{Reflect.construct(Set,[xs],new Proxy(F,{get(){throw 'before'}}))}catch(e){print(e)}",
+        "arg\nprototype\niterator\ntrue 2\nbefore",
+    ),
+    (
+        "function* xs(){try{yield [1,2];yield [2,4];yield [3,6]}finally{print('close')}}
+                  class M extends Map{get set(){print('getter');return function(k,v){print(k,v);Object.defineProperty(this,'set',{value:null});if(k===2)throw 'stop'}}}
+                  class S extends Set{add(v){print(v[0]);throw 'stop'}}
+                  for(let C of [M,S])try{new C(xs())}catch(e){print(e.name||e)}",
+        "getter\n1 2\n2 4\nclose\nstop\n1\nclose\nstop",
+    ),
+    (
         "let M=Map,S=Set;let m=new M([[5,6]]),s=new S([2,2]);gc();
          print(M===globalThis.Map,S===globalThis.Set,M===m.constructor,S===s.constructor,M===Map,S===Set);
          print(m.get(5),s.size,m instanceof Map,s instanceof Set,M instanceof Function,S instanceof Function);

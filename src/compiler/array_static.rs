@@ -25,7 +25,9 @@ fn compile_builtin(method: VmBuiltin) -> Result<Block<Builtin>> {
     compiler.emit("op_enter", &[])?;
     let first = FIRST_ARGUMENT as i32;
     let (value, parameters) = match method {
-        VmBuiltin::Collection(kind) => (compiler.collection_from(kind, first, (0, 0))?, 1),
+        VmBuiltin::Collection(kind) => {
+            (compiler.collection_from(kind, first - 1, first, (0, 0))?, 1)
+        }
         VmBuiltin::Array(method) => match method {
             ArrayBuiltin::Slice => (
                 compiler.borrowed_slice(&[first - 1, first, first + 1], (0, 0))?,

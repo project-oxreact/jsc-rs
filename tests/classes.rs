@@ -1299,10 +1299,6 @@ fn unsupported_class_features() {
     }
     for (source, expected) in [
         (
-            "class C extends Map {}",
-            "class heritage from a native constructor",
-        ),
-        (
             "class C extends Error {}",
             "class heritage from a native constructor",
         ),

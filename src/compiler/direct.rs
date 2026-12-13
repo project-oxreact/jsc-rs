@@ -547,16 +547,19 @@ impl Compiler<'_> {
     pub(super) fn collection_from(
         &mut self,
         kind: crate::objects::CollectionKind,
+        new_target: i32,
         source: i32,
         call: (usize, usize),
     ) -> Result<i32> {
         use crate::objects::CollectionKind;
         let source = self.snapshot(source)?;
+        // GetPrototypeFromConstructor may run a trap before the adder lookup.
+        let prototype = self.iterator_member(new_target, "prototype")?;
         let result = self.emit_call(
-            Callee::Host(Host::CollectionConstructor(kind)),
-            &[],
+            Callee::Host(Host::AllocateCollection(kind)),
+            &[new_target, prototype],
             call,
-            true,
+            false,
         )?;
         let step = self.out.new_label();
         let done = self.out.new_label();

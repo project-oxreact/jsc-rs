@@ -1450,7 +1450,7 @@ fn execute_script_inner<B: ScriptHost>(
                                 runtime.object_method(method, &args, site)
                             }
                             HostConstructor::Collection(kind) => {
-                                runtime.construct_collection(kind, &args, construct, site)
+                                Err(runtime.collection_call_error(kind, site))
                             }
                             HostConstructor::CreateGlobalObject if !construct => {
                                 realm.create_global(&mut budget, offset)
