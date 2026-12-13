@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Leaf B3 block emitter for the Linux System V x86-64 context ABI.
 //! This module sits inside baseline so raw mappings and executable bytes
-//! never cross the sealed platform boundary. No backward jumps, calls, stack
-//! adjustments or data-dependent addresses are emitted. All loads and
+//! never cross the sealed platform boundary. Every cycle consumes
+//! a bounded counter. No calls, stack adjustments or data-dependent addresses are emitted. All loads and
 //! stores are fixed offsets into length-checked word slices.
 
 use super::platform::{
-    CTX_ARGS_PTR_OFFSET, CTX_LOCALS_PTR_OFFSET, ExecutableBuffer, NativeFrameContext, VerifiedCode,
+    CTX_ARGS_PTR_OFFSET, CTX_BUDGET_OFFSET, CTX_LOCALS_PTR_OFFSET, ExecutableBuffer,
+    NativeFrameContext, VerifiedCode,
 };
 use super::x86_64::{Gpr, Gpr::*, X86_64Encoder};
 use crate::wasm_exec::Trap;
 use std::cell::Cell;
+#[path = "region.rs"]
+mod region;
+pub(crate) use region::Region;
 // A value can live in a volatile register through its final use. Outputs
 // are always stored as well so an exit needs no live machine registers.
 #[derive(Clone, Copy, Default)]
@@ -53,8 +57,7 @@ fn locations(proc: &Procedure, ids: &[ValueId], outputs: &[ValueId]) -> Option<V
     Some(locations)
 }
 
-// Only local forward transfers are permitted. Both failure paths
-// return before the CPU can execute an exceptional idiv.
+// Both failure paths return before the CPU can execute an exceptional idiv.
 fn checked_div(enc: &mut X86_64Encoder, pc: u32) -> Option<()> {
     // The low two bits distinguish the exit from a boolean decision.
     let origin = i32::try_from(pc.checked_mul(4)?).ok()?;
@@ -78,7 +81,47 @@ fn checked_div(enc: &mut X86_64Encoder, pc: u32) -> Option<()> {
 
 use crate::b3::{BlockId, Opcode::*, Procedure, Type, ValueId};
 
+// The outer dispatcher handles the next transfer when the allowance
+// expires. A zero budget still permits the current, already charged body.
+const MAX_REPEATS: u64 = 63;
+
+fn repeat_edge(
+    enc: &mut X86_64Encoder,
+    header: usize,
+    start: u32,
+    slots: usize,
+    outputs: &[ValueId],
+) -> Option<()> {
+    // RAX holds the ordinary branch decision. Both early returns preserve
+    // it, so a zero allowance never suppresses a required fuel trap.
+    enc.testl_rr(Rax, Rax);
+    let done = enc.je_rel32();
+    enc.movq_mr(CTX_BUDGET_OFFSET, Rdi, Rcx);
+    enc.testq_rr(Rcx, Rcx);
+    let yield_to_vm = enc.je_rel32();
+    enc.decq_r(Rcx);
+    enc.movq_rm(Rcx, CTX_BUDGET_OFFSET, Rdi);
+    // SSA outputs and the next input frame occupy disjoint scratch ranges.
+    // Parallel copies also cover swaps and duplicated operands.
+    for (dst, value) in outputs.iter().enumerate() {
+        let src = value.index().checked_sub(start)? as usize;
+        if src >= slots {
+            return None;
+        }
+        enc.movq_mr((src * 8) as i32, R9, Rax);
+        enc.movq_rm(Rax, ((slots + dst) * 8) as i32, R9);
+    }
+    enc.movq_rr(R9, R8);
+    enc.addq_ir((slots * 8) as i32, R8);
+    let jump = enc.jmp_rel32();
+    enc.patch_rel32(jump, header).ok()?;
+    enc.patch_rel32(done, enc.len()).ok()?;
+    enc.patch_rel32(yield_to_vm, enc.len()).ok()?;
+    Some(())
+}
+
 pub(crate) struct Leaf {
+    pub(crate) repeats: Cell<u64>,
     buffer: ExecutableBuffer,
     inputs: usize,
     words: usize,
@@ -88,8 +131,16 @@ pub(crate) struct Leaf {
     branch: bool,
     word: Option<WordAccess>,
     pub(crate) memory_entries: Cell<u64>,
+    pub(crate) narrow_entries: Cell<u64>,
     pub(crate) relocations: Cell<u64>,
     pub(crate) entries: std::cell::Cell<u64>,
+}
+
+struct Body {
+    enc: X86_64Encoder,
+    slots: usize,
+    reuses: usize,
+    branch: bool,
 }
 
 impl Leaf {
@@ -99,17 +150,64 @@ impl Leaf {
         inputs: usize,
         outputs: &[ValueId],
         exit: crate::wasm_exec::compile::Op,
+        self_edge: bool,
     ) -> Option<Self> {
         let ids = proc.get_block_values(block)?;
         if ids.len() < 2 || ids.len() > 512 {
             return None;
         }
-        let places = locations(proc, ids, outputs)?;
-        let mut reuses = 0;
+        let Body {
+            enc: body,
+            slots: slot,
+            reuses,
+            branch,
+        } = Self::body(proc, ids, inputs, outputs)?;
         let start = ids.first()?.index();
         let mut enc = X86_64Encoder::new();
         enc.movq_mr(CTX_ARGS_PTR_OFFSET, Rdi, R8);
         enc.movq_mr(CTX_LOCALS_PTR_OFFSET, Rdi, R9);
+        let header = enc.len();
+        enc.append_raw_verified_fast_path(body.bytes());
+        // Trapping arithmetic must return at its own origin. Restrict
+        // repetition to infallible straight-line bodies with no effects.
+        let repeat = self_edge
+            && outputs.len() == inputs
+            && !ids.iter().any(|&id| {
+                let v = proc.value(id);
+                v.opcode() == Div && v.ty().is_int()
+            });
+        if repeat && branch {
+            repeat_edge(&mut enc, header, start, slot, outputs)?;
+        }
+        enc.ret();
+        let word = WordAccess::emit(&mut enc, exit);
+        let mut entries = vec![0];
+        if let Some(w) = &word {
+            entries.push(w.entry);
+        }
+        let code = VerifiedCode::from_compiler(enc.into_bytes(), entries);
+        Some(Self {
+            buffer: ExecutableBuffer::map(&code).ok()?,
+            inputs,
+            words: slot + if repeat { inputs } else { 0 },
+            repeats: Cell::new(0),
+            branch,
+            reuses,
+            word,
+            memory_entries: Cell::new(0),
+            narrow_entries: Cell::new(0),
+            relocations: Cell::new(0),
+            branches: Cell::new(0),
+            traps: Cell::new(0),
+            entries: std::cell::Cell::new(0),
+        })
+    }
+
+    fn body(proc: &Procedure, ids: &[ValueId], inputs: usize, outputs: &[ValueId]) -> Option<Body> {
+        let places = locations(proc, ids, outputs)?;
+        let mut reuses = 0;
+        let start = ids.first()?.index();
+        let mut enc = X86_64Encoder::new();
         for (slot, &id) in ids.iter().enumerate() {
             let v = proc.get_value(id)?;
             let mut load = |enc: &mut X86_64Encoder, index: usize, dst: Gpr| -> Option<()> {
@@ -166,6 +264,54 @@ impl Leaf {
                     enc.setcc_r(condition, Rax);
                     enc.movzbl_rr(Rax, Rax);
                 }
+                IToD | IToF | DoubleToFloat | FloatToDouble => {
+                    use super::x86_64::Xmm::Xmm0;
+                    load(&mut enc, 0, Rax)?;
+                    let input = proc.get_value(v.child(0))?.ty();
+                    // Fixed SSE2 register forms. Use a direct conversion
+                    // from i64 to f32 to avoid an intermediate rounding.
+                    match (v.opcode(), input) {
+                        (IToD, Type::Int32) => enc.cvtsi2sd_rr(Rax, Xmm0),
+                        (IToD, Type::Int64) => {
+                            enc.append_raw_verified_fast_path(&[0xf2, 0x48, 0x0f, 0x2a, 0xc0])
+                        }
+                        (IToF, Type::Int32) => {
+                            enc.append_raw_verified_fast_path(&[0xf3, 0x0f, 0x2a, 0xc0])
+                        }
+                        (IToF, Type::Int64) => {
+                            enc.append_raw_verified_fast_path(&[0xf3, 0x48, 0x0f, 0x2a, 0xc0])
+                        }
+                        (DoubleToFloat, Type::Double) => {
+                            enc.movq_gpr_xmm(Rax, Xmm0);
+                            enc.append_raw_verified_fast_path(&[0xf2, 0x0f, 0x5a, 0xc0]);
+                        }
+                        (FloatToDouble, Type::Float) => {
+                            enc.movq_gpr_xmm(Rax, Xmm0);
+                            enc.append_raw_verified_fast_path(&[0xf3, 0x0f, 0x5a, 0xc0]);
+                        }
+                        _ => return None,
+                    }
+                    enc.movq_xmm_gpr(Xmm0, Rax);
+                    if v.ty() == Type::Float {
+                        enc.movl_rr(Rax, Rax);
+                    }
+                }
+                Abs | Neg => {
+                    load(&mut enc, 0, Rax)?;
+                    match (v.ty(), v.opcode()) {
+                        (Type::Float, Abs) => enc.andl_ir(i32::MAX, Rax),
+                        (Type::Float, Neg) => enc.xorl_ir(i32::MIN, Rax),
+                        (Type::Double, Abs) => {
+                            enc.movq_i64r(i64::MAX as u64, Rcx);
+                            enc.append_raw_verified_fast_path(&[0x48, 0x21, 0xc8]); // and rax, rcx
+                        }
+                        (Type::Double, Neg) => {
+                            enc.movq_i64r(1 << 63, Rcx);
+                            enc.xorq_rr(Rcx, Rax);
+                        }
+                        _ => return None,
+                    }
+                }
                 Select => {
                     load(&mut enc, 0, Rax)?;
                     enc.testl_rr(Rax, Rax);
@@ -180,6 +326,27 @@ impl Leaf {
                     load(&mut enc, 0, Rax)?;
                     load(&mut enc, 1, Rcx)?;
                     match (v.ty(), v.opcode()) {
+                        (Type::Float, op @ (Add | Sub | Mul | Div)) => {
+                            use super::x86_64::Xmm::{Xmm0, Xmm1};
+                            enc.movq_gpr_xmm(Rax, Xmm0);
+                            enc.movq_gpr_xmm(Rcx, Xmm1);
+                            // addss/subss/mulss/divss xmm0, xmm1.
+                            enc.append_raw_verified_fast_path(match op {
+                                Add => &[0xf3, 0x0f, 0x58, 0xc1],
+                                Sub => &[0xf3, 0x0f, 0x5c, 0xc1],
+                                Mul => &[0xf3, 0x0f, 0x59, 0xc1],
+                                Div => &[0xf3, 0x0f, 0x5e, 0xc1],
+                                _ => return None,
+                            });
+                            enc.movq_xmm_gpr(Xmm0, Rax);
+                            enc.movl_rr(Rax, Rax);
+                        }
+                        (Type::Int64, Mul) => {
+                            enc.append_raw_verified_fast_path(&[0x48, 0x0f, 0xaf, 0xc1])
+                        } // imul rax, rcx
+                        (Type::Int64, BitAnd) => {
+                            enc.append_raw_verified_fast_path(&[0x48, 0x21, 0xc8])
+                        }
                         (Type::Double, op @ (Add | Sub | Mul | Div)) => {
                             use super::x86_64::Xmm::{Xmm0, Xmm1};
                             enc.movq_gpr_xmm(Rax, Xmm0);
@@ -220,25 +387,11 @@ impl Leaf {
                     } else {
                         enc.movl_i32r(0, Rax);
                     }
-                    enc.ret();
-                    let word = WordAccess::emit(&mut enc, exit);
-                    let mut entries = vec![0];
-                    if let Some(w) = &word {
-                        entries.push(w.entry);
-                    }
-                    let code = VerifiedCode::from_compiler(enc.into_bytes(), entries);
-                    return Some(Self {
-                        buffer: ExecutableBuffer::map(&code).ok()?,
-                        inputs,
-                        words: slot,
-                        branch,
+                    return Some(Body {
+                        enc,
+                        slots: slot,
                         reuses,
-                        word,
-                        memory_entries: Cell::new(0),
-                        relocations: Cell::new(0),
-                        branches: Cell::new(0),
-                        traps: Cell::new(0),
-                        entries: std::cell::Cell::new(0),
+                        branch,
                     });
                 }
                 _ => return None,
@@ -259,6 +412,7 @@ impl Leaf {
         args: &[u64],
         words: &mut Vec<u64>,
         site: &mut usize,
+        fuel: &mut u64,
     ) -> Result<Option<bool>, Trap> {
         if args.len() != self.inputs {
             return Err(Trap::Inconsistent);
@@ -266,6 +420,7 @@ impl Leaf {
         // The emitter verifies that every scratch read follows a write
         // in this same leaf. No value from another block is observed.
         words.resize(self.words, 0);
+        let allowance = (*fuel).min(MAX_REPEATS);
         let mut frame = NativeFrameContext {
             locals_ptr: words.as_mut_ptr(),
             locals_len: words.len(),
@@ -273,7 +428,7 @@ impl Leaf {
             args_len: args.len(),
             constants_ptr: std::ptr::null(),
             constants_len: 0,
-            remaining_budget: 0,
+            remaining_budget: allowance,
             exit_kind: 0,
             exit_pc: 0,
             exit_reason: 0,
@@ -284,9 +439,15 @@ impl Leaf {
             .call(0, &mut frame)
             .map_err(|_| Trap::Inconsistent)?;
         self.entries.set(self.entries.get().saturating_add(1));
+        let repeats = allowance
+            .checked_sub(frame.remaining_budget)
+            .ok_or(Trap::Inconsistent)?;
+        *fuel -= repeats;
+        self.repeats.set(self.repeats.get().saturating_add(repeats));
         match status {
             0 | 1 if self.branch => {
-                self.branches.set(self.branches.get().saturating_add(1));
+                self.branches
+                    .set(self.branches.get().saturating_add(1 + repeats));
                 Ok(Some(status == 1))
             }
             0 => Ok(None),
@@ -314,18 +475,36 @@ impl Leaf {
 struct WordAccess {
     entry: usize,
     store: bool,
+    width: usize,
     generation: Cell<Option<u64>>,
 }
 impl WordAccess {
     fn emit(enc: &mut X86_64Encoder, exit: crate::wasm_exec::compile::Op) -> Option<Self> {
         use crate::wasm_exec::compile::Op;
-        let store = match exit {
-            Op::Load {
-                op: 0x29 | 0x2b, ..
-            } => false,
-            Op::Store {
-                op: 0x37 | 0x39, ..
-            } => true,
+        // Closed set of fixed forms missing from the shared encoder.
+        // All memory operands are [r9+0], with AL/AX/EAX/RAX as the
+        // only source or destination. The opcode selects a template,
+        // never a register, displacement or literal byte of machine code.
+        let (store, width, encoding): (bool, usize, &[u8]) = match exit {
+            Op::Load { op, .. } => match op {
+                0x29 | 0x2b => (false, 8, &[]),
+                0x28 | 0x2a | 0x35 => (false, 4, &[0x41, 0x8b, 0x01]), // mov eax
+                0x2c => (false, 1, &[0x41, 0x0f, 0xbe, 0x01]),         // movsx eax, byte
+                0x2d | 0x31 => (false, 1, &[0x41, 0x0f, 0xb6, 0x01]),  // movzx eax, byte
+                0x2e => (false, 2, &[0x41, 0x0f, 0xbf, 0x01]),         // movsx eax, word
+                0x2f | 0x33 => (false, 2, &[0x41, 0x0f, 0xb7, 0x01]),  // movzx eax, word
+                0x30 => (false, 1, &[0x49, 0x0f, 0xbe, 0x01]),         // movsx rax, byte
+                0x32 => (false, 2, &[0x49, 0x0f, 0xbf, 0x01]),         // movsx rax, word
+                0x34 => (false, 4, &[0x49, 0x63, 0x01]),               // movsxd rax, dword
+                _ => return None,
+            },
+            Op::Store { op, .. } => match op {
+                0x37 | 0x39 => (true, 8, &[]),
+                0x36 | 0x38 | 0x3e => (true, 4, &[0x41, 0x89, 0x01]), // mov dword, eax
+                0x3a | 0x3c => (true, 1, &[0x41, 0x88, 0x01]),        // mov byte, al
+                0x3b | 0x3d => (true, 2, &[0x66, 0x41, 0x89, 0x01]),  // mov word, ax
+                _ => return None,
+            },
             _ => return None,
         };
         let entry = enc.len();
@@ -333,6 +512,10 @@ impl WordAccess {
         if store {
             enc.movq_mr(CTX_ARGS_PTR_OFFSET, Rdi, R8);
             enc.movq_mr(0, R8, Rax);
+        }
+        if width < 8 {
+            enc.append_raw_verified_fast_path(encoding);
+        } else if store {
             enc.movq_rm(Rax, 0, R9);
         } else {
             enc.movq_mr(0, R9, Rax);
@@ -341,13 +524,14 @@ impl WordAccess {
         Some(Self {
             entry,
             store,
+            width,
             generation: Cell::new(None),
         })
     }
 }
 impl Leaf {
-    pub(crate) fn has_word_access(&self) -> bool {
-        self.word.is_some()
+    pub(crate) fn access_width(&self) -> Option<usize> {
+        self.word.as_ref().map(|word| word.width)
     }
 
     pub(crate) fn access(
@@ -389,6 +573,10 @@ impl Leaf {
             .buffer
             .call(word.entry, &mut frame)
             .map_err(|_| Trap::Inconsistent)?;
+        if word.width < 8 {
+            self.narrow_entries
+                .set(self.narrow_entries.get().saturating_add(1));
+        }
         self.memory_entries
             .set(self.memory_entries.get().saturating_add(1));
         Ok(Some(bits))

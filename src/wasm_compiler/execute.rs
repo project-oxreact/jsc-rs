@@ -16,9 +16,15 @@ impl Plan {
         stack: &mut Vec<u64>,
         scratch: &mut super::Scratch,
         site: &mut usize,
+        _fuel: &mut u64,
     ) -> Result<(usize, Op), Trap> {
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        if let Some(region) = &self.region
+            && region.covers(pc)
+        {
+            return region.execute(pc, base, stack, &mut scratch.words, site, _fuel);
+        }
         let block = self.blocks.get(&pc).ok_or(Trap::Inconsistent)?;
-        let mut exit = block.exit;
         if stack.len().checked_sub(base) != Some(block.inputs) {
             return Err(Trap::Inconsistent);
         }
@@ -26,7 +32,7 @@ impl Plan {
         let start = ids[0].index();
         #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
         let decision = if let Some(leaf) = self.native.get(&pc) {
-            leaf.execute(&stack[base..], &mut scratch.words, site)?
+            leaf.execute(&stack[base..], &mut scratch.words, site, _fuel)?
         } else {
             self.evaluate(ids, &stack[base..], scratch, site)?;
             None
@@ -38,30 +44,30 @@ impl Plan {
         };
         let words = &scratch.words;
         let terminal = self.proc.value(*ids.last().ok_or(Trap::Inconsistent)?);
-        if terminal.opcode() == Branch {
-            let taken = decision
-                .unwrap_or_else(|| words[(terminal.child(0).index() - start) as usize] != 0);
-            exit = match (exit, taken) {
-                (Op::BrIf(b), true) => Op::Br(b),
-                (Op::BrIf(_), false) if block.switch_miss.is_some() => {
-                    block.switch_miss.ok_or(Trap::Inconsistent)?
-                }
-                (Op::IfFalse(t), false) => Op::Jump(t),
-                (Op::BrIf(_) | Op::IfFalse(_), _) => Op::Jump(block.next as u32),
-                _ => return Err(Trap::Inconsistent),
-            };
-        }
         stack.truncate(base);
+        if let Some(edges) = &block.transfers {
+            let edge = match &edges.no {
+                Some(no)
+                    if !decision.unwrap_or_else(|| {
+                        words[(terminal.child(0).index() - start) as usize] != 0
+                    }) =>
+                {
+                    no
+                }
+                _ => &edges.yes,
+            };
+            stack.extend(edge.sources.iter().map(|&i| words[i]));
+            // The shared branch still charges the original PC. Its
+            // validated height now describes an already normalized stack.
+            return Ok((block.next, edge.action));
+        }
         stack.extend(
             block
                 .outputs
                 .iter()
                 .map(|id| words[(id.index() - start) as usize]),
         );
-        if block.switch_miss.is_some() && matches!(exit, Op::Br(_)) {
-            stack.pop().ok_or(Trap::Inconsistent)?;
-        }
-        Ok((block.next, exit))
+        Ok((block.next, block.exit))
     }
 
     fn evaluate(

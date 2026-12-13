@@ -185,6 +185,33 @@ fn the_budget_bounds_a_callee_through_importers() {
 }
 
 const SCRIPT: &[(&str, &[&str])] = &[
+    // Typed loop OSR with a surviving externref, reentry, collection, and
+    // an abrupt import followed by a fresh call to the same instance.
+    (
+        "var b=mod(typesec([[[I32],[I32]],[[111,I32],[111,I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([1]),exports([exp('run',0,1)]),code([body([32,0,208,111,33,0,65,0,3,0,32,1,65,1,113,4,I32,65,1,5,65,3,11,106,32,1,65,1,107,34,1,13,0,11,16,0,65,2,106])]));\
+         var n=0,token={},fail=false;var q=c(b,function(x){n++;gc();if(fail)throw token;if(n===1){var a=q.run(token,11);print(a[0]===token,a[1])}return x});var a=q.run({v:7},10);print(a[0].v,a[1],n);fail=true;try{q.run(null,10)}catch(e){print(e===token,n)}fail=false;print(q.run(null,12)[1],n);",
+        &["true 23", "7 22 2", "true 3", "26 4"],
+    ),
+    (
+        r#"var b=mod(typesec([[[I32],[I32]]]),funcs([0,0,0]),exports([exp('branch',0,0),exp('nested',0,1),exp('sw',0,2)]),code([
+body([2,I32,65,0,3,0,32,0,65,1,113,4,I32,65,1,5,65,3,11,106,32,0,65,3,70,13,1,32,0,65,1,107,34,0,13,0,11,11]),
+body([3,64,65,6,33,1,3,64,32,2,32,0,32,1,106,106,33,2,32,1,65,1,107,34,1,13,0,11,32,0,65,1,107,34,0,13,0,11,32,2],[1,2,I32]),
+body([3,64,2,I32,2,I32,2,I32,32,1,32,0,65,3,113,14,2,0,1,2,11,65,1,106,11,65,2,106,11,65,1,106,33,1,32,0,65,1,107,34,0,13,0,11,32,1],[1,1,I32])]));
+var q=inst(b).exports;print(q.branch(32),q.nested(8),q.sw(32),q.nested(12));"#,
+        &["60 384 72 720"],
+    ),
+    (
+        r#"var b=mod(typesec([[[I32],[I32]],[[I32,I32],[I32,I32]]]),funcs([0,1,0,0]),exports([exp('choose',0,2),exp('trap',0,3)]),code([
+body([32,1,32,0,106,34,2,32,2,106],[1,2,I32]),body([32,1,32,0]),
+body([32,0,65,1,113,4,I32,32,0,16,0,5,32,0,65,11,16,1,107,11,65,1,106]),
+body([3,64,65,12,32,0,65,2,107,109,26,32,0,65,1,113,4,64,65,1,26,11,32,0,65,1,107,34,0,13,0,11,32,0])]));
+var q=inst(b).exports,s=0;for(var j=1;j<=24;j++)s+=q.choose(j);print(s);for(var j=0;j<3;j++)try{q.trap(6)}catch(e){print(e.name)}print(q.trap(1));"#,
+        &["288", "RuntimeError", "RuntimeError", "RuntimeError", "0"],
+    ),
+    (
+        "var b=mod(typesec([[[I32],[I32]],[[I32],[F64]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0,0,0,1]),sec(5,vec([lim(1,1)])),exports([exp('count',0,2),exp('run',0,3),exp('mix',0,4)]),code([body([32,0,65,3,106]),body([3,64,32,1,16,1,33,1,32,0,65,1,107,34,0,13,0,11,32,1],[1,1,I32]),body([32,0,16,2,16,0]),body([65,0,32,0,58,0,1,65,0,44,0,1,178,67,0,0,0,64,148,187])]));var n=0;var q=c(b,function(x){if(++n===9){gc();print(q.count(11));gc()}return x+1});for(var j=0;j<10;j++){var result=q.run(16);var value=q.mix(255)}print(result,n,value)",
+        &["33", "49 10 -2"],
+    ),
     (
         "var b=mod(typesec([[[],[]],[[I32],[I64]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([1]),sec(5,vec([lim(1,2)])),exports([exp('read',0,1),exp('mem',2,0)]),code([body([32,0,16,0,41,0,0])]));var n=0;var q=c(b,function(){if(++n===9){var old=q.mem.buffer;q.mem.grow(1);new Uint8Array(q.mem.buffer)[65537]=29;gc();print(old.byteLength)}});for(var j=0;j<8;j++)q.read(0);print(q.read(65537).toString(),q.read(65537).toString());try{q.read(-1)}catch(e){print(e.name)}",
         &["0", "29 29", "RuntimeError"],

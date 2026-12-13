@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Construct reachable blocks with a worklist. Each incoming edge must
 //! supply exactly the same typed slot layout, including loop backedges.
-//! The runtime's parallel slide implements the edge copies for br/br_if.
+//! Each outgoing transfer records a typed parallel copy for its chosen edge.
 
 use super::*;
 use crate::wasm_exec::compile::Branch;
@@ -85,6 +85,21 @@ pub(super) fn graph(
             }
             let op = *f.code.get(pc)?;
             pc += 1;
+            #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+            if let Some((call, callee)) = ctx.inline
+                && call == pc - 1
+            {
+                hot::direct::splice(&mut proc, &mut frame, callee, at, &mut refs)?;
+                // The following call needs its own generation, depth and
+                // fuel checks. Its original block starts at this exact PC.
+                if matches!(
+                    f.code.get(pc),
+                    Some(Op::Call { .. } | Op::CallIndirect { .. })
+                ) {
+                    break (Op::Jump(pc as u32), at);
+                }
+                continue;
+            }
             if matches!(
                 op,
                 Op::Return
@@ -124,6 +139,7 @@ pub(super) fn graph(
                 }
             })
             .collect();
+        let outgoing = layout.clone();
         match exit {
             Op::Return => {
                 if layout.len() != slots + f.results as usize {
@@ -267,23 +283,28 @@ pub(super) fn graph(
         for i in first..proc.len() {
             proc.append_to_block(id, proc.value_id(i as u32)).ok()?;
         }
-        blocks.insert(
-            start,
-            Block {
-                id,
-                inputs: input.len(),
-                outputs: frame,
-                next: pc,
-                switch_miss,
-                exit,
-            },
-        );
+        let mut block = Block {
+            id,
+            inputs: input.len(),
+            outputs: frame,
+            next: pc,
+            switch_miss,
+            exit,
+            transfers: None,
+        };
+        block.transfers =
+            transfer::Transfers::build(&block, slots, &outgoing, &entries.layouts, &proc)?;
+        blocks.insert(start, block);
     }
     proc.recompute_predecessors();
     for id in proc.blocks() {
         proc.validate_block(id).ok()?;
     }
     Some(Plan {
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        region: None,
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        direct: hot::direct::Site::find(&blocks),
         #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
         native: BTreeMap::new(),
         proc,

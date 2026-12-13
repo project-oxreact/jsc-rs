@@ -3,6 +3,9 @@
 //! Frames keep only a generation number. Invalidation drops the mapping
 //! immediately and cannot leave an executable address in a suspension.
 
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[path = "direct.rs"]
+pub(super) mod direct;
 use super::*;
 use std::rc::Rc;
 
@@ -92,6 +95,13 @@ impl Hot {
         self.update(|p| p.heat = 0);
     }
 
+    pub(crate) fn repeated(&self, count: u64) {
+        self.update(|p| {
+            p.backedges = p.backedges.saturating_add(count);
+            p.native_backedges = p.native_backedges.saturating_add(count);
+        });
+    }
+
     pub(crate) fn handoff(&self, vm: bool) {
         self.update(|p| {
             p.host_exits = p.host_exits.saturating_add(1);
@@ -113,6 +123,8 @@ impl Hot {
         let ctx = Context {
             types: &pool.types,
             functions: &pool.functions,
+            #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+            inline: None,
         };
         let plan = lower(f, &ctx)?;
         pool.nodes

@@ -496,18 +496,17 @@ impl State {
         leaf: &crate::baseline::wasm_native::Leaf,
         op: Op,
     ) -> Result<bool, Trap> {
-        if self.memory.is_shared() || !leaf.has_word_access() {
+        if self.memory.is_shared() {
             return Ok(false);
         }
+        let Some(width) = leaf.access_width() else {
+            return Ok(false);
+        };
         let (offset, value) = match op {
-            Op::Load {
-                op: 0x29 | 0x2b,
-                offset,
-            } => (offset, None),
-            Op::Store {
-                op: 0x37 | 0x39,
-                offset,
-            } => (offset, Some(*self.stack.last().ok_or(Trap::Inconsistent)?)),
+            Op::Load { offset, .. } => (offset, None),
+            Op::Store { offset, .. } => {
+                (offset, Some(*self.stack.last().ok_or(Trap::Inconsistent)?))
+            }
             _ => return Err(Trap::Inconsistent),
         };
         let index = self
@@ -517,11 +516,13 @@ impl State {
             .ok_or(Trap::Inconsistent)?;
         let base = self.stack[index] as u32;
         let mut data = self.memory.lock()?;
-        let range = Self::access(data.bytes.len(), base, offset, 8)?;
+        let range = Self::access(data.bytes.len(), base, offset, width)?;
         let generation = data.generation;
-        let window = (&mut data.bytes[range])
-            .try_into()
-            .map_err(|_| Trap::Inconsistent)?;
+        // Keep the sealed ABI's one full word borrow. At a valid narrow
+        // address in the last seven bytes the runtime does the access.
+        let Some(window) = data.bytes[range.start..].first_chunk_mut::<8>() else {
+            return Ok(false);
+        };
         let Some(result) = leaf.access(window, generation, value)? else {
             return Ok(false);
         };
@@ -995,8 +996,66 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
             // No replay. A compiled block publishes its frame before the
             // shared runtime performs the terminal operation exactly once.
             native = plan.is_native(pc);
-            let (next, op) =
-                plan.execute(pc, base, &mut state.stack, &mut scratch, &mut state.site)?;
+            let fuel = state.fuel;
+            #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+            let specialized = if fuel > 0 && state.frames.len() + 1 < state.max_depth {
+                plan.direct(
+                    pc,
+                    funcs,
+                    func,
+                    imported,
+                    state
+                        .max_slots
+                        .checked_sub(base)
+                        .ok_or(Trap::Inconsistent)?,
+                )
+                .map(|guard| {
+                    guard.run(
+                        pc,
+                        base,
+                        &mut state.stack,
+                        &mut scratch,
+                        &mut state.site,
+                        &mut state.fuel,
+                    )
+                })
+                .transpose()?
+            } else {
+                None
+            };
+            #[cfg(not(all(
+                feature = "baseline-jit",
+                target_os = "linux",
+                target_arch = "x86_64"
+            )))]
+            let specialized: Option<(usize, Op, u64)> = None;
+            let (next, op, repeats) = if let Some(result) = specialized {
+                native = true;
+                result
+            } else {
+                let (next, op) = plan
+                    .execute(
+                        pc,
+                        base,
+                        &mut state.stack,
+                        &mut scratch,
+                        &mut state.site,
+                        &mut state.fuel,
+                    )
+                    .inspect_err(|_| {
+                        if state.fuel < fuel
+                            && let Some(h) = &func.hot
+                        {
+                            h.repeated(fuel - state.fuel);
+                        }
+                    })?;
+                (next, op, fuel - state.fuel)
+            };
+            if repeats != 0
+                && let Some(h) = &func.hot
+            {
+                h.repeated(repeats);
+            }
             state.site = next.saturating_sub(1);
             #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
             if matches!(op, Op::Load { .. } | Op::Store { .. })

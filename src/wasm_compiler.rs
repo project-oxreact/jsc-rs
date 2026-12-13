@@ -22,6 +22,7 @@ pub(crate) struct Scratch {
 
 mod flow;
 mod scalar;
+pub(crate) mod transfer;
 use std::collections::BTreeMap;
 
 use crate::b3::{BlockId, GPR_COUNT, Origin, Procedure, Type, ValueId};
@@ -46,17 +47,48 @@ pub struct Report {
     pub nodes: usize,
     pub native_blocks: usize,
     pub native_bytes: usize,
+    /// Calls into mapped block entry points.
     pub native_entries: u64,
+    /// Sealed mappings spanning multiple Wasm blocks, and invocations thereof.
+    pub regions: usize,
+    pub region_entries: u64,
+    /// Transfers from a region to a separately dispatched block.
+    pub region_handoffs: u64,
+    /// Additional loop transfers executed without returning to Rust.
+    pub batched_backedges: u64,
     pub native_branches: u64,
     pub native_traps: u64,
+    pub direct_sites: usize,
+    pub direct_calls: u64,
+    pub direct_misses: u64,
     /// Separate sealed word-access stubs, in addition to native SSA blocks.
     pub native_memory_entries: u64,
+    pub native_narrow_entries: u64,
     pub relocation_exits: u64,
     pub register_reuses: usize,
     pub ir_entries: u64,
     pub safepoints: usize,
 }
 
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+impl Report {
+    fn leaf(&mut self, leaf: &crate::baseline::wasm_native::Leaf) {
+        self.native_blocks += 1;
+        self.batched_backedges = self.batched_backedges.saturating_add(leaf.repeats.get());
+        self.native_branches = self.native_branches.saturating_add(leaf.branches.get());
+        self.native_traps = self.native_traps.saturating_add(leaf.traps.get());
+        self.register_reuses += leaf.reuses;
+        self.native_memory_entries = self
+            .native_memory_entries
+            .saturating_add(leaf.memory_entries.get());
+        self.native_narrow_entries = self
+            .native_narrow_entries
+            .saturating_add(leaf.narrow_entries.get());
+        self.relocation_exits = self.relocation_exits.saturating_add(leaf.relocations.get());
+        self.native_bytes += leaf.bytes();
+        self.native_entries = self.native_entries.saturating_add(leaf.entries.get());
+    }
+}
 pub(crate) fn report(funcs: &[Func]) -> Report {
     let mut out = Report::default();
     for f in funcs {
@@ -66,16 +98,15 @@ pub(crate) fn report(funcs: &[Func]) -> Report {
             out.nodes += plan.proc.len();
             #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
             for leaf in plan.native.values() {
-                out.native_blocks += 1;
-                out.native_branches = out.native_branches.saturating_add(leaf.branches.get());
-                out.native_traps = out.native_traps.saturating_add(leaf.traps.get());
-                out.register_reuses += leaf.reuses;
-                out.native_memory_entries = out
-                    .native_memory_entries
-                    .saturating_add(leaf.memory_entries.get());
-                out.relocation_exits = out.relocation_exits.saturating_add(leaf.relocations.get());
-                out.native_bytes += leaf.bytes();
-                out.native_entries = out.native_entries.saturating_add(leaf.entries.get());
+                out.leaf(leaf);
+            }
+            #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+            if let Some(region) = &plan.region {
+                region.report(&mut out);
+            }
+            #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+            for site in plan.direct.values() {
+                site.report(&mut out);
             }
             out.safepoints += plan.safepoints.len();
             out.ir_entries = out.ir_entries.saturating_add(plan.ir_entries.get());
@@ -104,6 +135,8 @@ pub(crate) fn install_bounded(
     let ctx = Context {
         types,
         functions: &functions,
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        inline: None,
     };
     install_with_budget(funcs, &ctx, budget.min(MODULE_BUDGET));
     report(funcs)
@@ -141,29 +174,36 @@ fn install_with_budget(funcs: &mut [Func], ctx: &Context<'_>, budget: usize) {
 #[cfg(feature = "baseline-jit")]
 pub(crate) fn emit_native(funcs: &mut [Func]) -> Report {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        // Limit both RX pages and code size. Unsupported blocks remain SSA.
-        let mut available = 128;
-        for plan in funcs.iter_mut().filter_map(|f| f.plan.get_mut().as_mut()) {
-            emit_leaves(plan, &mut available);
-        }
-    }
+    emit_bounded(funcs, 128);
     report(funcs)
 }
 #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn emit_bounded(funcs: &mut [Func], mut available: usize) {
+    // Keep the same cap on native blocks when several share one mapping.
+    for plan in funcs.iter_mut().filter_map(|f| f.plan.get_mut().as_mut()) {
+        emit_leaves(plan, &mut available);
+    }
+}
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
 fn emit_leaves(plan: &mut Plan, available: &mut usize) {
+    if *available == 0 {
+        return;
+    }
+    if plan.region.is_none() && plan.native.is_empty() && plan.blocks.len() <= *available {
+        plan.region = crate::baseline::wasm_native::Region::compile(&plan.proc, &plan.blocks);
+    }
+    if let Some(region) = &plan.region {
+        *available = available.saturating_sub(region.block_count());
+    }
     for (&pc, block) in &plan.blocks {
+        if plan.region.as_ref().is_some_and(|r| r.covers(pc)) {
+            continue;
+        }
         if *available == 0 {
             break;
         }
         if let std::collections::btree_map::Entry::Vacant(entry) = plan.native.entry(pc) {
-            let Some(leaf) = crate::baseline::wasm_native::Leaf::compile(
-                &plan.proc,
-                block.id,
-                block.inputs,
-                &block.outputs,
-                block.exit,
-            ) else {
+            let Some(leaf) = compile_leaf(&plan.proc, pc, block) else {
                 continue;
             };
             entry.insert(leaf);
@@ -171,7 +211,26 @@ fn emit_leaves(plan: &mut Plan, available: &mut usize) {
         *available -= 1;
     }
 }
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+fn compile_leaf(
+    proc: &Procedure,
+    pc: usize,
+    block: &Block,
+) -> Option<crate::baseline::wasm_native::Leaf> {
+    crate::baseline::wasm_native::Leaf::compile(
+        proc,
+        block.id,
+        block.inputs,
+        &block.outputs,
+        block.exit,
+        block.switch_miss.is_none() && matches!(block.exit,Op::BrIf(b) if b.target as usize==pc),
+    )
+}
 pub(crate) struct Plan {
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    region: Option<crate::baseline::wasm_native::Region>,
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    direct: BTreeMap<usize, hot::direct::Site>,
     #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
     native: BTreeMap<usize, crate::baseline::wasm_native::Leaf>,
     proc: Procedure,
@@ -188,15 +247,16 @@ impl std::fmt::Debug for Plan {
     }
 }
 
-struct Block {
-    id: BlockId,
-    inputs: usize,
-    outputs: Vec<ValueId>,
-    next: usize,
-    exit: Op,
+pub(crate) struct Block {
+    pub(crate) id: BlockId,
+    pub(crate) inputs: usize,
+    pub(crate) outputs: Vec<ValueId>,
+    pub(crate) next: usize,
+    pub(crate) exit: Op,
     // A switch keeps the selector for the next test, then consumes it
     // exactly once when a case or the default takes a real Wasm edge.
-    switch_miss: Option<Op>,
+    pub(crate) switch_miss: Option<Op>,
+    pub(crate) transfers: Option<transfer::Transfers>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -223,6 +283,8 @@ fn slot(ty: ValueType) -> Slot {
 }
 
 struct Context<'a> {
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    inline: Option<(usize, &'a Func)>,
     types: &'a Signatures,
     functions: &'a [u32],
 }
@@ -264,7 +326,7 @@ impl Plan {
     pub(crate) fn is_native(&self, _pc: usize) -> bool {
         #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
         {
-            self.native.contains_key(&_pc)
+            self.region.as_ref().is_some_and(|r| r.covers(_pc)) || self.native.contains_key(&_pc)
         }
         #[cfg(not(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64")))]
         {

@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Link verified B3 bodies with local forward and budgeted loop edges.
+//! Every entry reloads the context. Internal edges skip that prologue and
+//! rebuild the successor's arguments in a disjoint part of scratch space.
+
+use super::super::platform::CTX_EXIT_REASON_OFFSET;
+use super::*;
+use crate::wasm_compiler::{Block, Report, transfer::Edge};
+use crate::wasm_exec::compile::Op;
+use std::collections::{BTreeMap, BTreeSet};
+
+struct Entry {
+    offset: usize,
+    inputs: usize,
+}
+struct Exit {
+    next: usize,
+    action: Op,
+    sources: Vec<usize>,
+    handoff: bool,
+}
+
+pub(crate) struct Region {
+    code: ExecutableBuffer,
+    entries: BTreeMap<usize, Entry>,
+    exits: Vec<Exit>,
+    words: usize,
+    reuses: usize,
+    calls: Cell<u64>,
+    handoffs: Cell<u64>,
+    charged: Cell<u64>,
+    decisions: Cell<u64>,
+    faults: Cell<u64>,
+}
+
+fn target(edge: &Edge, next: usize) -> Option<(usize, bool)> {
+    match edge.action {
+        Op::Jump(t) => Some((t as usize, false)),
+        Op::Br(b) => Some((b.target as usize, (b.target as usize) < next)),
+        _ => None,
+    }
+}
+
+// A synthetic switch PC can be numerically higher than a forward target.
+// Prove that the graph with charged edges removed is acyclic independently
+// of PC numbering, bounding execution even for an inconsistent edge plan.
+fn bounded(blocks: &BTreeMap<usize, Block>) -> Option<()> {
+    let mut remaining: BTreeSet<_> = blocks.keys().copied().collect();
+    for _ in 0..blocks.len() {
+        let pc = remaining
+            .iter()
+            .find(|&&pc| {
+                let block = &blocks[&pc];
+                let Some(edges) = &block.transfers else {
+                    return true;
+                };
+                std::iter::once(&edges.yes).chain(&edges.no).all(|edge| {
+                    target(edge, block.next)
+                        .is_some_and(|(dest, paid)| paid || !remaining.contains(&dest))
+                })
+            })
+            .copied()?;
+        remaining.remove(&pc);
+    }
+    Some(())
+}
+
+struct Linker {
+    enc: X86_64Encoder,
+    jumps: Vec<(super::super::x86_64::BranchSite, usize)>,
+    exits: Vec<Exit>,
+    scratch: usize,
+    covered: BTreeSet<usize>,
+}
+
+impl Linker {
+    fn exit(&mut self, next: usize, action: Op, sources: &[usize]) -> Option<()> {
+        let status = i32::try_from(self.exits.len()).ok()?.checked_mul(4)?;
+        self.exits.push(Exit {
+            next,
+            action,
+            sources: sources.to_vec(),
+            handoff: false,
+        });
+        self.enc.movl_i32r(status, Rax);
+        self.enc.ret();
+        Some(())
+    }
+
+    fn edge(
+        &mut self,
+        edge: &Edge,
+        next: usize,
+        slots: usize,
+        blocks: &BTreeMap<usize, Block>,
+    ) -> Option<()> {
+        let (dest, paid) = target(edge, next)?;
+        if edge.sources.len() != blocks.get(&dest)?.inputs || edge.sources.len() > 16 {
+            return None;
+        }
+        // Effects, calls and unsupported arithmetic remain independent
+        // dispatch points. Return before charging a pending branch or
+        // touching the successor, preserving its own admission guards.
+        if !self.covered.contains(&dest) {
+            self.exit(next, edge.action, &edge.sources)?;
+            self.exits.last_mut()?.handoff = true;
+            return Some(());
+        }
+        if paid {
+            self.enc.movq_mr(CTX_BUDGET_OFFSET, Rdi, Rcx);
+            self.enc.testq_rr(Rcx, Rcx);
+            let go = self.enc.jne_rel32();
+            // Return the original pending edge. Dispatch will either spend
+            // its next tick or trap at the original Wasm branch instruction.
+            self.exit(next, edge.action, &edge.sources)?;
+            self.enc.patch_rel32(go, self.enc.len()).ok()?;
+            self.enc.decq_r(Rcx);
+            self.enc.movq_rm(Rcx, CTX_BUDGET_OFFSET, Rdi);
+        }
+        self.enc.movq_rr(R9, R8);
+        self.enc.addq_ir((self.scratch * 8) as i32, R8);
+        for (dst, &src) in edge.sources.iter().enumerate() {
+            if src >= slots {
+                return None;
+            }
+            self.enc.movq_mr((src * 8) as i32, R9, Rax);
+            self.enc.movq_rm(Rax, (dst * 8) as i32, R8);
+        }
+        self.jumps.push((self.enc.jmp_rel32(), dest));
+        Some(())
+    }
+}
+
+impl Region {
+    pub(crate) fn compile(proc: &Procedure, blocks: &BTreeMap<usize, Block>) -> Option<Self> {
+        if blocks.len() > 32
+            || proc.len() > 1024
+            || blocks
+                .values()
+                .filter(|b| matches!(b.exit, Op::BrIf(_) | Op::IfFalse(_)))
+                .count()
+                < 2
+        {
+            return None;
+        }
+        bounded(blocks)?;
+        let scratch = blocks
+            .values()
+            .map(|b| proc.block_values(b.id).len())
+            .max()?;
+        if scratch > 512 {
+            return None;
+        }
+        let mut bodies = BTreeMap::new();
+        for (&pc, block) in blocks {
+            if block.transfers.is_none() && !matches!(block.exit, Op::Return | Op::Unreachable) {
+                continue;
+            }
+            let ids = proc.get_block_values(block.id)?;
+            if let Some(body) = Leaf::body(proc, ids, block.inputs, &block.outputs) {
+                bodies.insert(pc, body);
+            }
+        }
+        if bodies.values().filter(|body| body.branch).count() < 2 {
+            return None;
+        }
+        let mut linker = Linker {
+            covered: bodies.keys().copied().collect(),
+            enc: X86_64Encoder::new(),
+            jumps: Vec::new(),
+            exits: Vec::new(),
+            scratch,
+        };
+        let mut entries = BTreeMap::new();
+        let mut labels = BTreeMap::new();
+        let mut reuses = 0;
+        for (pc, body) in bodies {
+            let block = blocks.get(&pc)?;
+            let ids = proc.get_block_values(block.id)?;
+            reuses += body.reuses;
+            entries.insert(
+                pc,
+                Entry {
+                    offset: linker.enc.len(),
+                    inputs: block.inputs,
+                },
+            );
+            linker.enc.movq_mr(CTX_ARGS_PTR_OFFSET, Rdi, R8);
+            linker.enc.movq_mr(CTX_LOCALS_PTR_OFFSET, Rdi, R9);
+            labels.insert(pc, linker.enc.len());
+            linker.enc.append_raw_verified_fast_path(body.enc.bytes());
+            if let Some(edges) = &block.transfers {
+                if edges.no.is_some() != body.branch {
+                    return None;
+                }
+                if let Some(no) = &edges.no {
+                    linker.enc.movq_mr(CTX_EXIT_REASON_OFFSET, Rdi, Rcx);
+                    linker.enc.addq_ir(1, Rcx);
+                    linker.enc.movq_rm(Rcx, CTX_EXIT_REASON_OFFSET, Rdi);
+                    linker.enc.testl_rr(Rax, Rax);
+                    let otherwise = linker.enc.je_rel32();
+                    linker.edge(&edges.yes, block.next, body.slots, blocks)?;
+                    linker.enc.patch_rel32(otherwise, linker.enc.len()).ok()?;
+                    linker.edge(no, block.next, body.slots, blocks)?;
+                } else {
+                    linker.edge(&edges.yes, block.next, body.slots, blocks)?;
+                }
+            } else {
+                let start = ids.first()?.index();
+                let sources = block
+                    .outputs
+                    .iter()
+                    .map(|v| (v.index() - start) as usize)
+                    .collect::<Vec<_>>();
+                linker.exit(block.next, block.exit, &sources)?;
+            }
+            if linker.enc.len() > 65536 {
+                return None;
+            }
+        }
+        for (fixup, target) in linker.jumps {
+            linker.enc.patch_rel32(fixup, *labels.get(&target)?).ok()?;
+        }
+        let bytes = VerifiedCode::from_compiler(
+            linker.enc.into_bytes(),
+            entries.values().map(|e| e.offset).collect(),
+        );
+        Some(Self {
+            code: ExecutableBuffer::map(&bytes).ok()?,
+            entries,
+            exits: linker.exits,
+            words: scratch + 16,
+            reuses,
+            calls: Cell::new(0),
+            handoffs: Cell::new(0),
+            charged: Cell::new(0),
+            decisions: Cell::new(0),
+            faults: Cell::new(0),
+        })
+    }
+
+    pub(crate) fn block_count(&self) -> usize {
+        self.entries.len()
+    }
+    pub(crate) fn covers(&self, pc: usize) -> bool {
+        self.entries.contains_key(&pc)
+    }
+    pub(crate) fn report(&self, r: &mut Report) {
+        r.native_blocks += self.entries.len();
+        r.native_bytes += self.code.code_len();
+        r.register_reuses += self.reuses;
+        r.regions += 1;
+        r.region_handoffs = r.region_handoffs.saturating_add(self.handoffs.get());
+        r.region_entries = r.region_entries.saturating_add(self.calls.get());
+        r.native_entries = r.native_entries.saturating_add(self.calls.get());
+        r.native_branches = r.native_branches.saturating_add(self.decisions.get());
+        r.batched_backedges = r.batched_backedges.saturating_add(self.charged.get());
+        r.native_traps = r.native_traps.saturating_add(self.faults.get());
+    }
+
+    pub(crate) fn execute(
+        &self,
+        pc: usize,
+        base: usize,
+        stack: &mut Vec<u64>,
+        words: &mut Vec<u64>,
+        site: &mut usize,
+        fuel: &mut u64,
+    ) -> Result<(usize, Op), Trap> {
+        let entry = self.entries.get(&pc).ok_or(Trap::Inconsistent)?;
+        let inputs = stack.get(base..).ok_or(Trap::Inconsistent)?;
+        if inputs.len() != entry.inputs {
+            return Err(Trap::Inconsistent);
+        }
+        words.resize(self.words, 0);
+        let allowance = (*fuel).min(MAX_REPEATS);
+        let mut frame = NativeFrameContext {
+            locals_ptr: words.as_mut_ptr(),
+            locals_len: words.len(),
+            args_ptr: inputs.as_ptr(),
+            args_len: inputs.len(),
+            constants_ptr: std::ptr::null(),
+            constants_len: 0,
+            remaining_budget: allowance,
+            exit_kind: 0,
+            exit_pc: 0,
+            exit_reason: 0,
+            typed_ptr: std::ptr::null_mut(),
+        };
+        let status = self
+            .code
+            .call(entry.offset, &mut frame)
+            .map_err(|_| Trap::Inconsistent)?;
+        let used = allowance
+            .checked_sub(frame.remaining_budget)
+            .ok_or(Trap::Inconsistent)?;
+        *fuel -= used;
+        self.calls.set(self.calls.get().saturating_add(1));
+        self.charged.set(self.charged.get().saturating_add(used));
+        self.decisions
+            .set(self.decisions.get().saturating_add(frame.exit_reason));
+        if status & 2 != 0 {
+            *site = (status >> 2) as usize;
+            self.faults.set(self.faults.get().saturating_add(1));
+            return Err(if status & 3 == 2 {
+                Trap::DivisionByZero
+            } else {
+                Trap::IntegerOverflow
+            });
+        }
+        let exit = self
+            .exits
+            .get((status >> 2) as usize)
+            .ok_or(Trap::Inconsistent)?;
+        if exit.handoff {
+            self.handoffs.set(self.handoffs.get().saturating_add(1));
+        }
+        stack.truncate(base);
+        stack.extend(exit.sources.iter().map(|&i| words[i]));
+        Ok((exit.next, exit.action))
+    }
+}
