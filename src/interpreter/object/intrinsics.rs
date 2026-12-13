@@ -11,7 +11,7 @@ use prototypes::Prototypes;
 pub(crate) enum BuiltinFrame {
     AsyncIteratorIdentity,
     AsyncDispose,
-    AsyncFromSync(super::super::ResumeMode, bool),
+    AsyncFromSync(crate::interpreter::ResumeMode, bool),
     /// `a + b` where an operand is an object: both convert with the default
     /// hint, left to right, and the primitives are added.
     Addition,
@@ -110,7 +110,10 @@ pub(crate) enum BuiltinFrame {
 
 impl BuiltinFrame {
     pub(crate) fn is_async(self) -> bool {
-        matches!(self, Self::AsyncDispose | Self::AsyncFromSync(..))
+        matches!(
+            self,
+            Self::AsyncDispose | Self::AsyncFromSync(..) | Self::Array(ArrayBuiltin::FromAsync)
+        )
     }
 
     pub(super) fn length(self) -> u32 {

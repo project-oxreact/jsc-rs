@@ -13,6 +13,7 @@ pub(crate) enum ArrayBuiltin {
     At,
     Construct,
     From,
+    FromAsync,
     Of,
     SortRead,
     SortWrite,
@@ -37,26 +38,27 @@ impl Realm {
                 &Descriptor::data(Some(value), Some(writable), Some(false), Some(configurable)),
             )
         };
-        for (name, length, method) in [
-            (
-                "from",
-                1,
-                CollectionFunction::BuiltinFrame(crate::interpreter::BuiltinFrame::Array(
-                    ArrayBuiltin::From,
-                )),
-            ),
-            ("isArray", 1, CollectionFunction::IsArray),
-            (
-                "of",
-                0,
-                CollectionFunction::BuiltinFrame(crate::interpreter::BuiltinFrame::Array(
-                    ArrayBuiltin::Of,
-                )),
-            ),
+        for (name, method) in [
+            ("from", ArrayBuiltin::From),
+            ("fromAsync", ArrayBuiltin::FromAsync),
         ] {
-            let value = self.function_value(function, name, length, method)?;
+            let value = self.function_value(
+                function,
+                name,
+                1,
+                CollectionFunction::BuiltinFrame(BuiltinFrame::Array(method)),
+            )?;
             define(constructor, name, value, true, true)?;
         }
+        let is_array = self.function_value(function, "isArray", 1, CollectionFunction::IsArray)?;
+        define(constructor, "isArray", is_array, true, true)?;
+        let of = self.function_value(
+            function,
+            "of",
+            0,
+            CollectionFunction::BuiltinFrame(BuiltinFrame::Array(ArrayBuiltin::Of)),
+        )?;
+        define(constructor, "of", of, true, true)?;
         define(constructor, "length", Value::int32(1), false, true)?;
         define(
             constructor,
@@ -183,15 +185,33 @@ impl Runtime<'_> {
 
     pub(crate) fn custom_array_constructor(&self, receiver: &R) -> Result<bool, Error> {
         if let R::Object(o) = receiver {
+            // Only the current realm's intrinsic Array can use the direct
+            // allocation path. A foreign Array must allocate in its own realm.
+            if o.is_array_constructor() {
+                return Ok(o.identity() != self.realm.prototypes()?.array_constructor);
+            }
             if o.bound_constructor()
                 || o.callback_info().is_some_and(|info| info.constructible)
                 || o.is_promise_constructor()
                 || o.is_boxing_constructor()
+                || o.host_constructor() == Some(HostConstructor::BigInt)
+                || matches!(
+                    o.collection_function(),
+                    Some((_, CollectionFunction::Symbol(SymbolMethod::Create)))
+                )
+                || matches!(o.host_constructor(), Some(HostConstructor::Wasm(f)) if f.is_constructor())
                 || matches!(
                     o.host_constructor(),
                     Some(
                         HostConstructor::Error(_)
                             | HostConstructor::Date
+                            | HostConstructor::Iterator
+                            | HostConstructor::ArrayBuffer
+                            | HostConstructor::DataView
+                            | HostConstructor::TypedArray(_)
+                            | HostConstructor::Function
+                            | HostConstructor::GeneratorFunction
+                            | HostConstructor::Proxy
                             | HostConstructor::Object
                             | HostConstructor::RegExp
                             | HostConstructor::Collection(_)

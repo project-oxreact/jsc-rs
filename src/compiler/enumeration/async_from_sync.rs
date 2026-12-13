@@ -8,7 +8,11 @@ use super::*;
 use crate::interpreter::{IteratorOp, ResumeMode};
 
 impl Compiler<'_> {
-    pub(super) fn require_sync_method(&mut self, method: i32, message: &str) -> Result<()> {
+    pub(in crate::compiler) fn require_iteration_method(
+        &mut self,
+        method: i32,
+        message: &str,
+    ) -> Result<()> {
         let callable = self.conversion_test("op_is_callable", method)?;
         let ok = self.out.new_label();
         self.out
@@ -52,7 +56,10 @@ impl Compiler<'_> {
                     let absent = self.out.new_label();
                     self.out
                         .branch(opcode("op_jundefined_or_null"), &[Register(close)], absent)?;
-                    self.require_sync_method(close, "Iterator return method is not callable.")?;
+                    self.require_iteration_method(
+                        close,
+                        "Iterator return method is not callable.",
+                    )?;
                     self.iterator_call(iterator, close, &[], (0, 0))?;
                     self.out.bind(absent)?;
                     self.throw_error("TypeError", "Iterator does not provide a throw method.")?;
@@ -61,7 +68,7 @@ impl Compiler<'_> {
                 method
             }
         };
-        self.require_sync_method(method, "Iterator method is not callable.")?;
+        self.require_iteration_method(method, "Iterator method is not callable.")?;
         let argument = supplied.then_some(first);
         let result = self.iterator_call(iterator, method, argument.as_slice(), (0, 0))?;
         let flag = self.iterator_member(result, "done")?;

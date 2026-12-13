@@ -16,6 +16,17 @@ impl Compiler<'_> {
         source: i32,
         call: (usize, usize),
     ) -> Result<IteratorRegs> {
+        self.open_async_source(source, call, None)
+    }
+
+    // Array.fromAsync also accepts array-like inputs when both iterator
+    // methods are nullish. Never repeat a Get to select that path.
+    pub(in crate::compiler) fn open_async_source(
+        &mut self,
+        source: i32,
+        call: (usize, usize),
+        indexed: Option<Label>,
+    ) -> Result<IteratorRegs> {
         let source = self.snapshot(source)?;
         let symbol = self.emit_call(
             Callee::Host(Host::WellKnownSymbol(interpreter::WellKnown::AsyncIterator)),
@@ -32,20 +43,39 @@ impl Compiler<'_> {
             &[Register(method)],
             fallback,
         )?;
+        if indexed.is_some() {
+            self.require_iteration_method(method,"Array.fromAsync requires that the property of the first argument, items[Symbol.asyncIterator], when exists, be a function")?;
+        }
         let iterator = self.iterator_call(source, method, &[], call)?;
         self.mov(state, iterator)?;
         self.out.branch(opcode("op_jmp"), &[], ready)?;
 
         self.out.bind(fallback)?;
         let method = self.iterator_method(source, call)?;
-        self.require_sync_method(method, "iterable should have an iterator symbol")?;
+        if let Some(indexed) = indexed {
+            self.out.branch(
+                opcode("op_jundefined_or_null"),
+                &[Register(method)],
+                indexed,
+            )?;
+            self.require_iteration_method(method,"Array.fromAsync requires that the property of the first argument, items[Symbol.iterator], when exists, be a function")?;
+        } else {
+            self.require_iteration_method(method, "iterable should have an iterator symbol")?;
+        }
         let iterator =
             self.emit_call_with_receiver(Callee::Register(method), &[], call, false, Some(source))?;
         let valid = self.out.new_label();
         let object = self.conversion_test("op_is_object", iterator)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(object)], valid)?;
-        self.throw_error("TypeError", "iterator method should return an object")?;
+        self.throw_error(
+            "TypeError",
+            if indexed.is_some() {
+                "Only objects can be wrapped by async-from-sync wrapper"
+            } else {
+                "iterator method should return an object"
+            },
+        )?;
         self.out.bind(valid)?;
         let next = self.iterator_member(iterator, "next")?;
         let wrapped = self.helper_op(interpreter::IteratorOp::AsyncWrap, &[iterator, next])?;
@@ -55,7 +85,12 @@ impl Compiler<'_> {
         Ok(IteratorRegs {
             cursor_mode: self.constant(Word::UNDEFINED)?,
             asynchronous: Some(AsyncIterator { call }),
-            script: self.constant(Word::TRUE)?,
+            script: if indexed.is_some() {
+                let yes = self.constant(Word::TRUE)?;
+                self.snapshot(yes)?
+            } else {
+                self.constant(Word::TRUE)?
+            },
             source,
             state,
             cursor,
@@ -92,11 +127,8 @@ impl Compiler<'_> {
         Ok(result)
     }
 
-    pub(super) fn async_iterator_step(
-        &mut self,
-        regs: &IteratorRegs,
-        protocol: AsyncIterator,
-    ) -> Result<()> {
+    pub(in crate::compiler) fn async_iterator_step(&mut self, regs: &IteratorRegs) -> Result<()> {
+        let protocol = regs.asynchronous.expect("opened async iterator");
         let exhausted = self.out.new_label();
         let result = self.await_iteration_result(regs, protocol, None)?;
         let done = self.iterator_member(result, "done")?;

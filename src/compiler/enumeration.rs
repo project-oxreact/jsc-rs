@@ -393,8 +393,8 @@ impl Compiler<'_> {
                 self.open_iterator(source, true)?
             };
             self.out.bind(step)?;
-            if let Some(protocol) = regs.asynchronous {
-                self.async_iterator_step(&regs, protocol)?;
+            if regs.asynchronous.is_some() {
+                self.async_iterator_step(&regs)?;
             } else {
                 self.iterator_next(&regs)?;
             }

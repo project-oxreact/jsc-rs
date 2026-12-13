@@ -167,3 +167,6 @@ fn pinned_async_from_sync() {
         assert_eq!(run(&source), expected, "{suffix}");
     }
 }
+
+#[path = "async_iteration/from.rs"]
+mod from;
