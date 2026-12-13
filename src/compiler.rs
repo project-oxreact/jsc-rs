@@ -151,6 +151,16 @@ impl Script {
             .map(|block| (&block.code, block.arithmetic_profiles.as_slice()))
     }
 
+    /// The script entry constant pool, indexed by `reg - FIRST_CONSTANT_REGISTER`.
+    pub fn constants(&self) -> &[RuntimeValue] {
+        &self.main.constants
+    }
+
+    /// The number of local virtual registers reserved for the script entry frame.
+    pub fn locals(&self) -> usize {
+        self.main.locals
+    }
+
     /// Scalar compatibility API. String completions return Error::NonScalar.
     pub fn execute(&self, budget: usize) -> std::result::Result<Word, interpreter::Error> {
         self.execute_value(budget)?.try_into()

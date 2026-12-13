@@ -4,6 +4,7 @@ pub mod api_string;
 pub mod array;
 pub mod array_methods;
 pub mod array_sort;
+pub mod baseline;
 pub mod bigint;
 pub mod buffers;
 pub mod bytecode;
