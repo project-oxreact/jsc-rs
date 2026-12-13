@@ -19,6 +19,10 @@ const CASES: &[(&str, &str)] = &[
         "class X{};for(let v of [new X(),new TypeError(),new Map(),new Uint8Array(1),new Proxy([],{get(){throw 1}}),/x/,Object(Symbol()),{get constructor(){throw 2},toString(){throw 3}}]){try{v()}catch(e){print(e.message.split('instance of ')[1])}try{new v()}catch(e){print(e.message.split(' ')[0])}}",
         "X)\nX\nTypeError)\nTypeError\nMap)\nMap\nUint8Array)\nUint8Array\nProxyObject)\nProxyObject\nRegExp)\nRegExp\nSymbol)\nSymbol\nObject)\nObject",
     ),
+    (
+        "function inlined(){throw new Error('sort')}function test(){[2,1].sort(inlined)}try{test()}catch(e){print(e.stack)}Error.stackTraceLimit=2;try{test()}catch(e){print(e.stack)}",
+        "inlined@[Command Line]:1:35\nsort@[native code]\ntest@[Command Line]:1:70\nglobal code@[Command Line]:1:88\ninlined@[Command Line]:1:35\nsort@[native code]",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {
@@ -74,4 +78,16 @@ fn compare(source: &str) {
             .trim_end_matches('\n'),
         "{source}"
     );
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn native_sort_inline_stack() {
+    let root = std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE");
+    let path =
+        std::path::PathBuf::from(root).join("JSTests/stress/array-sort-inline-stack-trace.js");
+    let source = std::fs::read_to_string(path).unwrap();
+    assert_eq!(source.matches("testLoopCount").count(), 1);
+    // Reach the same exception through several comparator calls in both VMs.
+    compare(&source.replace("testLoopCount", "12"));
 }

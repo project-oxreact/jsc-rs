@@ -531,6 +531,8 @@ struct Compiler<'a> {
     async_generator: bool,
     // Source spans for exceptions from calls, constructors, in and instanceof.
     expression_spans: HashMap<usize, (usize, usize)>,
+    // Non-overlapping bytecode regions implementing native calls inline.
+    native_frames: Vec<(std::ops::Range<usize>, &'static str)>,
     spread_sites: Vec<usize>,
     arithmetic_profiles: Vec<interpreter::BinaryArithProfile>,
 }
@@ -673,6 +675,7 @@ impl<'a> Compiler<'a> {
             in_static_block: false,
             async_generator: false,
             expression_spans: HashMap::new(),
+            native_frames: Vec::new(),
             spread_sites: Vec::new(),
             arithmetic_profiles: Vec::new(),
         }
@@ -699,6 +702,7 @@ impl<'a> Compiler<'a> {
             shell_eval: (self.shell && self.base == 0).then(eval::shell_compiler),
             handlers: self.handlers,
             expression_spans: self.expression_spans,
+            native_frames: self.native_frames,
             spread_sites: self.spread_sites,
             arithmetic_profiles: self.arithmetic_profiles,
             environments: self.environments,

@@ -448,6 +448,9 @@ impl Compiler<'_> {
         let result = self.local()?;
         let copies = self.constant(Word::from_bool(matches!(method, ArrayMethod::ToSorted)))?;
         let resolved = self.constant(Word::from_bool(intrinsic))?;
+        // The comparator and conversion hooks run in this caller's bytecode.
+        // Preserve the intervening native frame for exception stack walks.
+        let start = self.out.position();
         let sort = self.emit_call(
             step(TypedStep::SortBegin),
             &[receiver, comparator, copies, resolved],
@@ -583,6 +586,12 @@ impl Compiler<'_> {
         };
         self.mov(result, called)?;
         self.out.bind(done)?;
+        let name = if matches!(method, ArrayMethod::Sort) {
+            "sort"
+        } else {
+            "toSorted"
+        };
+        self.native_frames.push((start..self.out.position(), name));
         Ok(result)
     }
 

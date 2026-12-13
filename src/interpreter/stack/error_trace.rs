@@ -146,6 +146,21 @@ impl<'a> Sources<'a> {
             {
                 continue;
             }
+            let regions = &frame.block.native_frames;
+            let index = regions.partition_point(|(range, _)| range.end <= frame.call_site);
+            if let Some((range, native)) = regions.get(index)
+                && range.contains(&frame.call_site)
+            {
+                if !trace.is_empty() {
+                    trace.push('\n');
+                }
+                write!(trace, "{native}@[native code]").map_err(|_| Error::Heap)?;
+                remaining -= 1;
+                if remaining == 0 {
+                    break;
+                }
+                *budget = budget.checked_sub(1).ok_or(Error::BudgetExceeded(offset))?;
+            }
             let name = match (&frame.block.kind, &frame.block.function_info) {
                 (FunctionKind::ClassConstructor(name), _) => name.as_deref().unwrap_or_default(),
                 (_, Some(info)) => info.name.as_deref().unwrap_or_default(),

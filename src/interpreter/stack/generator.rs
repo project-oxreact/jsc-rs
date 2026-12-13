@@ -131,6 +131,7 @@ mod tests {
             calls: HashMap::new(),
             eval_sites: HashMap::new(),
             expression_spans: HashMap::new(),
+            native_frames: Vec::new(),
             spread_sites: vec![],
             warm_up: Default::default(),
             arithmetic_profiles: vec![],
