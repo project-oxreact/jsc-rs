@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
+// SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later AND BSD-2-Clause
 // Interpreter semantics adapted from WebKit Source/JavaScriptCore/jsc.cpp.
 // Original Rust is BSD-3-Clause. See COPYING.LIB for the original license.
 /*
@@ -23,6 +23,32 @@
  *
  */
 
+// WebKit Source/JavaScriptCore/runtime/TestRunnerUtils.cpp
+/*
+ * Copyright (C) 2013-2019 Apple Inc. All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
+ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
 use super::{RuntimeValue, Word};
 
 /// Shell intrinsics when executing in the interpreter. Compiled tiers may
@@ -32,6 +58,7 @@ pub(super) enum Intrinsic {
     OsrExit,
     PredictInt32,
     IsFinalTier,
+    NumberOfDfgCompiles,
     IsInt32,
     IsPureNan,
     FiatInt52,
@@ -42,6 +69,7 @@ impl Intrinsic {
         Some(match name {
             "OSRExit" => Self::OsrExit,
             "predictInt32" => Self::PredictInt32,
+            "numberOfDFGCompiles" => Self::NumberOfDfgCompiles,
             "isFinalTier" => Self::IsFinalTier,
             "isInt32" => Self::IsInt32,
             "isPureNaN" => Self::IsPureNan,
@@ -53,6 +81,10 @@ impl Intrinsic {
     pub(super) fn call(self, args: &[RuntimeValue]) -> RuntimeValue {
         let result = match self {
             Self::OsrExit | Self::PredictInt32 => Word::UNDEFINED,
+            // The interpreter has no DFG code block for any function. A
+            // missing argument differs from an explicit undefined value.
+            Self::NumberOfDfgCompiles if args.is_empty() => Word::UNDEFINED,
+            Self::NumberOfDfgCompiles => Word::from_i32(0),
             Self::IsFinalTier => Word::from_bool(false),
             Self::IsInt32 => Word::from_bool(
                 args.iter()
@@ -75,6 +107,7 @@ mod tests {
     #[test]
     fn embedding_excludes_shell_intrinsics() {
         for name in [
+            "numberOfDFGCompiles",
             "OSRExit",
             "predictInt32",
             "isFinalTier",

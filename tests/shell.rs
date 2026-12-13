@@ -292,13 +292,17 @@ print(isPureNaN(),isPureNaN(NaN,0/0),isPureNaN("NaN"),isPureNaN(NaN,1),isPureNaN
 print(fiatInt52(obj,n++)===obj, fiatInt52(),fiatInt52(-0)===0,n);
 function shadow(OSRExit,fiatInt52){print(OSRExit(1),fiatInt52(2))}
 shadow(x=>x+10,x=>x+20);
+print(typeof numberOfDFGCompiles,numberOfDFGCompiles(),numberOfDFGCompiles(undefined));
+print(numberOfDFGCompiles(shadow,n++),n);
+function count(numberOfDFGCompiles){return numberOfDFGCompiles(4)}
+print(count(x=>x+1));
 "#;
 
 #[test]
 fn interpreter_intrinsics_preserve_tags_and_evaluate_arguments() {
     let out = run(SHELL_INTRINSICS);
     assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
-    assert_eq!(out.stdout, b"function function function\nundefined undefined false 3\ntrue true false false false false\ntrue true false false false\ntrue undefined true 4\n11 22\n");
+    assert_eq!(out.stdout, b"function function function\nundefined undefined false 3\ntrue true false false false false\ntrue true false false false\ntrue undefined true 4\n11 22\nfunction undefined 0\n0 5\n5\n");
 }
 
 #[test]
