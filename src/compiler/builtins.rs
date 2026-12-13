@@ -146,10 +146,12 @@ pub(super) enum Host {
     ArrayAtReceiver,
     ArrayAtLength,
     ArrayAtIndex,
-    /// Steps used by the bytecode lowering of `Array.prototype.includes`.
+    /// Steps used by the bytecode lowering of `Array.prototype.includes`
+    /// and `Array.prototype.indexOf`.
     ArrayIncludesReceiver,
     ArrayIncludesLength,
     ArrayIncludesFromIndex,
+    ArrayIndexOfReceiver,
     SameValueZero,
     /// One element of an explicit `.apply` argument list.
     ApplyArgument,
@@ -1301,6 +1303,7 @@ impl Builtin {
                     | Host::ArrayIncludesReceiver
                     | Host::ArrayIncludesLength
                     | Host::ArrayIncludesFromIndex
+                    | Host::ArrayIndexOfReceiver
                     | Host::SameValueZero
                     | Host::ApplyArgument
                     | Host::ToStringValue
@@ -1746,6 +1749,23 @@ impl Builtin {
                     ));
                 }
                 return Ok(first.clone());
+            }
+            Host::ArrayIndexOfReceiver => {
+                if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                    let text = String::from_utf16_lossy(site.text);
+                    return Err(runtime.throw_type_error(
+                        &format!("{first} is not an object (evaluating '{text}')"),
+                        site,
+                    ));
+                }
+                // indexOf tests presence with HasProperty, which needs an
+                // object. ToObject boxes a primitive; BigInt has no wrapper
+                // object here, but its prototype chain is enough for a fresh
+                // wrapper with no own properties.
+                if matches!(first, RuntimeValue::BigInt(_)) {
+                    return runtime.prototype_object(PrototypeKind::BigInt);
+                }
+                return runtime.construct_object(Some(first), self.offset);
             }
             Host::ArrayIncludesLength => {
                 let length = to_length(first.try_to_number()?);
