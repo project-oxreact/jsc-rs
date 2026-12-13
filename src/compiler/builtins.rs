@@ -10,9 +10,8 @@
 //! hidden-receiver dispatch sends `this` as the first host argument. Names
 //! shared by Array and String first branch on `is_array()` so the same call
 //! site handles both heap arrays and primitive strings; other receivers fail
-//! with Unsupported until the VM can throw a TypeError. Replacement and split
-//! dispatch regular expressions through the runtime bridge; replacement
-//! callbacks remain unsupported.
+//! with Unsupported until the VM can throw a TypeError. String replacement
+//! uses first-class functions with their own VM frames.
 
 use super::{
     Compiler, ExprId, ExprKind, Program, RuntimeValue, Word,
@@ -31,7 +30,7 @@ use crate::{
         ObjectPrototypeMethod, PrimitiveMethod, PrototypeKind, Receiver, ReflectMethod, Runtime,
         Site, SymbolMethod, TypedMethod, TypedStep, WellKnown, reflect_call,
     },
-    number, number_format, numeric, string_normalize, string_replace, strings,
+    number, number_format, numeric, string_normalize, strings,
 };
 use std::sync::Arc;
 
@@ -141,6 +140,7 @@ pub(super) enum Host {
     FinishNamespace,
     NumberMethod(NumberMethod),
     Json(JsonMethod),
+    Replace(crate::interpreter::ReplaceStep),
     StringMethod(StringMethod),
     /// The concise non-callable error for a custom protocol method.
     CheckSymbolMethod,
@@ -517,8 +517,6 @@ pub(super) enum StringMethod {
     IsWellFormed,
     ToWellFormed,
     Concat,
-    Replace,
-    ReplaceAll,
     Split,
 }
 
@@ -530,7 +528,6 @@ impl StringMethod {
             Self::Match => Some(WellKnown::Match),
             Self::MatchAll => Some(WellKnown::MatchAll),
             Self::Search => Some(WellKnown::Search),
-            Self::Replace | Self::ReplaceAll => Some(WellKnown::Replace),
             Self::Split => Some(WellKnown::Split),
             Self::Includes | Self::StartsWith | Self::EndsWith => Some(WellKnown::Match),
             _ => None,
@@ -547,10 +544,7 @@ impl StringMethod {
     ) -> Result<(), Error> {
         // These methods perform their own observable protocol lookup in the
         // compiler lowering before this default path is reached.
-        if matches!(
-            self,
-            Self::Search | Self::Split | Self::Replace | Self::ReplaceAll | Self::MatchAll
-        ) {
+        if matches!(self, Self::Search | Self::Split | Self::MatchAll) {
             return Ok(());
         }
         let (Some(kind), Some(RuntimeValue::Object(object))) = (self.protocol(), argument) else {
@@ -868,8 +862,6 @@ impl Compiler<'_> {
             "isWellFormed" => StringMethod::IsWellFormed,
             "toWellFormed" => StringMethod::ToWellFormed,
             "concat" => StringMethod::Concat,
-            "replace" => StringMethod::Replace,
-            "replaceAll" => StringMethod::ReplaceAll,
             "split" => StringMethod::Split,
             _ => return None,
         }))
@@ -1187,6 +1179,9 @@ impl Builtin {
         // Observe the original tags, before any string or object conversion.
         if let Host::Shell(op) = self.host {
             return Ok(op.call(args));
+        }
+        if let Host::Replace(step) = self.host {
+            return runtime.replace_step(step, args, site);
         }
         if let Host::Typed(op) = self.host {
             return runtime.typed_op(op, args, site);
@@ -1921,6 +1916,7 @@ impl Builtin {
             Host::ArrayIteration(_)
             | Host::HasMethod { .. }
             | Host::CheckMethod
+            | Host::Replace(_)
             | Host::FunctionString
             | Host::BorrowedSlice(_)
             | Host::ClassHeritage
@@ -3375,8 +3371,6 @@ fn stringifies_arguments(host: Host) -> bool {
                     | StringMethod::IsWellFormed
                     | StringMethod::ToWellFormed
                     | StringMethod::Concat
-                    | StringMethod::Replace
-                    | StringMethod::ReplaceAll
                     | StringMethod::Split
             )
             | Host::ArrayMethod(ArrayMethod::Join)
@@ -3677,28 +3671,6 @@ impl StringMethod {
                 string(result)
             }
             Self::Split => unreachable!("split is dispatched before StringMethod::call"),
-            Self::Replace | Self::ReplaceAll => {
-                let replacement = text(argument(args, 1));
-                if first.is_regexp() {
-                    runtime.string_replace_regex(
-                        s,
-                        first,
-                        &replacement,
-                        matches!(self, Self::ReplaceAll),
-                        site,
-                    )?
-                } else {
-                    let replace = if matches!(self, Self::Replace) {
-                        string_replace::replace_with_limit
-                    } else {
-                        string_replace::replace_all_with_limit
-                    };
-                    string(
-                        replace(s, &text(first), &replacement, MAX_UNITS)
-                            .map_err(|_| Error::StringLimit)?,
-                    )
-                }
-            }
         })
     }
 }

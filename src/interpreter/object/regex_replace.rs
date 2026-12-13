@@ -55,19 +55,8 @@
  *
  */
 
-//! Direct `String.prototype.replace` and `replaceAll` over a branded regex.
-//!
-//! The pattern and replacement are already flattened by the builtin call
-//! path. Replacement callbacks are not represented by interpreter values yet,
-//! so only a substitution string reaches this bridge. Global patterns replace
-//! every match and leave `lastIndex` at zero. Non-global patterns search from
-//! zero and leave `lastIndex` unchanged, including sticky patterns, matching
-//! JavaScriptCore's direct string-replace path.
-//!
-//! The output is bounded by the same host limit as the other direct string
-//! methods. An oversized substitution is rejected before the output buffer is
-//! built, which keeps the pinned `regress-191563.js` case from allocating a
-//! giant string only to fail.
+//! Replacement state lives only in a private VM register. A callback may
+//! collect, throw or enter a second replacement without sharing cursors.
 
 use super::*;
 use crate::regex_replace::{self, RegexReplaceError};
@@ -135,6 +124,127 @@ impl Runtime<'_> {
             Err(RegexReplaceError::Match(_)) => Err(unsupported(site)),
             Err(RegexReplaceError::Compile(_)) => Err(unsupported(site)),
             Err(RegexReplaceError::Abrupt(never)) => match never {},
+        }
+    }
+}
+
+use crate::string_replace::{self, LimitedBuffer};
+
+#[derive(Clone, Copy)]
+pub(crate) enum ReplaceStep {
+    Literal(bool),
+    Start(bool),
+    Find,
+    Append,
+    Finish,
+}
+
+pub(super) struct Job {
+    input: Arc<[u16]>,
+    output: LimitedBuffer,
+    end: usize,
+    search: Arc<[u16]>,
+    from: Option<usize>,
+    all: bool,
+}
+
+fn units(value: &R) -> Result<Arc<[u16]>, Error> {
+    match value {
+        R::String(text) if text.len() <= REPLACE_LIMIT => Ok(text.clone()),
+        _ => Ok(value.try_string_units(REPLACE_LIMIT)?.into_owned().into()),
+    }
+}
+
+impl Runtime<'_> {
+    fn replacement_job(&self, job: Job) -> Result<R, Error> {
+        let R::Object(mut token) = self.realm.create(None)? else {
+            return Err(Error::Heap);
+        };
+        Rc::get_mut(&mut token.0).ok_or(Error::Heap)?.replacement =
+            Some(Box::new(RefCell::new(job)));
+        Ok(R::Object(token))
+    }
+
+    pub(crate) fn replace_step(
+        &self,
+        step: ReplaceStep,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        use ReplaceStep::*;
+        let oom = |_: ReplaceError| self.throw_range_error("Out of memory", site);
+        match (step, args) {
+            (Literal(all), [input, pattern, replacement]) => {
+                let input = units(input)?;
+                if !replacement.is_string_like() {
+                    return Err(unsupported(site));
+                }
+                let replacement = units(replacement)?;
+                if pattern.is_regexp() {
+                    return self.string_replace_regex(&input, pattern, &replacement, all, site);
+                }
+                let replace = if all {
+                    string_replace::replace_all_with_limit
+                } else {
+                    string_replace::replace_with_limit
+                };
+                Ok(R::String(
+                    replace(&input, &units(pattern)?, &replacement, REPLACE_LIMIT)
+                        .map_err(oom)?
+                        .into(),
+                ))
+            }
+            (Start(all), [input, search]) => self.replacement_job(Job {
+                input: units(input)?,
+                output: LimitedBuffer::new(REPLACE_LIMIT),
+                end: 0,
+                search: units(search)?,
+                from: Some(0),
+                all,
+            }),
+            (_, [R::Object(token), rest @ ..]) => {
+                let mut job = token
+                    .0
+                    .replacement
+                    .as_ref()
+                    .ok_or(Error::Heap)?
+                    .try_borrow_mut()
+                    .map_err(|_| Error::Heap)?;
+                let Job {
+                    input,
+                    output,
+                    end,
+                    search,
+                    from,
+                    all,
+                } = &mut *job;
+                match (step, rest) {
+                    (Find, []) => {
+                        let Some(position) =
+                            from.and_then(|at| crate::strings::find_from(input, search, at))
+                        else {
+                            return Ok(Word::UNDEFINED.into());
+                        };
+                        output.push(&input[*end..position]).map_err(oom)?;
+                        *end = position + search.len();
+                        *from = all.then_some(position + search.len().max(1));
+                        Ok(Word::from_u32(position as u32).into())
+                    }
+                    (Append, [text]) => {
+                        output.push(&units(text)?).map_err(oom)?;
+                        Ok(Word::UNDEFINED.into())
+                    }
+                    (Finish, []) => {
+                        output
+                            .push(&input[(*end).min(input.len())..])
+                            .map_err(oom)?;
+                        let result = std::mem::replace(output, LimitedBuffer::new(0)).finish();
+                        Ok(R::String(result.into()))
+                    }
+                    _ => Err(Error::Heap),
+                }
+            }
+            _ => Err(Error::Heap),
         }
     }
 }

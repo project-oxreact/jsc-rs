@@ -533,17 +533,6 @@ impl Compiler<'_> {
         if let Some(skip) = skip {
             self.out.bind(skip)?;
         }
-        if let Host::StringMethod(method @ (StringMethod::Replace | StringMethod::ReplaceAll)) =
-            host
-        {
-            return self.replace_protocol_call(
-                matches!(method, StringMethod::ReplaceAll),
-                function,
-                &inputs,
-                found,
-                call,
-            );
-        }
         if let Host::StringMethod(StringMethod::MatchAll) = host {
             return self.match_all_protocol_call(function, &inputs, found, call);
         }
@@ -845,170 +834,6 @@ impl Compiler<'_> {
         }
         self.out.bind(done)?;
         Ok(result)
-    }
-
-    fn replace_protocol_call(
-        &mut self,
-        replace_all: bool,
-        function: i32,
-        inputs: &[i32],
-        found: i32,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        let pattern = match inputs.get(1).copied() {
-            Some(pattern) => pattern,
-            None => self.constant(Word::UNDEFINED)?,
-        };
-        let replacement = match inputs.get(2).copied() {
-            Some(replacement) => replacement,
-            None => self.constant(Word::UNDEFINED)?,
-        };
-        let result = self.local()?;
-        let script = self.out.new_label();
-        let default = self.out.new_label();
-        let done = self.out.new_label();
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(found)], script)?;
-        if replace_all {
-            self.replace_all_global_check(pattern, call)?;
-        }
-        let object = self.symbol_test("op_is_object", pattern)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(object)], default)?;
-        let key = self.emit_call(
-            Callee::Host(Host::WellKnownSymbol(WellKnown::Replace)),
-            &[],
-            call,
-            false,
-        )?;
-        let method = self.get_member((pattern, key))?;
-        self.out.branch(
-            opcode("op_jundefined_or_null"),
-            &[Register(method)],
-            default,
-        )?;
-        self.emit_call(
-            Callee::Host(Host::CheckReplaceMethod),
-            &[method],
-            call,
-            false,
-        )?;
-        let value = self.emit_call_with_receiver(
-            Callee::Register(method),
-            &[inputs[0], replacement],
-            call,
-            false,
-            Some(pattern),
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-        self.out.bind(default)?;
-        let needs = self.emit_call(
-            Callee::Host(Host::SymbolNeedsStringConversion),
-            &[pattern],
-            call,
-            false,
-        )?;
-        let converted = self.local()?;
-        self.mov(converted, pattern)?;
-        let convert = self.out.new_label();
-        let after_conversion = self.out.new_label();
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(needs)], convert)?;
-        let has_replace = self.emit_call(
-            Callee::Host(Host::SymbolHasMethod(WellKnown::Replace)),
-            &[pattern],
-            call,
-            false,
-        )?;
-        self.out.branch(
-            opcode("op_jfalse"),
-            &[Register(has_replace)],
-            after_conversion,
-        )?;
-        let builtin =
-            self.emit_call(Callee::Host(Host::IsBuiltInRegExp), &[pattern], call, false)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(builtin)], after_conversion)?;
-        self.out.bind(convert)?;
-        let text = self.symbol_to_string(pattern, call)?;
-        self.mov(converted, text)?;
-        self.out.bind(after_conversion)?;
-        let internal = if replace_all {
-            Host::StringMethod(StringMethod::ReplaceAll)
-        } else {
-            Host::StringMethod(StringMethod::Replace)
-        };
-        let value = self.emit_call(
-            Callee::Host(internal),
-            &[inputs[0], converted, replacement],
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-        self.out.bind(script)?;
-        let value = self.script_method(function, inputs, None, call)?;
-        self.mov(result, value)?;
-        self.out.bind(done)?;
-        Ok(result)
-    }
-
-    fn replace_all_global_check(&mut self, pattern: i32, call: (usize, usize)) -> Result<()> {
-        let done = self.out.new_label();
-        let object = self.symbol_test("op_is_object", pattern)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(object)], done)?;
-        let has_match = self.emit_call(
-            Callee::Host(Host::SymbolHasMethod(WellKnown::Match)),
-            &[pattern],
-            call,
-            false,
-        )?;
-        let absent = self.out.new_label();
-        let validate = self.out.new_label();
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(has_match)], absent)?;
-        let match_key = self.emit_call(
-            Callee::Host(Host::WellKnownSymbol(WellKnown::Match)),
-            &[],
-            call,
-            false,
-        )?;
-        let match_value = self.get_member((pattern, match_key))?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(match_value)], done)?;
-        self.out.branch(opcode("op_jmp"), &[], validate)?;
-        self.out.bind(absent)?;
-        let builtin =
-            self.emit_call(Callee::Host(Host::IsBuiltInRegExp), &[pattern], call, false)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(builtin)], done)?;
-        self.out.bind(validate)?;
-        let flags_key = self.constant(RuntimeValue::text("flags"))?;
-        let flags = self.get_member((pattern, flags_key))?;
-        let converted = self.local()?;
-        self.mov(converted, flags)?;
-        let flags_object = self.symbol_test("op_is_object", flags)?;
-        let after_conversion = self.out.new_label();
-        self.out.branch(
-            opcode("op_jfalse"),
-            &[Register(flags_object)],
-            after_conversion,
-        )?;
-        let text = self.symbol_to_string(flags, call)?;
-        self.mov(converted, text)?;
-        self.out.bind(after_conversion)?;
-        let has_global =
-            self.emit_call(Callee::Host(Host::HasGlobalFlag), &[converted], call, false)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(has_global)], done)?;
-        self.throw_error(
-            "TypeError",
-            "String.prototype.replaceAll argument must not be a non-global regular expression",
-        )?;
-        self.out.bind(done)?;
-        Ok(())
     }
 
     fn match_all_protocol_call(
@@ -2121,6 +1946,14 @@ impl Compiler<'_> {
             // A computed key can name the real Symbol.iterator method
             // even on a string literal. Named virtual methods still need
             // their dedicated compiler lowering.
+            ExprKind::String(_)
+                if matches!(
+                    Self::spelled_key(p, property).as_deref(),
+                    Some("replace" | "replaceAll")
+                ) =>
+            {
+                false
+            }
             ExprKind::String(_) => match property {
                 Property::Computed(key) => matches!(p.expr(*key).kind, ExprKind::String(_)),
                 _ => true,

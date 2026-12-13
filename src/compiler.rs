@@ -154,6 +154,7 @@ mod regex_flags_getter;
 mod regex_literal;
 mod regex_test;
 mod regex_to_string;
+mod replace;
 mod resources;
 mod shared;
 mod shell;

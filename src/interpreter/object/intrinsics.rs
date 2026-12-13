@@ -182,6 +182,7 @@ pub(crate) enum BuiltinFrame {
         construct: bool,
     },
     StringAt,
+    StringReplace(bool),
     StringRaw,
     ObjectDefineGetter,
     ObjectDefineSetter,
@@ -212,7 +213,7 @@ impl BuiltinFrame {
     pub(super) fn length(self) -> u32 {
         match self {
             Self::JsonStringify => 3,
-            Self::JsonParse => 2,
+            Self::JsonParse | Self::StringReplace(_) => 2,
             Self::WeakReference(op) => op.length(),
             Self::Global("gc" | "fullGC" | "edenGC") => 0,
             Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
@@ -536,6 +537,12 @@ impl Realm {
             "fromCodePoint",
             BuiltinFrame::FromCodePoint,
         )?;
+        method(roots.string, "replace", BuiltinFrame::StringReplace(false))?;
+        method(
+            roots.string,
+            "replaceAll",
+            BuiltinFrame::StringReplace(true),
+        )?;
         method(roots.regexp, "exec", BuiltinFrame::RegExpExec)?;
         // Number.parseInt and Number.parseFloat are the very same functions
         // as the global properties, even if one is subsequently overwritten.
@@ -625,6 +632,8 @@ impl HostConstructor {
             Self::SharedArrayBuffer => "SharedArrayBuffer",
             Self::Builtin(BuiltinFrame::Atomic(method)) => method.name(),
             Self::Builtin(BuiltinFrame::Buffer(method)) => method.name(),
+            Self::Builtin(BuiltinFrame::StringReplace(false)) => "replace",
+            Self::Builtin(BuiltinFrame::StringReplace(true)) => "replaceAll",
             Self::Builtin(BuiltinFrame::StringRaw) => "raw",
             Self::Builtin(BuiltinFrame::SymbolCreate) => "Symbol",
             Self::Builtin(BuiltinFrame::Object(method)) => method.name(),
@@ -676,6 +685,7 @@ impl HostConstructor {
                         | Disposable(..)
                         | IsError
                         | CaptureStackTrace
+                        | StringReplace(_)
                         | StringRaw
                         | RegExpToString
                         | ObjectToString

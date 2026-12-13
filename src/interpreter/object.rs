@@ -138,6 +138,7 @@ pub(crate) use json::JsonMethod;
 pub(crate) use object_prototype::ObjectPrototypeMethod;
 pub(crate) use primitive_objects::PrimitiveMethod;
 pub(crate) use reflect::{ReflectMethod, call as reflect_call};
+pub(crate) use regex_replace::ReplaceStep;
 pub(crate) use symbols::{
     SymbolMethod, WellKnown, to_number_error as symbol_number_error,
     to_string_error as symbol_string_error,
@@ -226,6 +227,8 @@ struct Root {
     // Only private registers of JSON frames carry a traversal. Dropping the
     // frame releases its roots on both normal and exceptional exits.
     json: Option<Box<RefCell<json::Walk>>>,
+    // Private to a replacement frame, including while a callback runs.
+    replacement: Option<Box<RefCell<regex_replace::Job>>>,
 }
 
 impl Drop for Root {
@@ -373,6 +376,7 @@ impl Realm {
             id,
             snapshot,
             json: None,
+            replacement: None,
         })))
     }
 
