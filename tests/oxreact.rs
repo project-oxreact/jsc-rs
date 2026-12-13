@@ -43,9 +43,7 @@ ui.unmount();
 print("unmounted", root.childNodes.length);
 "#;
 
-#[test]
-#[ignore = "requires OXREACT_SOURCE, Node and installed OxReact dependencies"]
-fn counter_mount_update_unmount() {
+fn counter() -> jsc_rs::compiler::Script {
     let output = Command::new("timeout")
         .args(["20s", "node", "--max-old-space-size=192", "-e", BUILD, APP])
         .current_dir(std::env::var_os("OXREACT_SOURCE").expect("set OXREACT_SOURCE"))
@@ -60,7 +58,13 @@ fn counter_mount_update_unmount() {
         .unwrap()
         .encode_utf16()
         .collect();
-    let script = jsc_rs::compiler::compile(&source).unwrap();
+    jsc_rs::compiler::compile(&source).unwrap()
+}
+
+#[test]
+#[ignore = "requires OXREACT_SOURCE, Node and installed OxReact dependencies"]
+fn counter_mount_update_unmount() {
+    let script = counter();
     let mut log = Vec::new();
     script
         .execute_value_with_output(2_200_000, |args| {
@@ -73,4 +77,36 @@ fn counter_mount_update_unmount() {
         })
         .unwrap();
     assert_eq!(log, ["mounted 0", "updated 1", "unmounted 0"]);
+}
+
+#[test]
+#[ignore = "requires OXREACT_SOURCE, Node and installed OxReact dependencies"]
+fn counter_property_cache_profile() {
+    let script = counter();
+    let mut log = Vec::new();
+    let run = script.execute_value_with_property_cache_output(2_200_000, true, false, |args| {
+        log.push(
+            args.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        Ok(())
+    });
+    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert_eq!(log, ["mounted 0", "updated 1", "unmounted 0"]);
+    eprintln!("cached: {:?}", run.stats);
+    let mut plain_log = Vec::new();
+    let plain = script.execute_value_with_property_cache_output(2_200_000, false, false, |args| {
+        plain_log.push(
+            args.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        Ok(())
+    });
+    assert!(plain.result.is_ok(), "{:?}", plain.result);
+    assert_eq!(plain_log, log);
+    eprintln!("plain: {:?}", plain.stats);
 }

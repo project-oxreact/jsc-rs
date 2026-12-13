@@ -1395,6 +1395,34 @@ impl ObjectSpace {
             return Ok((Decision::Slow(SlowReason::StaleSnapshot), None, false));
         }
 
+        // Own data shadows every prototype, including a proxy, for a get.
+        // Resolve a get from the receiver shape alone so a proxy prototype
+        // cannot turn a plain own load into a stale-chain miss. Writes and
+        // `in` keep the ordinary path because a proxy prototype can observe
+        // them (the pinned engine invokes its set/has traps even when the
+        // receiver owns a data property).
+        let own = (cache.kind() == crate::inline_cache::AccessKind::Get)
+            .then(|| {
+                let shapes = self.shapes.borrow();
+                shapes.property(receiver_shape, key)
+            })
+            .flatten();
+        if let Some((offset, attributes)) = own {
+            if attributes.is_accessor() {
+                return Ok((Decision::Slow(SlowReason::Accessor), None, false));
+            }
+            let decision = {
+                let shapes = self.shapes.borrow();
+                cache.record_own_receiver(&shapes, receiver_shape, offset)
+            };
+            if let Some(decision) = decision {
+                let invalidated = cache.take_invalidated();
+                return Ok((decision, Some(receiver_handle), invalidated));
+            }
+            // The bounded case list is full; fall through to the ordinary
+            // polymorphic decision so it can report megamorphic.
+        }
+
         scratch.handles.clear();
         scratch.shapes.clear();
         scratch.guards.clear();
@@ -1646,7 +1674,6 @@ impl ObjectSpace {
     ///
     /// Returns `Some(Value::number(length))` for an ordinary array exotic object, or `None`
     /// for non-arrays, proxies, and module namespaces.
-    #[cfg(feature = "baseline-jit")]
     pub(crate) fn read_cached_array_length(
         &self,
         receiver: Value,

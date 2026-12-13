@@ -1303,3 +1303,77 @@ fn baseline_store_survives_abrupt_completion() {
     assert_eq!(jit_out, interp_out);
     assert!(run.stats.compiled_blocks >= 1, "{:?}", run.stats);
 }
+
+#[test]
+fn own_data_shadows_proxy_prototype_and_survives_shape_change_and_gc() {
+    let source = "
+        function readOwn(o) { return o.own; }
+        function readInherited(o) { return o.inherited; }
+        function readMissing(o) { return o.missing; }
+        function writeOwn(o, v) { o.own = v; return o.own; }
+        function hasOwn(o) { return 'own' in o; }
+        function hasInherited(o) { return 'inherited' in o; }
+        let getTraps = 0, hasTraps = 0, setTraps = 0;
+        let proxy = new Proxy({ inherited: 5 }, {
+            get(t, k) { getTraps++; return t[k]; },
+            has(t, k) { hasTraps++; return k in t; },
+            set(t, k, v) { setTraps++; t[k] = v; return true; }
+        });
+        let child = Object.create(proxy);
+        child.own = 7;
+        let sum = 0;
+        for (let i = 0; i < 8; i++) {
+            sum += readOwn(child);
+            sum += writeOwn(child, i);
+            sum += readInherited(child);
+            if (readMissing(child) !== undefined) sum += 1000;
+            if (!hasOwn(child)) sum += 1000;
+            if (!hasInherited(child)) sum += 1000;
+        }
+        gc();
+        fullGC();
+        sum += readOwn(child);
+        delete child.own;
+        sum += readOwn(child) === 5 ? 1 : 0;
+        sum += hasOwn(child) ? 0 : 1;
+        gc();
+        fullGC();
+        sum += readOwn(child) === 5 ? 1 : 0;
+        print(sum, getTraps, hasTraps, setTraps);
+        sum + getTraps + hasTraps + setTraps;
+    ";
+    let run = assert_same_as_uncached(source);
+    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert!(run.stats.fast_hits >= 8, "{:?}", run.stats);
+    assert!(
+        run.stats.slow(SlowReason::StaleSnapshot) >= 1,
+        "inherited and missing reads through a proxy must fall back: {:?}",
+        run.stats
+    );
+    let (cached, output) = run_output(source, true);
+    assert!(cached.result.is_ok(), "{:?}", cached.result);
+    let line = output
+        .last()
+        .expect("printed line")
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let fields: Vec<_> = line.split_whitespace().collect();
+    assert_eq!(fields.len(), 4, "{line}");
+    let get_traps: u64 = fields[1].parse().expect("get traps");
+    let has_traps: u64 = fields[2].parse().expect("has traps");
+    let set_traps: u64 = fields[3].parse().expect("set traps");
+    assert!(
+        get_traps > 0,
+        "inherited reads must observe the getter trap: {line}"
+    );
+    // The interpreter's ordinary `in` path and the pinned shell currently
+    // differ on has traps at a proxy prototype; the cache must not change
+    // that result, which `assert_same_as_uncached` already checks.
+    let _ = has_traps;
+    assert!(
+        set_traps > 0,
+        "own writes must still run the ordinary set path: {line}"
+    );
+}

@@ -328,6 +328,9 @@ struct AccessCase {
     receiver: ShapeGuard,
     prototypes: Vec<PrototypeGuard>,
     outcome: CachedOutcome,
+    /// Own data shadows every prototype, including a proxy in the chain. Such
+    /// a case validates only the receiver shape and stores no chain guards.
+    receiver_only: bool,
 }
 
 impl AccessCase {
@@ -336,6 +339,9 @@ impl AccessCase {
     }
 
     fn is_fresh(&self, graph: &ShapeGraph) -> bool {
+        if self.receiver_only {
+            return self.receiver.is_valid(graph);
+        }
         chain_is_consistent(graph, self.receiver, &self.prototypes)
     }
 }
@@ -439,14 +445,6 @@ impl PropertyInlineCache {
         self.fast_hits = self.fast_hits.saturating_add(1);
     }
 
-    /// The one recorded own-data receiver case, when the site is monomorphic.
-    pub(crate) fn monomorphic_receiver_hit(&self) -> Option<MonoReceiverHit> {
-        if self.megamorphic || self.invalidated || self.cases.len() != 1 {
-            return None;
-        }
-        self.own_receiver_hits().next()
-    }
-
     /// Every recorded own-data receiver case, in learning order.
     ///
     /// A caller that already holds one receiver can revalidate each hit
@@ -477,6 +475,9 @@ impl PropertyInlineCache {
     /// replace or drop cache cases, but it never invokes a getter/setter and
     /// never loads or stores a property value.
     pub fn decide(&mut self, graph: &ShapeGraph, chain: &ChainSnapshot<'_>) -> Decision {
+        if let Some(outcome) = self.matching_receiver_only(graph, chain.receiver) {
+            return outcome.decision();
+        }
         if !chain_is_consistent(graph, chain.receiver, chain.prototypes) {
             return Decision::Slow(SlowReason::StaleSnapshot);
         }
@@ -504,7 +505,20 @@ impl PropertyInlineCache {
     fn matching_outcome(&self, chain: &ChainSnapshot<'_>) -> Option<CachedOutcome> {
         self.cases
             .iter()
-            .find(|case| case.matches(chain))
+            .find(|case| !case.receiver_only && case.matches(chain))
+            .map(|case| case.outcome)
+    }
+
+    fn matching_receiver_only(
+        &self,
+        graph: &ShapeGraph,
+        receiver: ShapeGuard,
+    ) -> Option<CachedOutcome> {
+        self.cases
+            .iter()
+            .find(|case| {
+                case.receiver_only && case.receiver == receiver && case.receiver.is_valid(graph)
+            })
             .map(|case| case.outcome)
     }
 
@@ -513,6 +527,9 @@ impl PropertyInlineCache {
     /// A stale or incomplete snapshot reports [`GuardResult::Stale`]; a
     /// recorded case is returned only while its guards still match the graph.
     pub fn guard(&self, graph: &ShapeGraph, chain: &ChainSnapshot<'_>) -> GuardResult {
+        if let Some(outcome) = self.matching_receiver_only(graph, chain.receiver) {
+            return outcome.guard_result();
+        }
         if !chain_is_consistent(graph, chain.receiver, chain.prototypes) {
             return GuardResult::Stale;
         }
@@ -524,6 +541,60 @@ impl PropertyInlineCache {
         } else {
             GuardResult::Unlearned
         }
+    }
+
+    /// Records an own data receiver case without walking its prototype chain.
+    /// Own data shadows every prototype, including a proxy, so only the
+    /// receiver shape guard is needed. When the bounded case list is full,
+    /// this returns `None` so the caller can run the ordinary polymorphic
+    /// decision and report megamorphic.
+    pub(crate) fn record_own_receiver(
+        &mut self,
+        graph: &ShapeGraph,
+        shape: ShapeId,
+        offset: PropertyOffset,
+    ) -> Option<Decision> {
+        let receiver = ShapeGuard::snapshot(graph, shape)?;
+        let before = self.cases.len();
+        self.cases.retain(|case| case.is_fresh(graph));
+        if self.cases.len() != before {
+            self.invalidated = true;
+        }
+        let outcome = CachedOutcome::Hit {
+            holder: Holder::Receiver,
+            offset,
+        };
+        if self
+            .cases
+            .iter()
+            .any(|case| !case.receiver_only && case.receiver == receiver && case.outcome == outcome)
+        {
+            return Some(Decision::Hit {
+                holder: Holder::Receiver,
+                offset,
+            });
+        }
+        if !self.megamorphic
+            && self.cases.len() < self.capacity
+            && !self.cases.iter().any(|case| {
+                case.receiver_only && case.receiver == receiver && case.outcome == outcome
+            })
+        {
+            self.cases.push(AccessCase {
+                receiver,
+                prototypes: Vec::new(),
+                outcome,
+                receiver_only: true,
+            });
+        } else if self.megamorphic || self.cases.len() >= self.capacity {
+            // The bounded case list is exhausted. Preserve the ordinary
+            // polymorphic degradation and let the full decide path report it.
+            return None;
+        }
+        Some(Decision::Hit {
+            holder: Holder::Receiver,
+            offset,
+        })
     }
 
     fn install(&mut self, chain: &ChainSnapshot<'_>, outcome: CachedOutcome) -> Decision {
@@ -538,6 +609,7 @@ impl PropertyInlineCache {
             receiver: chain.receiver,
             prototypes: chain.prototypes.to_vec(),
             outcome,
+            receiver_only: false,
         });
         outcome.decision()
     }

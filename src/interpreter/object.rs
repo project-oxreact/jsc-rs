@@ -1558,6 +1558,12 @@ impl Realm {
         Ok(self.monomorphic_put(base, hit, value)?.unwrap_or(false))
     }
 
+    fn is_array_length_key(key: &crate::property::PropertyKey) -> bool {
+        key.as_string().is_some_and(|units| {
+            units.len() == 6 && units.iter().copied().eq("length".encode_utf16())
+        })
+    }
+
     fn monomorphic_get(
         self: &Rc<Self>,
         base: &R,
@@ -1624,15 +1630,36 @@ impl Realm {
         let Some(object) = Self::ordinary_for_cache(base) else {
             return Ok((CachedGet::Ineligible, false));
         };
-        if cache.key() == key
-            && let Some(hit) = cache.monomorphic_receiver_hit()
-            && let Some(value) = self.monomorphic_get(base, hit)?
+        if cache.key() == key {
+            let mut fast = None;
+            for hit in cache.own_receiver_hits() {
+                if let Some(value) = self.monomorphic_get(base, hit)? {
+                    fast = Some(value);
+                    break;
+                }
+            }
+            if let Some(value) = fast {
+                cache.record_fast_hit();
+                return Ok((
+                    CachedGet::Value {
+                        holder: crate::inline_cache::Holder::Receiver,
+                        value,
+                    },
+                    false,
+                ));
+            }
+        }
+        if Self::is_array_length_key(key)
+            && object.is_array()?
+            && let Some(value) = self
+                .space
+                .read_cached_array_length(object.identity())
+                .map_err(|_| Error::Heap)?
         {
-            cache.record_fast_hit();
             return Ok((
                 CachedGet::Value {
                     holder: crate::inline_cache::Holder::Receiver,
-                    value,
+                    value: self.load(value)?,
                 },
                 false,
             ));
@@ -1717,15 +1744,21 @@ impl Realm {
         let Some(object) = Self::ordinary_for_cache(base) else {
             return Ok((CachedIn::Ineligible, false));
         };
-        if cache.key() == key
-            && let Some(hit) = cache.monomorphic_receiver_hit()
-            && let Some(true) = self.monomorphic_in(base, hit)?
-        {
-            cache.record_fast_hit();
-            return Ok((
-                CachedIn::Present(crate::inline_cache::Holder::Receiver),
-                false,
-            ));
+        if cache.key() == key {
+            let mut present = false;
+            for hit in cache.own_receiver_hits() {
+                if let Some(true) = self.monomorphic_in(base, hit)? {
+                    present = true;
+                    break;
+                }
+            }
+            if present {
+                cache.record_fast_hit();
+                return Ok((
+                    CachedIn::Present(crate::inline_cache::Holder::Receiver),
+                    false,
+                ));
+            }
         }
         if let Some(index) = key.array_index()
             && object.is_array()?
@@ -1805,12 +1838,18 @@ impl Realm {
         let Some(object) = Self::ordinary_for_cache(base) else {
             return Ok((CachedPut::Ineligible, false));
         };
-        if cache.key() == key
-            && let Some(hit) = cache.monomorphic_receiver_hit()
-            && let Some(true) = self.monomorphic_put(base, hit, value.clone())?
-        {
-            cache.record_fast_hit();
-            return Ok((CachedPut::Wrote, false));
+        if cache.key() == key {
+            let mut wrote = false;
+            for hit in cache.own_receiver_hits() {
+                if let Some(true) = self.monomorphic_put(base, hit, value.clone())? {
+                    wrote = true;
+                    break;
+                }
+            }
+            if wrote {
+                cache.record_fast_hit();
+                return Ok((CachedPut::Wrote, false));
+            }
         }
         if let Some(index) = key.array_index()
             && object.is_array()?

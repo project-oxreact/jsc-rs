@@ -98,6 +98,8 @@ pub struct PropertyCacheStats {
     pub lookups: usize,
     /// Guarded data-property or absence hits.
     pub hits: usize,
+    /// Hits served by the monomorphic own-slot fast path.
+    pub fast_hits: usize,
     /// Guarded absences.
     pub absences: usize,
     /// Slow fallbacks.
@@ -262,8 +264,10 @@ impl PropertyCacheSession {
             Prepared::Existing(index) | Prepared::Learned(index) => {
                 let entry = self.sites.get_mut(&site).expect("site entry");
                 let SiteEntry { key, cache } = &mut entry.entries[index];
+                let fast_before = cache.fast_hits();
                 let (outcome, invalidated) =
                     realm.cached_get(base, key, cache, &mut self.scratch)?;
+                self.stats.fast_hits += cache.fast_hits().saturating_sub(fast_before) as usize;
                 if invalidated {
                     self.stats.invalidations += 1;
                 }
@@ -324,8 +328,10 @@ impl PropertyCacheSession {
             Prepared::Existing(index) | Prepared::Learned(index) => {
                 let entry = self.sites.get_mut(&site).expect("site entry");
                 let SiteEntry { key, cache } = &mut entry.entries[index];
+                let fast_before = cache.fast_hits();
                 let (outcome, invalidated) =
                     realm.cached_in(base, key, cache, &mut self.scratch)?;
+                self.stats.fast_hits += cache.fast_hits().saturating_sub(fast_before) as usize;
                 if invalidated {
                     self.stats.invalidations += 1;
                 }
@@ -387,8 +393,10 @@ impl PropertyCacheSession {
             Prepared::Existing(index) | Prepared::Learned(index) => {
                 let entry = self.sites.get_mut(&site).expect("site entry");
                 let SiteEntry { key, cache } = &mut entry.entries[index];
+                let fast_before = cache.fast_hits();
                 let (outcome, invalidated) =
                     realm.cached_put(base, key, value, cache, &mut self.scratch)?;
+                self.stats.fast_hits += cache.fast_hits().saturating_sub(fast_before) as usize;
                 if invalidated {
                     self.stats.invalidations += 1;
                 }
