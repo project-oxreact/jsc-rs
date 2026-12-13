@@ -575,6 +575,7 @@ impl Compiler<'_> {
             "String" => PrototypeKind::String,
             "Boolean" => PrototypeKind::Boolean,
             "BigInt" => PrototypeKind::BigInt,
+            "Iterator" => PrototypeKind::Iterator,
             "Map" => PrototypeKind::Map,
             "Set" => PrototypeKind::Set,
             "RegExp" => PrototypeKind::RegExp,

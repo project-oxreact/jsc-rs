@@ -696,6 +696,11 @@ impl Compiler<'_> {
                     Target::Name(&b.name, b.span.start.offset)
                 }
             }
+            ForInit::Expression(id) if p.expr(*id).kind.is_pattern() => {
+                // The enclosing iterator guard already covers the whole
+                // head. Nested pattern guards close inside it on failure.
+                return self.assign_pattern(p, *id, item, depth);
+            }
             ForInit::Expression(id) => self.target(p, *id, depth)?,
         };
         if let Target::Name(name, _) = target

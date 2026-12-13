@@ -190,3 +190,73 @@ fn native_assignment() {
     check(ASSIGN, true);
     check(ABRUPT, true)
 }
+
+const HEADS: &[(&str, &str)] = &[
+    ("let x, obj={},i=0;for ([x,obj[i++]] of new Map([[1,2],[3,4]]))print(x,obj[i-1]);print(i,x);
+      for ({[0]:x,...obj.rest} in {ab:1,cd:2})print(x,obj.rest[1]);
+      for ([x]=[1];x<3;[x]=[x+1])print(x)",
+      "1 2\n3 4\n2 3\na b\nc d\n1\n2"),
+    ("let x,obj={}; for({x=4,y:[obj.x]} of [{y:[2]},{x:7,y:[8]}])print(x,obj.x);
+      async function f(){for await ([obj[await 'p'],x] of [[3,4]]){print(obj.p,x);break}}f();drainMicrotasks()",
+      "4 2\n7 8\n3 4"),
+    ("function iterable(label,value){let n=0;return {[Symbol.iterator](){return this},next(){print('step',label);return {value,done:n++>0}},return(){print('close',label);throw label}}}
+      let obj={set x(v){throw 'setter'}};try{for ([obj.x] of iterable('outer',iterable('inner',1))){print('bad')}}catch(e){print(e)}
+      let x;try{for([x] of iterable('outside',iterable('inside',2))){print('bad')}}catch(e){print(e,x)}",
+      "step outer\nstep inner\nclose inner\nclose outer\nsetter\nstep outside\nstep inside\nclose inside\nclose outside\ninside 2"),
+    ("let x;let p=Iterator.prototype;print(p===Object.getPrototypeOf(Object.getPrototypeOf([].values())));
+      p.return=function(){print('close');return {}};for([x] of [[1],[2]]){print(x);if(x===1)continue;break}
+      function f(Iterator){return Iterator.prototype}print(f({prototype:7}))",
+      "true\nclose\n1\nclose\n2\nclose\n7"),
+];
+
+#[test]
+fn loop_head_references_and_nested_cleanup() {
+    check(HEADS, false);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_heads() {
+    check(HEADS, true);
+}
+
+// Keep every assertion and the live delete/reinsert and clear/reinsert
+// loops. Bound both the shell repetition count and the number of steps
+// in an individual traversal. Test 8 inserts key 20 first, so the new
+// break point must still follow that key in numeric order.
+fn bounded_collection_cases() -> [String; 2] {
+    let root = PathBuf::from(env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
+        .join("JSTests/stress");
+    let read = |name| std::fs::read_to_string(root.join(name)).unwrap();
+    let storage = read("destructuring-map-or-set-without-storage.js");
+    let iteration = read("map-iteration.js");
+    assert_eq!(storage.matches("testLoopCount").count(), 1);
+    assert_eq!(iteration.matches("i === 1000").count(), 4);
+    assert!(iteration.contains("key === 250") && iteration.contains("i === 251"));
+    [
+        storage.replace("testLoopCount", "2"),
+        iteration
+            .replace("i < 100;", "i < 2;")
+            .replace("i === 1000", "i === 8")
+            .replace("i < 500;", "i < 28;")
+            .replace("key === 250", "key === 24")
+            .replace("i === 251", "i === 25"),
+    ]
+}
+
+#[test]
+#[ignore = "requires pinned WEBKIT_SOURCE"]
+fn pinned_collection_assignments() {
+    for source in bounded_collection_cases() {
+        assert_eq!(output(&source), "");
+    }
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC, WEBKIT_SOURCE and WEBKIT_RELEASE"]
+fn native_collection_assignments() {
+    for source in bounded_collection_cases() {
+        assert_eq!(native(&source), "");
+        assert_eq!(output(&source), "");
+    }
+}
