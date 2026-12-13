@@ -168,6 +168,13 @@ impl R {
                 opcode: "op_call",
             });
         }
+        // An element that is an accessor runs script when it is read.
+        if length >= 2 && !array.sort_elements_are_data()? {
+            return Err(Error::Unsupported {
+                offset: 0,
+                opcode: "op_call",
+            });
+        }
         check_length(length)?;
 
         let mut snapshot = Array::with_length_dense(u64::from(length)).map_err(|_| Error::Heap)?;

@@ -203,7 +203,8 @@ impl Compiler<'_> {
         Ok(result)
     }
 
-    fn string_value(&mut self, value: i32, call: (usize, usize)) -> Result<i32> {
+    /// `ToString(value)` with script conversion of an object, symbols throwing.
+    pub(super) fn string_value(&mut self, value: i32, call: (usize, usize)) -> Result<i32> {
         self.emit_call(
             Callee::Host(Host::ToStringSymbolCheck),
             &[value],

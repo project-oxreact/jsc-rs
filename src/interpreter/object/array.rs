@@ -88,6 +88,7 @@ mod flat;
 mod from;
 mod mutators;
 mod sort;
+pub(in crate::interpreter::object) use sort::utf16_key;
 
 // Bound visits across the entire nested join, including holes.
 const MAX_JOIN_ELEMENTS: u32 = 1 << 20;

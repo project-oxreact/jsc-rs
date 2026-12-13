@@ -74,8 +74,14 @@ impl R {
         if length < 2 {
             return Ok(R::Object(array.clone()));
         }
-        // A function reaches here only when the compiled loop did not take the call.
+        // The compiled loop takes every call it can, so this is the call that it did not
+        // take. A comparator that is a function is script, which this path cannot run.
         if !is_undefined(comparator) {
+            return Err(unsupported());
+        }
+
+        // An element that is an accessor runs script when it is read or written.
+        if !array.sort_elements_are_data()? {
             return Err(unsupported());
         }
 
@@ -181,12 +187,15 @@ pub(super) fn sort_error(error: array_sort::Error<Error>) -> Error {
     }
 }
 
-/// Convert one non-undefined element to its default sort key, charging the
-/// shared UTF-16 budget. Dates need a time zone and are rejected.
-pub(super) fn utf16_key(value: &R, remaining: &mut usize) -> Result<Vec<u16>, Error> {
-    if let R::Object(object) = value
-        && object.date_value().is_some()
-    {
+/// Convert one primitive element to its default sort key, charging the shared UTF-16
+/// budget. An object is refused.
+pub(in crate::interpreter::object) fn utf16_key(
+    value: &R,
+    remaining: &mut usize,
+) -> Result<Vec<u16>, Error> {
+    // An object converts by script (`Symbol.toPrimitive`, `toString`, `valueOf`), which this
+    // path cannot run. The compiled loop converts it and passes the string.
+    if matches!(value, R::Object(_)) {
         return Err(unsupported());
     }
     let text = value

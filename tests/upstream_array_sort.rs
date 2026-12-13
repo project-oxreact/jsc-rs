@@ -1,26 +1,27 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The pinned WebKit stress programs that sort an array with a comparator, compared with the
-//! native shell on output and status. The programs stay in the WebKit checkout; they are
+//! The pinned WebKit stress programs that sort an array, in the default order or with a
+//! comparator, compared with the native shell on output and status. The programs stay in the WebKit checkout; they are
 //! neither copied nor adapted.
 //!
 //! Most of the programs named for sorting use features this engine does not have yet
 //! (`$vm`, `noInline`, classes, calls through function values, huge loops). The second test
-//! therefore runs every stress program named for sorting that calls the methods with an
-//! argument and requires that this engine either prints what the native shell prints, refuses
+//! therefore runs every stress program named for sorting that calls the methods and requires that this engine either prints what the native shell prints, refuses
 //! the program explicitly, or throws what the native shell throws, never that it answers
 //! differently.
 //!
 //! ```text
 //! WEBKIT_SOURCE=<WebKit checkout> NATIVE_JSC=<bounded jsc wrapper> WEBKIT_RELEASE=<release dir> \
-//!     cargo test --release --test upstream_array_comparators -- --include-ignored
+//!     cargo test --release --test upstream_array_sort -- --include-ignored
 //! ```
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Stress programs under `JSTests/stress` that this engine runs to the end.
-const PROGRAMS: [&str; 20] = [
+const PROGRAMS: [&str; 22] = [
+    "array-default-sort-radix-edge-cases.js",
     "array-sort-bad-comparator.js",
+    "array-sort-default-comparator-stability.js",
     "array-sort-inline-ai-cell-butterfly-validation.js",
     "array-sort-inline-closure-comparator.js",
     "array-sort-inline-comparator-speculation-exit.js",
@@ -42,23 +43,22 @@ const PROGRAMS: [&str; 20] = [
     "sorting-boolean-result-comparator.js",
 ];
 
-/// Programs named for sorting that this engine answers differently, and why. They are the
-/// default sort of objects that define their own `toString`, which this engine does not run:
-/// that is the default order, not the comparator.
-const KNOWN_DEFAULT_ORDER_GAPS: [&str; 2] = [
-    "array-default-sort-radix-edge-cases.js",
-    "array-sort-default-comparator-stability.js",
-];
-
 /// Large enough for the programs above, small enough that a program this engine runs slowly
 /// stops with a budget error instead of running for minutes.
 const BUDGET: &str = "100000000";
 
-/// What this engine prints when it declines a program instead of running it, or stops it at
-/// the instruction budget.
-const REFUSALS: [&str; 5] = [
+/// The one program that needs more: it checks every default order against a script comparator,
+/// which is hundreds of millions of instructions.
+const LARGE_BUDGET: &str = "400000000";
+const LARGE_PROGRAMS: [&str; 1] = ["array-default-sort-radix-edge-cases.js"];
+
+/// What this engine prints when it declines a program instead of running it, stops it at the
+/// instruction budget, or reaches the call depth it allows, which is lower than the native
+/// shell's.
+const REFUSALS: [&str; 6] = [
     "Execution error: Unsupported",
     "Execution error: BudgetExceeded",
+    "Execution error: StackOverflow",
     "Invalid or unsupported",
     "Unsupported ",
     "SyntaxError at",
@@ -70,17 +70,9 @@ struct Run {
     stderr: String,
 }
 
-/// Whether `text` calls `sort` or `toSorted` with something between the parentheses.
-fn calls_with_an_argument(text: &str) -> bool {
-    [".sort(", ".toSorted("].iter().any(|call| {
-        text.match_indices(call).any(|(index, _)| {
-            text[index + call.len()..]
-                .trim_start()
-                .chars()
-                .next()
-                .is_some_and(|next| next != ')')
-        })
-    })
+/// Whether `text` calls `sort` or `toSorted`.
+fn calls_sort(text: &str) -> bool {
+    text.contains(".sort(") || text.contains(".toSorted(")
 }
 
 fn required(name: &str) -> std::ffi::OsString {
@@ -108,11 +100,20 @@ fn native(path: &Path) -> Run {
     }
 }
 
+fn budget(path: &Path) -> &'static str {
+    let name = path.file_name().and_then(|name| name.to_str());
+    if LARGE_PROGRAMS.iter().any(|large| Some(*large) == name) {
+        LARGE_BUDGET
+    } else {
+        BUDGET
+    }
+}
+
 fn ours(path: &Path) -> Run {
     let output = Command::new("timeout")
         .arg("300s")
         .arg(env!("CARGO_BIN_EXE_jsc"))
-        .args(["--max-instructions", BUDGET])
+        .args(["--max-instructions", budget(path)])
         .arg(path)
         .output()
         .expect("run the shell");
@@ -125,7 +126,7 @@ fn ours(path: &Path) -> Run {
 
 #[test]
 #[ignore = "requires WEBKIT_SOURCE, NATIVE_JSC, WEBKIT_RELEASE and timeout"]
-fn upstream_array_comparator_programs_match_the_native_shell() {
+fn upstream_array_sort_programs_match_the_native_shell() {
     let directory = stress_directory();
     for name in PROGRAMS {
         let path = directory.join(name);
@@ -157,13 +158,13 @@ fn other_upstream_programs_match_or_are_refused_explicitly() {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("");
-        if !name.contains("sort") || KNOWN_DEFAULT_ORDER_GAPS.contains(&name) {
+        if !name.contains("sort") {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        if calls_with_an_argument(&text) {
+        if calls_sort(&text) {
             names.push(path);
         }
     }

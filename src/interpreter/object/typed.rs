@@ -636,6 +636,15 @@ impl Realm {
         self.unreserve(freed);
     }
 
+    /// Adds `bytes`, which were reserved, to what the sort in the cell `id` gives back when it
+    /// ends. Without such a sort they are given back at once.
+    fn add_sort_reservation(&self, id: Value, bytes: usize) {
+        match self.typed.slots.borrow_mut().get_mut(&id) {
+            Some(Slot::Sort { reserved, .. }) => *reserved += bytes,
+            _ => self.unreserve(bytes),
+        }
+    }
+
     pub(super) fn unreserve(&self, bytes: usize) {
         self.typed
             .reserved

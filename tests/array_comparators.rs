@@ -20,8 +20,10 @@
 //!     cargo test --release --test array_comparators -- --include-ignored
 //! ```
 //!
-//! Not covered here: a comparator whose result is an object, a bound function as a comparator,
-//! and an array with elements that are accessors, own or inherited. They are refused.
+//! A comparator whose result is an object is converted with `ToNumber` by the compiled loop, which
+//! `tests/array_default_sort.rs` covers, with the default order. Not covered here: a bound
+//! function as a comparator, and an array with elements that are accessors, own or inherited.
+//! They are refused.
 
 use jsc_rs::compiler::{Error as CompileError, Script, compile};
 use jsc_rs::interpreter::Error;
@@ -495,10 +497,7 @@ fn a_sort_of_more_elements_than_it_holds_is_refused() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 6] = [
-    // A result that is an object converts through its own methods.
-    "print([3, 1, 2].sort(function (x, y) { return { valueOf() { return x - y } } }) + '')",
-    "print([3, 1, 2].sort(function (x, y) { return new Number(x - y) }) + '')",
+const REFUSED: [&str; 4] = [
     // A method that the script put on a prototype further up the chain is not looked for.
     "Object.prototype.sort = function () { return 'polluted' }; var a = [3, 1, 2]; print(a.sort(function (x, y) { return x - y }).join())",
     // Elements that are accessors run script when they are read or written.

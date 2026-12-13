@@ -20,9 +20,9 @@
 //!     cargo test --release --test typed_comparators -- --include-ignored
 //! ```
 //!
-//! Not covered here: a comparator whose result is an object with its own `valueOf`, which
-//! converts through user code, a method read as a value, and `Object.prototype` replacements of
-//! these names. They are refused.
+//! A comparator whose result is an object is converted with `ToNumber` by the compiled loop, which
+//! `tests/array_default_sort.rs` covers. Not covered here: a method read as a value, and
+//! `Object.prototype` replacements of these names. They are refused.
 
 use jsc_rs::compiler::{Error as CompileError, Script, compile};
 use jsc_rs::interpreter::Error;
@@ -486,9 +486,7 @@ fn math_callback() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 7] = [
-    // A result that is an object converts through its own methods.
-    "print(new Uint8Array([3, 1, 2]).sort(function (x, y) { return { valueOf() { return x - y } } }) + '')",
+const REFUSED: [&str; 6] = [
     // The methods are no values, and a replacement on Object.prototype is not on the chain.
     "print(typeof new Uint8Array(2).sort)",
     "print(typeof new Uint8Array(2).toSorted)",

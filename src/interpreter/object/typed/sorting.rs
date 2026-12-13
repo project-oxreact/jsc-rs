@@ -76,7 +76,7 @@ use super::*;
 use crate::buffers::{TypedArray, Value as ElementValue};
 use crate::typed_sort::{Sorter, Step, goes_first};
 
-use super::super::array::ArraySort;
+use super::super::array::{ArraySort, utf16_key};
 
 /// A sort with a comparator in progress.
 pub(in crate::interpreter::object) struct SortJob {
@@ -100,7 +100,10 @@ impl SortJob {
     fn advance(&mut self, answer: Option<bool>) -> Step {
         match &mut self.kind {
             Kind::Typed { sorter, .. } => sorter.advance(answer),
-            Kind::Array(sort) => sort.sort_mut().advance(answer),
+            Kind::Array(sort) => match sort.sort_mut() {
+                Some(sort) => sort.advance(answer),
+                None => Step::Done,
+            },
         }
     }
 }
@@ -137,9 +140,12 @@ impl Runtime<'_> {
         else {
             return Ok(UNDEFINED);
         };
-        // Anything but a function is the method's own business: undefined sorts by value
-        // and the rest is a TypeError that is thrown before the view is looked at.
-        if !matches!(comparator, R::Object(object) if object.is_callback()) {
+        // A function is called by the loop. Without a comparator an array is put in order by
+        // the strings of its elements, which the loop makes when they are objects. Anything
+        // else is the method's own business: a TypeError, thrown before the receiver is
+        // looked at.
+        let by_keys = matches!(comparator, R::Scalar(word) if *word == Word::UNDEFINED);
+        if !by_keys && !matches!(comparator, R::Object(object) if object.is_callback()) {
             return Ok(UNDEFINED);
         }
         let copies = matches!(copies, R::Scalar(word) if *word == Word::TRUE);
@@ -148,8 +154,12 @@ impl Runtime<'_> {
             if !receiver.has_array_storage() || receiver.defines_method(name)? {
                 return Ok(UNDEFINED);
             }
-            return self.array_sort_begin(receiver, copies, site);
+            return self.array_sort_begin(receiver, copies, by_keys, site);
         };
+        // The default order of a typed array has no script in it.
+        if by_keys {
+            return Ok(UNDEFINED);
+        }
         // A property the script gave the view is the callee instead.
         if receiver.defines_method(name)? {
             return Ok(UNDEFINED);
@@ -188,22 +198,24 @@ impl Runtime<'_> {
             .inspect_err(|_| self.realm().unreserve(reserved))
     }
 
-    /// The start of the sort of an array, whose comparator is a function. Answers `undefined`
-    /// when the method itself must run: there is nothing to sort, or the elements would run
-    /// script.
+    /// The start of the sort of an array, by a comparator that is a function or by the
+    /// strings of the elements. Answers `undefined` when the method itself must run: there
+    /// is nothing to sort, or the elements would run script.
     fn array_sort_begin(
         &self,
         receiver: &ObjectRef,
         copies: bool,
+        by_keys: bool,
         site: Site<'_>,
     ) -> Result<R, Error> {
         let Some(plan) = receiver.array_sort_plan(copies)? else {
             return Ok(UNDEFINED);
         };
-        let reserved = ArraySort::reserved_bytes(&plan).ok_or_else(|| self.unsupported(site))?;
+        let reserved =
+            ArraySort::reserved_bytes(&plan, by_keys).ok_or_else(|| self.unsupported(site))?;
         let reserved = self.allocate(reserved, site)?;
         let started = receiver
-            .array_sort_start(plan, copies)
+            .array_sort_start(plan, copies, by_keys)
             .inspect_err(|_| self.realm().unreserve(reserved))?;
         let Some((sort, holder)) = started else {
             self.realm().unreserve(reserved);
@@ -225,6 +237,9 @@ impl Runtime<'_> {
     pub(super) fn typed_sort_next(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
         let job = self.sort_job(args.first(), site)?;
         let mut job = job.borrow_mut();
+        if matches!(&job.kind, Kind::Array(sort) if sort.is_keyed()) {
+            return self.typed_sort_keys(&mut job, args, site);
+        }
         let answer = if job.waiting {
             let result = args.get(1).unwrap_or(&UNDEFINED);
             Some(match result {
@@ -253,6 +268,70 @@ impl Runtime<'_> {
         }
     }
 
+    /// The default order of an array: takes the string that the loop made for the element
+    /// it asked about, then makes the strings of the primitives that follow, and asks about
+    /// the next element that is an object. When every element has its string the elements are
+    /// put in order. `args` are the sort and the string.
+    fn typed_sort_keys(&self, job: &mut SortJob, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let Some(R::Object(state)) = args.first() else {
+            return Err(self.unsupported(site));
+        };
+        let R::Object(holder) = self.realm().buffer_object_of(state.0.id)? else {
+            return Err(Error::Heap);
+        };
+        let Kind::Array(sort) = &mut job.kind else {
+            return Err(self.unsupported(site));
+        };
+        if job.done {
+            return Ok(Word::FALSE.into());
+        }
+        let mut pending = if std::mem::take(&mut job.waiting) {
+            args.get(1)
+        } else {
+            None
+        };
+        while let Some(position) = sort.next_key_position() {
+            let element;
+            let value = match pending.take() {
+                Some(text) => text,
+                None => {
+                    element = ArraySort::element(&holder, position)?;
+                    if matches!(element, R::Object(_)) {
+                        job.waiting = true;
+                        return Ok(Word::TRUE.into());
+                    }
+                    &element
+                }
+            };
+            let mut units = sort.key_units();
+            let key = utf16_key(value, &mut units)?;
+            self.grow_sort_reservation(state, key.len(), site)?;
+            sort.push_key(key);
+        }
+        sort.sort_keys();
+        job.done = true;
+        Ok(Word::FALSE.into())
+    }
+
+    /// Reserves the storage of a string that a sort in progress keeps, to be given back
+    /// with the rest of the sort's.
+    fn grow_sort_reservation(
+        &self,
+        state: &ObjectRef,
+        units: usize,
+        site: Site<'_>,
+    ) -> Result<(), Error> {
+        let bytes = units.checked_mul(2).ok_or_else(|| self.unsupported(site))?;
+        if bytes == 0 {
+            return Ok(());
+        }
+        if !self.realm().reserve(bytes)? {
+            return Err(self.unsupported(site));
+        }
+        self.realm().add_sort_reservation(state.0.id, bytes);
+        Ok(())
+    }
+
     /// One of the two elements of the comparison the sort wants. `args` are the sort and 0 or 1.
     pub(super) fn typed_sort_operand(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
         let job = self.sort_job(args.first(), site)?;
@@ -265,8 +344,14 @@ impl Runtime<'_> {
                 Ok(operand_value(target.element_type(), item))
             }
             Kind::Array(sort) => {
-                let (first, second) = sort.sort().operands().ok_or(Error::Heap)?;
-                let position = if which == 0.0 { first } else { second };
+                // The element whose string is wanted, or one of a comparison.
+                let position = match sort.sort() {
+                    Some(order) => {
+                        let (first, second) = order.operands().ok_or(Error::Heap)?;
+                        if which == 0.0 { first } else { second }
+                    }
+                    None => sort.next_key_position().ok_or(Error::Heap)?,
+                };
                 let Some(R::Object(state)) = args.first() else {
                     return Err(self.unsupported(site));
                 };

@@ -427,21 +427,23 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    /// `sort(comparator)` and `toSorted(comparator)`. A typed array or an array with a
-    /// comparator that is a function is sorted by a loop that asks the sort for the next
-    /// comparison, calls the comparator with its two elements (and an undefined `this`) and
-    /// hands the result back, until the sort is done; the sorted elements are committed and the
-    /// result returned after. Any other receiver or comparator takes the method itself, which is
-    /// what `SortBegin` signals with `undefined`.
+    /// `sort` and `toSorted`. An array, or a typed array with a comparator that is a function,
+    /// is sorted by a loop that asks the sort what it wants next and does it: it calls the
+    /// comparator with two elements (and an undefined `this`) and hands the result back, with
+    /// an object result converted to a number first; or, without a comparator, it converts an
+    /// element that is an object to a string, as `join` does, and hands the string back. The
+    /// sorted elements are committed and the result returned after. Any other receiver or
+    /// comparator takes the method itself, which is what `SortBegin` signals with `undefined`.
     pub(super) fn typed_sort(
         &mut self,
         method: ArrayMethod,
         inputs: &[i32],
         call: (usize, usize),
     ) -> Result<i32> {
-        let (receiver, comparator) = (inputs[0], inputs[1]);
-        let step = |step| Callee::Host(Host::TypedIteration(step));
         let undefined = self.constant(Word::UNDEFINED)?;
+        let receiver = inputs[0];
+        let comparator = inputs.get(1).copied().unwrap_or(undefined);
+        let step = |step| Callee::Host(Host::TypedIteration(step));
         let result = self.local()?;
         let copies = self.constant(Word::from_bool(matches!(method, ArrayMethod::ToSorted)))?;
         let sort = self.emit_call(
@@ -455,15 +457,24 @@ impl Compiler<'_> {
         let not_typed = self.binary(BinaryOp::StrictEq, sort, undefined, call.0)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(not_typed)], method_itself)?;
+        let by_keys = self.binary(BinaryOp::StrictEq, comparator, undefined, call.0)?;
         let zero = self.constant(Word::from_i32(0))?;
         let one = self.constant(Word::from_i32(1))?;
         let previous = self.snapshot(undefined)?;
         let again = self.out.new_label();
+        let compare = self.out.new_label();
         let finish = self.out.new_label();
         self.out.bind(again)?;
         let more = self.emit_call(step(TypedStep::SortNext), &[sort, previous], call, false)?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(more)], finish)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(by_keys)], compare)?;
+        let element = self.emit_call(step(TypedStep::SortOperand), &[sort, zero], call, false)?;
+        let text = self.string_value(element, call)?;
+        self.mov(previous, text)?;
+        self.out.branch(opcode("op_jmp"), &[], again)?;
+        self.out.bind(compare)?;
         let first = self.emit_call(step(TypedStep::SortOperand), &[sort, zero], call, false)?;
         let second = self.emit_call(step(TypedStep::SortOperand), &[sort, one], call, false)?;
         let answer = self.emit_call_with_receiver(
@@ -473,7 +484,18 @@ impl Compiler<'_> {
             false,
             None,
         )?;
+        // `coerceComparatorResultToBoolean` converts what is not an integer or a boolean with
+        // `toNumber`, which runs the hooks of an object. The number is what the sort is
+        // given, so that a `new Boolean(false)` is a zero and not the boolean it holds.
         self.mov(previous, answer)?;
+        let object = self.conversion_test("op_is_object", answer)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], again)?;
+        let primitive = self.primitive(answer, call, conversion::Hint::Number)?;
+        self.emit(
+            "op_to_number",
+            &[Register(previous), Register(primitive), Unsigned(0)],
+        )?;
         self.out.branch(opcode("op_jmp"), &[], again)?;
         self.out.bind(finish)?;
         let sorted = self.emit_call(step(TypedStep::SortFinish), &[sort], call, false)?;

@@ -655,7 +655,7 @@ impl Compiler<'_> {
             }
             Host::ArrayMethod(ArrayMethod::Join) => self.array_join(&inputs, call)?,
             Host::ArrayMethod(method @ (ArrayMethod::Sort | ArrayMethod::ToSorted))
-                if inputs.len() > 1 =>
+                if !inputs.is_empty() =>
             {
                 self.typed_sort(method, &inputs, call)?
             }
