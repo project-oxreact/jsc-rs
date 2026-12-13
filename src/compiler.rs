@@ -1308,7 +1308,16 @@ impl<'a> Compiler<'a> {
                         self.await_into(dst, src)?;
                     }
                     UnaryOp::Typeof => self.emit("op_typeof", &args[..2])?,
-                    UnaryOp::Plus => self.emit("op_to_number", &args[..3])?,
+                    UnaryOp::Plus => {
+                        // ToNumber of an object runs its conversion hooks as
+                        // ordinary calls before the number is taken.
+                        let call = (offset, p.expr(id).span.end.offset);
+                        let primitive = self.primitive(src, call, conversion::Hint::Number)?;
+                        self.emit(
+                            "op_to_number",
+                            &[Register(dst), Register(primitive), Unsigned(0)],
+                        )?
+                    }
                     UnaryOp::Minus => self.emit("op_negate", &args)?,
                     UnaryOp::Not => self.emit("op_not", &args[..2])?,
                     UnaryOp::BitNot => self.emit("op_bitnot", &args[..3])?,

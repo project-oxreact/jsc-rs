@@ -62,6 +62,43 @@ impl Compiler<'_> {
         Ok(dst)
     }
 
+    /// Call a `Symbol.toPrimitive` method that was read and is neither
+    /// undefined nor null. A method that is not callable, or that returns an
+    /// object, throws; otherwise the primitive is left in `result` and control
+    /// continues at `done`.
+    fn call_to_primitive(
+        &mut self,
+        input: i32,
+        method: i32,
+        label: &str,
+        call: (usize, usize),
+        result: i32,
+        done: Label,
+    ) -> Result<()> {
+        let callable = self.conversion_test("op_is_callable", method)?;
+        let invoke = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(callable)], invoke)?;
+        self.throw_error(
+            "TypeError",
+            "Symbol.toPrimitive is not a function, undefined, or null",
+        )?;
+        self.out.bind(invoke)?;
+        let hint_value = self.constant(RuntimeValue::text(label))?;
+        let value = self.emit_call_with_receiver(
+            Callee::Register(method),
+            &[hint_value],
+            call,
+            false,
+            Some(input),
+        )?;
+        self.mov(result, value)?;
+        let object = self.conversion_test("op_is_object", result)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], done)?;
+        self.throw_error("TypeError", "Symbol.toPrimitive returned an object")
+    }
+
     // ToPrimitive invokes each method in a VM frame.
     pub(super) fn primitive(
         &mut self,
@@ -77,6 +114,19 @@ impl Compiler<'_> {
         let object = self.conversion_test("op_is_object", input)?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(object)], done)?;
+        let defaults = self.out.new_label();
+        if matches!(hint, Hint::Number) {
+            let value = self.emit_call(
+                Callee::Host(Host::BorrowedSlice(array_slice::Step::WasmValue)),
+                &[input],
+                call,
+                false,
+            )?;
+            self.mov(result, value)?;
+            let object = self.conversion_test("op_is_object", result)?;
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(object)], done)?;
+        }
         let key = self.emit_call(
             Callee::Host(Host::WellKnownSymbol(WellKnown::ToPrimitive)),
             &[],
@@ -90,38 +140,41 @@ impl Compiler<'_> {
             &[Register(method)],
             ordinary,
         )?;
-        let callable = self.conversion_test("op_is_callable", method)?;
-        let invoke = self.out.new_label();
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(callable)], invoke)?;
-        self.throw_error(
-            "TypeError",
-            "Symbol.toPrimitive is not a function, undefined, or null",
-        )?;
-        self.out.bind(invoke)?;
         let (label, methods) = match hint {
             Hint::Number => ("number", ["valueOf", "toString"]),
             Hint::String | Hint::PropertyKey | Hint::Specifier | Hint::Join => {
                 ("string", ["toString", "valueOf"])
             }
         };
-        let hint_value = self.constant(RuntimeValue::text(label))?;
-        let value = self.emit_call_with_receiver(
-            Callee::Register(method),
-            &[hint_value],
-            call,
-            false,
-            Some(input),
-        )?;
-        self.mov(result, value)?;
-        let object = self.conversion_test("op_is_object", result)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(object)], done)?;
-        self.throw_error("TypeError", "Symbol.toPrimitive returned an object")?;
+        self.call_to_primitive(input, method, label, call, result, done)?;
 
         self.out.bind(ordinary)?;
+        if matches!(hint, Hint::Number) {
+            let typed = self.emit_call(
+                Callee::Host(Host::BorrowedSlice(array_slice::Step::NativeDefault)),
+                &[input],
+                call,
+                false,
+            )?;
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(typed)], defaults)?;
+        }
         for name in methods {
             let key = self.constant(RuntimeValue::text(name))?;
+            if matches!(hint, Hint::Number) && name == "toString" {
+                // valueOf has no member to read on a Date, but it still runs
+                // before toString.
+                let value = self.emit_call(
+                    Callee::Host(Host::BorrowedSlice(array_slice::Step::VirtualValueOf)),
+                    &[input],
+                    call,
+                    false,
+                )?;
+                self.mov(result, value)?;
+                let object = self.conversion_test("op_is_object", result)?;
+                self.out
+                    .branch(opcode("op_jfalse"), &[Register(object)], done)?;
+            }
             let next = self.out.new_label();
             if name == "toString" && matches!(hint, Hint::Number | Hint::Join) {
                 let ordinary = self.out.new_label();
@@ -210,6 +263,7 @@ impl Compiler<'_> {
                 .branch(opcode("op_jfalse"), &[Register(object)], done)?;
             self.out.bind(next)?;
         }
+        self.out.bind(defaults)?;
         match hint {
             Hint::Number => {
                 let value = self.emit_call(

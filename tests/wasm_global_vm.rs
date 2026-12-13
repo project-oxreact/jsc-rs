@@ -269,7 +269,6 @@ const REFUSED: &[&str] = &[
     // A member the script gave the global would run in place of the conversion.
     "var g = new WebAssembly.Global({ value: 'i32' }, 1); g.valueOf = function () { return 9 }; print(g + 1)",
     "var g = new WebAssembly.Global({ value: 'i32' }, 1); g.toString = function () { return 'x' }; print(String(g))",
-    "var g = new WebAssembly.Global({ value: 'i32' }, 1); g.valueOf = function () { return 9 }; print(+g)",
     // A BigInt where a builtin wants a number, which it cannot read as one.
     "print(String.fromCharCode(new WebAssembly.Global({ value: 'i64' }, 65n)))",
     "print('abc'.charAt(new WebAssembly.Global({ value: 'i64' }, 1n)))",
@@ -289,6 +288,15 @@ fn a_global_the_script_gave_a_member_still_calls_it() {
         "var g = new WebAssembly.Global({ value: 'i32' }, 1); g.valueOf = function () { return 9 }; print(g.valueOf());",
     ));
     assert_eq!(out, ["9"]);
+}
+
+#[test]
+fn a_global_the_script_gave_a_valueof_converts_through_it() {
+    // Unary plus and Number() run the method as an ordinary call.
+    let out = lines(&program(
+        "var g = new WebAssembly.Global({ value: 'i32' }, 1); g.valueOf = function () { return 9 }; print(+g, Number(g));",
+    ));
+    assert_eq!(out, ["9 9"]);
 }
 
 #[test]

@@ -110,6 +110,10 @@ const CASES: &[(&str, &str)] = &[
          print(Array.prototype.slice.call(o)[0])",
         "as 8,2\n42\n3",
     ),
+    (
+        "print(Array.prototype.slice.call([1,2,3],[1]).join(),Array.prototype.slice.call([1],[0]).join())",
+        "2,3 1",
+    ),
 ];
 
 fn script(source: &str) -> Script {

@@ -17,6 +17,9 @@ pub(super) enum Step {
     DefaultNumber,
     ArrayString,
     ArrayTag,
+    VirtualValueOf,
+    NativeDefault,
+    WasmValue,
     Length,
     Start,
     End,
@@ -26,6 +29,12 @@ pub(super) enum Step {
     BoxReceiver,
     DeleteCount,
     Count,
+}
+
+fn is_conversion_method(name: &[u16]) -> bool {
+    ["valueOf", "toString"]
+        .iter()
+        .any(|method| method.encode_utf16().eq(name.iter().copied()))
 }
 
 impl Step {
@@ -87,6 +96,48 @@ impl Step {
                     RuntimeValue::text("Array")
                 };
                 return Ok(tag);
+            }
+            // A Date answers valueOf without a member to read. Anything else
+            // gives the object itself, as Object.prototype.valueOf does.
+            Self::VirtualValueOf => match first {
+                RuntimeValue::Object(o)
+                    if let Some(time) = o.date_value()
+                        && !o.has("valueOf".into())? =>
+                {
+                    time
+                }
+                _ => return Ok(first.clone()),
+            },
+            // A typed object refuses to read the conversion methods it
+            // inherits, and converts through its string form instead. An own
+            // method of that name still reaches the ordinary lookup.
+            Self::NativeDefault => {
+                return Ok(Word::from_bool(match first {
+                    RuntimeValue::Object(o) if o.is_typed() => {
+                        !o.defines_method("valueOf")? && !o.defines_method("toString")?
+                    }
+                    _ => false,
+                })
+                .into());
+            }
+            // A WebAssembly.Global refuses every read of a symbol key or of a
+            // conversion method, and converts as the value it holds, a BigInt
+            // for an i64 global. Anything else gives itself back.
+            Self::WasmValue => {
+                return match first {
+                    // The prototype's own members answer `has`, so only a
+                    // member of the global itself counts.
+                    RuntimeValue::Object(o)
+                        if o.is_wasm_global()
+                            && !o
+                                .own_keys()?
+                                .iter()
+                                .any(|key| key.as_string().is_some_and(is_conversion_method)) =>
+                    {
+                        Ok(o.wasm_primitive()?.unwrap_or_else(|| first.clone()))
+                    }
+                    _ => Ok(first.clone()),
+                };
             }
             Self::DefaultNumber => {
                 // A missing virtual Object.prototype.toString gives NaN.

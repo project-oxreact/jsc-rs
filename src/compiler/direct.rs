@@ -419,6 +419,13 @@ impl Compiler<'_> {
         {
             self.prepare_json_gap(&mut inputs, call)?;
         }
+        if let Callee::Host(Host::Number) = callee
+            && let Some(first) = inputs.first_mut()
+        {
+            // ToNumeric runs the argument's conversion hooks in order before
+            // the number, or the BigInt's number, is taken.
+            *first = self.primitive(*first, call, conversion::Hint::Number)?;
+        }
         if let Callee::Host(Host::Symbol(SymbolMethod::For)) = callee
             && !construct
         {

@@ -421,6 +421,18 @@ impl ObjectRef {
                 R::Object(object) if let Some(primitive) = object.boxed_primitive()? => {
                     primitive.to_js_string()
                 }
+                // A conversion method written in script cannot run from inside
+                // a native join; the bytecode join runs those of the top level.
+                R::Object(object)
+                    if !object.is_typed()
+                        && !object.is_wasm()
+                        && object.has_conversion_hook()? =>
+                {
+                    return Err(Error::Unsupported {
+                        offset: 0,
+                        opcode: "Symbol.toPrimitive",
+                    });
+                }
                 _ if value.as_scalar().is_some_and(Word::is_undefined_or_null) => R::text(""),
                 _ => value.to_js_string(),
             };

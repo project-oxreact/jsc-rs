@@ -1,0 +1,23 @@
+arr basic 0|0|7|NaN|0|0|0|0|8|NaN|NaN|1|NaN|0|1e+21|16
+Number arr 0|9|NaN|2.5|NaN
+arr elem hook 5t
+arr elem valueOf toString 6t
+arr elem toprim 7string
+arr multi hook NaNa,b
+arr symbol TypeError: Cannot convert a symbol to a string
+arr join override 13 13
+arr join non callable NaN
+arr join object TypeError: No default value
+arr toString override 14
+arr valueOf override 15
+arr valueOf prim then 5
+Array.prototype.join override 16 16
+Array.prototype.toString override 17
+cycle RangeError: Maximum call stack size exceeded.
+cycle 2 RangeError: Maximum call stack size exceeded.
+sparse NaN 0 NaN
+array getter 4g
+array length 3
+big array NaN NaN
+arguments obj NaN
+string conv 0|0|1000|0|Infinity|3|NaN

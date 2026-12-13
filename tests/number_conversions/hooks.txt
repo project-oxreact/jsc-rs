@@ -1,0 +1,69 @@
+Number valueOf 5
+plus valueOf 5
+Number toString 7
+Number arr 5 0 NaN 3 NaN
+plus arr 5 0 NaN NaN
+new Number valueOf 5
+toPrimitive 9
+wrapper override 2 2
+sub override 42 42
+big 1 2 3
+plus big TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+plus big obj TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+sym TypeError: Cannot convert a symbol to a number
+plus sym TypeError: Cannot convert a symbol to a number
+sym obj TypeError: Cannot convert a symbol to a number
+order vo first 1 [v]
+order vo object 2 [v,t]
+order both object TypeError: No default value
+order toprim wins 8 [p:number]
+toprim object TypeError: Symbol.toPrimitive returned an object
+toprim not callable TypeError: Symbol.toPrimitive is not a function, undefined, or null
+toprim null 4
+toprim undefined 11
+valueOf not callable 12
+both not callable TypeError: No default value
+null proto TypeError: No default value
+null proto Number TypeError: No default value
+getter order 3gv,cv
+toprim getter 1g,number
+this value 1
+toprim this/args NaN
+string result 12/16/NaN
+bool/null/undef 1,0,NaN
+throw propagates RangeError: boom
+throw in toString SyntaxError: s
+Number no args 0 NaN 0 0 1
+Number extra args 1a
+Number bigint 10 -18446744073709552000 1.1805916207174113e+21
+Number bigint wrapper 5 7
+plus bigint wrapper TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+plus bigint toprim TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+Number bigint toprim 5
+Number symbol wrapper TypeError: Cannot convert a symbol to a number
+plus symbol wrapper TypeError: Cannot convert a symbol to a number
+symbol toString TypeError: Cannot convert a symbol to a number
+Number symbol toprim TypeError: Cannot convert a symbol to a number
+new Number hooks 12 object v
+new Number bigint 5 object
+new Number symbol TypeError: Cannot convert a symbol to a number
+new Number sym obj TypeError: Cannot convert a symbol to a number
+proxy plus 5 Symbol(Symbol.toPrimitive),valueOf
+proxy Number 6 Symbol(Symbol.toPrimitive),valueOf,toString
+proxy array 7 NaN
+date 5 5 NaN
+date override 9 9
+wrappers 3,4,1,0,5
+wrapper valueOf override 1 1
+wrapper toString override 9 9
+wrapper toString override obj 3 3
+proto override 100 100
+proto toprim 55 55
+Object.prototype valueOf override 31 31 31
+Object.prototype toString override 41 7
+function/regexp/error NaN,NaN,NaN
+fn toString 8
+fn valueOf 9 9
+arguments NaN
+map set NaN NaN
+typed 5 NaN 0
