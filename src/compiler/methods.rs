@@ -4,7 +4,7 @@
 // FunctionCallBracketNode and MethodDefinitionNode). See WEBKIT-LICENSES
 // and ../interpreter/COPYING.LIB.
 
-use super::builtins::{RegExpMethod, StringMethod};
+use super::builtins::{ArrayMethod, RegExpMethod, StringMethod};
 use super::*;
 use crate::interpreter::WellKnown;
 use parser::Property;
@@ -311,6 +311,9 @@ impl Compiler<'_> {
             Host::ArrayIteration(method) => self.array_iteration(method, &inputs, call)?,
             Host::MapGetOrInsertComputed => self.map_get_or_insert_computed(&inputs, call)?,
             Host::RegExpMethod(RegExpMethod::Test) => self.regexp_test(&inputs, call)?,
+            Host::ArrayMethod(ArrayMethod::ToLocaleString) => {
+                self.array_to_locale_string(&inputs, call)?
+            }
             _ => self.emit_call(Callee::Host(host), &inputs, call, false)?,
         };
         self.out.branch(opcode("op_jmp"), &[], done)?;

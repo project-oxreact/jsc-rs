@@ -206,7 +206,6 @@ fn to_json_and_the_gmt_alias() {
 fn unsupported_paths_fail_explicitly() {
     for source in [
         "Date()",
-        "new Date(0).toLocaleString()",
         "new Date(0).toLocaleDateString()",
         "new Date(0).toLocaleTimeString()",
         "new Date(0).setUTCYear(1)",
@@ -237,6 +236,7 @@ fn unsupported_paths_fail_explicitly() {
         "Object.getPrototypeOf(new Date(0))",
         // Joining converts each element with ToString.
         "[new Date(0)].join()",
+        "new Date(0).toLocaleString()",
         "String([1, new Date(0)])",
         "[1, 2].join(new Date(0))",
         "[[new Date(0)], 2].toString()",

@@ -231,7 +231,7 @@ impl ObjectRef {
             .is_some()
     }
 
-    pub(super) fn array_length(&self) -> Result<u32, Error> {
+    pub(crate) fn array_length(&self) -> Result<u32, Error> {
         self.0
             .realm
             .space

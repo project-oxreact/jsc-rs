@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
+//
+// Original jsc-rs code is BSD 3-Clause (see LICENSE). The
+// `Array.prototype.toLocaleString` dispatch order and separator are adapted
+// from WebKit at revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+//
+//   Source/JavaScriptCore/runtime/ArrayPrototype.cpp
+//
+// That file is available under the GNU Lesser General Public License, version 2
+// or later. See COPYING.LIB in this repository.
+//
+// Copyright (C) 1999-2000 Harri Porten (porten@kde.org)
+// Copyright (C) 2003-2024 Apple Inc. All rights reserved.
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License as published by the Free Software Foundation; either
+// version 2 of the License, or (at your option) any later version.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+//! Lower `Array.prototype.toLocaleString` into an indexed loop.
+//!
+//! The loop appends the locale separator before every element after the first,
+//! leaves null and undefined elements empty, dispatches a present
+//! `toLocaleString` property, and falls back to the default string form for
+//! intrinsic values. The fallback array path uses the existing recursive join
+//! guard for cyclic input.
+
+use super::*;
+
+impl Compiler<'_> {
+    pub(super) fn array_to_locale_string(
+        &mut self,
+        inputs: &[i32],
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let array = inputs[0];
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let locales = inputs.get(1).copied().unwrap_or(undefined);
+        let options = inputs.get(2).copied().unwrap_or(undefined);
+
+        let length =
+            self.emit_call(Callee::Host(Host::ArrayLocaleLength), &[array], call, false)?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let index = self.snapshot(zero)?;
+        let empty = self.constant(RuntimeValue::text(""))?;
+        let result = self.snapshot(empty)?;
+        let separator = self.constant(RuntimeValue::text(","))?;
+        let key = self.constant(RuntimeValue::text("toLocaleString"))?;
+
+        let next = self.out.new_label();
+        let advance = self.out.new_label();
+        let custom = self.out.new_label();
+        let done = self.out.new_label();
+
+        self.out.bind(next)?;
+        let more = self.binary(BinaryOp::Lt, index, length, call.0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(more)], done)?;
+
+        let has_prefix = self.binary(BinaryOp::Gt, index, zero, call.0)?;
+        let no_prefix = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(has_prefix)], no_prefix)?;
+        let joined = self.binary(BinaryOp::Add, result, separator, call.0)?;
+        self.mov(result, joined)?;
+        self.out.bind(no_prefix)?;
+
+        let value = self.get_member((array, index))?;
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(value)], advance)?;
+
+        let present = self.emit_call(
+            Callee::Host(Host::HasMethod {
+                home: None,
+                optional: false,
+            }),
+            &[key, value],
+            call,
+            false,
+        )?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(present)], custom)?;
+
+        let text = self.emit_call(
+            Callee::Host(Host::ArrayLocaleDefault),
+            &[value],
+            call,
+            false,
+        )?;
+        let joined = self.binary(BinaryOp::Add, result, text, call.0)?;
+        self.mov(result, joined)?;
+        self.out.branch(opcode("op_jmp"), &[], advance)?;
+
+        self.out.bind(custom)?;
+        let method = self.get_member((value, key))?;
+        self.emit_call(
+            Callee::Host(Host::CheckLocaleStringMethod),
+            &[method, value],
+            call,
+            false,
+        )?;
+        let localized = self.emit_call_with_receiver(
+            Callee::Register(method),
+            &[locales, options],
+            call,
+            false,
+            Some(value),
+        )?;
+        let text = self.emit_call(
+            Callee::Host(Host::ArrayLocaleString),
+            &[localized],
+            call,
+            false,
+        )?;
+        let joined = self.binary(BinaryOp::Add, result, text, call.0)?;
+        self.mov(result, joined)?;
+
+        self.out.bind(advance)?;
+        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], next)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+}

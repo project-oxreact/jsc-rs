@@ -62,6 +62,7 @@
 mod arguments;
 mod array_from;
 mod array_iteration;
+mod array_locale;
 mod array_slice;
 mod bindings;
 mod block_functions;

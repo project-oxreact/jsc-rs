@@ -191,7 +191,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // Missing helpers, intrinsic methods and global bindings.
     (
         "check-symbol-description-oom.js",
-        Fails("toLocaleString is not a function"),
+        Fails("opcode: \"op_call\""),
     ),
     (
         "dfg-object-get-own-property-symbols-cross-realm.js",

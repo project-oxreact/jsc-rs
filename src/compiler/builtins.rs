@@ -118,6 +118,11 @@ pub(super) enum Host {
     Forward(bool),
     FlatMapAppend,
     ArrayMethod(ArrayMethod),
+    /// Steps used by the bytecode lowering of `Array.prototype.toLocaleString`.
+    ArrayLocaleLength,
+    ArrayLocaleDefault,
+    CheckLocaleStringMethod,
+    ArrayLocaleString,
     RegExpMethod(RegExpMethod),
     IsProxy,
     ProxyConstructor,
@@ -265,6 +270,7 @@ pub(super) enum ArrayMethod {
     With,
     ToSorted,
     Flat,
+    ToLocaleString,
 }
 
 #[derive(Clone, Copy)]
@@ -625,6 +631,9 @@ impl Compiler<'_> {
             "with" => return Some(Host::ArrayMethod(ArrayMethod::With)),
             "toSorted" => return Some(Host::ArrayMethod(ArrayMethod::ToSorted)),
             "flat" => return Some(Host::ArrayMethod(ArrayMethod::Flat)),
+            "toLocaleString" => {
+                return Some(Host::ArrayMethod(ArrayMethod::ToLocaleString));
+            }
             "at" => StringMethod::At,
             "charAt" => StringMethod::CharAt,
             "charCodeAt" => StringMethod::CharCodeAt,
@@ -1373,7 +1382,53 @@ impl Builtin {
                     ArrayMethod::With => first.array_with(&args[1..]),
                     ArrayMethod::ToSorted => first.array_to_sorted(&args[1..]),
                     ArrayMethod::Flat => first.array_flat(&args[1..]),
+                    ArrayMethod::ToLocaleString => Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    }),
                 };
+            }
+            Host::ArrayLocaleLength => {
+                if !first.is_array() {
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    });
+                }
+                let RuntimeValue::Object(object) = first else {
+                    unreachable!("array check above");
+                };
+                let length = object.array_length()?;
+                if length > MAX_LOCALE_ELEMENTS {
+                    return Err(Error::StringLimit);
+                }
+                Word::from_u32(length)
+            }
+            Host::ArrayLocaleDefault => {
+                if first.is_array() {
+                    return first.array_join(&[]);
+                }
+                if let RuntimeValue::Symbol(symbol) = first {
+                    return Ok(RuntimeValue::String(symbol.symbol_text()));
+                }
+                let text = runtime.regexp_string(first, site)?;
+                let units = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+                return Ok(RuntimeValue::String(units.into_owned().into()));
+            }
+            Host::CheckLocaleStringMethod => {
+                let callable = match first {
+                    RuntimeValue::Object(object) => object.is_callable()?,
+                    _ => false,
+                };
+                if !callable {
+                    return Err(runtime.throw_type_error("toLocaleString is not callable", site));
+                }
+                Word::UNDEFINED
+            }
+            Host::ArrayLocaleString => {
+                let text = runtime.regexp_string(first, site)?;
+                let units = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+                return Ok(RuntimeValue::String(units.into_owned().into()));
             }
             Host::NumberMethod(method) => {
                 let Some(value) = first.as_scalar().and_then(Word::as_number) else {
@@ -2210,6 +2265,9 @@ impl NumberMethod {
 // Match the flat string limit on bytecode addition. Check during expansion,
 // since substitutions such as $' can produce quadratic output.
 const MAX_UNITS: usize = 1 << 24;
+
+/// Match the array-join bound for `toLocaleString` element visits.
+const MAX_LOCALE_ELEMENTS: u32 = 1 << 20;
 
 pub(super) fn to_integer_or_infinity(value: f64) -> f64 {
     if value.is_nan() {
