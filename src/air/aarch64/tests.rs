@@ -4012,6 +4012,7 @@ fn an_ssa_dense_switch_uses_signed_range_guards() {
         linked,
         LinkOptions {
             conditional_range_words: 0,
+            ..LinkOptions::default()
         },
     )
     .unwrap();
@@ -4523,6 +4524,7 @@ fn far_conditional_expansion_remaps_metadata_and_runs() {
         input,
         LinkOptions {
             conditional_range_words: 0,
+            ..LinkOptions::default()
         },
     )
     .unwrap();
@@ -4598,6 +4600,7 @@ fn far_compare_zero_expansion_runs() {
         LinkInput::from_lowering(&lowering),
         LinkOptions {
             conditional_range_words: 0,
+            ..LinkOptions::default()
         },
     )
     .unwrap();
@@ -4865,6 +4868,92 @@ fn two_indirect_calls_preserve_frame_and_callee_saved_state() {
 }
 
 #[test]
+fn veneer_and_trampoline_words_match_the_assembler_oracle() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&bl(0).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    let mut input = LinkInput::new(bytes, vec![0]);
+    input.calls.push(DirectCall {
+        word: 0,
+        symbol: 7,
+        external: true,
+    });
+    let linked = link(input).unwrap();
+    assert_eq!(
+        words(&linked.bytes),
+        [0x9400_0002, RET, 0x5800_0050, 0xd61f_0200, 0, 0]
+    );
+
+    let value = Tmp::gp(1);
+    let procedure = Procedure::new([
+        AirBlock::new(
+            [
+                Op::MoveImm {
+                    dst: value,
+                    value: 1,
+                    width: 8,
+                },
+                Op::Branch { target: 2 },
+            ],
+            [2],
+        ),
+        AirBlock::new([Op::Ret], []),
+        AirBlock::new([Op::Ret], []),
+    ]);
+    let mut options = procedure.allocate_options();
+    options.gp.precolored.insert(value, 0);
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let linked = link_with_options(
+        LinkInput::from_lowering(&lowering),
+        LinkOptions {
+            branch_range_words: 0,
+            ..LinkOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(linked.local_veneers.len(), 1);
+    assert!(
+        linked
+            .branches
+            .iter()
+            .any(|branch| branch.form == BranchForm::Trampolined)
+    );
+    assert_eq!(
+        words(&linked.bytes),
+        [
+            0xa9bf_7bfd,
+            0x9100_03fd,
+            0xd280_0020,
+            0x1400_0005,
+            0xa8c1_7bfd,
+            RET,
+            0xa8c1_7bfd,
+            RET,
+            0x17ff_fffe,
+        ]
+    );
+}
+
+#[test]
+fn unwind_intervals_survive_layout_reordering() {
+    let (lowering, _, _) = linked_inversion_example(1);
+    let linked = lowering.link_layout().unwrap();
+    let plan = derive_unwind(&lowering, &linked).unwrap();
+    assert!(intervals_are_bounded(&plan, linked.words()));
+    for block in &linked.blocks {
+        let word = (*block as usize) / 4;
+        let interval = interval_at(&plan, word).unwrap();
+        assert_eq!(interval.sp_offset, -16);
+    }
+    let mut previous = 0;
+    for interval in &plan.intervals {
+        assert!(interval.start_word >= previous || interval.start_word == 0);
+        previous = interval.end_word;
+    }
+}
+
+#[test]
 fn dense_table_and_tail_metadata_survive_far_expansion() {
     let function = switch_function(vec![(-2, 1), (0, 2), (2, 3)], 4, true);
     let selected = select_ssa(&function).unwrap();
@@ -4897,6 +4986,7 @@ fn dense_table_and_tail_metadata_survive_far_expansion() {
         input,
         LinkOptions {
             conditional_range_words: 0,
+            ..LinkOptions::default()
         },
     )
     .unwrap();
@@ -4904,18 +4994,546 @@ fn dense_table_and_tail_metadata_survive_far_expansion() {
     assert!(!linked.adrs.is_empty());
     assert_eq!(linked.tail_veneers.len(), 1);
     assert_eq!(linked.literals.len(), 1);
-    let words = linked.words();
+    let word_count = linked.words();
     for offset in &linked.blocks {
-        assert!((*offset as usize) / 4 < words);
+        assert!((*offset as usize) / 4 < word_count);
     }
     for &(entry, target) in &linked.tables[0].entries {
-        assert!(entry + 1 < words);
-        assert!((linked.blocks[target as usize] as usize) / 4 < words);
+        assert!(entry + 1 < word_count);
+        assert!((linked.blocks[target as usize] as usize) / 4 < word_count);
     }
+    let stream = words(&linked.bytes);
     for adr in &linked.adrs {
-        assert!(adr.word < words);
+        assert!(adr.word < word_count);
+        let table = &linked.tables[adr.table as usize];
+        let offset = match decode_word(stream[adr.word]).unwrap() {
+            Decoded::Adr { offset, .. } => offset,
+            other => panic!("expected adr, got {other:?}"),
+        };
+        assert_eq!(adr.word as i64 * 4 + offset, table.base_word as i64 * 4);
     }
-    assert!(linked.tail_veneers[0].call_word < words);
-    assert!(linked.tail_veneers[0].veneer_word < words);
-    assert!(linked.literals[0].word + 1 < words);
+    for table in &linked.tables {
+        for &(entry, target) in &table.entries {
+            let value = u64::from(stream[entry]) | (u64::from(stream[entry + 1]) << 32);
+            assert_eq!(
+                table.base_word as i64 * 4 + value as i64,
+                linked.blocks[target as usize] as i64
+            );
+        }
+    }
+    assert!(linked.tail_veneers[0].call_word < word_count);
+    assert!(linked.tail_veneers[0].veneer_word < word_count);
+    assert!(linked.literals[0].word + 1 < word_count);
+    let literal_targets: Vec<usize> = stream
+        .iter()
+        .enumerate()
+        .filter_map(|(word, instruction)| match decode_word(*instruction) {
+            Ok(Decoded::LoadLiteral { offset, .. }) => {
+                Some(((word as i64 * 4 + offset) / 4) as usize)
+            }
+            _ => None,
+        })
+        .collect();
+    for literal in &linked.literals {
+        assert!(literal_targets.contains(&literal.word));
+    }
+    assert!(
+        literal_targets
+            .iter()
+            .all(|word| linked.literals.iter().any(|literal| literal.word == *word))
+    );
+}
+
+#[test]
+fn direct_calls_to_one_symbol_share_a_veneer_and_absolute_literal() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&bl(0).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&bl(0).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    let mut input = LinkInput::new(bytes, vec![0]);
+    for word in [0, 1] {
+        input.calls.push(DirectCall {
+            word,
+            symbol: 7,
+            external: true,
+        });
+    }
+    let linked = link(input).unwrap();
+    assert_eq!(linked.veneers.len(), 2);
+    assert_eq!(linked.veneers[0].veneer_word, 3);
+    assert_eq!(linked.veneers[1].veneer_word, 3);
+    assert_eq!(linked.literals.len(), 1);
+    assert_eq!(
+        linked
+            .relocations
+            .iter()
+            .filter(|relocation| relocation.kind == RelocationKind::Absolute64)
+            .count(),
+        1
+    );
+    assert_eq!(
+        linked
+            .relocations
+            .iter()
+            .filter(|relocation| relocation.kind == RelocationKind::Call26)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn linked_validation_rejects_corrupt_metadata() {
+    let bytes = RET.to_le_bytes().to_vec();
+    let linked = link(LinkInput::new(bytes, vec![0])).unwrap();
+    validate_linked(&linked).unwrap();
+
+    let mut origin = linked.clone();
+    origin.origins.push(LinkOrigin {
+        word: 99,
+        bytecode_index: 1,
+    });
+    assert_eq!(validate_linked(&origin), Err(LinkError::Metadata(99)));
+
+    let mut veneer = linked.clone();
+    veneer.veneers.push(VeneerRecord {
+        call_word: 0,
+        veneer_word: 99,
+        symbol: 1,
+    });
+    assert_eq!(validate_linked(&veneer), Err(LinkError::Metadata(99)));
+
+    let mut local = linked.clone();
+    local.local_veneers.push(LocalVeneerRecord {
+        branch_word: 0,
+        veneer_word: 99,
+        target_block: 0,
+    });
+    assert_eq!(validate_linked(&local), Err(LinkError::Metadata(99)));
+
+    let mut cut = linked;
+    cut.bytes.truncate(2);
+    assert_eq!(validate_linked(&cut), Err(LinkError::Length(2)));
+}
+
+#[test]
+fn table_and_adr_targets_are_bounded_and_fail_transactionally() {
+    let function = switch_function(vec![(-2, 1), (0, 2), (2, 3)], 4, true);
+    let selected = select_ssa(&function).unwrap();
+    let allocated = selected.allocate().unwrap();
+    let lowering = lower(&selected.procedure, &allocated).unwrap();
+
+    let mut bad_table = LinkInput::from_lowering(&lowering);
+    bad_table.tables[0].entries[0].1 = 99;
+    assert!(matches!(link(bad_table), Err(LinkError::Metadata(_))));
+
+    let mut bad_adr = LinkInput::from_lowering(&lowering);
+    bad_adr.adrs[0].table = 99;
+    assert!(matches!(link(bad_adr), Err(LinkError::Metadata(_))));
+
+    assert_eq!(
+        link(LinkInput::new(vec![0, 0, 0], vec![0])),
+        Err(LinkError::Length(3))
+    );
+}
+
+#[test]
+fn a_local_far_branch_uses_a_shared_trampoline() {
+    let out = Tmp::gp(1);
+    let procedure = Procedure::new([
+        AirBlock::new([Op::Branch { target: 2 }], [2]),
+        AirBlock::new([Op::Ret], []),
+        AirBlock::new(
+            [
+                Op::MoveImm {
+                    dst: out,
+                    value: 2,
+                    width: 8,
+                },
+                Op::Ret,
+            ],
+            [],
+        ),
+    ]);
+    let mut options = procedure.allocate_options();
+    options.gp.precolored.insert(out, 0);
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let linked = link_with_options(
+        LinkInput::from_lowering(&lowering),
+        LinkOptions {
+            branch_range_words: 0,
+            ..LinkOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(linked.local_veneers.len(), 1);
+    assert!(
+        linked
+            .branches
+            .iter()
+            .any(|branch| branch.form == BranchForm::Trampolined)
+    );
+    let machine = run_to_ret(&linked.bytes);
+    assert_eq!(machine.gp[0], 2);
+}
+
+#[test]
+fn bounded_island_plan_partitions_blocks_and_reports_cross_edges() {
+    let (lowering, _, _) = linked_inversion_example(1);
+    let linked = link(LinkInput::from_lowering(&lowering)).unwrap();
+    let plan = plan_islands(&linked, 4).unwrap();
+    assert!(plan.islands.len() > 1);
+    assert_eq!(
+        plan.islands
+            .iter()
+            .map(|island| island.blocks.len())
+            .sum::<usize>(),
+        linked.blocks.len()
+    );
+    for island in &plan.islands {
+        assert!(island.end_word.saturating_sub(island.start_word) <= 4);
+    }
+    assert!(!plan.cross_edges.is_empty());
+    assert!(matches!(
+        plan_islands(&linked, 0),
+        Err(IslandError::TooLarge { .. })
+    ));
+}
+
+#[test]
+fn unwind_intervals_follow_prologue_epilogue_and_saves() {
+    let t = Tmp::gp(1);
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::MoveImm {
+                dst: t,
+                value: 5,
+                width: 8,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let mut options = procedure.allocate_options();
+    options.gp.precolored.insert(t, 19);
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let linked = lowering.link().unwrap();
+    let plan = derive_unwind(&lowering, &linked).unwrap();
+    assert!(intervals_are_bounded(&plan, linked.words()));
+    let entry = interval_at(&plan, 0).unwrap();
+    assert_eq!(entry.sp_offset, 0);
+    assert!(entry.saves.is_empty());
+    let body = interval_at(&plan, lowering.block_offsets[0] as usize / 4).unwrap();
+    assert_eq!(body.sp_offset, -32);
+    assert_eq!(interval_saves(body, Bank::Gp), 1);
+    let epilogue = interval_at(&plan, linked.words() - 1).unwrap();
+    assert_eq!(epilogue.sp_offset, 0);
+    assert!(epilogue.saves.is_empty());
+    assert_eq!(plan.stack_map.frame_size, 16);
+    assert_eq!(plan.stack_map.save_area, 16);
+    assert!(plan.stack_map.safepoints.len() <= 1);
+}
+
+#[test]
+fn unwind_rejects_empty_or_shifted_code() {
+    let t = Tmp::gp(1);
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::MoveImm {
+                dst: t,
+                value: 1,
+                width: 8,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let allocated = allocate_with(&procedure, procedure.allocate_options());
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let linked = lowering.link().unwrap();
+    let mut empty = linked.clone();
+    empty.bytes.clear();
+    assert_eq!(
+        derive_unwind(&lowering, &empty),
+        Err(UnwindError::EmptyCode)
+    );
+    let mut shifted = linked;
+    shifted.blocks[0] = (shifted.words() * 4) as u32;
+    assert!(matches!(
+        derive_unwind(&lowering, &shifted),
+        Err(UnwindError::Offset(_))
+    ));
+}
+
+#[test]
+fn decoder_and_unwind_agree_across_a_bounded_call() {
+    let callee = Tmp::gp(1);
+    let live = Tmp::gp(2);
+    let result = Tmp::gp(3);
+    let out = Tmp::gp(4);
+    let mut call = CallOp::new(callee);
+    call.result = CallResult::Gp {
+        dst: result,
+        from: 0,
+    };
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::MoveImm {
+                dst: live,
+                value: 7,
+                width: 8,
+            },
+            Op::Call { call },
+            Op::Add {
+                dst: out,
+                left: result,
+                right: live,
+                width: 8,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let mut options = procedure.allocate_options();
+    options.gp.precolored.insert(callee, 3);
+    options.gp.precolored.insert(live, 19);
+    options.gp.precolored.insert(result, 20);
+    options.gp.precolored.insert(out, 0);
+    let allocated = try_allocate_with(&procedure, options).unwrap();
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let linked = lowering.link().unwrap();
+    let plan = derive_unwind(&lowering, &linked).unwrap();
+    assert!(intervals_are_bounded(&plan, linked.words()));
+    let mut machine = Machine::new(0x1000);
+    machine.gp[3] = 0x2000;
+    let stop = machine.run(&linked.bytes, 0, 200).unwrap();
+    assert_eq!(
+        stop,
+        Stop::Call {
+            register: 3,
+            target: 0x2000
+        }
+    );
+    assert_eq!(machine.pc % 4, 0);
+    let interval = interval_at(&plan, machine.pc / 4).unwrap();
+    assert_eq!(interval.sp_offset, machine.sp as i64 - 0x1000);
+    assert_eq!(
+        interval.sp_offset,
+        -16 - i64::from(plan.stack_map.frame_size)
+    );
+    assert_eq!(machine.gp[19], 7);
+    machine.gp[0] = 32;
+    let stop = machine.run(&linked.bytes, machine.pc, 200).unwrap();
+    assert_eq!(stop, Stop::Ret);
+    assert_eq!(machine.gp[0], 39);
+    assert_eq!(machine.gp[19], 0);
+    assert_eq!(machine.sp, 0x1000);
+    assert_eq!(interval_at(&plan, linked.words() - 1).unwrap().sp_offset, 0);
+}
+
+#[test]
+fn tail_calls_to_one_symbol_share_a_veneer_and_literal() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&b(12).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&b(8).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    let mut input = LinkInput::new(bytes, vec![0, 4, 8, 12]);
+    for word in [0, 1] {
+        input.tail_calls.push(DirectCall {
+            word,
+            symbol: 9,
+            external: true,
+        });
+    }
+    let linked = link(input).unwrap();
+    assert_eq!(linked.tail_veneers.len(), 2);
+    assert_eq!(linked.tail_veneers[0].veneer_word, 4);
+    assert_eq!(linked.tail_veneers[1].veneer_word, 4);
+    assert_eq!(linked.literals.len(), 1);
+    assert_eq!(
+        linked
+            .relocations
+            .iter()
+            .filter(|relocation| relocation.kind == RelocationKind::Tail26)
+            .count(),
+        2
+    );
+    assert_eq!(
+        linked
+            .relocations
+            .iter()
+            .filter(|relocation| relocation.kind == RelocationKind::Absolute64)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn island_link_validates_coverage_edges_and_execution() {
+    let (lowering, _, _) = linked_inversion_example(1);
+    let (linked, plan) = link_islands(
+        LinkInput::from_lowering(&lowering),
+        LinkOptions::default(),
+        4,
+    )
+    .unwrap();
+    validate_islands(&linked, &plan).unwrap();
+    assert!(plan.islands.len() > 1);
+    assert!(!plan.cross_edges.is_empty());
+    assert_eq!(
+        plan.islands[0].start_word,
+        lowering.block_offsets[0] as usize / 4
+    );
+    let machine = run_to_ret(&linked.bytes);
+    assert_eq!(machine.gp[2], 10);
+
+    assert_eq!(
+        link_islands(
+            LinkInput::from_lowering(&lowering),
+            LinkOptions::default(),
+            0
+        ),
+        Err(IslandLinkError::Island(IslandError::TooLarge {
+            block: 0,
+            words: 4
+        }))
+    );
+
+    let mut corrupt = plan;
+    corrupt.cross_edges[0].to_block = 99;
+    assert_eq!(
+        validate_islands(&linked, &corrupt),
+        Err(IslandError::Invalid(corrupt.cross_edges[0].word))
+    );
+}
+
+#[test]
+fn branch_and_veneer_verifiers_accept_every_final_form() {
+    let (lowering, _, _) = linked_inversion_example(1);
+    let linked = link_with_options(
+        LinkInput::from_lowering(&lowering),
+        LinkOptions {
+            conditional_range_words: 0,
+            branch_range_words: 0,
+        },
+    )
+    .unwrap();
+    verify_branch_forms(&linked).unwrap();
+
+    let value = Tmp::gp(1);
+    let procedure = Procedure::new([
+        AirBlock::new(
+            [
+                Op::MoveImm {
+                    dst: value,
+                    value: 1,
+                    width: 8,
+                },
+                Op::Branch { target: 2 },
+            ],
+            [2],
+        ),
+        AirBlock::new([Op::Ret], []),
+        AirBlock::new([Op::Ret], []),
+    ]);
+    let mut options = procedure.allocate_options();
+    options.gp.precolored.insert(value, 0);
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let trampolined = link_with_options(
+        LinkInput::from_lowering(&lowering),
+        LinkOptions {
+            branch_range_words: 0,
+            ..LinkOptions::default()
+        },
+    )
+    .unwrap();
+    verify_branch_forms(&trampolined).unwrap();
+
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&bl(0).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    let mut calls = LinkInput::new(bytes, vec![0]);
+    calls.calls.push(DirectCall {
+        word: 0,
+        symbol: 5,
+        external: true,
+    });
+    let direct = link(calls).unwrap();
+    verify_veneers(&direct).unwrap();
+
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&b(12).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&b(8).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    let mut tails = LinkInput::new(bytes, vec![0, 4, 8, 12]);
+    tails.tail_calls.push(DirectCall {
+        word: 0,
+        symbol: 6,
+        external: true,
+    });
+    let tail = link(tails).unwrap();
+    verify_veneers(&tail).unwrap();
+
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&bl(4).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    bytes.extend_from_slice(&b(8).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    let mut both = LinkInput::new(bytes, vec![0, 4, 8, 12, 16]);
+    both.calls.push(DirectCall {
+        word: 0,
+        symbol: 7,
+        external: true,
+    });
+    both.tail_calls.push(DirectCall {
+        word: 2,
+        symbol: 7,
+        external: true,
+    });
+    let linked = link(both).unwrap();
+    assert_eq!(linked.veneers.len(), 1);
+    assert_eq!(linked.tail_veneers.len(), 1);
+    verify_veneers(&linked).unwrap();
+}
+
+#[test]
+fn verifiers_reject_a_changed_branch_or_veneer_word() {
+    let (lowering, _, _) = linked_inversion_example(1);
+    let linked = link(LinkInput::from_lowering(&lowering)).unwrap();
+    let mut bad = linked.clone();
+    let record = bad
+        .branches
+        .iter()
+        .find(|record| record.form == BranchForm::Compact)
+        .or_else(|| {
+            bad.branches
+                .iter()
+                .find(|record| record.form != BranchForm::Deleted)
+        })
+        .copied()
+        .unwrap();
+    bad.bytes[record.word * 4..record.word * 4 + 4].copy_from_slice(&RET.to_le_bytes());
+    assert_eq!(
+        verify_branch_forms(&bad),
+        Err(LinkError::BranchMismatch(record.word))
+    );
+
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&bl(0).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    let mut calls = LinkInput::new(bytes, vec![0]);
+    calls.calls.push(DirectCall {
+        word: 0,
+        symbol: 5,
+        external: true,
+    });
+    let mut bad = link(calls).unwrap();
+    let veneer = bad.veneers[0].veneer_word;
+    bad.bytes[veneer * 4..veneer * 4 + 4].copy_from_slice(&RET.to_le_bytes());
+    assert_eq!(verify_veneers(&bad), Err(LinkError::BranchMismatch(veneer)));
 }

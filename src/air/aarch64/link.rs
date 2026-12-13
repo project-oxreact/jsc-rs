@@ -48,9 +48,9 @@ pub enum RelocationKind {
     Call26,
     /// A tail `b` word that needs a 26-bit displacement.
     Tail26,
-    /// A literal load that needs a 19-bit word displacement.
+    /// The displacement of a literal load (19-bit word offset).
     Literal19,
-    /// Absolute address stored in a two-word veneer literal.
+    /// An 8-byte literal holding an absolute symbol address.
     Absolute64,
 }
 
@@ -96,6 +96,14 @@ pub struct VeneerRecord {
     pub symbol: u32,
 }
 
+/// A local trampoline for an unconditional branch or tail edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalVeneerRecord {
+    pub branch_word: usize,
+    pub veneer_word: usize,
+    pub target_block: u32,
+}
+
 /// A literal-pool slot that holds a symbol address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LiteralRecord {
@@ -134,12 +142,15 @@ impl LinkInput {
 pub struct LinkOptions {
     /// Maximum absolute conditional-branch distance in words.
     pub conditional_range_words: u32,
+    /// Maximum absolute unconditional-branch distance in words.
+    pub branch_range_words: u32,
 }
 
 impl Default for LinkOptions {
     fn default() -> Self {
         Self {
             conditional_range_words: 1 << 18,
+            branch_range_words: 1 << 25,
         }
     }
 }
@@ -152,6 +163,7 @@ pub enum BranchForm {
     Inverted,
     Retargeted,
     Expanded,
+    Trampolined,
 }
 
 /// One branch result in final word order.
@@ -173,6 +185,7 @@ pub struct Linked {
     pub branches: Vec<BranchRecord>,
     pub veneers: Vec<VeneerRecord>,
     pub tail_veneers: Vec<VeneerRecord>,
+    pub local_veneers: Vec<LocalVeneerRecord>,
     pub literals: Vec<LiteralRecord>,
     pub tables: Vec<LinkedJumpTable>,
     pub adrs: Vec<AdrRecord>,
@@ -185,6 +198,93 @@ impl Linked {
         self.bytes.len() / 4
     }
 }
+
+/// One bounded final-layout island.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Island {
+    pub start_word: usize,
+    pub end_word: usize,
+    pub blocks: Vec<u32>,
+}
+
+/// The branch class crossing an island boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IslandEdgeKind {
+    Branch,
+    Conditional,
+    CompareZero,
+}
+
+/// A branch whose source and target blocks are in different islands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IslandEdge {
+    pub word: usize,
+    pub from_block: u32,
+    pub to_block: u32,
+    pub kind: IslandEdgeKind,
+}
+
+/// Bounded islands and the branch edges crossing them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IslandPlan {
+    pub islands: Vec<Island>,
+    pub cross_edges: Vec<IslandEdge>,
+}
+
+/// Why an island partition failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IslandError {
+    TooLarge { block: u32, words: usize },
+    Limit(usize),
+    Invalid(usize),
+}
+
+impl std::fmt::Display for IslandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge { block, words } => {
+                write!(
+                    f,
+                    "block {block} spans {words} words, over the island bound"
+                )
+            }
+            Self::Limit(count) => write!(f, "island count {count} exceeds the bound"),
+            Self::Invalid(word) => write!(f, "island metadata is inconsistent at word {word}"),
+        }
+    }
+}
+
+impl std::error::Error for IslandError {}
+
+/// A link failure or an island partition failure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IslandLinkError {
+    Link(LinkError),
+    Island(IslandError),
+}
+
+impl From<LinkError> for IslandLinkError {
+    fn from(error: LinkError) -> Self {
+        Self::Link(error)
+    }
+}
+
+impl From<IslandError> for IslandLinkError {
+    fn from(error: IslandError) -> Self {
+        Self::Island(error)
+    }
+}
+
+impl std::fmt::Display for IslandLinkError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Link(error) => write!(f, "{error}"),
+            Self::Island(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for IslandLinkError {}
 
 /// Why a link failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,6 +313,8 @@ pub enum LinkError {
     NotCall(usize),
     /// A tail-call record does not point at a `b` word.
     NotTailCall(usize),
+    /// A recorded branch or veneer does not decode to the expected form.
+    BranchMismatch(usize),
     /// A branch displacement points before the start of the stream.
     NegativeTarget { word: usize, offset: i64 },
     /// A block ends in a conditional branch with no explicit fallthrough
@@ -253,6 +355,9 @@ impl std::fmt::Display for LinkError {
             }
             Self::NotCall(word) => write!(f, "word {word} is not a direct call"),
             Self::NotTailCall(word) => write!(f, "word {word} is not a tail call"),
+            Self::BranchMismatch(word) => {
+                write!(f, "branch or veneer at word {word} has an unexpected form")
+            }
             Self::NegativeTarget { word, offset } => {
                 write!(
                     f,
@@ -441,15 +546,21 @@ fn validate_indices(input: &LinkInput, words: usize) -> Result<(), LinkError> {
         if table.base_word >= words {
             return Err(LinkError::Metadata(table.base_word));
         }
-        for &(word, _) in &table.entries {
+        for &(word, target) in &table.entries {
             if word >= words {
                 return Err(LinkError::Metadata(word));
+            }
+            if target as usize >= input.blocks.len() {
+                return Err(LinkError::Metadata(target as usize));
             }
         }
     }
     for adr in &input.adrs {
         if adr.word >= words {
             return Err(LinkError::Metadata(adr.word));
+        }
+        if adr.table as usize >= input.tables.len() {
+            return Err(LinkError::Metadata(adr.table as usize));
         }
     }
     Ok(())
@@ -579,6 +690,77 @@ fn encode_site(site: Site, word: usize, target_word: usize) -> Result<u32, LinkE
     }
 }
 
+/// Validate every record in a finished link against the final word stream.
+pub fn validate_linked(linked: &Linked) -> Result<(), LinkError> {
+    let words = word_count(&linked.bytes)?;
+    for block in &linked.blocks {
+        if *block % 4 != 0 || (*block as usize) / 4 >= words {
+            return Err(LinkError::Block(*block));
+        }
+    }
+    for origin in &linked.origins {
+        if origin.word >= words {
+            return Err(LinkError::Metadata(origin.word));
+        }
+    }
+    for map in &linked.stack_maps {
+        if map.word >= words {
+            return Err(LinkError::Metadata(map.word));
+        }
+    }
+    for location in &linked.register_locations {
+        if location.word >= words {
+            return Err(LinkError::Metadata(location.word));
+        }
+    }
+    for relocation in &linked.relocations {
+        if relocation.word >= words {
+            return Err(LinkError::Metadata(relocation.word));
+        }
+    }
+    for veneer in linked.veneers.iter().chain(&linked.tail_veneers) {
+        if veneer.call_word >= words || veneer.veneer_word >= words {
+            return Err(LinkError::Metadata(
+                veneer.call_word.max(veneer.veneer_word),
+            ));
+        }
+    }
+    for veneer in &linked.local_veneers {
+        if veneer.branch_word >= words || veneer.veneer_word >= words {
+            return Err(LinkError::Metadata(
+                veneer.branch_word.max(veneer.veneer_word),
+            ));
+        }
+    }
+    for literal in &linked.literals {
+        if literal.word + 1 >= words {
+            return Err(LinkError::Metadata(literal.word));
+        }
+    }
+    for table in &linked.tables {
+        if table.base_word >= words {
+            return Err(LinkError::Metadata(table.base_word));
+        }
+        for &(word, target) in &table.entries {
+            if word + 1 >= words {
+                return Err(LinkError::Metadata(word));
+            }
+            if target as usize >= linked.blocks.len() {
+                return Err(LinkError::Metadata(target as usize));
+            }
+        }
+    }
+    for adr in &linked.adrs {
+        if adr.word >= words {
+            return Err(LinkError::Metadata(adr.word));
+        }
+        if adr.table as usize >= linked.tables.len() {
+            return Err(LinkError::Metadata(adr.table as usize));
+        }
+    }
+    Ok(())
+}
+
 fn rewrite_tables<F: Fn(usize) -> usize, G: Fn(u32) -> u32>(
     tables: Vec<LinkedJumpTable>,
     remap: F,
@@ -599,6 +781,9 @@ fn rewrite_tables<F: Fn(usize) -> usize, G: Fn(u32) -> u32>(
                         return Err(LinkError::Metadata(word));
                     }
                     let target = target_block(target);
+                    if target as usize >= blocks.len() {
+                        return Err(LinkError::Metadata(target as usize));
+                    }
                     let target_word = (blocks[target as usize] as usize) / 4;
                     let value = (target_word as i64 - base as i64) * 4;
                     words[entry] = value as u32;
@@ -641,6 +826,322 @@ fn rewrite_adrs<F: Fn(usize) -> usize>(
             })
         })
         .collect()
+}
+
+fn require_block_target(blocks: &[u32], word: usize, offset: i64) -> Result<(), LinkError> {
+    let target_word = branch_target(word, offset)?;
+    let target = u32::try_from(target_word * 4).map_err(|_| LinkError::BranchMismatch(word))?;
+    if block_of(blocks, target).is_none() {
+        return Err(LinkError::BranchMismatch(word));
+    }
+    Ok(())
+}
+
+/// Check every recorded branch against the final instruction stream.
+pub fn verify_branch_forms(linked: &Linked) -> Result<(), LinkError> {
+    validate_linked(linked)?;
+    let stream = words(&linked.bytes);
+    for record in &linked.branches {
+        if record.word >= stream.len() {
+            return Err(LinkError::Metadata(record.word));
+        }
+        let word = record.word;
+        match record.form {
+            BranchForm::Deleted => continue,
+            BranchForm::Compact | BranchForm::Retargeted | BranchForm::Inverted => {
+                let offset = match decode_word(stream[word]) {
+                    Ok(Decoded::Branch { offset })
+                    | Ok(Decoded::BranchCond { offset, .. })
+                    | Ok(Decoded::Cbz { offset, .. }) => offset,
+                    _ => return Err(LinkError::BranchMismatch(word)),
+                };
+                require_block_target(&linked.blocks, word, offset)?;
+            }
+            BranchForm::Expanded => {
+                let skip_ok = match decode_word(stream[word]) {
+                    Ok(Decoded::BranchCond { offset, .. }) | Ok(Decoded::Cbz { offset, .. }) => {
+                        offset == 8
+                    }
+                    _ => false,
+                };
+                if !skip_ok {
+                    return Err(LinkError::BranchMismatch(word));
+                }
+                let Some(&next) = stream.get(word + 1) else {
+                    return Err(LinkError::BranchMismatch(word));
+                };
+                let Ok(Decoded::Branch { offset }) = decode_word(next) else {
+                    return Err(LinkError::BranchMismatch(word));
+                };
+                require_block_target(&linked.blocks, word + 1, offset)?;
+            }
+            BranchForm::Trampolined => {
+                let Ok(Decoded::Branch { offset }) = decode_word(stream[word]) else {
+                    return Err(LinkError::BranchMismatch(word));
+                };
+                let target_word = branch_target(word, offset)?;
+                let veneer = linked
+                    .local_veneers
+                    .iter()
+                    .find(|veneer| veneer.branch_word == word)
+                    .ok_or(LinkError::BranchMismatch(word))?;
+                if target_word * 4 != veneer.veneer_word * 4 {
+                    return Err(LinkError::BranchMismatch(word));
+                }
+                let Ok(Decoded::Branch { offset }) = decode_word(stream[veneer.veneer_word]) else {
+                    return Err(LinkError::BranchMismatch(veneer.veneer_word));
+                };
+                let target = u32::try_from(branch_target(veneer.veneer_word, offset)? * 4)
+                    .map_err(|_| LinkError::BranchMismatch(veneer.veneer_word))?;
+                if block_of(&linked.blocks, target) != Some(veneer.target_block as usize) {
+                    return Err(LinkError::BranchMismatch(veneer.veneer_word));
+                }
+            }
+        }
+    }
+    for veneer in &linked.local_veneers {
+        if veneer.branch_word >= stream.len() || veneer.veneer_word >= stream.len() {
+            return Err(LinkError::Metadata(
+                veneer.branch_word.max(veneer.veneer_word),
+            ));
+        }
+        let Ok(Decoded::Branch { offset }) = decode_word(stream[veneer.branch_word]) else {
+            return Err(LinkError::BranchMismatch(veneer.branch_word));
+        };
+        if branch_target(veneer.branch_word, offset)? != veneer.veneer_word {
+            return Err(LinkError::BranchMismatch(veneer.branch_word));
+        }
+        let Ok(Decoded::Branch { offset }) = decode_word(stream[veneer.veneer_word]) else {
+            return Err(LinkError::BranchMismatch(veneer.veneer_word));
+        };
+        let target = u32::try_from(branch_target(veneer.veneer_word, offset)? * 4)
+            .map_err(|_| LinkError::BranchMismatch(veneer.veneer_word))?;
+        if block_of(&linked.blocks, target) != Some(veneer.target_block as usize) {
+            return Err(LinkError::BranchMismatch(veneer.veneer_word));
+        }
+    }
+    Ok(())
+}
+
+/// Check direct-call, tail-call and literal veneers against the stream.
+pub fn verify_veneers(linked: &Linked) -> Result<(), LinkError> {
+    validate_linked(linked)?;
+    let stream = words(&linked.bytes);
+    for veneer in linked.veneers.iter().chain(&linked.tail_veneers) {
+        let direct = linked.veneers.contains(veneer);
+        let target = match decode_word(stream[veneer.call_word]) {
+            Ok(Decoded::Bl { offset }) if direct => branch_target(veneer.call_word, offset)?,
+            Ok(Decoded::Branch { offset }) if !direct => branch_target(veneer.call_word, offset)?,
+            _ => return Err(LinkError::BranchMismatch(veneer.call_word)),
+        };
+        if target != veneer.veneer_word {
+            return Err(LinkError::BranchMismatch(veneer.call_word));
+        }
+        if veneer.veneer_word + 2 >= stream.len() {
+            return Err(LinkError::BranchMismatch(veneer.veneer_word));
+        }
+        let literal_word = match decode_word(stream[veneer.veneer_word]) {
+            Ok(Decoded::LoadLiteral { offset, .. }) => {
+                let target = veneer.veneer_word as i64 * 4 + offset;
+                usize::try_from(target / 4)
+                    .map_err(|_| LinkError::BranchMismatch(veneer.veneer_word))?
+            }
+            _ => return Err(LinkError::BranchMismatch(veneer.veneer_word)),
+        };
+        if !matches!(
+            decode_word(stream[veneer.veneer_word + 1]),
+            Ok(Decoded::Br { .. })
+        ) {
+            return Err(LinkError::BranchMismatch(veneer.veneer_word + 1));
+        }
+        if !linked
+            .literals
+            .iter()
+            .any(|literal| literal.word == literal_word && literal.symbol == veneer.symbol)
+        {
+            return Err(LinkError::BranchMismatch(literal_word));
+        }
+    }
+    Ok(())
+}
+
+/// Partition the final block layout into bounded islands.
+pub fn plan_islands(linked: &Linked, max_words: u32) -> Result<IslandPlan, IslandError> {
+    validate_linked(linked).map_err(|_| IslandError::Limit(0))?;
+    let total_words = linked.bytes.len() / 4;
+    let code_end = linked
+        .tables
+        .first()
+        .map_or(total_words, |table| table.base_word)
+        .min(
+            linked
+                .veneers
+                .iter()
+                .map(|veneer| veneer.call_word.min(veneer.veneer_word))
+                .chain(
+                    linked
+                        .tail_veneers
+                        .iter()
+                        .map(|veneer| veneer.call_word.min(veneer.veneer_word)),
+                )
+                .chain(linked.local_veneers.iter().map(|veneer| veneer.branch_word))
+                .chain(linked.local_veneers.iter().map(|veneer| veneer.veneer_word))
+                .chain(linked.literals.iter().map(|literal| literal.word))
+                .min()
+                .unwrap_or(total_words),
+        );
+    let count = linked.blocks.len();
+    let ranges: Vec<(usize, usize)> = (0..count)
+        .map(|block| {
+            let start = (linked.blocks[block] as usize) / 4;
+            let end = linked
+                .blocks
+                .get(block + 1)
+                .map_or(code_end, |offset| (*offset as usize) / 4);
+            (start, end.max(start))
+        })
+        .collect();
+    let mut islands = Vec::new();
+    let mut current: Vec<u32> = Vec::new();
+    let mut start = 0usize;
+    let mut end = 0usize;
+    for (block, &(block_start, block_end)) in ranges.iter().enumerate() {
+        let len = block_end.saturating_sub(block_start);
+        if len > max_words as usize {
+            return Err(IslandError::TooLarge {
+                block: block as u32,
+                words: len,
+            });
+        }
+        if !current.is_empty() && block_end.saturating_sub(start) > max_words as usize {
+            islands.push(Island {
+                start_word: start,
+                end_word: end,
+                blocks: std::mem::take(&mut current),
+            });
+            start = block_start;
+        }
+        if current.is_empty() {
+            start = block_start;
+        }
+        current.push(block as u32);
+        end = block_end;
+    }
+    if !current.is_empty() {
+        islands.push(Island {
+            start_word: start,
+            end_word: end,
+            blocks: current,
+        });
+    }
+    let island_of = |block: usize| -> usize {
+        islands
+            .iter()
+            .position(|island| island.blocks.contains(&(block as u32)))
+            .unwrap_or(0)
+    };
+    let sites = collect_sites(&linked.blocks, &words(&linked.bytes), code_end, true)
+        .map_err(|_| IslandError::Limit(0))?;
+    let mut cross_edges = Vec::new();
+    for site in sites.values() {
+        let from = ranges
+            .iter()
+            .position(|&(start, end)| site.word >= start && site.word < end)
+            .unwrap_or(0);
+        if island_of(from) != island_of(site.target) {
+            let kind = match site.kind {
+                SiteKind::Branch => IslandEdgeKind::Branch,
+                SiteKind::Cond(_) => IslandEdgeKind::Conditional,
+                SiteKind::Cbz { .. } => IslandEdgeKind::CompareZero,
+            };
+            cross_edges.push(IslandEdge {
+                word: site.word,
+                from_block: from as u32,
+                to_block: site.target as u32,
+                kind,
+            });
+        }
+    }
+    Ok(IslandPlan {
+        islands,
+        cross_edges,
+    })
+}
+
+/// Check that an island plan covers every block exactly once and that every
+/// cross edge decodes to the recorded branch and block targets.
+pub fn validate_islands(linked: &Linked, plan: &IslandPlan) -> Result<(), IslandError> {
+    validate_linked(linked).map_err(|_| IslandError::Limit(0))?;
+    let total_words = linked.bytes.len() / 4;
+    if plan.islands.is_empty() {
+        return Err(IslandError::Invalid(0));
+    }
+    let mut seen = BTreeSet::new();
+    let mut previous_end = 0usize;
+    for island in &plan.islands {
+        if island.start_word > island.end_word
+            || island.end_word > total_words
+            || island.start_word < previous_end
+        {
+            return Err(IslandError::Invalid(island.start_word));
+        }
+        previous_end = island.end_word;
+        for block in &island.blocks {
+            if *block as usize >= linked.blocks.len() || !seen.insert(*block) {
+                return Err(IslandError::Invalid(*block as usize));
+            }
+        }
+    }
+    if seen.len() != linked.blocks.len() {
+        return Err(IslandError::Invalid(seen.len()));
+    }
+    let stream = words(&linked.bytes);
+    for edge in &plan.cross_edges {
+        if edge.word >= stream.len() {
+            return Err(IslandError::Invalid(edge.word));
+        }
+        let instruction =
+            decode_word(stream[edge.word]).map_err(|_| IslandError::Invalid(edge.word))?;
+        let (kind, offset) = match instruction {
+            Decoded::Branch { offset } => (IslandEdgeKind::Branch, offset),
+            Decoded::BranchCond { offset, .. } => (IslandEdgeKind::Conditional, offset),
+            Decoded::Cbz { offset, .. } => (IslandEdgeKind::CompareZero, offset),
+            _ => return Err(IslandError::Invalid(edge.word)),
+        };
+        if kind != edge.kind {
+            return Err(IslandError::Invalid(edge.word));
+        }
+        let target_word =
+            branch_target(edge.word, offset).map_err(|_| IslandError::Invalid(edge.word))?;
+        let target = u32::try_from(target_word * 4).map_err(|_| IslandError::Invalid(edge.word))?;
+        if block_of(&linked.blocks, target) != Some(edge.to_block as usize) {
+            return Err(IslandError::Invalid(edge.word));
+        }
+        if edge.from_block as usize >= linked.blocks.len() {
+            return Err(IslandError::Invalid(edge.word));
+        }
+        let source = plan
+            .islands
+            .iter()
+            .find(|island| edge.word >= island.start_word && edge.word < island.end_word)
+            .ok_or(IslandError::Invalid(edge.word))?;
+        if !source.blocks.contains(&edge.from_block) || source.blocks.contains(&edge.to_block) {
+            return Err(IslandError::Invalid(edge.word));
+        }
+    }
+    Ok(())
+}
+
+/// Link a procedure and partition the final code into bounded islands.
+pub fn link_islands(
+    input: LinkInput,
+    options: LinkOptions,
+    max_words: u32,
+) -> Result<(Linked, IslandPlan), IslandLinkError> {
+    let linked = link_with_options(input, options)?;
+    let plan = plan_islands(&linked, max_words)?;
+    validate_islands(&linked, &plan)?;
+    Ok((linked, plan))
 }
 
 /// Reorder blocks to give every multi-successor block a fallthrough edge.
@@ -941,7 +1442,19 @@ pub fn relax_linked(linked: Linked, options: LinkOptions) -> Result<Linked, Link
             expanded.insert(site.word);
         }
     }
-    if expanded.is_empty() {
+    let branch_cap = i64::from(options.branch_range_words);
+    let mut far_branches = Vec::new();
+    for site in sites.values() {
+        if matches!(site.kind, SiteKind::Branch) {
+            let target = (linked.blocks[site.target] as usize) / 4;
+            let distance = (target as i64 - site.word as i64).abs();
+            if distance > branch_cap {
+                far_branches.push((site.word, site.target));
+            }
+        }
+    }
+    let far_words: BTreeSet<usize> = far_branches.iter().map(|(word, _)| *word).collect();
+    if expanded.is_empty() && far_branches.is_empty() {
         return Ok(linked);
     }
     let mut prefix = vec![0usize; words.len() + 1];
@@ -960,7 +1473,7 @@ pub fn relax_linked(linked: Linked, options: LinkOptions) -> Result<Linked, Link
         }
     }
     for site in sites.values() {
-        if expanded.contains(&site.word) {
+        if expanded.contains(&site.word) || far_words.contains(&site.word) {
             continue;
         }
         let word = remap(site.word);
@@ -1043,10 +1556,47 @@ pub fn relax_linked(linked: Linked, options: LinkOptions) -> Result<Linked, Link
             symbol: literal.symbol,
         })
         .collect();
+    let mut local_veneers: Vec<LocalVeneerRecord> = linked
+        .local_veneers
+        .into_iter()
+        .map(|veneer| LocalVeneerRecord {
+            branch_word: remap(veneer.branch_word),
+            veneer_word: remap(veneer.veneer_word),
+            target_block: veneer.target_block,
+        })
+        .collect();
+    let mut trampolines: BTreeMap<usize, usize> = BTreeMap::new();
+    for &(old_word, target) in &far_branches {
+        let branch_word = remap(old_word);
+        let veneer_word = if let Some(&word) = trampolines.get(&target) {
+            word
+        } else {
+            let word = new_words.len();
+            new_words.push(0);
+            let target_word = (blocks[target] as usize) / 4;
+            let distance = (target_word as i64 - word as i64) * 4;
+            new_words[word] = b(distance).map_err(|_| LinkError::BranchTooFar {
+                word: branch_word,
+                distance,
+            })?;
+            trampolines.insert(target, word);
+            word
+        };
+        let distance = (veneer_word as i64 - branch_word as i64) * 4;
+        new_words[branch_word] = b(distance).map_err(|_| LinkError::BranchTooFar {
+            word: branch_word,
+            distance,
+        })?;
+        local_veneers.push(LocalVeneerRecord {
+            branch_word,
+            veneer_word,
+            target_block: target as u32,
+        });
+    }
     let mut branches: Vec<BranchRecord> = linked
         .branches
         .into_iter()
-        .filter(|branch| !expanded.contains(&branch.word))
+        .filter(|branch| !expanded.contains(&branch.word) && !far_words.contains(&branch.word))
         .map(|branch| BranchRecord {
             word: remap(branch.word),
             form: branch.form,
@@ -1058,8 +1608,14 @@ pub fn relax_linked(linked: Linked, options: LinkOptions) -> Result<Linked, Link
             form: BranchForm::Expanded,
         });
     }
+    for (word, _) in &far_branches {
+        branches.push(BranchRecord {
+            word: remap(*word),
+            form: BranchForm::Trampolined,
+        });
+    }
     branches.sort_by_key(|record| record.word);
-    Ok(Linked {
+    let linked = Linked {
         bytes: encode_bytes(&new_words),
         blocks,
         origins,
@@ -1069,10 +1625,13 @@ pub fn relax_linked(linked: Linked, options: LinkOptions) -> Result<Linked, Link
         branches,
         veneers,
         tail_veneers,
+        local_veneers,
         literals,
         tables,
         adrs,
-    })
+    };
+    validate_linked(&linked)?;
+    Ok(linked)
 }
 
 /// Link with explicit relaxation bounds.
@@ -1279,6 +1838,7 @@ fn link_compact(input: LinkInput) -> Result<Linked, LinkError> {
 
     let mut veneers = Vec::new();
     let mut literals = Vec::new();
+    let mut veneer_map: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
     for call in input.calls {
         if deleted.contains(&call.word) {
             return Err(LinkError::RelocationDeleted(call.word));
@@ -1293,24 +1853,54 @@ fn link_compact(input: LinkInput) -> Result<Linked, LinkError> {
         if !call.external {
             continue;
         }
-        let veneer_word = new_words.len();
+        let (veneer_word, _) =
+            if let Some(&(veneer_word, literal_word)) = veneer_map.get(&call.symbol) {
+                let distance = (veneer_word as i64 - call_word as i64) * 4;
+                if plan_branch(BranchClass::Branch, distance) == BranchPlan::Compact {
+                    (veneer_word, literal_word)
+                } else {
+                    return Err(LinkError::BranchTooFar {
+                        word: call_word,
+                        distance,
+                    });
+                }
+            } else {
+                let veneer_word = new_words.len();
+                let distance = (veneer_word as i64 - call_word as i64) * 4;
+                if plan_branch(BranchClass::Branch, distance) != BranchPlan::Compact {
+                    return Err(LinkError::BranchTooFar {
+                        word: call_word,
+                        distance,
+                    });
+                }
+                let ldr_word = new_words.len();
+                new_words.push(ldr_literal(16, 8).map_err(|_| LinkError::Unsupported(call_word))?);
+                new_words.push(br(16).map_err(|_| LinkError::Unsupported(call_word))?);
+                let literal_word = new_words.len();
+                new_words.push(0);
+                new_words.push(0);
+                literals.push(LiteralRecord {
+                    word: literal_word,
+                    symbol: call.symbol,
+                });
+                relocations.push(Relocation {
+                    word: ldr_word,
+                    symbol: call.symbol,
+                    kind: RelocationKind::Literal19,
+                });
+                relocations.push(Relocation {
+                    word: literal_word,
+                    symbol: call.symbol,
+                    kind: RelocationKind::Absolute64,
+                });
+                veneer_map.insert(call.symbol, (veneer_word, literal_word));
+                (veneer_word, literal_word)
+            };
         let distance = (veneer_word as i64 - call_word as i64) * 4;
-        if plan_branch(BranchClass::Branch, distance) != BranchPlan::Compact {
-            return Err(LinkError::BranchTooFar {
-                word: call_word,
-                distance,
-            });
-        }
         new_words[call_word] = bl(distance).map_err(|_| LinkError::BranchTooFar {
             word: call_word,
             distance,
         })?;
-        new_words.push(ldr_literal(16, 8).map_err(|_| LinkError::Unsupported(call_word))?);
-        // BL at the original call site already supplied the return PC.
-        new_words.push(br(16).map_err(|_| LinkError::Unsupported(call_word))?);
-        let literal_word = new_words.len();
-        new_words.push(0);
-        new_words.push(0);
         relocations.push(Relocation {
             word: call_word,
             symbol: call.symbol,
@@ -1321,18 +1911,10 @@ fn link_compact(input: LinkInput) -> Result<Linked, LinkError> {
             veneer_word,
             symbol: call.symbol,
         });
-        literals.push(LiteralRecord {
-            word: literal_word,
-            symbol: call.symbol,
-        });
-        relocations.push(Relocation {
-            word: literal_word,
-            symbol: call.symbol,
-            kind: RelocationKind::Absolute64,
-        });
     }
 
     let mut tail_veneers = Vec::new();
+    let mut tail_veneer_map: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
     for call in input.tail_calls {
         if deleted.contains(&call.word) {
             return Err(LinkError::RelocationDeleted(call.word));
@@ -1350,23 +1932,54 @@ fn link_compact(input: LinkInput) -> Result<Linked, LinkError> {
         if !call.external {
             continue;
         }
-        let veneer_word = new_words.len();
+        let (veneer_word, _) =
+            if let Some(&(veneer_word, literal_word)) = tail_veneer_map.get(&call.symbol) {
+                let distance = (veneer_word as i64 - call_word as i64) * 4;
+                if plan_branch(BranchClass::Branch, distance) == BranchPlan::Compact {
+                    (veneer_word, literal_word)
+                } else {
+                    return Err(LinkError::BranchTooFar {
+                        word: call_word,
+                        distance,
+                    });
+                }
+            } else {
+                let veneer_word = new_words.len();
+                let distance = (veneer_word as i64 - call_word as i64) * 4;
+                if plan_branch(BranchClass::Branch, distance) != BranchPlan::Compact {
+                    return Err(LinkError::BranchTooFar {
+                        word: call_word,
+                        distance,
+                    });
+                }
+                let ldr_word = new_words.len();
+                new_words.push(ldr_literal(16, 8).map_err(|_| LinkError::Unsupported(call_word))?);
+                new_words.push(br(16).map_err(|_| LinkError::Unsupported(call_word))?);
+                let literal_word = new_words.len();
+                new_words.push(0);
+                new_words.push(0);
+                literals.push(LiteralRecord {
+                    word: literal_word,
+                    symbol: call.symbol,
+                });
+                relocations.push(Relocation {
+                    word: ldr_word,
+                    symbol: call.symbol,
+                    kind: RelocationKind::Literal19,
+                });
+                relocations.push(Relocation {
+                    word: literal_word,
+                    symbol: call.symbol,
+                    kind: RelocationKind::Absolute64,
+                });
+                tail_veneer_map.insert(call.symbol, (veneer_word, literal_word));
+                (veneer_word, literal_word)
+            };
         let distance = (veneer_word as i64 - call_word as i64) * 4;
-        if plan_branch(BranchClass::Branch, distance) != BranchPlan::Compact {
-            return Err(LinkError::BranchTooFar {
-                word: call_word,
-                distance,
-            });
-        }
         new_words[call_word] = b(distance).map_err(|_| LinkError::BranchTooFar {
             word: call_word,
             distance,
         })?;
-        new_words.push(ldr_literal(16, 8).map_err(|_| LinkError::Unsupported(call_word))?);
-        new_words.push(br(16).map_err(|_| LinkError::Unsupported(call_word))?);
-        let literal_word = new_words.len();
-        new_words.push(0);
-        new_words.push(0);
         relocations.push(Relocation {
             word: call_word,
             symbol: call.symbol,
@@ -1377,18 +1990,9 @@ fn link_compact(input: LinkInput) -> Result<Linked, LinkError> {
             veneer_word,
             symbol: call.symbol,
         });
-        literals.push(LiteralRecord {
-            word: literal_word,
-            symbol: call.symbol,
-        });
-        relocations.push(Relocation {
-            word: literal_word,
-            symbol: call.symbol,
-            kind: RelocationKind::Absolute64,
-        });
     }
 
-    Ok(Linked {
+    let linked = Linked {
         bytes: encode_bytes(&new_words),
         blocks,
         origins,
@@ -1398,10 +2002,13 @@ fn link_compact(input: LinkInput) -> Result<Linked, LinkError> {
         branches,
         veneers,
         tail_veneers,
+        local_veneers: Vec::new(),
         literals,
         tables,
         adrs,
-    })
+    };
+    validate_linked(&linked)?;
+    Ok(linked)
 }
 
 impl Site {
