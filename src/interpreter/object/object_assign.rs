@@ -13,8 +13,9 @@
 //! wrapper objects; other primitive targets remain unsupported. A typed
 //! array target takes the strict integer-indexed path for canonical numeric
 //! keys, which converts the value even for an out-of-bounds index and leaves
-//! invalid indices as no own property. Named and symbol keys use the ordinary
-//! write path.
+//! invalid indices as no own property. A `DataView` or `ArrayBuffer` target is
+//! an ordinary object for expandos while its inherited layout accessors stay
+//! read-only. Named and symbol keys use the ordinary write path.
 
 use super::*;
 
@@ -22,10 +23,11 @@ impl Runtime<'_> {
     /// Validate the target before any source is processed and return it as the
     /// write receiver. Nullish targets throw, Number, Boolean, String, Symbol
     /// and BigInt primitives are boxed with the existing wrapper objects, typed
-    /// array targets write their virtual elements, and other primitive or
-    /// typed targets remain unsupported.
+    /// arrays write their virtual elements, and typed objects such as a
+    /// `DataView` or `ArrayBuffer` accept their own expandos while keeping
+    /// their read-only layout accessors.
     pub(crate) fn object_assign_prepare(&self, target: &R, site: Site<'_>) -> Result<R, Error> {
-        let R::Object(object) = target else {
+        let R::Object(_) = target else {
             match target {
                 R::Scalar(word) if word.is_undefined_or_null() => {
                     return Err(self.throw_type_error(
@@ -42,9 +44,6 @@ impl Runtime<'_> {
                 _ => return Err(self.unsupported(site)),
             }
         };
-        if object.is_typed() && !object.is_typed_array() {
-            return Err(self.unsupported(site));
-        }
         Ok(target.clone())
     }
 

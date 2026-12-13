@@ -307,6 +307,190 @@ const ASSIGN_SOURCES: &str = r"function show(name, f) {
               return [log.join(','), a.length].join(' | ');
           });";
 
+const ASSIGN_VIEWS: &str = r"function show(name, f) {
+              try { print(name, f()); }
+              catch (e) { print(name, e.name + ': ' + e.message); }
+          }
+          function desc(o, k) {
+              var x = Object.getOwnPropertyDescriptor(o, k);
+              return x ? [typeof x.value === 'undefined' ? 'undef' : x.value,
+                  x.writable, x.enumerable, x.configurable].join(',') : 'none';
+          }
+          show('ab-target', function () {
+              var b = new ArrayBuffer(4);
+              var r = Object.assign(b, {x: 1, 0: 7, '01': 8});
+              return [r === b, b.x, b[0], b['01'], desc(b, 'x'), desc(b, '0')].join('|');
+          });
+          show('ab-symbol', function () {
+              var b = new ArrayBuffer(4), k = Symbol('k'), s = {x: 1};
+              s[k] = 2;
+              var r = Object.assign(b, s);
+              return [r === b, b.x, b[k], k in b, desc(b, k).value === 2].join('|');
+          });
+          show('ab-byteLength', function () {
+              var b = new ArrayBuffer(4);
+              try { Object.assign(b, {byteLength: 2}); return 'no'; }
+              catch (e) { return [e.name, e.message, b.byteLength].join('|'); }
+          });
+          show('ab-resizable-readonly', function () {
+              var b = new ArrayBuffer(4, {maxByteLength: 8});
+              try { Object.assign(b, {resizable: true, maxByteLength: 2, detached: true}); return 'no'; }
+              catch (e) { return [e.name, e.message, b.resizable, b.maxByteLength, b.detached].join('|'); }
+          });
+          show('dv-target', function () {
+              var d = new DataView(new ArrayBuffer(4));
+              var r = Object.assign(d, {x: 1, 0: 7, '01': 8});
+              return [r === d, d.x, d[0], d['01'], desc(d, 'x'), desc(d, '0')].join('|');
+          });
+          show('dv-symbol', function () {
+              var d = new DataView(new ArrayBuffer(4)), k = Symbol('k'), s = {x: 1};
+              s[k] = 2;
+              var r = Object.assign(d, s);
+              return [r === d, d.x, d[k], k in d, desc(d, k).value === 2].join('|');
+          });
+          show('dv-byteLength', function () {
+              var d = new DataView(new ArrayBuffer(4));
+              try { Object.assign(d, {byteLength: 2}); return 'no'; }
+              catch (e) { return [e.name, e.message, d.byteLength].join('|'); }
+          });
+          show('dv-byteOffset-buffer', function () {
+              var d = new DataView(new ArrayBuffer(4));
+              try { Object.assign(d, {byteOffset: 2, buffer: null}); return 'no'; }
+              catch (e) { return [e.name, e.message, d.byteOffset, d.buffer.byteLength].join('|'); }
+          });
+          show('ab-source', function () {
+              var b = new ArrayBuffer(4), k = Symbol('k');
+              b.x = 1; b[0] = 2; b['01'] = 3; b[k] = 4;
+              var t = Object.assign({}, b);
+              return [t.x, t[0], t['01'], t[k], t.byteLength,
+                  Object.getOwnPropertySymbols(t)[0] === k].join('|');
+          });
+          show('dv-source', function () {
+              var d = new DataView(new ArrayBuffer(4)), k = Symbol('k');
+              d.x = 1; d[0] = 2; d['01'] = 3; d[k] = 4;
+              var t = Object.assign({}, d);
+              return [t.x, t[0], t['01'], t[k], t.byteLength,
+                  Object.getOwnPropertySymbols(t)[0] === k].join('|');
+          });
+          show('ab-source-detached', function () {
+              var b = new ArrayBuffer(4), k = Symbol('k');
+              b.x = 1; b[k] = 2;
+              b.transfer();
+              var t = Object.assign({}, b);
+              return [t.x, t[k], t.byteLength, Object.getOwnPropertySymbols(t)[0] === k].join('|');
+          });
+          show('dv-source-detached', function () {
+              var b = new ArrayBuffer(4), d = new DataView(b), k = Symbol('k');
+              d.x = 1; d[k] = 2;
+              b.transfer();
+              var t = Object.assign({}, d);
+              return [t.x, t[k], t.byteLength, Object.getOwnPropertySymbols(t)[0] === k].join('|');
+          });
+          show('ab-target-detached', function () {
+              var b = new ArrayBuffer(4);
+              b.transfer();
+              var r = Object.assign(b, {x: 1});
+              return [r === b, b.x, b.byteLength].join('|');
+          });
+          show('dv-target-detached', function () {
+              var b = new ArrayBuffer(4), d = new DataView(b);
+              b.transfer();
+              try { Object.assign(d, {x: 1, byteLength: 2}); return 'no'; }
+              catch (e) { return [e.name, e.message, d.x].join('|'); }
+          });
+          show('ab-target-setter', function () {
+              var log = [];
+              Object.defineProperty(Object.prototype, 'abx', {set: function (v) { log.push('x' + v); this.y = v; }, configurable: true});
+              try {
+                  var b = new ArrayBuffer(4);
+                  var r = Object.assign(b, {abx: 1, a: 2});
+                  return [r === b, log.join('+'), b.y, b.a].join('|');
+              } finally { delete Object.prototype.abx; }
+          });
+          show('dv-target-setter', function () {
+              var log = [];
+              Object.defineProperty(Object.prototype, 'dvx', {set: function (v) { log.push('x' + v); this.y = v; }, configurable: true});
+              try {
+                  var d = new DataView(new ArrayBuffer(4));
+                  var r = Object.assign(d, {dvx: 1, a: 2});
+                  return [r === d, log.join('+'), d.y, d.a].join('|');
+              } finally { delete Object.prototype.dvx; }
+          });
+          show('ab-throwing-setter', function () {
+              var log = [];
+              Object.defineProperty(Object.prototype, 'abbad', {set: function (v) { log.push('bad' + v); throw new RangeError('set'); }, configurable: true});
+              try {
+                  var b = new ArrayBuffer(4);
+                  try { Object.assign(b, {a: 1, abbad: 2}); return 'no'; }
+                  catch (e) { return [e.name, e.message, log.join('+'), b.a].join('|'); }
+              } finally { delete Object.prototype.abbad; }
+          });
+          show('dv-throwing-symbol-setter', function () {
+              var k = Symbol('k'), log = [];
+              Object.defineProperty(Object.prototype, k, {set: function (v) { log.push('k'); throw new Error('sym'); }, configurable: true});
+              try {
+                  var d = new DataView(new ArrayBuffer(4)), s = {};
+                  s[k] = 2;
+                  Object.assign(d, s);
+                  return 'no';
+              } finally { delete Object.prototype[k]; }
+          });
+          show('ab-source-detach-during', function () {
+              var b = new ArrayBuffer(4), k = Symbol('k'), log = [];
+              b.x = 1; b[k] = 2;
+              var t = {};
+              Object.defineProperty(t, 'x', {set: function (v) { log.push('x=' + v); b.transfer(); }, configurable: true});
+              Object.defineProperty(t, k, {set: function (v) { log.push('sym=' + v); }, configurable: true});
+              Object.assign(t, b);
+              return [log.join(','), b.byteLength].join(' | ');
+          });
+          show('dv-source-detach-during', function () {
+              var b = new ArrayBuffer(4), d = new DataView(b), k = Symbol('k'), log = [];
+              d.x = 1; d[k] = 2;
+              var t = {};
+              Object.defineProperty(t, 'x', {set: function (v) { log.push('x=' + v); b.transfer(); }, configurable: true});
+              Object.defineProperty(t, k, {set: function (v) { log.push('sym=' + v); }, configurable: true});
+              Object.assign(t, d);
+              return [log.join(','), b.byteLength].join(' | ');
+          });
+          show('ab-own-setter', function () {
+              var b = new ArrayBuffer(4), log = [];
+              Reflect.defineProperty(b, 'x', {set: function (v) { log.push('x' + v); this.y = v; }, configurable: true});
+              var r = Object.assign(b, {x: 1, a: 2});
+              return [r === b, log.join('+'), b.y, b.a,
+                  Object.getOwnPropertyDescriptor(b, 'x').set !== undefined].join('|');
+          });
+          show('dv-own-symbol-setter', function () {
+              var d = new DataView(new ArrayBuffer(4)), k = Symbol('k'), log = [];
+              Reflect.defineProperty(d, k, {set: function (v) { log.push('k' + v); this.y = v; }, configurable: true});
+              var s = {}; s[k] = 3;
+              var r = Object.assign(d, s);
+              return [r === d, log.join('+'), d.y, Object.getOwnPropertyDescriptor(d, k).value].join('|');
+          });
+          show('ab-own-throwing-setter', function () {
+              var b = new ArrayBuffer(4), log = [];
+              Reflect.defineProperty(b, 'bad', {set: function (v) { log.push('bad' + v); throw new RangeError('set'); }, configurable: true});
+              try { Object.assign(b, {a: 1, bad: 2}); return 'no'; }
+              catch (e) { return [e.name, e.message, log.join('+'), b.a].join('|'); }
+          });
+          show('dv-own-getter-only', function () {
+              var d = new DataView(new ArrayBuffer(4));
+              Reflect.defineProperty(d, 'ro', {get: function () { return 1; }, configurable: true});
+              try { Object.assign(d, {ro: 2}); return 'no'; }
+              catch (e) { return [e.name, e.message].join('|'); }
+          });
+          show('order', function () {
+              var b = new ArrayBuffer(2), k = Symbol('k'), log = [];
+              b[0] = 1; b.x = 2; b['01'] = 3; b[k] = 4;
+              var t = {};
+              Object.defineProperty(t, '0', {set: function (v) { log.push('0=' + v); }, configurable: true});
+              Object.defineProperty(t, 'x', {set: function (v) { log.push('x=' + v); }, configurable: true});
+              Object.defineProperty(t, '01', {set: function (v) { log.push('01=' + v); }, configurable: true});
+              Object.defineProperty(t, k, {set: function (v) { log.push('sym=' + v); }, configurable: true});
+              Object.assign(t, b);
+              return log.join(',');
+          });";
+
 const RESIZABLE: &str = r"let r = new ArrayBuffer(4, {maxByteLength: 16});
           let t = new Uint8Array(r), f = new Uint8Array(r, 0, 4), o = new Uint8Array(r, 2);
           let w = new Uint16Array(r);
@@ -523,6 +707,50 @@ fn object_assign_reads_typed_array_sources() {
 fn object_assign_sources_match_native() {
     let expected = compare_with_native("assign-sources", ASSIGN_SOURCES);
     assert_eq!(expected.lines().count(), 14);
+}
+
+#[test]
+fn object_assign_reads_and_writes_view_objects() {
+    let out = lines(ASSIGN_VIEWS);
+    assert_eq!(
+        out,
+        [
+            "ab-target true|1|7|8|1,true,true,true|7,true,true,true",
+            "ab-symbol true|1|2|true|false",
+            "ab-byteLength TypeError|Attempted to assign to readonly property.|4",
+            "ab-resizable-readonly TypeError|Attempted to assign to readonly property.|true|8|false",
+            "dv-target true|1|7|8|1,true,true,true|7,true,true,true",
+            "dv-symbol true|1|2|true|false",
+            "dv-byteLength TypeError|Attempted to assign to readonly property.|4",
+            "dv-byteOffset-buffer TypeError|Attempted to assign to readonly property.|0|4",
+            "ab-source 1|2|3|4||true",
+            "dv-source 1|2|3|4||true",
+            "ab-source-detached 1|2||true",
+            "dv-source-detached 1|2||true",
+            "ab-target-detached true|1|0",
+            "dv-target-detached TypeError|Attempted to assign to readonly property.|1",
+            "ab-target-setter true|x1|1|2",
+            "dv-target-setter true|x1|1|2",
+            "ab-throwing-setter RangeError|set|bad2|1",
+            "dv-throwing-symbol-setter Error: sym",
+            "ab-source-detach-during x=1,sym=2 | 0",
+            "dv-source-detach-during x=1,sym=2 | 0",
+            "ab-own-setter true|x1|1|2|true",
+            "dv-own-symbol-setter true|k3|3|",
+            "ab-own-throwing-setter RangeError|set|bad2|1",
+            "dv-own-getter-only TypeError|Attempted to assign to readonly property.",
+            "order 0=1,x=2,01=3,sym=4",
+        ]
+    );
+}
+
+/// The pinned shell treats `DataView` and `ArrayBuffer` as ordinary expando
+/// targets and sources while keeping their layout accessors read-only.
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn object_assign_views_match_native() {
+    let expected = compare_with_native("assign-views", ASSIGN_VIEWS);
+    assert_eq!(expected.lines().count(), 25);
 }
 
 #[test]

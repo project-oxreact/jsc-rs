@@ -21,9 +21,10 @@
 //! targets into the existing wrapper objects, but cannot box other primitive
 //! targets. Typed array targets take their strict integer-indexed writes, and
 //! both typed array sources and targets contribute or accept their virtual
-//! indices plus any ordinary own properties the script added. String subjects
-//! expose indexed properties and length. Prototype objects lack general
-//! methods.
+//! indices plus any ordinary own properties the script added. A `DataView` or
+//! `ArrayBuffer` reads and writes only its own expando properties, while its
+//! layout accessors stay read-only. String subjects expose indexed properties
+//! and length. Prototype objects lack general methods.
 
 use super::{ObjectRef, Realm};
 use crate::interpreter::{Error, PrototypeKind, RuntimeValue as R, Word};
