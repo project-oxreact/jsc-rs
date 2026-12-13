@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-use super::{parse_float, parse_int, to_number};
+use super::{
+    parse_float, parse_float_latin1, parse_int, parse_int_latin1, to_number, to_number_latin1,
+};
 
 fn units(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
@@ -143,6 +145,65 @@ fn large_integers_follow_jsc_accumulation_order() {
     let overflow = format!("0x1{}", "0".repeat(256));
     assert_eq!(to_number(&units(&overflow)), f64::INFINITY);
     assert_eq!(parse_int(&units(&overflow), 0), f64::INFINITY);
+}
+
+#[test]
+fn latin1_and_utf16_parsers_agree_bit_for_bit() {
+    let cases: &[&[u8]] = &[
+        b"",
+        b" \t\n\x0b\x0c\r\xa0",
+        b"\xa0-0\xa0",
+        b"\xa0+0\xa0",
+        b"\x8542",
+        b"42\x85",
+        b"-.5",
+        b"1.e+2",
+        b"-0.e-!",
+        b"+1.25e+foo",
+        b"0xff",
+        b"-0Xff",
+        b"0x",
+        b"0b101",
+        b"0O77",
+        b"0o8",
+        b"1_000",
+        b"-Infinity",
+        b"+Infinity!",
+        b"2.4703282292062327e-324",
+        b"2.4703282292062328e-324",
+        b"1.7976931348623158e308",
+        b"1.7976931348623159e308",
+        b"9007199254740993",
+        b"9007199254740995",
+        b"0x200000000000011",
+        b"3.5\xff",
+    ];
+    for &bytes in cases {
+        let wide: Vec<u16> = bytes.iter().copied().map(u16::from).collect();
+        assert_eq!(
+            to_number_latin1(bytes).to_bits(),
+            to_number(&wide).to_bits(),
+            "to_number {bytes:?}"
+        );
+        assert_eq!(
+            parse_float_latin1(bytes).to_bits(),
+            parse_float(&wide).to_bits(),
+            "parse_float {bytes:?}"
+        );
+        for radix in [0, 2, 8, 10, 16, 36, 1, 37] {
+            assert_eq!(
+                parse_int_latin1(bytes, radix).to_bits(),
+                parse_int(&wide, radix).to_bits(),
+                "parse_int({radix}) {bytes:?}"
+            );
+        }
+    }
+    let mut long = vec![b'1'];
+    long.extend(std::iter::repeat_n(b'0', 2_000));
+    long.extend_from_slice(b"e-2000");
+    let wide: Vec<u16> = long.iter().copied().map(u16::from).collect();
+    assert_eq!(to_number_latin1(&long).to_bits(), 1.0_f64.to_bits());
+    assert_eq!(to_number(&wide).to_bits(), 1.0_f64.to_bits());
 }
 
 // Run with NATIVE_JSC=/path/to/jsc cargo test native_jsc -- --ignored

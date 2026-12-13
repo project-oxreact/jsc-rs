@@ -104,14 +104,48 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-//! ECMAScript numeric conversions on UTF-16 code units. A lone surrogate
-//! terminates a numeric prefix just like any other non-ASCII character.
+//! ECMAScript numeric conversions on UTF-16 (`u16`) and Latin-1 (`u8`) code
+//! units. A lone surrogate or non-ASCII non-whitespace code unit terminates a
+//! numeric prefix.
 
 use crate::decimal::{DecimalFractionSyntax, ScannedDecimalNumber, scan_decimal_number};
 
-/// Convert a complete JavaScript string to a number. Whitespace alone gives
-/// positive zero. Any non-whitespace after the number gives NaN.
+/// Convert a complete JavaScript UTF-16 string to a number. Whitespace alone
+/// gives positive zero. Any non-whitespace after the number gives NaN.
 pub fn to_number(input: &[u16]) -> f64 {
+    to_number_units(input)
+}
+
+/// Convert a complete JavaScript Latin-1 string to a number.
+pub fn to_number_latin1(input: &[u8]) -> f64 {
+    to_number_units(input)
+}
+
+/// JavaScript `parseFloat` on UTF-16 code units: accepts the longest signed
+/// decimal or Infinity prefix after leading whitespace.
+pub fn parse_float(input: &[u16]) -> f64 {
+    parse_float_units(input)
+}
+
+/// JavaScript `parseFloat` on Latin-1 code units.
+pub fn parse_float_latin1(input: &[u8]) -> f64 {
+    parse_float_units(input)
+}
+
+/// JavaScript `parseInt` on UTF-16 code units with the radix already converted
+/// to an Int32. Zero selects decimal unless the signed input has a `0x`/`0X`
+/// prefix.
+pub fn parse_int(input: &[u16], radix: i32) -> f64 {
+    parse_int_units(input, radix)
+}
+
+/// JavaScript `parseInt` on Latin-1 code units with the radix already converted
+/// to an Int32.
+pub fn parse_int_latin1(input: &[u8], radix: i32) -> f64 {
+    parse_int_units(input, radix)
+}
+
+fn to_number_units<T: Copy + Into<u16>>(input: &[T]) -> f64 {
     let input = skip_space(input);
     if input.is_empty() {
         return 0.0;
@@ -128,15 +162,11 @@ pub fn to_number(input: &[u16]) -> f64 {
     }
 }
 
-/// JavaScript `parseFloat` accepts the longest signed decimal or Infinity
-/// prefix after leading whitespace.
-pub fn parse_float(input: &[u16]) -> f64 {
+fn parse_float_units<T: Copy + Into<u16>>(input: &[T]) -> f64 {
     decimal_prefix(skip_space(input)).map_or(f64::NAN, |(number, _)| number)
 }
 
-/// JavaScript `parseInt` with the radix already converted to an Int32.
-/// Zero selects decimal unless the signed input has a `0x` or `0X` prefix.
-pub fn parse_int(input: &[u16], radix: i32) -> f64 {
+fn parse_int_units<T: Copy + Into<u16>>(input: &[T], radix: i32) -> f64 {
     let (sign, input) = strip_sign(skip_space(input));
     let (radix, input) = match radix {
         0 | 16 if radix_prefix(input) == Some(16) => (16, &input[2..]),
@@ -147,33 +177,36 @@ pub fn parse_int(input: &[u16], radix: i32) -> f64 {
     integer_prefix(input, radix).map_or(f64::NAN, |(value, _)| sign * value)
 }
 
-fn skip_space(mut input: &[u16]) -> &[u16] {
+fn skip_space<T: Copy + Into<u16>>(mut input: &[T]) -> &[T] {
     // ECMAScript WhiteSpace and LineTerminator include BOM and exclude NEL.
-    while let [
-        0x09..=0x0d
-        | 0x20
-        | 0xa0
-        | 0x1680
-        | 0x2000..=0x200a
-        | 0x2028
-        | 0x2029
-        | 0x202f
-        | 0x205f
-        | 0x3000
-        | 0xfeff,
-        rest @ ..,
-    ] = input
-    {
-        input = rest;
+    while let Some((&first, rest)) = input.split_first() {
+        if matches!(
+            first.into(),
+            0x09..=0x0d
+                | 0x20
+                | 0xa0
+                | 0x1680
+                | 0x2000..=0x200a
+                | 0x2028
+                | 0x2029
+                | 0x202f
+                | 0x205f
+                | 0x3000
+                | 0xfeff
+        ) {
+            input = rest;
+        } else {
+            break;
+        }
     }
     input
 }
 
-fn first_byte(input: &[u16]) -> Option<u8> {
-    u8::try_from(*input.first()?).ok()
+fn first_byte<T: Copy + Into<u16>>(input: &[T]) -> Option<u8> {
+    u8::try_from((*input.first()?).into()).ok()
 }
 
-fn strip_sign(input: &[u16]) -> (f64, &[u16]) {
+fn strip_sign<T: Copy + Into<u16>>(input: &[T]) -> (f64, &[T]) {
     match first_byte(input) {
         Some(b'-') => (-1.0, &input[1..]),
         Some(b'+') => (1.0, &input[1..]),
@@ -181,7 +214,7 @@ fn strip_sign(input: &[u16]) -> (f64, &[u16]) {
     }
 }
 
-fn radix_prefix(input: &[u16]) -> Option<u32> {
+fn radix_prefix<T: Copy + Into<u16>>(input: &[T]) -> Option<u32> {
     if first_byte(input) != Some(b'0') {
         return None;
     }
@@ -193,9 +226,24 @@ fn radix_prefix(input: &[u16]) -> Option<u32> {
     }
 }
 
-fn decimal_prefix(input: &[u16]) -> Option<(f64, &[u16])> {
+fn strip_ascii_prefix<'a, T: Copy + Into<u16>>(input: &'a [T], prefix: &[u8]) -> Option<&'a [T]> {
+    if input.len() < prefix.len() {
+        return None;
+    }
+    if input
+        .iter()
+        .zip(prefix)
+        .all(|(&unit, &byte)| unit.into() == u16::from(byte))
+    {
+        Some(&input[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+fn decimal_prefix<T: Copy + Into<u16>>(input: &[T]) -> Option<(f64, &[T])> {
     let (sign, input) = strip_sign(input);
-    if let Some(rest) = input.strip_prefix(&b"Infinity".map(u16::from)) {
+    if let Some(rest) = strip_ascii_prefix(input, b"Infinity") {
         return Some((sign * f64::INFINITY, rest));
     }
 
@@ -249,7 +297,7 @@ fn fast_decimal(decimal: ScannedDecimalNumber) -> Option<f64> {
 
 // The fast scanner declines long mantissas, large exponents and syntax errors.
 // parseFloat still needs the valid prefix before an incomplete exponent.
-fn decimal_prefix_end(input: &[u16], integer_end: usize) -> Option<usize> {
+fn decimal_prefix_end<T: Copy + Into<u16>>(input: &[T], integer_end: usize) -> Option<usize> {
     let mut rest = &input[integer_end..];
     if first_byte(rest) == Some(b'.') {
         let fraction = &rest[1..];
@@ -268,7 +316,7 @@ fn decimal_prefix_end(input: &[u16], integer_end: usize) -> Option<usize> {
     Some(input.len() - rest.len())
 }
 
-fn skip_digits(mut input: &[u16]) -> &[u16] {
+fn skip_digits<T: Copy + Into<u16>>(mut input: &[T]) -> &[T] {
     while first_byte(input).is_some_and(|c| c.is_ascii_digit()) {
         input = &input[1..];
     }
@@ -278,13 +326,13 @@ fn skip_digits(mut input: &[u16]) -> &[u16] {
 // Only validated ASCII reaches Rust's binary64 parser. For very long strings
 // combine the decimal point and exponent first, before the parser can clamp
 // a large exponent that would have cancelled a long run of zeros.
-fn round_decimal(input: &[u16]) -> f64 {
+fn round_decimal<T: Copy + Into<u16>>(input: &[T]) -> f64 {
     // Every binary64 midpoint has at most 768 significant decimal digits:
     // even (2^54 - 1) * 5^1075 is below 10^768. Beyond that, only a nonzero
     // remainder matters, to distinguish an exact tie from a value above it.
     const PRECISION: usize = 768;
     if input.len() <= PRECISION {
-        let text: String = input.iter().map(|&c| char::from(c as u8)).collect();
+        let text: String = input.iter().map(|&c| char::from(c.into() as u8)).collect();
         return text.parse().unwrap_or(f64::NAN);
     }
 
@@ -294,14 +342,14 @@ fn round_decimal(input: &[u16]) -> f64 {
     let mut remainder = false;
     let mut explicit = 0_i64;
     for (i, &unit) in input.iter().enumerate() {
-        match unit as u8 {
+        match unit.into() as u8 {
             b'.' => fraction = true,
             b'e' | b'E' => {
                 let (sign, exponent) = strip_sign(&input[i + 1..]);
                 for &digit in exponent {
                     explicit = explicit
                         .saturating_mul(10)
-                        .saturating_add(i64::from(digit - u16::from(b'0')));
+                        .saturating_add(i64::from(digit.into() - u16::from(b'0')));
                 }
                 if sign < 0.0 {
                     explicit = -explicit;
@@ -335,11 +383,11 @@ fn digit(unit: u16, radix: u32) -> Option<u32> {
     char::from_u32(u32::from(unit))?.to_digit(radix)
 }
 
-fn integer_prefix(input: &[u16], radix: u32) -> Option<(f64, &[u16])> {
+fn integer_prefix<T: Copy + Into<u16>>(input: &[T], radix: u32) -> Option<(f64, &[T])> {
     let mut number = 0.0;
     let mut end = 0;
     for &unit in input {
-        let Some(digit) = digit(unit, radix) else {
+        let Some(digit) = digit(unit.into(), radix) else {
             break;
         };
         number = number * f64::from(radix) + f64::from(digit);
@@ -361,12 +409,13 @@ fn integer_prefix(input: &[u16], radix: u32) -> Option<(f64, &[u16])> {
     Some((number, &input[end..]))
 }
 
-fn power_of_two_integer(digits: &[u16], radix: u32) -> f64 {
+fn power_of_two_integer<T: Copy + Into<u16>>(digits: &[T], radix: u32) -> f64 {
     let mut value = 0.0;
     let mut place = 1.0_f64;
     for &unit in digits.iter().rev() {
         // A zero in an overflowing place contributes nothing, even when
         // the place itself is infinite.
+        let unit = unit.into();
         if unit != u16::from(b'0') {
             if place.is_infinite() {
                 return f64::INFINITY;
