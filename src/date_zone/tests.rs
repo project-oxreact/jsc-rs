@@ -64,6 +64,32 @@ fn icu_loads_and_reports_a_host_zone() {
 }
 
 #[test]
+fn host_falls_back_to_utc_but_explicit_zones_do_not() {
+    // WebKit resolves a host setting it cannot place to UTC. The explicit constructors keep
+    // the error, so a caller that names a zone is never silently handed UTC.
+    for id in ["Etc/Unknown", "Not/AZone", "Mars/Olympus_Mons"] {
+        let mut zone = DateCache::from_host_identifier(id).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert_eq!(zone.time_zone_id(), "UTC", "{id}");
+        assert_eq!(
+            offset(&mut zone, utc(2021.0, 6.0, 4.0, 12.0, 0.0, 0.0)),
+            (0, false),
+            "{id}"
+        );
+        assert!(
+            matches!(DateCache::new(id), Err(ZoneError::UnknownTimeZone(_))),
+            "{id}"
+        );
+    }
+    // A host setting ICU does know is used as it is.
+    let mut zone = DateCache::from_host_identifier("America/New_York").unwrap();
+    assert_eq!(zone.time_zone_id(), "America/New_York");
+    assert_eq!(
+        offset(&mut zone, utc(2021.0, 0.0, 15.0, 12.0, 0.0, 0.0)).0,
+        -5 * HOUR as i32
+    );
+}
+
+#[test]
 fn dst_ambiguity_utc_and_missing_zones_work_on_this_platform() {
     // The same three cases the module documents, checked through the platform's ICU loader.
     // A repeated wall-clock reading takes the offset before the transition (the first 01:30).

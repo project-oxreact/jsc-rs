@@ -55,8 +55,10 @@
 //!   time rather than from a filename. Time zone data is whatever that ICU carries, so results
 //!   follow its tzdata release, exactly as the native shell's do when it uses the same library.
 //! * One [`DateCache`] is one thread's: it holds an ICU calendar, which allows no sharing.
-//! * The host zone is the identifier ICU reports (`TZ`, `/etc/localtime`), unchanged. WebKit
-//!   additionally maps it to the IANA primary name (`Asia/Calcutta` to `Asia/Kolkata`) for
+//! * The host zone is the identifier ICU reports (`TZ`, `/etc/localtime`), unchanged, with an
+//!   identifier ICU does not know falling back to UTC as WebKit's host path does; an explicit
+//!   [`DateCache::new`] or [`DateCache::set_time_zone`] still rejects it. WebKit additionally
+//!   maps the host name to the IANA primary name (`Asia/Calcutta` to `Asia/Kolkata`) for
 //!   `Intl`; that mapping is not ported, and nothing here depends on it.
 //! * The display name in `toString` is in a fixed locale (`en-US` by default, see
 //!   [`DateCache::set_locale`]), where WebKit uses the platform's preferred language.
@@ -588,13 +590,28 @@ impl DateCache {
     /// A cache for the host time zone: the `TZ` environment variable, or else the system
     /// setting, as ICU resolves them.
     ///
+    /// An identifier the host reports but ICU does not know — including ICU's `Etc/Unknown`
+    /// sentinel — falls back to UTC, as WebKit's `DateCache` does. This is only the host path:
+    /// [`Self::new`] and [`Self::set_time_zone`] keep rejecting such an identifier, so an
+    /// explicit zone request never silently becomes UTC.
+    ///
     /// # Errors
     ///
-    /// As [`Self::new`], and [`ZoneError::Icu`] if ICU reports no host zone. A host setting
-    /// that ICU cannot resolve, including its `Etc/Unknown` sentinel, is
-    /// [`ZoneError::UnknownTimeZone`] rather than a silent GMT.
+    /// [`ZoneError::IcuUnavailable`] if ICU cannot be loaded, or [`ZoneError::Icu`] if ICU
+    /// reports no host zone. A failed fallback is returned unchanged.
     pub fn host() -> Result<Self, ZoneError> {
-        Self::new(&host_time_zone_id()?)
+        Self::from_host_identifier(&host_time_zone_id()?)
+    }
+
+    /// Opens the identifier ICU reports for the host, falling back to UTC when ICU does not
+    /// know it. Kept separate from [`Self::new`] so that an explicit invalid identifier stays
+    /// an error; see [`Self::host`].
+    fn from_host_identifier(time_zone_id: &str) -> Result<Self, ZoneError> {
+        match Self::new(time_zone_id) {
+            Ok(cache) => Ok(cache),
+            Err(ZoneError::UnknownTimeZone(_)) => Self::new("UTC"),
+            Err(error) => Err(error),
+        }
     }
 
     /// The identifier of the time zone in use.
