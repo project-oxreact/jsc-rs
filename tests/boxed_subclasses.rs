@@ -261,10 +261,16 @@ fn what_needs_script_inside_construction_is_refused_by_name() {
 }
 
 #[test]
-fn only_number_string_and_boolean_may_be_extended() {
-    for base in [
-        "Promise", "Map", "Array", "Error", "RegExp", "BigInt", "Symbol",
-    ] {
+fn a_promise_subclass_checks_the_executor() {
+    let result = eval(
+        "class X extends Promise {} let checked = false; try { new X } catch (e) { checked = e instanceof TypeError } checked",
+    );
+    assert_eq!(result.unwrap().to_string(), "true");
+}
+
+#[test]
+fn unsupported_native_bases_are_refused() {
+    for base in ["Map", "Array", "Error", "RegExp", "BigInt", "Symbol"] {
         let source = format!("class X extends {base} {{}} new X");
         let error = eval(&source).expect_err(&source);
         assert!(
