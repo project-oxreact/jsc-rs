@@ -51,6 +51,18 @@ fn check(cases: &[(&str, &str)], live: bool) {
 }
 const CALLS: &[(&str, &str)] = &[
     (
+        "function strict(){'use strict';return this}function sloppy(){return this}let f=strict.bind(2);print(f()===2,strict.bind(null)()===null,strict.bind()()===undefined,sloppy.bind(3)() instanceof Number,sloppy.bind(null)()===globalThis);let o={x:4,m(){return (()=>this.x).bind({x:7})}};print(o.m()())",
+        "true true true true true\n4",
+    ),
+    (
+        "function f(a,b,c){print(a,b,c)}let saved=f;function read(){return f}f=f.bind(null,1);f=f.bind(null,2);print(saved!==f,read()===f);f(3)",
+        "true true\n1 2 3",
+    ),
+    (
+        "function bar(a,i){'use strict';if(i)throw a;return a}boundBar=bar.bind(null,42);function foo(a,i){'use strict';return boundBar(i)+a}boundFoo=foo.bind(null,1);try{boundFoo(1)}catch(e){print(e)}print(boundFoo(0),globalThis.boundBar===boundBar)",
+        "42\n43 true",
+    ),
+    (
         "function f(x,y){return x+y}let b=f.bind(null,2),a=[0];Object.defineProperty(a,'0',{get(){gc();return 5}});print(b.apply(null,a));let h=new Array(1);Object.setPrototypeOf(h,{get 0(){return 7}});print(b.apply(null,h))",
         "7\n9",
     ),

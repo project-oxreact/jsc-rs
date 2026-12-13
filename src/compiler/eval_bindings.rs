@@ -36,7 +36,7 @@ impl Compiler<'_> {
         if !self.eval
             && ((self.base == 0
                 && (self.argument_references.dynamic
-                    || !self.block_names.pattern_writes.is_empty()))
+                    || !self.block_names.mutable_names.is_empty()))
                 || (!self.strict && self.argument_references.direct_eval))
         {
             let object = if self.base == 0 {
@@ -135,13 +135,13 @@ impl Compiler<'_> {
         aliases: &mut HashSet<&'p str>,
     ) -> Result<()> {
         let all = self.functions.base.is_some() || self.argument_references.dynamic;
-        if !all && self.block_names.pattern_writes.is_empty() {
+        if !all && self.block_names.mutable_names.is_empty() {
             return Ok(());
         }
         for &id in body {
             if let StmtKind::Function(id) = p.stmt(id).kind {
                 let name = p.function(id).name.as_deref().unwrap();
-                if !all && !self.block_names.pattern_writes.contains(name) {
+                if !all && !self.block_names.mutable_names.contains(name) {
                     continue;
                 }
                 if !self.object_vars() && !self.scopes.last().unwrap().contains_key(name) {
@@ -181,7 +181,7 @@ impl Compiler<'_> {
         }
         (self.functions.base.is_some()
             || self.argument_references.dynamic
-            || self.block_names.pattern_writes.contains(name))
+            || self.block_names.mutable_names.contains(name))
             && name != "this"
             && !name.contains('.')
             && self.var_objects(name).next().is_some()

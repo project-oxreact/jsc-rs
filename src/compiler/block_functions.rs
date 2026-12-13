@@ -15,7 +15,7 @@ pub(super) enum Destination {
 pub(super) struct BlockNames<'a> {
     hidden: HashSet<&'a str>,
     pub(super) has_classes: bool,
-    pub(super) pattern_writes: HashSet<&'a str>,
+    pub(super) mutable_names: HashSet<&'a str>,
 }
 
 // A strict block function can be referred to outside its block. If no
@@ -32,7 +32,11 @@ pub(super) fn block_names(p: &Program) -> BlockNames<'_> {
             }
         }
     }
+    let mut callable_names = HashSet::new();
     for stmt in &p.statements {
+        if let StmtKind::Function(id) = stmt.kind {
+            callable_names.extend(p.function(id).name.as_deref());
+        }
         if let StmtKind::Block(body) = &stmt.kind {
             for &id in body {
                 if let StmtKind::Function(f) = p.stmt(id).kind {
@@ -41,9 +45,28 @@ pub(super) fn block_names(p: &Program) -> BlockNames<'_> {
             }
         }
     }
+    // Assignments like f = f.bind(receiver) need a mutable slot, and
+    // a sloppy global callee may first be assigned in a different scope.
+    // Collect candidates across closures. Ordinary lexical resolution
+    // still decides which binding a read or write actually reaches.
+    let mut writes = HashSet::new();
+    for expr in &p.expressions {
+        let (id, set) = match expr.kind {
+            ExprKind::Call { callee, .. } | ExprKind::Construct { callee, .. } => {
+                (callee, &mut callable_names)
+            }
+            ExprKind::Assignment { target, .. } => (target, &mut writes),
+            _ => continue,
+        };
+        if let ExprKind::Identifier(name) = &p.expr(id).kind {
+            set.insert(name.as_str());
+        }
+    }
+    let mut mutable_names = bindings::pattern_writes(p);
+    mutable_names.extend(writes.intersection(&callable_names).copied());
     BlockNames {
         hidden: names,
-        pattern_writes: bindings::pattern_writes(p),
+        mutable_names,
         has_classes,
     }
 }
