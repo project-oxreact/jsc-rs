@@ -17,7 +17,11 @@
 // an integer that fits a signed 32-bit immediate and otherwise uses the
 // child's temporary),
 // AirEmitShuffle.cpp (an immediate with no direct form is Move BigImm
-// into a new temporary, then the width move), and
+// into a new temporary, then the width move; a cycle parks one value and
+// a stack destination that also reads memory uses a scratch), and
+// b3/air/AirLowerAfterRegAlloc.cpp (before a shuffle is emitted, every
+// source and destination register is removed from the scratch set,
+// including a pair whose source is already the destination), and
 // b3/air/AirOpcode.opcodes (Move sign-extends a signed 32-bit immediate
 // into a register or an address; Move32 zero-extends it; BigImm targets
 // a register only).
@@ -59,8 +63,12 @@
 //! moves around it. Virtual sources store stack arguments before they
 //! fill argument registers, in argument order. A hardware-register source
 //! or a stack-slot source is one simultaneous shuffle, so a source is not
-//! overwritten before it is read. Result moves stay in result order unless
-//! a destination is a hardware register. Nothing is emitted.
+//! overwritten before it is read. That shuffle is also how a cycle, or a
+//! stack destination that aliases another source, is moved. A scratch
+//! register that is a source or a destination of any of those copies is
+//! not used, including a source that is already in its destination.
+//! Result moves stay in result order unless a destination is a hardware
+//! register. Nothing is emitted.
 //!
 //! An integer argument may be an immediate. A value that fits in a signed
 //! 32-bit immediate uses that form: `Move` sign-extends it and `Move32`
@@ -760,7 +768,8 @@ impl CCallMove {
 /// materializes each immediate into a fresh GP temporary, then plans one
 /// shuffle of those temporaries and the other sources. The materializations
 /// run before the shuffle. A hardware register or a stack slot source
-/// selects this form. An immediate alone does not.
+/// selects this form, including when that source is another argument's
+/// register or stack destination. An immediate alone does not.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CCallArguments {
     Split {
@@ -838,8 +847,11 @@ impl CCallLowering {
 /// is [`build_c_call`]. Moves use the shuffle planner: independently, in
 /// the pinned order, when every non-immediate source is a virtual
 /// temporary; as one simultaneous group when a source could alias a
-/// destination. An integer immediate that fits a signed 32-bit form is
-/// moved directly on that ordered path. Any other integer is `BigImm`
+/// destination, including a cycle and a stack destination. A register
+/// that is a source or a destination of that group is not a scratch,
+/// even when the copy would move a register onto itself. An integer
+/// immediate that fits a signed 32-bit form is moved directly on that
+/// ordered path. Any other integer is `BigImm`
 /// into a register first. An empty result-destination list leaves the
 /// result moves empty. A non-empty list must match the placed results.
 /// Every argument is checked before a fresh temporary is chosen or a
@@ -1099,11 +1111,45 @@ fn lower_simultaneous(
             }
         }
     }
-    let plan = plan_shuffle(&copies, scratch).map_err(CCallError::Move)?;
+    let scratch = usable_scratch(&copies, scratch);
+    let plan = plan_shuffle(&copies, &scratch).map_err(CCallError::Move)?;
     Ok(CCallArguments::Simultaneous {
         copies: plan,
         immediates,
     })
+}
+
+/// Drop scratches that the copies still need.
+///
+/// The planner ignores a copy whose source is already the destination, and
+/// then that register is no longer mentioned. It is still live: the call
+/// reads an argument that was already in its register, and a result that
+/// is already in its destination must stay there. A scratch is a register
+/// that is neither a source nor a destination of any copy in the group.
+fn usable_scratch(copies: &[ParallelCopy], scratch: &ShuffleScratch) -> ShuffleScratch {
+    let mut held = BTreeSet::new();
+    for copy in copies {
+        if let ShuffleLoc::Reg(tmp) = copy.src {
+            held.insert(tmp);
+        }
+        if let ShuffleLoc::Reg(tmp) = copy.dst {
+            held.insert(tmp);
+        }
+    }
+    ShuffleScratch {
+        gp: scratch
+            .gp
+            .iter()
+            .copied()
+            .filter(|tmp| !held.contains(tmp))
+            .collect(),
+        fp: scratch
+            .fp
+            .iter()
+            .copied()
+            .filter(|tmp| !held.contains(tmp))
+            .collect(),
+    }
 }
 
 fn forbidden_gp(
@@ -1169,7 +1215,8 @@ fn lower_result_moves(
         .iter()
         .any(|copy| matches!(copy.dst, ShuffleLoc::Reg(tmp) if is_hardware_reg(tmp)))
     {
-        let plan = plan_shuffle(copies, scratch).map_err(CCallError::Move)?;
+        let scratch = usable_scratch(copies, scratch);
+        let plan = plan_shuffle(copies, &scratch).map_err(CCallError::Move)?;
         return Ok(CCallResults::Simultaneous(plan));
     }
     let mut steps = Vec::new();

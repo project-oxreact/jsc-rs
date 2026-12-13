@@ -67,11 +67,13 @@
 //! [`lower_c_call`] lowers one straight-line scalar pseudo-call into
 //! those moves and that patch. Virtual sources store stack arguments
 //! before argument registers. A hardware register or a stack slot source
-//! is one simultaneous shuffle. An integer immediate that fits in a signed
-//! 32-bit form moves directly at the argument width. A wider integer is
-//! materialized with `BigImm` into a temporary and then moved. A bad
-//! immediate is refused before any move is produced. This does not emit
-//! code or allocate executable memory.
+//! is one simultaneous shuffle, including a cycle and a stack destination.
+//! A scratch that is a source or a destination of those copies is not
+//! used. An integer immediate that fits in a signed 32-bit form moves
+//! directly at the argument width. A wider integer is materialized with
+//! `BigImm` into a temporary and then moved. A bad immediate is refused
+//! before any move is produced. This does not emit code or allocate
+//! executable memory.
 //!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};

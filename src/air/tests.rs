@@ -7028,6 +7028,32 @@ fn run_moves(steps: &[ShuffleStep], seed: &[(ShuffleLoc, u32)]) -> BTreeMap<Shuf
     memory
 }
 
+fn assert_parallel_copies(
+    steps: &[ShuffleStep],
+    copies: &[ParallelCopy],
+    seed: &[(ShuffleLoc, u32)],
+) {
+    let initial: BTreeMap<ShuffleLoc, u32> = seed.iter().copied().collect();
+    let after = run_moves(steps, seed);
+    for copy in copies {
+        assert_eq!(after[&copy.dst], initial[&copy.src]);
+    }
+}
+
+fn gp_seed(values: &[(u32, u32)], slots: &[(u32, u32)]) -> Vec<(ShuffleLoc, u32)> {
+    let mut seed = Vec::new();
+    for reg in 0..16u32 {
+        seed.push((ShuffleLoc::reg(gp(reg)), 0));
+    }
+    for &(reg, value) in values {
+        seed.push((ShuffleLoc::reg(gp(reg)), value));
+    }
+    for &(index, value) in slots {
+        seed.push((ShuffleLoc::slot(Bank::Gp, index), value));
+    }
+    seed
+}
+
 #[test]
 fn sysv_puts_the_first_scalar_arguments_in_registers() {
     let expected_gp = [7u32, 6, 2, 1, 8, 9];
@@ -9374,4 +9400,650 @@ fn ccall_immediate_def_dies_before_later_argument_registers() {
     assert!(!graph.gp.contains(relay, rdi));
     assert!(graph.gp.contains(preserved, rdi));
     assert!(graph.gp.contains(preserved, gp(CCALL_SCRATCH_GPR)));
+}
+
+#[test]
+fn ccall_lowering_shuffles_overlapping_registers_through_stack_destinations() {
+    let rdi = gp(7);
+    let rsi = gp(6);
+    let rdx = gp(2);
+    let mut args = vec![
+        CCallArg::loc(CValue::Int64, ShuffleLoc::reg(rdx)),
+        CCallArg::loc(CValue::Int64, ShuffleLoc::reg(rdi)),
+        CCallArg::loc(CValue::Int64, ShuffleLoc::reg(rsi)),
+    ];
+    args.extend(int_args(20, 3));
+    args.push(CCallArg::loc(CValue::Int64, ShuffleLoc::reg(rdi)));
+    let cycled = lower_sysv(
+        CCallee::tmp(gp(12)),
+        &args,
+        CReturn::Value(CValue::Void),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(cycled.plan.call_arg_area, 16);
+    assert_eq!(cycled.plan.args[6], stack_place(Bank::Gp, 0, 0, 8));
+    let CCallArguments::Simultaneous {
+        copies: cycle_plan,
+        immediates,
+    } = &cycled.arguments
+    else {
+        panic!("overlapping hardware sources are one shuffle");
+    };
+    assert!(immediates.is_empty());
+    let sources: Vec<ShuffleLoc> = args
+        .iter()
+        .map(|arg| match arg.source {
+            CCallSource::Loc(loc) => loc,
+            CCallSource::Imm(value) => panic!("argument immediate {value} is not a shuffle source"),
+        })
+        .collect();
+    let marshalled = marshal_c_call(&cycled.plan, &sources, &[], &abi_scratch()).unwrap();
+    assert_eq!(*cycle_plan, marshalled.arguments);
+    let copies: Vec<ParallelCopy> = sources
+        .iter()
+        .zip(&cycled.plan.args)
+        .map(|(&src, place)| ParallelCopy {
+            src,
+            dst: place.shuffle_loc(),
+            width: place.width(),
+        })
+        .collect();
+    let seed = gp_seed(
+        &[(7, 1), (6, 2), (2, 3), (20, 30), (21, 31), (22, 32)],
+        &[(0, 9)],
+    );
+    assert_parallel_copies(&cycle_plan.steps, &copies, &seed);
+    let memory = run_moves(&cycle_plan.steps, &seed);
+    assert_eq!(memory[&ShuffleLoc::reg(rdi)], 3);
+    assert_eq!(memory[&ShuffleLoc::reg(rsi)], 1);
+    assert_eq!(memory[&ShuffleLoc::reg(rdx)], 2);
+    assert_eq!(memory[&ShuffleLoc::slot(Bank::Gp, 0)], 1);
+    assert_eq!(memory[&ShuffleLoc::reg(gp(1))], 30);
+    assert!(cycled.insts().is_ok());
+
+    let mut exchanged = int_args(20, 6);
+    exchanged[0] = CCallArg::loc(CValue::Int64, ShuffleLoc::slot(Bank::Gp, 0));
+    exchanged.push(CCallArg::loc(CValue::Int64, ShuffleLoc::reg(rdi)));
+    let stacked = lower_sysv(
+        CCallee::tmp(gp(12)),
+        &exchanged,
+        CReturn::Value(CValue::Void),
+        &[],
+    )
+    .unwrap();
+    let CCallArguments::Simultaneous {
+        copies: stack_plan,
+        immediates: stack_immediates,
+    } = &stacked.arguments
+    else {
+        panic!("a stack destination that aliases a register is one shuffle");
+    };
+    assert!(stack_immediates.is_empty());
+    let stack_sources: Vec<ShuffleLoc> = exchanged
+        .iter()
+        .map(|arg| match arg.source {
+            CCallSource::Loc(loc) => loc,
+            CCallSource::Imm(value) => panic!("argument immediate {value} is not a shuffle source"),
+        })
+        .collect();
+    let stack_marshal = marshal_c_call(&stacked.plan, &stack_sources, &[], &abi_scratch()).unwrap();
+    assert_eq!(*stack_plan, stack_marshal.arguments);
+    let stack_copies: Vec<ParallelCopy> = stack_sources
+        .iter()
+        .zip(&stacked.plan.args)
+        .map(|(&src, place)| ParallelCopy {
+            src,
+            dst: place.shuffle_loc(),
+            width: place.width(),
+        })
+        .collect();
+    let stack_seed = gp_seed(
+        &[(7, 20), (21, 31), (22, 32), (23, 33), (24, 34), (25, 35)],
+        &[(0, 10)],
+    );
+    assert_parallel_copies(&stack_plan.steps, &stack_copies, &stack_seed);
+    let stack_memory = run_moves(&stack_plan.steps, &stack_seed);
+    assert_eq!(stack_memory[&ShuffleLoc::reg(rdi)], 10);
+    assert_eq!(stack_memory[&ShuffleLoc::slot(Bank::Gp, 0)], 20);
+
+    let narrowed = lower_sysv(
+        CCallee::tmp(gp(12)),
+        &[
+            CCallArg::loc(CValue::Int32, ShuffleLoc::reg(rsi)),
+            CCallArg::loc(CValue::Int32, ShuffleLoc::reg(rdi)),
+        ],
+        CReturn::Value(CValue::Void),
+        &[],
+    )
+    .unwrap();
+    let CCallArguments::Simultaneous {
+        copies: narrow_plan,
+        ..
+    } = &narrowed.arguments
+    else {
+        panic!("a 32-bit register cycle is one shuffle");
+    };
+    assert!(narrow_plan.steps.iter().all(|step| step.width == 4));
+    let narrow_insts = narrowed.insts().unwrap();
+    assert_eq!(narrow_insts.len(), narrow_plan.steps.len() + 1);
+    assert!(narrow_insts[..narrow_insts.len() - 1].iter().all(|inst| {
+        inst.coalescable_move && inst.mentions.iter().any(|item| item.role == Role::ZDef)
+    }));
+    assert!(matches!(
+        narrowed.call.operands[5],
+        CCallOperand::Reg(reg) if reg.tmp == rdi && reg.width == CCALL_ROLE_WIDTH && reg.role == Role::Use
+    ));
+    let narrow_seed = gp_seed(&[(7, 4), (6, 5)], &[]);
+    let narrow_copies = [
+        slots(ShuffleLoc::reg(rsi), ShuffleLoc::reg(rdi), 4),
+        slots(ShuffleLoc::reg(rdi), ShuffleLoc::reg(rsi), 4),
+    ];
+    assert_parallel_copies(&narrow_plan.steps, &narrow_copies, &narrow_seed);
+
+    let floats = lower_sysv(
+        CCallee::tmp(gp(12)),
+        &[
+            CCallArg::loc(CValue::Double, ShuffleLoc::reg(fp(1))),
+            CCallArg::loc(CValue::Double, ShuffleLoc::reg(fp(0))),
+        ],
+        CReturn::Value(CValue::Void),
+        &[],
+    )
+    .unwrap();
+    let CCallArguments::Simultaneous {
+        copies: float_plan, ..
+    } = &floats.arguments
+    else {
+        panic!("overlapping fp registers are one shuffle");
+    };
+    let float_sources = [ShuffleLoc::reg(fp(1)), ShuffleLoc::reg(fp(0))];
+    let float_marshal = marshal_c_call(&floats.plan, &float_sources, &[], &abi_scratch()).unwrap();
+    assert_eq!(*float_plan, float_marshal.arguments);
+    let mut float_seed = vec![
+        (ShuffleLoc::reg(fp(0)), 4),
+        (ShuffleLoc::reg(fp(1)), 5),
+        (ShuffleLoc::reg(fp(8)), 0),
+    ];
+    for reg in 0..16u32 {
+        float_seed.push((ShuffleLoc::reg(gp(reg)), 0));
+    }
+    let float_copies = [
+        slots(ShuffleLoc::reg(fp(1)), ShuffleLoc::reg(fp(0)), 8),
+        slots(ShuffleLoc::reg(fp(0)), ShuffleLoc::reg(fp(1)), 8),
+    ];
+    assert_parallel_copies(&float_plan.steps, &float_copies, &float_seed);
+    assert_eq!(float_plan.steps[0].width, 8);
+
+    let mut spilled = vec![CCallArg::loc(CValue::Double, ShuffleLoc::slot(Bank::Fp, 0))];
+    for offset in 0..7u32 {
+        spilled.push(CCallArg::loc(
+            CValue::Double,
+            ShuffleLoc::reg(fp(20 + offset)),
+        ));
+    }
+    spilled.push(CCallArg::loc(CValue::Double, ShuffleLoc::reg(fp(0))));
+    let fp_stack = lower_sysv(
+        CCallee::tmp(gp(12)),
+        &spilled,
+        CReturn::Value(CValue::Void),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(fp_stack.plan.call_arg_area, 16);
+    let CCallArguments::Simultaneous {
+        copies: fp_stack_plan,
+        ..
+    } = &fp_stack.arguments
+    else {
+        panic!("an fp stack destination is one shuffle");
+    };
+    let mut fp_seed = vec![
+        (ShuffleLoc::reg(fp(0)), 9),
+        (ShuffleLoc::reg(fp(8)), 0),
+        (ShuffleLoc::slot(Bank::Fp, 0), 8),
+    ];
+    for offset in 0..7u32 {
+        fp_seed.push((ShuffleLoc::reg(fp(20 + offset)), 40 + offset));
+    }
+    for reg in 0..16u32 {
+        fp_seed.push((ShuffleLoc::reg(gp(reg)), 0));
+    }
+    let fp_copies: Vec<ParallelCopy> = spilled
+        .iter()
+        .zip(&fp_stack.plan.args)
+        .map(|(arg, place)| {
+            let CCallSource::Loc(src) = arg.source else {
+                panic!("a double argument is a location");
+            };
+            ParallelCopy {
+                src,
+                dst: place.shuffle_loc(),
+                width: place.width(),
+            }
+        })
+        .collect();
+    assert_parallel_copies(&fp_stack_plan.steps, &fp_copies, &fp_seed);
+    let fp_memory = run_moves(&fp_stack_plan.steps, &fp_seed);
+    assert_eq!(fp_memory[&ShuffleLoc::reg(fp(0))], 8);
+    assert_eq!(fp_memory[&ShuffleLoc::slot(Bank::Fp, 0)], 9);
+    assert!(fp_stack.insts().is_ok());
+
+    let swapped_results = lower_sysv(
+        CCallee::tmp(gp(12)),
+        &[],
+        CReturn::Pair(CValue::Int64, CValue::Int64),
+        &[
+            ShuffleLoc::reg(gp(RETURN_GPR2)),
+            ShuffleLoc::reg(gp(RETURN_GPR)),
+        ],
+    )
+    .unwrap();
+    let CCallResults::Simultaneous(result_cycle) = &swapped_results.results else {
+        panic!("overlapping result registers are one shuffle");
+    };
+    let result_seed = gp_seed(&[(0, 11), (2, 22)], &[]);
+    let result_copies = [
+        slots(
+            ShuffleLoc::reg(gp(RETURN_GPR)),
+            ShuffleLoc::reg(gp(RETURN_GPR2)),
+            8,
+        ),
+        slots(
+            ShuffleLoc::reg(gp(RETURN_GPR2)),
+            ShuffleLoc::reg(gp(RETURN_GPR)),
+            8,
+        ),
+    ];
+    assert_parallel_copies(&result_cycle.steps, &result_copies, &result_seed);
+    let result_memory = run_moves(&result_cycle.steps, &result_seed);
+    assert_eq!(result_memory[&ShuffleLoc::reg(gp(RETURN_GPR))], 22);
+    assert_eq!(result_memory[&ShuffleLoc::reg(gp(RETURN_GPR2))], 11);
+
+    let to_stack = lower_sysv(
+        CCallee::tmp(gp(12)),
+        &[],
+        CReturn::Pair(CValue::Int64, CValue::Int64),
+        &[
+            ShuffleLoc::slot(Bank::Gp, 4),
+            ShuffleLoc::reg(gp(RETURN_GPR)),
+        ],
+    )
+    .unwrap();
+    let CCallResults::Simultaneous(result_shift) = &to_stack.results else {
+        panic!("a stack result and a return register are one shuffle");
+    };
+    let shift_seed = gp_seed(&[(0, 11), (2, 22)], &[(4, 0)]);
+    let shift_copies = [
+        slots(
+            ShuffleLoc::reg(gp(RETURN_GPR)),
+            ShuffleLoc::slot(Bank::Gp, 4),
+            8,
+        ),
+        slots(
+            ShuffleLoc::reg(gp(RETURN_GPR2)),
+            ShuffleLoc::reg(gp(RETURN_GPR)),
+            8,
+        ),
+    ];
+    assert_parallel_copies(&result_shift.steps, &shift_copies, &shift_seed);
+    let shift_memory = run_moves(&result_shift.steps, &shift_seed);
+    assert_eq!(shift_memory[&ShuffleLoc::slot(Bank::Gp, 4)], 11);
+    assert_eq!(shift_memory[&ShuffleLoc::reg(gp(RETURN_GPR))], 22);
+
+    let result_scratch = ShuffleScratch {
+        gp: vec![gp(RETURN_GPR2), gp(CCALL_SCRATCH_GPR), gp(11)],
+        fp: vec![fp(8)],
+    };
+    let stacked_results = lower_c_call(
+        CallingConvention::LinuxX64SysV,
+        CCallee::tmp(gp(12)),
+        &[],
+        CReturn::Pair(CValue::Int64, CValue::Int64),
+        &[ShuffleLoc::slot(Bank::Gp, 0), ShuffleLoc::slot(Bank::Gp, 1)],
+        &result_scratch,
+    )
+    .unwrap();
+    let CCallResults::Sequential(sequential) = &stacked_results.results else {
+        panic!("two stack result destinations stay sequential");
+    };
+    let sequential_seed = gp_seed(&[(0, 11), (2, 22)], &[(0, 0), (1, 0)]);
+    assert_parallel_copies(
+        sequential,
+        &[
+            slots(
+                ShuffleLoc::reg(gp(RETURN_GPR)),
+                ShuffleLoc::slot(Bank::Gp, 0),
+                8,
+            ),
+            slots(
+                ShuffleLoc::reg(gp(RETURN_GPR2)),
+                ShuffleLoc::slot(Bank::Gp, 1),
+                8,
+            ),
+        ],
+        &sequential_seed,
+    );
+    assert!(
+        sequential
+            .iter()
+            .all(|step| step.dst != ShuffleLoc::reg(rdx))
+    );
+}
+
+#[test]
+fn ccall_lowering_keeps_live_sources_out_of_the_scratch_set() {
+    let rdi = gp(7);
+    let mut inplace = Vec::new();
+    for reg in [7u32, 6, 2, 1, 8, 9] {
+        inplace.push(CCallArg::loc(CValue::Int64, ShuffleLoc::reg(gp(reg))));
+    }
+    inplace.push(CCallArg::loc(CValue::Int64, ShuffleLoc::slot(Bank::Gp, 1)));
+    inplace.push(CCallArg::loc(CValue::Int64, ShuffleLoc::slot(Bank::Gp, 0)));
+    let scratch = ShuffleScratch {
+        gp: vec![rdi, gp(CCALL_SCRATCH_GPR), gp(11)],
+        fp: vec![fp(8)],
+    };
+    let lowered = lower_c_call(
+        CallingConvention::LinuxX64SysV,
+        CCallee::tmp(gp(12)),
+        &inplace,
+        CReturn::Value(CValue::Void),
+        &[],
+        &scratch,
+    )
+    .unwrap();
+    let CCallArguments::Simultaneous { copies, immediates } = &lowered.arguments else {
+        panic!("a stack cycle is one shuffle");
+    };
+    assert!(immediates.is_empty());
+    assert!(
+        copies
+            .steps
+            .iter()
+            .all(|step| { step.src != ShuffleLoc::reg(rdi) && step.dst != ShuffleLoc::reg(rdi) })
+    );
+    let copies_in = [
+        parallel(rdi, rdi, 8),
+        parallel(gp(6), gp(6), 8),
+        parallel(gp(2), gp(2), 8),
+        parallel(gp(1), gp(1), 8),
+        parallel(gp(8), gp(8), 8),
+        parallel(gp(9), gp(9), 8),
+        slots(
+            ShuffleLoc::slot(Bank::Gp, 1),
+            ShuffleLoc::slot(Bank::Gp, 0),
+            8,
+        ),
+        slots(
+            ShuffleLoc::slot(Bank::Gp, 0),
+            ShuffleLoc::slot(Bank::Gp, 1),
+            8,
+        ),
+    ];
+    let seed = gp_seed(
+        &[(7, 42), (6, 43), (2, 44), (1, 45), (8, 46), (9, 47)],
+        &[(0, 10), (1, 20)],
+    );
+    assert_parallel_copies(&copies.steps, &copies_in, &seed);
+    let memory = run_moves(&copies.steps, &seed);
+    assert_eq!(memory[&ShuffleLoc::reg(rdi)], 42);
+    assert_eq!(memory[&ShuffleLoc::slot(Bank::Gp, 0)], 20);
+    assert_eq!(memory[&ShuffleLoc::slot(Bank::Gp, 1)], 10);
+    let unfiltered = plan_shuffle(&copies_in, &scratch).unwrap();
+    let clobbered = run_moves(&unfiltered.steps, &seed);
+    assert_ne!(clobbered[&ShuffleLoc::reg(rdi)], 42);
+
+    let only_live = ShuffleScratch {
+        gp: vec![rdi],
+        fp: vec![],
+    };
+    assert_ccall(
+        lower_c_call(
+            CallingConvention::LinuxX64SysV,
+            CCallee::tmp(gp(12)),
+            &inplace,
+            CReturn::Value(CValue::Void),
+            &[],
+            &only_live,
+        )
+        .unwrap_err(),
+        CCallError::Move(ShuffleError::NeedScratch { bank: Bank::Gp }),
+        "c-call move failed: a Gp shuffle needs a scratch register",
+    );
+
+    let mut from_scratch = vec![CCallArg::loc(
+        CValue::Int64,
+        ShuffleLoc::reg(gp(CCALL_SCRATCH_GPR)),
+    )];
+    from_scratch.extend(int_args(20, 5));
+    from_scratch.push(CCallArg::loc(CValue::Int64, ShuffleLoc::slot(Bank::Gp, 1)));
+    from_scratch.push(CCallArg::loc(CValue::Int64, ShuffleLoc::slot(Bank::Gp, 0)));
+    let extra = ShuffleScratch {
+        gp: vec![gp(CCALL_SCRATCH_GPR), gp(11), gp(RETURN_GPR)],
+        fp: vec![fp(8)],
+    };
+    let carried = lower_c_call(
+        CallingConvention::LinuxX64SysV,
+        CCallee::tmp(gp(12)),
+        &from_scratch,
+        CReturn::Value(CValue::Void),
+        &[],
+        &extra,
+    )
+    .unwrap();
+    let CCallArguments::Simultaneous {
+        copies: carried_plan,
+        ..
+    } = &carried.arguments
+    else {
+        panic!("a live scratch source is one shuffle");
+    };
+    assert!(
+        carried_plan
+            .steps
+            .iter()
+            .all(|step| step.dst != ShuffleLoc::reg(gp(CCALL_SCRATCH_GPR)))
+    );
+    let carried_sources: Vec<ShuffleLoc> = from_scratch
+        .iter()
+        .map(|arg| match arg.source {
+            CCallSource::Loc(loc) => loc,
+            CCallSource::Imm(value) => panic!("argument immediate {value} is not a shuffle source"),
+        })
+        .collect();
+    let carried_copies: Vec<ParallelCopy> = carried_sources
+        .iter()
+        .zip(&carried.plan.args)
+        .map(|(&src, place)| ParallelCopy {
+            src,
+            dst: place.shuffle_loc(),
+            width: place.width(),
+        })
+        .collect();
+    let carried_seed = gp_seed(
+        &[(10, 7), (20, 30), (21, 31), (22, 32), (23, 33), (24, 34)],
+        &[(0, 10), (1, 20)],
+    );
+    assert_parallel_copies(&carried_plan.steps, &carried_copies, &carried_seed);
+    let carried_memory = run_moves(&carried_plan.steps, &carried_seed);
+    assert_eq!(carried_memory[&ShuffleLoc::reg(rdi)], 7);
+    assert_eq!(carried_memory[&ShuffleLoc::slot(Bank::Gp, 0)], 20);
+    assert_eq!(carried_memory[&ShuffleLoc::slot(Bank::Gp, 1)], 10);
+    let filtered = ShuffleScratch {
+        gp: vec![gp(11), gp(RETURN_GPR)],
+        fp: vec![fp(8)],
+    };
+    assert_eq!(
+        *carried_plan,
+        plan_shuffle(&carried_copies, &filtered).unwrap()
+    );
+
+    let only_source = ShuffleScratch {
+        gp: vec![gp(CCALL_SCRATCH_GPR)],
+        fp: vec![],
+    };
+    let donated = lower_c_call(
+        CallingConvention::LinuxX64SysV,
+        CCallee::tmp(gp(12)),
+        &from_scratch,
+        CReturn::Value(CValue::Void),
+        &[],
+        &only_source,
+    )
+    .unwrap();
+    let CCallArguments::Simultaneous {
+        copies: donated_plan,
+        ..
+    } = &donated.arguments
+    else {
+        panic!("later argument registers can scratch a stack cycle");
+    };
+    assert!(
+        donated_plan
+            .steps
+            .iter()
+            .all(|step| step.dst != ShuffleLoc::reg(gp(CCALL_SCRATCH_GPR)))
+    );
+    assert_parallel_copies(&donated_plan.steps, &carried_copies, &carried_seed);
+    assert_eq!(
+        *donated_plan,
+        plan_shuffle(&carried_copies, &ShuffleScratch::default()).unwrap()
+    );
+}
+
+#[test]
+fn ccall_lowering_checks_abi_boundaries_of_overlapping_sources() {
+    let callee_message =
+        "the c-call callee must be a gp temporary; an immediate or an address is rejected";
+    let crossed = vec![
+        CCallArg::loc(CValue::Int64, ShuffleLoc::reg(fp(0))),
+        CCallArg::loc(CValue::Int64, ShuffleLoc::reg(gp(7))),
+    ];
+    let before = crossed.clone();
+    assert_ccall(
+        lower_sysv(
+            CCallee::tmp(gp(12)),
+            &crossed,
+            CReturn::Value(CValue::Void),
+            &[],
+        )
+        .unwrap_err(),
+        CCallError::Bank {
+            src: ShuffleLoc::reg(fp(0)),
+            dst: ShuffleLoc::reg(gp(7)),
+        },
+        "move fp0 to gp7 crosses register banks",
+    );
+    assert_eq!(crossed, before);
+
+    let wide = 1i64 << 32;
+    let cyclic = vec![
+        CCallArg::loc(CValue::Int64, ShuffleLoc::reg(gp(6))),
+        CCallArg::loc(CValue::Int64, ShuffleLoc::reg(gp(7))),
+        CCallArg::imm(CValue::Int32, wide),
+    ];
+    let cyclic_before = cyclic.clone();
+    let wide_message =
+        format!("argument 2 immediate {wide} does not fit in a signed 32-bit immediate");
+    assert_ccall(
+        lower_sysv(
+            CCallee::tmp(gp(12)),
+            &cyclic,
+            CReturn::Value(CValue::Void),
+            &[],
+        )
+        .unwrap_err(),
+        CCallError::ImmediateRange {
+            index: 2,
+            value: wide,
+        },
+        &wide_message,
+    );
+    assert_eq!(cyclic, cyclic_before);
+
+    assert_ccall(
+        lower_sysv(
+            CCallee::tmp(gp(CCALL_SCRATCH_GPR)),
+            &[
+                CCallArg::loc(CValue::Int64, ShuffleLoc::reg(gp(6))),
+                CCallArg::loc(CValue::Int64, ShuffleLoc::reg(gp(7))),
+            ],
+            CReturn::Value(CValue::Void),
+            &[],
+        )
+        .unwrap_err(),
+        CCallError::Scratch {
+            tmp: gp(CCALL_SCRATCH_GPR),
+        },
+        "c-call scratch gp10 is the callee and is live across the moves",
+    );
+    assert_ccall(
+        lower_sysv(
+            CCallee::Imm,
+            &[
+                CCallArg::loc(CValue::Int64, ShuffleLoc::reg(gp(6))),
+                CCallArg::loc(CValue::Int64, ShuffleLoc::reg(gp(7))),
+            ],
+            CReturn::Value(CValue::Void),
+            &[],
+        )
+        .unwrap_err(),
+        CCallError::Callee,
+        callee_message,
+    );
+    assert_ccall(
+        lower_sysv(
+            CCallee::tmp(gp(12)),
+            &[],
+            CReturn::Pair(CValue::Int64, CValue::Int64),
+            &[ShuffleLoc::slot(Bank::Gp, 0), ShuffleLoc::slot(Bank::Gp, 0)],
+        )
+        .unwrap_err(),
+        CCallError::Move(ShuffleError::DuplicateDestination {
+            loc: ShuffleLoc::slot(Bank::Gp, 0),
+        }),
+        "c-call move failed: gp-slot0 is the destination of more than one copy",
+    );
+    let scratch = abi_scratch();
+    assert_ccall(
+        lower_c_call(
+            CallingConvention::WindowsX64,
+            CCallee::tmp(gp(12)),
+            &[
+                CCallArg::loc(CValue::Int64, ShuffleLoc::reg(gp(6))),
+                CCallArg::loc(CValue::Int64, ShuffleLoc::reg(gp(7))),
+            ],
+            CReturn::Value(CValue::Void),
+            &[],
+            &scratch,
+        )
+        .unwrap_err(),
+        CCallError::Convention {
+            convention: CallingConvention::WindowsX64,
+        },
+        "Windows x64 is not the Linux x86-64 system v convention",
+    );
+    assert_ccall(
+        lower_sysv(
+            CCallee::tmp(gp(12)),
+            &c_values_as_locs(65),
+            CReturn::Value(CValue::Void),
+            &[],
+        )
+        .unwrap_err(),
+        CCallError::ArgLimit { count: 65 },
+        "65 c arguments exceeds the limit of 64",
+    );
+}
+
+fn c_values_as_locs(count: usize) -> Vec<CCallArg> {
+    (0..count)
+        .map(|index| {
+            CCallArg::loc(
+                CValue::Int64,
+                ShuffleLoc::reg(gp(u32::try_from(index).expect("argument index fits"))),
+            )
+        })
+        .collect()
 }

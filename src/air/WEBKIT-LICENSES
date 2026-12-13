@@ -330,6 +330,7 @@ Source/JavaScriptCore/b3/air/AirCCallingConvention.cpp
  */
 
 Source/JavaScriptCore/b3/air/AirEmitShuffle.cpp
+Source/JavaScriptCore/b3/air/AirLowerAfterRegAlloc.cpp
 /*
  * Copyright (C) 2016-2019 Apple Inc. All rights reserved.
  *
