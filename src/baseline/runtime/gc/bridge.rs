@@ -136,6 +136,17 @@ impl FrameScratch {
         }
     }
 
+    // Newly linked children have undefined locals. A shadow can
+    // restore only scalar words. Index argument owners (notably CALLEE)
+    // before exposing the reconstructed frame to the collector.
+    pub(in crate::baseline) fn child_roots(&mut self, n: usize, args: &[RuntimeValue]) {
+        self.cells.first = 0;
+        self.cells.wide.clear();
+        for (i, value) in args.iter().enumerate() {
+            self.cells.record(n + i, value, &mut self.growths);
+        }
+    }
+
     pub(in crate::baseline) fn recycle(&mut self) {
         // The tier owns this outstanding writeback until it has decoded
         // the exit PC. No script or collection can run in between.

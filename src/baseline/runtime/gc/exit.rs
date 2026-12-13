@@ -82,7 +82,7 @@ impl BaselineTier<'_> {
             window,
             pristine.as_ref(),
         );
-        self.write_exit(id, frame, result)
+        self.write_exit(id, frame, result, None)
     }
 
     // Hand the same selective writeback path the already executed native
@@ -93,14 +93,22 @@ impl BaselineTier<'_> {
         frame: &mut Frame<'_>,
         done: crate::baseline::function::active::Parked,
     ) -> Result<NativeExecution, ExecError> {
-        let scratch = &mut self.scratch;
-        if let Err(err) = scratch.marshal(frame.locals, frame.arguments, &[]) {
-            scratch.recycle();
-            return Err(err);
+        let n = frame.locals.len();
+        let bank = self
+            .recursion
+            .bank(done.bank.clone())
+            .ok_or(ExecError::ChainTransfer)?;
+        let first = crate::interpreter::FIRST_ARGUMENT;
+        // Receivers and dynamic identities come from the real call.
+        // All supplied and missing positional values must agree bitwise.
+        for (&word, owner) in bank[n + first..].iter().zip(&frame.arguments[first..]) {
+            if !matches!(owner,RuntimeValue::Scalar(bits) if bits.raw()==word) {
+                return Err(ExecError::ChainTransfer);
+            }
         }
-        scratch.words[..done.locals.len()].copy_from_slice(&done.locals);
-        scratch.phase = Phase::Pending;
-        self.write_exit(id, frame, Ok(done.exit))
+        self.scratch.child_roots(n, frame.arguments);
+        self.scratch.phase = Phase::Pending;
+        self.write_exit(id, frame, Ok(done.exit), Some(done.bank))
     }
 
     fn write_exit(
@@ -108,6 +116,7 @@ impl BaselineTier<'_> {
         id: Option<usize>,
         frame: &mut Frame<'_>,
         result: Result<NativeExecution, ExecError>,
+        shadow: Option<std::ops::Range<usize>>,
     ) -> Result<NativeExecution, ExecError> {
         let scratch = &mut self.scratch;
         if scratch.phase != Phase::Pending {
@@ -127,7 +136,7 @@ impl BaselineTier<'_> {
                 Ok(NativeExecution::BudgetExceeded { .. }) => None,
                 Ok(NativeExecution::Return { .. }) | Err(_) => return Ok(()),
             };
-            let filter = pc.map(|pc| {
+            let mut filter = pc.map(|pc| {
                 let map = self
                     .roots
                     .plans
@@ -146,6 +155,26 @@ impl BaselineTier<'_> {
                     counts: &mut self.writes,
                 }
             });
+            if let Some(range) = shadow {
+                let words = self.recursion.bank(range).ok_or(ExecError::ChainTransfer)?;
+                self.stats.shadow_frames += 1;
+                self.stats.shadow_local_words += frame.locals.len();
+                for (i, (slot, &word)) in frame.locals.iter_mut().zip(words).enumerate() {
+                    let bits = crate::values::ValueBits::from_raw(word);
+                    if !crate::baseline::is_valid_js_scalar(bits) {
+                        return Err(ExecError::InvalidScalarBits(word));
+                    }
+                    if filter
+                        .as_mut()
+                        .is_some_and(|selector| selector.skip(i, slot, word))
+                    {
+                        continue;
+                    }
+                    *slot = RuntimeValue::Scalar(bits);
+                    self.stats.shadow_written_words += 1;
+                }
+                return Ok(());
+            }
             // Baseline publishes the immutable pool of this exact script
             // block. The active lease keeps its generation pinned.
             let block = match id {

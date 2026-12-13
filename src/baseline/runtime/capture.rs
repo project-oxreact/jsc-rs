@@ -95,6 +95,9 @@ impl BaselineTier<'_> {
             {
                 case.changed = true;
             }
+            if observed.is_some() && case.guard != observed {
+                self.stats.active_capture_refreshes += 1;
+            }
             case.guard = observed;
         }
     }
@@ -117,16 +120,6 @@ impl Inputs<'_> {
     ) -> Option<()> {
         let id = Some(target.id);
         let code = target.owner.enter()?.as_ref().ok()?;
-        let block = self.script.function_block(target.id)?;
-        if crate::bytecode::instructions(&block.bytecode().bytes)
-            .next()?
-            .ok()?
-            .opcode()
-            .name
-            != "op_enter"
-        {
-            return None;
-        }
         if !code.has_inputs() {
             return self.script.is_direct_chain_callee(target.id).then_some(());
         }

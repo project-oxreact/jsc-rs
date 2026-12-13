@@ -15,6 +15,7 @@ mod capacity;
 pub(super) mod capture;
 mod chain;
 mod continuation;
+pub(super) mod depth;
 mod gc;
 pub(crate) use gc::Frame as NativeFrame;
 pub(super) use gc::{CELL_CALLABLE_BIT, CELL_OBJECT_BIT, FrameScratch, Incoming};
@@ -133,6 +134,25 @@ pub struct BlockTransitionCounters {
 pub struct BaselineStats {
     /// Sealed numeric call batches, completed calls and precise child exits.
     pub active_windows: usize,
+    pub graph_windows: usize,
+    /// Effect scans of immutable bytecode, including negative proofs.
+    pub graph_scans: usize,
+    pub graph_returns: usize,
+    /// Highest simultaneous active child count and live local + argument words.
+    pub active_peak_depth: usize,
+    pub active_peak_live_words: usize,
+    /// Shadow descriptors recovered without staging full frame copies.
+    pub shadow_frames: usize,
+    pub shadow_local_words: usize,
+    pub shadow_written_words: usize,
+    /// Reusable scalar bank capacity, including private budget slots.
+    pub active_storage_words: usize,
+    /// Rust-side bank initialization, excluding native op_enter.
+    pub active_initialized_words: usize,
+    pub active_depth_exits: usize,
+    pub active_quota_exits: usize,
+    /// Successful new observations in the ordinary VM scope path.
+    pub active_capture_refreshes: usize,
     /// Positional argument copies on ordinary and sealed chain transfers.
     /// Excludes receiver/header initialization, VM dispatch and deopt writes.
     pub chain_copy_words: usize,
@@ -256,6 +276,7 @@ const AUTO_JETTISON_SCOPE_INVALIDATIONS: usize = 32;
 
 enum BlockSlot {
     Compiled {
+        admission: active::Admission,
         recompilations: usize,
         slow_exits_since_compile: usize,
         call_invalidations_since_compile: usize,
@@ -308,6 +329,7 @@ struct CallVariantEntry {
 
 #[derive(Default)]
 struct CallLinkEntry {
+    policy: depth::Policy,
     route: Option<super::function::active::Route>,
     state: CallSiteState,
     variants: Vec<CallVariantEntry>,
@@ -333,6 +355,7 @@ pub struct BaselineTier<'a> {
     scratch: FrameScratch,
     active_calls: bool,
     recursion: super::function::active::Stack,
+    graph: super::function::active::graph::Graph,
     session: Rc<TierSession>,
     roots: gc::Maps,
     recovery: super::deopt::Mode,
@@ -373,6 +396,7 @@ impl<'a> BaselineTier<'a> {
             block_counters: BTreeMap::new(),
             active_calls: true,
             recursion: Default::default(),
+            graph: Default::default(),
             call_links: HashMap::new(),
             call_feedback: BTreeMap::new(),
             property_caches: HashMap::new(),
@@ -850,13 +874,24 @@ impl BaselineTier<'_> {
             if Some(done.id) != block_id
                 || done.budget != budget
                 || !matches!(entry, EntryKind::FunctionEntry)
-                || done.locals.len() != frame.locals.len()
+                || done.version != lease.version()
+                || done.nargs != frame.arguments.len()
+                || done.bank.len() != frame.locals.len() + frame.arguments.len()
             {
                 return Some(Err(ExecError::ChainTransfer));
             }
             self.restore_child(block_id, &mut frame, done)
         } else {
-            let mut window = self.window(block_id, &lease, &frame, limits);
+            // A straight-line single-site caller cannot call again after
+            // this resume. Avoid rebuilding a batch just to return once.
+            let mut window = if matches!(entry, EntryKind::CallResume(_))
+                && compiled.osr_bytecode_offset().is_none()
+                && compiled.single_call().is_some()
+            {
+                None
+            } else {
+                self.window(block_id, &lease, &frame, limits)
+            };
             let result = self.dispatch_exit(
                 compiled,
                 block_id,
@@ -873,7 +908,8 @@ impl BaselineTier<'_> {
         self.roots.stats.bridge_growths = self.scratch.growths;
         self.roots.stats.borrowed_inputs = self.scratch.borrowed_inputs;
         self.roots.stats.output_clones = self.scratch.output_clones;
-        self.roots.stats.scratch_bytes = self.scratch.retained() + self.recursion.retained();
+        self.roots.stats.scratch_bytes =
+            self.scratch.retained() + self.recursion.retained() + self.graph.bytes();
         self.stats.typed_native.absorb(compiled.take_typed_stats());
         if self.scratch.inlined != 0 {
             let n = self.scratch.inlined;

@@ -30,7 +30,12 @@ fn charge(body: &Body, block: BlockView<'_>, plan: Option<&FramePlan>) -> Charge
     cost.executable_bytes = end - start;
     // Keep room for the growable inspection copy, valid entry offsets,
     // constant slots and the allocation holding each safepoint bitmap.
+    // Only scalar bits and synthetic constant indices can be shared.
+    // Reserve the Rc counters and payload even before a first hit.
     let mut bytes = ENTRY_BYTES
+        + size_of::<super::active::Admission>()
+        + 2 * size_of::<usize>()
+        + code.constants_len_for_admission() * size_of::<u64>()
         + 2 * code.code_bytes().len()
         + size_of_val(code.inlined_callees())
         + size_of_val(block.constants())
@@ -72,7 +77,8 @@ fn charge(body: &Body, block: BlockView<'_>, plan: Option<&FramePlan>) -> Charge
         } else if code.call_site(op.offset()).is_some() {
             // Call/construct (including varargs), feedback and link variants.
             bytes = bytes.saturating_add(
-                2048 + size_of::<Option<crate::baseline::function::active::Route>>()
+                2048 + size_of::<super::depth::Policy>()
+                    + size_of::<Option<crate::baseline::function::active::Route>>()
                     + super::MAX_POLYMORPHIC_CALL_VARIANTS
                         * (size_of::<super::CallVariantEntry>() + size_of::<usize>()),
             );
@@ -218,6 +224,7 @@ impl BaselineTier<'_> {
             self.cache.insert(
                 id,
                 BlockSlot::Compiled {
+                    admission: Default::default(),
                     recompilations,
                     slow_exits_since_compile: 0,
                     call_invalidations_since_compile: 0,

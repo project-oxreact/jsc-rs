@@ -3,9 +3,45 @@
 //! and pin both endpoints once per non-reentrant dispatch. Every transfer
 //! back into the interpreter goes through the ordinary frame lease path.
 
+mod graph;
 use super::*;
 use crate::baseline::capacity::Lease;
 use crate::baseline::function::active::{Exits, Route, Target, Window};
+
+// Lives exactly as long as a single compiled publication. Never cache
+// native addresses, actual arguments, leases or lexical samples here.
+#[derive(Default)]
+pub(super) struct Admission {
+    scalar: Option<bool>,
+    constants: Option<std::rc::Rc<[u64]>>,
+}
+
+impl BlockSlot {
+    fn admission(&mut self) -> Option<&mut Admission> {
+        match self {
+            Self::Compiled { admission, .. } => Some(admission),
+            _ => None,
+        }
+    }
+
+    fn constants(&mut self, script: &Script, id: usize) -> Option<&mut Option<std::rc::Rc<[u64]>>> {
+        let bank = &mut self.admission()?.constants;
+        // A prepacked bank witnesses this publication's op_enter check.
+        if bank.is_none() {
+            let block = script.function_block(id)?;
+            if crate::bytecode::instructions(&block.bytecode().bytes)
+                .next()?
+                .ok()?
+                .opcode()
+                .name
+                != "op_enter"
+            {
+                return None;
+            }
+        }
+        Some(bank)
+    }
+}
 
 impl BaselineTier<'_> {
     /// Disable sealed call batches for work-count comparisons.
@@ -25,11 +61,28 @@ impl BaselineTier<'_> {
         }
         let parent = limits.root_parent?;
         let code = caller.enter()?.as_ref().ok()?;
+        if code.call_count() > 1 {
+            return self.graph_window(id?, caller, frame, limits);
+        }
         // Preparing a window does not pay for single-use callers. Keep
         // ordinary handoffs for those and keep recovery policy orthogonal.
         let (pc, site) = code.single_call()?;
         let (reg, callee) = self.script.block_call_target(id, pc)?;
         let recursive = id.is_some() && id == callee;
+        if !recursive
+            && let Some(to) = callee
+            && let Some(body) = self.compiled_block(Some(to))
+            && body.call_count() != 0
+        {
+            let reciprocal = body.single_call().is_some_and(|(pc, _)| {
+                self.script
+                    .block_call_target(Some(to), pc)
+                    .is_some_and(|(_, back)| back == id && id.is_some())
+            });
+            if !reciprocal || code.osr_bytecode_offset().is_some() {
+                return self.graph_window(id?, caller, frame, limits);
+            }
+        }
         let pair = if !recursive && code.osr_bytecode_offset().is_none() {
             let target = callee?;
             let caller_id = id?;
@@ -55,6 +108,7 @@ impl BaselineTier<'_> {
         {
             return None;
         }
+        let limit = link.policy.limit();
         let route = match link.route {
             Some(route) => route,
             None => {
@@ -102,6 +156,9 @@ impl BaselineTier<'_> {
                 route,
                 limits.available_words,
                 (recursive || pair.is_some()).then_some(limits.max_depth),
+                self.cache
+                    .get_mut(&Some(index))?
+                    .constants(self.script, index)?,
             )?;
             self.roots
                 .mapped(Some(index), 0, locals, target.args())
@@ -129,6 +186,11 @@ impl BaselineTier<'_> {
             inputs.check(second, frame, parent, dynamic.is_some())?;
         }
         Some(Window {
+            graph: Default::default(),
+            work: depth::Work {
+                limit,
+                ..Default::default()
+            },
             reverse: pair.map(|(_, route)| route),
             stack_avoided: 0,
             caller,
@@ -174,6 +236,9 @@ impl BaselineTier<'_> {
             route,
             limits.available_words,
             Some(limits.max_depth),
+            self.cache
+                .get_mut(&Some(root))?
+                .constants(self.script, root)?,
         )?;
         if !self.roots.mapped(id, route.pc, n, forward.args())
             || !self.roots.mapped(id, route.resume, n, forward.args())
@@ -184,15 +249,26 @@ impl BaselineTier<'_> {
         Some(back)
     }
 
-    pub(super) fn finish_window(&mut self, id: Option<usize>, window: Window<'_>) -> Exits {
+    pub(super) fn finish_window(&mut self, id: Option<usize>, mut window: Window<'_>) -> Exits {
         let n = window.target.returns + window.other.as_ref().map_or(0, |t| t.returns);
+        let extra: usize = window.graph.extra.iter().map(|t| t.returns).sum();
+        let n = n + extra;
+        if !window.graph.routes.is_empty() {
+            self.stats.graph_windows += 1;
+            self.stats.graph_returns += n;
+        }
         let poly = if window.other.is_some() && window.reverse.is_none() {
             n
         } else {
             0
         };
         self.stats.call_ic_polymorphic_hits += poly;
+        if let Some(link) = self.call_links.get_mut(&(id, window.route.pc)) {
+            link.policy.observe(&window.work, !window.parked.is_empty());
+        }
+        window.work.publish(&mut self.stats);
         self.recursion = window.stack;
+        self.stats.active_storage_words = self.recursion.retained() / size_of::<u64>();
         self.stats.active_stack_growths = self.recursion.recycle();
         self.stats.active_windows += 1;
         self.stats.active_returns += n;
@@ -208,6 +284,7 @@ impl BaselineTier<'_> {
         self.stats.chain_avoided_words += window.stack_avoided;
         for (i, target) in std::iter::once(&window.target)
             .chain(&window.other)
+            .chain(&window.graph.extra)
             .enumerate()
         {
             self.stats.chain_copy_words += target.copies;
@@ -227,9 +304,13 @@ impl BaselineTier<'_> {
             if count == 0 {
                 continue;
             }
-            let (owner, pc) = match (i, window.reverse) {
-                (1, Some(back)) => (Some(window.target.id), back.pc),
-                _ => (id, window.route.pc),
+            let (owner, pc) = if let Some(&(owner, route)) = window.graph.routes.get(i) {
+                (Some(owner), route.pc)
+            } else {
+                match (i, window.reverse) {
+                    (1, Some(back)) => (Some(window.target.id), back.pc),
+                    _ => (id, window.route.pc),
+                }
             };
             let hits = if poly > 0 { count } else { 0 };
             let parent = self.counters_mut(owner);
@@ -254,6 +335,10 @@ impl BaselineTier<'_> {
             {
                 variant.identity = None;
             }
+        }
+        if !window.graph.routes.is_empty() {
+            window.graph.clear();
+            self.graph = window.graph;
         }
         window.parked
     }
