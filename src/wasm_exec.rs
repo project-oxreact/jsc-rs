@@ -1440,7 +1440,7 @@ impl Segments {
                         .get_mut(offset as usize..end as usize)
                         .ok_or_else(|| fail(inconsistent("element segment bounds")))?
                         .copy_from_slice(&items);
-                    entries.changed(items.len());
+                    entries.changed(offset as usize, items.len());
                     state.elems.borrow_mut().push(Vec::new());
                 }
             }
@@ -1507,7 +1507,7 @@ impl Suspension {
             .get_mut(begin..end)
             .ok_or(Trap::Inconsistent)?
             .copy_from_slice(items);
-        data.changed(items.len());
+        data.changed(begin, items.len());
         Ok(())
     }
 

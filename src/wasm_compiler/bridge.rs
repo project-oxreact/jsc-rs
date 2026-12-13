@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! A guarded local call with no observable intermediate stops. Copy only
+//! verified scalar bodies into one sealed mapping. The prefix below the
+//! arguments survives in private slots disjoint from both SSA scratch and
+//! the next block's input vector. No machine call stack or code pointer
+//! links the two procedures.
+use super::*;
+
+pub(crate) struct Route<'a> {
+    pub caller: &'a Procedure,
+    pub pc: usize,
+    pub prefix: &'a Block,
+    pub suffix: &'a Block,
+    pub callee: &'a Procedure,
+    pub blocks: &'a BTreeMap<usize, Block>,
+    pub params: usize,
+    pub locals: usize,
+    pub results: usize,
+}
+
+pub(crate) struct Bridge {
+    code: ExecutableBuffer,
+    inputs: usize,
+    words: usize,
+    outputs: Box<[usize]>,
+    next: usize,
+    fall: Op,
+    taken: Option<Op>,
+    blocks: usize,
+    reuses: usize,
+    entries: Cell<u64>,
+    calls: Cell<u64>,
+    branches: Cell<u64>,
+}
+
+fn body(proc: &Procedure, b: &Block) -> Option<(Body, Vec<usize>)> {
+    let ids = proc.get_block_values(b.id)?;
+    let first = ids.first()?.index();
+    let body = Leaf::body(proc, ids, b.inputs, &b.outputs)?;
+    let mut slots = Vec::new();
+    for value in &b.outputs {
+        let src = value.index().checked_sub(first)? as usize;
+        if src >= body.slots {
+            return None;
+        }
+        slots.push(src);
+    }
+    Some((body, slots))
+}
+
+impl Bridge {
+    pub(crate) fn compile(route: Route<'_>) -> Option<Self> {
+        let Route {
+            caller,
+            pc,
+            prefix,
+            suffix,
+            callee,
+            blocks,
+            params,
+            locals,
+            results,
+        } = route;
+        if blocks.len() > 16
+            || callee.len() > 512
+            || !matches!(
+                prefix.exit,
+                Op::CallIndirect {
+                    table: Some(_),
+                    tail: false,
+                    ..
+                }
+            )
+        {
+            return None;
+        }
+        bounded(blocks)?;
+        let (head, mut args) = body(caller, prefix)?;
+        args.pop()?; // selector was guarded by the caller
+        let saved = args.len().checked_sub(params)?;
+        let frame = params.checked_add(locals)?;
+        if head.branch
+            || args.len() > 16
+            || frame > 16
+            || blocks.get(&0)?.inputs != frame
+            || suffix.inputs != saved + results
+            || suffix.inputs > 16
+            || suffix.switch_miss.is_some()
+        {
+            return None;
+        }
+        let (tail, outputs) = body(caller, suffix)?;
+        let (fall, taken) = match suffix.exit {
+            Op::Return if !tail.branch => (Op::Return, None),
+            Op::BrIf(b)
+                if tail.branch && b.target as usize == pc && outputs.len() == prefix.inputs =>
+            {
+                let edges = suffix.transfers.as_ref()?;
+                let no = edges.no.as_ref()?;
+                if edges.yes.sources.as_ref() != outputs || no.sources.as_ref() != outputs {
+                    return None;
+                }
+                (no.action, Some(edges.yes.action))
+            }
+            _ => return None,
+        };
+        let scratch = blocks
+            .values()
+            .map(|b| callee.block_values(b.id).len())
+            .max()?
+            .max(head.slots)
+            .max(tail.slots);
+        if scratch > 512 || prefix.inputs > 16 {
+            return None;
+        }
+        let mut link = Linker {
+            enc: X86_64Encoder::new(),
+            scratch,
+            covered: blocks.keys().copied().collect(),
+            exits: Vec::new(),
+            jumps: Vec::new(),
+        };
+        let enc = &mut link.enc;
+        enc.movq_mr(CTX_ARGS_PTR_OFFSET, Rdi, R8);
+        enc.movq_mr(CTX_LOCALS_PTR_OFFSET, Rdi, R9);
+        let header = enc.len();
+        enc.append_raw_verified_fast_path(head.enc.bytes());
+        for (i, src) in args.into_iter().enumerate() {
+            let dst = if i < saved { 16 + i } else { i - saved };
+            enc.movq_mr((src * 8) as i32, R9, Rax);
+            enc.movq_rm(Rax, ((scratch + dst) * 8) as i32, R9);
+        }
+        for i in params..frame {
+            enc.movq_i32m(0, ((scratch + i) * 8) as i32, R9);
+        }
+        enc.movq_rr(R9, R8);
+        enc.addq_ir((scratch * 8) as i32, R8);
+        let mut labels = BTreeMap::new();
+        let mut joins = Vec::new();
+        let mut reuses = head.reuses + tail.reuses;
+        // Key zero must be the first body; fall through into its arguments.
+        for (&start, b) in blocks {
+            let (part, sources) = body(callee, b)?;
+            reuses += part.reuses;
+            labels.insert(start, link.enc.len());
+            link.enc.append_raw_verified_fast_path(part.enc.bytes());
+            if let Some(edges) = &b.transfers {
+                link.transfer(edges, b, part.slots, part.branch, blocks)?;
+            } else {
+                if !matches!(b.exit, Op::Return) || sources.len() != frame + results {
+                    return None;
+                }
+                let enc = &mut link.enc;
+                for i in 0..saved {
+                    enc.movq_mr(((scratch + 16 + i) * 8) as i32, R9, Rax);
+                    enc.movq_rm(Rax, (i * 8) as i32, R8);
+                }
+                for (i, &src) in sources[frame..].iter().enumerate() {
+                    enc.movq_mr((src * 8) as i32, R9, Rax);
+                    enc.movq_rm(Rax, ((saved + i) * 8) as i32, R8);
+                }
+                joins.push(enc.jmp_rel32());
+            }
+        }
+        // All paths must reach a return. This rejects every callee budget
+        // exit, backedge, runtime effect or uncovered transfer.
+        if !link.exits.is_empty() || joins.is_empty() {
+            return None;
+        }
+        let enc = &mut link.enc;
+        for (jump, to) in link.jumps {
+            enc.patch_rel32(jump, *labels.get(&to)?).ok()?;
+        }
+        for jump in joins {
+            enc.patch_rel32(jump, enc.len()).ok()?;
+        }
+        enc.append_raw_verified_fast_path(tail.enc.bytes());
+        if taken.is_some() {
+            let first = caller.block_values(suffix.id).first()?.index();
+            repeat_edge(enc, header, first, scratch, &suffix.outputs)?;
+        }
+        enc.ret();
+        if enc.len() > 65536 {
+            return None;
+        }
+        let verified = VerifiedCode::from_compiler(link.enc.into_bytes(), vec![0]);
+        Some(Self {
+            code: ExecutableBuffer::map(&verified).ok()?,
+            inputs: prefix.inputs,
+            words: scratch + 16 + saved,
+            outputs: outputs.into_boxed_slice(),
+            next: suffix.next,
+            fall,
+            taken,
+            blocks: blocks.len() + 2,
+            reuses,
+            entries: Cell::new(0),
+            calls: Cell::new(0),
+            branches: Cell::new(0),
+        })
+    }
+
+    pub(crate) fn report(&self, r: &mut Report) {
+        r.native_blocks += self.blocks;
+        r.native_bytes += self.code.code_len();
+        r.register_reuses += self.reuses;
+        r.native_entries = r.native_entries.saturating_add(self.entries.get());
+        r.indirect_bridge_entries = r.indirect_bridge_entries.saturating_add(self.entries.get());
+        r.indirect_bridge_calls = r.indirect_bridge_calls.saturating_add(self.calls.get());
+        r.native_branches = r.native_branches.saturating_add(self.branches.get());
+        r.batched_backedges = r
+            .batched_backedges
+            .saturating_add(self.calls.get().saturating_sub(self.entries.get()));
+    }
+
+    pub(crate) fn execute(
+        &self,
+        base: usize,
+        stack: &mut Vec<u64>,
+        words: &mut Vec<u64>,
+        fuel: &mut u64,
+    ) -> Result<(usize, Op, u64), Trap> {
+        let inputs = stack.get(base..).ok_or(Trap::Inconsistent)?;
+        if inputs.len() != self.inputs || *fuel == 0 {
+            return Err(Trap::Inconsistent);
+        }
+        words.resize(self.words, 0);
+        let budget = ((*fuel - 1) / 2).min(MAX_REPEATS);
+        let entry = Entry {
+            offset: 0,
+            inputs: self.inputs,
+            cold: None,
+        };
+        let (status, left, branches) = Mapping {
+            code: &self.code,
+            window: None,
+        }
+        .invoke(&entry, inputs, words, budget)?;
+        let action = match status {
+            0 => self.fall,
+            1 => self.taken.ok_or(Trap::Inconsistent)?,
+            _ => return Err(Trap::Inconsistent),
+        };
+        let edges = budget.checked_sub(left).ok_or(Trap::Inconsistent)?;
+        let calls = edges + 1;
+        *fuel -= calls + edges;
+        stack.truncate(base);
+        stack.extend(self.outputs.iter().map(|&i| words[i]));
+        self.entries.set(self.entries.get().saturating_add(1));
+        self.calls.set(self.calls.get().saturating_add(calls));
+        self.branches.set(
+            self.branches
+                .get()
+                .saturating_add(branches + if self.taken.is_some() { calls } else { 0 }),
+        );
+        Ok((self.next, action, edges))
+    }
+}

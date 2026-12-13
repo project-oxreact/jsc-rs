@@ -3096,11 +3096,16 @@ fn bounded_indirect_timing() {
         samples.sort_unstable();
         let r = i.b3_report();
         eprintln!(
-            "{name} median={} ns/export native={} regions={} ir={}",
+            "{name} median={} ns/export native={} regions={} ir={} guards={} misses={} linked={} bridge_entries={} bridge_calls={}",
             samples[3],
             r.native_entries - before.native_entries,
             r.region_entries - before.region_entries,
-            r.ir_entries - before.ir_entries
+            r.ir_entries - before.ir_entries,
+            r.indirect_guards - before.indirect_guards,
+            r.indirect_misses - before.indirect_misses,
+            r.indirect_calls - before.indirect_calls,
+            r.indirect_bridge_entries - before.indirect_bridge_entries,
+            r.indirect_bridge_calls - before.indirect_bridge_calls
         );
     }
 }
@@ -3325,6 +3330,7 @@ fn linked_table_callees_move_mixed_locals_and_results_above_a_live_reference() {
         target_arch = "x86_64"
     )) {
         let r = hot.b3_report();
+        assert_eq!(r.indirect_bridge_calls, 6);
         assert_eq!(
             (
                 r.indirect_guards,
@@ -3354,4 +3360,409 @@ fn polymorphic_table_cache_links_the_observed_callees_only() {
     assert_eq!(after.indirect_regions - before.indirect_regions, 16);
     assert_eq!(after.indirect_misses, before.indirect_misses);
     assert_eq!(i.fuel_left(), 0);
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_table_bridge_pays_each_repeat_and_yields_with_the_original_frame() {
+    let bytes = indirect_kernel();
+    let mut hot = Instance::new(&bytes).unwrap();
+    hot.enable_hot_b3(1);
+    let mut cold = Instance::new(&bytes).unwrap();
+    cold.enable_hot_b3(10000);
+    for (name, caller, index) in [("constant", 3, 0), ("local", 4, 1)] {
+        let args = [Value::I32(66), Value::I32(index)];
+        hot.set_fuel(132);
+        hot.call(name, &args).unwrap();
+        for fuel in [1, 2, 3, 4, 5, 125, 126, 127, 128, 129, 130, 131, 132, 133] {
+            let before = hot.b3_report();
+            let edges = hot.b3_profile(caller).unwrap().backedges;
+            let visits = hot.b3_profile(index as u32).unwrap().entries;
+            cold.set_fuel(fuel);
+            hot.set_fuel(fuel);
+            let expected = cold.call(name, &args);
+            assert_eq!(hot.call(name, &args), expected, "{name} {fuel}");
+            assert_eq!(hot.fuel_left(), cold.fuel_left());
+            let after = hot.b3_report();
+            let count = (fuel / 2).min(66);
+            assert_eq!(
+                after.indirect_bridge_calls - before.indirect_bridge_calls,
+                count
+            );
+            assert_eq!(
+                after.indirect_bridge_entries - before.indirect_bridge_entries,
+                count.div_ceil(64)
+            );
+            assert_eq!(
+                hot.b3_profile(index as u32).unwrap().entries - visits,
+                count
+            );
+            assert_eq!(
+                hot.b3_profile(caller).unwrap().backedges - edges,
+                ((fuel - 1) / 2).min(65)
+            );
+            assert_eq!(after.ir_entries, before.ir_entries);
+            if fuel < 132 && fuel % 2 == 0 {
+                assert_eq!(
+                    hot.b3_profile(caller).unwrap().last_trap,
+                    cold.b3_profile(caller).unwrap().last_trap
+                );
+            }
+        }
+    }
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn table_guards_recover_after_import_turns_growth_and_retired_frames() {
+    use super::builder::EXTERNREF;
+    let mut m = Module::new();
+    let ty = m.ty(&[I32], &[I32]);
+    let host = m.import_func("env", "f", ty);
+    m.import_memory_limits("env", "m", 1, Some(2));
+    let a = m.func(ty, &[], Code::new().get(0).i32(3).op(0x6a));
+    let b = m.func(ty, &[], Code::new().get(0).i32(1).op(0x6b));
+    m.table(1, Some(2));
+    m.elements(0, 0, &[a]);
+    m.export("t", 1, 0);
+    let entry = m.export_func(
+        "run",
+        &[EXTERNREF, I32],
+        &[EXTERNREF, I32],
+        &[],
+        Code::new().get(0).get(1).i32(0).call_indirect(ty, 0),
+    );
+    let memory = Memory::new(1, Some(2)).unwrap();
+    let mut imports = Imports::new();
+    imports.memory("env", "m", &memory);
+    imports.function(
+        "env",
+        "f",
+        HostFunction::suspending(&[ValueType::I32], &[ValueType::I32], 12),
+    );
+    let mut i = Instance::with_imports(&m.build(), imports).unwrap();
+    i.enable_hot_b3(1);
+    let table = i.exported_table("t").unwrap();
+    let args = [Value::ExternRef(Some(123)), Value::I32(10)];
+    let run = |n| {
+        let Turn::Returned(out) = i.begin(entry, &args, 2).unwrap() else {
+            panic!()
+        };
+        assert_eq!(out, [args[0], Value::I32(n)]);
+        assert_eq!(i.fuel_left(), 0);
+    };
+    for _ in 0..4 {
+        run(13);
+    }
+    let first = i.b3_report();
+    assert_eq!(first.indirect_bridge_entries, 2);
+    for (delta, old) in [(0, 1), (1, 1)] {
+        let before = i.b3_report();
+        assert_eq!(memory.grow(delta), Some(old));
+        run(13);
+        assert_eq!(
+            i.b3_report().indirect_bridge_entries,
+            before.indirect_bridge_entries
+        );
+        assert_eq!(
+            i.b3_report().indirect_invalidations,
+            before.indirect_invalidations + 1
+        );
+        run(13);
+        assert_eq!(
+            i.b3_report().indirect_bridge_entries,
+            before.indirect_bridge_entries + 1
+        );
+    }
+    let suspend = || {
+        let Turn::Import(call) = i.begin(entry, &args, 2).unwrap() else {
+            panic!()
+        };
+        assert_eq!(call.request.args, [args[1]]);
+        assert!(call.possible_handles().any(|h| h == 123));
+        assert_eq!(i.fuel_left(), 0);
+        *call
+    };
+    table.set(0, Value::FuncRef(Some(host))).unwrap();
+    let pending = suspend();
+    drop(suspend());
+    table.set(0, Value::FuncRef(Some(b))).unwrap();
+    for _ in 0..4 {
+        run(9);
+    }
+    assert_eq!(i.b3_report().indirect_bridge_entries, 6);
+    i.invalidate_b3();
+    assert_eq!(i.b3_report().native_bytes, 0);
+    for _ in 0..4 {
+        run(9);
+    }
+    let Turn::Returned(values) = i.resume(pending, &[Value::I32(44)], 9).unwrap() else {
+        panic!()
+    };
+    assert_eq!(values, [args[0], Value::I32(44)]);
+    assert_eq!(i.b3_profile(entry).unwrap().stale_resumes, 1);
+    assert_eq!(i.fuel_left(), 0);
+}
+
+#[test]
+fn trapping_argument_and_callee_keep_separate_fault_origins_on_a_warm_table() {
+    let mut m = Module::new();
+    let sig = m.ty(&[I32], &[I32]);
+    let ok = m.func(sig, &[], Code::new().get(0).i32(2).op(0x6a));
+    let bad = m.func(sig, &[], Code::new().get(0).i32(0).op(0x6d));
+    m.table(1, Some(1));
+    m.elements(0, 0, &[ok]);
+    m.export("t", 1, 0);
+    let caller = m.export_func(
+        "run",
+        &[I32],
+        &[I32],
+        &[],
+        Code::new()
+            .i32(8)
+            .get(0)
+            .op(0x6d)
+            .i32(0)
+            .call_indirect(sig, 0),
+    );
+    let bytes = m.build();
+    let mut hot = Instance::new(&bytes).unwrap();
+    let mut cold = Instance::new(&bytes).unwrap();
+    cold.enable_hot_b3(100);
+    hot.enable_hot_b3(1);
+    for _ in 0..5 {
+        for i in [&mut hot, &mut cold] {
+            assert_eq!(i.call("run", &[Value::I32(2)]).unwrap(), [Value::I32(6)]);
+        }
+    }
+    let before = hot.b3_report();
+    if cfg!(all(
+        feature = "baseline-jit",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )) {
+        assert_eq!(before.indirect_calls, 3);
+        assert_eq!(before.indirect_bridge_entries, 0);
+    }
+    for (target, arg, fuel, fault) in [
+        (None, 0, 1, Trap::DivisionByZero),
+        (None, 2, 1, Trap::BadSignature),
+        (Some(bad), 2, 1, Trap::OutOfFuel),
+        (Some(bad), 2, 2, Trap::DivisionByZero),
+        (Some(bad), 2, 3, Trap::DivisionByZero),
+        (Some(bad), 2, 4, Trap::DivisionByZero),
+    ] {
+        for i in [&mut hot, &mut cold] {
+            i.exported_table("t")
+                .unwrap()
+                .set(0, Value::FuncRef(target))
+                .unwrap();
+            i.set_fuel(fuel);
+            assert_eq!(
+                i.call("run", &[Value::I32(arg)]),
+                Err(CallError::Trap(fault))
+            );
+        }
+        if arg == 0 {
+            assert_eq!(hot.b3_report().indirect_guards, before.indirect_guards);
+        }
+        assert_eq!(cold.fuel_left(), hot.fuel_left());
+        for idx in [caller, bad] {
+            assert_eq!(
+                hot.b3_profile(idx).unwrap().last_trap,
+                cold.b3_profile(idx).unwrap().last_trap
+            );
+        }
+    }
+    assert_eq!(hot.b3_report().indirect_calls, before.indirect_calls);
+}
+
+// Loop argument zero is the number of calls. The other two arguments are
+// an invariant byte address or numerator, and a live table selector.
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+fn effect_kernel() -> Vec<u8> {
+    let mut m = Module::new();
+    m.memory(1, Some(2));
+    m.export("mem", 2, 0);
+    m.data(4, &[17, 19]);
+    let sig = m.ty(&[I32, I32], &[I32]);
+    let mut targets = Vec::new();
+    for body in [
+        Code::new().get(0).get(1).op(0x6d),
+        Code::new().get(0).mem(0x2d, 0, 1).get(1).op(0x6a),
+        Code::new().get(0).get(1).mem(0x3a, 0, 1).get(1),
+        Code::new().get(0).get(1).op(0x6a),
+        Code::new().get(0).get(1).op(0x6b),
+        Code::new().get(0).get(1).op(0x6c),
+        Code::new().get(0).get(1).op(0x73),
+    ] {
+        targets.push(m.func(sig, &[], body));
+    }
+    m.table(8, Some(10));
+    m.export("t", 1, 0);
+    m.elements(0, 0, &targets);
+    m.export_func(
+        "run",
+        &[I32, I32, I32],
+        &[I32],
+        &[(1, I32)],
+        Code::new()
+            .loop_(
+                &[0x40],
+                Code::new()
+                    .get(3)
+                    .get(1)
+                    .get(0)
+                    .get(2)
+                    .call_indirect(sig, 0)
+                    .op(0x6a)
+                    .set(3)
+                    .get(0)
+                    .i32(1)
+                    .op(0x6b)
+                    .tee(0)
+                    .br_if(0),
+            )
+            .get(3),
+    );
+    m.build()
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "bounded Linux thread CPU and emitted entry comparison"]
+fn bounded_effect_cpu() {
+    fn cpu() -> u64 {
+        // Flush the current scheduling interval before sampling thread CPU.
+        std::thread::yield_now();
+        std::fs::read_to_string("/proc/thread-self/schedstat")
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+    let bytes = effect_kernel();
+    let mut oracle = Instance::new(&bytes).unwrap();
+    let args = |index: i32| [Value::I32(32), Value::I32(4), Value::I32(index)];
+    let expected: Vec<_> = (0..7)
+        .map(|i| oracle.call("run", &args(i)).unwrap())
+        .collect();
+    for (label, index) in [("div", 0), ("read", 1), ("write", 2), ("four", 3)] {
+        let make = || {
+            let mut inst = Instance::new(&bytes).unwrap();
+            inst.enable_hot_b3(1);
+            inst.set_fuel(64);
+            inst
+        };
+        let run = |instance: &mut Instance, j: usize| {
+            let slot = if index == 3 { 3 + j % 4 } else { index };
+            assert_eq!(
+                instance.call("run", &args(slot as i32)).unwrap(),
+                expected[slot]
+            );
+            assert_eq!(instance.fuel_left(), 0);
+        };
+        for warm in [false, true] {
+            let mut times = [0; 5];
+            let mut entries = 0;
+            let mut bridges = 0;
+            let mut misses = 0;
+            let n = if warm { 256 } else { 8 };
+            for time in &mut times {
+                let mut batch: Vec<_> = (0..8).map(|_| make()).collect();
+                if warm {
+                    for instance in &mut batch {
+                        for j in 0..8 {
+                            run(instance, j);
+                        }
+                    }
+                }
+                let sum = |xs: &[Instance]| {
+                    xs.iter()
+                        .map(|i| i.b3_report())
+                        .fold((0, 0, 0), |(n, b, m), r| {
+                            (
+                                n + r.native_entries,
+                                b + r.indirect_bridge_calls,
+                                m + r.indirect_misses,
+                            )
+                        })
+                };
+                let before = sum(&batch);
+                let start = cpu();
+                for j in 0..n {
+                    run(&mut batch[j % 8], if warm { j / 8 } else { j });
+                }
+                *time = (cpu() - start) / n as u64;
+                let after = sum(&batch);
+                entries += after.0 - before.0;
+                bridges += after.1 - before.1;
+                misses += after.2 - before.2;
+            }
+            times.sort_unstable();
+            eprintln!(
+                "{label} warm={warm} cpu_ns={} exports={} native={entries} linked={bridges} misses={misses}",
+                times[2],
+                n * 5
+            );
+        }
+    }
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn table_cache_keeps_four_live_targets_across_other_slot_writes() {
+    let mut i = Instance::new(&effect_kernel()).unwrap();
+    i.enable_hot_b3(1);
+    i.set_fuel(2);
+    let table = i.exported_table("t").unwrap();
+    let run = |i: &mut Instance, slot| {
+        let value = i
+            .call("run", &[Value::I32(1), Value::I32(4), Value::I32(slot)])
+            .unwrap();
+        assert_eq!(
+            value,
+            [Value::I32(if slot == 7 {
+                5
+            } else {
+                [5, 3, 4, 5][slot as usize - 3]
+            })]
+        );
+    };
+    for _ in 0..3 {
+        for slot in 3..7 {
+            run(&mut i, slot);
+        }
+    }
+    let before = i.b3_report();
+    for slot in 3..7 {
+        table.set(7, Value::FuncRef(Some(3))).unwrap();
+        run(&mut i, slot);
+    }
+    let stable = i.b3_report();
+    assert_eq!(stable.indirect_misses, before.indirect_misses);
+    assert_eq!(stable.indirect_invalidations, before.indirect_invalidations);
+    assert_eq!(
+        stable.indirect_bridge_entries,
+        before.indirect_bridge_entries + 4
+    );
+    table.set(4, Value::FuncRef(None)).unwrap();
+    table.set(4, Value::FuncRef(Some(4))).unwrap();
+    for slot in 3..7 {
+        run(&mut i, slot);
+    }
+    assert_eq!(i.b3_report().indirect_misses, stable.indirect_misses + 1);
+    assert_eq!(
+        i.b3_report().indirect_invalidations,
+        stable.indirect_invalidations + 1
+    );
+    run(&mut i, 7);
+    run(&mut i, 7);
+    assert_eq!(i.b3_report().indirect_evictions, 1);
+    run(&mut i, 6);
+    assert_eq!(i.b3_report().indirect_misses, stable.indirect_misses + 2);
+    run(&mut i, 3);
+    assert_eq!(i.b3_report().indirect_evictions, 2);
 }

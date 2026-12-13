@@ -63,10 +63,13 @@ pub struct Report {
     pub direct_misses: u64,
     pub indirect_sites: usize,
     pub indirect_guards: u64,
+    pub indirect_evictions: u64,
     pub indirect_misses: u64,
     pub indirect_invalidations: u64,
     pub indirect_calls: u64,
     pub indirect_regions: u64,
+    pub indirect_bridge_entries: u64,
+    pub indirect_bridge_calls: u64,
     /// Separate sealed word-access stubs, in addition to native SSA blocks.
     pub native_memory_entries: u64,
     pub native_narrow_entries: u64,

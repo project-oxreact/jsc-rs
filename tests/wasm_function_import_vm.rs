@@ -184,6 +184,43 @@ fn the_budget_bounds_a_callee_through_importers() {
     }
 }
 
+#[test]
+fn javascript_indirect_guards() {
+    let cases: &[(&str, &[&str])] = &[
+        // Observed in the bounded pinned shell. Keep a caller-owned externref
+        // alive across a collecting callback and a new target in the same slot.
+        (
+            r#"var b=mod(typesec([[[I32],[I32]],[[111,I32,I32],[111,I32]],[[],[I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0,0,2,1]),tabs([[FUN,2,4]]),exports([exp('t',1,0),exp('f',0,0),exp('a',0,1),exp('b',0,2),exp('bad',0,3),exp('run',0,4)]),sec(9,vec([[0,65,0,11,2,1,3]])),code([body([32,0,65,3,106]),body([32,0,65,1,113,4,I32,65,3,5,65,1,11,32,0,106]),body([65,9]),body([32,0,208,111,33,0,32,1,32,2,17,0,0])]));
+var n=0,token={},q=c(b,function(x){n++;if(n===2)throw token;q.t.set(0,q.b);print(q.t.grow(1,q.a));gc();var inner=q.run(token,x,0);print(inner[0]===token,inner[1]);q.t.set(0,p().neg);gc();return x+8});
+for(var j=0;j<16;j++)q.run(null,j,0);q.t.set(0,q.f);var r=q.run({v:7},4,0);print(r[0].v,r[1],q.run(null,6,0)[1],q.run(null,2,2)[1]);q.t.set(0,q.f);try{q.run(null,1,0)}catch(e){print(e===token,n)}q.t.set(0,null);function check(i){try{q.run(null,1,i)}catch(e){print(e.name)}}check(0);check(1);check(-1);q.t.set(0,q.a);print(q.run(null,5,0)[1])"#,
+            &[
+                "2",
+                "true 5",
+                "7 12 -6 5",
+                "true 2",
+                "RuntimeError",
+                "RuntimeError",
+                "RuntimeError",
+                "8",
+            ],
+        ),
+        (
+            r#"function loop(s){return body([3,64,32,2].concat(s,[17,0,0,33,2,32,0,65,1,107,34,0,13,0,11,32,2]),[1,1,I32])}
+var b=mod(typesec([[[I32],[I32]],[[],[I32]],[[I32,I32],[I32]]]),funcs([0,0,1,2,2,2]),tabs([[FUN,4,6]]),exports([exp('t',1,0),exp('constant',0,3),exp('local',0,4),exp('alternate',0,5)]),sec(9,vec([[0,65,0,11,3,0,1,2]])),code([body([32,0,65,3,106]),body([32,0,65,1,113,4,I32,65,3,5,65,1,11,34,1,32,0,106],[1,1,I32]),body([65,7]),loop([65,0]),loop([32,1]),loop([32,0,65,1,113])]));
+var q=inst(b).exports;print(q.constant(32,0),q.local(32,1),q.alternate(32,0));q.t.set(0,q.t.get(1));gc();print(q.constant(66,0));q.t.set(0,null);try{q.constant(1,0)}catch(e){print(e.name)}"#,
+            &["96 64 96", "132", "RuntimeError"],
+        ),
+        (
+            r#"var b=mod(typesec([[[I32],[I32]]]),sec(2,vec([imp('env','tab',[1,FUN,0,1])])),funcs([0]),exports([exp('run',0,0)]),code([body([32,0,65,0,17,0,0])]));
+var sharedTab=new WebAssembly.Table({element:'anyfunc',initial:1}),q=inst(b,{env:{tab:sharedTab}}).exports;var provider=p();sharedTab.set(0,provider.neg);for(var j=0;j<14;j++)q.run(j);print(q.run(7));sharedTab.set(0,provider.add);try{q.run(8)}catch(e){print(e.name)}var n=0,d=c(CNEG,function(x){n++;sharedTab.set(0,provider.neg);gc();return q.run(x)+1});sharedTab.set(0,d.re);gc();print(q.run(4),q.run(5),n)"#,
+            &["-7", "RuntimeError", "-3 -5 1"],
+        ),
+    ];
+    for &(body, expected) in cases {
+        assert_eq!(lines(&program(body)), expected, "{body}");
+    }
+}
+
 const SCRIPT: &[(&str, &[&str])] = &[
     // Direct word effects, wraparound versus memarg overflow, and
     // zero-divisor exits after a preceding aliasing store.

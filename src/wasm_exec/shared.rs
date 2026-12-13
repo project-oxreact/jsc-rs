@@ -410,6 +410,8 @@ impl std::error::Error for TableError {}
 #[derive(Debug)]
 pub(super) struct TableData {
     pub(super) version: u64,
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    watched: std::collections::BTreeMap<usize, u64>,
     pub entries: Vec<u64>,
     /// The most entries this table itself allows, if it declares a maximum.
     pub maximum: Option<u32>,
@@ -421,9 +423,13 @@ pub(super) struct TableData {
 impl TableData {
     // Version the storage, not individual wrappers. A saturated version
     // permanently disables caching instead of reviving an old stamp.
-    pub(super) fn changed(&mut self, count: usize) {
+    pub(super) fn changed(&mut self, _start: usize, count: usize) {
         if count != 0 {
             self.version = self.version.saturating_add(1);
+            #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+            for (_, version) in self.watched.range_mut(_start.._start.saturating_add(count)) {
+                *version = self.version;
+            }
         }
     }
     /// The most entries `table.grow` can reach: the declared maximum, the
@@ -446,7 +452,10 @@ impl TableData {
         }
         self.entries.try_reserve_exact(new - old).ok()?;
         self.entries.resize(new, fill);
-        self.changed(new - old);
+        // A grow may replace the backing vector. Revalidate all live slots.
+        if old != new {
+            self.changed(0, new);
+        }
         u32::try_from(old).ok()
     }
 }
@@ -574,6 +583,8 @@ impl Table {
             host,
             cell: Rc::new(RefCell::new(TableData {
                 version: 0,
+                #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+                watched: Default::default(),
                 entries,
                 maximum,
                 limit: limit as usize,
@@ -592,7 +603,7 @@ impl Table {
         if self.host || self.element != RefType::FuncRef {
             return None;
         }
-        let data = self.lock().ok()?;
+        let mut data = self.lock().ok()?;
         if data.version == u64::MAX {
             return None;
         }
@@ -601,7 +612,18 @@ impl Table {
             .get(index as usize)
             .and_then(|bits| bits.checked_sub(1))
             .and_then(|v| usize::try_from(v).ok());
-        Some((data.version, target))
+        // Track only observed live indices. Bound memory even for a hostile
+        // stream of distinct selectors. Saturated tables continue on the slow path.
+        let key = index as usize;
+        if key >= data.entries.len() {
+            return None;
+        }
+        let version = data.version;
+        if data.watched.len() >= 128 && !data.watched.contains_key(&key) {
+            return None;
+        }
+        let stamp = *data.watched.entry(key).or_insert(version);
+        Some((stamp, target))
     }
 
     /// The type of the entries.
@@ -660,7 +682,7 @@ impl Table {
             .get_mut(index as usize)
             .ok_or(TableError::OutOfBounds)?;
         *entry = value.bits();
-        data.changed(1);
+        data.changed(index as usize, 1);
         Ok(())
     }
 

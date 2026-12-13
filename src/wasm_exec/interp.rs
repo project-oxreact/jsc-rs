@@ -664,7 +664,7 @@ impl State {
             .entries
             .get_mut(index as usize)
             .ok_or(Trap::OutOfBoundsTable)? = value;
-        data.changed(1);
+        data.changed(index as usize, 1);
         Ok(())
     }
 
@@ -694,7 +694,7 @@ impl State {
         let range = Self::table_range(data.entries.len(), start, count)?;
         if let Some(slots) = data.entries.get_mut(range) {
             slots.fill(value);
-            data.changed(count as usize);
+            data.changed(start as usize, count as usize);
         }
         Ok(())
     }
@@ -749,7 +749,7 @@ impl State {
             let from = Self::table_range(data.entries.len(), from, count)?;
             let to = Self::table_range(data.entries.len(), to, count)?;
             data.entries.copy_within(from, to.start);
-            data.changed(count as usize);
+            data.changed(to.start, count as usize);
             return Ok(());
         }
         let source = source.lock()?;
@@ -758,10 +758,10 @@ impl State {
         let to = Self::table_range(destination.entries.len(), to, count)?;
         destination
             .entries
-            .get_mut(to)
+            .get_mut(to.clone())
             .ok_or(Trap::Inconsistent)?
             .copy_from_slice(source.entries.get(from).ok_or(Trap::Inconsistent)?);
-        destination.changed(count as usize);
+        destination.changed(to.start, count as usize);
         Ok(())
     }
 
@@ -775,10 +775,10 @@ impl State {
         let to = Self::table_range(data.entries.len(), to, count)?;
         let from = Self::table_range(segment.len(), from, count)?;
         data.entries
-            .get_mut(to)
+            .get_mut(to.clone())
             .ok_or(Trap::Inconsistent)?
             .copy_from_slice(segment.get(from).ok_or(Trap::Inconsistent)?);
-        data.changed(count as usize);
+        data.changed(to.start, count as usize);
         Ok(())
     }
 

@@ -11,6 +11,9 @@ use crate::wasm_compiler::{Block, Report, transfer::Edge};
 use crate::wasm_exec::compile::Op;
 use std::collections::{BTreeMap, BTreeSet};
 use window::{Span, Window};
+#[path = "bridge.rs"]
+mod bridge;
+pub(crate) use bridge::{Bridge, Route};
 
 struct Entry {
     offset: usize,
@@ -82,6 +85,32 @@ struct Linker {
 }
 
 impl Linker {
+    fn transfer(
+        &mut self,
+        edges: &crate::wasm_compiler::transfer::Transfers,
+        block: &Block,
+        slots: usize,
+        branch: bool,
+        blocks: &BTreeMap<usize, Block>,
+    ) -> Option<()> {
+        if edges.no.is_some() != branch {
+            return None;
+        }
+        if let Some(no) = &edges.no {
+            self.enc.movq_mr(CTX_EXIT_REASON_OFFSET, Rdi, Rcx);
+            self.enc.addq_ir(1, Rcx);
+            self.enc.movq_rm(Rcx, CTX_EXIT_REASON_OFFSET, Rdi);
+            self.enc.testl_rr(Rax, Rax);
+            let otherwise = self.enc.je_rel32();
+            self.edge(&edges.yes, block.next, slots, blocks)?;
+            self.enc.patch_rel32(otherwise, self.enc.len()).ok()?;
+            self.edge(no, block.next, slots, blocks)?;
+        } else {
+            self.edge(&edges.yes, block.next, slots, blocks)?;
+        }
+        Some(())
+    }
+
     // Guard failure has no effects. Run only the current SSA block and
     // publish its original terminal action, including the real fault PC.
     fn cold_entry(&mut self, block: &Block, body: &Body, sources: &[usize]) -> Option<usize> {
@@ -244,21 +273,7 @@ impl Region {
             labels.insert(pc, linker.enc.len());
             linker.enc.append_raw_verified_fast_path(body.enc.bytes());
             if let Some(edges) = &block.transfers {
-                if edges.no.is_some() != body.branch {
-                    return None;
-                }
-                if let Some(no) = &edges.no {
-                    linker.enc.movq_mr(CTX_EXIT_REASON_OFFSET, Rdi, Rcx);
-                    linker.enc.addq_ir(1, Rcx);
-                    linker.enc.movq_rm(Rcx, CTX_EXIT_REASON_OFFSET, Rdi);
-                    linker.enc.testl_rr(Rax, Rax);
-                    let otherwise = linker.enc.je_rel32();
-                    linker.edge(&edges.yes, block.next, body.slots, blocks)?;
-                    linker.enc.patch_rel32(otherwise, linker.enc.len()).ok()?;
-                    linker.edge(no, block.next, body.slots, blocks)?;
-                } else {
-                    linker.edge(&edges.yes, block.next, body.slots, blocks)?;
-                }
+                linker.transfer(edges, block, body.slots, body.branch, blocks)?;
             } else if matches!(block.exit, Op::Load { .. } | Op::Store { .. }) {
                 linker.memory_edge(
                     span?,
@@ -349,6 +364,52 @@ impl Region {
         }
         words.resize(self.words, 0);
         let allowance = (*fuel).min(MAX_REPEATS);
+        let (status, left, branches) = Mapping {
+            code: &self.code,
+            window: self.window.as_ref(),
+        }
+        .invoke(entry, inputs, words, allowance)?;
+        let used = allowance.checked_sub(left).ok_or(Trap::Inconsistent)?;
+        *fuel -= used;
+        self.calls.set(self.calls.get().saturating_add(1));
+        self.charged.set(self.charged.get().saturating_add(used));
+        self.decisions
+            .set(self.decisions.get().saturating_add(branches));
+        if status & 2 != 0 {
+            *site = (status >> 2) as usize;
+            self.faults.set(self.faults.get().saturating_add(1));
+            return Err(if status & 3 == 2 {
+                Trap::DivisionByZero
+            } else {
+                Trap::IntegerOverflow
+            });
+        }
+        let exit = self
+            .exits
+            .get((status >> 2) as usize)
+            .ok_or(Trap::Inconsistent)?;
+        if exit.handoff {
+            self.handoffs.set(self.handoffs.get().saturating_add(1));
+        }
+        stack.truncate(base);
+        stack.extend(exit.sources.iter().map(|&i| words[i]));
+        Ok((exit.next, exit.action))
+    }
+}
+
+// Both linked regions and sealed call paths use the same frame ABI.
+struct Mapping<'a> {
+    code: &'a ExecutableBuffer,
+    window: Option<&'a Window>,
+}
+impl Mapping<'_> {
+    fn invoke(
+        &self,
+        entry: &Entry,
+        inputs: &[u64],
+        words: &mut [u64],
+        allowance: u64,
+    ) -> Result<(u64, u64, u64), Trap> {
         let invoke = |words: &mut [u64], offset| -> Result<_, Trap> {
             let mut frame = NativeFrameContext {
                 locals_ptr: words.as_mut_ptr(),
@@ -394,30 +455,6 @@ impl Region {
         if let Some(window) = &self.window {
             window.record(accesses, narrow);
         }
-        let used = allowance.checked_sub(left).ok_or(Trap::Inconsistent)?;
-        *fuel -= used;
-        self.calls.set(self.calls.get().saturating_add(1));
-        self.charged.set(self.charged.get().saturating_add(used));
-        self.decisions
-            .set(self.decisions.get().saturating_add(branches));
-        if status & 2 != 0 {
-            *site = (status >> 2) as usize;
-            self.faults.set(self.faults.get().saturating_add(1));
-            return Err(if status & 3 == 2 {
-                Trap::DivisionByZero
-            } else {
-                Trap::IntegerOverflow
-            });
-        }
-        let exit = self
-            .exits
-            .get((status >> 2) as usize)
-            .ok_or(Trap::Inconsistent)?;
-        if exit.handoff {
-            self.handoffs.set(self.handoffs.get().saturating_add(1));
-        }
-        stack.truncate(base);
-        stack.extend(exit.sources.iter().map(|&i| words[i]));
-        Ok((exit.next, exit.action))
+        Ok((status, left, branches))
     }
 }
