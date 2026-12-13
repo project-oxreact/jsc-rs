@@ -82,7 +82,7 @@ impl<B> Dynamic<B> {
         let unit = compile(&input, runtime, offset, budget, functions.len())?;
         // A new evaluation owns fresh sites even in nested closures.
         // Reusing the executable would leak their identities into it.
-        let cacheable = !matches!(input.goal, DynamicGoal::Load(_))
+        let cacheable = !matches!(input.goal, DynamicGoal::Load(_) | DynamicGoal::Script)
             && unit.main.templates.is_empty()
             && unit
                 .functions
@@ -205,6 +205,7 @@ pub(crate) struct DynamicSource {
 #[derive(PartialEq, Eq)]
 pub(crate) enum DynamicGoal {
     Load(Rc<str>),
+    Script,
     Eval,
     Function(usize),
 }
@@ -275,7 +276,7 @@ impl Input<'_> {
             }
             Self::Script(value) => {
                 append(value, &mut text)?;
-                DynamicGoal::Load
+                DynamicGoal::Script
             }
             Self::Function { args, prefix } => {
                 if args.len() > MAX_SOURCE {

@@ -139,7 +139,7 @@ impl Context {
         let (tree, goal) = match &input.goal {
             DynamicGoal::Function(end) => parser::parse_dynamic_function(source, *end)
                 .map(|(tree, id)| (tree, Goal::Function(id))),
-            DynamicGoal::Load(_) => {
+            DynamicGoal::Load(_) | DynamicGoal::Script => {
                 parser::parse_script(source, false, false, false).map(|tree| (tree, Goal::Load))
             }
             DynamicGoal::Eval => {
