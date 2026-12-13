@@ -87,6 +87,31 @@ impl Compiler<'_> {
         Ok((source, length))
     }
 
+    pub(super) fn typed_static(&mut self, from: bool) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        let ctor = first - 1;
+        let (source, length, mapper, params) = if from {
+            self.typed_step(TypedOp::CheckStatic, &[ctor, first + 1])?;
+            let (source, length) = self.typed_items(first)?;
+            (source, length, Some((first + 1, first + 2)), 3)
+        } else {
+            self.typed_step(TypedOp::CheckStatic, &[ctor])?;
+            let source = self.local()?;
+            self.emit("op_create_rest", &[Register(source), Unsigned(0)])?;
+            (source, self.iterator_member(source, "length")?, None, 0)
+        };
+        let output = self.emit_call_with_receiver(
+            Callee::Register(ctor),
+            &[length],
+            (0, 0),
+            true,
+            Some(ctor),
+        )?;
+        self.typed_step(TypedOp::CheckResult, &[output, length])?;
+        self.typed_initialize(output, source, length, mapper)?;
+        Ok((output, params))
+    }
+
     fn typed_initialize(
         &mut self,
         output: i32,

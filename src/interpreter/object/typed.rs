@@ -470,6 +470,13 @@ impl Realm {
             shared,
         )?;
         self.install_species(base, function)?;
+        for (name, method) in [
+            ("from", BuiltinFrame::TypedFrom),
+            ("of", BuiltinFrame::TypedOf),
+        ] {
+            let value = self.dynamic_intrinsic(function, name, HostConstructor::Builtin(method))?;
+            define(base, name, value, true)?;
+        }
         let mut views = [Value::NULL; ElementType::ALL.len()];
         for element in ElementType::ALL {
             let prototype = self.space.new_object(Some(shared))?;
@@ -766,9 +773,8 @@ impl ObjectRef {
         let id = self.identity();
         if let Some(HostConstructor::TypedArray(element)) = self.host_constructor()
             && let Some(name) = name_of(key)
-            && (matches!(name.as_str(), "from" | "of")
-                || element == Some(ElementType::Uint8)
-                    && matches!(name.as_str(), "fromHex" | "fromBase64"))
+            && element == Some(ElementType::Uint8)
+            && matches!(name.as_str(), "fromHex" | "fromBase64")
         {
             return Err(unsupported());
         }

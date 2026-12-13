@@ -16,6 +16,8 @@ pub(crate) enum BuiltinFrame {
     Iterator(IteratorBuiltin),
     Array(ArrayBuiltin),
     TypedConstruct,
+    TypedFrom,
+    TypedOf,
     Collection(crate::objects::CollectionKind),
     CollectionForEach(crate::objects::CollectionKind),
     MapGroupBy,
@@ -43,7 +45,7 @@ impl BuiltinFrame {
             Self::Iterator(method) => method.length(),
             Self::Object(method) => method.length(),
             Self::ObjectGroupBy => 2,
-            Self::Math("random") => 0,
+            Self::TypedOf | Self::Math("random") => 0,
             Self::ParseInt | Self::Math("atan2" | "hypot" | "imul" | "min" | "max" | "pow") => 2,
             _ => 1,
         }

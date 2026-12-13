@@ -100,6 +100,18 @@ let g=createGlobalObject(); print(new g.Uint8Array(new Set([7]))[0],new g.Uint8A
 ("let b=new ArrayBuffer(8),log='';for(const n of [1,2]){
 try{const a=new Uint16Array(b,{valueOf(){log+='o';return n}},{valueOf(){log+='l';return 2}});print(a.byteOffset,a.length)}catch(e){print(e.name)}}print(log)",
 "RangeError\n2 2\nool"),
+("let log='';class D extends Int16Array {constructor(n){log+='C'+n;super(n)}}
+let a=D.from({get length(){log+='l';return 2},get 0(){log+='a';return 2},get 1(){log+='b';return 3}},function(x,i){log+=i;return x*this.k},{k:2});
+print(log,a instanceof D,a[0],a[1],D.from===Int32Array.from,D.of.length,D.from.length);
+log='';let b=D.from({*[Symbol.iterator](){log+='x';yield 1;log+='y';yield 2}},x=>{log+='m';return x});
+print(log,b[1]);let c=BigUint64Array.of(-1n,2n); print(c[0],c[1],Int8Array.from('12')[1])",
+"lC2a0b1 true 4 6 true 0 1\nxyC2mm 2\n18446744073709551615 2 2"),
+("const g=createGlobalObject();const from=g.Uint8Array.from;class D extends Uint8Array{}
+let a=from.call(D,new Set([1,2]));print(a instanceof D,a[1]);
+let src={get length(){throw 7}};for(const C of [{},()=>1]){try{from.call(C,src)}catch(e){print(e instanceof g.TypeError)}}
+try{D.from(src,1)}catch(e){print(e instanceof TypeError)}
+for(const C of [function(){return {}},function(){return new D(0)}]){try{D.of.call(C,2)}catch(e){print(e instanceof TypeError)}}",
+"true 2\ntrue\ntrue\ntrue\ntrue\ntrue"),
 ];
 
 #[test]
@@ -136,6 +148,7 @@ fn pinned_subclasses() {
     for (name, loops) in [
         ("class-subclassing-typedarray", 32),
         ("typed-array-constructor-undefined", 1),
+        ("typed-array-from-array-iterator-protocol", 1),
         ("bigint-typed-array-constructor-undefined", 1),
         ("typedarray-construct-from-array-mutated-by-tonumber", 2),
     ] {

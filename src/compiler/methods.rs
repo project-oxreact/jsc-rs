@@ -1965,6 +1965,11 @@ impl Compiler<'_> {
 
     fn unsupported_member_call(&self, p: &Program, object: ExprId, property: &Property) -> bool {
         match &p.expr(object).kind {
+            ExprKind::Identifier(name)
+                if self.shell && builtins::typed_array_element(name).is_some() =>
+            {
+                false
+            }
             // A computed key can name the real Symbol.iterator method
             // even on a string literal. Named virtual methods still need
             // their dedicated compiler lowering.

@@ -7,6 +7,8 @@ use super::*;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum TypedOp {
     CheckLength,
+    CheckStatic,
+    CheckResult,
     IsBuffer,
     NeedsList,
     Offset,
@@ -16,6 +18,31 @@ pub(crate) enum TypedOp {
 impl Runtime<'_> {
     pub(crate) fn typed_op(&self, op: TypedOp, args: &[R], site: Site<'_>) -> Result<R, Error> {
         match op {
+            TypedOp::CheckStatic => {
+                if !self.custom_array_constructor(&args[0])?
+                    && !matches!(&args[0],R::Object(o)
+                    if o.is_array_constructor() || matches!(o.host_constructor(), Some(HostConstructor::TypedArray(_) | HostConstructor::Object | HostConstructor::ArrayBuffer | HostConstructor::DataView | HostConstructor::Proxy | HostConstructor::Iterator)))
+                {
+                    return Err(self.throw_type_error("this is not a constructor", site));
+                }
+                if let Some(map) = args.get(1)
+                    && !map.as_scalar().is_some_and(Word::is_undefined)
+                    && !matches!(map,R::Object(f) if f.is_callable()?)
+                {
+                    return Err(self.throw_type_error("mapFn must be a function", site));
+                }
+                Ok(UNDEFINED)
+            }
+            TypedOp::CheckResult => {
+                let Some(view) = args[0].object().ok().and_then(ObjectRef::typed_array_view) else {
+                    return Err(self.throw_type_error("Expected a typed array", site));
+                };
+                self.validate_view(&view, site)?;
+                if view.length() < args[1].try_to_number()? as usize {
+                    return Err(self.throw_type_error("Typed array length is too small", site));
+                }
+                Ok(args[0].clone())
+            }
             TypedOp::CheckLength => {
                 if !matches!(args[0], R::Object(_)) {
                     to_index(self, "length", &args[0], site)?;
