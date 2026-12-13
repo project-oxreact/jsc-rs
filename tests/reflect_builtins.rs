@@ -241,6 +241,92 @@ fn reflect_is_shadowable() {
     );
 }
 
+const HAS_KEY_SCRIPT: &str = r#"
+function show(name, f) { try { print(name + ':' + f()); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+show('plain', function () { var log = [], key = {toString: function () { log.push('key'); return 'a'; }}; return [Reflect.has({a: 1}, key), log.join(',')].join('|'); });
+show('valueof', function () { var log = [], key = {toString: function () { log.push('toString'); return {}; }, valueOf: function () { log.push('valueOf'); return 7; }}; return [Reflect.has({7: 1}, key), log.join(',')].join('|'); });
+show('symbol', function () { var k = Symbol('k'), key = {}; key[Symbol.toPrimitive] = function (hint) { return k; }; return Reflect.has({[k]: 1}, key); });
+show('inherited', function () { var key = {toString: function () { return 'a'; }}; return Reflect.has(Object.create({a: 1}), key); });
+show('target-first', function () { var log = [], key = {toString: function () { log.push('key'); return 'a'; }}; try { Reflect.has(1, key); return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+show('target-null', function () { var log = [], key = {toString: function () { log.push('key'); return 'a'; }}; try { Reflect.has(null, key); return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+show('proxy', function () { var log = [], p = new Proxy({a: 1}, {has: function (t, k) { log.push('has:' + String(k)); return k in t; }}); var key = {toString: function () { log.push('key'); return 'a'; }}; return [Reflect.has(p, key), log.join(',')].join('|'); });
+show('proxy-symbol', function () { var log = [], k = Symbol('k'), p = new Proxy({[k]: 1}, {has: function (t, key) { log.push('has:' + String(key)); return key in t; }}); var key = {}; key[Symbol.toPrimitive] = function (hint) { log.push('hook:' + hint); return k; }; return [Reflect.has(p, key), log.join(',')].join('|'); });
+show('proxy-throws', function () { var p = new Proxy({}, {has: function () { throw new RangeError('has'); }}); var key = {toString: function () { return 'a'; }}; try { Reflect.has(p, key); return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+show('proxy-revoked', function () { var p = Proxy.revocable({}, {}); p.revoke(); var key = {toString: function () { return 'a'; }}; try { Reflect.has(p.proxy, key); return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+show('key-throws', function () { var key = {toString: function () { throw new SyntaxError('key'); }}; var log = [], p = new Proxy({}, {has: function () { log.push('has'); return true; }}); try { Reflect.has(p, key); return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+show('key-revokes', function () { var p = Proxy.revocable({}, {has: function () { return true; }}); var key = {toString: function () { p.revoke(); return 'a'; }}; try { Reflect.has(p.proxy, key); return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+show('object-result', function () { var key = {}; key[Symbol.toPrimitive] = function () { return {}; }; try { Reflect.has({}, key); return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+show('no-default', function () { try { Reflect.has({}, Object.create(null)); return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+show('array-key', function () { return Reflect.has({'1,2': 1}, [1,2]); });
+"#;
+
+const HAS_KEY_EXPECTED: &str = "\
+plain:true|key
+valueof:true|toString,valueOf
+symbol:true
+inherited:true
+target-first:TypeError|Reflect.has requires the first argument be an object|
+target-null:TypeError|Reflect.has requires the first argument be an object|
+proxy:true|key,has:a
+proxy-symbol:true|hook:string,has:Symbol(k)
+proxy-throws:RangeError|has
+proxy-revoked:TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it
+key-throws:SyntaxError|key|
+key-revokes:TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it
+object-result:TypeError|Symbol.toPrimitive returned an object
+no-default:TypeError|No default value
+array-key:true
+";
+
+fn run_has_shell(source: &str) -> String {
+    let output = Command::new("timeout")
+        .arg("20s")
+        .arg(env!("CARGO_BIN_EXE_jsc"))
+        .arg("-e")
+        .arg(source)
+        .output()
+        .expect("run Reflect.has shell");
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "rust: {:?} {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn reflect_has_converts_object_keys_observably() {
+    assert_eq!(run_has_shell(HAS_KEY_SCRIPT), HAS_KEY_EXPECTED);
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn reflect_has_object_keys_match_native_jsc() {
+    let native = std::env::var_os("NATIVE_JSC").expect("NATIVE_JSC must name the pinned jsc shell");
+    let release = std::env::var_os("WEBKIT_RELEASE")
+        .expect("WEBKIT_RELEASE must name the pinned WebKit release directory");
+    let lib = std::path::PathBuf::from(release).join("lib");
+    assert!(lib.is_dir(), "WEBKIT_RELEASE has no lib directory");
+    let output = Command::new("timeout")
+        .arg("20s")
+        .arg(&native)
+        .env("LD_LIBRARY_PATH", lib)
+        .arg("-e")
+        .arg(HAS_KEY_SCRIPT)
+        .output()
+        .expect("run native Reflect.has shell");
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "native: {:?} {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let native_stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(native_stdout, HAS_KEY_EXPECTED);
+    assert_eq!(run_has_shell(HAS_KEY_SCRIPT), native_stdout);
+}
+
 fn native_reflect() -> String {
     let native = std::env::var_os("NATIVE_JSC").expect("NATIVE_JSC must name the pinned jsc shell");
     let release = std::env::var_os("WEBKIT_RELEASE")

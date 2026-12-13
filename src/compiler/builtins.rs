@@ -83,6 +83,8 @@ pub(super) enum Host {
     Object(ObjectMethod),
     ObjectPrototype(ObjectPrototypeMethod),
     Reflect(ReflectMethod),
+    /// Validate `Reflect.has`'s target before converting its key.
+    ReflectHasTarget,
     ReflectConstruct,
     ReflectApply,
     ArgumentCount,
@@ -1799,6 +1801,7 @@ impl Builtin {
                 return object_builtins::call(method, args, runtime, site.offset, site.text);
             }
             Host::Reflect(method) => return reflect_call(method, args, &runtime, site),
+            Host::ReflectHasTarget => return runtime.reflect_has_target(first, site),
             Host::ReflectApply => return runtime.reflect_apply_target(args, self.construct, site),
             Host::ReflectConstruct => {
                 return runtime.reflect_construct_target(args, self.construct, site);

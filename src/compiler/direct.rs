@@ -535,6 +535,23 @@ impl Compiler<'_> {
             }
             return self.sum_precise(&inputs, call);
         }
+        if let Callee::Host(Host::Reflect(ReflectMethod::Has)) = callee
+            && !construct
+            && !inputs.is_empty()
+        {
+            let undefined = self.constant(Word::UNDEFINED)?;
+            let target = inputs.first().copied().unwrap_or(undefined);
+            self.emit_call(Callee::Host(Host::ReflectHasTarget), &[target], call, false)?;
+            let key_input = inputs.get(1).copied().unwrap_or(undefined);
+            let key = self.property_key_with_hooks(key_input, call)?;
+            let mut args = inputs.clone();
+            if args.len() > 1 {
+                args[1] = key;
+            } else {
+                args.push(key);
+            }
+            return self.emit_call(callee, &args, call, false);
+        }
         if let Callee::Host(Host::Reflect(ReflectMethod::DefineProperty)) = callee {
             return self.object_define_property(&inputs, call, true);
         }

@@ -175,6 +175,14 @@ impl Runtime<'_> {
     }
 }
 
+impl Runtime<'_> {
+    /// `Reflect.has`'s target check, before `ToPropertyKey` runs.
+    pub(crate) fn reflect_has_target(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
+        target(self, value, ReflectMethod::Has, site)?;
+        Ok(UNDEFINED)
+    }
+}
+
 fn key(value: &R, site: Site<'_>) -> Result<PropertyKey, Error> {
     value.key().map_err(|_| Error::Unsupported {
         offset: site.offset,
