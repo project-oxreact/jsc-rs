@@ -59,6 +59,7 @@ enum Borrowed {
     StringToWellFormed,
     StringSlice,
     StringSubstring,
+    StringSubstr,
 }
 
 impl Compiler<'_> {
@@ -282,6 +283,10 @@ impl Compiler<'_> {
             {
                 Some((Borrowed::StringSubstring, shadow, args))
             } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "substr")?
+            {
+                Some((Borrowed::StringSubstr, shadow, args))
+            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "isWellFormed")?
             {
                 Some((Borrowed::StringIsWellFormed, shadow, args))
@@ -346,6 +351,10 @@ impl Compiler<'_> {
                 self.string_at_shadow(p, *object, depth, call, "substring")?
             {
                 Some((Borrowed::StringSubstring, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "substr")?
+            {
+                Some((Borrowed::StringSubstr, shadow, args))
             } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "at")?
             {
@@ -910,6 +919,11 @@ impl Compiler<'_> {
                 )?,
                 Some((Borrowed::StringSubstring, _, _)) => self.borrowed_string_slice(
                     StringMethod::Substring,
+                    &inputs[1..],
+                    matches!(host, Host::Forward(true)),
+                    call,
+                )?,
+                Some((Borrowed::StringSubstr, _, _)) => self.borrowed_string_substr(
                     &inputs[1..],
                     matches!(host, Host::Forward(true)),
                     call,

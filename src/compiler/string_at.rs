@@ -177,6 +177,50 @@ impl Compiler<'_> {
         )
     }
 
+    /// `String.prototype.substr` called explicitly. Same borrowed shape as
+    /// slice/substring, but the second argument is a length: an explicit
+    /// `undefined` length selects the rest of the string, while any other
+    /// value converts with the number hint after start. The receiver
+    /// conversion runs first.
+    pub(super) fn borrowed_string_substr(
+        &mut self,
+        inputs: &[i32],
+        apply: bool,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let (start, length) = if apply {
+            let list = inputs.get(1).copied().unwrap_or(undefined);
+            let zero = self.constant(Word::from_i32(0))?;
+            let one = self.constant(Word::from_i32(1))?;
+            (
+                self.emit_call(
+                    Callee::Host(Host::ApplyArgument),
+                    &[list, zero],
+                    call,
+                    false,
+                )?,
+                self.emit_call(Callee::Host(Host::ApplyArgument), &[list, one], call, false)?,
+            )
+        } else {
+            (
+                inputs.get(1).copied().unwrap_or(undefined),
+                inputs.get(2).copied().unwrap_or(undefined),
+            )
+        };
+        let receiver = self.string_receiver(inputs.first().copied().unwrap_or(undefined), call)?;
+        let start = self.primitive(start, call, Hint::Number)?;
+        // Only an absent or explicit undefined second argument keeps the
+        // default length; any other value converts with the number hint.
+        let length = self.string_position_value(length, call)?;
+        self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::Substr)),
+            &[receiver, start, length],
+            call,
+            false,
+        )
+    }
+
     /// `indexOf` and `lastIndexOf` read a search value and a position. The
     /// search value is converted before the position, both after the receiver.
     pub(super) fn borrowed_string_search(
