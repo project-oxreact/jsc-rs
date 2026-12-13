@@ -229,7 +229,7 @@ impl Realm {
         match self.read_property(target, &R::text("prototype"))? {
             R::Object(proto) if proto.is_proxy() => Err(super::proxy::unsupported()),
             R::Object(proto) => self.allocate_promise(proto.identity()),
-            _ => self.new_promise(),
+            _ => self.allocate_promise(self.constructor_roots(target)?.promise_prototype),
         }
     }
 

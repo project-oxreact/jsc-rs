@@ -87,7 +87,7 @@ impl Runtime<'_> {
     ) -> Result<R, Error> {
         // GetPrototypeFromConstructor is observable even when validation of
         // the single numeric length will fail.
-        let derived = self.realm.derived_prototype(new_target)?;
+        let derived = self.realm.derived_prototype(new_target, |p| p.array)?;
         let result = self.construct_array(args, false, offset)?;
         self.apply_array_prototype(result, derived.as_ref())
     }

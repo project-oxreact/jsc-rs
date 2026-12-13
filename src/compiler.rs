@@ -23,6 +23,20 @@
 //! Function use the realm's script scope. Dynamic source is limited to
 //! 16,384 UTF-16 units, including the Function wrapper. Compiled code is
 //! local to one execution and shares its call stack and instruction budget.
+//! The standalone shell exposes `createGlobalObject()`. Up to 32 globals,
+//! including the entry global, remain rooted for one execution. Creating a
+//! global costs 256 budget units. Globals share the heap, symbol registry,
+//! VM limits and job queue. A foreign eval uses its defining global and
+//! creates a fresh lexical scope. Sloppy var and function declarations
+//! persist as global properties. Closures retain eval lexical bindings.
+//! The embedding entry point excludes the shell helper.
+//!
+//! Cross-realm calls support script functions, eval, Function and the
+//! represented intrinsic constructors. Some builtins only have direct
+//! bytecode forms. In particular, foreign Map and Set constructors accept
+//! empty argument lists, and dynamically borrowed virtual methods and
+//! host callbacks used as Promise handlers have limited support. Globals
+//! provide no file, process or network services.
 //! Ordinary object literal methods allocate script functions with the
 //! enclosing lexical environment. Member calls retain the receiver and
 //! selected method across argument evaluation. Optional chains branch before
@@ -39,7 +53,8 @@
 //! and accessors. Derived constructors forward new.target and initialize this
 //! on a successful super call. Field keys are evaluated during definition.
 //! Static fields and blocks run in source order. Super operations use the
-//! defining home object. Native subclassing remains unsupported. Private
+//! defining home object. Native bases are limited to Array, Promise,
+//! Number, Boolean and String. Private
 //! methods and accessors share a class brand, data fields have individual slots.
 //! Promise executors and microtasks run on the same VM with a shared
 //! instruction budget. Async calls start synchronously. Await suspends the
@@ -49,7 +64,7 @@
 //! including the value returned by a synchronous close hook.
 //! The script checkpoint drains the FIFO on return or uncaught throw.
 //! Promise combinators use synchronous iterator callbacks, retaining input
-//! order for results and rejection reasons. Custom species are unsupported.
+//! order for results and rejection reasons. Promise chains honor species.
 //! Only ordinary instanceof is supported, without custom Symbol.hasInstance.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!

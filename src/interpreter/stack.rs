@@ -292,8 +292,11 @@ impl<'a, B> Activation<'a, B> {
             Destination::Register(dst) => self.frame().0.write(dst, value),
             Destination::ReflectSet(dst) => self.frame().0.write(dst, Word::TRUE.into()),
             Destination::ConstructorPrototype => {
-                self.registers[self.block.locals + FIRST_ARGUMENT - 1] =
-                    realm.receiver_from_prototype(value)?;
+                self.registers[self.block.locals + FIRST_ARGUMENT - 1] = realm
+                    .receiver_from_prototype(
+                        value,
+                        &self.registers[self.block.locals + NEW_TARGET],
+                    )?;
                 self.dst = Destination::Discard;
                 Ok(())
             }

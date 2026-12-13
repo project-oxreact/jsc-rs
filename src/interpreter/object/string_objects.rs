@@ -366,7 +366,7 @@ impl Runtime<'_> {
             Some(value) => value.to_js_string(),
         };
         if construct {
-            let derived = self.realm().derived_prototype(new_target)?;
+            let derived = self.realm().derived_prototype(new_target, |p| p.string)?;
             self.realm().box_text(&text, offset, derived.as_ref())
         } else {
             Ok(text)

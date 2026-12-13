@@ -218,6 +218,21 @@ impl Realm {
         self.weak_random.set(next.random);
     }
 
+    // When new.target.prototype is not an object, GetPrototypeFromConstructor
+    // falls back to the intrinsic in new.target's realm, even under Reflect.
+    pub(super) fn constructor_roots(&self, target: &R) -> Result<Prototypes, Error> {
+        let object = target.object()?;
+        let owner = object
+            .callback_info()
+            .map(|c| c.global)
+            .or_else(|| self.intrinsic_global(object))
+            .ok_or(Error::Unsupported {
+                offset: 0,
+                opcode: "constructor realm",
+            })?;
+        Ok(self.globals.roots.borrow()[owner])
+    }
+
     pub(in crate::interpreter) fn create_global(
         self: &Rc<Self>,
         budget: &mut usize,

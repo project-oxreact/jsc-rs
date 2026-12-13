@@ -145,6 +145,27 @@ const CASES: &[(&str, &str)] = &[
          let q=p.then(n=>n*2);print(q instanceof g.Promise);q.then(print);gc()",
         "true\n4",
     ),
+    (
+        "let g=createGlobalObject();let C=g.eval('(function C(){})');C.prototype=4;
+         function F(){this.target=new.target}
+         let o=Reflect.construct(F,[],C);let a=Reflect.construct(Array,[],C);
+         print(o.target===C,o instanceof g.Object,o instanceof Object,a instanceof g.Array);
+         print(Reflect.construct(Number,[5],C) instanceof g.Number)",
+        "true true false true\ntrue",
+    ),
+    (
+        "let g=createGlobalObject();/(a)/.test('a');g.eval('/(b)/.test(\"b\")');
+         print(RegExp.$1,g.RegExp.$1);g.RegExp.input='other';gc();
+         print(RegExp.input,g.eval('RegExp.input'))",
+        "a b\na other",
+    ),
+    (
+        "let g=createGlobalObject();let h=g.eval('createGlobalObject()');
+         g.x=1;h.x=2;g.h=h;h.g=g;
+         let f=g.eval('let x=10;()=>[++x,h.eval(\"++x\"),globalThis.x].join()');
+         gc();print(f(),h.x);gc();print(f(),g.x,h.g===g)",
+        "11,3,1 3\n12,4,1 1 true",
+    ),
 ];
 
 fn script(source: &str) -> Script {
@@ -172,6 +193,50 @@ fn realm_cases() {
     for &(source, expected) in CASES {
         assert_eq!(output(source), expected, "{source}");
     }
+}
+
+#[test]
+fn shared_limits_and_fresh_executions() {
+    let run = script(
+        "if(globalThis.previous)throw 1;let g=createGlobalObject();globalThis.previous=g;g.eval('var x=0;for(let i=0;i<100;i++)++x');g.x",
+    );
+    for _ in 0..2 {
+        assert!(matches!(
+            run.execute_value(1_000),
+            Err(Error::BudgetExceeded(_))
+        ));
+        assert_eq!(run.execute_value(30_000).unwrap().to_string(), "100");
+    }
+    let jobs = script(
+        "const g=createGlobalObject();g.eval('Promise.resolve().then(()=>{for(let i=0;i<100;i++)globalThis.x=i})')",
+    );
+    assert!(matches!(
+        jobs.execute_value(1_000),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert!(jobs.execute_value(30_000).is_ok());
+
+    let depth = "let g=createGlobalObject();
+        function here(n){return n?g.there(n-1):1}
+        g.here=here;g.eval('function there(n){return n?here(n-1):1}');
+        try{here(270)}catch(e){print(e.name)}print(here(4))";
+    assert_eq!(output(depth), "RangeError\n1");
+}
+
+#[test]
+fn globals_expose_no_host_io_and_refuse_unsupported_construction() {
+    assert_eq!(
+        output(
+            "let g=createGlobalObject();
+        print(typeof g.load,typeof g.run,typeof g.fetch,typeof g.readFile,typeof g.process);
+        print(g.eval('typeof load'),g.eval('typeof fetch'))"
+        ),
+        "undefined undefined undefined undefined undefined\nundefined undefined"
+    );
+    assert!(matches!(
+        script("let g=createGlobalObject();new g.Map([[1,2]])").execute_value(10_000),
+        Err(Error::Unsupported { .. })
+    ));
 }
 
 #[test]

@@ -688,6 +688,7 @@ impl Realm {
             flags_getter,
             (CollectionKind::Map, CollectionFunction::RegExpProtoFlags),
         );
+        let owner = self.globals.roots.borrow().len();
         for (name, field, writable) in [
             ("input", LegacyField::Input, true),
             ("$_", LegacyField::Input, true),
@@ -713,7 +714,11 @@ impl Realm {
             let getter = space.new_function(
                 Rc::new(move |_space, _call| {
                     let realm = getter_weak.upgrade().ok_or(ObjError::NotAnObject)?;
-                    realm.legacy_value(field)
+                    let caller = realm.current_global();
+                    realm.enter_global(owner);
+                    let value = realm.legacy_value(field);
+                    realm.enter_global(caller);
+                    value
                 }),
                 vec![],
             )?;
@@ -728,7 +733,10 @@ impl Realm {
                         let units = text
                             .try_string_units(HOST_STRING_LIMIT)
                             .map_err(|_| ObjError::NotAnObject)?;
+                        let caller = realm.current_global();
+                        realm.enter_global(owner);
                         realm.set_legacy_input(units.into_owned());
+                        realm.enter_global(caller);
                         Ok(Value::UNDEFINED)
                     }),
                     vec![],

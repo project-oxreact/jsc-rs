@@ -7,6 +7,7 @@ use crate::interpreter::stack::{FunctionKind, Link};
 #[derive(Clone, Copy)]
 pub(in crate::interpreter) struct Callback {
     pub index: usize,
+    pub(super) global: usize,
     pub parent: Link,
     pub(super) class_member: bool,
     pub(in crate::interpreter) constructible: bool,
@@ -62,6 +63,7 @@ impl Realm {
             id,
             Callback {
                 index,
+                global: self.current_global(),
                 parent,
                 class_member: kind.is_class_member(),
                 constructible: kind.constructible(),

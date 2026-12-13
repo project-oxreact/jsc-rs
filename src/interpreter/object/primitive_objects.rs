@@ -208,19 +208,22 @@ fn hook_refusal(opcode: &'static str) -> Error {
 impl Realm {
     /// The object that `new.target` names as the prototype of what a native
     /// constructor makes (`GetPrototypeFromConstructor`): its `prototype`
-    /// property when that is an object, and `None` for the intrinsic default.
+    /// property when that is an object, otherwise the foreign intrinsic.
     /// Reading an accessor would run script, which a native constructor
     /// cannot do, so it is refused.
     pub(super) fn derived_prototype(
         self: &Rc<Self>,
         new_target: Option<&R>,
+        default: fn(super::prototypes::Prototypes) -> Value,
     ) -> Result<Option<ObjectRef>, Error> {
         let Some(target @ R::Object(_)) = new_target else {
             return Ok(None);
         };
         match self.read_property(target, &R::text("prototype")) {
             Ok(R::Object(prototype)) => Ok(Some(prototype)),
-            Ok(_) => Ok(None),
+            Ok(_) => self
+                .root(default(self.constructor_roots(target)?))
+                .map(Some),
             Err(Error::Accessor(_)) => Err(hook_refusal("constructor prototype accessor")),
             Err(error) => Err(error),
         }
@@ -868,7 +871,7 @@ impl Runtime<'_> {
         };
         let word = Word::from_number_purified(number);
         if construct {
-            let derived = self.realm().derived_prototype(new_target)?;
+            let derived = self.realm().derived_prototype(new_target, |p| p.number)?;
             self.realm().box_scalar(word, derived.as_ref())
         } else {
             Ok(word.into())
@@ -884,7 +887,7 @@ impl Runtime<'_> {
     ) -> Result<R, Error> {
         let word = Word::from_bool(args.first().is_some_and(R::truthy));
         if construct {
-            let derived = self.realm().derived_prototype(new_target)?;
+            let derived = self.realm().derived_prototype(new_target, |p| p.boolean)?;
             self.realm().box_scalar(word, derived.as_ref())
         } else {
             Ok(word.into())

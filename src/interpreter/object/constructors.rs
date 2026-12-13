@@ -250,17 +250,18 @@ impl Realm {
     ) -> Result<R, Error> {
         self.collect()?;
         let value = self.read_property(target, &R::text("prototype"))?;
-        self.receiver_from_prototype(value)
+        self.receiver_from_prototype(value, target)
     }
 
     pub(in crate::interpreter) fn receiver_from_prototype(
         self: &Rc<Self>,
         value: R,
+        target: &R,
     ) -> Result<R, Error> {
         let prototype = match value {
             R::Object(object) if object.is_proxy() => return Err(super::proxy::unsupported()),
             R::Object(object) => object.identity(),
-            _ => self.prototypes()?.object,
+            _ => self.constructor_roots(target)?.object,
         };
         let id = self
             .space
