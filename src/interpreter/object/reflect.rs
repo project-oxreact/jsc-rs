@@ -345,8 +345,7 @@ pub(crate) fn call(
             {
                 return Ok(boolean(stored));
             }
-            if receiver == object.0.id
-                && !object.is_array().map_err(|_| Error::Heap)?
+            if !object.is_array().map_err(|_| Error::Heap)?
                 && !object.is_typed()
                 && !object.is_arguments()
                 && space
@@ -408,7 +407,7 @@ pub(crate) fn call(
                             .proxy_set_reflect_with_receiver(
                                 property.clone(),
                                 realm.load(value)?,
-                                R::Object(object.clone()),
+                                realm.load(receiver)?,
                                 false,
                             )
                             .map(boolean);

@@ -47,6 +47,9 @@ show('proto-proxy-no-trap', function(){ var t={}; var p=new Proxy(t,{}); var o=O
 show('proto-proxy-get', function(){ var got; var p=new Proxy({a:7},{get(t,k,r){got=r; return t[k];}}); var o=Object.create(p); var v=o.a; return v+','+(got===o); });
 show('proto-proxy-numeric-set', function(){ var t={}; var got; var p=new Proxy(t,{set(t,k,v,r){got=r; t[k]=v; return true;}}); var o=Object.create(p,{0:{writable:true,configurable:true,value:null}}); var ok=Reflect.set(o,1,5); return ok+','+o[1]+','+p[1]+','+t[1]+','+(got===o); });
 show('proto-proxy-numeric-no-trap', function(){ var t={}; var p=new Proxy(t,{}); var o=Object.create(p); var ok=Reflect.set(o,1,5); return ok+','+o[1]+','+String(p[1])+','+String(t[1]); });
+show('proto-proxy-distinct-receiver', function(){ var got; var p=new Proxy({},{set(t,k,v,r){got=r; return true;}}); var o=Object.create(p); var r={}; var ok=Reflect.set(o,'x',5,r); return ok+','+(got===r); });
+show('proto-proxy-distinct-no-trap', function(){ var p=new Proxy({},{}); var o=Object.create(p); var r={}; var ok=Reflect.set(o,'x',5,r); return ok+','+r.x+','+String(o.x); });
+show('proto-proxy-setter-distinct', function(){ var got; var p=new Proxy({set x(v){got=this; this.y=v}},{}); var o=Object.create(p); var r={}; var ok=Reflect.set(o,'x',6,r); return ok+','+(got===r)+','+r.y; });
 "#;
 
 const EXPECTED: &str = "\
@@ -85,6 +88,9 @@ proto-proxy-no-trap:true,5,undefined,undefined
 proto-proxy-get:7,true
 proto-proxy-numeric-set:true,5,5,5,true
 proto-proxy-numeric-no-trap:true,5,undefined,undefined
+proto-proxy-distinct-receiver:true,true
+proto-proxy-distinct-no-trap:true,5,undefined
+proto-proxy-setter-distinct:true,true,6
 ";
 
 fn native_shell() -> (std::ffi::OsString, PathBuf) {
