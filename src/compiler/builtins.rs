@@ -1391,11 +1391,17 @@ impl Builtin {
             Host::CheckSymbolMethod => return runtime.check_symbol_method(first, site),
             Host::CheckSplitMethod => return runtime.check_split_method(first, site),
             Host::SymbolNeedsStringConversion => {
-                return Ok(Word::from_bool(matches!(
-                    first,
-                    RuntimeValue::Object(object) if !object.is_regexp()
-                ))
-                .into());
+                // Typed arrays expose a virtual toString. Reading it as a
+                // function is unsupported, but intrinsic conversion can run
+                // it, including the detached-view check. Respect overrides.
+                let needs_conversion = match first {
+                    RuntimeValue::Object(object) if object.is_typed() => {
+                        object.has_to_primitive()? || object.defines_method("toString")?
+                    }
+                    RuntimeValue::Object(object) => !object.is_regexp(),
+                    _ => false,
+                };
+                return Ok(Word::from_bool(needs_conversion).into());
             }
             Host::SymbolCreateRegExp => return runtime.symbol_create_regexp(first, site),
             Host::SymbolHasMethod(kind) => return runtime.symbol_has_method(first, kind),
