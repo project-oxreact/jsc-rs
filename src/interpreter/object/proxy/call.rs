@@ -29,36 +29,50 @@ impl ObjectRef {
     /// revocation. Only dispatch consults the live handler.
     pub(in crate::interpreter) fn proxy_callable(&self, construct: bool) -> bool {
         let realm = &self.0.realm;
-        let Ok(Some(slots)) = realm.space.proxy_slots(self.identity()) else {
-            return false;
-        };
-        realm
-            .bound_functions
-            .borrow()
-            .get(&slots.target)
-            .is_some_and(|b| !construct || b.constructible)
-            || realm
-                .callbacks
+        let mut current = self.clone();
+        loop {
+            let Ok(Some(slots)) = realm.space.proxy_slots(current.identity()) else {
+                return false;
+            };
+            let target = slots.target;
+            if realm
+                .bound_functions
                 .borrow()
-                .get(&slots.target)
-                .is_some_and(|info| !construct || info.constructible)
-            || realm
-                .host_constructors
-                .borrow()
-                .get(&slots.target)
-                .is_some_and(|kind| {
-                    matches!(
-                        kind,
-                        HostConstructor::Collection(_)
-                            | HostConstructor::Object
-                            | HostConstructor::Error(_)
-                    ) || !construct && kind.is_object_intrinsic()
-                })
-            || (!construct
-                && matches!(
-                    realm.collection_functions.borrow().get(&slots.target),
-                    Some((_, CollectionFunction::Method(_)))
-                ))
+                .get(&target)
+                .is_some_and(|b| !construct || b.constructible)
+                || realm
+                    .callbacks
+                    .borrow()
+                    .get(&target)
+                    .is_some_and(|info| !construct || info.constructible)
+                || realm
+                    .host_constructors
+                    .borrow()
+                    .get(&target)
+                    .is_some_and(|kind| {
+                        matches!(
+                            kind,
+                            HostConstructor::Collection(_)
+                                | HostConstructor::Object
+                                | HostConstructor::Error(_)
+                        ) || !construct && kind.is_object_intrinsic()
+                    })
+                || (!construct
+                    && matches!(
+                        realm.collection_functions.borrow().get(&target),
+                        Some((_, CollectionFunction::Method(_)))
+                    ))
+            {
+                return true;
+            }
+            let Ok(target) = realm.root(target) else {
+                return false;
+            };
+            if !target.is_proxy() {
+                return false;
+            }
+            current = target;
+        }
     }
 
     pub(in crate::interpreter) fn proxy_call(
@@ -69,32 +83,39 @@ impl ObjectRef {
         budget: &mut usize,
         offset: usize,
     ) -> Result<ObjectRef, Error> {
-        self.check_proxy()?;
-        *budget = budget
-            .checked_sub(args.len())
-            .ok_or(Error::BudgetExceeded(offset))?;
-        let list = Runtime::new(&self.0.realm).array(args.to_vec())?;
-        // A construct instruction carries newTarget in its receiver word.
-        let target = if construct {
-            self.prepare(Kind::Construct, vec![list, receiver.clone()], false)?
-        } else {
-            self.prepare(Kind::Apply, vec![receiver.clone(), list], false)?
-        };
-        if target.is_bound()
-            || target.host_constructor().is_some()
-            || target.collection_function().is_some()
-        {
-            // Use the same continuation as a trap getter returning undefined.
-            let forward = Trap {
-                proxy: self.clone(),
-                target: target.clone(),
-                kind: Kind::Forward(construct),
-                args: args.to_vec(),
-                lookup: None,
+        let mut current = self.clone();
+        loop {
+            current.check_proxy()?;
+            *budget = budget
+                .checked_sub(args.len())
+                .ok_or(Error::BudgetExceeded(offset))?;
+            let list = Runtime::new(&current.0.realm).array(args.to_vec())?;
+            // A construct instruction carries newTarget in its receiver word.
+            let target = if construct {
+                current.prepare(Kind::Construct, vec![list, receiver.clone()], false)?
+            } else {
+                current.prepare(Kind::Apply, vec![receiver.clone(), list], false)?
             };
-            return Err(forward.schedule(target, receiver.clone(), true));
+            if target.is_proxy() {
+                current = target;
+                continue;
+            }
+            if target.is_bound()
+                || target.host_constructor().is_some()
+                || target.collection_function().is_some()
+            {
+                // Use the same continuation as a trap getter returning undefined.
+                let forward = Trap {
+                    proxy: current,
+                    target: target.clone(),
+                    kind: Kind::Forward(construct),
+                    args: args.to_vec(),
+                    lookup: None,
+                };
+                return Err(forward.schedule(target, receiver.clone(), true));
+            }
+            return Ok(target);
         }
-        Ok(target)
     }
 }
 

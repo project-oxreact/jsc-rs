@@ -544,14 +544,18 @@ impl<'a, B: Copy> Stack<'a, B> {
         // target. The pending accessor destination carries the result.
         while call.function.is_proxy() {
             let offset = self.last_mut().ok_or(Error::Heap)?.call_site;
-            let args: Vec<_> = call.argument.iter().cloned().collect();
+            let args: Vec<_> = match &call.proxy {
+                Some(trap) => trap.arguments(),
+                None => call.argument.iter().cloned().collect(),
+            };
             match call
                 .function
                 .proxy_call(false, &call.receiver, &args, &mut self.budget, offset)
             {
                 Ok(target) => call.function = target,
                 Err(Error::Accessor(next)) => {
-                    return self.accessor(*next, functions, realm, available);
+                    call = *next;
+                    continue;
                 }
                 Err(error) => return Err(error),
             }

@@ -112,6 +112,7 @@ impl Runtime<'_> {
         if !(supported(target)
             || collection_target
             || target.is_bound()
+            || target.is_proxy()
             || target
                 .host_constructor()
                 .is_some_and(HostConstructor::is_object_intrinsic))

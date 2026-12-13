@@ -14,6 +14,7 @@ impl Trap {
             R::Object(f)
                 if f.is_bound()
                     || f.callback_info().is_some()
+                    || (f.is_proxy() && f.proxy_callable(false))
                     || f.host_constructor()
                         .is_some_and(|kind| kind.is_object_intrinsic()) =>
             {

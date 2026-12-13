@@ -76,8 +76,14 @@ impl ObjectSpace {
     }
 
     pub(crate) fn new_proxy(&self, target: Value, handler: Value) -> Result<Value, ObjError> {
-        self.object(target)?;
-        self.object(handler)?;
+        // A proxy target is an object too; ObjectSpace::object rejects it
+        // because its internal methods need interpreter dispatch.
+        if self.proxy_slots(target)?.is_none() {
+            self.object(target)?;
+        }
+        if self.proxy_slots(handler)?.is_none() {
+            self.object(handler)?;
+        }
         let id = self.alloc(None, None, None)?;
         self.vm.write(id, |cell| {
             cell.proxy = Some(Box::new(State::Proxy(Slots { target, handler })))

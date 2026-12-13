@@ -140,7 +140,6 @@ fn traps_share_the_instruction_budget() {
 fn unimplemented_internal_methods_are_not_ordinary_operations() {
     for operation in [
         "new Proxy(new Uint8Array(2), {})",
-        "new Proxy(p, {})",
         "JSON.stringify({p})",
         "String(p)",
         "for(let k in p){}",
@@ -153,6 +152,17 @@ fn unimplemented_internal_methods_are_not_ordinary_operations() {
             "{source}: {result:?}"
         );
     }
+}
+
+#[test]
+fn nested_proxies_remain_callable() {
+    let result = script(
+        "let f=function(){return 7}; let p=new Proxy(f,{}); let q=new Proxy(p,{}); \
+         typeof q + ':' + q()",
+    )
+    .execute_value(10_000)
+    .unwrap();
+    assert_eq!(result.to_string(), "function:7");
 }
 
 fn differential(cases: &[(&str, &str)]) {
