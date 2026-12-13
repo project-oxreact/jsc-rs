@@ -947,3 +947,175 @@ fn return_value_follows_identity_chains() {
     let ret_void = proc.add_return(Origin::NONE, None).unwrap();
     assert_eq!(proc.return_value(ret_void), None);
 }
+
+// ---- Checked Int32 arithmetic and overflow exits (CheckAdd/CheckSub/CheckMul) ----
+
+use super::procedure::CheckedFold;
+
+#[test]
+fn checked_ops_have_two_children_int_type_and_exit_sideways() {
+    let mut proc = Procedure::new();
+    let a = proc.add_const32(Origin::bytecode(20), 10);
+    let b = proc.add_const32(Origin::bytecode(21), 32);
+    for (origin_index, name, id) in [
+        (
+            22u32,
+            "CheckAdd",
+            proc.add_check_add(Origin::bytecode(22), a, b).unwrap(),
+        ),
+        (
+            23,
+            "CheckSub",
+            proc.add_check_sub(Origin::bytecode(23), a, b).unwrap(),
+        ),
+        (
+            24,
+            "CheckMul",
+            proc.add_check_mul(Origin::bytecode(24), a, b).unwrap(),
+        ),
+    ] {
+        let v = proc.value(id);
+        assert_eq!(v.num_children(), 2, "{name} has two children");
+        assert_eq!(v.ty(), Type::Int32, "{name} keeps the operand type");
+        assert!(v.exits_sideways(), "{name} is an overflow exit");
+        assert_eq!(
+            v.origin().bytecode_index(),
+            Some(origin_index),
+            "{name} keeps its origin"
+        );
+        assert_eq!(v.child(0), a);
+        assert_eq!(v.child(1), b);
+        // Checked ops are not plain-payload values and do not fold via
+        // fold_binary; they go through fold_checked.
+        assert_eq!(proc.fold_binary(id), None);
+    }
+}
+
+#[test]
+fn checked_type_validation_rejects_non_int_and_mismatched_operands() {
+    let mut proc = Procedure::new();
+    let a32 = proc.add_const32(Origin::NONE, 1);
+    let a64 = proc.add_const64(Origin::NONE, 2);
+    let ad = proc.add_const_double(Origin::NONE, 3.0);
+    // Int64 operands are accepted (type is Int64) ...
+    assert!(proc.add_check_add(Origin::NONE, a64, a64).is_ok());
+    // ... but Int32 vs Int64 is a type error (CheckValue asserts
+    // left->type() == right->type()).
+    assert!(matches!(
+        proc.add_check_sub(Origin::NONE, a32, a64),
+        Err(ValueError::BadType {
+            opcode: Opcode::CheckSub,
+            ..
+        })
+    ));
+    // Floats are rejected (CheckValue asserts type().isInt()).
+    assert!(matches!(
+        proc.add_check_mul(Origin::NONE, ad, ad),
+        Err(ValueError::BadType {
+            opcode: Opcode::CheckMul,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn checked_folds_match_checked_int_semantics_at_extrema() {
+    let mut proc = Procedure::new();
+    // (a, b, op) -> expected CheckedFold for Int32.
+    let table: [((i32, i32), &str, CheckedFold); 12] = [
+        ((i32::MAX, 1), "add", CheckedFold::Overflow),
+        (
+            (i32::MAX, 0),
+            "add",
+            CheckedFold::Value(Folded::I32(i32::MAX)),
+        ),
+        ((i32::MIN, -1), "add", CheckedFold::Overflow),
+        (
+            (i32::MIN, 1),
+            "add",
+            CheckedFold::Value(Folded::I32(i32::MIN + 1)),
+        ),
+        ((i32::MIN, 1), "sub", CheckedFold::Overflow),
+        (
+            (i32::MIN, 0),
+            "sub",
+            CheckedFold::Value(Folded::I32(i32::MIN)),
+        ),
+        ((i32::MAX, -1), "sub", CheckedFold::Overflow),
+        (
+            (i32::MAX, 1),
+            "sub",
+            CheckedFold::Value(Folded::I32(i32::MAX - 1)),
+        ),
+        ((i32::MIN, -1), "mul", CheckedFold::Overflow),
+        (
+            (i32::MIN, 1),
+            "mul",
+            CheckedFold::Value(Folded::I32(i32::MIN)),
+        ),
+        ((i32::MAX, i32::MAX), "mul", CheckedFold::Overflow),
+        (
+            (i32::MAX, 1),
+            "mul",
+            CheckedFold::Value(Folded::I32(i32::MAX)),
+        ),
+    ];
+    for ((a, b), op, expected) in table {
+        let origin_index = match op {
+            "add" => 30u32,
+            "sub" => 31,
+            "mul" => 32,
+            _ => unreachable!(),
+        };
+        let ca = proc.add_const32(Origin::NONE, a);
+        let cb = proc.add_const32(Origin::NONE, b);
+        let id = match op {
+            "add" => proc
+                .add_check_add(Origin::bytecode(origin_index), ca, cb)
+                .unwrap(),
+            "sub" => proc
+                .add_check_sub(Origin::bytecode(origin_index), ca, cb)
+                .unwrap(),
+            "mul" => proc
+                .add_check_mul(Origin::bytecode(origin_index), ca, cb)
+                .unwrap(),
+            _ => unreachable!(),
+        };
+        assert_eq!(proc.fold_checked(id), Some(expected), "Check{op}({a}, {b})");
+        // The origin of the check is preserved.
+        assert_eq!(proc.value(id).origin().bytecode_index(), Some(origin_index));
+    }
+    // Int64 extrema.
+    let c64min = proc.add_const64(Origin::NONE, i64::MIN);
+    let c64m1 = proc.add_const64(Origin::NONE, -1);
+    let id = proc.add_check_mul(Origin::NONE, c64min, c64m1).unwrap();
+    assert_eq!(proc.fold_checked(id), Some(CheckedFold::Overflow));
+    let id = proc.add_check_add(Origin::NONE, c64min, c64min).unwrap();
+    assert_eq!(proc.fold_checked(id), Some(CheckedFold::Overflow));
+    let c64max = proc.add_const64(Origin::NONE, i64::MAX);
+    let c64one = proc.add_const64(Origin::NONE, 1);
+    let id = proc.add_check_add(Origin::NONE, c64max, c64one).unwrap();
+    assert_eq!(proc.fold_checked(id), Some(CheckedFold::Overflow));
+    let id = proc.add_check_sub(Origin::NONE, c64min, c64one).unwrap();
+    assert_eq!(proc.fold_checked(id), Some(CheckedFold::Overflow));
+    // Non-constant operand: no fold at all (the check stays).
+    let arg = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let id = proc.add_check_add(Origin::NONE, arg, c64max).unwrap();
+    assert_eq!(proc.fold_checked(id), None);
+}
+
+#[test]
+fn checked_fold_preserves_overflow_for_return_chain() {
+    let mut proc = Procedure::new();
+    let ca = proc.add_const32(Origin::NONE, i32::MAX);
+    let cb = proc.add_const32(Origin::NONE, 1);
+    let chk = proc.add_check_add(Origin::bytecode(40), ca, cb).unwrap();
+    // Overflow: the pinned fold declines, so the exit is preserved and no
+    // value is produced by folding.
+    assert_eq!(proc.fold_checked(chk), Some(CheckedFold::Overflow));
+    let ret = proc.add_return(Origin::bytecode(41), Some(chk)).unwrap();
+    assert_eq!(proc.return_value(ret), None);
+    // The check value itself still carries its origin.
+    assert_eq!(proc.value(chk).origin().bytecode_index(), Some(40));
+    assert_eq!(proc.value(ret).origin().bytecode_index(), Some(41));
+}

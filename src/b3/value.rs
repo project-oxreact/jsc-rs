@@ -84,6 +84,9 @@ pub enum Opcode {
     Mul,
     Div,
     Mod,
+    CheckAdd,
+    CheckSub,
+    CheckMul,
     Return,
 }
 
@@ -237,6 +240,15 @@ impl Value {
         self.kind
     }
 
+    /// Whether this value exits sideways: `Effects::forCheck()` sets
+    /// `exitsSideways` for the Check* opcodes (the overflow exits).
+    pub const fn exits_sideways(&self) -> bool {
+        matches!(
+            self.kind.opcode(),
+            Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul
+        )
+    }
+
     /// `Value::opcode()`.
     pub const fn opcode(&self) -> Opcode {
         self.kind.opcode()
@@ -374,6 +386,9 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::ArgumentReg => num_args == 0,
         Opcode::Identity => num_args == 1,
         Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Mod => num_args == 2,
+        // CheckValue(Kind, Origin, left, right): two children, like the
+        // arithmetic ops it guards.
+        Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul => num_args == 2,
         Opcode::Return => num_args <= 1,
     };
     if ok {
@@ -440,6 +455,20 @@ pub(crate) fn type_for(
                 return Err(ValueError::BadType {
                     opcode,
                     detail: "binary arithmetic requires two operands of the same non-Void type",
+                });
+            }
+            first
+        }
+        // CheckValue: `ASSERT(type().isInt()); ASSERT(left->type() ==
+        // right->type())`. The result type is the operand type (`typeFor`
+        // returns firstChild->type() for CheckAdd/CheckSub/CheckMul).
+        Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul => {
+            let first = children[0].ty;
+            let second = children[1].ty;
+            if !first.is_int() || first != second {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "CheckAdd/CheckSub/CheckMul require two Int operands of the same type",
                 });
             }
             first

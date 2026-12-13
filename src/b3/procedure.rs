@@ -221,6 +221,53 @@ impl Procedure {
         self.add_binary(Opcode::Mod, true, origin, left, right)
     }
 
+    /// `root->appendNew<CheckValue>(proc, kind, origin, left, right)` for a
+    /// checked arithmetic opcode (CheckAdd/CheckSub/CheckMul). The value is
+    /// an overflow exit: it keeps the operand type and origin, and stays
+    /// in the arena even when its constant fold succeeds (the pinned
+    /// optimizer replaces the node, but this straight-line port only
+    /// records the fold result).
+    pub fn add_checked(
+        &mut self,
+        opcode: Opcode,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        debug_assert!(matches!(
+            opcode,
+            Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul
+        ));
+        self.add_binary(opcode, false, origin, left, right)
+    }
+
+    pub fn add_check_add(
+        &mut self,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_checked(Opcode::CheckAdd, origin, left, right)
+    }
+
+    pub fn add_check_sub(
+        &mut self,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_checked(Opcode::CheckSub, origin, left, right)
+    }
+
+    pub fn add_check_mul(
+        &mut self,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_checked(Opcode::CheckMul, origin, left, right)
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -318,6 +365,56 @@ impl Procedure {
                 // Value::foldIdentity).
                 self.fold_binary(value.child(0))
             }
+            // Checked arithmetic does not fold to a plain value here; see
+            // fold_checked, which preserves the overflow exit.
+            Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul => None,
+            _ => None,
+        }
+    }
+
+    /// Fold a CheckAdd/CheckSub/CheckMul whose children are both constants,
+    /// following the pinned `check*Constant` behavior: the checked fold
+    /// declines (returns no value, i.e. the check must stay) on signed
+    /// overflow, exactly like `CheckedInt32::hasOverflowed`. The result
+    /// distinguishes the exceptional case so the overflow exit is
+    /// preserved during constant folding.
+    pub fn fold_checked(&self, id: ValueId) -> Option<CheckedFold> {
+        let value = self.value(id);
+        if !matches!(
+            value.opcode(),
+            Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul
+        ) {
+            return None;
+        }
+        let lv = self.value(value.child(0));
+        let rv = self.value(value.child(1));
+        match (lv.payload(), rv.payload(), value.ty()) {
+            (Payload::Const32(a), Payload::Const32(b), Type::Int32) => {
+                let (x, y) = (Const32::new(a), Const32::new(b));
+                let folded = match value.opcode() {
+                    Opcode::CheckAdd => x.checked_add(Some(y)),
+                    Opcode::CheckSub => x.checked_sub(Some(y)),
+                    Opcode::CheckMul => x.checked_mul(Some(y)),
+                    _ => None,
+                };
+                Some(match folded {
+                    Some(c) => CheckedFold::Value(Folded::I32(c.value())),
+                    None => CheckedFold::Overflow,
+                })
+            }
+            (Payload::Const64(a), Payload::Const64(b), Type::Int64) => {
+                let (x, y) = (Const64::new(a), Const64::new(b));
+                let folded = match value.opcode() {
+                    Opcode::CheckAdd => x.checked_add(Some(y)),
+                    Opcode::CheckSub => x.checked_sub(Some(y)),
+                    Opcode::CheckMul => x.checked_mul(Some(y)),
+                    _ => None,
+                };
+                Some(match folded {
+                    Some(c) => CheckedFold::Value(Folded::I64(c.value())),
+                    None => CheckedFold::Overflow,
+                })
+            }
             _ => None,
         }
     }
@@ -342,6 +439,16 @@ pub enum Folded {
     I64(i64),
     F32(f32),
     F64(f64),
+}
+
+/// The outcome of folding a checked arithmetic value: either the checked
+/// constant (no overflow) or the overflow exit the check would take. This
+/// is the pinned `checkAddConstant` returning nullptr on
+/// `hasOverflowed()`, made explicit so the exceptional path is preserved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CheckedFold {
+    Value(Folded),
+    Overflow,
 }
 
 impl Folded {
