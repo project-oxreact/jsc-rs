@@ -688,6 +688,7 @@ impl<'a> Compiler<'a> {
             locals: self.locals as usize,
             parameters,
             kind,
+            function_info: None,
             derived_this: self.derived_this,
             calls: self.calls,
             eval_sites: self.eval_sites,
@@ -1907,7 +1908,7 @@ mod tests {
                 .unwrap();
         let mut collected = Vec::new();
         let end = code
-            .execute_with_output(100, |args| {
+            .execute_with_output(1_000, |args| {
                 collected.extend(args.iter().map(|x| x.as_i32()))
             })
             .unwrap();

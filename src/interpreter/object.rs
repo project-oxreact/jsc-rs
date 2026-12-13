@@ -167,6 +167,9 @@ pub(super) struct Realm {
     generators: RefCell<HashMap<Value, GeneratorState>>,
     generator_methods: RefCell<HashMap<Value, super::ResumeMode>>,
     callbacks: RefCell<HashMap<Value, callback::Callback>>,
+    // Closures from one block share its input even after their frames return.
+    pub(in crate::interpreter) script_text: std::cell::OnceCell<Rc<[u16]>>,
+    function_sources: RefCell<HashMap<usize, callback::Source>>,
     // The ArrayBuffer and typed array behind each such object, and the bytes
     // the live buffers reserve.
     typed: typed::TypedStore,

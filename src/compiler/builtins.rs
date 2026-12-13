@@ -2112,9 +2112,12 @@ impl Builtin {
                         opcode: "Proxy operation",
                     });
                 }
-                // The source text of a function is not kept, so its default
-                // string would be a wrong one.
-                if matches!(first, RuntimeValue::Object(object) if object.is_callback()) {
+                if let RuntimeValue::Object(object) = first
+                    && object.is_callback()
+                {
+                    if let Some(text) = object.script_function_text() {
+                        return Ok(text);
+                    }
                     return Err(Error::Unsupported {
                         offset: self.offset,
                         opcode: "Function.prototype.toString",

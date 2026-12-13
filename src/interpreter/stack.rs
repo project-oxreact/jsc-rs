@@ -132,6 +132,14 @@ impl FunctionKind {
     }
 }
 
+/// Source positions refer to the original UTF-16 input. Parameter count
+/// excludes the first default and everything after it, including a rest.
+pub(crate) struct FunctionInfo {
+    pub name: Option<String>,
+    pub length: u32,
+    pub span: std::ops::Range<usize>,
+}
+
 /// Immutable after emission. Each block owns its call sites and constants.
 pub(crate) struct Block<B> {
     pub module_plan: Option<Box<crate::modules::ModulePlan<B>>>,
@@ -141,6 +149,7 @@ pub(crate) struct Block<B> {
     pub locals: usize,
     pub parameters: usize,
     pub kind: FunctionKind,
+    pub function_info: Option<FunctionInfo>,
     /// Local shared by the derived constructor and arrows that can call super.
     pub derived_this: Option<i32>,
     pub handlers: Vec<Handler>,
@@ -715,7 +724,8 @@ impl<'a, B: Copy> Stack<'a, B> {
         realm: &Rc<Realm>,
         index: usize,
         parent: Link,
-        kind: &FunctionKind,
+        code: &Code<'a, B>,
+        script_source: &[u16],
         declaration: bool,
     ) -> Result<RuntimeValue, Error> {
         Ok(
@@ -728,7 +738,19 @@ impl<'a, B: Copy> Stack<'a, B> {
             {
                 value.clone()
             } else {
-                let value = realm.callback(index, parent, kind)?;
+                let value = realm.callback(
+                    index,
+                    parent,
+                    &code.kind,
+                    code.function_info.as_ref(),
+                    || match code {
+                        Code::Script(_) => realm
+                            .script_text
+                            .get_or_init(|| Rc::from(script_source))
+                            .clone(),
+                        Code::Eval(unit) => unit.1.clone(),
+                    },
+                )?;
                 self.capture(parent);
                 if declaration {
                     self.frame(parent.frame)
@@ -1168,8 +1190,14 @@ fn execute_script_inner<B: ScriptHost>(
                             "op_new_func_exp"
                         },
                     })?;
-                let callback =
-                    stack.callback(&realm, index, parent, &functions[index].kind, declaration)?;
+                let callback = stack.callback(
+                    &realm,
+                    index,
+                    parent,
+                    &functions[index],
+                    script_source,
+                    declaration,
+                )?;
                 stack.last_mut().unwrap().frame().0.write(dst, callback)?;
             }
             Exit::Return(value) => {
@@ -1587,7 +1615,8 @@ fn execute_script_inner<B: ScriptHost>(
                                             &realm,
                                             index,
                                             parent,
-                                            &callee.kind,
+                                            callee,
+                                            script_source,
                                             true,
                                         )?)
                                     } else {

@@ -13,21 +13,48 @@ pub(in crate::interpreter) struct Callback {
     pub(in crate::interpreter) constructible: bool,
 }
 
+pub(super) struct Source {
+    text: Rc<[u16]>,
+    span: std::ops::Range<usize>,
+}
+
 impl Realm {
     pub(in crate::interpreter) fn callback(
         self: &Rc<Self>,
         index: usize,
         parent: Link,
         kind: &FunctionKind,
+        info: Option<&crate::interpreter::FunctionInfo>,
+        source: impl FnOnce() -> Rc<[u16]>,
     ) -> Result<R, Error> {
         let value = if let FunctionKind::Accessor { length, .. } = kind {
             self.accessor_function(*length)?
         } else {
             self.create(None)?
         };
-        if let FunctionKind::Async { name, length, .. }
-        | FunctionKind::Generator { name, length, .. } = kind
+        if let Some(info) = info
+            && !matches!(
+                kind,
+                FunctionKind::ClassConstructor(_) | FunctionKind::FieldInitializer(_)
+            )
         {
+            self.function_sources
+                .borrow_mut()
+                .entry(index)
+                .or_insert_with(|| Source {
+                    text: source(),
+                    span: info.span.clone(),
+                });
+        }
+        let properties = match kind {
+            FunctionKind::Async { name, length, .. }
+            | FunctionKind::Generator { name, length, .. } => Some((name, length)),
+            FunctionKind::Ordinary | FunctionKind::Callable | FunctionKind::ClassMethod => {
+                info.map(|f| (&f.name, &f.length))
+            }
+            _ => None,
+        };
+        if let Some((name, length)) = properties {
             for (key, property) in [
                 ("length", Word::from_u32(*length).into()),
                 ("name", R::text(name.as_deref().unwrap_or_default())),
@@ -74,6 +101,14 @@ impl Realm {
 }
 
 impl ObjectRef {
+    pub(crate) fn script_function_text(&self) -> Option<R> {
+        let index = self.callback_info()?.index;
+        let sources = self.0.realm.function_sources.borrow();
+        let source = sources.get(&index)?;
+        let units = source.text.get(source.span.clone())?;
+        (units.len() <= crate::interpreter::HOST_STRING_LIMIT).then(|| R::String(units.into()))
+    }
+
     pub(crate) fn is_callback(&self) -> bool {
         self.0.realm.callbacks.borrow().contains_key(&self.0.id)
             || self.0.realm.error_constructor_kind(self.0.id).is_some()

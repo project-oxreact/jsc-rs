@@ -144,17 +144,17 @@ impl Compiler<'_> {
         if params.is_some() {
             child.leave_scope();
         }
+        let length = params.map_or_else(
+            || function.params.len(),
+            |params| {
+                params
+                    .iter()
+                    .take_while(|p| !p.rest && p.init.is_none())
+                    .count()
+            },
+        );
+        let length = length.try_into().map_err(|_| Error::Limit)?;
         let kind = if function.is_async || function.is_generator {
-            let length = params.map_or_else(
-                || function.params.len(),
-                |params| {
-                    params
-                        .iter()
-                        .take_while(|p| !p.rest && p.init.is_none())
-                        .count()
-                },
-            );
-            let length = length.try_into().map_err(|_| Error::Limit)?;
             let name = function.name.clone();
             let class_member = kind.is_class_member();
             if function.is_generator {
@@ -174,7 +174,13 @@ impl Compiler<'_> {
         } else {
             kind
         };
-        self.functions[slot] = Some(child.finish(parameters, kind)?);
+        let mut block = child.finish(parameters, kind)?;
+        block.function_info = Some(interpreter::FunctionInfo {
+            length,
+            name: function.name.clone(),
+            span: function.span.start.offset..function.span.end.offset,
+        });
+        self.functions[slot] = Some(block);
         Ok(())
     }
 

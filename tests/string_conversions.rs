@@ -172,16 +172,16 @@ fn refused(source: &str, what: &str) {
 }
 
 #[test]
-fn a_function_has_no_source_text_to_convert() {
-    refused(
-        "String(function () { return 1; })",
-        "Function.prototype.toString",
+fn script_functions_keep_source_text() {
+    assert_eq!(
+        text("String(function () { return 1; })"),
+        "function () { return 1; }"
+    );
+    assert_eq!(
+        text("[function () {}].map(String).join()"),
+        "function () {}"
     );
     refused("new String(class K {})", "Function.prototype.toString");
-    refused(
-        "[function () {}].map(String)",
-        "Function.prototype.toString",
-    );
 }
 
 #[test]
