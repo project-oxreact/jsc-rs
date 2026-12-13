@@ -157,6 +157,12 @@ fn in_negative_and_inherited_presence_plans_refuse_hooks_and_exotics() {
         let getterCalls = 0;
         let acc = { get x() { getterCalls++; return 1; } };
         for (let i = 0; i < 8; i++) sum += hasX(acc) ? 1 : 0;
+        let thrower = { get x() { throw new RangeError('must not run'); } };
+        let throwerChild = Object.create(thrower);
+        for (let i = 0; i < 8; i++) {
+            sum += hasX(thrower) ? 1 : 0;
+            sum += hasX(throwerChild) ? 1 : 0;
+        }
         let proxyHits = 0;
         let proxy = new Proxy({ x: 1 }, { has(t, k) { proxyHits++; return k in t; } });
         for (let i = 0; i < 8; i++) sum += hasX(proxy) ? 1 : 0;
@@ -170,6 +176,12 @@ fn in_negative_and_inherited_presence_plans_refuse_hooks_and_exotics() {
         let view = new DataView(buffer);
         let iter = [][Symbol.iterator]();
         let mapIter = new Map().entries();
+        let map = new Map();
+        for (let i = 0; i < 8; i++) {
+            sum += (Symbol.iterator in arr) ? 1 : 0;
+            sum += (Symbol.iterator in map) ? 1 : 0;
+            sum += (Symbol.iterator in proxy) ? 1 : 0;
+        }
         for (let i = 0; i < 8; i++) {
             sum += ('resize' in buffer) ? 1 : 0;
             sum += ('getInt8' in view) ? 1 : 0;
