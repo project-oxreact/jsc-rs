@@ -6,8 +6,13 @@
 //! a block's live-out is the union of its successors' live-ins plus late
 //! uses of its terminal, and live-in applies early/late uses and defs at
 //! instruction boundaries. GP and FP temporaries stay in separate banks
-//! unless the analysis is unified. This does not emit code or allocate
-//! executable memory.
+//! unless the analysis is unified.
+//!
+//! [`build_interference`] turns that liveness into the undirected register
+//! interference graph the allocator colors. A def interferes with the other
+//! values live at its boundary, and two values that pass through a boundary
+//! interfere with each other. A coalescable move does not connect its source
+//! to its destination. This does not emit code or allocate executable memory.
 //!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
@@ -30,9 +35,13 @@
 //! # Ok::<(), jsc_rs::air::Error>(())
 //! ```
 
+mod interference;
 mod liveness;
 mod role;
 
+pub use interference::{
+    Graph, Interference, InterferenceError, MAX_GRAPH_EDGES, MAX_GRAPH_VERTICES, build_interference,
+};
 pub use liveness::{
     BlockLiveness, Error, Liveness, MAX_BLOCKS, MAX_INSTS, MAX_OPERANDS, MAX_TMP_INDEX, Options,
     Storage, analyze,
@@ -94,11 +103,16 @@ impl Mention {
 ///
 /// `early_clobbers` are `extraEarlyClobberedRegs` (early defs). `late_clobbers`
 /// are `extraClobberedRegs` (late defs). A clobber kills the whole temporary.
+///
+/// `coalescable_move` marks a register copy (`Move` / `Move32` and the float
+/// moves). Its late def does not interfere with its early-use source. Any
+/// other shape is rejected by [`build_interference`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inst {
     pub mentions: Vec<Mention>,
     pub early_clobbers: Vec<Tmp>,
     pub late_clobbers: Vec<Tmp>,
+    pub coalescable_move: bool,
 }
 
 impl Inst {
@@ -107,6 +121,26 @@ impl Inst {
             mentions: mentions.into_iter().collect(),
             early_clobbers: Vec::new(),
             late_clobbers: Vec::new(),
+            coalescable_move: false,
+        }
+    }
+
+    /// Early use of `src`, late def of `dst`, coalescable like Air `Move`.
+    pub fn coalescable_move(src: Tmp, dst: Tmp) -> Self {
+        Self::coalescable(src, dst, Role::Def)
+    }
+
+    /// Same copy with a zero-extending def, like Air `Move32`.
+    pub fn coalescable_zmove(src: Tmp, dst: Tmp) -> Self {
+        Self::coalescable(src, dst, Role::ZDef)
+    }
+
+    fn coalescable(src: Tmp, dst: Tmp, def: Role) -> Self {
+        Self {
+            mentions: vec![Mention::new(src, Role::Use), Mention::new(dst, def)],
+            early_clobbers: Vec::new(),
+            late_clobbers: Vec::new(),
+            coalescable_move: true,
         }
     }
 

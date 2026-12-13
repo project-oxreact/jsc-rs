@@ -654,3 +654,570 @@ fn malformed_inputs_are_rejected() {
         Err(Error::BlockLimit { .. })
     ));
 }
+
+/// Pair witness over the independent liveness reference. The production
+/// graph walks each boundary's live set; this asks, for each pair, whether
+/// any boundary forces an edge.
+fn oracle_edges(procedure: &Code, bank: Bank, temperature: Temperature) -> BTreeSet<(Tmp, Tmp)> {
+    let options = Options {
+        bank: Some(bank),
+        minimum_temperature: temperature,
+        storage: Storage::Dense,
+    };
+    let bounds: Vec<Vec<(BTreeSet<Tmp>, BTreeSet<Tmp>)>> = procedure
+        .blocks
+        .iter()
+        .map(|block| reference_bounds(block, options))
+        .collect();
+    let io = reference(procedure, options);
+    let mut live_at = Vec::new();
+    let mut defs_at = Vec::new();
+    let mut spared = Vec::new();
+    let mut vertices = BTreeSet::new();
+    for (block_index, block) in procedure.blocks.iter().enumerate() {
+        let block_bounds = &bounds[block_index];
+        let mut live = io[block_index].1.clone();
+        let mut recorded_live = Vec::with_capacity(block_bounds.len());
+        let mut recorded_defs = Vec::with_capacity(block_bounds.len());
+        for boundary in (0..block_bounds.len()).rev() {
+            if boundary + 1 < block_bounds.len() {
+                for def in &block_bounds[boundary + 1].1 {
+                    live.remove(def);
+                }
+                live.extend(&block_bounds[boundary].0);
+            }
+            vertices.extend(&live);
+            vertices.extend(&block_bounds[boundary].1);
+            recorded_live.push(live.clone());
+            recorded_defs.push(block_bounds[boundary].1.clone());
+        }
+        recorded_live.reverse();
+        recorded_defs.reverse();
+        let mut skip = vec![None; block_bounds.len()];
+        for (inst_index, inst) in block.insts.iter().enumerate() {
+            if let Some(pair) = oracle_move(inst, bank) {
+                skip[inst_index + 1] = Some(pair);
+            }
+        }
+        live_at.push(recorded_live);
+        defs_at.push(recorded_defs);
+        spared.push(skip);
+    }
+    let tmps: Vec<Tmp> = vertices.into_iter().collect();
+    let mut edges = BTreeSet::new();
+    for left_index in 0..tmps.len() {
+        for right_index in (left_index + 1)..tmps.len() {
+            let left = tmps[left_index];
+            let right = tmps[right_index];
+            if pair_interferes(left, right, &live_at, &defs_at, &spared) {
+                edges.insert((left, right));
+            }
+        }
+    }
+    edges
+}
+
+fn oracle_move(inst: &Inst, bank: Bank) -> Option<(Tmp, Tmp)> {
+    if !inst.coalescable_move
+        || !inst.early_clobbers.is_empty()
+        || !inst.late_clobbers.is_empty()
+        || inst.mentions.len() != 2
+    {
+        return None;
+    }
+    let mut src = None;
+    let mut dst = None;
+    for mention in &inst.mentions {
+        match mention.role {
+            Role::Use if src.is_none() => src = Some(mention.tmp),
+            Role::Def | Role::ZDef if dst.is_none() => dst = Some(mention.tmp),
+            _ => return None,
+        }
+    }
+    let (src, dst) = (src?, dst?);
+    if src.bank != bank || dst.bank != bank {
+        return None;
+    }
+    Some((src, dst))
+}
+
+fn pair_interferes(
+    left: Tmp,
+    right: Tmp,
+    live_at: &[Vec<BTreeSet<Tmp>>],
+    defs_at: &[Vec<BTreeSet<Tmp>>],
+    spared: &[Vec<Option<(Tmp, Tmp)>>],
+) -> bool {
+    for (block_live, (block_defs, block_spared)) in
+        live_at.iter().zip(defs_at.iter().zip(spared.iter()))
+    {
+        for ((live, defs), skip) in block_live.iter().zip(block_defs).zip(block_spared) {
+            let left_live = live.contains(&left);
+            let right_live = live.contains(&right);
+            let left_def = defs.contains(&left);
+            let right_def = defs.contains(&right);
+            if left_live && right_live && !left_def && !right_def {
+                return true;
+            }
+            if left_def && right_live && !move_spares(skip, left, right) {
+                return true;
+            }
+            if right_def && left_live && !move_spares(skip, right, left) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn move_spares(skip: &Option<(Tmp, Tmp)>, def: Tmp, other: Tmp) -> bool {
+    skip.is_some_and(|(src, dst)| dst == def && src == other)
+}
+
+fn assert_oracle(procedure: &Code, temperature: Temperature) {
+    let options = Options {
+        bank: None,
+        minimum_temperature: temperature,
+        storage: Storage::Dense,
+    };
+    let dense = build_interference(procedure, options).unwrap();
+    let sparse = build_interference(
+        procedure,
+        Options {
+            storage: Storage::Sparse,
+            ..options
+        },
+    )
+    .unwrap();
+    assert_eq!(dense, sparse);
+    for bank in [Bank::Gp, Bank::Fp] {
+        let graph = match bank {
+            Bank::Gp => &dense.gp,
+            Bank::Fp => &dense.fp,
+        };
+        let expected = oracle_edges(procedure, bank, temperature);
+        let actual: BTreeSet<_> = graph.edges().collect();
+        assert_eq!(actual, expected);
+        assert_eq!(graph.edge_count(), expected.len());
+        for &(left, right) in &expected {
+            assert!(graph.contains(left, right));
+            assert!(graph.contains(right, left));
+            assert!(graph.neighbors(left).any(|tmp| tmp == right));
+        }
+        for tmp in graph.vertices() {
+            assert!(!graph.contains(*tmp, *tmp));
+        }
+    }
+}
+
+#[test]
+fn diamond_interference_matches_oracle() {
+    let left = gp(0);
+    let right = gp(1);
+    let procedure = code([
+        block([op(left, Role::Def), op(right, Role::Def)], [1, 2]),
+        block([op(left, Role::Use)], [3]),
+        block([op(right, Role::Use)], [3]),
+        block([], []),
+    ]);
+    assert_oracle(&procedure, Temperature::Cold);
+    let graph = build_interference(&procedure, Options::default()).unwrap();
+    assert!(graph.gp.contains(left, right));
+    assert!(graph.fp.vertices().is_empty());
+    assert_eq!(graph.fp.edge_count(), 0);
+    assert_eq!(graph.gp.bank(), Bank::Gp);
+}
+
+#[test]
+fn loop_carried_values_interfere() {
+    let carried = gp(0);
+    let other = gp(1);
+    let procedure = code([
+        block([op(carried, Role::Use), op(other, Role::Use)], [1]),
+        block([op(carried, Role::Def), op(other, Role::Def)], [0]),
+    ]);
+    assert_oracle(&procedure, Temperature::Cold);
+    let graph = build_interference(&procedure, Options::default()).unwrap();
+    assert!(graph.gp.contains(carried, other));
+}
+
+#[test]
+fn live_ins_interfere_without_a_local_def() {
+    let first = gp(3);
+    let second = gp(4);
+    let procedure = code([block([op(first, Role::Use), op(second, Role::Use)], [])]);
+    assert_oracle(&procedure, Temperature::Cold);
+    let graph = build_interference(&procedure, Options::default()).unwrap();
+    assert!(graph.gp.contains(first, second));
+    assert_eq!(graph.gp.edge_count(), 1);
+    assert_eq!(graph.gp.vertices(), &set(&[first, second]));
+}
+
+#[test]
+fn coalescable_move_spares_its_source() {
+    let src = gp(1);
+    let dst = gp(2);
+    let copied = code([block(
+        [
+            Inst::coalescable_move(src, dst),
+            op(src, Role::Use),
+            op(dst, Role::Use),
+        ],
+        [],
+    )]);
+    assert_oracle(&copied, Temperature::Cold);
+    assert!(
+        !build_interference(&copied, Options::default())
+            .unwrap()
+            .gp
+            .contains(src, dst)
+    );
+
+    let ordinary = code([block(
+        [
+            Inst::mentions([Mention::new(src, Role::Use), Mention::new(dst, Role::Def)]),
+            op(src, Role::Use),
+            op(dst, Role::Use),
+        ],
+        [],
+    )]);
+    assert_oracle(&ordinary, Temperature::Cold);
+    assert!(
+        build_interference(&ordinary, Options::default())
+            .unwrap()
+            .gp
+            .contains(src, dst)
+    );
+
+    let zero_extending = code([block(
+        [
+            Inst::coalescable_zmove(src, dst),
+            op(src, Role::Use),
+            op(dst, Role::Use),
+        ],
+        [],
+    )]);
+    assert_oracle(&zero_extending, Temperature::Cold);
+    assert!(
+        !build_interference(&zero_extending, Options::default())
+            .unwrap()
+            .gp
+            .contains(src, dst)
+    );
+
+    let redefined = code([block(
+        [
+            Inst::coalescable_move(src, dst),
+            op(src, Role::Def),
+            op(dst, Role::Use),
+        ],
+        [],
+    )]);
+    assert_oracle(&redefined, Temperature::Cold);
+    assert!(
+        build_interference(&redefined, Options::default())
+            .unwrap()
+            .gp
+            .contains(src, dst)
+    );
+
+    let useless = gp(7);
+    let same = code([block(
+        [
+            Inst::coalescable_move(useless, useless),
+            op(useless, Role::Use),
+        ],
+        [],
+    )]);
+    assert_oracle(&same, Temperature::Cold);
+    assert!(
+        !build_interference(&same, Options::default())
+            .unwrap()
+            .gp
+            .contains(useless, useless)
+    );
+}
+
+#[test]
+fn clobbers_and_scratch_interfere_with_live_values() {
+    let value = gp(0);
+    let reg = gp(1);
+    let late = code([block(
+        [
+            op(value, Role::Use),
+            Inst::pad().with_late_clobbers([reg]),
+            op(value, Role::Use),
+        ],
+        [],
+    )]);
+    assert_oracle(&late, Temperature::Cold);
+    assert!(
+        build_interference(&late, Options::default())
+            .unwrap()
+            .gp
+            .contains(value, reg)
+    );
+
+    let early = code([block(
+        [Inst::pad().with_early_clobbers([reg]), op(value, Role::Use)],
+        [],
+    )]);
+    assert_oracle(&early, Temperature::Cold);
+    assert!(
+        build_interference(&early, Options::default())
+            .unwrap()
+            .gp
+            .contains(value, reg)
+    );
+
+    let scratch = gp(2);
+    let scratched = code([block(
+        [
+            op(value, Role::Use),
+            op(scratch, Role::Scratch),
+            op(value, Role::Use),
+        ],
+        [],
+    )]);
+    assert_oracle(&scratched, Temperature::Cold);
+    assert!(
+        build_interference(&scratched, Options::default())
+            .unwrap()
+            .gp
+            .contains(value, scratch)
+    );
+
+    let other_bank = code([block(
+        [
+            op(value, Role::Use),
+            Inst::pad().with_late_clobbers([fp(0)]),
+            op(value, Role::Use),
+        ],
+        [],
+    )]);
+    assert_oracle(&other_bank, Temperature::Cold);
+    let split = build_interference(&other_bank, Options::default()).unwrap();
+    assert!(!split.gp.vertices().contains(&fp(0)));
+    assert!(split.fp.vertices().contains(&fp(0)));
+    assert_eq!(split.gp.edge_count(), 0);
+    assert_eq!(split.fp.edge_count(), 0);
+}
+
+#[test]
+fn late_use_and_early_def_share_a_boundary_until_padded() {
+    let used = gp(5);
+    let defined = gp(6);
+    let collapsed = code([block(
+        [op(used, Role::LateUse), op(defined, Role::EarlyDef)],
+        [],
+    )]);
+    assert_oracle(&collapsed, Temperature::Cold);
+    assert!(
+        build_interference(&collapsed, Options::default())
+            .unwrap()
+            .gp
+            .contains(used, defined)
+    );
+
+    let padded = code([block(
+        [
+            op(used, Role::LateUse),
+            Inst::pad(),
+            op(defined, Role::EarlyDef),
+        ],
+        [],
+    )]);
+    assert_oracle(&padded, Temperature::Cold);
+    assert!(
+        !build_interference(&padded, Options::default())
+            .unwrap()
+            .gp
+            .contains(used, defined)
+    );
+}
+
+#[test]
+fn banks_and_cold_uses_do_not_share_edges() {
+    let general = gp(0);
+    let float = fp(1);
+    let cold = gp(2);
+    let procedure = code([block(
+        [
+            op(general, Role::Use),
+            op(float, Role::Use),
+            op(cold, Role::ColdUse),
+        ],
+        [],
+    )]);
+    assert_oracle(&procedure, Temperature::Cold);
+    assert_oracle(&procedure, Temperature::Warm);
+    let cold_graph = build_interference(&procedure, Options::default()).unwrap();
+    assert!(cold_graph.gp.contains(general, cold));
+    assert!(!cold_graph.gp.contains(general, float));
+    assert!(!cold_graph.fp.contains(float, general));
+    assert_eq!(cold_graph.fp.edge_count(), 0);
+    let warm = build_interference(
+        &procedure,
+        Options {
+            minimum_temperature: Temperature::Warm,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(!warm.gp.contains(general, cold));
+    assert!(!warm.gp.vertices().contains(&cold));
+    let gp_only = build_interference(
+        &procedure,
+        Options {
+            bank: Some(Bank::Gp),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(gp_only.fp.vertices().is_empty());
+    assert!(gp_only.gp.contains(general, cold));
+}
+
+#[test]
+fn disconnected_blocks_keep_independent_edges() {
+    let left = gp(0);
+    let right = gp(1);
+    let alone = gp(2);
+    let procedure = code([
+        block([op(left, Role::Use), op(right, Role::Use)], []),
+        block([op(alone, Role::Def), op(alone, Role::Use)], []),
+    ]);
+    assert_oracle(&procedure, Temperature::Cold);
+    let graph = build_interference(&procedure, Options::default()).unwrap();
+    assert!(graph.gp.contains(left, right));
+    assert!(!graph.gp.contains(left, alone));
+    assert!(!graph.gp.contains(right, alone));
+}
+
+#[test]
+fn read_modify_write_interferes_with_a_neighbor() {
+    let acc = gp(0);
+    let other = gp(1);
+    let procedure = code([block(
+        [
+            op(other, Role::Use),
+            op(acc, Role::UseDef),
+            op(other, Role::Use),
+        ],
+        [],
+    )]);
+    assert_oracle(&procedure, Temperature::Cold);
+    assert!(
+        build_interference(&procedure, Options::default())
+            .unwrap()
+            .gp
+            .contains(acc, other)
+    );
+}
+
+#[test]
+fn sequential_ranges_do_not_interfere() {
+    let first = gp(0);
+    let second = gp(1);
+    let procedure = code([block(
+        [
+            op(first, Role::Def),
+            op(first, Role::Use),
+            op(second, Role::Def),
+            op(second, Role::Use),
+        ],
+        [],
+    )]);
+    assert_oracle(&procedure, Temperature::Cold);
+    let graph = build_interference(&procedure, Options::default()).unwrap();
+    assert!(!graph.gp.contains(first, second));
+    assert!(graph.gp.vertices().contains(&first));
+    assert!(graph.gp.vertices().contains(&second));
+    assert_eq!(graph.gp.edge_count(), 0);
+}
+
+#[test]
+fn vertex_and_edge_caps_are_enforced() {
+    let wide: Vec<Inst> = (0..=MAX_GRAPH_VERTICES as u32)
+        .map(|index| op(gp(index), Role::Def))
+        .collect();
+    let over = code([block(wide, [])]);
+    let err = build_interference(&over, Options::default()).unwrap_err();
+    assert!(matches!(
+        err,
+        InterferenceError::VertexLimit {
+            bank: Bank::Gp,
+            vertices
+        } if vertices == MAX_GRAPH_VERTICES + 1
+    ));
+    assert!(err.to_string().contains("400"));
+
+    // n(n-1)/2 first exceeds MAX_GRAPH_EDGES at n = 363.
+    let crowded: Vec<Inst> = (0..363).map(|index| op(gp(index), Role::Use)).collect();
+    let complete = code([block(crowded, [])]);
+    let err = build_interference(&complete, Options::default()).unwrap_err();
+    assert!(matches!(
+        err,
+        InterferenceError::EdgeLimit {
+            bank: Bank::Gp,
+            edges
+        } if edges == MAX_GRAPH_EDGES + 1
+    ));
+    assert!(err.to_string().contains("65536"));
+}
+
+#[test]
+fn malformed_moves_and_liveness_errors_surface() {
+    let bad_shape = Inst {
+        mentions: vec![
+            Mention::new(gp(0), Role::Use),
+            Mention::new(gp(1), Role::Use),
+        ],
+        early_clobbers: Vec::new(),
+        late_clobbers: Vec::new(),
+        coalescable_move: true,
+    };
+    let err = build_interference(&code([block([bad_shape], [])]), Options::default()).unwrap_err();
+    assert!(matches!(
+        err,
+        InterferenceError::CoalescableMove { block: 0, inst: 0 }
+    ));
+    assert!(err.to_string().contains("coalescable"));
+
+    let cross = code([block([Inst::coalescable_move(gp(0), fp(0))], [])]);
+    assert!(matches!(
+        build_interference(
+            &cross,
+            Options {
+                bank: Some(Bank::Gp),
+                ..Options::default()
+            }
+        ),
+        Err(InterferenceError::CoalescableMove { .. })
+    ));
+
+    let clobber = code([block(
+        [Inst::coalescable_move(gp(0), gp(1)).with_late_clobbers([gp(2)])],
+        [],
+    )]);
+    assert!(matches!(
+        build_interference(&clobber, Options::default()),
+        Err(InterferenceError::CoalescableMove { .. })
+    ));
+
+    let missing = code([block([], [1])]);
+    assert!(matches!(
+        build_interference(&missing, Options::default()),
+        Err(InterferenceError::Liveness(
+            Error::SuccessorOutOfRange { .. }
+        ))
+    ));
+
+    assert!(
+        build_interference(&Code::new([]), Options::default())
+            .unwrap()
+            .gp
+            .vertices()
+            .is_empty()
+    );
+}
