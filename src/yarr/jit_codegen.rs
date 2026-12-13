@@ -129,6 +129,12 @@ const MAX_FIRST_UNITS: usize = 16;
 /// Maximum total units in a prefix-shared literal alternation.
 const MAX_LITERAL_TRIE_UNITS: usize = 64;
 
+/// Maximum branches in a prefix-shared literal alternation.
+const MAX_LITERAL_ALTERNATIVES: usize = 16;
+
+/// Maximum exclusive and shared units in an intersecting first-unit dispatch.
+const MAX_INTERSECT_UNITS: usize = 32;
+
 /// The width of one subject unit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum UnitWidth {
@@ -310,9 +316,26 @@ pub(super) fn compile(program: &Program, width: UnitWidth) -> Option<Code> {
     })
 }
 
+/// Whether a node is a pure literal for the prefix-sharing path.
+fn is_literal_node(node: &Node) -> bool {
+    match node {
+        Node::Char(_) | Node::Empty => true,
+        Node::Group { index, body } if *index == 0 => is_literal_node(body),
+        Node::Concat(nodes) => nodes.iter().all(is_literal_node),
+        _ => false,
+    }
+}
+
 fn max_stack_depth(node: &Node) -> usize {
     match node {
-        Node::Alt(alternatives) => 1 + alternatives.iter().map(max_stack_depth).max().unwrap_or(0),
+        Node::Alt(alternatives) => {
+            let branch = 1 + alternatives.iter().map(max_stack_depth).max().unwrap_or(0);
+            if alternatives.iter().all(is_literal_node) {
+                branch.max(alternatives.len())
+            } else {
+                branch
+            }
+        }
         Node::Concat(nodes) => nodes.iter().map(max_stack_depth).sum(),
         Node::Repeat(repeat) => {
             let body = max_stack_depth(&repeat.body);
@@ -649,6 +672,42 @@ fn sets_disjoint(sets: &[Vec<u32>]) -> bool {
     true
 }
 
+struct IntersectingSets {
+    exclusive: Vec<Vec<u32>>,
+    shared: Vec<u32>,
+}
+
+/// Split overlapping first-unit sets into units owned by exactly one branch
+/// and units shared by two or more branches. Returns None when there is no
+/// exclusive unit or the plan would be too large.
+fn intersecting_sets(sets: &[Vec<u32>]) -> Option<IntersectingSets> {
+    let mut exclusive = vec![Vec::new(); sets.len()];
+    let mut shared = Vec::new();
+    for (index, set) in sets.iter().enumerate() {
+        for &unit in set {
+            let duplicated = sets
+                .iter()
+                .enumerate()
+                .any(|(other, candidate)| other != index && candidate.contains(&unit));
+            if duplicated {
+                if !shared.contains(&unit) {
+                    shared.push(unit);
+                }
+            } else {
+                exclusive[index].push(unit);
+            }
+        }
+    }
+    if shared.is_empty() || exclusive.iter().all(Vec::is_empty) {
+        return None;
+    }
+    let total = exclusive.iter().map(Vec::len).sum::<usize>() + shared.len();
+    if total > MAX_INTERSECT_UNITS {
+        return None;
+    }
+    Some(IntersectingSets { exclusive, shared })
+}
+
 fn literal_units(node: &Node, width: UnitWidth) -> Option<Vec<u16>> {
     match node {
         Node::Char(ch) => {
@@ -670,69 +729,42 @@ fn literal_units(node: &Node, width: UnitWidth) -> Option<Vec<u16>> {
     }
 }
 
-struct LiteralTrie {
-    children: Vec<(u16, LiteralTrie)>,
-    terminal: bool,
-}
-
-impl LiteralTrie {
-    fn new() -> Self {
-        Self {
-            children: Vec::new(),
-            terminal: false,
-        }
-    }
-
-    /// Insert one literal. Returns false when the set is not prefix-free,
-    /// which would need backtracking to choose between overlapping strings.
-    fn insert(&mut self, units: &[u16]) -> bool {
-        let mut node = self;
-        for &unit in units {
-            if node.terminal {
-                return false;
-            }
-            let index = match node.children.iter().position(|(value, _)| *value == unit) {
-                Some(index) => index,
-                None => {
-                    node.children.push((unit, LiteralTrie::new()));
-                    node.children.len() - 1
-                }
-            };
-            node = &mut node.children[index].1;
-        }
-        if node.terminal || !node.children.is_empty() {
-            return false;
-        }
-        node.terminal = true;
-        true
-    }
-
-    fn nodes(&self) -> usize {
-        1 + self
-            .children
-            .iter()
-            .map(|(_, child)| child.nodes())
-            .sum::<usize>()
-    }
-}
-
-fn literal_trie(alternatives: &[Node], width: UnitWidth) -> Option<LiteralTrie> {
-    let mut trie = LiteralTrie::new();
-    let mut total = 0usize;
-    for alternative in alternatives {
-        let units = literal_units(alternative, width)?;
-        if units.is_empty() {
-            return None;
-        }
-        total = total.checked_add(units.len())?;
-        if total > MAX_LITERAL_TRIE_UNITS || !trie.insert(&units) {
-            return None;
-        }
-    }
-    if trie.nodes() <= 1 {
+/// Collect pure literal branches in pattern order.
+fn literal_alternatives(alternatives: &[Node], width: UnitWidth) -> Option<Vec<(Vec<u16>, usize)>> {
+    if alternatives.len() > MAX_LITERAL_ALTERNATIVES {
         return None;
     }
-    Some(trie)
+    let mut result = Vec::with_capacity(alternatives.len());
+    let mut total = 0usize;
+    for (index, alternative) in alternatives.iter().enumerate() {
+        let units = literal_units(alternative, width)?;
+        total = total.checked_add(units.len())?;
+        if total > MAX_LITERAL_TRIE_UNITS {
+            return None;
+        }
+        result.push((units, index));
+    }
+    Some(result)
+}
+
+/// Longest common prefix of the remaining literal suffixes.
+fn common_prefix_len(alternatives: &[(Vec<u16>, usize)]) -> usize {
+    let Some((first, _)) = alternatives.first() else {
+        return 0;
+    };
+    let mut length = first.len();
+    for (units, _) in &alternatives[1..] {
+        length = length.min(units.len());
+        let mut index = 0;
+        while index < length && first[index] == units[index] {
+            index += 1;
+        }
+        length = index;
+        if length == 0 {
+            break;
+        }
+    }
+    length
 }
 
 fn max_width(node: &Node, cap: usize) -> Option<usize> {
@@ -1279,7 +1311,14 @@ impl Emitter {
         dot_all: bool,
         behind: bool,
     ) -> Option<()> {
-        let width = fixed_width(body, MAX_ASSERTION_WIDTH)?;
+        // Lookbehind needs one width to find its start. Lookahead may use
+        // variable-width alternatives as long as every branch is bounded.
+        let width = if behind {
+            fixed_width(body, MAX_ASSERTION_WIDTH)?
+        } else {
+            max_width(body, MAX_ASSERTION_WIDTH)?;
+            0
+        };
         let assert_fail = self.new_label();
         let after = self.new_label();
         self.emit_assertion_push(exhausted, stack_exhausted);
@@ -1669,7 +1708,7 @@ impl Emitter {
         if alternatives.is_empty() {
             return None;
         }
-        if alternatives.len() >= 2 && !alternatives.iter().any(nullable) {
+        let first_sets = if alternatives.len() >= 2 && !alternatives.iter().any(nullable) {
             let mut sets = Vec::with_capacity(alternatives.len());
             let mut deterministic = true;
             for alternative in alternatives {
@@ -1681,21 +1720,48 @@ impl Emitter {
                     }
                 }
             }
-            if deterministic && sets_disjoint(&sets) {
-                return self.emit_dispatch_alt(
-                    alternatives,
-                    &sets,
-                    fail,
-                    (exhausted, stack_exhausted),
-                    dot_all,
-                    guaranteed_remaining,
-                );
-            }
+            deterministic.then_some(sets)
+        } else {
+            None
+        };
+        if let Some(sets) = &first_sets
+            && sets_disjoint(sets)
+        {
+            return self.emit_dispatch_alt(
+                alternatives,
+                sets,
+                fail,
+                (exhausted, stack_exhausted),
+                dot_all,
+                guaranteed_remaining,
+            );
         }
         if !self.ignore_case
-            && let Some(trie) = literal_trie(alternatives, self.width)
+            && let Some(literals) = literal_alternatives(alternatives, self.width)
         {
-            return self.emit_literal_trie(&trie, fail, exhausted, guaranteed_remaining);
+            let after = self.new_label();
+            self.emit_literal_alternatives(
+                &literals,
+                fail,
+                exhausted,
+                stack_exhausted,
+                guaranteed_remaining,
+                after,
+            )?;
+            self.bind(after);
+            return Some(());
+        }
+        if let Some(sets) = &first_sets
+            && let Some(intersecting) = intersecting_sets(sets)
+        {
+            return self.emit_intersecting_dispatch(
+                alternatives,
+                &intersecting,
+                fail,
+                (exhausted, stack_exhausted),
+                dot_all,
+                guaranteed_remaining,
+            );
         }
         let after = self.new_label();
         for alternative in &alternatives[..alternatives.len() - 1] {
@@ -1724,58 +1790,117 @@ impl Emitter {
         Some(())
     }
 
-    fn emit_literal_trie(
+    /// Emit pure literal alternatives in pattern order. A shared prefix is
+    /// scanned once, then disjoint next units dispatch directly. When a
+    /// prefix-related branch is still possible, the ordered choice path keeps
+    /// the earlier successful prefix and backtracks to later branches only
+    /// when the continuation fails.
+    fn emit_literal_alternatives(
         &mut self,
-        trie: &LiteralTrie,
+        alternatives: &[(Vec<u16>, usize)],
         fail: usize,
         exhausted: usize,
-        guaranteed_remaining: usize,
-    ) -> Option<()> {
-        let after = self.new_label();
-        self.emit_literal_trie_node(trie, fail, exhausted, guaranteed_remaining, after)?;
-        self.bind(after);
-        Some(())
-    }
-
-    fn emit_literal_trie_node(
-        &mut self,
-        node: &LiteralTrie,
-        fail: usize,
-        exhausted: usize,
+        stack_exhausted: usize,
         guaranteed: usize,
         after: usize,
     ) -> Option<()> {
-        if node.terminal {
+        if alternatives.is_empty() {
+            self.branch(fail);
+            return Some(());
+        }
+        if alternatives.len() == 1 {
+            let (units, _) = &alternatives[0];
+            self.emit_literal_run(units, fail, exhausted, guaranteed >= units.len())?;
             self.branch(after);
             return Some(());
         }
-        if node.children.is_empty() {
-            return None;
-        }
-        if guaranteed == 0 {
-            self.bounds_check(fail);
-        }
-        self.charge(exhausted);
-        self.load_unit();
-        let labels: Vec<usize> = node.children.iter().map(|_| self.new_label()).collect();
-        for ((unit, _), label) in node.children.iter().zip(&labels) {
-            self.load_immediate32(6, *unit);
-            self.compare32(5, 6);
-            self.branch_cond(*label, Condition::Eq);
-        }
-        self.branch(fail);
-        for ((_, child), label) in node.children.iter().zip(labels) {
-            self.bind(label);
-            self.advance();
-            self.atoms += 1;
-            self.emit_literal_trie_node(
-                child,
+
+        let prefix_len = common_prefix_len(alternatives);
+        if prefix_len > 0 {
+            let prefix = alternatives[0].0[..prefix_len].to_vec();
+            self.emit_literal_run(&prefix, fail, exhausted, guaranteed >= prefix_len)?;
+            let stripped: Vec<(Vec<u16>, usize)> = alternatives
+                .iter()
+                .map(|(units, index)| (units[prefix_len..].to_vec(), *index))
+                .collect();
+            return self.emit_literal_alternatives(
+                &stripped,
                 fail,
                 exhausted,
-                guaranteed.saturating_sub(1),
+                stack_exhausted,
+                guaranteed.saturating_sub(prefix_len),
                 after,
-            )?;
+            );
         }
+
+        // Group by the next unit and dispatch when every group is
+        // contiguous in pattern order. Non-contiguous groups would reorder
+        // alternatives, so they keep the ordered choice path.
+        if alternatives.iter().all(|(units, _)| !units.is_empty()) {
+            type PrefixGroup = (u16, Vec<(Vec<u16>, usize)>);
+            let mut groups: Vec<PrefixGroup> = Vec::new();
+            let mut closed: Vec<u16> = Vec::new();
+            let mut current = None;
+            let mut consecutive = true;
+            for (units, index) in alternatives {
+                let unit = units[0];
+                if Some(unit) != current {
+                    if closed.contains(&unit) {
+                        consecutive = false;
+                        break;
+                    }
+                    if let Some(previous) = current {
+                        closed.push(previous);
+                    }
+                    current = Some(unit);
+                    groups.push((unit, Vec::new()));
+                }
+                groups
+                    .last_mut()
+                    .expect("group exists")
+                    .1
+                    .push((units[1..].to_vec(), *index));
+            }
+            if consecutive && groups.len() > 1 {
+                if guaranteed == 0 {
+                    self.bounds_check(fail);
+                }
+                self.charge(exhausted);
+                self.load_unit();
+                let labels: Vec<usize> = (0..groups.len()).map(|_| self.new_label()).collect();
+                for ((unit, _), label) in groups.iter().zip(&labels) {
+                    self.load_immediate32(6, *unit);
+                    self.compare32(5, 6);
+                    self.branch_cond(*label, Condition::Eq);
+                }
+                self.branch(fail);
+                for ((_, group), label) in groups.iter().zip(labels) {
+                    self.bind(label);
+                    self.advance();
+                    self.atoms += 1;
+                    self.emit_literal_alternatives(
+                        group,
+                        fail,
+                        exhausted,
+                        stack_exhausted,
+                        guaranteed.saturating_sub(1),
+                        after,
+                    )?;
+                }
+                return Some(());
+            }
+        }
+
+        for (units, _) in &alternatives[..alternatives.len() - 1] {
+            let next = self.new_label();
+            self.emit_choice_push(next, exhausted, stack_exhausted);
+            self.emit_literal_run(units, fail, exhausted, guaranteed >= units.len())?;
+            self.branch(after);
+            self.bind(next);
+        }
+        let (units, _) = alternatives.last()?;
+        self.emit_literal_run(units, fail, exhausted, guaranteed >= units.len())?;
+        self.branch(after);
         Some(())
     }
 
@@ -1814,6 +1939,81 @@ impl Emitter {
             )?;
             self.branch(after);
         }
+        self.bind(after);
+        Some(())
+    }
+
+    /// Dispatch units that belong to exactly one branch, and keep the
+    /// ordered choice path for units shared by several branches.
+    fn emit_intersecting_dispatch(
+        &mut self,
+        alternatives: &[Node],
+        sets: &IntersectingSets,
+        fail: usize,
+        (exhausted, stack_exhausted): (usize, usize),
+        dot_all: bool,
+        guaranteed_remaining: usize,
+    ) -> Option<()> {
+        let after = self.new_label();
+        let labels: Vec<usize> = (0..alternatives.len()).map(|_| self.new_label()).collect();
+        let shared = self.new_label();
+        if guaranteed_remaining == 0 {
+            self.bounds_check(fail);
+        }
+        self.charge(exhausted);
+        self.load_unit();
+        for (index, exclusive) in sets.exclusive.iter().enumerate() {
+            for &unit in exclusive {
+                self.load_immediate32(6, unit as u16);
+                self.compare32(5, 6);
+                self.branch_cond(labels[index], Condition::Eq);
+            }
+        }
+        for &unit in &sets.shared {
+            self.load_immediate32(6, unit as u16);
+            self.compare32(5, 6);
+            self.branch_cond(shared, Condition::Eq);
+        }
+        self.branch(fail);
+        for (index, alternative) in alternatives.iter().enumerate() {
+            if sets.exclusive[index].is_empty() {
+                continue;
+            }
+            self.bind(labels[index]);
+            self.emit_node(
+                alternative,
+                fail,
+                exhausted,
+                stack_exhausted,
+                dot_all,
+                guaranteed_remaining,
+            )?;
+            self.branch(after);
+        }
+        self.bind(shared);
+        for alternative in &alternatives[..alternatives.len() - 1] {
+            let next = self.new_label();
+            self.emit_choice_push(next, exhausted, stack_exhausted);
+            self.emit_node(
+                alternative,
+                fail,
+                exhausted,
+                stack_exhausted,
+                dot_all,
+                guaranteed_remaining,
+            )?;
+            self.branch(after);
+            self.bind(next);
+        }
+        self.emit_node(
+            alternatives.last()?,
+            fail,
+            exhausted,
+            stack_exhausted,
+            dot_all,
+            guaranteed_remaining,
+        )?;
+        self.branch(after);
         self.bind(after);
         Some(())
     }
@@ -2598,6 +2798,13 @@ mod tests {
             ("(?=(ab)|(ac))ac", ""),
             ("(?=^|$)a", ""),
             ("(?=ab|ac)ac", "i"),
+            ("(?=a|ab)a", ""),
+            ("(?=ab|a)a", ""),
+            ("(?=a|bc)a", ""),
+            ("(?=(a)|(ab))a", ""),
+            ("(?!a|ab)b", ""),
+            ("(?=a|)b", ""),
+            ("(?=ab|a)a", "i"),
         ] {
             assert!(
                 compile_code_flags(pattern, flags, UnitWidth::Utf16).is_some(),
@@ -2605,8 +2812,8 @@ mod tests {
             );
         }
         for pattern in [
-            "(?=a|bc)d",
-            "(?=a|)b",
+            "(?<=a|bc)d",
+            "(?<=a|)b",
             "(?=a*)b",
             "(?<=a*)b",
             "(?=(?=a)a)a",
@@ -2700,7 +2907,7 @@ mod tests {
     fn refuses_unsupported_patterns() {
         for pattern in [
             "a{17}",
-            "(?=a|bc)d",
+            "(?<=a|bc)d",
             "(?=a*)b",
             "(?<=a*)b",
             "(?=(?=a)a)a",
@@ -2895,11 +3102,23 @@ mod tests {
             ("(?<=a|b)c", "", UnitWidth::Utf16),
             ("(?=(a)|(b))c", "", UnitWidth::Utf16),
             ("(?=ab|ac)ac", "", UnitWidth::Utf16),
+            ("(?=a|ab)a", "", UnitWidth::Utf16),
+            ("(?=ab|a)a", "", UnitWidth::Utf16),
+            ("(?=a|bc)a", "", UnitWidth::Utf16),
+            ("(?=(a)|(ab))a", "", UnitWidth::Utf16),
+            ("(?!a|ab)b", "", UnitWidth::Utf16),
+            ("(?=a|)b", "", UnitWidth::Utf16),
             ("(?<=ab|ac)e", "", UnitWidth::Utf16),
             ("(?=(ab)|(ac))ac", "", UnitWidth::Utf16),
             ("(?=^|$)a", "", UnitWidth::Utf16),
             ("aa|aab|aac", "", UnitWidth::Utf16),
+            ("a|ab", "", UnitWidth::Utf16),
+            ("ab|a", "", UnitWidth::Utf16),
+            ("(?:a|ab|abc)d", "", UnitWidth::Utf16),
+            ("(?:abc|ab|a)d", "", UnitWidth::Utf16),
             ("(a)|(ab)", "", UnitWidth::Utf16),
+            ("[a-c]x|[b-d]y", "", UnitWidth::Utf16),
+            ("([a-c]x)|([b-d]y)", "", UnitWidth::Utf16),
             ("cat|car|can", "", UnitWidth::Utf16),
             ("cat|car|can", "", UnitWidth::Latin1),
             ("\\babc\\b", "", UnitWidth::Utf16),

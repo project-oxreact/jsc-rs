@@ -1012,6 +1012,136 @@ mod tests {
     }
 
     #[test]
+    fn intersecting_class_surrogates_execute() {
+        let pattern = r"[\uD800-\uD802]x|[\uD801-\uD803]y";
+        let input = [0xD800u16, 0x0078];
+        assert_eq!(utf16(pattern, &input, 0, 100).outcome, Outcome::Match(2));
+        let input = [0xD803u16, 0x0079];
+        assert_eq!(utf16(pattern, &input, 0, 100).outcome, Outcome::Match(2));
+        let input = [0xD801u16, 0x0079];
+        assert_eq!(utf16(pattern, &input, 0, 100).outcome, Outcome::Match(2));
+        let input = [0xD800u16, 0x0079];
+        assert_eq!(utf16(pattern, &input, 0, 100).outcome, Outcome::NoMatch);
+    }
+
+    #[test]
+    fn zero_width_repetitions_terminate() {
+        for (pattern, input, expected) in [
+            ("(?:){2,3}a", "a", Outcome::Match(1)),
+            ("(?:a?){2,3}b", "b", Outcome::Match(1)),
+            ("(?:a?){2,3}b", "aab", Outcome::Match(3)),
+            ("(?:a*){2,3}b", "b", Outcome::Match(1)),
+            ("(?:a*){2,3}b", "aaab", Outcome::Match(4)),
+            ("(?:){2,3}a", "", Outcome::NoMatch),
+        ] {
+            assert_eq!(
+                utf16(pattern, &units(input), 0, 100).outcome,
+                expected,
+                "{pattern} {input}"
+            );
+        }
+        assert_eq!(
+            utf16("(?:a?){16}", &units("a"), 0, 4).outcome,
+            Outcome::Exhausted
+        );
+    }
+
+    #[test]
+    fn intersecting_class_dispatch_executes() {
+        for (input, expected) in [
+            ("ax", Outcome::Match(2)),
+            ("bx", Outcome::Match(2)),
+            ("cx", Outcome::Match(2)),
+            ("dx", Outcome::NoMatch),
+            ("ay", Outcome::NoMatch),
+            ("by", Outcome::Match(2)),
+            ("cy", Outcome::Match(2)),
+            ("dy", Outcome::Match(2)),
+            ("cz", Outcome::NoMatch),
+        ] {
+            assert_eq!(
+                utf16("[a-c]x|[b-d]y", &units(input), 0, 100).outcome,
+                expected,
+                "{input}"
+            );
+        }
+
+        let result = utf16("([a-c]x)|([b-d]y)", &units("by"), 0, 100);
+        assert_eq!(result.outcome, Outcome::Match(2));
+        assert_eq!(result.captures, vec![Some((0, 2)), None, Some((0, 2))]);
+    }
+
+    #[test]
+    fn ordered_literal_prefixes_execute() {
+        assert_eq!(
+            utf16("a|ab", &units("ab"), 0, 100).outcome,
+            Outcome::Match(1)
+        );
+        assert_eq!(
+            utf16("ab|a", &units("ac"), 0, 100).outcome,
+            Outcome::Match(1)
+        );
+        assert_eq!(
+            utf16("(?:a|ab)c", &units("abc"), 0, 100).outcome,
+            Outcome::Match(3)
+        );
+        assert_eq!(
+            utf16("(?:ab|a)c", &units("ac"), 0, 100).outcome,
+            Outcome::Match(2)
+        );
+        assert_eq!(
+            utf16("(?:ab|a)bc", &units("abc"), 0, 100).outcome,
+            Outcome::Match(3)
+        );
+        assert_eq!(
+            utf16("(?:a|ab|abc)d", &units("abcd"), 0, 100).outcome,
+            Outcome::Match(4)
+        );
+        assert_eq!(
+            utf16("(?:abc|ab|a)d", &units("ad"), 0, 100).outcome,
+            Outcome::Match(2)
+        );
+        assert_eq!(
+            utf16("(?:a|aa|aaa)b", &units("aaab"), 0, 100).outcome,
+            Outcome::Match(4)
+        );
+
+        let result = utf16("(a|ab)c", &units("abc"), 0, 100);
+        assert_eq!(result.outcome, Outcome::Match(3));
+        assert_eq!(result.captures, vec![Some((0, 3)), Some((0, 2))]);
+
+        let result = utf16("(ab|a)c", &units("ac"), 0, 100);
+        assert_eq!(result.outcome, Outcome::Match(2));
+        assert_eq!(result.captures, vec![Some((0, 2)), Some((0, 1))]);
+    }
+
+    #[test]
+    fn ordered_prefix_surrogates_execute() {
+        let pattern = [0xD800u16, 0x0061, 0x007C, 0xD800, 0x0062];
+        let regex = Regex::new_utf16(&pattern, Flags::default()).unwrap();
+        let code = jit_codegen::compile(&regex.program, UnitWidth::Utf16).expect("supported");
+        for (input, expected) in [
+            ([0xD800u16, 0x0062], Outcome::Match(2)),
+            ([0xD800, 0x0061], Outcome::Match(2)),
+            ([0xD800, 0x0063], Outcome::NoMatch),
+        ] {
+            let execution = execute_with_options(
+                code.bytes(),
+                Options {
+                    width: UnitWidth::Utf16,
+                    group_count: code.group_count(),
+                    stack_capacity: DEFAULT_STACK_CAPACITY,
+                },
+                Subject::Utf16(&input),
+                0,
+                100,
+            )
+            .unwrap();
+            assert_eq!(execution.outcome, expected);
+        }
+    }
+
+    #[test]
     fn literal_trie_executes() {
         for input in ["cat", "car", "can"] {
             assert_eq!(
@@ -1208,6 +1338,19 @@ mod tests {
             ("(?!ab|ac)ac", "ac", 0, Outcome::NoMatch),
             ("(?=^|$)a", "a", 0, Outcome::Match(1)),
             ("(?=^|$)a", "ba", 1, Outcome::NoMatch),
+            ("(?=a|ab)a", "a", 0, Outcome::Match(1)),
+            ("(?=a|ab)a", "ab", 0, Outcome::Match(1)),
+            ("(?=ab|a)a", "ab", 0, Outcome::Match(1)),
+            ("(?=a|bc)a", "a", 0, Outcome::Match(1)),
+            ("(?=a|bc)a", "bc", 0, Outcome::NoMatch),
+            ("(?!a|ab)b", "b", 0, Outcome::Match(1)),
+            ("(?!a|ab)b", "ab", 0, Outcome::NoMatch),
+            ("(?!a|ab)b", "ac", 0, Outcome::NoMatch),
+            ("(?!ab|a)c", "c", 0, Outcome::Match(1)),
+            ("(?!ab|a)c", "ac", 0, Outcome::NoMatch),
+            ("(?=a|)b", "b", 0, Outcome::Match(1)),
+            ("(?=a|)b", "ab", 0, Outcome::NoMatch),
+            ("(?=a|)b", "ab", 1, Outcome::Match(2)),
         ] {
             let result = utf16(pattern, &units(input), start, 100);
             assert_eq!(result.outcome, expected, "{pattern} {input} {start}");
@@ -1236,6 +1379,46 @@ mod tests {
         let result = utf16("(?=(ab)|(ac))ad", &units("ad"), 0, 100);
         assert_eq!(result.outcome, Outcome::NoMatch);
         assert!(result.captures.iter().all(Option::is_none));
+
+        let result = utf16("(?=(a)|(ab))a", &units("ab"), 0, 100);
+        assert_eq!(result.outcome, Outcome::Match(1));
+        assert_eq!(result.captures, vec![Some((0, 1)), Some((0, 1)), None]);
+
+        let result = utf16("(?=(ab)|(a))a", &units("ab"), 0, 100);
+        assert_eq!(result.outcome, Outcome::Match(1));
+        assert_eq!(result.captures, vec![Some((0, 1)), Some((0, 2)), None]);
+
+        let result = utf16("(?=(ab)|(a))a", &units("ac"), 0, 100);
+        assert_eq!(result.outcome, Outcome::Match(1));
+        assert_eq!(result.captures, vec![Some((0, 1)), None, Some((0, 1))]);
+    }
+
+    #[test]
+    fn variable_width_assertion_surrogates_execute() {
+        let pattern = [
+            0x0028, 0x003F, 0x003D, 0xD800, 0x0061, 0x007C, 0xD800, 0x0062, 0x0029, 0xD800, 0x0062,
+        ];
+        let regex = Regex::new_utf16(&pattern, Flags::default()).unwrap();
+        let code = jit_codegen::compile(&regex.program, UnitWidth::Utf16).expect("supported");
+        for (input, expected) in [
+            ([0xD800u16, 0x0062], Outcome::Match(2)),
+            ([0xD800, 0x0061], Outcome::NoMatch),
+            ([0xD800, 0x0063], Outcome::NoMatch),
+        ] {
+            let execution = execute_with_options(
+                code.bytes(),
+                Options {
+                    width: UnitWidth::Utf16,
+                    group_count: code.group_count(),
+                    stack_capacity: DEFAULT_STACK_CAPACITY,
+                },
+                Subject::Utf16(&input),
+                0,
+                100,
+            )
+            .unwrap();
+            assert_eq!(execution.outcome, expected);
+        }
     }
 
     #[test]
@@ -1577,14 +1760,14 @@ mod tests {
         // `ab|a` is prefix-overlapping, so the literal trie declines it and
         // the first alternative must backtrack to the second.
         let input = units("ac");
-        for budget in 1..=4 {
+        for budget in 1..=3 {
             assert_eq!(
                 utf16("ab|a", &input, 0, budget).outcome,
                 Outcome::Exhausted,
                 "budget {budget}"
             );
         }
-        assert_eq!(utf16("ab|a", &input, 0, 5).outcome, Outcome::Match(1));
+        assert_eq!(utf16("ab|a", &input, 0, 4).outcome, Outcome::Match(1));
     }
 
     #[test]
