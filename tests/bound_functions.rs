@@ -200,6 +200,10 @@ fn live_indirect() {
 }
 const NATIVE: &[(&str, &str)] = &[
     (
+        r#"function F(){} let a=Reflect.construct(ArrayBuffer.bind(null,4),[],F); print(Object.getPrototypeOf(a)===F.prototype, Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,"byteLength").get.call(a))"#,
+        "true 4",
+    ),
+    (
         "function f(x,y){return x+y}let apply=Function.prototype.apply.bind(f);let a=[1,2];Object.defineProperty(a,0,{get(){a[1]=7;return 3}});print(apply(null,a));",
         "10",
     ),
@@ -248,14 +252,6 @@ fn live_native_targets() {
 
 #[test]
 fn shares_limits() {
-    assert!(matches!(
-        script("function F(){}Reflect.construct(ArrayBuffer.bind(null,4),[],F)")
-            .execute_value(2000),
-        Err(jsc_rs::interpreter::Error::Unsupported {
-            opcode: "Reflect.construct native constructor",
-            ..
-        })
-    ));
     assert!(matches!(
         script("Object.keys.bind(null,new Uint8Array(128))()").execute_value(200),
         Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
