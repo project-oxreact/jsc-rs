@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: BSD-3-Clause
+use jsc_rs::compiler::{self, compile};
+use std::{env, path::PathBuf, process::Command};
+
+fn native(source: &str) -> String {
+    let native = env::var_os("NATIVE_JSC").expect("set NATIVE_JSC to the bounded native wrapper");
+    let release = PathBuf::from(env::var_os("WEBKIT_RELEASE").expect("set WEBKIT_RELEASE"));
+    let result = Command::new(native)
+        .env("LD_LIBRARY_PATH", release.join("lib"))
+        .args(["-e", source])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{source}\n{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout)
+        .unwrap()
+        .trim_end()
+        .to_owned()
+}
+
+fn script(source: &str) -> compiler::Script {
+    compile(&source.encode_utf16().collect::<Vec<_>>())
+        .unwrap_or_else(|e| panic!("{source}\n{e:?}"))
+}
+
+fn output(source: &str) -> String {
+    let mut lines = vec![];
+    script(source)
+        .execute_value_with_output(200_000, |args| {
+            lines.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .unwrap_or_else(|e| panic!("{source}\n{e:?}"));
+    lines.join("\n")
+}
+
+fn check(cases: &[(&str, &str)], live: bool) {
+    for &(source, expected) in cases {
+        if live {
+            assert_eq!(native(source), expected, "{source}");
+        }
+        assert_eq!(output(source), expected, "{source}");
+    }
+}
+
+const PROTOCOL: &[(&str, &str)] = &[
+    (
+        "let n=0;let it={get next(){print('get next');return function(){print('next',this===it,arguments.length);n++;return {get done(){print('done');return n>2},get value(){print('value');return n}}}},get return(){print('bad')}};
+         let src={get [Symbol.iterator](){print('method');src=null;return function(){print('open',this===orig,arguments.length);return it}}};let orig=src;
+         for(let x of src){print(x);Object.defineProperty(it,'next',{value:0,configurable:true});continue}",
+        "method\nopen true 0\nget next\nnext true 0\ndone\nvalue\n1\nnext true 0\ndone\nvalue\n2\nnext true 0\ndone",
+    ),
+    (
+        "let n=0;let it={next(){n++;return {done:n>3,get value(){print('v',n);return n}}},return(){print('close',this===it,arguments.length);return {}}};let src={[Symbol.iterator](){n=0;return it}};
+         let [,b]=src;print(b);let []=src;let [a,...rest]=src;print(a,rest.join());print([...src].join())",
+        "v 1\nv 2\nclose true 0\n2\nclose true 0\nv 1\nv 2\nv 3\n1 2,3\nv 1\nv 2\nv 3\n1,2,3",
+    ),
+    (
+        "function probe(kind){let it={[Symbol.iterator](){return this},next(){return {value:7}},get return(){print('get',kind);if(kind===1)throw 'getter';return function(){if(kind===2)throw 'call';return 4}}};try{for(let x of it){if(kind===1||kind===2)throw 'body';if(kind===3)return x;break}}catch(e){print(e.name||e)}}
+         probe(1);probe(2);probe(3);probe(4)",
+        "get 1\nbody\nget 2\nbody\nget 3\nTypeError\nget 4\nTypeError",
+    ),
+    (
+        "function test(it){let src={[Symbol.iterator](){return it}};try{print([...src].length)}catch(e){print(e.name||e)}}
+         test(1);test({});test({next(){return 1}});test({next(){return {get done(){throw 'done'}}},return(){print('bad')}});test({next(){return {get value(){throw 'value'}}},return(){print('bad')}})",
+        "TypeError\nTypeError\nTypeError\ndone\nvalue",
+    ),
+    (
+        "let it={[Symbol.iterator](){return this},next(){return {}},return(){print('close');throw 'cleanup'}};function fail(){throw 'default'}
+         try{let [x=fail()]=it}catch(e){print(e)}
+         try{for(let x of it){break}}catch(e){print(e)}",
+        "close\ndefault\nclose\ncleanup",
+    ),
+    (
+        "function run(src){src[Symbol.iterator]=function(){return [6].values()};print([...src].join())}
+         run([1]);run(new Set([2]));run(new Map([[1,2]]));run(new Uint8Array(2));run((function*(){yield 5})());String.prototype[Symbol.iterator]=function(){return [9].values()};print([...'ab'].join())",
+        "6\n6\n6\n6\n6\n9",
+    ),
+    (
+        "let p=Object.getPrototypeOf([].values());let old=p.next;let n=0;p.next=function(){n++;return old.call(this)};for(let x of [2,3]){p.next=null;p.return=function(){print('close');return {}};if(x===3)break}print(n)",
+        "close\n2",
+    ),
+];
+
+#[test]
+fn script_iterators_protocol() {
+    check(PROTOCOL, false)
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_protocol() {
+    check(PROTOCOL, true)
+}
+
+const ACCESSORS: &[(&str, &str)] = &[
+    (
+        "let a=[0,2,3],it=a.entries();Object.defineProperty(a,0,{get(){print('nested',it.next().value[1]);return 8}});let result=[...it];print(result[0].join(),result[1].join(),it.next().done)",
+        "nested 2\n0,8 2,3 true",
+    ),
+    (
+        "let n=0;Object.defineProperty(String.prototype,Symbol.iterator,{get(){'use strict';print(this==='hi',++n);return function(){'use strict';print(this==='hi');return [3].values()}}});print([...'hi'].join())",
+        "true 1\ntrue\n3",
+    ),
+    (
+        "let source=new Uint8Array([8,9]);let p=Object.getPrototypeOf([].values());let old=p.next;Object.defineProperty(p,'next',{get(){print('next');return old}});p.return=function(){print('return');return {}};for(let x of source){print(x);break}",
+        "next\n8\nreturn",
+    ),
+    (
+        "let n=0;let it={next(){return {done:++n>1,value:7}},return(){print('closed');return {}}};let src=new Proxy({},{get(t,k,r){print(k===Symbol.iterator);return function(){return it}}});let [v]=src;print(v)",
+        "true\nclosed\n7",
+    ),
+];
+
+#[test]
+fn script_iterators_accessors() {
+    check(ACCESSORS, false)
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_accessors() {
+    check(ACCESSORS, true)
+}
+
+const LIFETIME: &[(&str, &str)] = &[
+    (
+        "function make(){let held={id:27};let n=0;let it={get next(){return function(){fullGC();n++;return {done:n>3,value:held}}},return(){gc();print(this.self===this,held.id);return {}}};it.self=it;return {[Symbol.iterator](){return it}}}
+         for(let x of make()){gc();print(x.id);break}",
+        "27\ntrue 27",
+    ),
+    (
+        "function* g(){let n=0;let it={[Symbol.iterator](){return this},next(){return {done:++n>2,value:{x:n}}},return(){fullGC();print('return',n);return {}}};for(let v of it){try{yield ()=>v.x}finally{gc();print('finally',v.x)}}}let a=g();let f=a.next().value;fullGC();a.return();print(f())",
+        "finally 1\nreturn 1\n1",
+    ),
+];
+
+#[test]
+fn script_iterators_lifetime() {
+    check(LIFETIME, false)
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_lifetime() {
+    check(LIFETIME, true)
+}
+
+const BUDGET_CASES: &[&str] = &[
+    "let it={n:0,[Symbol.iterator](){return this},next(){return {done:++this.n>12,value:this.n}}};for(let x of it)print(x);17",
+    "let n=0;let src={[Symbol.iterator](){return {next(){if(n<12)print(n);return {done:++n>12}}}}};[...src];17",
+];
+#[test]
+fn next_and_consumer_share_instruction_limits() {
+    for source in BUDGET_CASES {
+        let code = script(source);
+        let mut observed = 0;
+        let result = code.execute_value_with_output(200, |_| observed += 1);
+        assert!(
+            matches!(result, Err(jsc_rs::interpreter::Error::BudgetExceeded(_))),
+            "{source} {result:?}"
+        );
+        assert!((1..12).contains(&observed), "{observed}");
+        let mut full = 0;
+        assert_eq!(
+            code.execute_value_with_output(10000, |_| full += 1)
+                .unwrap()
+                .to_number(),
+            17.
+        );
+        assert_eq!(full, 12);
+    }
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn opt_in_baseline_preserves_suspensions_and_limits() {
+    use jsc_rs::baseline::execute_script_with_baseline_and_output;
+    for &(source, expected) in PROTOCOL.iter().chain(ACCESSORS).chain(LIFETIME) {
+        let mut lines = Vec::new();
+        execute_script_with_baseline_and_output(&script(source), 200_000, |args| {
+            lines.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .unwrap_or_else(|e| panic!("{source}\n{e:?}"));
+        assert_eq!(lines.join("\n"), expected, "{source}");
+    }
+    for source in BUDGET_CASES {
+        let mut observed = 0;
+        let result =
+            execute_script_with_baseline_and_output(&script(source), 200, |_| observed += 1);
+        assert!(matches!(
+            result,
+            Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+        ));
+        assert!((1..12).contains(&observed), "{observed}");
+    }
+}

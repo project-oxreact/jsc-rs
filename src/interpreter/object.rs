@@ -803,11 +803,7 @@ impl R {
         {
             let realm = &symbol.0.realm;
             let prototype = realm.primitive_prototype(self)?;
-            let value = realm
-                .space
-                .get(prototype, &key, prototype)
-                .map_err(|_| Error::Heap)?;
-            return realm.load(value);
+            return realm.super_property(&realm.load(prototype)?, self.clone(), property);
         }
         match self {
             R::Object(o) => match key.as_string() {

@@ -3,12 +3,9 @@
 // Source/JavaScriptCore/builtins/IteratorHelpers.js (performIteration).
 // See ../WEBKIT-LICENSES.
 //! Intrinsic iteration over the VM's own heap and immutable UTF-16 strings.
-//! No user callbacks or iterator close hooks. A source is iterated
-//! intrinsically only while its `Symbol.iterator` still resolves to the
-//! built-in function for its kind. A replacement that is a function would need
-//! a script call and is refused as unsupported. A replacement that is not
-//! callable, or a deleted method, makes the source not iterable, as it does
-//! natively.
+//! Bytecode handles observable method lookup and close. A cached intrinsic
+//! next on a matching iterator can advance the original heap cursor directly.
+//! Host-only consumers must reject methods they cannot invoke.
 
 use super::{
     CollectionFunction, CollectionKind, Error, IteratorMethod, ObjectRef, PropertyKey, R, Realm,
@@ -138,7 +135,47 @@ impl Realm {
 }
 
 impl super::Runtime<'_> {
-    // The async-from-sync adapter can call a replacement in bytecode.
+    // A missing mode means call the cached next method. A boolean mode
+    // steps the real heap cursor directly, wrapping an indexed read in an
+    // entry pair only after any suspended getter has returned.
+    pub(crate) fn iterator_cursor_mode(&self, iterator: &R, next: &R) -> Result<R, Error> {
+        use crate::objects::IterationKind;
+        let absent = Word::UNDEFINED.into();
+        let (R::Object(it), R::Object(f)) = (iterator, next) else {
+            return Ok(absent);
+        };
+        let space = &self.realm.space;
+        let entries = match f.collection_function() {
+            Some((_, CollectionFunction::ArrayNext)) => {
+                let Some((mode, target, _)) = space
+                    .array_iterator_state(it.identity())
+                    .map_err(|_| Error::Heap)?
+                else {
+                    return Ok(absent);
+                };
+                mode == IterationKind::Entries
+                    && target
+                        .map(|id| space.array_length(id))
+                        .transpose()
+                        .map_err(|_| Error::Heap)?
+                        .flatten()
+                        .is_some()
+            }
+            Some((kind, CollectionFunction::Iterator(IteratorMethod::Next))) => {
+                let cursor = space
+                    .collection_iterator(it.identity())
+                    .map_err(|_| Error::Heap)?;
+                if !matches!(cursor,Some((actual,_)) if actual==kind) {
+                    return Ok(absent);
+                }
+                false
+            }
+            _ => return Ok(absent),
+        };
+        Ok(Word::from_bool(entries).into())
+    }
+
+    // Both synchronous bytecode and the async-from-sync adapter can call replacements.
     // Inspect descriptors without invoking any getters here: the script
     // path must observe exactly one Get of Symbol.iterator.
     pub(crate) fn needs_iterator_cursor(&self, source: &R) -> Result<bool, Error> {

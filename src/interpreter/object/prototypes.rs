@@ -960,7 +960,7 @@ impl Realm {
         {
             return object.proxy_get(property.key()?);
         }
-        if matches!(base, R::Object(_) | R::Symbol(_)) {
+        if matches!(base, R::Object(_) | R::Symbol(_)) || matches!(property, R::Symbol(_)) {
             return base.get(property);
         }
         let own = base.get(property)?;

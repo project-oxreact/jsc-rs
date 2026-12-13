@@ -151,7 +151,9 @@ impl Compiler<'_> {
             let ready = self.out.new_label();
             self.out
                 .branch(opcode("op_jtrue"), &[Register(iter.done)], exhausted)?;
-            self.iterator_step(&iter, element.is_some())?;
+            // Pinned JSC emits IteratorNext, including the value read,
+            // for both an elision and an element.
+            self.iterator_next(&iter)?;
             self.out
                 .branch(opcode("op_jfalse"), &[Register(iter.done)], ready)?;
             self.out.bind(exhausted)?;

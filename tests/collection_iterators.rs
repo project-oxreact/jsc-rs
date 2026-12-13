@@ -174,9 +174,12 @@ fn shadowed_names_are_not_the_builtins() {
 #[test]
 fn unsupported_forms_are_rejected_not_faked() {
     for source in [
-        // Overridden next, a replaced iterator method and iterator helpers.
-        "let it=new Set([1]).values();it.next=()=>({done:true});[...it]",
-        "let s=new Set([1]);s[Symbol.iterator]=()=>[][Symbol.iterator]();[...s]",
+        "let it=new Set([1]).values();it.next=()=>({done:true});[...it].length",
+        "let s=new Set([1]);s[Symbol.iterator]=()=>[][Symbol.iterator]();[...s].length",
+    ] {
+        assert_eq!(eval(source).unwrap().to_number(), 0., "{source}");
+    }
+    for source in [
         "new Set([1]).values().map(1)",
         "new Set([1]).values().toArray()",
         // A map function needs a function value.

@@ -395,24 +395,33 @@ fn unsupported_spreads() {
             "{source}"
         );
     }
-    for source in [
-        "function C(){} new C(...{[Symbol.iterator](){throw 1}})",
-        "({m(){}}).m(...{[Symbol.iterator](){throw 1}})",
-        "let it=new Set().values();it.next=()=>({done:true});[...it]",
-        "let it=[1].values();it.next=()=>{throw 1};({m(){}}).m(...it)",
-        "let it=new Set([1]).values();it.next=()=>{throw 2};function C(){}new C(...it)",
+    for (source, expected) in [
+        (
+            "function C(){} new C(...{[Symbol.iterator](){throw 1}})",
+            1.,
+        ),
+        ("({m(){}}).m(...{[Symbol.iterator](){throw 1}})", 1.),
+        (
+            "let it=[1].values();it.next=()=>{throw 1};({m(){}}).m(...it)",
+            1.,
+        ),
+        (
+            "let it=new Set([1]).values();it.next=()=>{throw 2};function C(){}new C(...it)",
+            2.,
+        ),
     ] {
         assert!(
-            matches!(
-                script(source).execute_value(1000),
-                Err(Error::Unsupported {
-                    opcode: "op_iterator_open",
-                    ..
-                })
-            ),
+            matches!(script(source).execute_value(1000), Err(Error::Thrown{value,..}) if value.to_number()==expected),
             "{source}"
         );
     }
+    assert_eq!(
+        script("let it=new Set().values();it.next=()=>({done:true});[...it].length")
+            .execute_value(1000)
+            .unwrap()
+            .to_number(),
+        0.
+    );
 }
 
 fn run(shell: &OsStr, args: &[&OsStr]) -> Vec<u8> {

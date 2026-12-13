@@ -435,20 +435,25 @@ impl Compiler<'_> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let callback = inputs.get(1).copied().unwrap_or(undefined);
         let this_arg = inputs.get(2).copied().unwrap_or(undefined);
-        let iterator = self.open_iterator(receiver, true)?;
+        // forEach walks the collection directly, never a script iterator.
+        let state = self.local()?;
+        let cursor = self.local()?;
+        let item = self.local()?;
+        let done = self.local()?;
+        self.open_cursor(state, cursor, receiver, undefined, true)?;
         let step = self.out.new_label();
         self.out.bind(step)?;
-        self.iterator_next(&iterator)?;
+        self.advance_cursor(done, item, receiver, cursor, state)?;
         self.out
-            .branch(opcode("op_jtrue"), &[Register(iterator.done)], stop)?;
+            .branch(opcode("op_jtrue"), &[Register(done)], stop)?;
         let args = if map {
             let zero = self.constant(Word::from_i32(0))?;
             let one = self.constant(Word::from_i32(1))?;
-            let key = self.get_member((iterator.item, zero))?;
-            let value = self.get_member((iterator.item, one))?;
+            let key = self.get_member((item, zero))?;
+            let value = self.get_member((item, one))?;
             [value, key, receiver]
         } else {
-            [iterator.item, iterator.item, receiver]
+            [item, item, receiver]
         };
         self.emit_call_with_receiver(
             Callee::Register(callback),

@@ -852,7 +852,35 @@ where
                     self.write(reg(1)?, Word::from_u32(0).into())?;
                 }
                 "iterator_next" => {
-                    let step = read(4)?
+                    let state = read(4)?;
+                    // ArrayIteratorNext advances before Get. Keep the original
+                    // index across suspension, even if the getter uses an alias
+                    // of this iterator to take another step.
+                    if let RuntimeValue::Object(iterator) = &state
+                        && iterator.is_array_iterator()
+                        && let Some((target, index, _)) = iterator.array_iteration_read()?
+                    {
+                        self.write(reg(0)?, Word::FALSE.into())?;
+                        self.write(reg(3)?, Word::from_u32(index).into())?;
+                        let value = if matches!(target, RuntimeValue::Object(_)) {
+                            match target.get(&Word::from_u32(index).into()) {
+                                Err(Error::Accessor(call)) => {
+                                    return Ok(Exit::Accessor {
+                                        offset: inst.offset(),
+                                        resume: pc,
+                                        dst: Some(reg(1)?),
+                                        call,
+                                    });
+                                }
+                                other => other?,
+                            }
+                        } else {
+                            target
+                        };
+                        self.write(reg(1)?, value)?;
+                        continue;
+                    }
+                    let step = state
                         .next_value(read(3)?.cursor()?, inst.offset())
                         .map_err(|error| {
                             bigint_thrown(realm, inst.offset(), error).unwrap_or_else(|e| e)

@@ -11,8 +11,8 @@
 //!
 //! # Limits
 //!
-//! Accepts the intrinsic sources and synchronous generators supported by
-//! for-of. A generator is closed on an invalid item. The item count is
+//! Uses the same iterator protocol as for-of, including IteratorClose on
+//! an invalid item. The item count is
 //! bounded by `Number.MAX_SAFE_INTEGER`, as the pinned runtime throws a
 //! `RangeError` past it.
 

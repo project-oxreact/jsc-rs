@@ -17,6 +17,10 @@ pub(super) enum Kind {
 
 pub(super) struct IteratorRegs {
     asynchronous: Option<asynchronous::AsyncIterator>,
+    // undefined calls next, false advances a cursor, true also creates
+    // an array entry pair after the indexed read completes.
+    cursor_mode: i32,
+    // An observable iterator needs closing even if next was optimized.
     pub script: i32,
     source: i32,
     cursor: i32,
@@ -46,11 +50,32 @@ impl Compiler<'_> {
     // The script path stores the iterator and its cached next method
     // in the slots used by intrinsic iterators for state and cursor.
     pub(super) fn open_iterator(&mut self, source: i32, immediate: bool) -> Result<IteratorRegs> {
+        self.open_sync_iterator(source, immediate, None)
+    }
+
+    // An optional array-like fallback applies only to a nullish method.
+    // Keep the receiver stable even when an accessor reassigns the binding.
+    pub(super) fn open_sync_iterator(
+        &mut self,
+        source: i32,
+        immediate: bool,
+        indexed: Option<Label>,
+    ) -> Result<IteratorRegs> {
         let begin = self.out.position();
+        let spread = self.spread_sites.last() == Some(&begin);
+        let source = self.snapshot(source)?;
         let undefined = self.constant(Word::UNDEFINED)?;
+        let cursor_only = self.emit_call(
+            Callee::Host(Host::NeedsIteratorCursor),
+            &[source],
+            (0, 0),
+            false,
+        )?;
+        let no = self.constant(Word::FALSE)?;
         let regs = IteratorRegs {
+            cursor_mode: self.snapshot(no)?,
             asynchronous: None,
-            script: self.generator_iterable(source)?,
+            script: self.conversion_test("op_not", cursor_only)?,
             source,
             state: self.local()?,
             cursor: self.local()?,
@@ -61,10 +86,39 @@ impl Compiler<'_> {
         let ready = self.out.new_label();
         self.out
             .branch(opcode("op_jfalse"), &[Register(regs.script)], intrinsic)?;
-        let (iterator, next) = self.script_iterator(source, (0, 0))?;
+        // Use the cursor's existing null/undefined diagnostics without
+        // looking up a property on a nullish receiver.
+        self.out.branch(
+            opcode("op_jundefined_or_null"),
+            &[Register(source)],
+            intrinsic,
+        )?;
+        let method = self.iterator_method(source, (0, 0))?;
+        if let Some(indexed) = indexed {
+            self.out.branch(
+                opcode("op_jundefined_or_null"),
+                &[Register(method)],
+                indexed,
+            )?;
+        }
+        let callable = self.conversion_test("op_is_callable", method)?;
+        let valid = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(callable)], valid)?;
+        self.iterator_error(
+            if spread {
+                "Spread syntax requires ...iterable[Symbol.iterator] to be a function"
+            } else {
+                "Value is not iterable"
+            },
+            (0, 0),
+        )?;
+        self.out.bind(valid)?;
+        let (iterator, next) = self.call_iterator_method(source, method, (0, 0))?;
         self.mov(regs.state, iterator)?;
         self.mov(regs.cursor, next)?;
-        self.out.branch(opcode("op_jmp"), &[], ready)?;
+        let classify = self.out.new_label();
+        self.out.branch(opcode("op_jmp"), &[], classify)?;
         self.out.bind(intrinsic)?;
         if let Some(site) = self.spread_sites.last_mut()
             && *site == begin
@@ -72,11 +126,37 @@ impl Compiler<'_> {
             *site = self.out.position();
         }
         self.open_cursor(regs.state, regs.cursor, source, undefined, immediate)?;
+        // The implicit typed-array method creates a real array iterator.
+        // Its next and return properties remain observable.
+        let object = self.conversion_test("op_is_object", regs.state)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], ready)?;
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(regs.state), Register(source)],
+            ready,
+        )?;
+        let yes = self.constant(Word::TRUE)?;
+        self.mov(regs.script, yes)?;
+        let next = self.iterator_member(regs.state, "next")?;
+        self.mov(regs.cursor, next)?;
+        self.out.bind(classify)?;
+        let mode = self.emit_call(
+            Callee::Host(Host::IteratorCursorMode),
+            &[regs.state, regs.cursor],
+            (0, 0),
+            false,
+        )?;
+        self.mov(regs.cursor_mode, mode)?;
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(mode)], ready)?;
+        let zero = self.constant(Word::from_i32(0))?;
+        self.mov(regs.cursor, zero)?;
         self.out.bind(ready)?;
         Ok(regs)
     }
 
-    fn open_cursor(
+    pub(super) fn open_cursor(
         &mut self,
         state: i32,
         cursor: i32,
@@ -101,31 +181,39 @@ impl Compiler<'_> {
     }
 
     pub(super) fn iterator_next(&mut self, regs: &IteratorRegs) -> Result<()> {
-        self.iterator_step(regs, true)
-    }
-
-    pub(super) fn iterator_step(&mut self, regs: &IteratorRegs, read_value: bool) -> Result<()> {
         let intrinsic = self.out.new_label();
         let ready = self.out.new_label();
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(regs.script)], intrinsic)?;
+        self.out.branch(
+            opcode("op_jnundefined_or_null"),
+            &[Register(regs.cursor_mode)],
+            intrinsic,
+        )?;
         let result = self.iterator_call(regs.state, regs.cursor, &[], (0, 0))?;
         let done = self.iterator_member(result, "done")?;
         self.mov(regs.done, done)?;
-        if read_value {
-            self.out
-                .branch(opcode("op_jtrue"), &[Register(done)], ready)?;
-            let item = self.iterator_member(result, "value")?;
-            self.mov(regs.item, item)?;
-        }
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(done)], ready)?;
+        let item = self.iterator_member(result, "value")?;
+        self.mov(regs.item, item)?;
         self.out.branch(opcode("op_jmp"), &[], ready)?;
         self.out.bind(intrinsic)?;
         self.advance_cursor(regs.done, regs.item, regs.source, regs.cursor, regs.state)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(regs.cursor_mode)], ready)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(regs.done)], ready)?;
+        let pair = self.local()?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let one = self.constant(Word::from_i32(1))?;
+        self.emit("op_new_array_with_size", &[Register(pair), Register(zero)])?;
+        self.set_member((pair, zero), regs.cursor, true)?;
+        self.set_member((pair, one), regs.item, true)?;
+        self.mov(regs.item, pair)?;
         self.out.bind(ready)?;
         Ok(())
     }
 
-    fn advance_cursor(
+    pub(super) fn advance_cursor(
         &mut self,
         done: i32,
         item: i32,
@@ -334,13 +422,26 @@ impl Compiler<'_> {
         source: i32,
         call: (usize, usize),
     ) -> Result<(i32, i32)> {
+        let method = self.iterator_method(source, call)?;
+        self.call_iterator_method(source, method, call)
+    }
+
+    fn iterator_method(&mut self, source: i32, call: (usize, usize)) -> Result<i32> {
         let key = self.emit_call(
             Callee::Host(Host::WellKnownSymbol(interpreter::WellKnown::Iterator)),
             &[],
             call,
             false,
         )?;
-        let method = self.get_member((source, key))?;
+        self.get_member((source, key))
+    }
+
+    fn call_iterator_method(
+        &mut self,
+        source: i32,
+        method: i32,
+        call: (usize, usize),
+    ) -> Result<(i32, i32)> {
         let iterator = self.iterator_call(source, method, &[], call)?;
         let next = self.iterator_member(iterator, "next")?;
         Ok((iterator, next))

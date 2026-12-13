@@ -229,17 +229,43 @@ fn a_replaced_iterator_that_is_not_a_function_is_not_iterable() {
 }
 
 #[test]
-fn a_replaced_iterator_function_is_unsupported_not_ignored() {
+fn a_replaced_iterator_function_is_called() {
+    for (source, expected) in [
+        (
+            "var m = new Map([[1, 2]]); m[Symbol.iterator] = function () { return [][Symbol.iterator](); }; [...m].length",
+            "0",
+        ),
+        (
+            "var m = new Map([[1, 2]]); m[Symbol.iterator] = Map.prototype.values; [...m].join()",
+            "2",
+        ),
+        (
+            "var a = [1]; a[Symbol.iterator] = function () { return [][Symbol.iterator](); }; for (var x of a) throw x; 'ok'",
+            "ok",
+        ),
+        (
+            "Array.prototype[Symbol.iterator] = function () { return [].values(); }; [...[1, 2]].length",
+            "0",
+        ),
+        (
+            "var r;for (var x of {[Symbol.iterator]: function () { return [1].values(); }}) r=x; r",
+            "1",
+        ),
+        (
+            "var t = new Uint8Array(2); t[Symbol.iterator] = function () {}; var r; try{[...t]}catch(e){r=e.name}r",
+            "TypeError",
+        ),
+    ] {
+        assert_eq!(eval(source).unwrap().to_string(), expected, "{source}");
+    }
+}
+
+#[test]
+fn unsupported_constructor_overrides_are_explicit() {
     for source in [
-        "var m = new Map([[1, 2]]); m[Symbol.iterator] = function () { return [][Symbol.iterator](); }; [...m]",
-        "var m = new Map([[1, 2]]); m[Symbol.iterator] = Map.prototype.values; [...m]",
-        "var a = [1]; a[Symbol.iterator] = function () { return [][Symbol.iterator](); }; for (var x of a) ;",
-        "Array.prototype[Symbol.iterator] = function () { return [][Symbol.iterator](); }; [...[1, 2]]",
-        "for (var x of {[Symbol.iterator]: function () { return [1].values(); }}) ;",
         "var a = [1]; a[Symbol.iterator] = function () {}; Array.from(a)",
         "var s = new Set([1]); s[Symbol.iterator] = function () {}; new Set(s)",
         "var s = new Set([1]); s[Symbol.iterator] = function () {}; Array.from(s)",
-        "var t = new Uint8Array(2); t[Symbol.iterator] = function () {}; [...t]",
     ] {
         let error = eval(source).unwrap_err();
         assert!(

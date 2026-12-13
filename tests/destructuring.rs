@@ -230,19 +230,13 @@ fn bounded_rest_and_sparse_sources() {
 
 #[test]
 fn unsupported_protocols_do_not_fall_back_to_plain_data() {
-    // A script `Symbol.iterator` compiles, and running it is refused.
+    // A malformed iterator fails when destructuring tries to call next.
     for source in [
         "function f([a]){return a} f({[Symbol.iterator](){return {}}})",
         "let [a]={[Symbol.iterator](){return {}}}",
     ] {
         assert!(
-            matches!(
-                script(source).execute_value(1000),
-                Err(Error::Unsupported {
-                    opcode: "op_iterator_open",
-                    ..
-                })
-            ),
+            matches!(script(source).execute_value(1000), Err(Error::Thrown{value,..}) if value.to_string().starts_with("TypeError:")),
             "{source}"
         );
     }

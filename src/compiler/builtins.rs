@@ -90,6 +90,7 @@ pub(super) enum Host {
     ArrayFrom,
     IntrinsicDelegate,
     NeedsIteratorCursor,
+    IteratorCursorMode,
     GeneratorIterable,
     IteratorError(&'static str),
     ArraySpreadLimit,
@@ -1536,6 +1537,9 @@ impl Builtin {
             }
             Host::GeneratorIterable => {
                 Word::from_bool(matches!(first,RuntimeValue::Object(o) if o.generator_iterable()?))
+            }
+            Host::IteratorCursorMode => {
+                return runtime.iterator_cursor_mode(first, argument(args, 1));
             }
             Host::NeedsIteratorCursor => Word::from_bool(runtime.needs_iterator_cursor(first)?),
             Host::IntrinsicDelegate => Word::from_bool(match first {

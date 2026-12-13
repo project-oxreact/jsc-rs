@@ -46,6 +46,7 @@ impl Compiler<'_> {
         self.out.bind(ready)?;
         let adapter = self.async_from_sync_adapter(cursor, call)?;
         Ok(IteratorRegs {
+            cursor_mode: intrinsic,
             asynchronous: Some(AsyncIterator {
                 call,
                 sync,

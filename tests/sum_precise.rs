@@ -150,22 +150,10 @@ fn sum_precise_errors_match_the_pinned_messages() {
 
 #[test]
 fn sum_precise_unsupported_paths_are_explicit() {
-    // A custom Symbol.iterator needs a script call: unsupported, not faked.
     let custom = "Math.sumPrecise({[Symbol.iterator]: function(){return [1][Symbol.iterator]()}})";
-    let error = script(custom).execute_value(1000).unwrap_err();
-    let message = format!("{error:?}");
-    assert!(
-        message.contains("Unsupported") && message.contains("op_iterator_open"),
-        "{message}"
-    );
-    // A replaced iterator that is a function is unsupported as well.
-    let replaced = "var a=[1]; a[Symbol.iterator]=function(){}; Math.sumPrecise(a)";
-    let error = script(replaced).execute_value(1000).unwrap_err();
-    let message = format!("{error:?}");
-    assert!(
-        message.contains("Unsupported") && message.contains("op_iterator_open"),
-        "{message}"
-    );
+    assert_eq!(value(custom).to_number(), 1.);
+    let replaced = "var a=[1]; a[Symbol.iterator]=function(){}; var r;try{Math.sumPrecise(a)}catch(e){r=e.name}r";
+    assert_eq!(text(replaced), "TypeError");
     // A non-function replacement makes the source not iterable: TypeError.
     let not_iterable =
         "var a=[1]; a[Symbol.iterator]=5; var r; try{Math.sumPrecise(a)}catch(e){r=e.name} r";
