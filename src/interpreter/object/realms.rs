@@ -68,50 +68,35 @@ impl Realm {
                 &Descriptor::data(Some(value), Some(mutable), Some(false), Some(mutable)),
             )
         };
-        for (name, prototype, kind) in [
-            ("Object", roots.object, HostConstructor::Object),
-            (
-                "Map",
-                roots.map,
-                HostConstructor::Collection(CollectionKind::Map),
-            ),
-            (
-                "Set",
-                roots.set,
-                HostConstructor::Collection(CollectionKind::Set),
-            ),
+        let function =
+            self.dynamic_intrinsic(roots.function_prototype, "Object", HostConstructor::Object)?;
+        define(roots.global, "Object", function, true)?;
+        define(function, "prototype", roots.object, false)?;
+        define(roots.object, "constructor", function, true)?;
+        for key in [
+            "getPrototypeOf",
+            "setPrototypeOf",
+            "create",
+            "keys",
+            "getOwnPropertyNames",
+            "getOwnPropertySymbols",
+            "getOwnPropertyDescriptor",
+            "hasOwn",
+            "is",
+            "freeze",
+            "seal",
+            "preventExtensions",
+            "isFrozen",
+            "isSealed",
+            "isExtensible",
         ] {
-            let function = self.dynamic_intrinsic(roots.function_prototype, name, kind)?;
-            define(roots.global, name, function, true)?;
-            define(function, "prototype", prototype, false)?;
-            define(prototype, "constructor", function, true)?;
-            if kind == HostConstructor::Object {
-                for key in [
-                    "getPrototypeOf",
-                    "setPrototypeOf",
-                    "create",
-                    "keys",
-                    "getOwnPropertyNames",
-                    "getOwnPropertySymbols",
-                    "getOwnPropertyDescriptor",
-                    "hasOwn",
-                    "is",
-                    "freeze",
-                    "seal",
-                    "preventExtensions",
-                    "isFrozen",
-                    "isSealed",
-                    "isExtensible",
-                ] {
-                    let method = ObjectMethod::from_name(key).ok_or(ObjError::NotCallable)?;
-                    let value = self.dynamic_intrinsic(
-                        roots.function_prototype,
-                        key,
-                        HostConstructor::ObjectMethod(method),
-                    )?;
-                    define(function, key, value, true)?;
-                }
-            }
+            let method = ObjectMethod::from_name(key).ok_or(ObjError::NotCallable)?;
+            let value = self.dynamic_intrinsic(
+                roots.function_prototype,
+                key,
+                HostConstructor::ObjectMethod(method),
+            )?;
+            define(function, key, value, true)?;
         }
         define(roots.global, "Symbol", roots.symbol, true)?;
         for (index, name) in ERROR_NAMES.into_iter().enumerate() {

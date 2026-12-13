@@ -506,8 +506,6 @@ impl Compiler<'_> {
             "ArrayBuffer" => Host::ArrayBuffer,
             "DataView" => Host::DataView,
             _ if let Some(element) = typed_array_element(name) => Host::TypedArray(element),
-            "Map" => Host::CollectionConstructor(CollectionKind::Map),
-            "Set" => Host::CollectionConstructor(CollectionKind::Set),
             "Number" => Host::Number,
             "Boolean" => Host::Boolean,
             "BigInt" => Host::BigInt,

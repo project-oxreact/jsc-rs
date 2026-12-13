@@ -121,6 +121,35 @@ impl R {
 }
 
 impl Realm {
+    pub(super) fn install_collection_constructor(
+        self: &Rc<Self>,
+        global: Value,
+        prototype: Value,
+        function: Value,
+        kind: CollectionKind,
+    ) -> Result<Value, ObjError> {
+        let name = constructor_name(kind);
+        let constructor =
+            self.dynamic_intrinsic(function, name, HostConstructor::Collection(kind))?;
+        for (owner, key, value, writable) in [
+            (global, name, constructor, true),
+            (constructor, "prototype", prototype, false),
+            (prototype, "constructor", constructor, true),
+        ] {
+            self.space.define_own_property(
+                owner,
+                &key.into(),
+                &crate::property::Descriptor::data(
+                    Some(value),
+                    Some(writable),
+                    Some(false),
+                    Some(writable),
+                ),
+            )?;
+        }
+        Ok(constructor)
+    }
+
     pub(super) fn create_collection(self: &Rc<Self>, kind: CollectionKind) -> Result<R, Error> {
         self.collect()?;
         let roots = self.prototypes()?;

@@ -712,8 +712,14 @@ pub(crate) trait BaselineHook {
 
 /// Generate the immutable implementation on first use in a script. This
 /// keeps host methods out of the user's function table and tiering counters.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(crate) enum VmBuiltin {
+    Array(ArrayBuiltin),
+    Collection(crate::objects::CollectionKind),
+}
+
 pub(crate) trait ScriptHost: Copy {
-    fn compile_array_builtin(method: ArrayBuiltin) -> Result<Block<Self>, Error>;
+    fn compile_builtin(method: VmBuiltin) -> Result<Block<Self>, Error>;
 }
 
 // JavaScript recursion never recurses through Rust. Bound both the number
@@ -772,7 +778,7 @@ fn execute_script_inner<B: ScriptHost>(
     let script_function_count = functions.len();
     let mut functions: Vec<_> = functions.iter().map(Code::Script).collect();
     let mut dynamic = dynamic::Dynamic::new();
-    let mut array_builtins = HashMap::new();
+    let mut builtins = HashMap::new();
     #[cfg(feature = "baseline-jit")]
     let entry = {
         let mut entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
@@ -1263,26 +1269,32 @@ fn execute_script_inner<B: ScriptHost>(
                 };
                 let object = function.as_ref().and_then(|value| value.object().ok());
                 let host_constructor = object.and_then(|o| o.host_constructor());
-                // Only a proxy newTarget can intercept the non-configurable
-                // prototype property of a constructible script function.
-                let array_builtin = if let Callee::Array(method) = target {
-                    Some(method)
+                let builtin = if let Callee::Array(method) = target {
+                    Some(VmBuiltin::Array(method))
                 } else if construct {
-                    (host_constructor == Some(HostConstructor::Array)
-                        && receiver.object().is_ok_and(|o| o.is_proxy()))
-                    .then_some(ArrayBuiltin::Construct)
+                    match host_constructor {
+                        Some(HostConstructor::Collection(kind)) => {
+                            Some(VmBuiltin::Collection(kind))
+                        }
+                        Some(HostConstructor::Array)
+                            if receiver.object().is_ok_and(|o| o.is_proxy()) =>
+                        {
+                            Some(VmBuiltin::Array(ArrayBuiltin::Construct))
+                        }
+                        _ => None,
+                    }
                 } else if let Some((_, CollectionFunction::ArrayBuiltin(method))) =
                     object.and_then(|o| o.collection_function())
                 {
-                    Some(method)
+                    Some(VmBuiltin::Array(method))
                 } else {
                     None
                 };
-                if let Some(method) = array_builtin {
-                    let code = match array_builtins.entry(method) {
+                if let Some(method) = builtin {
+                    let code = match builtins.entry(method) {
                         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                         std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
-                            Code::Eval(Rc::new((B::compile_array_builtin(method)?, Rc::from([])))),
+                            Code::Eval(Rc::new((B::compile_builtin(method)?, Rc::from([])))),
                         ),
                     };
                     active.call_site = offset;

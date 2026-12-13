@@ -46,7 +46,7 @@ mod stack;
 pub(crate) use stack::{BaselineHook, execute_script_with_baseline};
 pub(crate) use stack::{
     Block, CALLEE, Callee, DynamicCode, DynamicGoal, DynamicSource, EvalCompiler, FIRST_ARGUMENT,
-    FunctionKind, Handler, NEW_TARGET, ScriptHost, execute_script,
+    FunctionKind, Handler, NEW_TARGET, ScriptHost, VmBuiltin, execute_script,
 };
 mod value;
 pub use value::{HOST_STRING_LIMIT, MAX_FLAT_STRING_LENGTH, RuntimeValue};

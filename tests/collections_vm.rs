@@ -195,10 +195,8 @@ fn invalid_callback_throws_even_for_an_empty_map() {
 }
 
 #[test]
-fn unsupported_forms_are_rejected_not_faked() {
-    for source in ["new Set(...[[1]])", "new WeakMap()"] {
-        assert!(eval(source).is_err(), "{source}");
-    }
+fn weak_map_construction_is_still_unsupported() {
+    assert!(eval("new WeakMap()").is_err());
 }
 
 #[test]

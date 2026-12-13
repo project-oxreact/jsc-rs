@@ -242,7 +242,7 @@ fn shared_limits_and_fresh_executions() {
 }
 
 #[test]
-fn globals_expose_no_host_io_and_refuse_unsupported_construction() {
+fn globals_expose_no_host_io_and_accept_collection_iterables() {
     assert_eq!(
         output(
             "let g=createGlobalObject();
@@ -251,10 +251,10 @@ fn globals_expose_no_host_io_and_refuse_unsupported_construction() {
         ),
         "undefined undefined undefined undefined undefined\nundefined undefined"
     );
-    assert!(matches!(
-        script("let g=createGlobalObject();new g.Map([[1,2]])").execute_value(10_000),
-        Err(Error::Unsupported { .. })
-    ));
+    assert_eq!(
+        output("let g=createGlobalObject();print(new g.Map([[1,2]]).get(1),new g.Set([2,2]).size)"),
+        "2 1"
+    );
 }
 
 #[test]

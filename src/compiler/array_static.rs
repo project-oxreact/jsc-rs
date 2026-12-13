@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Shared VM frames for array builtins. A separate frame keeps the
+//! Shared VM frames for array and collection builtins. A separate frame keeps the
 //! conversion and copy loops out of each caller's register window.
 
 use super::*;
-use crate::interpreter::{ArrayBuiltin, Error as VmError, ScriptHost};
+use crate::interpreter::{ArrayBuiltin, Error as VmError, ScriptHost, VmBuiltin};
 
 impl ScriptHost for Builtin {
-    fn compile_array_builtin(method: ArrayBuiltin) -> std::result::Result<Block<Self>, VmError> {
+    fn compile_builtin(method: VmBuiltin) -> std::result::Result<Block<Self>, VmError> {
         compile_builtin(method).map_err(|_| VmError::Unsupported {
             offset: 0,
-            opcode: "array builtin bytecode limit",
+            opcode: "builtin bytecode limit",
         })
     }
 }
 
-fn compile_builtin(method: ArrayBuiltin) -> Result<Block<Builtin>> {
+fn compile_builtin(method: VmBuiltin) -> Result<Block<Builtin>> {
     let mut scopes = Vec::new();
     let mut functions = FunctionTable::default();
     let program = Program::default();
@@ -25,32 +25,35 @@ fn compile_builtin(method: ArrayBuiltin) -> Result<Block<Builtin>> {
     compiler.emit("op_enter", &[])?;
     let first = FIRST_ARGUMENT as i32;
     let (value, parameters) = match method {
-        ArrayBuiltin::Slice => (
-            compiler.borrowed_slice(&[first - 1, first, first + 1], (0, 0))?,
-            2,
-        ),
-        ArrayBuiltin::JoinElement => (
-            compiler.primitive(first - 1, (0, 0), conversion::Hint::Join)?,
-            0,
-        ),
-        ArrayBuiltin::ToString => (compiler.array_to_string(first - 1)?, 0),
-        ArrayBuiltin::Construct => {
-            let prototype = compiler.iterator_member(first - 1, "prototype")?;
-            let items = compiler.local()?;
-            compiler.emit("op_create_rest", &[Register(items), Unsigned(0)])?;
-            let value = compiler.emit_call(
-                Callee::Host(Host::ArrayFromRest),
-                &[prototype, items],
-                (0, 0),
-                false,
-            )?;
-            (value, 0)
-        }
-        ArrayBuiltin::From => (
-            compiler.array_from(&[first, first + 1, first + 2], (0, 0))?,
-            3,
-        ),
-        ArrayBuiltin::Of => (compiler.array_of()?, 0),
+        VmBuiltin::Collection(kind) => (compiler.collection_from(kind, first, (0, 0))?, 1),
+        VmBuiltin::Array(method) => match method {
+            ArrayBuiltin::Slice => (
+                compiler.borrowed_slice(&[first - 1, first, first + 1], (0, 0))?,
+                2,
+            ),
+            ArrayBuiltin::JoinElement => (
+                compiler.primitive(first - 1, (0, 0), conversion::Hint::Join)?,
+                0,
+            ),
+            ArrayBuiltin::ToString => (compiler.array_to_string(first - 1)?, 0),
+            ArrayBuiltin::Construct => {
+                let prototype = compiler.iterator_member(first - 1, "prototype")?;
+                let items = compiler.local()?;
+                compiler.emit("op_create_rest", &[Register(items), Unsigned(0)])?;
+                let value = compiler.emit_call(
+                    Callee::Host(Host::ArrayFromRest),
+                    &[prototype, items],
+                    (0, 0),
+                    false,
+                )?;
+                (value, 0)
+            }
+            ArrayBuiltin::From => (
+                compiler.array_from(&[first, first + 1, first + 2], (0, 0))?,
+                3,
+            ),
+            ArrayBuiltin::Of => (compiler.array_of()?, 0),
+        },
     };
     compiler.emit("op_ret", &[Register(value)])?;
     compiler.finish(parameters, FunctionKind::Callable)

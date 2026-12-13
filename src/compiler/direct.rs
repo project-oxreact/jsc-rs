@@ -512,12 +512,6 @@ impl Compiler<'_> {
         if let Callee::Host(Host::Reflect(ReflectMethod::DefineProperty)) = callee {
             return self.object_define_property(&inputs, call, true);
         }
-        if let Callee::Host(Host::CollectionConstructor(kind)) = callee
-            && construct
-            && let Some(&source) = inputs.first()
-        {
-            return self.collection_from(kind, source, call);
-        }
         self.emit_call(callee, &inputs, call, construct)
     }
 
@@ -550,7 +544,7 @@ impl Compiler<'_> {
 
     /// Capture the adder once, before opening the iterator. A script method
     /// runs in a real frame so it can throw, mutate the source or retain this.
-    fn collection_from(
+    pub(super) fn collection_from(
         &mut self,
         kind: crate::objects::CollectionKind,
         source: i32,

@@ -33,8 +33,7 @@
 //!
 //! Cross-realm calls support script functions, eval, Function and the
 //! represented intrinsic constructors. Some builtins only have direct
-//! bytecode forms. In particular, foreign Map and Set constructors accept
-//! empty argument lists, and dynamically borrowed virtual methods and
+//! bytecode forms. Dynamically borrowed virtual methods and
 //! host callbacks used as Promise handlers have limited support. Globals
 //! provide no file, process or network services.
 //! Ordinary object literal methods allocate script functions with the
@@ -841,7 +840,11 @@ impl<'a> Compiler<'a> {
         let scope = self.scopes.len() - 1;
         for (name, offset, init) in Self::var_bindings(p, body) {
             // A script var declaration reuses the existing global property.
-            if self.base == 0 && !self.eval && !self.module_body && name == "Array" {
+            if self.base == 0
+                && !self.eval
+                && !self.module_body
+                && matches!(name, "Array" | "Map" | "Set")
+            {
                 continue;
             }
             if matches!(
@@ -1023,7 +1026,7 @@ impl<'a> Compiler<'a> {
             "Infinity" => self.constant(Word::from_number_purified(f64::INFINITY)),
             _ if name == "Proxy"
                 || self.shell
-                    && (matches!(name, "Object" | "Map" | "Set" | "createGlobalObject")
+                    && (matches!(name, "Object" | "createGlobalObject")
                         || builtins::is_buffer_constructor(name)) =>
             {
                 let global = self.global_object()?;
@@ -1191,7 +1194,12 @@ impl<'a> Compiler<'a> {
                     return Ok(value);
                 }
                 if let Some(kind) = self.prototype_kind(p, *object, property)
-                    && kind != interpreter::PrototypeKind::Array
+                    && !matches!(
+                        kind,
+                        interpreter::PrototypeKind::Array
+                            | interpreter::PrototypeKind::Map
+                            | interpreter::PrototypeKind::Set
+                    )
                 {
                     return self.emit_call(
                         Callee::Host(Host::Prototype(kind)),
@@ -1420,7 +1428,7 @@ impl<'a> Compiler<'a> {
             // direct construction of unshadowed globals.
             ExprKind::Construct { callee, .. }
                 if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name)
-                    if (matches!(name.as_str(), "Object" | "RegExp" | "Map" | "Set" | "BigInt" | "Symbol"
+                    if (matches!(name.as_str(), "Object" | "RegExp" | "BigInt" | "Symbol"
                         | "Number" | "Boolean" | "String"
                         | "Error" | "EvalError" | "RangeError" | "ReferenceError" | "SyntaxError"
                         | "TypeError" | "URIError")

@@ -44,7 +44,7 @@ use std::sync::Arc;
 pub const MAX_COLLECTION_ENTRIES: usize = 1 << 20;
 
 /// Which collection a cell is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CollectionKind {
     Map,
     Set,

@@ -52,6 +52,7 @@ pub(super) struct Prototypes {
     string_constructor: Value,
     bigint_constructor: Value,
     pub(super) bigint: Value,
+    collection_constructors: [Value; 2],
     pub(super) map: Value,
     pub(super) set: Value,
     pub(super) promise: Value,
@@ -132,6 +133,7 @@ impl Prototypes {
                 .into_iter()
                 .flat_map(typed::BufferPrototypes::roots),
         )
+        .chain(self.collection_constructors)
         .chain(self.errors)
         .chain(self.error_constructors)
     }
@@ -831,6 +833,20 @@ impl Realm {
         let function_prototype =
             self.dynamic_intrinsic(object, "", HostConstructor::FunctionPrototype)?;
         self.init_symbol_prototype(symbol_prototype, symbol, object, function_prototype)?;
+        let collection_constructors = [
+            self.install_collection_constructor(
+                global,
+                map,
+                function_prototype,
+                CollectionKind::Map,
+            )?,
+            self.install_collection_constructor(
+                global,
+                set,
+                function_prototype,
+                CollectionKind::Set,
+            )?,
+        ];
         let array_constructor =
             self.install_array_constructor(global, array, function_prototype)?;
         let [promise, promise_prototype, drain, print] =
@@ -910,6 +926,7 @@ impl Realm {
         let (async_generator, async_generator_function) =
             self.generator_prototypes(async_iterator, function_prototype, true)?;
         let mut roots = Prototypes {
+            collection_constructors,
             array_constructor,
             async_generator,
             async_generator_function,
