@@ -22,6 +22,10 @@ struct Read {
 impl Plan {
     pub(super) fn new(bytes: &[u8]) -> Result<Self, Error> {
         let module = wasm_module::parse(bytes).map_err(|_| Error::Heap)?;
+        wasm_exec::check_boundary(&module).map_err(|_| Error::Unsupported {
+            offset: 0,
+            opcode: "wasm reference contract",
+        })?;
         // Each tag acquires a distinct JS identity and a traced slot.
         if module.tag_types.len() > 4096 {
             return Err(Error::Unsupported {

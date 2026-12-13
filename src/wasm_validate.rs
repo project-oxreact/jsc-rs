@@ -56,8 +56,13 @@
 //!   call `call_ref`, the tail calls `return_call`, `return_call_indirect`
 //!   and `return_call_ref`, `drop`, `select` and the annotated `select`;
 //! * variables: `local.get`/`set`/`tee`, `global.get`/`set`;
-//! * `table.get` and `table.set`, the reference instructions `ref.null`,
-//!   `ref.is_null` and `ref.func`, for `funcref` and `externref` only;
+//! * `table.get` and `table.set`, and the reference instructions `ref.null`,
+//!   `ref.is_null` and `ref.func` for `funcref`, `externref` and typed
+//!   function references;
+//! * typed function references in parameters, results, locals, block
+//!   signatures, tables and element segments (`(ref $t)` and `(ref null $t)`),
+//!   with structurally identical function types sharing a canonical index and
+//!   non-defaultable declared locals reported as unsupported;
 //! * typed and catch-all handlers, throws, rethrows, delegates and `try_table` branches;
 //! * all loads and stores, `memory.size` and `memory.grow`;
 //! * every numeric, comparison, conversion and sign extension instruction;
@@ -74,8 +79,8 @@
 //! `br_on_null`, `br_on_non_null`, `ref.as_non_null`, `ref.eq`, the garbage
 //! collection prefix `0xfb`, SIMD (`0xfd` and `v128` values), threads (`0xfe`),
 //! and wide arithmetic (`0xfc 19` to `0xfc 22`).
-//! Block types and locals that name a type outside the supported value types
-//! are unsupported for the same reason.
+//! GC and exception heap types, and declared non-null reference locals (which
+//! need initialization tracking), are unsupported for the same reason.
 //!
 //! # Limits
 //!

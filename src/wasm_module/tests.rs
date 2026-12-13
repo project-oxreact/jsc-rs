@@ -621,9 +621,47 @@ fn type_cases(cases: &mut Vec<Case>) {
         "exnref result",
         only(1, &[1, 0x60, 0, 1, 0x69]),
     ));
-    cases.push(unsupported(
+    cases.push(ok(
         "typed reference parameter",
         only(1, &[1, 0x60, 1, 0x64, 0x70, 0]),
+    ));
+    cases.push(ok(
+        "nullable func reference parameter",
+        only(1, &[1, 0x60, 1, 0x63, 0x70, 0]),
+    ));
+    cases.push(ok(
+        "typed reference parameter to an earlier type",
+        only(1, &[2, 0x60, 0, 0, 0x60, 1, 0x63, 0x00, 0]),
+    ));
+    cases.push(ok(
+        "duplicate function types",
+        only(1, &[2, 0x60, 0, 0, 0x60, 0, 0]),
+    ));
+    cases.push(bad(
+        "typed heap type out of range",
+        only(1, &[1, 0x60, 1, 0x63, 0x01, 0]),
+        "can't get 0th argument Type",
+    ));
+    cases.push(bad(
+        "self-referential typed heap type",
+        only(1, &[1, 0x60, 1, 0x63, 0x00, 0]),
+        "can't get 0th argument Type",
+    ));
+    cases.push(bad(
+        "truncated typed heap type",
+        only(1, &[1, 0x60, 1, 0x63]),
+        "can't get 0th argument Type",
+    ));
+    cases.push(unsupported(
+        "anyref heap type",
+        only(1, &[1, 0x60, 1, 0x63, 0x6e, 0]),
+    ));
+    cases.push(unsupported(
+        "typed reference global",
+        typed(&[section(
+            6,
+            &vector(&[vec![0x63, 0x00, 0, 0xd0, FUNCREF, 0x0b]]),
+        )]),
     ));
 }
 
@@ -1504,9 +1542,35 @@ fn element_cases(cases: &mut Vec<Case>) {
         "element of anyref",
         with(&funcref_table, &[1, 5, 0x6e, 0]),
     ));
-    cases.push(unsupported(
+    cases.push(ok(
         "element of typed function reference",
         with(&funcref_table, &[1, 5, 0x64, 0, 0]),
+    ));
+    cases.push(bad(
+        "typed element expression mismatch",
+        with(&funcref_table, &[1, 5, 0x63, 0, 1, 0xd0, FUNCREF, 0x0b]),
+        "Element section's 0th element's init_expr opcode of type RefNull doesn't match element's type RefNull",
+    ));
+    cases.push(bad(
+        "non-defaultable table element",
+        module(&[
+            section(1, &vector(&[func_type(&[], &[])])),
+            section(4, &[1, 0x64, 0, 0, 4]),
+        ]),
+        "Table's type must be defaultable",
+    ));
+    cases.push(ok(
+        "nullable typed table element",
+        module(&[
+            section(1, &vector(&[func_type(&[], &[])])),
+            section(4, &[1, 0x63, 0, 0, 4]),
+        ]),
+    ));
+    let typed_table = [1, 0x63, 0, 0, 4];
+    cases.push(bad(
+        "function indexes into a typed table",
+        with(&typed_table, &cat(&[&[1, 0], &offset, &[1, 0]])),
+        "Table 0 must have type 'Funcref' to have an element section",
     ));
 }
 
@@ -1743,6 +1807,28 @@ fn corpus_agrees_with_expectations() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn duplicate_function_types_share_a_canonical_index() {
+    // Types 0 and 1 are identical. Types 2 and 3 both take `(ref null 0)` and
+    // are identical too.
+    let bytes = only(
+        1,
+        &[
+            4, 0x60, 0, 0, 0x60, 0, 0, 0x60, 1, 0x63, 0x00, 0, 0x60, 1, 0x63, 0x00, 0,
+        ],
+    );
+    let module = parse(&bytes).unwrap();
+    assert_eq!(module.canonical_types, [0, 0, 2, 2]);
+    assert_eq!(
+        module.type_signatures[2].params,
+        [ValType::NullableFuncRef(0)]
+    );
+    assert_eq!(
+        module.type_signatures[3].params,
+        [ValType::NullableFuncRef(0)]
+    );
 }
 
 #[test]

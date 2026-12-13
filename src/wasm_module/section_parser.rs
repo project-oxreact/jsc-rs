@@ -95,15 +95,16 @@
 //! does not implement return [`ErrorKind::Unsupported`] at the point the
 //! engine would start to parse them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::{
     ConstExpr, CustomSection, DataMode, DataSegment, ElementMode, ElementSegment, Error, ErrorKind,
-    Export, ExternalKind, FuncType, Global, GlobalType, Import, ImportDesc, Limits,
-    MAX_DATA_SEGMENTS, MAX_EXPORTS, MAX_FUNCTION_PARAMS, MAX_FUNCTION_RETURNS, MAX_FUNCTIONS,
-    MAX_GLOBALS, MAX_IMPORTS, MAX_MEMORY32_PAGES, MAX_MODULE_SIZE, MAX_TABLE_ENTRIES, MAX_TABLES,
-    MAX_TYPES, Module, ParseResult, RefType, Section, TableType, ValueType, error,
+    Export, ExternalKind, FuncType, FuncTypePrecise, Global, GlobalType, Import, ImportDesc,
+    Limits, MAX_DATA_SEGMENTS, MAX_EXPORTS, MAX_FUNCTION_PARAMS, MAX_FUNCTION_RETURNS,
+    MAX_FUNCTIONS, MAX_GLOBALS, MAX_IMPORTS, MAX_MEMORY32_PAGES, MAX_MODULE_SIZE,
+    MAX_TABLE_ENTRIES, MAX_TABLES, MAX_TYPES, Module, ParseResult, RefType, Section, TableType,
+    ValType, ValueType, error,
 };
 use crate::wasm::Reader;
 
@@ -144,7 +145,7 @@ pub(super) fn parse_section<'a>(
 /// A value type byte, classified.
 enum TypeByte {
     /// A supported value type.
-    Value(ValueType),
+    Value(ValType),
     /// `v128`: valid in the engine, not a reference, not supported here.
     Vector,
     /// Another valid reference or heap type that this port does not model.
@@ -156,9 +157,10 @@ enum TypeByte {
 /// The static type of a constant expression.
 #[derive(Clone, Copy)]
 enum ExprType {
-    Value(ValueType),
-    /// The result of `ref.func`, a non-null function reference.
-    NonNullFuncRef,
+    Value(ValType),
+    /// The result of `ref.func`, a non-null function reference to the
+    /// function's canonical type index.
+    NonNullFuncRef(u32),
 }
 
 impl ExprType {
@@ -166,33 +168,41 @@ impl ExprType {
     fn kind_name(self) -> &'static str {
         match self {
             ExprType::Value(value) => value_kind_name(value),
-            ExprType::NonNullFuncRef => "Ref",
+            ExprType::NonNullFuncRef(_) => "Ref",
         }
     }
 
-    fn is_subtype_of(self, expected: ValueType) -> bool {
+    fn is_subtype_of(self, expected: ValType) -> bool {
         match self {
-            ExprType::Value(value) => value == expected,
-            ExprType::NonNullFuncRef => expected == ValueType::Ref(RefType::FuncRef),
+            ExprType::Value(value) => value.is_subtype_of(expected),
+            ExprType::NonNullFuncRef(index) => {
+                ValType::NonNullFuncRef(index).is_subtype_of(expected)
+            }
         }
     }
 }
 
-fn value_kind_name(value: ValueType) -> &'static str {
+fn value_kind_name(value: ValType) -> &'static str {
+    value.kind()
+}
+
+/// How the engine's `Type::dump` spells a reference type in section parser
+/// messages: abstract heap types print their kind, a typed reference prints
+/// its function signature (approximated here by the type descriptor).
+fn ref_type_name(value: ValType) -> String {
     match value {
-        ValueType::I32 => "I32",
-        ValueType::I64 => "I64",
-        ValueType::F32 => "F32",
-        ValueType::F64 => "F64",
-        ValueType::Ref(_) => "RefNull",
+        ValType::FuncRef | ValType::NonNullAbstractFuncRef => "Funcref".into(),
+        ValType::ExternRef | ValType::NonNullExternRef => "Externref".into(),
+        other => other.describe(),
     }
 }
 
-/// How the engine spells a reference type in element section messages.
-fn ref_type_name(ref_type: RefType) -> &'static str {
-    match ref_type {
-        RefType::FuncRef => "Funcref",
-        RefType::ExternRef => "Externref",
+/// The coarse `funcref`/`externref` of a reference type.
+fn coarse_ref(value: ValType) -> RefType {
+    if value.is_func() {
+        RefType::FuncRef
+    } else {
+        RefType::ExternRef
     }
 }
 
@@ -250,23 +260,52 @@ impl<'a> SectionParser<'_, 'a> {
     fn read_type_byte(&mut self) -> Option<TypeByte> {
         let kind = self.reader.parse_int7()?;
         Some(match kind as u8 & 0x7f {
-            0x7f => TypeByte::Value(ValueType::I32),
-            0x7e => TypeByte::Value(ValueType::I64),
-            0x7d => TypeByte::Value(ValueType::F32),
-            0x7c => TypeByte::Value(ValueType::F64),
-            0x70 => TypeByte::Value(ValueType::Ref(RefType::FuncRef)),
-            0x6f => TypeByte::Value(ValueType::Ref(RefType::ExternRef)),
+            0x7f => TypeByte::Value(ValType::I32),
+            0x7e => TypeByte::Value(ValType::I64),
+            0x7d => TypeByte::Value(ValType::F32),
+            0x7c => TypeByte::Value(ValType::F64),
+            0x70 => TypeByte::Value(ValType::FuncRef),
+            0x6f => TypeByte::Value(ValType::ExternRef),
             0x7b => TypeByte::Vector,
+            // `(ref null ...)` and `(ref ...)`, followed by a heap type.
+            0x63 | 0x64 => {
+                let nullable = kind == -29;
+                match self.reader.parse_var_int32() {
+                    None => TypeByte::Invalid,
+                    Some(-16) if nullable => TypeByte::Value(ValType::FuncRef),
+                    Some(-16) => TypeByte::Value(ValType::NonNullAbstractFuncRef),
+                    Some(-17) if nullable => TypeByte::Value(ValType::ExternRef),
+                    Some(-17) => TypeByte::Value(ValType::NonNullExternRef),
+                    Some(index) if index >= 0 => match self.reader_index(index) {
+                        Some(type_index) if nullable => {
+                            TypeByte::Value(ValType::NullableFuncRef(type_index))
+                        }
+                        Some(type_index) => TypeByte::Value(ValType::NonNullFuncRef(type_index)),
+                        None => TypeByte::Invalid,
+                    },
+                    // The remaining abstract heap types of the GC and typed
+                    // function reference proposals.
+                    Some(-23..=-12) => TypeByte::UnsupportedReference,
+                    Some(_) => TypeByte::Invalid,
+                }
+            }
             // exnref, i31ref, structref, arrayref, eqref, anyref, nullref
-            // family, and the typed `ref` / `ref null` prefixes.
-            0x63 | 0x64 | 0x69..=0x6e | 0x71..=0x74 => TypeByte::UnsupportedReference,
+            // family.
+            0x69..=0x6e | 0x71..=0x74 => TypeByte::UnsupportedReference,
             _ => TypeByte::Invalid,
         })
     }
 
+    /// The canonical type index for a parsed heap type index, or `None` when
+    /// it is outside the types parsed so far.
+    fn reader_index(&self, index: i32) -> Option<u32> {
+        let index = usize::try_from(index).ok()?;
+        self.module.canonical_types.get(index).copied()
+    }
+
     /// Reads a value type, mapping every failure to an error with `message`
     /// (or an unsupported-form error).
-    fn value_type(&mut self, message: impl FnOnce() -> String) -> ParseResult<ValueType> {
+    fn value_type(&mut self, message: impl FnOnce() -> String) -> ParseResult<ValType> {
         match self.read_type_byte() {
             Some(TypeByte::Value(value)) => Ok(value),
             Some(TypeByte::Vector) => Err(self.unsupported("v128 is not supported")),
@@ -274,6 +313,21 @@ impl<'a> SectionParser<'_, 'a> {
                 Err(self.unsupported("this reference type is not supported"))
             }
             Some(TypeByte::Invalid) | None => Err(self.malformed(message())),
+        }
+    }
+
+    /// Reads a value type that a consumer which predates typed references can
+    /// represent, rejecting the rest as unsupported.
+    fn coarse_value_type(&mut self, message: impl FnOnce() -> String) -> ParseResult<ValueType> {
+        let ty = self.value_type(message)?;
+        match ty {
+            ValType::I32 => Ok(ValueType::I32),
+            ValType::I64 => Ok(ValueType::I64),
+            ValType::F32 => Ok(ValueType::F32),
+            ValType::F64 => Ok(ValueType::F64),
+            ValType::FuncRef => Ok(ValueType::Ref(RefType::FuncRef)),
+            ValType::ExternRef => Ok(ValueType::Ref(RefType::ExternRef)),
+            _ => Err(self.unsupported("typed and non-null reference types are not supported")),
         }
     }
 
@@ -285,14 +339,28 @@ impl<'a> SectionParser<'_, 'a> {
             )));
         }
         self.module.types.reserve(self.capacity_for(count));
+        self.module
+            .type_signatures
+            .reserve(self.capacity_for(count));
+        self.module
+            .canonical_types
+            .reserve(self.capacity_for(count));
+        // Structurally identical function types share the first index, as the
+        // engine's canonical RTTs do. Typed references inside them already
+        // name canonical indices, so equality of the precise signature is
+        // enough.
+        let mut seen: HashMap<FuncTypePrecise, u32> = HashMap::new();
         for i in 0..count {
             let Some(kind) = self.reader.parse_int7() else {
                 return Err(self.malformed(format!("can't get {i}th Type's type")));
             };
             match kind {
                 -0x20 => {
-                    let function_type = self.parse_function_type(i)?;
+                    let (function_type, precise) = self.parse_function_type(i)?;
+                    let canonical = *seen.entry(precise.clone()).or_insert(i);
                     self.module.types.push(function_type);
+                    self.module.type_signatures.push(precise);
+                    self.module.canonical_types.push(canonical);
                 }
                 // struct, array, rec, sub, sub final
                 -0x21 | -0x22 | -0x32 | -0x30 | -0x31 => {
@@ -308,7 +376,7 @@ impl<'a> SectionParser<'_, 'a> {
         Ok(())
     }
 
-    fn parse_function_type(&mut self, position: u32) -> ParseResult<FuncType> {
+    fn parse_function_type(&mut self, position: u32) -> ParseResult<(FuncType, FuncTypePrecise)> {
         let argument_count =
             self.var_u32(|| format!("can't get Type's argument count at index {position}"))?;
         if argument_count as usize > MAX_FUNCTION_PARAMS {
@@ -317,8 +385,11 @@ impl<'a> SectionParser<'_, 'a> {
             )));
         }
         let mut params = Vec::with_capacity(self.capacity_for(argument_count));
+        let mut precise_params = Vec::with_capacity(self.capacity_for(argument_count));
         for i in 0..argument_count {
-            params.push(self.value_type(|| format!("can't get {i}th argument Type"))?);
+            let ty = self.value_type(|| format!("can't get {i}th argument Type"))?;
+            params.push(ty.coarse());
+            precise_params.push(ty);
         }
         let return_count =
             self.var_u32(|| format!("can't get Type's return count at index {position}"))?;
@@ -328,10 +399,19 @@ impl<'a> SectionParser<'_, 'a> {
             )));
         }
         let mut results = Vec::with_capacity(self.capacity_for(return_count));
+        let mut precise_results = Vec::with_capacity(self.capacity_for(return_count));
         for i in 0..return_count {
-            results.push(self.value_type(|| format!("can't get {i}th Type's return value"))?);
+            let ty = self.value_type(|| format!("can't get {i}th Type's return value"))?;
+            results.push(ty.coarse());
+            precise_results.push(ty);
         }
-        Ok(FuncType { params, results })
+        Ok((
+            FuncType { params, results },
+            FuncTypePrecise {
+                params: precise_params,
+                results: precise_results,
+            },
+        ))
     }
 
     // --- Imports ----------------------------------------------------------
@@ -512,8 +592,8 @@ impl<'a> SectionParser<'_, 'a> {
             }
             Some(_) => {}
         }
-        let element = match self.read_type_byte() {
-            Some(TypeByte::Value(ValueType::Ref(element))) => element,
+        let element_type = match self.read_type_byte() {
+            Some(TypeByte::Value(ty)) if ty.is_ref() => ty,
             Some(TypeByte::UnsupportedReference) => {
                 return Err(self.unsupported("this reference type is not supported"));
             }
@@ -530,8 +610,16 @@ impl<'a> SectionParser<'_, 'a> {
                 return Err(self.malformed("can't parse Table type"));
             }
         };
+        if !is_import && !element_type.is_defaultable() {
+            return Err(self.malformed("Table's type must be defaultable"));
+        }
+        let element = coarse_ref(element_type);
         let limits = self.parse_resizable_limits(LimitsKind::Table)?;
-        let table = TableType { element, limits };
+        let table = TableType {
+            element,
+            element_type,
+            limits,
+        };
         self.module.tables.push(table);
         Ok(table)
     }
@@ -580,7 +668,7 @@ impl<'a> SectionParser<'_, 'a> {
     // --- Globals and constant expressions -----------------------------------
 
     fn parse_global_type(&mut self) -> ParseResult<GlobalType> {
-        let value = self.value_type(|| "can't get Global's value type".into())?;
+        let value = self.coarse_value_type(|| "can't get Global's value type".into())?;
         let Some(mutability) = self.reader.parse_uint8() else {
             return Err(self.malformed("can't get Global type's mutability"));
         };
@@ -608,7 +696,7 @@ impl<'a> SectionParser<'_, 'a> {
                         self.malformed("can't get constant value for init_expr's i32.const")
                     );
                 };
-                (ConstExpr::I32(constant), ExprType::Value(ValueType::I32))
+                (ConstExpr::I32(constant), ExprType::Value(ValType::I32))
             }
             0x42 => {
                 let Some(constant) = self.reader.parse_var_int64() else {
@@ -616,7 +704,7 @@ impl<'a> SectionParser<'_, 'a> {
                         self.malformed("can't get constant value for init_expr's i64.const")
                     );
                 };
-                (ConstExpr::I64(constant), ExprType::Value(ValueType::I64))
+                (ConstExpr::I64(constant), ExprType::Value(ValType::I64))
             }
             0x43 => {
                 let Some(constant) = self.reader.parse_uint32() else {
@@ -624,7 +712,7 @@ impl<'a> SectionParser<'_, 'a> {
                         self.malformed("can't get constant value for init_expr's f32.const")
                     );
                 };
-                (ConstExpr::F32(constant), ExprType::Value(ValueType::F32))
+                (ConstExpr::F32(constant), ExprType::Value(ValType::F32))
             }
             0x44 => {
                 let Some(constant) = self.reader.parse_uint64() else {
@@ -632,7 +720,7 @@ impl<'a> SectionParser<'_, 'a> {
                         self.malformed("can't get constant value for init_expr's f64.const")
                     );
                 };
-                (ConstExpr::F64(constant), ExprType::Value(ValueType::F64))
+                (ConstExpr::F64(constant), ExprType::Value(ValType::F64))
             }
             // v128.const and GC constants.
             0xfd | 0xfb => {
@@ -655,7 +743,7 @@ impl<'a> SectionParser<'_, 'a> {
                 }
                 (
                     ConstExpr::GlobalGet(index),
-                    ExprType::Value(global.ty.value),
+                    ExprType::Value(ValType::from_value(global.ty.value)),
                 )
             }
             0xd0 => {
@@ -680,20 +768,29 @@ impl<'a> SectionParser<'_, 'a> {
                 };
                 (
                     ConstExpr::RefNull(ref_type),
-                    ExprType::Value(ValueType::Ref(ref_type)),
+                    ExprType::Value(ValType::from_ref(ref_type)),
                 )
             }
             0xd2 => {
                 let Some(index) = self.reader.parse_var_uint32() else {
                     return Err(self.malformed("can't get ref.func index"));
                 };
-                if index as usize >= self.module.function_types.len() {
+                let Some(&raw_type) = self.module.function_types.get(index as usize) else {
                     return Err(self.malformed(format!(
                         "ref.func index {index} exceeds the number of functions {}",
                         self.module.function_types.len()
                     )));
-                }
-                (ConstExpr::RefFunc(index), ExprType::NonNullFuncRef)
+                };
+                let canonical = self
+                    .module
+                    .canonical_types
+                    .get(raw_type as usize)
+                    .copied()
+                    .unwrap_or(0);
+                (
+                    ConstExpr::RefFunc(index),
+                    ExprType::NonNullFuncRef(canonical),
+                )
             }
             _ => return Err(self.malformed(format!("unknown init_expr opcode {opcode}"))),
         };
@@ -786,11 +883,12 @@ impl<'a> SectionParser<'_, 'a> {
         for _ in 0..global_count {
             let ty = self.parse_global_type()?;
             let (init, init_type) = self.parse_init_expr()?;
-            if !init_type.is_subtype_of(ty.value) {
+            let expected = ValType::from_value(ty.value);
+            if !init_type.is_subtype_of(expected) {
                 return Err(self.malformed(format!(
                     "Global init_expr opcode of type {} doesn't match global's type {}",
                     init_type.kind_name(),
-                    value_kind_name(ty.value)
+                    value_kind_name(expected)
                 )));
             }
             self.module.globals.push(Global {
@@ -900,14 +998,14 @@ impl<'a> SectionParser<'_, 'a> {
     // --- Elements -----------------------------------------------------------
 
     /// `validateElementTableIdx`: the table exists and holds `element`s.
-    fn validate_element_table(&self, table: u32, element: RefType) -> ParseResult<()> {
+    fn validate_element_table(&self, table: u32, element: ValType) -> ParseResult<()> {
         let Some(table_type) = self.module.tables.get(table as usize) else {
             return Err(self.malformed(format!(
                 "Element section for Table {table} exceeds available Table {}",
                 self.module.tables.len()
             )));
         };
-        if table_type.element != element {
+        if !element.is_subtype_of(table_type.element_type) {
             return Err(self.malformed(format!(
                 "Table {table} must have type '{}' to have an element section",
                 ref_type_name(element)
@@ -919,7 +1017,7 @@ impl<'a> SectionParser<'_, 'a> {
     /// An `i32` constant expression, for segment offsets.
     fn parse_i32_init_expr(&mut self, message: &str) -> ParseResult<ConstExpr> {
         let (expr, ty) = self.parse_init_expr()?;
-        if !matches!(ty, ExprType::Value(ValueType::I32)) {
+        if !matches!(ty, ExprType::Value(ValType::I32)) {
             return Err(self.malformed(message));
         }
         Ok(expr)
@@ -969,18 +1067,18 @@ impl<'a> SectionParser<'_, 'a> {
 
     fn parse_element_expressions(
         &mut self,
-        element: RefType,
+        element: ValType,
         count: u32,
         element_number: u32,
     ) -> ParseResult<Vec<ConstExpr>> {
         let mut items = Vec::with_capacity(self.capacity_for(count));
         for _ in 0..count {
             let (expr, ty) = self.parse_init_expr()?;
-            if !ty.is_subtype_of(ValueType::Ref(element)) {
+            if !ty.is_subtype_of(element) {
                 return Err(self.malformed(format!(
                     "Element section's {element_number}th element's init_expr opcode of type {} doesn't match element's type {}",
                     ty.kind_name(),
-                    value_kind_name(ValueType::Ref(element))
+                    value_kind_name(element)
                 )));
             }
             items.push(expr);
@@ -989,9 +1087,10 @@ impl<'a> SectionParser<'_, 'a> {
     }
 
     /// A reference type for an element segment (`parseRefType`).
-    fn parse_element_ref_type(&mut self) -> ParseResult<RefType> {
+    fn parse_element_ref_type(&mut self) -> ParseResult<ValType> {
         match self.read_type_byte() {
-            Some(TypeByte::Value(ValueType::Ref(element))) => Ok(element),
+            Some(TypeByte::Value(ty)) if ty.is_ref() => Ok(ty),
+            Some(TypeByte::Value(_)) => Err(self.malformed("can't parse reftype in elem section")),
             Some(TypeByte::UnsupportedReference) => {
                 Err(self.unsupported("this reference type is not supported"))
             }
@@ -1010,7 +1109,10 @@ impl<'a> SectionParser<'_, 'a> {
         self.module
             .elements
             .reserve(self.capacity_for(element_count));
-        let funcref = RefType::FuncRef;
+        // Function-index forms have the engine's `(ref func)` element type;
+        // expression forms carry the type they declare.
+        let funcref = ValType::FuncRef;
+        let non_null_funcref = ValType::NonNullAbstractFuncRef;
         for element_number in 0..element_count {
             let flags = self.var_u32(|| {
                 format!("can't get {element_number}th Element reserved byte, which should be element flags")
@@ -1018,13 +1120,14 @@ impl<'a> SectionParser<'_, 'a> {
             let segment = match flags {
                 // Active, table 0, function indexes.
                 0x00 => {
-                    self.validate_element_table(0, funcref)?;
+                    self.validate_element_table(0, non_null_funcref)?;
                     let offset = self.parse_i32_init_expr(OFFSET_MESSAGE)?;
                     let count = self.parse_index_count(element_number)?;
                     let items = self.parse_element_indexes(count, element_number)?;
                     ElementSegment {
                         mode: ElementMode::Active { table: 0, offset },
-                        element: funcref,
+                        element: RefType::FuncRef,
+                        element_type: non_null_funcref,
                         items,
                     }
                 }
@@ -1039,7 +1142,8 @@ impl<'a> SectionParser<'_, 'a> {
                         } else {
                             ElementMode::Declarative
                         },
-                        element: funcref,
+                        element: RefType::FuncRef,
+                        element_type: non_null_funcref,
                         items,
                     }
                 }
@@ -1047,14 +1151,15 @@ impl<'a> SectionParser<'_, 'a> {
                 0x02 => {
                     let table = self
                         .var_u32(|| format!("can't get {element_number}th Element table index"))?;
-                    self.validate_element_table(table, funcref)?;
+                    self.validate_element_table(table, non_null_funcref)?;
                     let offset = self.parse_i32_init_expr(OFFSET_MESSAGE)?;
                     self.parse_element_kind()?;
                     let count = self.parse_index_count(element_number)?;
                     let items = self.parse_element_indexes(count, element_number)?;
                     ElementSegment {
                         mode: ElementMode::Active { table, offset },
-                        element: funcref,
+                        element: RefType::FuncRef,
+                        element_type: non_null_funcref,
                         items,
                     }
                 }
@@ -1066,22 +1171,25 @@ impl<'a> SectionParser<'_, 'a> {
                     let items = self.parse_element_expressions(funcref, count, element_number)?;
                     ElementSegment {
                         mode: ElementMode::Active { table: 0, offset },
-                        element: funcref,
+                        element: RefType::FuncRef,
+                        element_type: funcref,
                         items,
                     }
                 }
                 // Passive or declarative, reference type and expressions.
                 0x05 | 0x07 => {
-                    let element = self.parse_element_ref_type()?;
+                    let element_type = self.parse_element_ref_type()?;
                     let count = self.parse_index_count(element_number)?;
-                    let items = self.parse_element_expressions(element, count, element_number)?;
+                    let items =
+                        self.parse_element_expressions(element_type, count, element_number)?;
                     ElementSegment {
                         mode: if flags == 0x05 {
                             ElementMode::Passive
                         } else {
                             ElementMode::Declarative
                         },
-                        element,
+                        element: coarse_ref(element_type),
+                        element_type,
                         items,
                     }
                 }
@@ -1096,13 +1204,15 @@ impl<'a> SectionParser<'_, 'a> {
                         )));
                     }
                     let offset = self.parse_i32_init_expr(OFFSET_MESSAGE)?;
-                    let element = self.parse_element_ref_type()?;
-                    self.validate_element_table(table, element)?;
+                    let element_type = self.parse_element_ref_type()?;
+                    self.validate_element_table(table, element_type)?;
                     let count = self.parse_index_count(element_number)?;
-                    let items = self.parse_element_expressions(element, count, element_number)?;
+                    let items =
+                        self.parse_element_expressions(element_type, count, element_number)?;
                     ElementSegment {
                         mode: ElementMode::Active { table, offset },
-                        element,
+                        element: coarse_ref(element_type),
+                        element_type,
                         items,
                     }
                 }

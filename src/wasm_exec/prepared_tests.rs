@@ -72,3 +72,26 @@ fn finishing_runs_on_the_fuel_it_is_given() {
         Err(InstantiateError::Start(Trap::OutOfFuel))
     ));
 }
+
+#[test]
+fn prepared_metadata_cannot_be_reused_with_different_bytes() {
+    let memory = Memory::new(1, None).unwrap();
+    let bytes = memory_module(false);
+    let prepared = Instance::prepare(&bytes, imports_of(&memory), limits()).unwrap();
+    assert!(prepared.finish(&memory_module(true), 10).is_err());
+}
+
+#[test]
+fn widened_reference_contracts_do_not_reach_rust_hosts() {
+    for section in [
+        &[1, 9, 2, 96, 0, 0, 96, 1, 99, 0, 0][..],
+        &[1, 4, 1, 96, 0, 0, 4, 5, 1, 99, 0, 0, 1],
+    ] {
+        let bytes = [b"\0asm\x01\0\0\0".as_slice(), section].concat();
+        wasm_validate::validate(&bytes).unwrap();
+        assert!(matches!(
+            Instance::prepare(&bytes, Imports::new(), limits()),
+            Err(InstantiateError::Unsupported(_))
+        ));
+    }
+}

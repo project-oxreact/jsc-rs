@@ -751,6 +751,28 @@ impl Instance {
     }
 }
 
+// Coarse ValueType slots cannot by themselves enforce a reference contract.
+// Check this before import getters in the VM and before linking Rust hosts.
+pub(crate) fn check_boundary(module: &wasm_module::Module<'_>) -> Result<(), InstantiateError> {
+    use wasm_module::ValType;
+    if module.type_signatures.iter().any(|sig| {
+        sig.params
+            .iter()
+            .chain(&sig.results)
+            .any(|&v| ValType::from_value(v.coarse()) != v)
+    }) {
+        return Err(unsupported("precise reference signatures"));
+    }
+    if module
+        .tables
+        .iter()
+        .any(|t| t.element_type != ValType::from_ref(t.element))
+    {
+        return Err(unsupported("precise reference tables"));
+    }
+    Ok(())
+}
+
 fn unsupported(what: &str) -> InstantiateError {
     InstantiateError::Unsupported(what.to_string())
 }
@@ -963,7 +985,9 @@ impl Instance {
         imports: Imports,
         limits: Limits,
     ) -> Result<Prepared, InstantiateError> {
-        Instance::prepare_with(bytes, Some(imports), limits)
+        let mut prepared = Instance::prepare_with(bytes, Some(imports), limits)?;
+        prepared.source = Some(bytes.into());
+        Ok(prepared)
     }
 
     fn build(
@@ -991,6 +1015,7 @@ impl Instance {
             _ => InstantiateError::Invalid(ValidateError::Function(error)),
         })?;
 
+        check_boundary(&module)?;
         if imports.is_none() && !module.imports.is_empty() {
             return Err(unsupported("imports: the module must be import-free"));
         }
@@ -998,16 +1023,8 @@ impl Instance {
             return Err(unsupported("more than one memory"));
         }
 
-        // Types: canonical ids for call_indirect, and which are numeric only.
-        let mut ids: HashMap<(&[ValueType], &[ValueType]), u32> = HashMap::new();
-        let mut canonical = Vec::with_capacity(module.types.len());
-        for (index, ty) in module.types.iter().enumerate() {
-            let next = u32::try_from(index).map_err(|_| inconsistent("type count"))?;
-            let id = *ids
-                .entry((ty.params.as_slice(), ty.results.as_slice()))
-                .or_insert(next);
-            canonical.push(id);
-        }
+        // Preserve the parser's canonical ids, including nested references.
+        let canonical = &module.canonical_types;
         let numeric_only: Vec<bool> = module
             .types
             .iter()
@@ -1020,10 +1037,10 @@ impl Instance {
             .collect();
 
         let mut linked = match imports {
-            Some(imports) => link_imports(&module, imports, &canonical, &numeric_only)?,
+            Some(imports) => link_imports(&module, imports, canonical, &numeric_only)?,
             None => Linked::none(),
         };
-        for (ty, &id) in module.types.iter().zip(&canonical) {
+        for (ty, &id) in module.types.iter().zip(canonical) {
             linked
                 .signatures
                 .entry((ty.params.clone(), ty.results.clone()))
@@ -1032,7 +1049,7 @@ impl Instance {
 
         let env = compile::Env {
             module: &module,
-            canonical: &canonical,
+            canonical,
         };
         let mut funcs = Vec::with_capacity(module.function_bodies.len());
         for index in 0..module.function_bodies.len() {
@@ -1116,6 +1133,7 @@ impl Instance {
         }
 
         Ok(Prepared {
+            source: None,
             funcs,
             linked,
             state,
@@ -1128,6 +1146,7 @@ impl Instance {
 /// An instantiation that has linked its imports and made its memory, tables
 /// and globals, and has yet to apply the segments and run the start function.
 pub struct Prepared {
+    source: Option<Box<[u8]>>,
     funcs: Vec<compile::Func>,
     linked: Linked,
     state: State,
@@ -1139,6 +1158,9 @@ impl Prepared {
     /// Applies the element and data segments and runs the start function,
     /// with `fuel` to run on, over the same `bytes` that were prepared.
     pub fn finish(self, bytes: &[u8], fuel: u64) -> Result<Instance, InstantiateError> {
+        if self.source.as_deref().is_some_and(|source| source != bytes) {
+            return Err(inconsistent("module changed"));
+        }
         let module = wasm_module::parse(bytes).map_err(|_| inconsistent("module changed"))?;
         let (instance, segments) = self.allocate(&module, fuel);
         segments.apply(
@@ -1166,6 +1188,7 @@ impl Prepared {
         fuel: u64,
     ) -> (Instance, Segments) {
         let Prepared {
+            source: _,
             funcs,
             linked,
             mut state,

@@ -1253,8 +1253,7 @@ fn tail_references_have_no_saved_callee_and_no_second_charge() {
             "f",
             HostFunction::suspending(&[ValueType::I32], &[ValueType::I32], 42),
         );
-        let mut instance = Instance::with_imports(&fixture(&[16, 0]), imports).unwrap();
-        instance.install_fixture_body(&fixture(target));
+        let instance = Instance::with_imports(&fixture(target), imports).unwrap();
         let args = [Value::I32(9)];
         assert!(matches!(
             instance.begin(1, &args, 1),

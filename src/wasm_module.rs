@@ -136,12 +136,22 @@
 //!   byte range is recorded) but never decoded, so a module this parser
 //!   accepts may still be rejected by `WebAssembly.validate`. Name, branch hint
 //!   and source mapping custom sections are not interpreted.
+//! Function signatures may use the typed function references `(ref $t)` and
+//! `(ref null $t)`; the heap type must name an earlier function type, and
+//! structurally identical function types share one canonical index (the
+//! engine's canonical RTT). [`Module::type_signatures`] keeps the precise
+//! types beside the coarse [`FuncType`]s.
+//!
+//! Tables and element segments carry their precise reference type too, so a
+//! typed function table can be declared and used with `call_indirect`.
+//!
 //! * **Unsupported forms** are reported as [`ErrorKind::Unsupported`], never as
-//!   success: GC types (`rec`, `sub`, `struct`, `array`), typed and other
-//!   non-MVP reference types, `v128`, 64-bit memories and tables,
-//!   more than one memory, explicitly initialised tables, extended constant
-//!   expressions and `v128`/GC constants. JavaScriptCore accepts these, so an
-//!   `Unsupported` result carries no claim about validity.
+//!   success: GC types (`rec`, `sub`, `struct`, `array`), GC/exception heap
+//!   types, typed and non-null references in globals, `v128`, 64-bit memories
+//!   and tables, more than one memory, explicitly initialised tables,
+//!   non-defaultable defined table element types, extended constant
+//!   expressions, `v128`/GC constants. JavaScriptCore accepts these, so an `Unsupported`
+//!   result carries no claim about validity.
 //!
 //! Allocation is proportional to the input: declared counts are never trusted
 //! for pre-allocation beyond the bytes that remain, names and data are
@@ -375,6 +385,170 @@ pub enum ValueType {
     Ref(RefType),
 }
 
+/// A value type as the body validator and the section parser type it,
+/// including typed function references that [`ValueType`] cannot represent.
+///
+/// The engine's `Type` keeps the nullability in its kind (`Ref` or `RefNull`)
+/// and the heap type in its index; this mirrors that split.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ValType {
+    /// `i32`.
+    I32,
+    /// `i64`.
+    I64,
+    /// `f32`.
+    F32,
+    /// `f64`.
+    F64,
+    /// `(ref null func)`.
+    FuncRef,
+    /// `(ref null extern)`.
+    ExternRef,
+    /// `(ref $t)`, a non-null function reference to a canonical type index.
+    NonNullFuncRef(u32),
+    /// `(ref null $t)`.
+    NullableFuncRef(u32),
+    /// `(ref func)`.
+    NonNullAbstractFuncRef,
+    /// `(ref extern)`.
+    NonNullExternRef,
+}
+
+impl ValType {
+    /// The type of a coarse [`ValueType`].
+    pub fn from_value(value: ValueType) -> ValType {
+        match value {
+            ValueType::I32 => ValType::I32,
+            ValueType::I64 => ValType::I64,
+            ValueType::F32 => ValType::F32,
+            ValueType::F64 => ValType::F64,
+            ValueType::Ref(RefType::FuncRef) => ValType::FuncRef,
+            ValueType::Ref(RefType::ExternRef) => ValType::ExternRef,
+        }
+    }
+
+    /// The type of a coarse reference type.
+    pub fn from_ref(reference: RefType) -> ValType {
+        ValType::from_value(ValueType::Ref(reference))
+    }
+
+    /// The coarse type used by consumers that predate typed references.
+    /// Typed references become nullable or non-null (coarse) funcref; the
+    /// precise type is retained separately for validation.
+    pub fn coarse(self) -> ValueType {
+        match self {
+            ValType::I32 => ValueType::I32,
+            ValType::I64 => ValueType::I64,
+            ValType::F32 => ValueType::F32,
+            ValType::F64 => ValueType::F64,
+            ValType::FuncRef
+            | ValType::NonNullFuncRef(_)
+            | ValType::NullableFuncRef(_)
+            | ValType::NonNullAbstractFuncRef => ValueType::Ref(RefType::FuncRef),
+            ValType::ExternRef | ValType::NonNullExternRef => ValueType::Ref(RefType::ExternRef),
+        }
+    }
+
+    /// Whether this is a reference type.
+    pub fn is_ref(self) -> bool {
+        matches!(
+            self,
+            ValType::FuncRef
+                | ValType::ExternRef
+                | ValType::NonNullFuncRef(_)
+                | ValType::NullableFuncRef(_)
+                | ValType::NonNullAbstractFuncRef
+                | ValType::NonNullExternRef
+        )
+    }
+
+    /// Whether this is a nullable reference.
+    pub fn is_nullable(self) -> bool {
+        matches!(
+            self,
+            ValType::FuncRef | ValType::ExternRef | ValType::NullableFuncRef(_)
+        )
+    }
+
+    /// Whether this is a function reference (any nullability).
+    pub fn is_func(self) -> bool {
+        matches!(
+            self,
+            ValType::FuncRef
+                | ValType::NonNullFuncRef(_)
+                | ValType::NullableFuncRef(_)
+                | ValType::NonNullAbstractFuncRef
+        )
+    }
+
+    /// The engine's `isDefaultableType`: nullable references and numbers are
+    /// defaultable, non-null references are not.
+    pub fn is_defaultable(self) -> bool {
+        !self.is_ref() || self.is_nullable()
+    }
+
+    /// Whether a value of type `self` may be used where `other` is expected.
+    ///
+    /// This is the engine's reference lattice without declared supertypes:
+    /// a concrete reference is a subtype of the abstract `func` heap type,
+    /// non-null is a subtype of nullable of the same heap type, and nothing
+    /// else. Every type this parser accepts is a function type, so a concrete
+    /// reference is never a subtype of `extern`.
+    pub fn is_subtype_of(self, other: ValType) -> bool {
+        if self == other {
+            return true;
+        }
+        let sub_nullable = self.is_nullable();
+        let parent_nullable = other.is_nullable();
+        if sub_nullable && !parent_nullable {
+            return false;
+        }
+        match (self, other) {
+            (ValType::NonNullFuncRef(a), ValType::NullableFuncRef(b)) => a == b,
+            (ValType::NonNullFuncRef(_) | ValType::NullableFuncRef(_), ValType::FuncRef)
+            | (ValType::NonNullAbstractFuncRef, ValType::FuncRef)
+            | (
+                ValType::NonNullFuncRef(_) | ValType::NullableFuncRef(_),
+                ValType::NonNullAbstractFuncRef,
+            )
+            | (ValType::NonNullAbstractFuncRef, ValType::NonNullAbstractFuncRef)
+            | (ValType::NonNullExternRef, ValType::ExternRef) => true,
+            _ => false,
+        }
+    }
+
+    /// The type as the function-body validator prints it
+    /// (`typeToStringModuleRelative`).
+    pub fn describe(self) -> String {
+        match self {
+            ValType::I32 => "I32".into(),
+            ValType::I64 => "I64".into(),
+            ValType::F32 => "F32".into(),
+            ValType::F64 => "F64".into(),
+            ValType::FuncRef => "(ref null func)".into(),
+            ValType::ExternRef => "(ref null extern)".into(),
+            ValType::NonNullFuncRef(index) => format!("(ref <func:{index}>)"),
+            ValType::NullableFuncRef(index) => format!("(ref null <func:{index}>)"),
+            ValType::NonNullAbstractFuncRef => "(ref func)".into(),
+            ValType::NonNullExternRef => "(ref extern)".into(),
+        }
+    }
+
+    /// The type's `TypeKind`, as the engine prints it.
+    pub fn kind(self) -> &'static str {
+        match self {
+            ValType::I32 => "I32",
+            ValType::I64 => "I64",
+            ValType::F32 => "F32",
+            ValType::F64 => "F64",
+            ValType::FuncRef | ValType::ExternRef | ValType::NullableFuncRef(_) => "RefNull",
+            ValType::NonNullFuncRef(_)
+            | ValType::NonNullAbstractFuncRef
+            | ValType::NonNullExternRef => "Ref",
+        }
+    }
+}
+
 /// A function type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FuncType {
@@ -382,6 +556,16 @@ pub struct FuncType {
     pub params: Vec<ValueType>,
     /// Result types.
     pub results: Vec<ValueType>,
+}
+
+/// The precise parameter and result types of a function type, including typed
+/// function references. One entry per [`FuncType`] in [`Module::type_signatures`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FuncTypePrecise {
+    /// Parameter types.
+    pub params: Vec<ValType>,
+    /// Result types.
+    pub results: Vec<ValType>,
 }
 
 /// Size limits of a table or memory, in elements or 64 KiB pages.
@@ -398,8 +582,11 @@ pub struct Limits {
 /// A table type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableType {
-    /// Element type.
+    /// Element type, widened to `funcref`/`externref` for consumers that
+    /// predate typed references.
     pub element: RefType,
+    /// Precise element type, including typed function references.
+    pub element_type: ValType,
     /// Size limits.
     pub limits: Limits,
 }
@@ -515,8 +702,11 @@ pub enum ElementMode {
 pub struct ElementSegment {
     /// Use of the segment.
     pub mode: ElementMode,
-    /// Element type.
+    /// Element type, widened to `funcref`/`externref` for consumers that
+    /// predate typed references. Function-index forms are `(ref func)`.
     pub element: RefType,
+    /// Precise element type, including typed function references.
+    pub element_type: ValType,
     /// Items; function-index forms are normalised to `ConstExpr::RefFunc`.
     pub items: Vec<ConstExpr>,
 }
@@ -569,8 +759,14 @@ pub struct SectionInfo {
 pub struct Module<'a> {
     /// Sections in the order they appear.
     pub sections: Vec<SectionInfo>,
-    /// Function types.
+    /// Function types, with typed references widened to their coarse types.
     pub types: Vec<FuncType>,
+    /// The precise parameter and result types of each of [`types`](Self::types),
+    /// same order and length.
+    pub type_signatures: Vec<FuncTypePrecise>,
+    /// Maps each type index to the first type index with the same precise
+    /// structure, the engine's canonical RTT.
+    pub canonical_types: Vec<u32>,
     /// Imports in order.
     pub imports: Vec<Import<'a>>,
     /// Type index of every function in the function index space: imported

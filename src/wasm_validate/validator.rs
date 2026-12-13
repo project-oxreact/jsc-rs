@@ -16,7 +16,7 @@
 use super::opcodes::{self, MemoryOp, Num};
 use super::{Error, ErrorKind};
 use crate::wasm::Reader;
-use crate::wasm_module::{ConstExpr, ExternalKind, Module, RefType, ValueType};
+use crate::wasm_module::{ConstExpr, ExternalKind, Module, ValType as Ty};
 
 /// The largest number of locals, parameters included, that the engine accepts
 /// in one function (`maxFunctionLocals`).
@@ -29,79 +29,13 @@ const MAX_BR_TABLE_TARGETS: u32 = i32::MAX as u32 / 8;
 
 type Res<T> = Result<T, Error>;
 
-/// A type on the operand stack.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ty {
-    I32,
-    I64,
-    F32,
-    F64,
-    /// A nullable `funcref`.
-    FuncRef,
-    /// A nullable `externref`.
-    ExternRef,
-    /// The non-null reference `ref.func` produces, to the function type of the
-    /// given index. It is a subtype of [`Ty::FuncRef`].
-    NonNullFuncRef(u32),
-}
-
-impl Ty {
-    fn from_value(value: ValueType) -> Ty {
-        match value {
-            ValueType::I32 => Ty::I32,
-            ValueType::I64 => Ty::I64,
-            ValueType::F32 => Ty::F32,
-            ValueType::F64 => Ty::F64,
-            ValueType::Ref(RefType::FuncRef) => Ty::FuncRef,
-            ValueType::Ref(RefType::ExternRef) => Ty::ExternRef,
-        }
-    }
-
-    fn from_ref(reference: RefType) -> Ty {
-        Ty::from_value(ValueType::Ref(reference))
-    }
-
-    fn from_num(num: Num) -> Ty {
-        match num {
-            Num::I32 => Ty::I32,
-            Num::I64 => Ty::I64,
-            Num::F32 => Ty::F32,
-            Num::F64 => Ty::F64,
-        }
-    }
-
-    fn is_ref(self) -> bool {
-        matches!(self, Ty::FuncRef | Ty::ExternRef | Ty::NonNullFuncRef(_))
-    }
-
-    /// Whether a value of type `self` may be used where `other` is expected.
-    fn is_subtype_of(self, other: Ty) -> bool {
-        self == other || matches!((self, other), (Ty::NonNullFuncRef(_), Ty::FuncRef))
-    }
-
-    /// The type as the engine prints a `Type`.
-    fn describe(self) -> String {
-        match self {
-            Ty::I32 => "I32".into(),
-            Ty::I64 => "I64".into(),
-            Ty::F32 => "F32".into(),
-            Ty::F64 => "F64".into(),
-            Ty::FuncRef => "(ref null func)".into(),
-            Ty::ExternRef => "(ref null extern)".into(),
-            Ty::NonNullFuncRef(index) => format!("(ref <func:{index}>)"),
-        }
-    }
-
-    /// The type's `TypeKind`, as the engine prints it.
-    fn kind(self) -> &'static str {
-        match self {
-            Ty::I32 => "I32",
-            Ty::I64 => "I64",
-            Ty::F32 => "F32",
-            Ty::F64 => "F64",
-            Ty::FuncRef | Ty::ExternRef => "RefNull",
-            Ty::NonNullFuncRef(_) => "Ref",
-        }
+/// The type of a numeric instruction operand or result.
+fn num_type(num: Num) -> Ty {
+    match num {
+        Num::I32 => Ty::I32,
+        Num::I64 => Ty::I64,
+        Num::F32 => Ty::F32,
+        Num::F64 => Ty::F64,
     }
 }
 
@@ -285,23 +219,34 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
 
     // ----- signatures -----
 
-    fn function_type(&self, index: usize) -> Option<&'m crate::wasm_module::FuncType> {
-        self.module.types.get(index)
+    /// The precise parameter and result types of a function type.
+    fn signature(&self, index: usize) -> Option<&'m crate::wasm_module::FuncTypePrecise> {
+        self.module.type_signatures.get(index)
+    }
+
+    /// The canonical index of a type: the first type with the same structure.
+    fn canonical_type(&self, index: usize) -> u32 {
+        self.module
+            .canonical_types
+            .get(index)
+            .copied()
+            .unwrap_or(index as u32)
     }
 
     fn param_count(&self, sig: Sig) -> usize {
         match sig {
             Sig::Void | Sig::Value(_) => 0,
-            Sig::Type(index) => self.function_type(index).map_or(0, |ty| ty.params.len()),
+            Sig::Type(index) => self.signature(index).map_or(0, |ty| ty.params.len()),
         }
     }
 
     fn param(&self, sig: Sig, index: usize) -> Ty {
         match sig {
             Sig::Type(type_index) => self
-                .function_type(type_index)
+                .signature(type_index)
                 .and_then(|ty| ty.params.get(index))
-                .map_or(Ty::I32, |&value| Ty::from_value(value)),
+                .copied()
+                .unwrap_or(Ty::I32),
             Sig::Void | Sig::Value(_) => Ty::I32,
         }
     }
@@ -310,7 +255,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         match sig {
             Sig::Void => 0,
             Sig::Value(_) => 1,
-            Sig::Type(index) => self.function_type(index).map_or(0, |ty| ty.results.len()),
+            Sig::Type(index) => self.signature(index).map_or(0, |ty| ty.results.len()),
         }
     }
 
@@ -318,9 +263,10 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         match sig {
             Sig::Value(ty) => ty,
             Sig::Type(type_index) => self
-                .function_type(type_index)
+                .signature(type_index)
                 .and_then(|ty| ty.results.get(index))
-                .map_or(Ty::I32, |&value| Ty::from_value(value)),
+                .copied()
+                .unwrap_or(Ty::I32),
             Sig::Void => Ty::I32,
         }
     }
@@ -505,7 +451,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 "call_indirect's signature index {signature} exceeds known signatures {types}"
             )));
         }
-        if self.module.tables[table as usize].element != RefType::FuncRef {
+        if !self.module.tables[table as usize].element_type.is_func() {
             return Err(self.malformed("call_indirect is only valid when a table has type funcref"));
         }
         Ok((signature, table))
@@ -600,8 +546,33 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             -4 => Ok(Ty::F64),
             -16 => Ok(Ty::FuncRef),
             -17 => Ok(Ty::ExternRef),
+            // `(ref ...)` and `(ref null ...)` take a heap type immediate.
+            -28 | -29 => {
+                let nullable = kind == -29;
+                let Some(heap) = self.reader.parse_var_int32() else {
+                    return Err(TypeFailure::Malformed);
+                };
+                match heap {
+                    -16 if nullable => Ok(Ty::FuncRef),
+                    -16 => Ok(Ty::NonNullAbstractFuncRef),
+                    -17 if nullable => Ok(Ty::ExternRef),
+                    -17 => Ok(Ty::NonNullExternRef),
+                    index if index >= 0 && (index as usize) < self.module.types.len() => {
+                        let canonical = self.canonical_type(index as usize);
+                        Ok(if nullable {
+                            Ty::NullableFuncRef(canonical)
+                        } else {
+                            Ty::NonNullFuncRef(canonical)
+                        })
+                    }
+                    heap if is_other_heap_kind(heap) => Err(TypeFailure::Unsupported(
+                        "v128, garbage collected and exception references are not supported",
+                    )),
+                    _ => Err(TypeFailure::Malformed),
+                }
+            }
             kind if is_other_valid_kind(kind) => Err(TypeFailure::Unsupported(
-                "v128 and typed references are not supported",
+                "v128 and garbage collected references are not supported",
             )),
             _ => Err(TypeFailure::Malformed),
         }
@@ -615,12 +586,12 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                     let _ = self.reader.parse_int7();
                     return Ok(Sig::Void);
                 }
-                -1 | -2 | -3 | -4 | -16 | -17 => {
+                -1 | -2 | -3 | -4 | -16 | -17 | -28 | -29 => {
                     return self.value_type().map(Sig::Value);
                 }
                 kind if is_other_valid_kind(kind) => {
                     return Err(TypeFailure::Unsupported(
-                        "v128 and typed references are not supported in block types",
+                        "v128 and garbage collected references are not supported in block types",
                     ));
                 }
                 _ => {}
@@ -768,15 +739,14 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     }
 
     fn parse_locals(&mut self) -> Res<()> {
-        let Some(signature) = self.function_type(match self.controls[0].sig {
+        let Some(signature) = self.signature(match self.controls[0].sig {
             Sig::Type(index) => index,
             Sig::Void | Sig::Value(_) => 0,
         }) else {
             return Err(self.invalid("type signature was not a function signature"));
         };
         let groups = self.var_u32("can't get local groups count")?;
-        self.locals
-            .extend(signature.params.iter().map(|&value| Ty::from_value(value)));
+        self.locals.extend(signature.params.iter().copied());
         let mut total = signature.params.len() as u64;
         for group in 0..groups {
             let count = self.var_u32(&format!(
@@ -797,6 +767,11 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 }
                 Err(TypeFailure::Unsupported(what)) => return Err(self.unsupported(what)),
             };
+            // A declared non-null reference local needs the engine's
+            // initialization tracking, which this port does not model.
+            if !ty.is_defaultable() {
+                return Err(self.unsupported("non-defaultable function locals are not supported"));
+            }
             self.locals.extend(std::iter::repeat_n(ty, count as usize));
         }
         Ok(())
@@ -943,10 +918,10 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 }
                 let right = self.stack[self.stack.len() - 1];
                 let left = self.stack[self.stack.len() - 2];
-                if left != Ty::from_num(op.lhs) {
+                if left != num_type(op.lhs) {
                     return Err(self.invalid(format!("{} left value type mismatch", op.name)));
                 }
-                if right != Ty::from_num(rhs) {
+                if right != num_type(rhs) {
                     return Err(self.invalid(format!("{} right value type mismatch", op.name)));
                 }
                 self.stack.truncate(self.stack.len() - 2);
@@ -955,13 +930,13 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 if self.stack.len() == self.begin {
                     return Err(self.malformed("can't pop empty stack in unary"));
                 }
-                if self.stack[self.stack.len() - 1] != Ty::from_num(op.lhs) {
+                if self.stack[self.stack.len() - 1] != num_type(op.lhs) {
                     return Err(self.invalid(format!("{} value type mismatch", op.name)));
                 }
                 self.stack.pop();
             }
         }
-        self.push(Ty::from_num(op.result));
+        self.push(num_type(op.result));
         Ok(())
     }
 
@@ -1391,22 +1366,29 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     /// callee must be a non-null function reference of exactly that type. The
     /// callee and arguments are popped and the callee's signature returned.
     ///
-    /// The port has no typed reference value type of its own: `ref.func`
-    /// records the callee's type index in [`Ty::NonNullFuncRef`], so the callee
-    /// check is that index equalling the signature index. Every type in a
-    /// module this parser accepts is a function type, so the engine's
-    /// `RTTKind::Function` check cannot fail here.
+    /// `ref.func` records the callee's canonical type index in
+    /// [`Ty::NonNullFuncRef`], so the callee check is that index equalling the
+    /// signature's canonical index. Every type in a module this parser accepts
+    /// is a function type, so the engine's `RTTKind::Function` check cannot
+    /// fail here.
     fn check_ref_arguments(&mut self, signature: u32) -> Res<Sig> {
         if self.stack.len() == self.begin {
             return Err(self.malformed("can't call_ref on empty expression stack"));
         }
         let callee = Sig::Type(signature as usize);
+        let canonical = self.canonical_type(signature as usize);
         let value = self.stack[self.stack.len() - 1];
-        if !matches!(value, Ty::NonNullFuncRef(index) if index == signature) {
+        // The operand type expected by the engine is `(ref null $t)`: a
+        // non-null reference to that type is a subtype of it, and a nullable
+        // one matches it (a null traps at run time).
+        if !matches!(
+            value,
+            Ty::NonNullFuncRef(index) | Ty::NullableFuncRef(index) if index == canonical
+        ) {
             // The engine's `typeToStringModuleRelative` prints the expected
-            // `(ref null <func:type>)`, naming the type section index.
+            // `(ref null <func:type>)`, naming the canonical type section index.
             return Err(self.invalid(format!(
-                "invalid type for call_ref value, expected (ref null <func:{signature}>) got {}",
+                "invalid type for call_ref value, expected (ref null <func:{canonical}>) got {}",
                 value.describe()
             )));
         }
@@ -1594,7 +1576,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     }
 
     fn table_element(&self, table: u32) -> Ty {
-        Ty::from_ref(self.module.tables[table as usize].element)
+        self.module.tables[table as usize].element_type
     }
 
     fn table_get(&mut self) -> Res<()> {
@@ -1636,7 +1618,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             return Err(self.malformed(format!("invalid opcode {op}")));
         };
         self.memarg(access, true)?;
-        let value_type = Ty::from_num(access.value);
+        let value_type = num_type(access.value);
         if access.is_store {
             let value = self.pop("store value")?;
             let pointer = self.pop("store pointer")?;
@@ -1685,7 +1667,8 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         Ok(())
     }
 
-    /// The type operand of `ref.null`: `funcref` or `externref`.
+    /// The type operand of `ref.null`: an abstract `funcref`/`externref` or a
+    /// function type index.
     fn ref_null_type(&mut self) -> Result<Ty, TypeFailure> {
         let Some(heap_type) = self.reader.parse_var_int32() else {
             return Err(TypeFailure::Malformed);
@@ -1693,15 +1676,12 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         match heap_type {
             -16 => Ok(Ty::FuncRef),
             -17 => Ok(Ty::ExternRef),
-            // The other heap types, and indices of defined types.
-            -23..=-12 => Err(TypeFailure::Unsupported(
-                "typed and garbage collected references are not supported",
-            )),
             index if index >= 0 && (index as usize) < self.module.types.len() => {
-                Err(TypeFailure::Unsupported(
-                    "typed and garbage collected references are not supported",
-                ))
+                Ok(Ty::NullableFuncRef(self.canonical_type(index as usize)))
             }
+            heap if is_other_heap_kind(heap) => Err(TypeFailure::Unsupported(
+                "garbage collected and exception references are not supported",
+            )),
             _ => Err(TypeFailure::Malformed),
         }
     }
@@ -1740,9 +1720,8 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         if !self.context.is_declared(index) {
             return Err(self.invalid(format!("ref.func index {index} isn't declared")));
         }
-        self.push(Ty::NonNullFuncRef(
-            self.module.function_types[index as usize],
-        ));
+        let raw = self.module.function_types[index as usize] as usize;
+        self.push(Ty::NonNullFuncRef(self.canonical_type(raw)));
         Ok(())
     }
 
@@ -1815,7 +1794,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 // table.init
                 let element = self.element_index()?;
                 let table = self.table_index()?;
-                let element_type = Ty::from_ref(self.module.elements[element as usize].element);
+                let element_type = self.module.elements[element as usize].element_type;
                 let table_type = self.table_element(table);
                 if !element_type.is_subtype_of(table_type) {
                     return Err(self.invalid(format!(
@@ -2176,10 +2155,17 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
 }
 
 /// Whether the signed 7 bit value `kind` is a type kind this validator does
-/// not model but the engine knows: `v128`, the typed reference prefixes and
-/// the heap types of the garbage collection proposal.
+/// not model but the engine knows: `v128` and the abstract heap types of the
+/// garbage collection and exception proposals.
 fn is_other_valid_kind(kind: i8) -> bool {
-    matches!(kind, -5 | -15..=-12 | -23..=-18 | -28 | -29)
+    matches!(kind, -5 | -15..=-12 | -23..=-18)
+}
+
+/// Whether a heap type immediate names an abstract heap type this port does
+/// not model (the GC and exception families; `func` and `extern` are handled
+/// before this).
+fn is_other_heap_kind(heap: i32) -> bool {
+    matches!(heap, -23..=-12)
 }
 
 /// Opcodes the engine decodes that this validator does not model.

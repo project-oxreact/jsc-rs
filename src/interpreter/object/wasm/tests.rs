@@ -40,7 +40,10 @@ function pair(){
 "#;
 
 fn run(body: &str) -> String {
-    let source = format!("{MODULES}{body}");
+    run_source(&format!("{MODULES}{body}"))
+}
+
+fn run_source(source: &str) -> String {
     let mut out = Vec::new();
     compile(&source.encode_utf16().collect::<Vec<_>>())
         .unwrap()
@@ -254,6 +257,14 @@ fn fixture_script(loader: &str, body: &str) -> String {
     format!("{helpers}\n{loader}\n{body}")
 }
 
+fn validated_fixture(body: &str, expected: &str) {
+    let source = fixture_script(
+        "function loadFixture(f,op,i){return inst(f(op),i).exports}",
+        body,
+    );
+    assert_eq!(run_source(&source), expected);
+}
+
 fn translated_fixture(body: &str, expected: &str) {
     let mut output = vec![];
     drive_fixture(body, |line| {
@@ -384,7 +395,7 @@ RuntimeError call_indirect to a signature that does not match 2
 
 #[test]
 fn tail_references_resolve_live_targets() {
-    translated_fixture(TAIL_REFS, TAIL_RESULT);
+    validated_fixture(TAIL_REFS, TAIL_RESULT);
 }
 
 #[test]

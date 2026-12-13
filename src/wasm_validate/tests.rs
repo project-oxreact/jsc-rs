@@ -71,6 +71,21 @@ fn func_type(params: &[u8], results: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A function type whose parameters and results are individually encoded, for
+/// value types that take more than one byte (`(ref null $t)`).
+fn typed_func_type(params: &[&[u8]], results: &[&[u8]]) -> Vec<u8> {
+    let mut out = vec![0x60];
+    out.extend(leb(params.len() as u32));
+    for param in params {
+        out.extend_from_slice(param);
+    }
+    out.extend(leb(results.len() as u32));
+    for result in results {
+        out.extend_from_slice(result);
+    }
+    out
+}
+
 /// A function body: `locals` is the encoded vector of local groups.
 fn body(locals: &[u8], code: &[u8]) -> Vec<u8> {
     let mut out = locals.to_vec();
@@ -769,6 +784,16 @@ fn control_cases() -> Vec<Case> {
             "unclosed block",
             &[0x02, 0x40],
             parse_error(3, "can't decode opcode"),
+        ),
+        open(
+            "typed block type truncated heap",
+            &[0x02, 0x63],
+            parse_error(3, "can't get block's signature"),
+        ),
+        void(
+            "typed block type anyref",
+            &[0x02, 0x63, 0x6e],
+            Expect::Unsupported,
         ),
         void("deep nesting", &deep_nesting(2000), Expect::Ok),
     ]
@@ -1882,8 +1907,21 @@ fn reference_cases() -> Vec<Case> {
                 "ref.null heaptype must be funcref, externref or type_idx",
             ),
         ),
-        void("ref.null typed", &[0xd0, 0x00, 0x1a], Expect::Unsupported),
+        void("ref.null typed", &[0xd0, 0x00, 0x1a], Expect::Ok),
         void("ref.null eq", &[0xd0, 0x6d, 0x1a], Expect::Unsupported),
+        void(
+            "ref.null typed heap out of range",
+            &[0xd0, 0x63, 0x1a],
+            parse_error(
+                3,
+                "ref.null heaptype must be funcref, externref or type_idx",
+            ),
+        ),
+        void(
+            "ref.null typed heap anyref",
+            &[0xd0, 0x6e, 0x1a],
+            Expect::Unsupported,
+        ),
         open(
             "ref.null truncated",
             &[0xd0],
@@ -2311,6 +2349,41 @@ fn locals_cases() -> Vec<Case> {
             &[0x20, 1, 0x1a, 0x20, 2],
             invalid("attempt to use unknown local 2, the number of locals is 2"),
         ),
+        case(
+            "nullable typed reference local",
+            T_VOID,
+            &[1, 1, 0x63, 0x00],
+            &[0xd0, 0x00, 0x21, 0],
+            Expect::Ok,
+        ),
+        case(
+            "non-null typed reference local",
+            T_VOID,
+            &[1, 1, 0x64, 0x00],
+            &[],
+            Expect::Unsupported,
+        ),
+        whole(
+            "typed reference local truncated heap",
+            T_VOID,
+            &[1, 1, 0x63],
+            &[],
+            parse_error(3, "can't get Function local's type in group 0"),
+        ),
+        whole(
+            "typed reference local heap out of range",
+            T_VOID,
+            &[1, 1, 0x63, 0x63],
+            &[],
+            parse_error(4, "can't get Function local's type in group 0"),
+        ),
+        whole(
+            "typed reference local anyref",
+            T_VOID,
+            &[1, 1, 0x63, 0x6e],
+            &[],
+            Expect::Unsupported,
+        ),
     ]
 }
 
@@ -2410,6 +2483,287 @@ fn return_call_indirect_requires_a_table() {
         error.message,
         "call_indirect is only valid when a table is defined or imported"
     );
+}
+
+/// A module with the given encoded types, function type indices, exports and
+/// encoded bodies. Unlike the shared fixture it can declare typed references.
+fn custom_module(
+    types: &[Vec<u8>],
+    functions: &[u8],
+    exports: &[Vec<u8>],
+    bodies: &[Vec<u8>],
+) -> Vec<u8> {
+    custom_module_with(types, functions, &[], &[], exports, bodies)
+}
+
+/// Like [`custom_module`] with an element section and table section.
+fn custom_module_with(
+    types: &[Vec<u8>],
+    functions: &[u8],
+    tables: &[Vec<u8>],
+    elements: &[Vec<u8>],
+    exports: &[Vec<u8>],
+    bodies: &[Vec<u8>],
+) -> Vec<u8> {
+    let mut out = vec![0, 0x61, 0x73, 0x6d, 1, 0, 0, 0];
+    out.extend(section(1, &vector(types)));
+    let funcs: Vec<Vec<u8>> = functions.iter().map(|&ty| vec![ty]).collect();
+    out.extend(section(3, &vector(&funcs)));
+    if !tables.is_empty() {
+        out.extend(section(4, &vector(tables)));
+    }
+    if !exports.is_empty() {
+        out.extend(section(7, &vector(exports)));
+    }
+    if !elements.is_empty() {
+        out.extend(section(9, &vector(elements)));
+    }
+    out.extend(section(10, &vector(bodies)));
+    out
+}
+
+#[test]
+fn call_ref_accepts_a_non_null_typed_parameter() {
+    // Type 1 takes `(ref 0)`; the body calls it through the parameter.
+    let types = [func_type(&[], &[]), typed_func_type(&[&[0x64, 0x00]], &[])];
+    let bodies = [body(&[0], &[0x0b]), body(&[0], &[0x20, 0, 0x14, 0, 0x0b])];
+    let bytes = custom_module(&types, &[0, 1], &[], &bodies);
+    let module = parse(&bytes).unwrap();
+    assert_eq!(validate_function(&module, &bytes, 1), Ok(()));
+}
+
+#[test]
+fn call_ref_accepts_a_nullable_typed_parameter() {
+    // `(ref null $t)` matches the engine's nullable callee type; a null is a
+    // run-time trap, not a validation failure.
+    let types = [func_type(&[], &[]), typed_func_type(&[&[0x63, 0x00]], &[])];
+    let bodies = [body(&[0], &[0x0b]), body(&[0], &[0x20, 0, 0x14, 0, 0x0b])];
+    let bytes = custom_module(&types, &[0, 1], &[], &bodies);
+    let module = parse(&bytes).unwrap();
+    assert_eq!(validate_function(&module, &bytes, 1), Ok(()));
+}
+
+#[test]
+fn typed_reference_locals_are_defaultable() {
+    let types = [func_type(&[], &[])];
+    let exports = [vec![1, b'f', 0, 0]];
+    // One local of `(ref null 0)`, initialised from `ref.func 0`.
+    let locals = [1, 1, 0x63, 0x00];
+    let code = [0xd2, 0, 0x21, 0, 0x20, 0, 0xd1, 0x1a, 0x0b];
+    let bytes = custom_module(&types, &[0], &exports, &[body(&locals, &code)]);
+    let module = parse(&bytes).unwrap();
+    assert_eq!(validate_function(&module, &bytes, 0), Ok(()));
+}
+
+#[test]
+fn non_null_typed_locals_are_unsupported() {
+    let types = [func_type(&[], &[])];
+    // One local of `(ref 0)`, which needs initialization tracking.
+    let locals = [1, 1, 0x64, 0x00];
+    let bytes = custom_module(&types, &[0], &[], &[body(&locals, &[0x0b])]);
+    let module = parse(&bytes).unwrap();
+    let error = validate_function(&module, &bytes, 0).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert!(error.message.contains("non-defaultable"), "{error:?}");
+}
+
+#[test]
+fn typed_reference_results_are_checked() {
+    let types = [func_type(&[], &[]), typed_func_type(&[], &[&[0x63, 0x00]])];
+    let good = custom_module(&types, &[1], &[], &[body(&[0], &[0xd0, 0x00, 0x0b])]);
+    let module = parse(&good).unwrap();
+    assert_eq!(validate_function(&module, &good, 0), Ok(()));
+
+    let bad = custom_module(&types, &[1], &[], &[body(&[0], &[0xd0, 0x70, 0x0b])]);
+    let module = parse(&bad).unwrap();
+    let error = validate_function(&module, &bad, 0).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Validation);
+    assert_eq!(
+        error.message,
+        "control flow returns with unexpected type. (ref null func) is not a (ref null <func:0>)"
+    );
+}
+
+#[test]
+fn typed_reference_block_signatures_are_checked() {
+    let types = [func_type(&[], &[])];
+    let good = custom_module(
+        &types,
+        &[0],
+        &[],
+        &[body(
+            &[0],
+            &[0x02, 0x63, 0x00, 0xd0, 0x00, 0x0b, 0x1a, 0x0b],
+        )],
+    );
+    let module = parse(&good).unwrap();
+    assert_eq!(validate_function(&module, &good, 0), Ok(()));
+
+    let bad = custom_module(
+        &types,
+        &[0],
+        &[],
+        &[body(
+            &[0],
+            &[0x02, 0x63, 0x00, 0xd0, 0x70, 0x0b, 0x1a, 0x0b],
+        )],
+    );
+    let module = parse(&bad).unwrap();
+    let error = validate_function(&module, &bad, 0).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Validation);
+    assert!(error.message.contains("(ref null <func:0>)"), "{error:?}");
+}
+
+#[test]
+fn duplicate_function_signatures_share_a_canonical_type() {
+    // Types 0 and 1 are structurally identical. A reference to a function of
+    // type 0 is usable by `call_ref 1` and `return_call_ref 1`.
+    let types = [func_type(&[I32], &[I32]), func_type(&[I32], &[I32])];
+    let exports = [vec![1, b'f', 0, 0]];
+    let first = body(&[0], &[0x20, 0, 0x0b]);
+    let call = custom_module(
+        &types,
+        &[0, 1],
+        &exports,
+        &[
+            first.clone(),
+            body(&[0], &[0x20, 0, 0xd2, 0, 0x14, 1, 0x0b]),
+        ],
+    );
+    let module = parse(&call).unwrap();
+    assert_eq!(validate_function(&module, &call, 1), Ok(()));
+
+    let tail = custom_module(
+        &types,
+        &[0, 1],
+        &exports,
+        &[first, body(&[0], &[0x20, 0, 0xd2, 0, 0x15, 1, 0x0b])],
+    );
+    let module = parse(&tail).unwrap();
+    assert_eq!(validate_function(&module, &tail, 1), Ok(()));
+}
+
+#[test]
+fn a_distinct_function_signature_does_not_match_a_reference() {
+    let types = [
+        func_type(&[I32], &[I32]),
+        func_type(&[I32], &[I32]),
+        func_type(&[], &[]),
+    ];
+    let exports = [vec![1, b'f', 0, 0]];
+    let bodies = [
+        body(&[0], &[0x20, 0, 0x0b]),
+        body(&[0], &[0x20, 0, 0xd2, 0, 0x14, 2, 0x0b]),
+    ];
+    let bytes = custom_module(&types, &[0, 1], &exports, &bodies);
+    let module = parse(&bytes).unwrap();
+    let error = validate_function(&module, &bytes, 1).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Validation);
+    assert_eq!(
+        error.message,
+        "invalid type for call_ref value, expected (ref null <func:2>) got (ref <func:0>)"
+    );
+}
+
+#[test]
+fn call_indirect_accepts_a_typed_function_table() {
+    // A table of `(ref null 0)` is still a function table for call_indirect.
+    let types = [func_type(&[], &[])];
+    let table = vec![0x63, 0x00, 0, 1];
+    let bodies = [body(&[0], &[0x41, 0, 0x11, 0, 0, 0x0b])];
+    let bytes = custom_module_with(&types, &[0], &[table], &[], &[], &bodies);
+    let module = parse(&bytes).unwrap();
+    assert_eq!(validate_function(&module, &bytes, 0), Ok(()));
+}
+
+#[test]
+fn table_get_yields_a_typed_reference_for_call_ref() {
+    let types = [func_type(&[], &[])];
+    let table = vec![0x63, 0x00, 0, 1];
+    let bodies = [body(&[0], &[0x41, 0, 0x25, 0, 0x14, 0, 0x0b])];
+    let bytes = custom_module_with(&types, &[0], &[table], &[], &[], &bodies);
+    let module = parse(&bytes).unwrap();
+    assert_eq!(validate_function(&module, &bytes, 0), Ok(()));
+}
+
+#[test]
+fn table_set_checks_typed_subtypes() {
+    let types = [func_type(&[], &[])];
+    let table = vec![0x63, 0x00, 0, 1];
+    let exports = [vec![1, b'f', 0, 0]];
+    let good = custom_module_with(
+        &types,
+        &[0],
+        &[table.clone()],
+        &[],
+        &exports,
+        &[body(&[0], &[0x41, 0, 0xd2, 0, 0x26, 0, 0x0b])],
+    );
+    let module = parse(&good).unwrap();
+    assert_eq!(validate_function(&module, &good, 0), Ok(()));
+
+    let bad = custom_module_with(
+        &types,
+        &[0],
+        &[table],
+        &[],
+        &[],
+        &[body(&[0], &[0x41, 0, 0xd0, 0x70, 0x26, 0, 0x0b])],
+    );
+    let module = parse(&bad).unwrap();
+    let error = validate_function(&module, &bad, 0).unwrap_err();
+    assert_eq!(
+        error.message,
+        "table.set value to type (ref null func) expected (ref null <func:0>)"
+    );
+}
+
+#[test]
+fn typed_reference_block_type_index_uses_the_signature() {
+    let types = [func_type(&[], &[]), typed_func_type(&[&[0x63, 0x00]], &[])];
+    let good = custom_module(
+        &types,
+        &[0, 1],
+        &[],
+        &[
+            body(&[0], &[0x0b]),
+            body(&[0], &[0xd0, 0x00, 0x02, 1, 0x1a, 0x0b, 0x0b]),
+        ],
+    );
+    let module = parse(&good).unwrap();
+    assert_eq!(validate_function(&module, &good, 1), Ok(()));
+
+    let bad = custom_module(
+        &types,
+        &[0, 1],
+        &[],
+        &[
+            body(&[0], &[0x0b]),
+            body(&[0], &[0xd0, 0x70, 0x02, 1, 0x1a, 0x0b, 0x0b]),
+        ],
+    );
+    let module = parse(&bad).unwrap();
+    let error = validate_function(&module, &bad, 1).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Validation);
+    assert!(
+        error.message.contains("(ref null <func:0>)") && error.message.contains("(ref null func)"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn table_init_accepts_a_typed_element_segment() {
+    let types = [func_type(&[], &[])];
+    let table = vec![0x63, 0x00, 0, 1];
+    // Passive segment of type `(ref 0)` with one `ref.func 0`.
+    let element = vec![5, 0x64, 0x00, 1, 0xd2, 0, 0x0b];
+    let bodies = [body(
+        &[0],
+        &[0x41, 0, 0x41, 0, 0x41, 0, 0xfc, 12, 0, 0, 0x0b],
+    )];
+    let bytes = custom_module_with(&types, &[0], &[table], &[element], &[], &bodies);
+    let module = parse(&bytes).unwrap();
+    assert_eq!(validate_function(&module, &bytes, 0), Ok(()));
 }
 
 #[test]
