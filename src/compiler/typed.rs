@@ -203,19 +203,22 @@ impl Compiler<'_> {
         self.emit("op_ret", &[Register(result)])?;
 
         self.out.bind(collect)?;
-        let (source, length) = self.typed_items(first)?;
+        let (source, length, _) = self.typed_items(first)?;
         let output = self.typed_step(TypedOp::Construct, &[callee, target, prototype, length])?;
-        self.typed_initialize(output, source, length, None)?;
+        self.typed_initialize(output, source, length, None, None)?;
         Ok(output)
     }
 
     // Iterator values must all be rooted before the first conversion.
     // The array-like path instead retains the original object and reads
     // each element immediately before converting it.
-    fn typed_items(&mut self, items: i32) -> Result<(i32, i32)> {
+    fn typed_items(&mut self, items: i32) -> Result<(i32, i32, i32)> {
         let source = self.local()?;
         let zero = self.constant(Word::from_i32(0))?;
         let length = self.snapshot(zero)?;
+        let mode = self.local()?;
+        let no_mode = self.constant(Word::FALSE)?;
+        self.mov(mode, no_mode)?;
         let indexed = self.out.new_label();
         let step = self.out.new_label();
         let done = self.out.new_label();
@@ -242,11 +245,13 @@ impl Compiler<'_> {
         self.emit("op_inc", &[Register(length), Unsigned(0)])?;
         self.finish_iterator(guard, &iterator, step)?;
         self.out.bind(indexed)?;
+        let indexed_mode = self.constant(Word::TRUE)?;
+        self.mov(mode, indexed_mode)?;
         let count = self.array_like_length(items, (0, 0))?;
         self.mov(length, count)?;
         self.mov(source, items)?;
         self.out.bind(done)?;
-        Ok((source, length))
+        Ok((source, length, mode))
     }
 
     pub(super) fn typed_static(&mut self, from: bool) -> Result<(i32, usize)> {
@@ -263,7 +268,7 @@ impl Compiler<'_> {
             self.mov(result, fast)?;
             self.out.branch(opcode("op_jmp"), &[], done)?;
             self.out.bind(slow)?;
-            let (source, length) = self.typed_items(first)?;
+            let (source, length, mode) = self.typed_items(first)?;
             let output = self.emit_call_with_receiver(
                 Callee::Register(ctor),
                 &[length],
@@ -272,7 +277,13 @@ impl Compiler<'_> {
                 Some(ctor),
             )?;
             self.typed_step(TypedOp::CheckResult, &[output, length])?;
-            self.typed_initialize(output, source, length, Some((first + 1, first + 2)))?;
+            self.typed_initialize(
+                output,
+                source,
+                length,
+                Some((first + 1, first + 2)),
+                Some(mode),
+            )?;
             self.mov(result, output)?;
             self.out.bind(done)?;
             return Ok((result, 3));
@@ -289,7 +300,7 @@ impl Compiler<'_> {
             Some(ctor),
         )?;
         self.typed_step(TypedOp::CheckResult, &[output, length])?;
-        self.typed_initialize(output, source, length, None)?;
+        self.typed_initialize(output, source, length, None, None)?;
         Ok((output, 0))
     }
 
@@ -299,6 +310,7 @@ impl Compiler<'_> {
         source: i32,
         length: i32,
         mapper: Option<(i32, i32)>,
+        array_like: Option<i32>,
     ) -> Result<()> {
         let zero = self.constant(Word::from_i32(0))?;
         let index = self.snapshot(zero)?;
@@ -310,6 +322,17 @@ impl Compiler<'_> {
             &[Register(index), Register(length)],
             done,
         )?;
+        // The array-like branch of the pinned builtin stops before reading a
+        // view that is detached, out of bounds or already shorter than k.
+        if let Some(mode) = array_like {
+            let read = self.out.new_label();
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(mode)], read)?;
+            let stopped = self.typed_step(TypedOp::StoppedAtBounds, &[source, index])?;
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(stopped)], done)?;
+            self.out.bind(read)?;
+        }
         let value = self.get_member((source, index))?;
         if let Some((map, receiver)) = mapper {
             let store = self.out.new_label();
@@ -324,6 +347,17 @@ impl Compiler<'_> {
                 Some(receiver),
             )?;
             self.mov(value, mapped)?;
+            // With a mapper the pinned builtin also stops before writing when
+            // the result view has since shrunk or detached.
+            if let Some(mode) = array_like {
+                let write = self.out.new_label();
+                self.out
+                    .branch(opcode("op_jfalse"), &[Register(mode)], write)?;
+                let stopped = self.typed_step(TypedOp::StoppedAtBounds, &[output, index])?;
+                self.out
+                    .branch(opcode("op_jtrue"), &[Register(stopped)], done)?;
+                self.out.bind(write)?;
+            }
             self.out.bind(store)?;
         }
         let converted = self.primitive(value, (0, 0), Hint::Element)?;

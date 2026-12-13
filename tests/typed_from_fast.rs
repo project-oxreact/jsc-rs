@@ -63,6 +63,31 @@ const EXPECTED: &[&str] = &[
     "override-from:custom",
 ];
 
+const MAPPER_OOB: &str = r#"function show(name, f) { try { print(name + ':' + f()); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+show('source-shrink', function () { var rab=new ArrayBuffer(32,{maxByteLength:64}); var source=new Int32Array(rab,0,8); for(var i=0;i<8;i++) source[i]=i+1; source[Symbol.iterator]=null; var calls=0; var result=Int32Array.from(source,function(v,k){calls++; if(k===4) rab.resize(16); return v;}); return [calls,result.length,result[4],result[5]].join(','); });
+show('source-shrink-early', function () { var rab=new ArrayBuffer(32,{maxByteLength:64}); var source=new Int32Array(rab,0,8); for(var i=0;i<8;i++) source[i]=i+1; source[Symbol.iterator]=null; var calls=0; var result=Int32Array.from(source,function(v,k){calls++; if(k===0) rab.resize(8); return v;}); return [calls,result.length,result[0],result[1]].join(','); });
+show('source-detach', function () { var buffer=new ArrayBuffer(256); var source=new Int32Array(buffer); source[Symbol.iterator]=null; var calls=0; try { Int32Array.from(source,function(v,k){ if(k===4) buffer.transfer(); calls++; return v; }); } catch (e) { return 'throw'; } return calls; });
+show('source-detach-early', function () { var buffer=new ArrayBuffer(256); var source=new Int32Array(buffer); source[Symbol.iterator]=null; var calls=0; try { Int32Array.from(source,function(v,k){ if(k===0) buffer.transfer(); calls++; return v; }); } catch (e) { return 'throw'; } return calls; });
+show('result-shrink', function () { var rab; class Fixed extends Int32Array { constructor(n) { rab=new ArrayBuffer(4*n,{maxByteLength:8*n}); super(rab,0,n); } } var calls=0; Fixed.from({length:8},function(v,k){calls++; if(k===2) rab.resize(4); return k;}); return calls; });
+show('result-detach', function () { var buffer; class View extends Int32Array { constructor(n) { buffer=new ArrayBuffer(4*n); super(buffer); } } var calls=0; View.from({length:8},function(v,k){calls++; if(k===2) buffer.transfer(); return k;}); return calls; });
+show('oob-mapped-valueof', function () { var rab; class Fixed extends Int32Array { constructor(n) { rab=new ArrayBuffer(4*n,{maxByteLength:8*n}); super(rab,0,n); } } var calls=0, valueOf=0; Fixed.from({length:8},function(v,k){calls++; if(k===2) rab.resize(4); return {valueOf:function(){valueOf++; return k;}};}); return [calls,valueOf].join(','); });
+show('custom-iterator-shrink', function () { var rab=new ArrayBuffer(32,{maxByteLength:64}); var source=new Int32Array(rab,0,8); for(var i=0;i<8;i++) source[i]=i+1; source[Symbol.iterator]=function(){ var i=0; return { next:function(){ var r=i<8 ? {value:i+1,done:false} : {done:true}; i++; return r; } }; }; var calls=0; var result=Int32Array.from(source,function(v,k){calls++; if(k===4) rab.resize(16); return v;}); return [calls,result.length,result[7]].join(','); });
+show('custom-iterator-detach', function () { var buffer=new ArrayBuffer(32); var source=new Int32Array(buffer); for(var i=0;i<8;i++) source[i]=i+1; source[Symbol.iterator]=function(){ var i=0; return { next:function(){ var r=i<8 ? {value:i+1,done:false} : {done:true}; i++; return r; } }; }; var calls=0; try { Int32Array.from(source,function(v,k){calls++; if(k===4) buffer.transfer(); return v;}); } catch (e) { return 'throw'; } return calls; });
+show('no-mapper-shrink', function () { var rab=new ArrayBuffer(32,{maxByteLength:64}); var source=new Int32Array(rab,0,8); for(var i=0;i<8;i++) source[i]=i+1; source[Symbol.iterator]=null; rab.resize(8); var result=Int32Array.from(source); return [result.length,result[0],result[1]].join(','); });"#;
+
+const MAPPER_OOB_EXPECTED: &[&str] = &[
+    "source-shrink:5,8,5,0",
+    "source-shrink-early:1,8,1,0",
+    "source-detach:5",
+    "source-detach-early:1",
+    "result-shrink:3",
+    "result-detach:3",
+    "oob-mapped-valueof:3,2",
+    "custom-iterator-shrink:8,8,8",
+    "custom-iterator-detach:8",
+    "no-mapper-shrink:0,,",
+];
+
 fn run_script(shell: &OsStr, native_lib: Option<&Path>, script: &str) -> Output {
     let mut command = Command::new("timeout");
     command.arg(TIMEOUT).arg(shell);
@@ -102,6 +127,25 @@ fn typed_array_from_fast_path_matches_pinned_semantics() {
 }
 
 #[test]
+fn mapper_bounds_stop_source_and_result_views() {
+    let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, MAPPER_OOB);
+    assert_success("rust", &output);
+    let actual = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(actual.lines().collect::<Vec<_>>(), MAPPER_OOB_EXPECTED);
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn mapper_out_of_bounds_matches_native() {
+    let (native, lib) = native_shell();
+    let expected = run_script(&native, Some(&lib), MAPPER_OOB);
+    let actual = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, MAPPER_OOB);
+    assert_success("native", &expected);
+    assert_success("rust", &actual);
+    assert_eq!(actual.stdout, expected.stdout);
+}
+
+#[test]
 #[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
 fn typed_array_from_fast_path_matches_native() {
     let (native, lib) = native_shell();
@@ -110,6 +154,31 @@ fn typed_array_from_fast_path_matches_native() {
     assert_success("native", &expected);
     assert_success("rust", &actual);
     assert_eq!(actual.stdout, expected.stdout);
+}
+
+#[test]
+#[ignore = "needs WEBKIT_SOURCE, NATIVE_JSC and WEBKIT_RELEASE"]
+fn pinned_mapper_out_of_bounds_programs_match_native() {
+    let root = PathBuf::from(
+        std::env::var_os("WEBKIT_SOURCE")
+            .expect("WEBKIT_SOURCE must name the pinned WebKit checkout"),
+    )
+    .join("JSTests/stress");
+    let (native, lib) = native_shell();
+    for name in [
+        "typedarray-from-oob.js",
+        "typedarray-from-oob-not-detached.js",
+    ] {
+        let path = root.join(name);
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read pinned from test {}: {error}", path.display()));
+        let script = format!("var testLoopCount=1;\n{source}");
+        let expected = run_script(&native, Some(&lib), &script);
+        let actual = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, &script);
+        assert_success(&format!("native {name}"), &expected);
+        assert_success(&format!("rust {name}"), &actual);
+        assert_eq!(actual.stdout, expected.stdout, "{name}");
+    }
 }
 
 #[test]

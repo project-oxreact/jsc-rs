@@ -13,6 +13,7 @@ pub(crate) enum TypedOp {
     Iterator(IteratorMethod),
     CheckStatic,
     FromFast,
+    StoppedAtBounds,
     Length { validate: bool },
     DefaultConstructor,
     Buffer,
@@ -209,6 +210,18 @@ impl Runtime<'_> {
                     .set_from_typed_array(&view, 0)
                     .map_err(|error| self.buffer_error(error, site))?;
                 Ok(made)
+            }
+            TypedOp::StoppedAtBounds => {
+                let stopped = match args[0].object().ok().and_then(ObjectRef::typed_array_view) {
+                    Some(view) => {
+                        let index = args[1].try_to_number()?;
+                        view.is_detached()
+                            || view.is_out_of_bounds()
+                            || index >= view.length() as f64
+                    }
+                    None => false,
+                };
+                Ok(Word::from_bool(stopped).into())
             }
             TypedOp::CheckResult => {
                 let Some(view) = args[0].object().ok().and_then(ObjectRef::typed_array_view) else {
