@@ -4116,3 +4116,657 @@ fn verifier_rejects_corrupted_allocations() {
     assert!(err.to_string().contains("coalescable"));
     assert!(std::error::Error::source(&err).is_some());
 }
+
+fn pressure_code(spilled_role: Role) -> Code {
+    let carried = gp(0);
+    let hot = gp(1);
+    let spilled = gp(2);
+    let other = gp(3);
+    let wide = fp(2);
+    code([
+        block(
+            [
+                op(carried, Role::Def),
+                op(spilled, Role::Def),
+                op(other, Role::Def),
+                op(fp(0), Role::Def),
+                op(wide, Role::Def),
+            ],
+            [1],
+        ),
+        block(
+            [
+                op(carried, Role::Use),
+                op(hot, Role::Def),
+                op(hot, Role::Use),
+                op(fp(0), Role::Use),
+                op(fp(1), Role::Def),
+                op(fp(1), Role::Use),
+            ],
+            [2],
+        ),
+        block(
+            [Inst::mentions([
+                Mention::new(spilled, spilled_role),
+                Mention::new(other, Role::Use),
+                Mention::new(wide, Role::Use),
+            ])],
+            [],
+        ),
+    ])
+}
+
+fn pressure_options(gp_palette: &[u32], fp_palette: &[u32], width: u32) -> AllocateOptions {
+    AllocateOptions {
+        gp: budget(
+            gp_palette,
+            &[(gp(0), gp_palette[0]), (gp(1), gp_palette[1])],
+            &[
+                (gp(0), width),
+                (gp(1), width),
+                (gp(2), width),
+                (gp(3), width),
+            ],
+        ),
+        fp: budget(
+            fp_palette,
+            &[(fp(0), fp_palette[0]), (fp(1), fp_palette[1])],
+            &[(fp(0), 16), (fp(1), 16), (fp(2), 16)],
+        ),
+        ..AllocateOptions::default()
+    }
+}
+
+fn site(lowered: &SpillRewrite, block: u32, inst: u32) -> &InstSpill {
+    lowered
+        .insts
+        .iter()
+        .find(|site| site.block == block && site.inst == inst)
+        .unwrap()
+}
+
+fn shuffle_covers(moves: &SpillMoves) {
+    if moves.transfers.is_empty() {
+        assert!(moves.shuffle.steps.is_empty());
+        return;
+    }
+    for transfer in &moves.transfers {
+        let slot = ShuffleLoc::slot(transfer.tmp.bank, transfer.slot_index);
+        let reg = ShuffleLoc::reg(Tmp {
+            bank: transfer.tmp.bank,
+            index: transfer.scratch,
+        });
+        let (src, dst) = match transfer.kind {
+            FixKind::Fill => (slot, reg),
+            FixKind::Spill => (reg, slot),
+        };
+        assert!(
+            moves.shuffle.steps.iter().any(|step| {
+                step.kind == StepKind::Move
+                    && step.src == src
+                    && step.dst == dst
+                    && step.width == transfer.byte_size
+            }),
+            "missing shuffle step for {src} -> {dst}"
+        );
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Machine {
+    slots: BTreeMap<(Bank, u32), u128>,
+    regs: BTreeMap<(Bank, u32), u128>,
+}
+
+fn width_mask(width: u32) -> u128 {
+    if width >= 16 {
+        u128::MAX
+    } else {
+        (1u128 << (width * 8)) - 1
+    }
+}
+
+fn machine_read(machine: &Machine, loc: ShuffleLoc, width: u32) -> u128 {
+    let raw = match loc {
+        ShuffleLoc::Reg(tmp) => machine
+            .regs
+            .get(&(tmp.bank, tmp.index))
+            .copied()
+            .unwrap_or(0),
+        ShuffleLoc::Slot { bank, index } => machine.slots.get(&(bank, index)).copied().unwrap_or(0),
+    };
+    raw & width_mask(width)
+}
+
+fn machine_write(machine: &mut Machine, loc: ShuffleLoc, width: u32, value: u128) {
+    let value = value & width_mask(width);
+    match loc {
+        ShuffleLoc::Reg(tmp) => {
+            machine.regs.insert((tmp.bank, tmp.index), value);
+        }
+        ShuffleLoc::Slot { bank, index } => {
+            machine.slots.insert((bank, index), value);
+        }
+    }
+}
+
+fn apply_steps(machine: &mut Machine, steps: &[ShuffleStep]) {
+    for step in steps {
+        let value = machine_read(machine, step.src, step.width);
+        machine_write(machine, step.dst, step.width, value);
+    }
+}
+
+fn apply_simultaneous(machine: &mut Machine, transfers: &[Transfer]) {
+    let mut pending = Vec::with_capacity(transfers.len());
+    for transfer in transfers {
+        let slot = ShuffleLoc::slot(transfer.tmp.bank, transfer.slot_index);
+        let reg = ShuffleLoc::reg(Tmp {
+            bank: transfer.tmp.bank,
+            index: transfer.scratch,
+        });
+        let (src, dst) = match transfer.kind {
+            FixKind::Fill => (slot, reg),
+            FixKind::Spill => (reg, slot),
+        };
+        pending.push((
+            dst,
+            transfer.byte_size,
+            machine_read(machine, src, transfer.byte_size),
+        ));
+    }
+    for (dst, width, value) in pending {
+        machine_write(machine, dst, width, value);
+    }
+}
+
+fn def_pattern(block: u32, inst: u32, mention: u32) -> u128 {
+    0xD000_0000 + u128::from(block << 16 | inst << 8 | mention)
+}
+
+/// Sequential shuffle steps must match an independent simultaneous copy,
+/// and a spilled def must land in its slot.
+fn simulate(procedure: &Code, allocation: &Allocation, lowered: &SpillRewrite) {
+    let mut machine = Machine {
+        slots: BTreeMap::new(),
+        regs: BTreeMap::new(),
+    };
+    for bank in [&allocation.gp, &allocation.fp] {
+        for tmp in bank.frame.slots.keys() {
+            machine
+                .slots
+                .insert((tmp.bank, tmp.index), 0x100 + u128::from(tmp.index));
+        }
+        for (tmp, register) in &bank.coloring.assignment {
+            if !bank.coloring.spilled(*tmp) {
+                machine
+                    .regs
+                    .insert((tmp.bank, *register), 0x200 + u128::from(*register));
+            }
+        }
+    }
+    assert_eq!(
+        lowered.insts.len(),
+        procedure.blocks.iter().map(|block| block.insts.len()).sum()
+    );
+    let mut cursor = 0;
+    for (block_index, block) in procedure.blocks.iter().enumerate() {
+        for (inst_index, _) in block.insts.iter().enumerate() {
+            let site = &lowered.insts[cursor];
+            cursor += 1;
+            assert_eq!(site.block, block_index as u32);
+            assert_eq!(site.inst, inst_index as u32);
+            shuffle_covers(&site.fills);
+            shuffle_covers(&site.spills);
+            let before = machine.clone();
+            let mut sequential = machine.clone();
+            apply_steps(&mut sequential, &site.fills.shuffle.steps);
+            let mut parallel = machine.clone();
+            apply_simultaneous(&mut parallel, &site.fills.transfers);
+            assert_eq!(sequential, parallel);
+            machine = sequential;
+            for (mention, operand) in site.operands.iter().enumerate() {
+                if !operand.spilled || !operand.role.is_any_use() {
+                    continue;
+                }
+                let width = site
+                    .fills
+                    .transfers
+                    .iter()
+                    .find(|transfer| transfer.mention == mention as u32)
+                    .unwrap()
+                    .byte_size;
+                let slot = before.slots[&(operand.tmp.bank, operand.tmp.index)] & width_mask(width);
+                let reg = machine.regs[&(operand.tmp.bank, operand.register)];
+                assert_eq!(reg, slot);
+            }
+            for (mention, operand) in site.operands.iter().enumerate() {
+                if !operand.role.is_any_def() {
+                    continue;
+                }
+                let width = site
+                    .spills
+                    .transfers
+                    .iter()
+                    .find(|transfer| transfer.mention == mention as u32)
+                    .map(|transfer| transfer.byte_size)
+                    .unwrap_or(8);
+                machine.regs.insert(
+                    (operand.tmp.bank, operand.register),
+                    def_pattern(site.block, site.inst, mention as u32) & width_mask(width),
+                );
+            }
+            let mut sequential = machine.clone();
+            apply_steps(&mut sequential, &site.spills.shuffle.steps);
+            let mut parallel = machine.clone();
+            apply_simultaneous(&mut parallel, &site.spills.transfers);
+            assert_eq!(sequential, parallel);
+            machine = sequential;
+            for (mention, operand) in site.operands.iter().enumerate() {
+                if !operand.spilled || !operand.role.is_any_def() {
+                    continue;
+                }
+                let width = site
+                    .spills
+                    .transfers
+                    .iter()
+                    .find(|transfer| transfer.mention == mention as u32)
+                    .unwrap()
+                    .byte_size;
+                let slot = machine.slots[&(operand.tmp.bank, operand.tmp.index)];
+                assert_eq!(
+                    slot,
+                    def_pattern(site.block, site.inst, mention as u32) & width_mask(width)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn rewrite_loads_stores_and_shuffles_spilled_values() {
+    let procedure = pressure_code(Role::Use);
+    let options = pressure_options(&[4, 5], &[1, 2], 8);
+    let plan = allocate(&procedure, &options).unwrap();
+    let lowered = rewrite_spills(&procedure, &options, &plan).unwrap();
+    assert_eq!(
+        rewrite_spills(&procedure, &options, &plan).unwrap(),
+        lowered
+    );
+    assert!(plan.gp.coloring.spilled(gp(2)));
+    assert!(plan.gp.coloring.spilled(gp(3)));
+    assert!(plan.fp.coloring.spilled(fp(2)));
+
+    let store = site(&lowered, 0, 1);
+    assert_eq!(store.spills.transfers.len(), 1);
+    assert_eq!(store.spills.transfers[0].scratch, 5);
+    assert_eq!(store.spills.transfers[0].timing, Timing::OnlyLate);
+    assert_eq!(store.spills.transfers[0].byte_size, 8);
+    assert_eq!(store.spills.transfers[0].slot_index, 2);
+    assert_eq!(
+        store.spills.transfers[0].offset_from_fp,
+        plan.gp.frame.slot(gp(2)).unwrap().offset_from_fp
+    );
+    assert!(store.fills.transfers.is_empty());
+
+    let other_store = site(&lowered, 0, 2);
+    assert_eq!(other_store.spills.transfers[0].tmp, gp(3));
+    assert_eq!(other_store.spills.transfers[0].scratch, 5);
+
+    let wide_store = site(&lowered, 0, 4);
+    assert_eq!(wide_store.spills.transfers[0].tmp, fp(2));
+    assert_eq!(wide_store.spills.transfers[0].scratch, 2);
+    assert_eq!(wide_store.spills.transfers[0].byte_size, 16);
+    assert_eq!(wide_store.spills.transfers[0].alignment, 16);
+
+    let cold = site(&lowered, 2, 0);
+    assert_eq!(cold.fills.transfers.len(), 3);
+    assert!(cold.spills.transfers.is_empty());
+    assert_eq!(cold.fills.transfers[0].scratch, 4);
+    assert_eq!(cold.fills.transfers[1].scratch, 5);
+    assert_eq!(cold.fills.transfers[1].tmp, gp(3));
+    assert_eq!(cold.fills.transfers[2].scratch, 1);
+    assert_eq!(cold.fills.transfers[2].byte_size, 16);
+    assert_eq!(cold.operands[0].register, 4);
+    assert!(cold.operands[0].spilled);
+    simulate(&procedure, &plan, &lowered);
+}
+
+#[test]
+fn rewrite_keeps_one_scratch_for_a_tied_role() {
+    let carried = gp(0);
+    let hot = gp(1);
+    let spilled = gp(2);
+    let procedure = code([
+        block([op(carried, Role::Def), op(spilled, Role::Def)], [1]),
+        block(
+            [
+                op(carried, Role::Use),
+                op(hot, Role::Def),
+                op(hot, Role::Use),
+            ],
+            [2],
+        ),
+        block([op(spilled, Role::UseDef)], []),
+    ]);
+    let options = AllocateOptions {
+        gp: budget(&[4, 5], &[(carried, 4), (hot, 5)], &[(spilled, 8)]),
+        ..AllocateOptions::default()
+    };
+    let plan = allocate(&procedure, &options).unwrap();
+    assert!(plan.gp.coloring.spilled(spilled));
+    let lowered = rewrite_spills(&procedure, &options, &plan).unwrap();
+    let tied = site(&lowered, 2, 0);
+    assert_eq!(tied.fills.transfers.len(), 1);
+    assert_eq!(tied.spills.transfers.len(), 1);
+    assert_eq!(
+        tied.fills.transfers[0].scratch,
+        tied.spills.transfers[0].scratch
+    );
+    assert_eq!(tied.fills.transfers[0].scratch, 4);
+    assert_eq!(tied.fills.transfers[0].timing, Timing::EarlyAndLate);
+    assert_eq!(tied.spills.transfers[0].timing, Timing::EarlyAndLate);
+    assert_eq!(tied.operands.len(), 1);
+    assert_eq!(tied.operands[0].register, tied.fills.transfers[0].scratch);
+    let early = site(&lowered, 0, 1);
+    assert_eq!(early.spills.transfers[0].timing, Timing::OnlyLate);
+    assert_eq!(early.spills.transfers[0].scratch, 5);
+    simulate(&procedure, &plan, &lowered);
+
+    let early_def = code([
+        block([op(carried, Role::Def), op(spilled, Role::EarlyDef)], [1]),
+        block(
+            [
+                op(carried, Role::Use),
+                op(hot, Role::Def),
+                op(hot, Role::Use),
+            ],
+            [2],
+        ),
+        block([op(spilled, Role::LateUse)], []),
+    ]);
+    let plan = allocate(&early_def, &options).unwrap();
+    let lowered = rewrite_spills(&early_def, &options, &plan).unwrap();
+    assert_eq!(
+        site(&lowered, 0, 1).spills.transfers[0].timing,
+        Timing::EarlyAndLate
+    );
+    assert_eq!(site(&lowered, 0, 1).spills.transfers[0].scratch, 5);
+    assert_eq!(
+        site(&lowered, 2, 0).fills.transfers[0].timing,
+        Timing::EarlyAndLate
+    );
+    assert_eq!(site(&lowered, 2, 0).fills.transfers[0].scratch, 4);
+    simulate(&early_def, &plan, &lowered);
+}
+
+#[test]
+fn rewrite_refuses_conflicts_width_alignment_and_unsupported_moves() {
+    let overlapped = code([block(
+        [Inst::mentions([
+            Mention::new(gp(0), Role::Use),
+            Mention::new(gp(1), Role::Use),
+        ])],
+        [],
+    )]);
+    let mut assigned = Allocation {
+        gp: vacant(Bank::Gp),
+        fp: vacant(Bank::Fp),
+        frame_size: 0,
+    };
+    assigned.gp.coloring.assignment.insert(gp(0), 4);
+    assigned.gp.coloring.assignment.insert(gp(1), 4);
+    let err = rewrite_spills(&overlapped, &AllocateOptions::default(), &assigned).unwrap_err();
+    assert_eq!(
+        err,
+        RewriteError::Conflict {
+            block: 0,
+            inst: 0,
+            register: 4,
+            left: gp(0),
+            right: gp(1),
+        }
+    );
+    assert!(err.to_string().contains("register 4"));
+    assert!(std::error::Error::source(&err).is_none());
+
+    let killed = code([block(
+        [Inst::mentions([
+            Mention::new(gp(0), Role::EarlyDef),
+            Mention::new(gp(1), Role::LateUse),
+        ])],
+        [],
+    )]);
+    assigned.gp.coloring.assignment.insert(gp(0), 4);
+    assigned.gp.coloring.assignment.insert(gp(1), 4);
+    assert_eq!(
+        rewrite_spills(&killed, &AllocateOptions::default(), &assigned).unwrap_err(),
+        RewriteError::Conflict {
+            block: 0,
+            inst: 0,
+            register: 4,
+            left: gp(0),
+            right: gp(1),
+        }
+    );
+
+    let shared = code([block(
+        [Inst::coalescable_move(gp(0), gp(1)), op(gp(1), Role::Use)],
+        [],
+    )]);
+    let shared_options = AllocateOptions {
+        gp: budget(&[4], &[], &[]),
+        ..AllocateOptions::default()
+    };
+    let shared_plan = allocate(&shared, &shared_options).unwrap();
+    let lowered = rewrite_spills(&shared, &shared_options, &shared_plan).unwrap();
+    assert!(
+        lowered
+            .insts
+            .iter()
+            .all(|site| site.fills.transfers.is_empty())
+    );
+    assert!(
+        lowered
+            .insts
+            .iter()
+            .all(|site| site.spills.transfers.is_empty())
+    );
+
+    let busy = code([
+        block([op(gp(0), Role::Def), op(gp(2), Role::Def)], [1]),
+        block([op(gp(0), Role::Use), op(gp(2), Role::Use)], []),
+    ]);
+    let busy_options = AllocateOptions {
+        gp: budget(&[4], &[(gp(0), 4)], &[(gp(2), 8)]),
+        ..AllocateOptions::default()
+    };
+    let busy_plan = allocate(&busy, &busy_options).unwrap();
+    assert!(busy_plan.gp.coloring.spilled(gp(2)));
+    let err = rewrite_spills(&busy, &busy_options, &busy_plan).unwrap_err();
+    assert_eq!(
+        err,
+        RewriteError::NeedScratch {
+            block: 0,
+            inst: 1,
+            tmp: gp(2),
+        }
+    );
+    assert!(std::error::Error::source(&err).is_none());
+
+    let wide = code([block([op(gp(2), Role::Def), op(gp(2), Role::Use)], [])]);
+    let wide_options = AllocateOptions {
+        gp: budget(&[], &[], &[(gp(2), 16)]),
+        ..AllocateOptions::default()
+    };
+    let wide_plan = allocate(&wide, &wide_options).unwrap();
+    assert_eq!(
+        rewrite_spills(&wide, &wide_options, &wide_plan).unwrap_err(),
+        RewriteError::Width {
+            tmp: gp(2),
+            bytes: 16,
+        }
+    );
+
+    let stack_move = code([block(
+        [Inst::coalescable_move(gp(0), gp(1)), op(gp(1), Role::Use)],
+        [],
+    )]);
+    let stack_options = AllocateOptions {
+        gp: budget(&[], &[], &[(gp(0), 8), (gp(1), 8)]),
+        ..AllocateOptions::default()
+    };
+    let stack_plan = allocate(&stack_move, &stack_options).unwrap();
+    assert!(stack_plan.gp.coloring.spilled(gp(0)));
+    assert!(stack_plan.gp.coloring.spilled(gp(1)));
+    let err = rewrite_spills(&stack_move, &stack_options, &stack_plan).unwrap_err();
+    assert_eq!(
+        err,
+        RewriteError::Unsupported {
+            block: 0,
+            inst: 0,
+            tmp: gp(0),
+        }
+    );
+    assert!(err.to_string().contains("cannot lower"));
+
+    let one = code([
+        block([op(gp(0), Role::Def), op(gp(2), Role::Def)], [1]),
+        block(
+            [
+                op(gp(0), Role::Use),
+                op(gp(1), Role::Def),
+                op(gp(1), Role::Use),
+            ],
+            [2],
+        ),
+        block([op(gp(2), Role::Use)], []),
+    ]);
+    let one_options = AllocateOptions {
+        gp: budget(&[4, 5], &[(gp(0), 4), (gp(1), 5)], &[(gp(2), 8)]),
+        ..AllocateOptions::default()
+    };
+    let mut one_plan = allocate(&one, &one_options).unwrap();
+    one_plan
+        .gp
+        .frame
+        .slots
+        .get_mut(&gp(2))
+        .unwrap()
+        .offset_from_fp = -12;
+    for fixup in &mut one_plan.gp.spills.fixups {
+        if fixup.tmp == gp(2) {
+            fixup.offset_from_fp = -12;
+        }
+    }
+    assert!(verify_allocation(&one, &one_options, &one_plan).is_ok());
+    assert_eq!(
+        rewrite_spills(&one, &one_options, &one_plan).unwrap_err(),
+        RewriteError::Alignment {
+            tmp: gp(2),
+            alignment: 8,
+            offset_from_fp: -12,
+        }
+    );
+
+    let mut broken = Inst::coalescable_move(gp(0), gp(1));
+    broken.mentions.pop();
+    let malformed = code([block([broken], [])]);
+    let empty = Allocation {
+        gp: vacant(Bank::Gp),
+        fp: vacant(Bank::Fp),
+        frame_size: 0,
+    };
+    let err = rewrite_spills(&malformed, &AllocateOptions::default(), &empty).unwrap_err();
+    assert!(matches!(
+        err,
+        RewriteError::Fault(AllocationFault::Interference(
+            InterferenceError::CoalescableMove { block: 0, inst: 0 }
+        ))
+    ));
+    assert!(std::error::Error::source(&err).is_some());
+}
+
+#[test]
+fn rewrite_avoids_a_live_clobber_when_choosing_a_scratch() {
+    let procedure = code([
+        block([op(gp(0), Role::Def), op(gp(2), Role::Def)], [1]),
+        block(
+            [
+                op(gp(0), Role::Use),
+                op(gp(1), Role::Def),
+                op(gp(1), Role::Use),
+            ],
+            [2],
+        ),
+        block(
+            [
+                op(gp(2), Role::Use).with_early_clobbers([gp(9)]),
+                op(gp(0), Role::Use),
+            ],
+            [],
+        ),
+    ]);
+    let options = AllocateOptions {
+        gp: budget(
+            &[4, 5, 6],
+            &[(gp(0), 4), (gp(1), 5), (gp(9), 6)],
+            &[(gp(2), 8)],
+        ),
+        ..AllocateOptions::default()
+    };
+    let plan = allocate(&procedure, &options).unwrap();
+    assert!(plan.gp.coloring.spilled(gp(2)));
+    assert_eq!(plan.gp.coloring.register(gp(9)), Some(6));
+    let lowered = rewrite_spills(&procedure, &options, &plan).unwrap();
+    let cold = site(&lowered, 2, 0);
+    assert_eq!(cold.fills.transfers.len(), 1);
+    assert_eq!(cold.fills.transfers[0].scratch, 5);
+    assert_ne!(cold.fills.transfers[0].scratch, 6);
+    assert_ne!(cold.fills.transfers[0].scratch, 4);
+    simulate(&procedure, &plan, &lowered);
+}
+
+#[test]
+fn rewrite_matches_the_simulator_for_palette_and_width_variants() {
+    let mut state = 0xA5A5_1234u32;
+    for _ in 0..8 {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let width = if state.is_multiple_of(2) { 4 } else { 8 };
+        let gp_palette: [u32; 2] = if state.is_multiple_of(3) {
+            [5, 4]
+        } else {
+            [4, 5]
+        };
+        let fp_palette: [u32; 2] = if state.is_multiple_of(5) {
+            [2, 1]
+        } else {
+            [1, 2]
+        };
+        let procedure = pressure_code(Role::Use);
+        let options = pressure_options(&gp_palette, &fp_palette, width);
+        let plan = allocate(&procedure, &options).unwrap();
+        let lowered = rewrite_spills(&procedure, &options, &plan).unwrap();
+        for site in &lowered.insts {
+            for transfer in site.fills.transfers.iter().chain(&site.spills.transfers) {
+                let palette = if transfer.tmp.bank == Bank::Gp {
+                    &gp_palette[..]
+                } else {
+                    &fp_palette[..]
+                };
+                assert!(palette.contains(&transfer.scratch));
+                assert_eq!(transfer.slot_index, transfer.tmp.index);
+                assert_eq!(transfer.alignment, transfer.byte_size);
+                assert_eq!(
+                    transfer
+                        .offset_from_fp
+                        .rem_euclid(i64::from(transfer.alignment)),
+                    0
+                );
+            }
+        }
+        simulate(&procedure, &plan, &lowered);
+    }
+}

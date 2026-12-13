@@ -33,7 +33,13 @@
 //! temporaries in one bank do not share a register, precolored registers stay
 //! fixed, each temporary stays in its bank, spills match their slots and
 //! mentions, interfering spills do not alias, and every live temporary is
-//! colored or spilled. This does not emit code or allocate executable memory.
+//! colored or spilled. [`rewrite_spills`] lowers that plan to per-instruction
+//! loads and stores. Each spilled mention takes the first free physical
+//! scratch of its bank, a tied use and def keep that scratch, and the fills
+//! or spills at one point are one parallel shuffle. A live physical operand,
+//! a tied role, a bank, a width, or an alignment this subset cannot move is
+//! refused, as are rematerialization, an in-place stack operand, and a stack
+//! scratch. This does not emit code or allocate executable memory.
 //!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
@@ -60,6 +66,7 @@ mod allocate;
 mod color;
 mod interference;
 mod liveness;
+mod rewrite;
 mod role;
 mod shuffle;
 mod spill;
@@ -76,6 +83,9 @@ pub use interference::{
 pub use liveness::{
     BlockLiveness, Error, Liveness, MAX_BLOCKS, MAX_INSTS, MAX_OPERANDS, MAX_TMP_INDEX, Options,
     Storage, analyze,
+};
+pub use rewrite::{
+    InstSpill, OperandReg, RewriteError, SpillMoves, SpillRewrite, Transfer, rewrite_spills,
 };
 pub use role::{Bank, Role, Temperature, Timing};
 pub use shuffle::{
