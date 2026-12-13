@@ -284,7 +284,7 @@ impl std::error::Error for LocaleListError {}
 
 fn is_language_subtag(s: &str) -> bool {
     let length = s.len();
-    length >= 2 && length <= 8 && length != 4 && s.bytes().all(|b| b.is_ascii_alphabetic())
+    (2..=8).contains(&length) && length != 4 && s.bytes().all(|b| b.is_ascii_alphabetic())
 }
 
 fn is_script_subtag(s: &str) -> bool {
