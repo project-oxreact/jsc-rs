@@ -393,9 +393,22 @@ impl Realm {
                 });
             }
         };
-        let owner = base.object()?.identity();
         let value = self.store(value)?;
-        let key = key.key()?;
+        let key_value = key;
+        let key = key_value.key()?;
+        if let R::Object(object) = base
+            && object.is_proxy()
+        {
+            return object.proxy_define_field(
+                key_value,
+                value,
+                writable,
+                enumerable,
+                configurable,
+                Site { offset, text: &[] },
+            );
+        }
+        let owner = base.object()?.identity();
         let result = if attributes == FUNCTION_INFO_ATTRIBUTES && key == PropertyKey::from("name") {
             self.space.set_function_name(owner, value)
         } else {

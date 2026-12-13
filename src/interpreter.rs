@@ -1124,7 +1124,19 @@ where
                             .ok_or_else(|| unsupported.clone())?;
                         (read(1)?, read(2)?, attributes)
                     };
-                    realm.define_data(&read(0)?, key, value, attributes, inst.offset())?;
+                    if let Err(error) =
+                        realm.define_data(&read(0)?, key, value, attributes, inst.offset())
+                    {
+                        return match error {
+                            Error::Accessor(call) => Ok(Exit::Accessor {
+                                offset: inst.offset(),
+                                resume: pc,
+                                dst: None,
+                                call,
+                            }),
+                            error => Err(error),
+                        };
+                    }
                 }
                 "new_object" => self.write(reg(0)?, realm.create(None)?)?,
                 "new_array_with_size" => {

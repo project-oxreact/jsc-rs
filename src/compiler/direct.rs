@@ -417,10 +417,7 @@ impl Compiler<'_> {
             | ExprKind::Call { .. }
             | ExprKind::Conditional { .. }
             | ExprKind::OptionalChain(_) => Callee::Register(self.expr(p, callee, next)?),
-            ExprKind::Binary {
-                op: BinaryOp::Comma,
-                ..
-            } => Callee::Register(self.expr(p, callee, next)?),
+            ExprKind::Binary { .. } => Callee::Register(self.expr(p, callee, next)?),
             _ if optional => Callee::Register(self.expr(p, callee, next)?),
             _ => return Err(unsupported()),
         };

@@ -295,6 +295,32 @@ impl ObjectRef {
     }
 }
 
+impl ObjectRef {
+    /// `[[DefineOwnProperty]]` for a class field whose receiver is this proxy.
+    /// Class field definition uses the ordinary define semantics, so a trap
+    /// runs and a refused definition throws as `Object.defineProperty` does.
+    pub(in crate::interpreter::object) fn proxy_define_field(
+        &self,
+        key: R,
+        value: Value,
+        writable: bool,
+        enumerable: Option<bool>,
+        configurable: Option<bool>,
+        site: Site<'_>,
+    ) -> Result<(), Error> {
+        let realm = &self.0.realm;
+        let descriptor = Descriptor::data(Some(value), Some(writable), enumerable, configurable);
+        let snapshot = Snapshot::from_descriptor(realm, &descriptor, true)?;
+        let descriptor_object = snapshot.object(realm)?;
+        self.proxy_define(
+            &[R::Object(self.clone()), key, descriptor_object],
+            true,
+            site,
+        )?;
+        Ok(())
+    }
+}
+
 impl Trap {
     pub(super) fn current(
         &self,

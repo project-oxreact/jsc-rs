@@ -444,6 +444,14 @@ fn public_fields() {
     }
 }
 
+#[test]
+fn proxy_class_fields_use_define_property() {
+    let source = "let log=[];class Base{constructor(){return new Proxy(this,{defineProperty(t,k,d){log.push(String(k));return Reflect.defineProperty(t,k,d)},get(t,k,r){return Reflect.get(t,k,r)},has(t,k){return Reflect.has(t,k)}})}}class C extends Base{x=1;y=this.x+2;get sum(){return this.x+this.y}}let c=new C;print(c.x,c.y,c.sum,Object.keys(c).join(),log.join())";
+    assert_eq!(output(source), "1 3 4 x,y x,y", "{source}");
+    let refused = "class Base{constructor(){return new Proxy(this,{defineProperty(){return false}})}}class C extends Base{x=1}try{new C}catch(e){print(e.name)}";
+    assert_eq!(output(refused), "TypeError", "{refused}");
+}
+
 const EXPRESSIONS: &[(&str, &str)] = &[
     (
         "let Inner=8, Outer=class Inner {
