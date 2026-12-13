@@ -89,6 +89,13 @@ pub struct LowerBlock {
     pub is_loop_header: bool,
     pub successors: Vec<LowerBlockId>,
     pub predecessors: Vec<LowerBlockId>,
+    /// For `Switch` blocks: explicit `(case_value, target_lower_block)` pairs
+    /// matching successor order; empty otherwise.
+    pub switch_cases: Vec<(i64, LowerBlockId)>,
+    /// For `Switch` blocks: mandatory fall-through target (last successor).
+    pub switch_fall_through: Option<LowerBlockId>,
+    /// For `EntrySwitch` blocks: entrypoint targets in order `0..num_entrypoints`.
+    pub entry_targets: Vec<LowerBlockId>,
     pub ops: Vec<LowerOp>,
 }
 
@@ -100,6 +107,8 @@ pub struct LoweringPlan {
     b3_block_len: usize,
     b3_value_len: usize,
     is_reducible: bool,
+    num_entrypoints: usize,
+    tuples: Vec<Vec<Type>>,
     blocks: Vec<LowerBlock>,
     b3_to_lower_block: Vec<Option<LowerBlockId>>,
     b3_to_lower_value: Vec<Option<LowerValueId>>,
@@ -254,6 +263,44 @@ impl LoweringPlan {
                 });
             }
 
+            let mut switch_cases = Vec::new();
+            let mut switch_fall_through = None;
+            let mut entry_targets = Vec::new();
+            if let Some(last_op) = ops.last() {
+                match last_op.kind.opcode() {
+                    Opcode::Switch => {
+                        let case_vals =
+                            proc.switch_case_values(last_op.b3_id)
+                                .ok_or(ValueError::BadEdge {
+                                    block: b,
+                                    detail: "Switch missing case table during lowering",
+                                })?;
+                        if successors.len() != case_vals.len() + 1 {
+                            return Err(ValueError::BadEdge {
+                                block: b,
+                                detail: "Switch successor count mismatch during lowering",
+                            });
+                        }
+                        switch_cases = case_vals
+                            .iter()
+                            .copied()
+                            .zip(successors[..case_vals.len()].iter().copied())
+                            .collect();
+                        switch_fall_through = successors.last().copied();
+                    }
+                    Opcode::EntrySwitch => {
+                        if successors.len() != proc.num_entrypoints() {
+                            return Err(ValueError::BadEdge {
+                                block: b,
+                                detail: "EntrySwitch target count mismatch during lowering",
+                            });
+                        }
+                        entry_targets = successors.clone();
+                    }
+                    _ => {}
+                }
+            }
+
             blocks.push(LowerBlock {
                 lower_id,
                 b3_id: b,
@@ -262,6 +309,9 @@ impl LoweringPlan {
                 is_loop_header,
                 successors,
                 predecessors,
+                switch_cases,
+                switch_fall_through,
+                entry_targets,
                 ops,
             });
         }
@@ -272,6 +322,8 @@ impl LoweringPlan {
             b3_block_len,
             b3_value_len,
             is_reducible: loops.is_reducible(),
+            num_entrypoints: proc.num_entrypoints(),
+            tuples: proc.tuples().to_vec(),
             blocks,
             b3_to_lower_block,
             b3_to_lower_value,
@@ -310,6 +362,14 @@ impl LoweringPlan {
 
     pub fn is_reducible(&self) -> bool {
         self.is_reducible
+    }
+
+    pub fn num_entrypoints(&self) -> usize {
+        self.num_entrypoints
+    }
+
+    pub fn tuples(&self) -> &[Vec<Type>] {
+        &self.tuples
     }
 
     pub fn blocks(&self) -> &[LowerBlock] {

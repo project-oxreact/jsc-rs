@@ -64,6 +64,7 @@
 //! to execution. Operations the pinned source does not define are refused
 //! rather than invented.
 
+pub mod air_select;
 mod common;
 mod const32;
 mod const64;
@@ -83,6 +84,10 @@ pub mod ssa;
 pub mod validate;
 pub mod value;
 
+pub use air_select::{
+    AirIntWidth, AirOp, AirSelection, SelectedAirBlock, eval_air_selection, select_b3_to_air,
+    select_lowering_plan_to_air,
+};
 pub use common::{
     chill_div, chill_mod, chill_udiv, chill_umod, count_leading_zeros_i32, count_leading_zeros_i64,
     count_trailing_zeros_i32, count_trailing_zeros_i64, popcount_i32, popcount_i64, rotate_left,
