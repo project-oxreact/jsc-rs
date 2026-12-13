@@ -105,6 +105,8 @@
 //! # Ok::<(), jsc_rs::air::Error>(())
 //! ```
 
+pub mod aarch64;
+
 mod allocate;
 mod callee;
 mod ccall;
