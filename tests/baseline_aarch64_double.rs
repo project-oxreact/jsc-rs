@@ -7,16 +7,23 @@
 //! Apple clang fixtures check emitted bytes; a bounded software reference model
 //! checks IEEE semantics, signed zero and NaN behaviour without native execution.
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use jsc_rs::baseline::aarch64::MemOp;
 use jsc_rs::baseline::aarch64::double::{
     DoubleContract, DoubleError, DoubleInstr, DoubleOp, DoubleOperand, DoublePredicate, Fpr,
+    lower_double_ops, lower_double_ops_with_contract, reference_eval,
+};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use jsc_rs::baseline::aarch64::double::{
     decode_double_bits, encode_double_bits, fabs_word, fadd_word, fcmp_word, fcmp_zero_word,
     fcmpe_word, fcvtzs_w_word, fcvtzs_x_word, fcvtzu_w_word, fdiv_word, fmov_from_gpr_word,
     fmov_imm_word, fmov_reg_word, fmov_to_gpr_word, fmul_word, fneg_word,
-    fp_load_store_unsigned_word, fsub_word, lower_double_ops, lower_double_ops_with_contract,
-    reference_eval, scvtf_w_word,
+    fp_load_store_unsigned_word, fsub_word, scvtf_w_word,
 };
-use jsc_rs::baseline::aarch64::integer::{BudgetLimit, LabelId, RelocKind};
-use jsc_rs::baseline::aarch64::{Condition, Gpr, MemOp};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use jsc_rs::baseline::aarch64::integer::RelocKind;
+use jsc_rs::baseline::aarch64::integer::{BudgetLimit, LabelId};
+use jsc_rs::baseline::aarch64::{Condition, Gpr};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod fixture {
@@ -762,7 +769,9 @@ fn double_conversion_budget_is_checked_before_partial_emit() {
 }
 
 use jsc_rs::baseline::aarch64::double::lower_double_ops_with_frame;
-use jsc_rs::baseline::aarch64::integer::{SpillFrame, SpillKind, SpillSlot};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use jsc_rs::baseline::aarch64::integer::SpillKind;
+use jsc_rs::baseline::aarch64::integer::{SpillFrame, SpillSlot};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]

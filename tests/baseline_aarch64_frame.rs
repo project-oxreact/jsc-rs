@@ -4,14 +4,18 @@
 //! Tests for checked macOS ARM64 frame layouts, prologues, epilogues, stack
 //! adjustments and call boundaries in `jsc_rs::baseline::aarch64::frame`.
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use jsc_rs::baseline::aarch64::AArch64Encoder;
 use jsc_rs::baseline::aarch64::Gpr;
 use jsc_rs::baseline::aarch64::double::Fpr;
 use jsc_rs::baseline::aarch64::frame::{
-    CallBoundary, FrameError, FrameKind, FrameLayout, MAX_STACK_ADJUST, emit_epilogue,
-    emit_prologue, emit_return, emit_stack_adjust, ldp_fpr_offset_word, ldp_gpr_offset_word,
-    ldp_gpr_post_word, stp_fpr_offset_word, stp_gpr_offset_word, stp_gpr_pre_word,
-    validate_call_boundary,
+    CallBoundary, FrameError, FrameKind, FrameLayout, MAX_STACK_ADJUST, validate_call_boundary,
+};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use jsc_rs::baseline::aarch64::frame::{
+    emit_epilogue, emit_prologue, emit_return, emit_stack_adjust, ldp_fpr_offset_word,
+    ldp_gpr_offset_word, ldp_gpr_post_word, stp_fpr_offset_word, stp_gpr_offset_word,
+    stp_gpr_pre_word,
 };
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

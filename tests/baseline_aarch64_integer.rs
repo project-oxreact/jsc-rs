@@ -859,10 +859,11 @@ fn integer_checked_relocation_boundaries() {
 }
 
 use jsc_rs::baseline::aarch64::integer::{
-    Aapcs64, AbiError, AbiRegClass, ParallelMoveError, SpillFrame, SpillKind, SpillSlot,
-    compute_live_ranges, lower_integer_ops_with_frame, lower_parallel_moves, plan_spills,
-    schedule_parallel_moves,
+    Aapcs64, AbiError, AbiRegClass, ParallelMoveError, SpillFrame, SpillSlot, compute_live_ranges,
+    lower_integer_ops_with_frame, plan_spills, schedule_parallel_moves,
 };
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use jsc_rs::baseline::aarch64::integer::{SpillKind, lower_parallel_moves};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
