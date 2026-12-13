@@ -4,26 +4,35 @@
 //!
 //! # Why `dlopen`
 //!
-//! The crate has no build script and no dependencies, and ICU names every exported symbol
-//! with its major version (`ucal_open_78`), so there is nothing a link line could name that
-//! stays correct across systems. Instead the first use looks for `libicui18n.so.<N>` for the
-//! versions this code supports, takes the newest it finds, and resolves the handful of symbols
-//! below with that suffix. If anything is missing the caller gets
-//! [`ZoneError::IcuUnavailable`], never a crash.
+//! The crate has no build script and no dependencies, and the two supported systems name and
+//! ship ICU differently, so there is nothing a link line could name that stays correct across
+//! them. On Linux the first use looks for `libicui18n.so.<N>` for the versions this code
+//! supports, takes the newest it finds, and resolves the functions below with that version
+//! suffix (`ucal_open_78`). On macOS it opens `/usr/lib/libicucore.dylib`, whose public `ucal_*`
+//! names are unversioned, and reads the ICU major version from `u_getVersion`. Resolution is
+//! fail closed: if the library or any single symbol is missing, the caller gets
+//! [`ZoneError::IcuUnavailable`], never a crash or a partial binding.
 //!
 //! # What is audited here
 //!
-//! * Every `unsafe` block states the contract it relies on in a `SAFETY` comment.
+//! * Every `unsafe` block states the contract it relies on in a `SAFETY` comment. The two raw
+//!   operations are `dlsym` and the transmute of its result to a function pointer; both live in
+//!   [`symbol_named`], which checks the pointer size and is the only place the conversion is
+//!   done. A `dlsym` result is never called without that check and a non-null test.
 //! * The C function types are written out once, in [`Functions`], from the public header
-//!   `unicode/ucal.h` (ICU 69 and later, where `ucal_getTimeZoneOffsetFromLocal` exists).
-//!   Enumerators are copied as numbers and checked against the header in the tests of the
-//!   parent module through their observable results.
+//!   `unicode/ucal.h` (ICU 69 and later, where `ucal_getTimeZoneOffsetFromLocal` exists). Their
+//!   signatures were checked against that header on both systems; the macOS `UBool*`
+//!   out-parameter is `i8`, and `RTLD_NOW` is `2` in both `dlfcn.h` files. Enumerators are
+//!   copied as numbers and checked against the header in the tests of the parent module through
+//!   their observable results.
 //! * A [`Calendar`] owns its `UCalendar*` and closes it on drop. It is neither `Send` nor
 //!   `Sync`, as ICU allows no concurrent use of one calendar.
 //! * The library handle is never closed, so the function pointers live for the whole process.
 //! * Every buffer handed to ICU is a Rust slice whose length is passed with it; ICU reports a
 //!   result longer than the buffer through its return value and a status, never by writing past
-//!   the end, and the code checks the reported length against the buffer before using it.
+//!   the end, and the code checks the reported length against the buffer before using it. The
+//!   four-byte array passed to `u_getVersion` is the `UVersionInfo` the function is declared to
+//!   fill.
 //! * Every loop is bounded by a named constant.
 #![allow(unsafe_code)]
 
@@ -56,13 +65,14 @@ const UCAL_DST: c_int = 2;
 /// the offset in effect before the transition; for one that exists twice (an overlap) use the
 /// first occurrence's, the offset before the transition.
 const UCAL_TZ_LOCAL_FORMER: c_int = 0x04;
-/// `RTLD_NOW`, the same on glibc and musl.
+/// `RTLD_NOW`, 2 on Linux (glibc/musl) and macOS (`dlfcn.h`).
 const RTLD_NOW: c_int = 2;
 
 /// Oldest ICU major version tried: `ucal_getTimeZoneOffsetFromLocal` appeared in 69.
 const ICU_VERSION_MIN: u32 = 69;
-/// Newest ICU major version tried. A bound for the search, not a promise: raise it when a
-/// newer ICU ships and has been checked.
+/// Newest ICU major version tried on Linux. A bound for the search, not a promise: raise it
+/// when a newer ICU ships and has been checked.
+#[cfg(target_os = "linux")]
 const ICU_VERSION_MAX: u32 = 99;
 /// Longest time zone identifier accepted, in UTF-16 units. ICU's longest is well under 40.
 pub(super) const ZONE_ID_UNITS_MAX: usize = 128;
@@ -132,24 +142,40 @@ struct Functions {
         unsafe extern "C" fn(*const UChar, i32, *mut UChar, i32, *mut i8, *mut UErrorCode) -> i32,
 }
 
-/// Resolves `name_<version>` in `library`.
+/// Resolves `name` in `library` to a function pointer of type `F`.
 ///
 /// `F` must be an `unsafe extern "C" fn` pointer type matching the C signature: that is the
-/// caller's contract, and every use is a field of [`Functions`]. The size is asserted.
-fn symbol<F: Copy>(library: NonNull<c_void>, name: &str, version: u32) -> Result<F, String> {
+/// caller's contract, and every use comes from [`symbol`] or the macOS version lookup in
+/// `open_library`. The size is asserted. This is the only place a `dlsym` result becomes
+/// a Rust function pointer.
+fn symbol_named<F: Copy>(library: NonNull<c_void>, name: &CStr) -> Result<F, String> {
     assert_eq!(size_of::<F>(), size_of::<*mut c_void>());
-    let versioned = format!("{name}_{version}");
-    let c_name = CString::new(versioned.as_str()).map_err(|_| versioned.clone())?;
-    // SAFETY: `library` is a live handle from `dlopen` that is never closed, and `c_name` is a
+    // SAFETY: `library` is a live handle from `dlopen` that is never closed, and `name` is a
     // NUL-terminated string that outlives the call.
-    let address = unsafe { dlsym(library.as_ptr(), c_name.as_ptr()) };
-    let address = NonNull::new(address).ok_or(versioned)?;
+    let address = unsafe { dlsym(library.as_ptr(), name.as_ptr()) };
+    let address = NonNull::new(address).ok_or_else(|| name.to_string_lossy().into_owned())?;
     // SAFETY: `F` is pointer-sized (asserted) and, by the contract above, a function pointer
     // type; the address is that of a function with the signature `F` describes, because the
-    // caller pairs each name with its type from `ucal.h`.
+    // caller pairs each name with its type from `ucal.h`. Data and function pointers have the
+    // same size and representation on both supported targets.
     Ok(unsafe { std::mem::transmute_copy::<*mut c_void, F>(&address.as_ptr()) })
 }
 
+/// Resolves the `ucal_*` symbol for this platform: versioned on Linux, plain on macOS.
+fn symbol<F: Copy>(library: NonNull<c_void>, name: &str, version: u32) -> Result<F, String> {
+    #[cfg(target_os = "linux")]
+    let resolved = format!("{name}_{version}");
+    #[cfg(target_os = "macos")]
+    let resolved = {
+        let _ = version; // Apple's ICU exports the public names without a version suffix.
+        name.to_owned()
+    };
+    let c_name = CString::new(resolved.as_str()).map_err(|_| resolved.clone())?;
+    symbol_named(library, &c_name)
+}
+
+/// Opens the newest Linux ICU this code supports and returns it with its major version.
+#[cfg(target_os = "linux")]
 fn open_library() -> Result<(NonNull<c_void>, u32), String> {
     let mut tried = 0;
     for version in (ICU_VERSION_MIN..=ICU_VERSION_MAX).rev() {
@@ -166,6 +192,37 @@ fn open_library() -> Result<(NonNull<c_void>, u32), String> {
     Err(format!(
         "no libicui18n.so.{ICU_VERSION_MIN}..{ICU_VERSION_MAX} found"
     ))
+}
+
+/// Opens Apple's system ICU and reads its major version from `u_getVersion`.
+///
+/// The file is in the dyld shared cache on current macOS; opening it by its documented path
+/// works there. A missing library or a missing `u_getVersion` is reported, not worked around.
+#[cfg(target_os = "macos")]
+fn open_library() -> Result<(NonNull<c_void>, u32), String> {
+    for file in ["/usr/lib/libicucore.dylib", "libicucore.dylib"] {
+        let file = CString::new(file).map_err(|e| e.to_string())?;
+        // SAFETY: `file` is a NUL-terminated string that outlives the call; `RTLD_NOW` is 0x2
+        // in macOS `dlfcn.h`. The returned handle is never passed to `dlclose`.
+        let handle = unsafe { dlopen(file.as_ptr(), RTLD_NOW) };
+        let Some(handle) = NonNull::new(handle) else {
+            continue;
+        };
+        // `u_getVersion` fills the four bytes of a `UVersionInfo`; the first is the major.
+        let get_version: unsafe extern "C" fn(*mut u8) = symbol_named(handle, c"u_getVersion")?;
+        let mut version_info = [0_u8; 4];
+        // SAFETY: `version_info` is four writable bytes exactly as the `UVersionInfo` out-array
+        // `u_getVersion` is declared to fill; the pointer came from `dlsym` with this signature.
+        unsafe { get_version(version_info.as_mut_ptr()) };
+        let version = u32::from(version_info[0]);
+        if version < ICU_VERSION_MIN {
+            return Err(format!(
+                "libicucore.dylib reported ICU version {version} (< {ICU_VERSION_MIN})"
+            ));
+        }
+        return Ok((handle, version));
+    }
+    Err("no libicucore.dylib with u_getVersion found".to_owned())
 }
 
 fn load() -> Result<Functions, String> {
@@ -401,5 +458,22 @@ impl fmt::Debug for Calendar {
         f.debug_struct("Calendar")
             .field("icu_version", &self.f.version)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_symbol_fails_closed() {
+        let (handle, version) = open_library().expect("system ICU must open");
+        assert!(version >= ICU_VERSION_MIN, "ICU {version}");
+        let missing: Result<unsafe extern "C" fn(), String> =
+            symbol_named(handle, c"ucal_definitely_missing_symbol_for_test");
+        assert_eq!(
+            missing.err().as_deref(),
+            Some("ucal_definitely_missing_symbol_for_test")
+        );
     }
 }

@@ -36,20 +36,24 @@
 //!
 //! # System ICU
 //!
-//! Nothing is linked. The first use loads `libicui18n.so.<N>` with `dlopen`, the newest of
-//! ICU 69 to 99 that is installed, and looks up the nine functions it needs, all of
-//! `unicode/ucal.h`, by their versioned names. If that fails every constructor returns
-//! [`ZoneError::IcuUnavailable`] and nothing else in the crate is affected. The only `unsafe`
-//! code is in the private `icu` submodule, which documents the contract of each call.
+//! Nothing is linked at build time. The first use opens the system ICU with `dlopen` and
+//! resolves the nine `unicode/ucal.h` functions it needs, fail closed: if the library or any
+//! one symbol is missing, every constructor returns [`ZoneError::IcuUnavailable`] and nothing
+//! else in the crate is affected. On Linux it opens the newest installed `libicui18n.so.<N>`
+//! for N from 99 down to 69 and resolves versioned names such as `ucal_open_78`. On macOS it
+//! opens `/usr/lib/libicucore.dylib`, whose public names are unversioned, and reads the ICU
+//! major version from `u_getVersion`. The only `unsafe` code is in the private `icu` submodule,
+//! whose audit notes state the contract of every block.
 //!
 //! # Limitations
 //!
-//! * Linux with glibc, or another libc that has `dlopen` and ICU in a shared
-//!   `libicui18n.so.<N>`. Other targets fail to build with the feature on. A statically linked
-//!   ICU, or a build of ICU without versioned symbol names, is not found.
-//! * ICU 69 or later (`ucal_getTimeZoneOffsetFromLocal`). Time zone data is whatever that ICU
-//!   carries, so results follow its tzdata release, exactly as the native shell's do when it
-//!   uses the same library.
+//! * Linux with glibc, or another libc with `dlopen` and ICU in a shared `libicui18n.so.<N>`;
+//!   or macOS with its system `libicucore.dylib`. Other targets fail to build with the feature
+//!   on. A statically linked ICU, or an unversioned Linux build, is not found, and a missing
+//!   symbol is an error rather than a fallback.
+//! * ICU 69 or later (`ucal_getTimeZoneOffsetFromLocal`). The macOS version is read at run
+//!   time rather than from a filename. Time zone data is whatever that ICU carries, so results
+//!   follow its tzdata release, exactly as the native shell's do when it uses the same library.
 //! * One [`DateCache`] is one thread's: it holds an ICU calendar, which allows no sharing.
 //! * The host zone is the identifier ICU reports (`TZ`, `/etc/localtime`), unchanged. WebKit
 //!   additionally maps it to the IANA primary name (`Asia/Calcutta` to `Asia/Kolkata`) for
@@ -256,8 +260,8 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 // THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#[cfg(not(target_os = "linux"))]
-compile_error!("the `system-icu` feature loads ICU with dlopen and supports Linux only");
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+compile_error!("the `system-icu` feature loads ICU with dlopen and supports Linux and macOS only");
 
 mod icu;
 

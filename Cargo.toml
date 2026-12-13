@@ -15,7 +15,7 @@ crate-type = ["rlib", "cdylib"]
 
 [features]
 default = []
-# Local time zones for Date through the system ICU, loaded at run time (Linux only). Off by
+# Local time zones for Date through the system ICU, loaded at run time (Linux and macOS). Off by
 # default: without it the crate has no time zone support and no `unsafe` ICU bindings.
 system-icu = []
 # Opt-in Linux x86-64 strict-W^X native Baseline JIT execution. Off by default: without it

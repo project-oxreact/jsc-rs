@@ -53,9 +53,32 @@ fn from_local(zone: &mut DateCache, wall: i64) -> i64 {
 #[test]
 fn icu_loads_and_reports_a_host_zone() {
     let version = icu_version().expect("system ICU 69 or later must be installed");
+    // Linux picks the version from the filename it loads, so it is bounded by the search.
+    #[cfg(target_os = "linux")]
     assert!((69..=99).contains(&version), "ICU {version}");
+    // macOS reads u_getVersion at run time; only the lower bound follows from ucal.h.
+    #[cfg(target_os = "macos")]
+    assert!(version >= 69, "ICU {version}");
     assert!(!host_time_zone_id().unwrap().is_empty());
     assert!(DateCache::host().is_ok());
+}
+
+#[test]
+fn dst_ambiguity_utc_and_missing_zones_work_on_this_platform() {
+    // The same three cases the module documents, checked through the platform's ICU loader.
+    // A repeated wall-clock reading takes the offset before the transition (the first 01:30).
+    let mut ny = cache("America/New_York");
+    let wall = utc(2021.0, 10.0, 7.0, 1.0, 30.0, 0.0);
+    assert_eq!(from_local(&mut ny, wall), wall + 4 * HOUR);
+    // UTC is the identity in both directions, with no DST.
+    let mut utc_zone = cache("UTC");
+    assert_eq!(offset(&mut utc_zone, 0), (0, false));
+    assert_eq!(from_local(&mut utc_zone, 0), 0);
+    // A zone ICU does not know is an error, never a silent GMT fallback.
+    assert!(matches!(
+        DateCache::new("Not/AZone"),
+        Err(ZoneError::UnknownTimeZone(_))
+    ));
 }
 
 #[test]
@@ -733,8 +756,13 @@ fn run_shell(zone: Option<&str>, script: &str, input: String) -> Vec<String> {
     if let Some(zone) = zone {
         command.env("TZ", zone);
     }
+    // The native shell finds its shared library through the platform's loader variable.
+    #[cfg(target_os = "macos")]
+    let library_path_var = "DYLD_LIBRARY_PATH";
+    #[cfg(not(target_os = "macos"))]
+    let library_path_var = "LD_LIBRARY_PATH";
     let mut child = command
-        .env("LD_LIBRARY_PATH", release.join("lib"))
+        .env(library_path_var, release.join("lib"))
         .args(["-e", script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
