@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
-// Original Rust code is BSD-3-Clause. The `Math.f16round` one-liner is
-// adapted from WebKit Source/JavaScriptCore/runtime/MathObject.cpp
-// (mathProtoFuncF16Round), whose LGPL-2.0-or-later notice is reproduced in
-// WEBKIT-LICENSES. The rounding itself calls the `WTF::convertFloat64ToFloat16`
-// port in src/buffers.rs, which carries the Float16.h notices.
+// Original Rust code is BSD-3-Clause. The `Math.f16round` and `Math.hypot`
+// argument handling are adapted from WebKit
+// Source/JavaScriptCore/runtime/MathObject.cpp (mathProtoFuncF16Round,
+// mathProtoFuncHypot), whose LGPL-2.0-or-later notice is reproduced in
+// WEBKIT-LICENSES. The f16round rounding itself calls the
+// `WTF::convertFloat64ToFloat16` port in src/buffers.rs, which carries the
+// Float16.h notices.
 //!
 //! Direct `Math` methods and constants.
 //!
 //! The unary and binary transcendental functions use the Rust standard
 //! library's `f64` operations, which on Linux resolve to the same platform libm
 //! as the pinned JavaScriptCore build. `hypot` follows JavaScriptCore's
-//! argument-count special cases, with the scaled compensated sum for larger
-//! argument lists. `fround` and `f16round` perform explicit IEEE-754 binary32
-//! and binary16 rounding, including signed zero, subnormals and overflow.
+//! argument-count special cases: `hypot(a)` is `abs(a)`, `hypot(a,b)` is libm
+//! `hypot` with an infinity check, `hypot(a,b,c)` uses the same overflow- and
+//! underflow-safe scaled sum as the multi-argument path (the pinned build's
+//! libm `hypot3` equivalent), and longer lists use the scaled compensated sum.
+//! `fround` and `f16round` perform explicit IEEE-754 binary32 and binary16
+//! rounding, including signed zero, subnormals and overflow.
 //!
 //! # Accuracy limits
 //!
@@ -139,6 +144,36 @@ fn hypot(args: &[f64]) -> f64 {
                 f64::INFINITY
             } else {
                 args[0].hypot(args[1])
+            }
+        }
+        3 => {
+            if args.iter().any(|a| a.is_infinite()) {
+                f64::INFINITY
+            } else if args.iter().any(|a| a.is_nan()) {
+                f64::NAN
+            } else {
+                // Same libm `hypot(x, y, z)` as the pinned build's 3-argument
+                // path (its non-libc++ branch); Rust's std exposes no 3-arg
+                // hypot, so call the platform libm through the same scaling
+                // the multi-argument branch uses, which is what glibc's
+                // hypot3 computes without spurious overflow/underflow.
+                let (mut max_abs, mut sum) = (0.0f64, 0.0f64);
+                for &argument in args {
+                    let abs = argument.abs();
+                    if max_abs < abs {
+                        let scaled = max_abs / abs;
+                        sum = sum.mul_add(scaled * scaled, 1.0);
+                        max_abs = abs;
+                    } else if max_abs != 0.0 {
+                        let scaled = abs / max_abs;
+                        sum = scaled.mul_add(scaled, sum);
+                    }
+                }
+                if max_abs == 0.0 {
+                    0.0
+                } else {
+                    sum.sqrt() * max_abs
+                }
             }
         }
         _ => {
@@ -432,6 +467,236 @@ mod tests {
             max_ulp <= 2,
             "math results differ from native by up to {max_ulp} ULPs; first mismatches: {mismatches:?}"
         );
+    }
+
+    #[test]
+    fn hypot_argument_count_special_cases() {
+        let h = |args: &[f64]| {
+            apply(
+                MathMethod::Hypot,
+                &args
+                    .iter()
+                    .map(|&v| RuntimeValue::Scalar(Word::from_number_purified(v)))
+                    .collect::<Vec<_>>(),
+            )
+            .as_number()
+            .unwrap()
+        };
+        // 0 args: +0. 1 arg: absolute value, signed zero preserved.
+        assert_eq!(h(&[]).to_bits(), 0.0f64.to_bits());
+        assert_eq!(h(&[-0.0]).to_bits(), 0.0f64.to_bits());
+        assert_eq!(h(&[-5.0]), 5.0);
+        assert_eq!(h(&[f64::NEG_INFINITY]), f64::INFINITY);
+        assert!(h(&[f64::NAN]).is_nan());
+        // 2 args: an infinity wins over NaN; otherwise libm hypot.
+        assert_eq!(h(&[f64::INFINITY, f64::NAN]), f64::INFINITY);
+        assert_eq!(h(&[f64::NEG_INFINITY, f64::NAN]), f64::INFINITY);
+        assert!(h(&[f64::NAN, 3.0]).is_nan());
+        assert_eq!(h(&[3.0, 4.0]), 5.0);
+        // 3 args: infinity wins over NaN, NaN propagates, no spurious
+        // overflow or underflow.
+        assert_eq!(h(&[f64::INFINITY, f64::NAN, 1.0]), f64::INFINITY);
+        assert!(h(&[3.0, 4.0, f64::NAN]).is_nan());
+        assert_eq!(
+            h(&[3.0, 4.0, 5.0]).to_bits(),
+            (3.0f64 * 3.0 + 4.0 * 4.0 + 5.0 * 5.0).sqrt().to_bits()
+        );
+        // 3 * 1e308 overflows in binary64 but not here: the scaled sum gives
+        // sqrt(3) * 1e308 (pinned native: 7feed4df0150215a).
+        assert_eq!(h(&[1e308, 1e308, 1e308]).to_bits(), 0x7feed4df0150215a);
+        assert_eq!(h(&[1e-320, 1e-320, 1e-320]).to_bits(), 0x0db2);
+        // 3 * 5e-324 rounds to 2 * 5e-324 (the subnormal 2), as natively.
+        assert_eq!(h(&[5e-324, 5e-324, 5e-324]).to_bits(), 2u64);
+        // 4+ args: the scaled compensated sum; same flag rules.
+        assert_eq!(h(&[f64::INFINITY, f64::NAN, 1.0, 2.0]), f64::INFINITY);
+        assert!(h(&[1.0, 2.0, 3.0, f64::NAN]).is_nan());
+        assert_eq!(h(&[1.0, 2.0, 2.0, 4.0]), 5.0);
+        assert_eq!(h(&[0.0, -0.0, -0.0, 0.0]).to_bits(), 0.0f64.to_bits());
+        assert_eq!(h(&[-0.0, -0.0]).to_bits(), 0.0f64.to_bits());
+        assert_eq!(
+            h(&[1e308, 1e308, 1e308, 1e308]).to_bits(),
+            f64::INFINITY.to_bits()
+        );
+        // 5 * 1e-300 squares to a subnormal; the scaled sum keeps it exact.
+        let five = h(&[1e-300; 5]);
+        assert!(five > 2.236e-300 && five < 2.237e-300, "{five:e}");
+    }
+
+    /// Bounded differential test of `Math.hypot` against the pinned native
+    /// jsc: fixed edge cases plus 4096 pseudo-random calls with 0..6 arguments,
+    /// compared bit-for-bit. Runs through the bounded wrapper only.
+    #[test]
+    #[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+    fn hypot_matches_native_on_edges_and_random() {
+        let script = r#"
+            function bits(x){
+                if (Number.isNaN(x)) return "nan";
+                const f = new Float64Array(1), b = new BigUint64Array(f.buffer);
+                if (x === Infinity) return "7ff0000000000000";
+                if (x === -Infinity) return "fff0000000000000";
+                if (x === 0) return 1/x < 0 ? "8000000000000000" : "0";
+                f[0] = x; return b[0].toString(16);
+            }
+            function H0(){return Math.hypot();}
+            function H1(a){return Math.hypot(a);}
+            function H2(a,b){return Math.hypot(a,b);}
+            function H3(a,b,c){return Math.hypot(a,b,c);}
+            function H4(a,b,c,d){return Math.hypot(a,b,c,d);}
+            function H5(a,b,c,d,e){return Math.hypot(a,b,c,d,e);}
+            function H6(a,b,c,d,e,g){return Math.hypot(a,b,c,d,e,g);}
+            const edge = [
+                [], [-0], [NaN], [Infinity], [-Infinity], [-5],
+                [Infinity, NaN], [NaN, Infinity], [NaN, 3], [-Infinity, NaN], [3, 4],
+                [Infinity, NaN, 1], [NaN, Infinity, 1], [3, 4, NaN], [-Infinity, 0, 0],
+                [3, 4, 5], [1, 1, 1], [1e154, 1e154, 1e154], [1e155, 1e155, 1e155],
+                [1e308, 1e308], [1e308, 1e308, 1e308], [1e-320, 1e-320], [5e-324, 5e-324],
+                [1e308, 1e-308], [1e308, 1e308, 1e-308], [1e-300, 2e-300, 3e-300],
+                [-0, -0], [-0, -0, -0], [0, 0, 0], [1, 2, 2], [1, 2, 2, 4],
+                [1e308, 1, 1, 1, 1], [1, 1, 1, 1, 1e308], [65536, 65536, 65536, 65536],
+                [1e100, 2e100, 3e100, 4e100, 5e100], [1e-200, 1e-200, 1e-200, 1e-200, 1e-200],
+                [Infinity, NaN, 1, 2], [NaN, 1, Infinity, 2], [1, 2, 3, NaN], [1, NaN, 2, Infinity, 3],
+            ];
+            for (const c of edge) {
+                let r;
+                if (c.length === 0) r = H0();
+                else if (c.length === 1) r = H1(c[0]);
+                else if (c.length === 2) r = H2(c[0], c[1]);
+                else if (c.length === 3) r = H3(c[0], c[1], c[2]);
+                else if (c.length === 4) r = H4(c[0], c[1], c[2], c[3]);
+                else if (c.length === 5) r = H5(c[0], c[1], c[2], c[3], c[4]);
+                else r = H6(c[0], c[1], c[2], c[3], c[4], c[5]);
+                print(bits(r));
+            }
+            let seed = 987654321;
+            function next() { seed = (Math.imul(1664525, seed) + 1013904223) >>> 0; return seed; }
+            function r() { return next() / 4294967296; }
+            for (let i = 0; i < 4096; i++) {
+                const n = next() % 7;
+                const args = [];
+                for (let j = 0; j < n; j++) {
+                    const pick = next() % 8;
+                    let v;
+                    if (pick === 0) v = (r() * 2 - 1) * Math.pow(2, (next() % 300) - 150);
+                    else if (pick === 1) { const f = new Float64Array(1), b = new BigUint64Array(f.buffer); b[0] = BigInt(next()) << 32n | BigInt(next()); v = f[0]; }
+                    else if (pick === 2) v = [0, -0, NaN, Infinity, -Infinity][next() % 5];
+                    else if (pick === 3) v = Math.round(r() * 1e6) - 5e5;
+                    else if (pick === 4) v = r() * 1e-300;
+                    else if (pick === 5) v = r() * 1e300;
+                    else if (pick === 6) { const e = Math.min(300, (next() % 2048) - 1024); v = (next() % 2 ? -1 : 1) * Math.pow(2, e); }
+                    else v = (r() * 2 - 1) * 1e308;
+                    args.push(v);
+                }
+                let out;
+                if (n === 0) out = H0();
+                else if (n === 1) out = H1(args[0]);
+                else if (n === 2) out = H2(args[0], args[1]);
+                else if (n === 3) out = H3(args[0], args[1], args[2]);
+                else if (n === 4) out = H4(args[0], args[1], args[2], args[3]);
+                else if (n === 5) out = H5(args[0], args[1], args[2], args[3], args[4]);
+                else out = H6(args[0], args[1], args[2], args[3], args[4], args[5]);
+                print(bits(out));
+            }
+        "#;
+        let native = run_native(script);
+        let lines: Vec<&str> = native.lines().collect();
+        // 40 edge cases plus 4096 bounded pseudo-random calls.
+        assert_eq!(lines.len(), 40 + 4096, "bounded line count");
+        // Rebuild the same inputs in Rust.
+        let mut cases: Vec<Vec<f64>> = vec![
+            vec![],
+            vec![-0.0],
+            vec![f64::NAN],
+            vec![f64::INFINITY],
+            vec![f64::NEG_INFINITY],
+            vec![-5.0],
+            vec![f64::INFINITY, f64::NAN],
+            vec![f64::NAN, f64::INFINITY],
+            vec![f64::NAN, 3.0],
+            vec![f64::NEG_INFINITY, f64::NAN],
+            vec![3.0, 4.0],
+            vec![f64::INFINITY, f64::NAN, 1.0],
+            vec![f64::NAN, f64::INFINITY, 1.0],
+            vec![3.0, 4.0, f64::NAN],
+            vec![f64::NEG_INFINITY, 0.0, 0.0],
+            vec![3.0, 4.0, 5.0],
+            vec![1.0, 1.0, 1.0],
+            vec![1e154, 1e154, 1e154],
+            vec![1e155, 1e155, 1e155],
+            vec![1e308, 1e308],
+            vec![1e308, 1e308, 1e308],
+            vec![1e-320, 1e-320],
+            vec![5e-324, 5e-324],
+            vec![1e308, 1e-308],
+            vec![1e308, 1e308, 1e-308],
+            vec![1e-300, 2e-300, 3e-300],
+            vec![-0.0, -0.0],
+            vec![-0.0, -0.0, -0.0],
+            vec![0.0, 0.0, 0.0],
+            vec![1.0, 2.0, 2.0],
+            vec![1.0, 2.0, 2.0, 4.0],
+            vec![1e308, 1.0, 1.0, 1.0, 1.0],
+            vec![1.0, 1.0, 1.0, 1.0, 1e308],
+            vec![65536.0; 4],
+            vec![1e100, 2e100, 3e100, 4e100, 5e100],
+            vec![1e-200; 5],
+            vec![f64::INFINITY, f64::NAN, 1.0, 2.0],
+            vec![f64::NAN, 1.0, f64::INFINITY, 2.0],
+            vec![1.0, 2.0, 3.0, f64::NAN],
+            vec![1.0, f64::NAN, 2.0, f64::INFINITY, 3.0],
+        ];
+        let mut seed: u32 = 987654321;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed
+        };
+        let r = |next: &mut dyn FnMut() -> u32| next() as f64 / 4294967296.0;
+        for _ in 0..4096 {
+            let n = (next() % 7) as usize;
+            let mut args = Vec::with_capacity(n);
+            for _ in 0..n {
+                let pick = next() % 8;
+                let v = match pick {
+                    0 => (r(&mut next) * 2.0 - 1.0) * 2.0f64.powi((next() % 300) as i32 - 150),
+                    1 => f64::from_bits(u64::from(next()) << 32 | u64::from(next())),
+                    2 => [0.0, -0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY]
+                        [(next() % 5) as usize],
+                    3 => {
+                        let x = r(&mut next) * 1e6 - 5e5;
+                        let rounded =
+                            x.abs().floor() + if x.abs().fract() >= 0.5 { 1.0 } else { 0.0 };
+                        if x < 0.0 { -rounded } else { rounded }
+                    }
+                    4 => r(&mut next) * 1e-300,
+                    5 => r(&mut next) * 1e300,
+                    6 => {
+                        let e = ((next() % 2048) as i32 - 1024).min(300);
+                        let sign = if next() % 2 == 0 { 1.0 } else { -1.0 };
+                        sign * 2.0f64.powi(e)
+                    }
+                    _ => (r(&mut next) * 2.0 - 1.0) * 1e308,
+                };
+                args.push(v);
+            }
+            cases.push(args);
+        }
+        assert_eq!(cases.len(), lines.len());
+        for (line, args) in lines.iter().zip(&cases) {
+            let result = apply(
+                MathMethod::Hypot,
+                &args
+                    .iter()
+                    .map(|&v| RuntimeValue::Scalar(Word::from_number_purified(v)))
+                    .collect::<Vec<_>>(),
+            )
+            .as_number()
+            .unwrap();
+            let actual = if result.is_nan() {
+                "nan".to_owned()
+            } else {
+                format!("{:x}", result.to_bits())
+            };
+            assert_eq!(&actual, line, "args {args:?}");
+        }
     }
 
     #[test]
