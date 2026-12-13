@@ -200,6 +200,11 @@ use crate::parser::{
 use crate::values::ValueBits as Word;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Process-local identity for one compiled [`Script`]. Reports use it with a
+/// function index so IDs stay stable for the life of the script.
+static NEXT_TIER_SCRIPT_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug)]
 pub enum Error {
@@ -256,6 +261,7 @@ pub struct Script {
     // Builtins quote the text of the call that failed in their messages.
     source: Arc<[u16]>,
     source_url: String,
+    tier_id: u64,
 }
 
 /// Read-only view of one compiled bytecode block (entry script or nested
@@ -330,6 +336,25 @@ impl Script {
     /// already compiled source and never opens the named file.
     pub fn set_source_url(&mut self, url: &str) {
         self.source_url = url.to_owned();
+    }
+
+    /// Process-local identity for this compiled script, stable for its lifetime.
+    pub const fn tier_id(&self) -> u64 {
+        self.tier_id
+    }
+
+    /// The declared name of a tier function, or `global code` for the entry.
+    pub fn tier_function_name(&self, index: Option<usize>) -> Option<&str> {
+        match index {
+            None => Some("global code"),
+            Some(index) => self
+                .functions
+                .get(index)?
+                .function_info
+                .as_ref()?
+                .name
+                .as_deref(),
+        }
     }
 
     /// Read-only view of the script's top-level entry block.
@@ -977,6 +1002,7 @@ fn compile_entry(
         functions: functions.finish(),
         source: source.into(),
         source_url: "[Command Line]".into(),
+        tier_id: NEXT_TIER_SCRIPT_ID.fetch_add(1, Ordering::Relaxed),
     })
 }
 
@@ -1812,7 +1838,12 @@ impl<'a> Compiler<'a> {
                                 Some("function")
                             }
                             "testLoopCount" if self.shell => Some("number"),
-                            "noInline" | "noDFG" | "noFTL" | "neverInlineFunction"
+                            "noInline"
+                            | "noDFG"
+                            | "noFTL"
+                            | "neverInlineFunction"
+                            | "noOSRExitFuzzing"
+                            | "optimizeNextInvocation"
                                 if self.shell =>
                             {
                                 Some("function")

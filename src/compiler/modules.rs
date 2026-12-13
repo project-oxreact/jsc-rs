@@ -390,6 +390,7 @@ impl Graph {
             source: source.into(),
             loader: None,
             source_url: "[Command Line]".into(),
+            tier_id: NEXT_TIER_SCRIPT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         })
     }
 }

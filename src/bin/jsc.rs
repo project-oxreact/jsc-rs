@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const HELP: &str =
-    "Usage: jsc [-d] [-m] [--print-result] [--max-instructions N] [--baseline-jit] [--baseline-jit-stats] [-e SCRIPT | FILE | -]
+    "Usage: jsc [-d] [-m] [--print-result] [--max-instructions N] [--baseline-jit] [--baseline-jit-stats] [--baseline-report] [--baseline-request=entry|fnN] [-e SCRIPT | FILE | -]
   -e SCRIPT       Execute JavaScript source
   -m              Execute the input as an ECMAScript module
   --module-file=FILE  Execute FILE as the entry module
@@ -18,16 +18,63 @@ const HELP: &str =
   --max-instructions N  Set the instruction budget (default 10000000)
   --baseline-jit  Execute eligible hot blocks with the Linux x86-64 Baseline JIT
   --baseline-jit-stats  Print Baseline JIT execution stats on stderr (requires --baseline-jit)
+  --baseline-report  Print bounded per-function tier diagnostics on stderr (requires --baseline-jit)
+  --baseline-request=entry|fnN  Request Baseline compilation before execution (repeatable)
   -               Read UTF-8 source from stdin";
 
-fn validate_baseline_options(baseline_jit: bool, baseline_stats: bool) -> Result<(), String> {
+fn validate_baseline_options(
+    baseline_jit: bool,
+    baseline_stats: bool,
+    baseline_report: bool,
+    requests: &[String],
+) -> Result<(), String> {
     if baseline_stats && !baseline_jit {
         return Err("--baseline-jit-stats requires --baseline-jit".into());
+    }
+    if baseline_report && !baseline_jit {
+        return Err("--baseline-report requires --baseline-jit".into());
+    }
+    if !requests.is_empty() && !baseline_jit {
+        return Err("--baseline-request requires --baseline-jit".into());
     }
     if baseline_jit {
         return ensure_baseline_supported();
     }
     Ok(())
+}
+
+fn resolve_baseline_requests(
+    function_count: usize,
+    requests: &[String],
+) -> Result<Vec<Option<usize>>, String> {
+    let mut resolved = Vec::with_capacity(requests.len());
+    for request in requests {
+        if request == "entry" {
+            resolved.push(None);
+            continue;
+        }
+        if let Some(index) = request.strip_prefix("fn") {
+            let index = index
+                .parse::<usize>()
+                .map_err(|_| format!("invalid Baseline function request {request:?}"))?;
+            if index >= function_count {
+                return Err(format!(
+                    "Baseline function request {request:?} is out of range (script has {function_count} functions)"
+                ));
+            }
+            resolved.push(Some(index));
+            continue;
+        }
+        let tier = match request.as_str() {
+            "dfg" | "ftl" | "bbq" | "omg" => Some(request.to_ascii_uppercase()),
+            _ => None,
+        };
+        return Err(match tier {
+            Some(tier) => format!("{tier} tier is not available; only baseline is selectable"),
+            None => format!("invalid Baseline request {request:?}: expected entry or fnN"),
+        });
+    }
+    Ok(resolved)
 }
 
 #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
@@ -98,11 +145,27 @@ fn execute_script_baseline(
     budget: usize,
     print: impl FnMut(&[compiler::RuntimeValue]) -> Result<(), interpreter::Error>,
     baseline_stats: bool,
+    baseline_report: bool,
+    requests: &[Option<usize>],
 ) -> Result<compiler::RuntimeValue, interpreter::Error> {
     let mut tier = jsc_rs::baseline::BaselineTier::new(script);
+    for &request in requests {
+        if let Some(Err(error)) = tier.compile_requested(request) {
+            eprintln!(
+                "baseline-request {} refused: {error}",
+                request.map_or_else(|| "entry".to_owned(), |index| format!("fn{index}"))
+            );
+        }
+    }
     let outcome = tier.execute_value_with_output_result(budget, print);
     if baseline_stats {
         write_baseline_stats(tier.stats());
+    }
+    if baseline_report {
+        eprint!(
+            "{}",
+            jsc_rs::tier_report::TierReport::from_tier(script, &tier).render()
+        );
     }
     outcome
 }
@@ -113,6 +176,8 @@ fn execute_script_baseline(
     _budget: usize,
     _print: impl FnMut(&[compiler::RuntimeValue]) -> Result<(), interpreter::Error>,
     _baseline_stats: bool,
+    _baseline_report: bool,
+    _requests: &[Option<usize>],
 ) -> Result<compiler::RuntimeValue, interpreter::Error> {
     unreachable!("baseline-jit is gated off for this build")
 }
@@ -123,10 +188,29 @@ fn execute_module_baseline(
     budget: usize,
     print: impl FnMut(&[compiler::RuntimeValue]) -> Result<(), interpreter::Error>,
     baseline_stats: bool,
+    baseline_report: bool,
+    requests: &[Option<usize>],
 ) -> Result<modules::Evaluation, interpreter::Error> {
-    let (outcome, stats) = graph.execute_with_baseline_output_result(budget, print);
+    let (outcome, report) =
+        graph.execute_with_baseline_output_result_and_requests(budget, print, requests);
     if baseline_stats {
-        write_baseline_stats(&stats);
+        write_baseline_stats(&report.stats);
+    }
+    for &request in requests {
+        if let Some(function) = report
+            .functions
+            .iter()
+            .find(|function| function.id.index() == request)
+            && let Some(refusal) = &function.refusal
+        {
+            eprintln!(
+                "baseline-request {} refused: {refusal}",
+                request.map_or_else(|| "entry".to_owned(), |index| format!("fn{index}"))
+            );
+        }
+    }
+    if baseline_report {
+        eprint!("{}", report.render());
     }
     outcome
 }
@@ -137,6 +221,8 @@ fn execute_module_baseline(
     _budget: usize,
     _print: impl FnMut(&[compiler::RuntimeValue]) -> Result<(), interpreter::Error>,
     _baseline_stats: bool,
+    _baseline_report: bool,
+    _requests: &[Option<usize>],
 ) -> Result<modules::Evaluation, interpreter::Error> {
     unreachable!("baseline-jit is gated off for this build")
 }
@@ -211,6 +297,8 @@ fn run() -> Result<(), String> {
     let mut result = false;
     let mut baseline_jit = false;
     let mut baseline_stats = false;
+    let mut baseline_report = false;
+    let mut baseline_requests = Vec::new();
     let mut budget = 10_000_000usize;
     let mut args = std::env::args().skip(1);
     let source = loop {
@@ -219,6 +307,17 @@ fn run() -> Result<(), String> {
             Some("-m") => module = true,
             Some("--baseline-jit") => baseline_jit = true,
             Some("--baseline-jit-stats") => baseline_stats = true,
+            Some("--baseline-report") => baseline_report = true,
+            Some(arg) if arg.starts_with("--baseline-request=") => {
+                baseline_requests.push(arg["--baseline-request=".len()..].to_owned());
+            }
+            Some("--baseline-request") => {
+                baseline_requests.push(
+                    args.next()
+                        .ok_or("--baseline-request requires a selector")?
+                        .to_owned(),
+                );
+            }
             Some("--module-source") => {
                 let arg = args.next().ok_or("missing module source ID=FILE")?;
                 let (id, path) = arg
@@ -252,11 +351,21 @@ fn run() -> Result<(), String> {
                 return Ok(());
             }
             Some("-e") => {
-                validate_baseline_options(baseline_jit, baseline_stats)?;
+                validate_baseline_options(
+                    baseline_jit,
+                    baseline_stats,
+                    baseline_report,
+                    &baseline_requests,
+                )?;
                 break args.next().ok_or("missing script after -e")?;
             }
             Some("-") | None => {
-                validate_baseline_options(baseline_jit, baseline_stats)?;
+                validate_baseline_options(
+                    baseline_jit,
+                    baseline_stats,
+                    baseline_report,
+                    &baseline_requests,
+                )?;
                 let mut text = String::new();
                 io::stdin()
                     .read_to_string(&mut text)
@@ -264,7 +373,12 @@ fn run() -> Result<(), String> {
                 break text;
             }
             Some(file) if !file.starts_with('-') => {
-                validate_baseline_options(baseline_jit, baseline_stats)?;
+                validate_baseline_options(
+                    baseline_jit,
+                    baseline_stats,
+                    baseline_report,
+                    &baseline_requests,
+                )?;
                 if module {
                     entry = entry_name(file)?.to_owned();
                     source_url = Some(file.to_owned());
@@ -280,7 +394,12 @@ fn run() -> Result<(), String> {
             Some(flag) => return Err(format!("unknown option {flag}\n{HELP}")),
         }
     };
-    validate_baseline_options(baseline_jit, baseline_stats)?;
+    validate_baseline_options(
+        baseline_jit,
+        baseline_stats,
+        baseline_report,
+        &baseline_requests,
+    )?;
     if args.next().is_some() {
         return Err("only one input is supported".into());
     }
@@ -310,8 +429,16 @@ fn run() -> Result<(), String> {
         if dump {
             dump_code(&graph.bytecode().bytes)?;
         }
+        let requests = resolve_baseline_requests(graph.function_count(), &baseline_requests)?;
         let outcome = if baseline_jit {
-            execute_module_baseline(&graph, budget, print, baseline_stats)
+            execute_module_baseline(
+                &graph,
+                budget,
+                print,
+                baseline_stats,
+                baseline_report,
+                &requests,
+            )
         } else {
             graph.execute_with_output_result(budget, print)
         };
@@ -357,8 +484,16 @@ fn run() -> Result<(), String> {
     if dump {
         dump_code(&script.bytecode().bytes)?;
     }
+    let requests = resolve_baseline_requests(script.function_count(), &baseline_requests)?;
     let outcome = if baseline_jit {
-        execute_script_baseline(&script, budget, print, baseline_stats)
+        execute_script_baseline(
+            &script,
+            budget,
+            print,
+            baseline_stats,
+            baseline_report,
+            &requests,
+        )
     } else {
         script.execute_value_with_output_result(budget, print)
     };

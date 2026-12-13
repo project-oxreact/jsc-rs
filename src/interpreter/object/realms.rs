@@ -228,6 +228,8 @@ impl Realm {
                 "neverInlineFunction",
                 "noDFG",
                 "noFTL",
+                "noOSRExitFuzzing",
+                "optimizeNextInvocation",
                 "OSRExit",
                 "predictInt32",
                 "numberOfDFGCompiles",

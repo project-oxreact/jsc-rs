@@ -1342,7 +1342,14 @@ impl Compiler<'_> {
             JsonStringify => return Ok((self.json_stringify_frame(first)?, 3)),
             JsonParse => return Ok((self.json_parse_frame(first)?, 2)),
             DollarEvalScript => return self.dollar_eval_script_frame(),
-            Global("noInline" | "neverInlineFunction" | "noDFG" | "noFTL") => {
+            Global(
+                "noInline"
+                | "neverInlineFunction"
+                | "noDFG"
+                | "noFTL"
+                | "noOSRExitFuzzing"
+                | "optimizeNextInvocation",
+            ) => {
                 return Ok((self.constant(Word::UNDEFINED)?, 1));
             }
             Global(name) => {

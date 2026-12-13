@@ -50,6 +50,8 @@ pub mod shapes;
 pub mod string_normalize;
 pub mod string_replace;
 pub mod strings;
+#[cfg(feature = "baseline-jit")]
+pub mod tier_report;
 pub mod tiering;
 pub mod typed_methods;
 pub mod typed_sort;

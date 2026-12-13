@@ -161,6 +161,17 @@ impl WarmUp {
         self.counter.get().count()
     }
 
+    /// Record an explicit opt-in tiering request as an entry opportunity.
+    /// Compilation still validates the block and may refuse it.
+    pub(crate) fn request(&self) {
+        if self.first.get().is_none() {
+            self.first.set(Some(Opportunity {
+                event: Event::Entry,
+                offset: 0,
+            }));
+        }
+    }
+
     pub fn opportunity(&self) -> Option<Opportunity> {
         self.first.get()
     }

@@ -135,6 +135,8 @@ impl Compiler<'_> {
                         | "neverInlineFunction"
                         | "noDFG"
                         | "noFTL"
+                        | "noOSRExitFuzzing"
+                        | "optimizeNextInvocation"
                 )
             || (self.module_body && self.shell && name == "drainMicrotasks")
             || interpreter::is_error_global(name)

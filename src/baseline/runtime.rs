@@ -280,33 +280,65 @@ impl<'a> BaselineTier<'a> {
             if self.cache.contains_key(&id) {
                 continue;
             }
-            match compile_baseline_candidate(candidate) {
-                Ok(compiled) => {
-                    self.stats.compiled_blocks += 1;
-                    newly_compiled += 1;
-                    let counters = self.counters_mut(id);
-                    counters.generation = counters.generation.saturating_add(1);
-                    counters.compilations += 1;
-                    self.cache.insert(
-                        id,
-                        BlockSlot::Compiled {
-                            block: Box::new(compiled),
-                            recompilations: 0,
-                            slow_exits_since_compile: 0,
-                            call_invalidations_since_compile: 0,
-                            property_invalidations_since_compile: 0,
-                            array_invalidations_since_compile: 0,
-                            scope_invalidations_since_compile: 0,
-                        },
-                    );
-                }
-                Err(err) => {
-                    self.stats.refused_blocks += 1;
-                    self.cache.insert(id, BlockSlot::Refused(err));
-                }
+            if self.install_candidate(candidate).is_ok() {
+                newly_compiled += 1;
             }
         }
         newly_compiled
+    }
+
+    /// Request compilation without waiting for warm-up. Invalid function
+    /// indices and permanently retired blocks cannot be requested.
+    pub fn compile_requested(
+        &mut self,
+        function_index: Option<usize>,
+    ) -> Option<Result<(), CompileError>> {
+        match self.cache.get(&function_index) {
+            Some(BlockSlot::Compiled { .. }) => Some(Ok(())),
+            Some(BlockSlot::Refused(error)) => Some(Err(error.clone())),
+            Some(BlockSlot::Retired { .. }) => None,
+            Some(BlockSlot::Jettisoned { .. }) => match self.recompile_block(function_index) {
+                Ok(false) => None,
+                other => Some(other.map(|_| ())),
+            },
+            None => {
+                let candidate = self.script.baseline_candidate_for(function_index)?;
+                Some(self.install_candidate(candidate))
+            }
+        }
+    }
+
+    fn install_candidate(
+        &mut self,
+        candidate: crate::compiler::BaselineCandidate<'_>,
+    ) -> Result<(), CompileError> {
+        let id = candidate.function_index();
+        match compile_baseline_candidate(candidate) {
+            Ok(compiled) => {
+                self.stats.compiled_blocks += 1;
+                let counters = self.counters_mut(id);
+                counters.generation = counters.generation.saturating_add(1);
+                counters.compilations += 1;
+                self.cache.insert(
+                    id,
+                    BlockSlot::Compiled {
+                        block: Box::new(compiled),
+                        recompilations: 0,
+                        slow_exits_since_compile: 0,
+                        call_invalidations_since_compile: 0,
+                        property_invalidations_since_compile: 0,
+                        array_invalidations_since_compile: 0,
+                        scope_invalidations_since_compile: 0,
+                    },
+                );
+                Ok(())
+            }
+            Err(err) => {
+                self.stats.refused_blocks += 1;
+                self.cache.insert(id, BlockSlot::Refused(err.clone()));
+                Err(err)
+            }
+        }
     }
 
     /// Explicitly invalidate and jettison a compiled block, unmapping its native code,

@@ -39,20 +39,58 @@ impl Script {
             )
             .filter_map(|(index, block)| BaselineCandidate::new(index, block))
     }
+
+    /// A function-entry candidate even if the interpreter has not warmed it.
+    /// Used by an explicit opt-in tiering request; compilation still validates
+    /// every bytecode and may refuse the block.
+    pub fn baseline_candidate_for(
+        &self,
+        function_index: Option<usize>,
+    ) -> Option<BaselineCandidate<'_>> {
+        let block = match function_index {
+            None => &self.main,
+            Some(index) => self.functions.get(index)?,
+        };
+        block.warm_up.request();
+        Some(BaselineCandidate::forced(function_index, block))
+    }
 }
 
 impl<'a> BaselineCandidate<'a> {
     fn new(function_index: Option<usize>, block: &'a Block<Builtin>) -> Option<Self> {
-        Some(Self {
+        Some(Self::with_opportunity(
+            function_index,
+            block,
+            block.warm_up.opportunity()?,
+        ))
+    }
+
+    fn forced(function_index: Option<usize>, block: &'a Block<Builtin>) -> Self {
+        Self::with_opportunity(
+            function_index,
+            block,
+            Opportunity {
+                event: Event::Entry,
+                offset: 0,
+            },
+        )
+    }
+
+    fn with_opportunity(
+        function_index: Option<usize>,
+        block: &'a Block<Builtin>,
+        opportunity: Opportunity,
+    ) -> Self {
+        Self {
             function_index,
             block: BlockView::from_block(block),
-            opportunity: block.warm_up.opportunity()?,
+            opportunity,
             has_handlers: !block.handlers.is_empty(),
             #[cfg(feature = "baseline-jit")]
             has_eval_sites: !block.eval_sites.is_empty(),
             #[cfg(feature = "baseline-jit")]
             unsupported_kind: super::unsupported_baseline_kind(&block.kind),
-        })
+        }
     }
 
     /// None identifies the script entry block.

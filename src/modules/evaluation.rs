@@ -217,6 +217,11 @@ impl AsyncGraph {
         self.0.bytecode()
     }
 
+    /// Number of functions in the linked entry script.
+    pub fn function_count(&self) -> usize {
+        self.0.function_count()
+    }
+
     /// As in [Self::execute_with_output], with a fallible print callback.
     pub fn execute_with_output_result(
         &self,
@@ -239,13 +244,33 @@ impl AsyncGraph {
         budget: usize,
         print: impl FnMut(&[RuntimeValue]) -> Result<(), Error>,
     ) -> (Result<Evaluation, Error>, crate::baseline::BaselineStats) {
+        let (outcome, report) =
+            self.execute_with_baseline_output_result_and_requests(budget, print, &[]);
+        (outcome, report.stats)
+    }
+
+    /// Like [Self::execute_with_baseline_output_result], with explicit
+    /// per-function Baseline requests and a bounded report from the session.
+    #[cfg(feature = "baseline-jit")]
+    pub fn execute_with_baseline_output_result_and_requests(
+        &self,
+        budget: usize,
+        print: impl FnMut(&[RuntimeValue]) -> Result<(), Error>,
+        requests: &[Option<usize>],
+    ) -> (Result<Evaluation, Error>, crate::tier_report::TierReport) {
         let mut tier = crate::baseline::BaselineTier::new(&self.0);
+        for &request in requests {
+            // Refusals remain available on the session report. Embedders
+            // own their diagnostics and never write to the shell's stderr.
+            let _ = tier.compile_requested(request);
+        }
         let outcome = match tier.execute_value_with_output_result(budget, print) {
             Ok(RuntimeValue::Object(promise)) => promise.module_evaluation(),
             Ok(_) => Err(Error::Heap),
             Err(error) => Err(error),
         };
-        (outcome, tier.stats().clone())
+        let report = crate::tier_report::TierReport::from_tier(&self.0, &tier);
+        (outcome, report)
     }
 }
 

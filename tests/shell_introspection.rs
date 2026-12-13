@@ -52,7 +52,9 @@ fn shell_metadata_counters_are_deterministic() {
     let out = run(
         "print(version(), is32BitPlatform(), reoptimizationRetryCount(),
                reoptimizationRetryCount(function(){}), totalCompileTime());
-         print(platformSupportsSamplingProfiler());",
+         print(platformSupportsSamplingProfiler());
+         function target(){ return 1 }
+         print(noOSRExitFuzzing(target), optimizeNextInvocation(target), target());",
     );
     assert!(
         out.status.success() && out.stderr.is_empty(),
@@ -61,7 +63,10 @@ fn shell_metadata_counters_are_deterministic() {
     );
     // The pinned shell reports true for its sampler. This engine exposes no
     // OS sampler, so the capability counter is deliberately false.
-    assert_eq!(out.stdout, b"undefined false undefined 0 0\nfalse\n");
+    assert_eq!(
+        out.stdout,
+        b"undefined false undefined 0 0\nfalse\nundefined undefined 1\n"
+    );
 }
 
 #[test]
@@ -159,6 +164,8 @@ Math.extra = 1;
 print(hasCustomProperties(Math));
 print(version(), is32BitPlatform(), reoptimizationRetryCount(),
       reoptimizationRetryCount(function(){}), totalCompileTime());
+function target(){ return 1 }
+print(noOSRExitFuzzing(target), optimizeNextInvocation(target), target());
 "#;
 
 #[test]
