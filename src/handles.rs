@@ -555,6 +555,11 @@ impl<T: Trace> Vm<T> {
         Ok(self.st()?.heap.eden_deaths())
     }
 
+    /// Live bytes from the most recent collection, or zero before the first.
+    pub fn reported_heap_size(&self) -> Result<usize, VmError> {
+        Ok(self.st()?.heap.reported_bytes())
+    }
+
     /// Collects only if the allocation budget is spent.
     pub fn collect_if_needed(&self) -> Result<Option<Collection>, VmError> {
         Ok(self.st()?.heap.collect_if_needed())

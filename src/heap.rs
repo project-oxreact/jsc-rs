@@ -487,6 +487,9 @@ pub struct Heap<T: Trace> {
     live_bytes: u128,
     pending_cost: Option<u32>,
     costs: Costs,
+    /// Live bytes reported at the most recent collection. Zero before the
+    /// first one, matching `VM::heap.size()` in the pinned shell.
+    reported_bytes: usize,
     allowance: usize,
     collections: u64,
 }
@@ -521,6 +524,7 @@ impl<T: Trace> Heap<T> {
             live_bytes: 0,
             pending_cost: None,
             costs: Costs::default(),
+            reported_bytes: 0,
             allowance: config.min_bytes_per_cycle,
             collections: 0,
         }
@@ -893,6 +897,7 @@ impl<T: Trace> Heap<T> {
         self.young.clear();
         self.remembered.clear();
         self.live_bytes -= freed;
+        self.reported_bytes = self.live_bytes();
         let costs = std::mem::take(&mut self.costs);
         // Eden never postpones an automatic full collection.
         if scope == CollectionScope::Full {
@@ -934,6 +939,13 @@ impl<T: Trace> Heap<T> {
     #[must_use]
     pub fn live_bytes(&self) -> usize {
         bytes(self.current_costs().0)
+    }
+
+    /// Bytes reported by `gcHeapSize()`: the live bytes seen by the most
+    /// recent collection, or zero before the first one.
+    #[must_use]
+    pub const fn reported_bytes(&self) -> usize {
+        self.reported_bytes
     }
 
     /// Bytes allocated since the last full collection.

@@ -274,7 +274,9 @@ impl BuiltinFrame {
             | Self::RegExpReplace
             | Self::StringReplace(_) => 2,
             Self::WeakReference(op) => op.length(),
-            Self::Global("gc" | "fullGC" | "edenGC") => 0,
+            Self::Global(
+                "gc" | "fullGC" | "edenGC" | "gcHeapSize" | "getRandomSeed" | "hasCustomProperties",
+            ) => 0,
             Self::RegExpStringNext | Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
             Self::DateMethod(name, _) => dates::arity(name),
             Self::Atomic(method) => method.length(),

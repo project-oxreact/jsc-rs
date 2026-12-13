@@ -186,6 +186,99 @@ impl Runtime<'_> {
         Ok(())
     }
 
+    /// `isRope(value)`: whether a string is backed by a rope.
+    pub(crate) fn is_rope(&self, value: Option<&R>) -> bool {
+        matches!(value, Some(R::Rope(_)))
+    }
+
+    /// `is8BitString(value)`: whether a string's code units fit in one byte.
+    pub(crate) fn is_8bit_string(&self, value: Option<&R>) -> bool {
+        let Some(value) = value else {
+            return false;
+        };
+        let Some(length) = value.string_len() else {
+            return false;
+        };
+        if length > crate::interpreter::HOST_STRING_LIMIT {
+            return false;
+        }
+        value
+            .try_string_units(length)
+            .is_ok_and(|units| units.iter().all(|&unit| unit <= u16::from(u8::MAX)))
+    }
+
+    /// `hasCustomProperties(value)`: whether an object has script-visible
+    /// properties beyond its class's built-in indexed or named storage.
+    /// Engine-private symbol slots are not observable and do not count.
+    pub(crate) fn has_custom_properties(&self, value: Option<&R>) -> Result<bool, Error> {
+        let Some(R::Object(object)) = value else {
+            return Ok(false);
+        };
+        let class = self.describe_object_class(object)?;
+        let keys = self.realm.script_keys(object.own_keys()?);
+        let indexed = object.is_array()?
+            || object.is_arguments()
+            || object.is_string_wrapper()
+            || object.is_typed_view();
+        // The arguments object starts with Symbol.iterator as one of its
+        // built-in own properties. Changing its value is not a transition.
+        let arguments_iterator = if object.is_arguments() {
+            self.realm
+                .well_known_key(crate::interpreter::WellKnown::Iterator)
+                .ok()
+        } else {
+            None
+        };
+        let standard = |key: &PropertyKey| {
+            if indexed && key.array_index().is_some() {
+                return true;
+            }
+            if key.as_symbol().is_some() {
+                return arguments_iterator.as_ref() == Some(key);
+            }
+            let Some(name) = key.as_string() else {
+                return false;
+            };
+            match class.as_str() {
+                "Array" | "String" => name == "length".encode_utf16().collect::<Vec<_>>(),
+                "Arguments" => {
+                    name == "length".encode_utf16().collect::<Vec<_>>()
+                        || name == "callee".encode_utf16().collect::<Vec<_>>()
+                }
+                "Function" => matches!(
+                    String::from_utf16_lossy(name).as_str(),
+                    "length" | "name" | "prototype" | "arguments" | "caller"
+                ),
+                "RegExp" => name == "lastIndex".encode_utf16().collect::<Vec<_>>(),
+                _ => false,
+            }
+        };
+        Ok(keys.iter().any(|key| !standard(key)))
+    }
+
+    /// `gcHeapSize()`: live bytes from the most recent collection.
+    pub(crate) fn heap_size(&self) -> Result<usize, Error> {
+        self.realm
+            .space
+            .vm()
+            .reported_heap_size()
+            .map_err(|_| Error::Heap)
+    }
+
+    /// `getRandomSeed()`.
+    pub(crate) fn get_random_seed(&self) -> u32 {
+        self.random_seed()
+    }
+
+    /// `setRandomSeed(seed)`.
+    pub(crate) fn set_random_seed_from_args(&self, args: &[R]) -> Result<R, Error> {
+        let undefined: R = Word::UNDEFINED.into();
+        let value = args.first().unwrap_or(&undefined);
+        let number = value.try_to_number()?;
+        self.set_random_seed(crate::numeric::to_uint32(number));
+        Ok(Word::UNDEFINED.into())
+    }
+
     /// `describe(value)`: the shell's diagnostic description.
     pub(crate) fn describe(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
         let Some(value) = args.first() else {

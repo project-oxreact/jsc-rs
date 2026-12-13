@@ -62,6 +62,12 @@ pub(super) enum Host {
     CollectGarbage(crate::heap::CollectionScope),
     /// The shell-only `describe` diagnostic.
     Describe,
+    IsRope,
+    Is8BitString,
+    HasCustomProperties,
+    HeapSize,
+    GetRandomSeed,
+    SetRandomSeed,
     /// The shell-only `transferArrayBuffer` test hook.
     TransferArrayBuffer,
     /// The shell-only `$.globalObjectFor` method.
@@ -602,6 +608,12 @@ impl Compiler<'_> {
             }
             "print" if self.shell => Host::Print,
             "describe" if self.shell => Host::Describe,
+            "isRope" if self.shell => Host::IsRope,
+            "is8BitString" if self.shell => Host::Is8BitString,
+            "hasCustomProperties" if self.shell => Host::HasCustomProperties,
+            "gcHeapSize" if self.shell => Host::HeapSize,
+            "getRandomSeed" if self.shell => Host::GetRandomSeed,
+            "setRandomSeed" if self.shell => Host::SetRandomSeed,
             "transferArrayBuffer" if self.shell => Host::TransferArrayBuffer,
             "gc" | "fullGC" if self.shell => {
                 Host::CollectGarbage(crate::heap::CollectionScope::Full)
@@ -1769,6 +1781,12 @@ impl Builtin {
                 self.host,
                 Host::Print
                     | Host::Describe
+                    | Host::IsRope
+                    | Host::Is8BitString
+                    | Host::HasCustomProperties
+                    | Host::HeapSize
+                    | Host::GetRandomSeed
+                    | Host::SetRandomSeed
                     | Host::CollectGarbage(_)
                     | Host::MathRandom
                     | Host::SumPrecise
@@ -1997,6 +2015,22 @@ impl Builtin {
                 }
                 return runtime.describe(args, site);
             }
+            Host::IsRope => {
+                return Ok(Word::from_bool(runtime.is_rope(args.first())).into());
+            }
+            Host::Is8BitString => {
+                return Ok(Word::from_bool(runtime.is_8bit_string(args.first())).into());
+            }
+            Host::HasCustomProperties => {
+                return Ok(Word::from_bool(runtime.has_custom_properties(args.first())?).into());
+            }
+            Host::HeapSize => {
+                return Ok(Word::from_number_purified(runtime.heap_size()? as f64).into());
+            }
+            Host::GetRandomSeed => {
+                return Ok(Word::from_number_purified(f64::from(runtime.get_random_seed())).into());
+            }
+            Host::SetRandomSeed => return runtime.set_random_seed_from_args(args),
             Host::Print => {
                 print(&date::printable(self.offset, args, zone)?)?;
                 Word::UNDEFINED

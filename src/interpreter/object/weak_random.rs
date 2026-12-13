@@ -38,6 +38,7 @@ use std::hash::{BuildHasher, RandomState};
 
 #[derive(Clone, Copy)]
 pub(super) struct WeakRandom {
+    seed: u32,
     low: u64,
     high: u64,
 }
@@ -46,11 +47,16 @@ impl WeakRandom {
     fn seeded(seed: u32) -> Self {
         let word = u64::from(seed.max(1));
         let mut rng = Self {
+            seed,
             low: word,
             high: word,
         };
         rng.advance();
         rng
+    }
+
+    pub(super) const fn seed(self) -> u32 {
+        self.seed
     }
 
     fn advance(&mut self) -> u64 {
@@ -70,6 +76,21 @@ impl WeakRandom {
 }
 
 impl Runtime<'_> {
+    /// The current realm's seed, initializing the stream like `weakRandom()`.
+    pub(crate) fn random_seed(&self) -> u32 {
+        let state = &self.realm().weak_random;
+        let rng = state
+            .get()
+            .unwrap_or_else(|| WeakRandom::seeded(RandomState::new().hash_one(0_u32) as u32));
+        let seed = rng.seed();
+        state.set(Some(rng));
+        seed
+    }
+
+    pub(crate) fn set_random_seed(&self, seed: u32) {
+        self.realm().weak_random.set(Some(WeakRandom::seeded(seed)));
+    }
+
     pub(crate) fn random(&self) -> f64 {
         let state = &self.realm().weak_random;
         // Draw a fresh 32-bit seed from a randomly keyed standard-library
