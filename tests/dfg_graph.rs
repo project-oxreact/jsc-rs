@@ -768,3 +768,60 @@ fn graph_shift_bigint_and_cold_fallback() {
     // either Int32 (number operands) — assert no string, no double-only claim.
     assert_ne!(pred.kind, ResultKind::String);
 }
+
+#[test]
+fn graph_bitnot_int32_unchecked_and_structure() {
+    let program = script("function f(a){ return ~a } f(5)");
+    program.execute(1_000).unwrap();
+    let graph = build_function_graph(&program, 0).unwrap();
+    let neg = graph
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::ValueBitNot)
+        .expect("ValueBitNot present");
+    let node = &graph.nodes[neg];
+    assert_eq!(node.children.len(), 1);
+    assert_eq!(graph.nodes[graph.return_node].children[0], neg);
+    // op_bitnot's profileIndex placeholder has no slot -> conservative path.
+    let Prediction::BitNot(pred) = node.prediction.unwrap() else {
+        panic!("bitnot prediction")
+    };
+    assert_eq!(pred.kind, ResultKind::Value);
+    assert!(!pred.speculates_int32());
+}
+
+#[test]
+fn predict_bitnot_int32_bigint_and_cold() {
+    use jsc_rs::baseline::{BinaryArithProfile, ObservedResults, ObservedType};
+    use jsc_rs::dfg::predict_bitnot;
+    // Number operand observed: Int32, Unchecked (~x = -x-1 fits Int32).
+    let p = BinaryArithProfile::with_observed_types(ObservedType::INT32, ObservedType::EMPTY);
+    let r = predict_bitnot(
+        jsc_rs::baseline::ResultType::number(),
+        Some(p),
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(r.kind, ResultKind::Int32Checked);
+    assert_eq!(r.arith_mode, jsc_rs::dfg::ArithMode::Unchecked);
+    assert!(r.speculates_int32());
+
+    // Heap BigInt result observed (~1n).
+    let bits = p.bits() | u16::from(ObservedResults::HEAP_BIGINT);
+    let p2 = BinaryArithProfile::from_bits(bits).unwrap();
+    let r = predict_bitnot(
+        jsc_rs::baseline::ResultType::unknown(),
+        Some(p2),
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(r.kind, ResultKind::HeapBigInt);
+    assert_eq!(r.result.bits(), SpeculatedType::HEAP_BIGINT);
+
+    // No feedback: conservative generic value.
+    let r = predict_bitnot(
+        jsc_rs::baseline::ResultType::unknown(),
+        None,
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(r.kind, ResultKind::Value);
+    assert!(!r.speculates_int32());
+}

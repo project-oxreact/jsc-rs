@@ -47,6 +47,7 @@
 //! the original does when `binaryArithProfileForBytecodeIndex` returns null.
 
 mod arith_mode;
+mod bitnot;
 mod bitwise;
 mod cfg;
 mod div;
@@ -70,6 +71,7 @@ pub use arith_mode::{
     ArithMode, does_overflow as arith_mode_does_overflow, should_check_negative_zero,
     should_check_overflow, subsumes as arith_mode_subsumes,
 };
+pub use bitnot::predict_bitnot;
 pub use bitwise::{BitOp, bitwise_speculates_int32, predict_bitwise};
 pub use cfg::{Cfg, CfgBlock, CfgError, build_cfg, discover_blocks, from_analysis, validate};
 pub use div::{div_should_speculate_int32, predict_div};
