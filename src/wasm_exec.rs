@@ -755,11 +755,20 @@ impl Instance {
 // Check this before import getters in the VM and before linking Rust hosts.
 pub(crate) fn check_boundary(module: &wasm_module::Module<'_>) -> Result<(), InstantiateError> {
     use wasm_module::ValType;
-    if module.type_signatures.iter().any(|sig| {
-        sig.params
-            .iter()
-            .chain(&sig.results)
-            .any(|&v| ValType::from_value(v.coarse()) != v)
+    let exposed: std::collections::HashSet<_> = module
+        .function_types
+        .iter()
+        .chain(&module.tag_types)
+        .copied()
+        .collect();
+    if module.type_signatures.iter().enumerate().any(|(i, sig)| {
+        sig.params.iter().chain(&sig.results).any(|&v| {
+            if v.is_exception() {
+                exposed.contains(&(i as u32))
+            } else {
+                ValType::from_value(v.coarse()) != v
+            }
+        })
     }) {
         return Err(unsupported("precise reference signatures"));
     }

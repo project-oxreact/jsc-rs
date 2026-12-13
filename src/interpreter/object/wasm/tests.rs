@@ -318,6 +318,27 @@ fn drive_fixture(
     Ok(())
 }
 
+fn drive_real_fixture(
+    body: &str,
+    mut observe: impl FnMut(String) -> Result<(), crate::interpreter::Error>,
+) -> Result<(), crate::interpreter::Error> {
+    let source = fixture_script(
+        "function loadFixture(f,op,i){return inst(f(op),i).exports}",
+        body,
+    );
+    compile(&source.encode_utf16().collect::<Vec<_>>())
+        .unwrap()
+        .execute_value_with_output_result(2_000_000, |args| {
+            observe(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })?;
+    Ok(())
+}
+
 fn native_fixture(body: &str, expected: &str) {
     let source = fixture_script(
         "function loadFixture(f,op,i){return inst(f(op),i).exports}",
@@ -351,7 +372,7 @@ const EXCEPTION_RESULT: &str = "1 true same\n1 true same\n1 true same\n0 false R
 
 #[test]
 fn exception_references_survive_resumption() {
-    translated_fixture(EXCEPTION_REFS, EXCEPTION_RESULT);
+    validated_fixture(EXCEPTION_REFS, EXCEPTION_RESULT);
 }
 
 #[test]
@@ -404,9 +425,9 @@ fn native_tail_references_resolve_live_targets() {
     native_fixture(TAIL_REFS, TAIL_RESULT);
 }
 
-const SAVED_EXCEPTION_REFERENCES: &str = r#"function tagged(op,stub){
+const SAVED_EXCEPTION_REFERENCES: &str = r#"function tagged(op){
  return mod(typesec([[[],[]],[[111],[]],[[],[111]]]),
- sec(2,vec([imp('env','f',[0,0]),imp('env','collect',[0,0])])),funcs([2]),sec(13,[1,0,1]),exports([exp('x',0,2),exp('tag',4,0)]),code([body(op,stub?[0]:[1,1,105])]))
+ sec(2,vec([imp('env','f',[0,0]),imp('env','collect',[0,0])])),funcs([2]),sec(13,[1,0,1]),exports([exp('x',0,2),exp('tag',4,0)]),code([body(op,[1,1,105])]))
 }
 var count=0,obj={n:41},q;
 function load(op){return loadFixture(tagged,op,{env:{
@@ -424,7 +445,7 @@ RuntimeError throw_ref on a null reference 2";
 
 #[test]
 fn saved_exception_references() {
-    translated_fixture(
+    validated_fixture(
         SAVED_EXCEPTION_REFERENCES,
         SAVED_EXCEPTION_REFERENCES_RESULT,
     );
@@ -452,7 +473,7 @@ fn cancelled_exception_references_release_vm_roots() {
         f:function(){throw {n:17}},g:function(){gc();print('cancel')}
     }}).x()"#;
     let mut observed = false;
-    let result = drive_fixture(script, |line| {
+    let result = drive_real_fixture(script, |line| {
         assert_eq!(line, "cancel");
         assert_eq!(PINNED.with(Cell::get), pins + 1);
         observed = true;
@@ -493,4 +514,27 @@ fn typed_table_targets() {
 #[ignore = "requires bounded NATIVE_JSC"]
 fn native_typed_table_targets() {
     native_fixture(TYPED_TABLE_TARGETS, TYPED_TABLE_TARGETS_RESULT);
+}
+
+const EXCEPTION_PAYLOAD_CONTRACT: &str = r#"function payload(op){return mod(typesec([[[],[]],[[111],[]],[[],[111]],[[],[111,105]]]),sec(2,vec([imp('e','f',[0,0])])),funcs([2]),sec(13,[1,0,1]),exports([exp('x',0,1),exp('tag',4,0)]),code([body(op)]))}
+var key={},w=inst(payload([2,3,31,64,1,1,0,0,16,0,11,0,11,26]),{e:{f:function(){throw new WebAssembly.Exception(w.tag,[key])}}}).exports;print(w.x()===key);
+print(WebAssembly.validate(payload([208,111,10])),WebAssembly.validate(payload([2,111,31,64,1,3,0,0,11,0,11])));"#;
+const EXCEPTION_PAYLOAD_CONTRACT_RESULT: &str = "true
+false false";
+
+#[test]
+fn exception_payload_contract() {
+    validated_fixture(
+        EXCEPTION_PAYLOAD_CONTRACT,
+        EXCEPTION_PAYLOAD_CONTRACT_RESULT,
+    );
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_exception_payload_contract() {
+    native_fixture(
+        EXCEPTION_PAYLOAD_CONTRACT,
+        EXCEPTION_PAYLOAD_CONTRACT_RESULT,
+    );
 }

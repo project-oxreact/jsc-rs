@@ -544,6 +544,8 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             -2 => Ok(Ty::I64),
             -3 => Ok(Ty::F32),
             -4 => Ok(Ty::F64),
+            -23 => Ok(Ty::ExnRef),
+            -12 => Ok(Ty::NoExnRef),
             -16 => Ok(Ty::FuncRef),
             -17 => Ok(Ty::ExternRef),
             // `(ref ...)` and `(ref null ...)` take a heap type immediate.
@@ -553,6 +555,9 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                     return Err(TypeFailure::Malformed);
                 };
                 match heap {
+                    -23 if nullable => Ok(Ty::ExnRef),
+                    -23 => Ok(Ty::NonNullExnRef),
+                    -12 if nullable => Ok(Ty::NoExnRef),
                     -16 if nullable => Ok(Ty::FuncRef),
                     -16 => Ok(Ty::NonNullAbstractFuncRef),
                     -17 if nullable => Ok(Ty::ExternRef),
@@ -586,7 +591,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                     let _ = self.reader.parse_int7();
                     return Ok(Sig::Void);
                 }
-                -1 | -2 | -3 | -4 | -16 | -17 | -28 | -29 => {
+                -1 | -2 | -3 | -4 | -16 | -17 | -28 | -29 | -23 | -12 => {
                     return self.value_type().map(Sig::Value);
                 }
                 kind if is_other_valid_kind(kind) => {
@@ -828,6 +833,12 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 }
                 return Ok(Flow::Unreachable);
             }
+            0x0a => {
+                if !self.pop("exception reference")?.is_subtype_of(Ty::ExnRef) {
+                    return Err(self.invalid("throw_ref expected an exception reference"));
+                }
+                return Ok(Flow::Unreachable);
+            }
             0x0b => return self.end(),
             0x0c | 0x0d => return self.branch(op == 0x0d),
             0x0e => {
@@ -959,9 +970,8 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             })?;
             let tag =
                 match op {
-                    0 => Some(self.tag_signature()?),
-                    2 => None,
-                    1 | 3 => return Err(self.unsupported("exception references in try_table")),
+                    0 | 1 => Some(self.tag_signature()?),
+                    2 | 3 => None,
                     _ => return Err(self.malformed(format!(
                         "invalid opcode of try_table catch at index {i},  opcode {op} is invalid"
                     ))),
@@ -975,8 +985,13 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             }
             if !dead {
                 let dest = size - 1 - label;
-                if tag.map_or(0, |s| self.param_count(s)) != self.branch_arity(dest) {
+                let by_ref = matches!(op, 1 | 3);
+                let payload = tag.map_or(0, |s| self.param_count(s));
+                if payload + usize::from(by_ref) != self.branch_arity(dest) {
                     return Err(self.invalid("try_table target arity mismatch"));
+                }
+                if by_ref && !Ty::NonNullExnRef.is_subtype_of(self.branch_type(dest, payload)) {
+                    return Err(self.invalid("try_table target type mismatch"));
                 }
                 if let Some(tag) = tag {
                     for n in 0..self.param_count(tag) {
@@ -1674,6 +1689,8 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             return Err(TypeFailure::Malformed);
         };
         match heap_type {
+            -23 => Ok(Ty::ExnRef),
+            -12 => Ok(Ty::NoExnRef),
             -16 => Ok(Ty::FuncRef),
             -17 => Ok(Ty::ExternRef),
             index if index >= 0 && (index as usize) < self.module.types.len() => {
@@ -1929,7 +1946,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             return Err(self.malformed("can't decode opcode"));
         };
         match op {
-            0x00 | 0x01 | 0x0f | 0x1a | 0x1b | 0xd1 => {}
+            0x00 | 0x01 | 0x0a | 0x0f | 0x1a | 0x1b | 0xd1 => {}
             0x05 => self.else_unreachable()?,
             0x18 => {
                 self.delegate()?;
@@ -2170,12 +2187,11 @@ fn is_other_heap_kind(heap: i32) -> bool {
 
 /// Opcodes the engine decodes that this validator does not model.
 fn is_unsupported_opcode(op: u8) -> bool {
-    matches!(op, 0x0a | 0xd3..=0xd6 | 0xfb | 0xfd | 0xfe)
+    matches!(op, 0xd3..=0xd6 | 0xfb | 0xfd | 0xfe)
 }
 
 fn unsupported_message(op: u8) -> &'static str {
     match op {
-        0x0a => "throw_ref is not supported",
         0xd3..=0xd6 => "typed function references are not supported",
         0xfb => "garbage collection instructions are not supported",
         0xfd => "SIMD instructions are not supported",

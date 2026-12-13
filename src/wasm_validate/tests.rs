@@ -2801,9 +2801,9 @@ fn the_first_failing_function_is_reported() {
     let mut bytes = void("x", &[0x6a], Expect::Ok).module();
     let module = parse(&bytes).unwrap();
     let helper = module.function_bodies[1].clone();
-    // The helper is `0, end` (two bytes); make it `0, throw_ref`.
+    // The helper is `0, end` (two bytes); make it `0, ref.eq`.
     assert_eq!(helper.len(), 2);
-    bytes[helper.start + 1] = 0x0a;
+    bytes[helper.start + 1] = 0xd3;
     let module = parse(&bytes).unwrap();
     let error = validate_bodies(&module, &bytes).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Unsupported);

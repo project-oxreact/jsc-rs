@@ -617,10 +617,7 @@ fn type_cases(cases: &mut Vec<Case>) {
         "anyref parameter",
         only(1, &[1, 0x60, 1, 0x6e, 0]),
     ));
-    cases.push(unsupported(
-        "exnref result",
-        only(1, &[1, 0x60, 0, 1, 0x69]),
-    ));
+    cases.push(ok("exnref result", only(1, &[1, 0x60, 0, 1, 0x69])));
     cases.push(ok(
         "typed reference parameter",
         only(1, &[1, 0x60, 1, 0x64, 0x70, 0]),

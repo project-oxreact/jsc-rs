@@ -63,7 +63,7 @@
 //!   signatures, tables and element segments (`(ref $t)` and `(ref null $t)`),
 //!   with structurally identical function types sharing a canonical index and
 //!   non-defaultable declared locals reported as unsupported;
-//! * typed and catch-all handlers, throws, rethrows, delegates and `try_table` branches;
+//! * typed and catch-all handlers, throws, rethrows, delegates, `throw_ref` and `try_table` reference branches;
 //! * all loads and stores, `memory.size` and `memory.grow`;
 //! * every numeric, comparison, conversion and sign extension instruction;
 //! * the `0xfc` prefix: the saturating truncations, `memory.init`,
@@ -75,7 +75,7 @@
 //! The engine accepts these, so rejecting them would be wrong, but this port
 //! does not model them. A body that reaches one of them fails with
 //! [`ErrorKind::Unsupported`], which says nothing about whether the body is
-//! valid: `throw_ref`, exception references in `try_table`,
+//! valid:
 //! `br_on_null`, `br_on_non_null`, `ref.as_non_null`, `ref.eq`, the garbage
 //! collection prefix `0xfb`, SIMD (`0xfd` and `v128` values), threads (`0xfe`),
 //! and wide arithmetic (`0xfc 19` to `0xfc 22`).

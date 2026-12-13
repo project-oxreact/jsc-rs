@@ -266,12 +266,17 @@ impl<'a> SectionParser<'_, 'a> {
             0x7c => TypeByte::Value(ValType::F64),
             0x70 => TypeByte::Value(ValType::FuncRef),
             0x6f => TypeByte::Value(ValType::ExternRef),
+            0x69 => TypeByte::Value(ValType::ExnRef),
+            0x74 => TypeByte::Value(ValType::NoExnRef),
             0x7b => TypeByte::Vector,
             // `(ref null ...)` and `(ref ...)`, followed by a heap type.
             0x63 | 0x64 => {
                 let nullable = kind == -29;
                 match self.reader.parse_var_int32() {
                     None => TypeByte::Invalid,
+                    Some(-23) if nullable => TypeByte::Value(ValType::ExnRef),
+                    Some(-23) => TypeByte::Value(ValType::NonNullExnRef),
+                    Some(-12) if nullable => TypeByte::Value(ValType::NoExnRef),
                     Some(-16) if nullable => TypeByte::Value(ValType::FuncRef),
                     Some(-16) => TypeByte::Value(ValType::NonNullAbstractFuncRef),
                     Some(-17) if nullable => TypeByte::Value(ValType::ExternRef),
@@ -291,7 +296,7 @@ impl<'a> SectionParser<'_, 'a> {
             }
             // exnref, i31ref, structref, arrayref, eqref, anyref, nullref
             // family.
-            0x69..=0x6e | 0x71..=0x74 => TypeByte::UnsupportedReference,
+            0x6a..=0x6e | 0x71..=0x73 => TypeByte::UnsupportedReference,
             _ => TypeByte::Invalid,
         })
     }
@@ -593,6 +598,9 @@ impl<'a> SectionParser<'_, 'a> {
             Some(_) => {}
         }
         let element_type = match self.read_type_byte() {
+            Some(TypeByte::Value(ty)) if ty.is_exception() => {
+                return Err(self.unsupported("exception tables"));
+            }
             Some(TypeByte::Value(ty)) if ty.is_ref() => ty,
             Some(TypeByte::UnsupportedReference) => {
                 return Err(self.unsupported("this reference type is not supported"));

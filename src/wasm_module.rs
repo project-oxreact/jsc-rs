@@ -412,9 +412,20 @@ pub enum ValType {
     NonNullAbstractFuncRef,
     /// `(ref extern)`.
     NonNullExternRef,
+    /// A nullable exception reference.
+    ExnRef,
+    /// A non-null exception reference, as delivered by catch_ref.
+    NonNullExnRef,
+    /// The null-only bottom of the exception hierarchy.
+    NoExnRef,
 }
 
 impl ValType {
+    /// Exception handles use opaque slots internal to Wasm.
+    pub fn is_exception(self) -> bool {
+        matches!(self, Self::ExnRef | Self::NonNullExnRef | Self::NoExnRef)
+    }
+
     /// The type of a coarse [`ValueType`].
     pub fn from_value(value: ValueType) -> ValType {
         match value {
@@ -445,7 +456,11 @@ impl ValType {
             | ValType::NonNullFuncRef(_)
             | ValType::NullableFuncRef(_)
             | ValType::NonNullAbstractFuncRef => ValueType::Ref(RefType::FuncRef),
-            ValType::ExternRef | ValType::NonNullExternRef => ValueType::Ref(RefType::ExternRef),
+            ValType::ExnRef
+            | ValType::NonNullExnRef
+            | ValType::NoExnRef
+            | ValType::ExternRef
+            | ValType::NonNullExternRef => ValueType::Ref(RefType::ExternRef),
         }
     }
 
@@ -453,7 +468,10 @@ impl ValType {
     pub fn is_ref(self) -> bool {
         matches!(
             self,
-            ValType::FuncRef
+            ValType::ExnRef
+                | ValType::NonNullExnRef
+                | ValType::NoExnRef
+                | ValType::FuncRef
                 | ValType::ExternRef
                 | ValType::NonNullFuncRef(_)
                 | ValType::NullableFuncRef(_)
@@ -466,7 +484,11 @@ impl ValType {
     pub fn is_nullable(self) -> bool {
         matches!(
             self,
-            ValType::FuncRef | ValType::ExternRef | ValType::NullableFuncRef(_)
+            ValType::ExnRef
+                | ValType::NoExnRef
+                | ValType::FuncRef
+                | ValType::ExternRef
+                | ValType::NullableFuncRef(_)
         )
     }
 
@@ -504,6 +526,7 @@ impl ValType {
             return false;
         }
         match (self, other) {
+            (ValType::NonNullExnRef | ValType::NoExnRef, ValType::ExnRef) => true,
             (ValType::NonNullFuncRef(a), ValType::NullableFuncRef(b)) => a == b,
             (ValType::NonNullFuncRef(_) | ValType::NullableFuncRef(_), ValType::FuncRef)
             | (ValType::NonNullAbstractFuncRef, ValType::FuncRef)
@@ -521,6 +544,9 @@ impl ValType {
     /// (`typeToStringModuleRelative`).
     pub fn describe(self) -> String {
         match self {
+            ValType::ExnRef => "(ref null exn)".into(),
+            ValType::NonNullExnRef => "(ref exn)".into(),
+            ValType::NoExnRef => "(ref null noexn)".into(),
             ValType::I32 => "I32".into(),
             ValType::I64 => "I64".into(),
             ValType::F32 => "F32".into(),
@@ -541,8 +567,13 @@ impl ValType {
             ValType::I64 => "I64",
             ValType::F32 => "F32",
             ValType::F64 => "F64",
-            ValType::FuncRef | ValType::ExternRef | ValType::NullableFuncRef(_) => "RefNull",
-            ValType::NonNullFuncRef(_)
+            ValType::ExnRef
+            | ValType::NoExnRef
+            | ValType::FuncRef
+            | ValType::ExternRef
+            | ValType::NullableFuncRef(_) => "RefNull",
+            ValType::NonNullExnRef
+            | ValType::NonNullFuncRef(_)
             | ValType::NonNullAbstractFuncRef
             | ValType::NonNullExternRef => "Ref",
         }
