@@ -224,9 +224,7 @@ impl Graph {
                             });
                         }
                         Phase::Evaluate => {
-                            for &id in &plan.tree.body {
-                                root.statement(plan.tree, id, 0)?;
-                            }
+                            root.scoped_statements(plan.tree, &plan.tree.body, 0)?;
                             root.leave_scope();
                             root.scopes.push(Scope::new());
                         }
@@ -421,9 +419,7 @@ impl Compiler<'_> {
         child.module_body = true;
         child.scopes.swap(self.base, child.base);
         child.emit("op_enter", &[])?;
-        for &id in &tree.body {
-            child.statement(tree, id, 0)?;
-        }
+        child.scoped_statements(tree, &tree.body, 0)?;
         let result = child.constant(Word::UNDEFINED)?;
         child.emit("op_ret", &[Register(result)])?;
         let kind = if has_await {

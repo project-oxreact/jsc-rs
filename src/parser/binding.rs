@@ -202,6 +202,9 @@ impl<'a> Parser<'a> {
         self.bump();
         let mut bindings = Vec::new();
         loop {
+            if kind.is_resource() && (self.at("{") || self.at("[")) {
+                return Err(self.error("resource declarations require a binding identifier"));
+            }
             let binding = self.binding_element(Site::Declarator { allow_in })?;
             let mut names = Vec::new();
             binding.names(&mut names);
@@ -220,6 +223,7 @@ impl<'a> Parser<'a> {
             if binding.init.is_none()
                 && (allow_in || !(self.word("in") || self.contextual("of")))
                 && (kind == DeclKind::Const
+                    || kind.is_resource()
                     || !matches!(binding.pattern, BindingPattern::Identifier(_)))
             {
                 return Err(self.error("expected a declaration initializer"));

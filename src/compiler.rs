@@ -146,6 +146,7 @@ mod regex_flags_getter;
 mod regex_literal;
 mod regex_test;
 mod regex_to_string;
+mod resources;
 mod shell;
 mod spread;
 mod string_at;
@@ -530,6 +531,7 @@ struct Compiler<'a> {
     controls: Vec<Control>,
     optional_target: Option<Label>,
     finalizers: Vec<finally::Finally>,
+    resources: Vec<resources::Resource>,
     handlers: Vec<interpreter::Handler>,
     completion: i32,
     derived_this: Option<i32>,
@@ -680,6 +682,7 @@ impl<'a> Compiler<'a> {
             controls: vec![],
             optional_target: None,
             finalizers: vec![],
+            resources: vec![],
             handlers: vec![],
             completion: -1,
             derived_this: None,
@@ -796,6 +799,7 @@ impl<'a> Compiler<'a> {
             prologue = false;
             self.statement(p, stmt, depth)?;
         }
+        self.dispose_to(0)?;
         let result = if !self.is_script() {
             self.constant(Word::UNDEFINED)?
         } else {
@@ -1716,9 +1720,7 @@ impl<'a> Compiler<'a> {
             unreachable!("expected block statement")
         };
         self.enter_block(p, body, depth)?;
-        for &s in body {
-            self.statement(p, s, depth)?;
-        }
+        self.scoped_statements(p, body, depth)?;
         self.leave_scope();
         Ok(())
     }
@@ -1838,6 +1840,7 @@ impl<'a> Compiler<'a> {
                 if header.is_some() && !self.controls.is_empty() {
                     self.fresh_environment()?;
                 }
+                let resources = self.resources.len();
                 let (test, update) = match &stmt.kind {
                     StmtKind::DoWhile { .. } => (None, None),
                     StmtKind::While { test, .. } => (Some(*test), None),
@@ -1899,6 +1902,7 @@ impl<'a> Compiler<'a> {
                 }
                 self.controls.pop();
                 self.out.bind(stop)?;
+                self.dispose_to(resources)?;
                 self.leave_scope();
             }
             StmtKind::Return(value) => {

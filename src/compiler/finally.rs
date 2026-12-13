@@ -15,7 +15,7 @@ pub(super) enum Transfer {
     Return(i32),
 }
 
-pub(super) struct IteratorGuard {
+pub(super) struct Region {
     start: usize,
     temp: usize,
 }
@@ -102,40 +102,9 @@ impl Compiler<'_> {
             return self.try_catch(p, body, handler, depth);
         };
 
-        let entry = self.out.new_label();
-        let kind = self.local()?;
-        let value = self.local()?;
-        self.finalizers.push(Finally {
-            entry,
-            control_depth: self.controls.len(),
-            continue_target: None,
-            kind,
-            value,
-            transfers: Vec::new(),
-        });
-        let start = self.out.position();
-        let first_temp = self.locals as usize;
+        let guard = self.protect_region(None)?;
         self.try_catch(p, body, handler, depth)?;
-        let end = self.out.position();
-        // A new abrupt completion in the cleanup replaces this one. Pop it
-        // before compiling the block so only enclosing cleanups can run.
-        let cleanup = self.finalizers.pop().unwrap();
-        let normal = self.constant(Word::from_i32(NORMAL))?;
-        self.mov(kind, normal)?;
-        self.out.branch(opcode("op_jmp"), &[], entry)?;
-
-        // Handlers are searched inside out. The catch handler registered
-        // above gets first refusal. This range also covers the catch body,
-        // but excludes the cleanup itself and the rethrow below.
-        self.handlers.push(interpreter::Handler {
-            range: start..end,
-            temporaries: first_temp..self.locals as usize,
-            target: self.out.position(),
-            binding: value,
-        });
-        let thrown = self.constant(Word::from_i32(THROW))?;
-        self.mov(kind, thrown)?;
-        self.out.bind(entry)?;
+        let cleanup = self.begin_cleanup(guard)?;
 
         // A normally completing finally ignores its own statement value.
         // A break or continue from finally instead carries that new value.
@@ -154,12 +123,85 @@ impl Compiler<'_> {
         self.resume_completion(cleanup)
     }
 
+    // Pop before emitting cleanup so abrupt completion only targets
+    // enclosing handlers. Inner catch clauses were registered first.
+    fn begin_cleanup(&mut self, guard: Region) -> Result<Finally> {
+        let end = self.out.position();
+        let cleanup = self.finalizers.pop().unwrap();
+        let normal = self.constant(Word::from_i32(NORMAL))?;
+        self.mov(cleanup.kind, normal)?;
+        self.out.branch(opcode("op_jmp"), &[], cleanup.entry)?;
+        self.handlers.push(interpreter::Handler {
+            range: guard.start..end,
+            temporaries: guard.temp..self.locals as usize,
+            target: self.out.position(),
+            binding: cleanup.value,
+        });
+        let thrown = self.constant(Word::from_i32(THROW))?;
+        self.mov(cleanup.kind, thrown)?;
+        self.out.bind(cleanup.entry)?;
+        Ok(cleanup)
+    }
+
+    pub(super) fn finish_resource(
+        &mut self,
+        guard: Region,
+        dispose: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let cleanup = self.begin_cleanup(guard)?;
+        self.catch_disposal(cleanup.kind, cleanup.value, dispose)?;
+        self.resume_completion(cleanup)
+    }
+
+    // Each failed disposal replaces a pending return or jump. Only an
+    // earlier throw participates in the suppression chain.
+    pub(super) fn catch_disposal(
+        &mut self,
+        kind: i32,
+        value: i32,
+        dispose: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let error = self.local()?;
+        let first = self.locals as usize;
+        let start = self.out.position();
+        dispose(self)?;
+        let end = self.out.position();
+        let resume = self.out.new_label();
+        self.out.branch(opcode("op_jmp"), &[], resume)?;
+        self.handlers.push(interpreter::Handler {
+            range: start..end,
+            temporaries: first..self.locals as usize,
+            target: self.out.position(),
+            binding: error,
+        });
+        let replace = self.out.new_label();
+        let thrown = self.constant(Word::from_i32(THROW))?;
+        self.out.branch(
+            opcode("op_jnstricteq"),
+            &[Register(kind), Register(thrown)],
+            replace,
+        )?;
+        let combined = self.emit_call(
+            Callee::Host(Host::SuppressError),
+            &[error, value],
+            (0, 0),
+            false,
+        )?;
+        self.mov(error, combined)?;
+        self.out.bind(replace)?;
+        self.mov(kind, thrown)?;
+        self.mov(value, error)?;
+        self.out.bind(resume)?;
+        Ok(())
+    }
+
     // IteratorClose runs only on transfers that leave the consumer.
     // A local continue (or a normal step) goes straight back to next.
-    pub(super) fn protect_iterator(
-        &mut self,
-        continue_target: Option<Label>,
-    ) -> Result<IteratorGuard> {
+    pub(super) fn protect_iterator(&mut self, continue_target: Option<Label>) -> Result<Region> {
+        self.protect_region(continue_target)
+    }
+
+    pub(super) fn protect_region(&mut self, continue_target: Option<Label>) -> Result<Region> {
         let cleanup = Finally {
             entry: self.out.new_label(),
             control_depth: self.controls.len(),
@@ -169,7 +211,7 @@ impl Compiler<'_> {
             transfers: Vec::new(),
         };
         self.finalizers.push(cleanup);
-        Ok(IteratorGuard {
+        Ok(Region {
             start: self.out.position(),
             temp: self.locals as usize,
         })
@@ -177,7 +219,7 @@ impl Compiler<'_> {
 
     pub(super) fn finish_iterator(
         &mut self,
-        guard: IteratorGuard,
+        guard: Region,
         iter: &enumeration::IteratorRegs,
         normal: Label,
     ) -> Result<()> {

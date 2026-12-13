@@ -62,7 +62,20 @@ impl Parser<'_> {
                 return Err(self.error("function declaration requires a statement list"));
             }
             StmtKind::Function(self.function(true)?)
-        } else if let Some(kind) = self.declaration_kind() {
+        } else if let Some(kind) = self
+            .declaration_kind()
+            .or_else(|| self.resource_kind(false))
+        {
+            if kind.is_resource() {
+                if self.scopes.len() == 1 && self.lexer.mode != Mode::Module {
+                    return Err(self.error(
+                        "'using' declaration is not allowed at the top level of a script or eval.",
+                    ));
+                }
+                if self.scopes.last().unwrap().is_switch {
+                    return Err(self.error("resource declaration directly in a switch clause"));
+                }
+            }
             if !list_item && kind != DeclKind::Var {
                 return Err(self.error("lexical declaration requires a statement list"));
             }
@@ -363,7 +376,7 @@ impl Parser<'_> {
         let starts_async = self.contextual("async");
         let init = if self.at(";") {
             None
-        } else if let Some(kind) = self.declaration_kind() {
+        } else if let Some(kind) = self.declaration_kind().or_else(|| self.resource_kind(true)) {
             Some(match self.declaration(kind, false)?.simplify() {
                 Ok(simple) => ForInit::Declaration(simple),
                 Err(patterns) => ForInit::PatternDeclaration(patterns),
@@ -384,6 +397,9 @@ impl Parser<'_> {
                     }
                 }
                 ForInit::Declaration(decl) => {
+                    if !of && decl.kind.is_resource() {
+                        return Err(self.error("resource declarations are not allowed in for-in"));
+                    }
                     let [binding] = decl.bindings.as_slice() else {
                         return Err(self.error("expected a single loop binding"));
                     };
@@ -445,6 +461,32 @@ impl Parser<'_> {
             update,
             body,
         })
+    }
+
+    // Contextual declarations require an identifier on the same line.
+    // In a loop, "using of iterable" assigns to an ordinary identifier.
+    fn resource_kind(&self, in_loop: bool) -> Option<DeclKind> {
+        if !self.contextual("using") {
+            return None;
+        }
+        let mut lexer = self.lexer.clone();
+        let next = lexer.next_token();
+        if next.line_break_before
+            || !matches!(
+                next.kind,
+                TokenKind::Identifier(_) | TokenKind::Keyword("await" | "yield" | "let")
+            )
+        {
+            return None;
+        }
+        if in_loop
+            && !next.escaped
+            && matches!(&next.kind, TokenKind::Identifier(s) if s == "of")
+            && lexer.next_token().kind != TokenKind::Punctuator("=")
+        {
+            return None;
+        }
+        Some(DeclKind::Using)
     }
 
     pub(super) fn declaration_kind(&self) -> Option<DeclKind> {

@@ -813,9 +813,7 @@ impl Compiler<'_> {
         }
         block.hoist_vars(p, body)?;
         block.enter_block(p, body, depth)?;
-        for &stmt in body {
-            block.statement(p, stmt, depth)?;
-        }
+        block.scoped_statements(p, body, depth)?;
         block.leave_scope();
         let undefined = block.constant(Word::UNDEFINED)?;
         block.emit("op_ret", &[Register(undefined)])?;

@@ -293,6 +293,7 @@ pub(super) enum Host {
     SetLikeSize,
     SetHasValue,
     AllocateError(usize),
+    SuppressError,
     IsError,
     ErrorReceiver,
     ErrorString,
@@ -1505,6 +1506,7 @@ impl Builtin {
                     | Host::PadReceiver(_)
                     | Host::StringRepeatReceiver
                     | Host::ToNumber
+                    | Host::SuppressError
                     | Host::ErrorString
                     | Host::ToStringValue
                     | Host::ToStringSymbolCheck
@@ -2628,6 +2630,9 @@ impl Builtin {
                     return Err(runtime.throw_type_error("Type error", site));
                 }
                 return Ok(first.clone());
+            }
+            Host::SuppressError => {
+                return runtime.suppress_error(first, argument(args, 1), site.offset);
             }
             Host::ErrorString => return runtime.error_string(first, argument(args, 1)),
             Host::IsError => {

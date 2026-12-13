@@ -453,6 +453,13 @@ pub enum DeclKind {
     Var,
     Let,
     Const,
+    Using,
+}
+
+impl DeclKind {
+    pub(crate) fn is_resource(self) -> bool {
+        matches!(self, Self::Using)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

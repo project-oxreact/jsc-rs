@@ -313,7 +313,11 @@ impl Compiler<'_> {
             return Err(invalid());
         };
         self.store(slot, value)?;
-        self.mark_initialized(name, offset)
+        self.mark_initialized(name, offset)?;
+        if kind.is_resource() {
+            self.register_resource(value, offset)?;
+        }
+        Ok(())
     }
 
     pub(super) fn reserve_parameter(&mut self, name: &str) -> Result<()> {

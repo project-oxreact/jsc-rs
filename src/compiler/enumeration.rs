@@ -416,8 +416,12 @@ impl Compiler<'_> {
             .as_ref()
             .map(|_| self.protect_iterator(Some(step)))
             .transpose()?;
+        // Per-iteration resources close even on a local continue, before
+        // the iterator guard decides whether the iterator must close.
+        let resources = self.resources.len();
         self.bind_item(p, left, item, depth)?;
         self.statement(p, body, depth)?;
+        self.dispose_to(resources)?;
         self.controls.pop();
         if let Some((guard, iter)) = guard.zip(iterator) {
             self.finish_iterator(guard, &iter, step)?;

@@ -95,6 +95,21 @@ impl Runtime<'_> {
         }
     }
 
+    pub(crate) fn suppress_error(&self, error: &R, prior: &R, offset: usize) -> Result<R, Error> {
+        let realm = self.realm();
+        let result = realm.error_object(SUPPRESSED_ERROR, None, None)?;
+        for (key, value) in [("error", error), ("suppressed", prior)] {
+            realm.define_data(
+                &result,
+                R::text(key),
+                value.clone(),
+                crate::interpreter::METHOD_ATTRIBUTES,
+                offset,
+            )?;
+        }
+        Ok(result)
+    }
+
     pub(crate) fn allocate_error(
         &self,
         kind: usize,
