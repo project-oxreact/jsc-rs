@@ -98,6 +98,7 @@
 use super::*;
 use crate::buffers::{self, ArrayBuffer, ElementType, TypedArray};
 
+mod base64;
 mod callbacks;
 mod hex;
 mod methods;
@@ -136,7 +137,7 @@ pub(super) const SHARED_NAMES: [&str; 12] = [
     "__lookupSetter__",
     "__proto__",
 ];
-const VIEW_METHODS: [&str; 33] = [
+const VIEW_METHODS: [&str; 29] = [
     "copyWithin",
     "sort",
     "every",
@@ -166,11 +167,8 @@ const VIEW_METHODS: [&str; 33] = [
     "with",
     "at",
     "values",
-    "setFromBase64",
-    "setFromHex",
-    "toBase64",
-    "toHex",
 ];
+const UINT8_METHODS: [&str; 4] = ["setFromHex", "toHex", "setFromBase64", "toBase64"];
 const BUFFER_METHODS: [&str; 4] = ["slice", "resize", "transfer", "transferToFixedLength"];
 /// Own accessors and constants of a view that no assignment can change.
 const VIEW_READ_ONLY: [&str; 5] = [
@@ -712,9 +710,7 @@ impl ObjectRef {
             SHARED_NAMES.contains(&n)
                 || methods.contains(&n)
                 || (self.is_data_view() && is_data_view_method(n))
-                // `setFromHex` and `toHex` exist only on a Uint8Array; on every
-                // other view they read as undefined, like any absent property.
-                || (matches!(n, "setFromHex" | "toHex") && self.is_uint8_array())
+                || (UINT8_METHODS.contains(&n) && self.is_uint8_array())
         });
         if reserved && !self.is_own(key)? {
             return Err(unsupported());
@@ -790,15 +786,11 @@ impl ObjectRef {
                 if let Some(index) = canonical_numeric(units) {
                     return Some(valid_index(index, view.length()).is_some());
                 }
-                // `setFromHex` and `toHex` exist only on a Uint8Array; on every
-                // other view they are absent, like any other missing property.
-                let hex_absent = matches!(name, Some("setFromHex" | "toHex"))
-                    && view.element_type() != ElementType::Uint8;
                 name.filter(|n| {
-                    !hex_absent
-                        && (VIEW_READ_ONLY.contains(n)
-                            || VIEW_METHODS.contains(n)
-                            || SHARED_NAMES.contains(n))
+                    VIEW_READ_ONLY.contains(n)
+                        || VIEW_METHODS.contains(n)
+                        || SHARED_NAMES.contains(n)
+                        || (view.element_type() == ElementType::Uint8 && UINT8_METHODS.contains(n))
                 })
                 .map(|_| true)
             }

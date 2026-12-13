@@ -224,10 +224,11 @@ pub(super) enum Host {
     /// `subarray`, which only the typed arrays have. The other typed array methods
     /// share the names of `Map.set`, `Array.fill`, `Array.copyWithin` and `slice`.
     TypedSubarray,
-    /// `toHex` and `setFromHex`, which only a `Uint8Array` has; on every other
-    /// receiver they are not functions, like `subarray` on a non-view.
+    /// `toHex`, `setFromHex` and `toBase64`, which only a `Uint8Array` has; on
+    /// every other receiver they are not functions, like `subarray` on a non-view.
     TypedToHex,
     TypedSetFromHex,
+    TypedToBase64,
     /// `Uint8Array.fromHex(string)`, a static of the unshadowed `Uint8Array`.
     Uint8FromHex,
     /// A step of the loop `forEach`, `map` and `filter` run on a typed array.
@@ -285,6 +286,7 @@ impl Host {
             | Self::TypedSubarray
             | Self::TypedToHex
             | Self::TypedSetFromHex
+            | Self::TypedToBase64
             | Self::WasmGrow => true,
             Self::Date(date) => date.takes_receiver(),
             _ => false,
@@ -657,6 +659,9 @@ impl Compiler<'_> {
         if key == "setFromHex" {
             return Some(Host::TypedSetFromHex);
         }
+        if key == "toBase64" {
+            return Some(Host::TypedToBase64);
+        }
         if key == "getOrInsertComputed" {
             return Some(Host::MapGetOrInsertComputed);
         }
@@ -798,8 +803,10 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
             object.is_some_and(|o| o.is_array_buffer())
         }
         Host::TypedSubarray => typed,
-        // Only a Uint8Array has the hex methods; elsewhere they are undefined.
-        Host::TypedToHex | Host::TypedSetFromHex => object.is_some_and(|o| o.is_uint8_array()),
+        // Only a Uint8Array has the hex and base64 methods; elsewhere they are undefined.
+        Host::TypedToHex | Host::TypedSetFromHex | Host::TypedToBase64 => {
+            object.is_some_and(|o| o.is_uint8_array())
+        }
         Host::DataViewAccess { .. } => object.is_some_and(|o| o.is_data_view()),
         _ => false,
     };
@@ -1262,6 +1269,14 @@ impl Builtin {
             }
             _ => args,
         };
+        if matches!(self.host, Host::TypedToBase64) {
+            if let RuntimeValue::Object(view) = first
+                && view.is_uint8_array()
+            {
+                return runtime.uint8_to_base64(view, &args[1..], site);
+            }
+            return Err(number_receiver_error(first, &runtime, site));
+        }
         if let Some(error) = symbol_conversion_error(self.host, args) {
             return Err(error);
         }
@@ -1798,7 +1813,7 @@ impl Builtin {
                 }
                 return Err(number_receiver_error(first, &runtime, site));
             }
-            Host::TypedToHex | Host::TypedSetFromHex => {
+            Host::TypedToHex | Host::TypedSetFromHex | Host::TypedToBase64 => {
                 // Handled with the other typed array methods above; a receiver
                 // that is not a Uint8Array is not a function here.
                 return Err(number_receiver_error(first, &runtime, site));
