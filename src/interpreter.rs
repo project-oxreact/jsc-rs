@@ -949,6 +949,10 @@ where
                 "loop_hint" => {
                     if let Some(counter) = source.warm_up {
                         counter.observe(crate::tiering::Event::Loop, inst.offset());
+                        // This compiler-generated profiling hint falls through.
+                        // The loop branch still spends a step, so even an empty
+                        // loop consumes budget. Raw streams pay for every opcode.
+                        *budget += 1;
                     }
                 }
                 "inc" | "dec" => {

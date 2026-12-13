@@ -104,3 +104,30 @@ fn only_entered_iterations_and_normal_returns_contribute() {
     assert!(script.execute_value(100).is_err());
     assert_eq!(script.warm_up().points(), 5.0);
 }
+
+#[test]
+fn profiling_hints_do_not_change_the_executable_instruction_budget() {
+    let s = compile(&"do {} while(false)".encode_utf16().collect::<Vec<_>>()).unwrap();
+    let stream = &s.bytecode().bytes;
+    let (mut at, mut instructions, mut hints) = (0, 0, 0);
+    while at < stream.len() {
+        let inst = decode_at(stream, at).unwrap();
+        if inst.opcode().name == "op_loop_hint" {
+            hints += 1;
+        } else {
+            instructions += 1;
+        }
+        at = inst.next_offset();
+    }
+    assert_eq!(hints, 1);
+    assert!(s.execute_value(instructions).is_ok());
+    assert!(matches!(
+        s.execute_value(instructions - 1),
+        Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+    ));
+    let infinite = compile(&"for (;;) {}".encode_utf16().collect::<Vec<_>>()).unwrap();
+    assert!(matches!(
+        infinite.execute_value(500),
+        Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+    ));
+}

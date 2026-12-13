@@ -120,7 +120,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "symbol-registry.js",
-        Fails("Unsupported { offset: 154, opcode: \"op_call\" }"),
+        Fails("Unsupported { offset: 155, opcode: \"op_call\" }"),
     ),
     ("symbol-seal-and-freeze.js", Passes),
     (
