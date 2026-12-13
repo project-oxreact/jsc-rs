@@ -784,6 +784,36 @@ mod tests {
         );
     }
 
+    const PREFILTER_SCRIPT: &str = r#"
+        let m=/(?<x>a)|(?<x>b)/d.exec("ba");
+        print(m.index, m[0], m[1]===undefined, m[2], m.indices[2].join(","),
+              m.indices.groups.x.join(","), m.groups.x);
+        let g=/a/g; g.lastIndex=1; let gm=g.exec("ba");
+        print(gm.index, g.lastIndex);
+        let h=/^a/g; h.lastIndex=1; let hm=h.exec("ba");
+        print(hm, h.lastIndex);
+        let y=/a/y; y.lastIndex=1; let ym=y.exec("ba");
+        print(ym.index, y.lastIndex);
+        print(/^a/m.test("x\na"), /^a/.test("x\na"));
+        let r=/(a|aa)b/.exec("aab");
+        print(r[0], r[1]);
+    "#;
+
+    #[test]
+    fn prefilters_preserve_script_captures_indices_and_last_index() {
+        assert_eq!(
+            run(PREFILTER_SCRIPT),
+            [
+                "0 b true b 0,1 0,1 b",
+                "1 2",
+                "null 0",
+                "1 2",
+                "true false",
+                "aab aa",
+            ]
+        );
+    }
+
     #[test]
     #[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
     fn native_capture_semantics_match() {

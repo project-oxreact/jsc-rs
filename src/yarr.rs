@@ -5234,6 +5234,31 @@ mod tests {
             max_stack_depth: 64,
         });
         assert_eq!(tiny.exec(&input, 0), Err(MatchError::StepLimit));
+
+        // Nested lookaheads re-scan the same run on each outer attempt; they
+        // must still stop at the shared budget.
+        let nested = regex("(?=(?=(?=(a+))))a+", "");
+        let run = utf16("aaaaaaaa");
+        let (matched, steps) = nested.steps_for(&run, 0).expect("nested lookahead");
+        assert_eq!(span(&matched), Some((0, 8)));
+        let mut limited = nested.clone();
+        limited.set_limits(Limits {
+            max_steps: steps - 1,
+            max_stack_depth: 64,
+        });
+        assert_eq!(limited.exec(&run, 0), Err(MatchError::StepLimit));
+
+        // Backward assertions inside a repeat are re-evaluated on every pass.
+        let backward = regex("(?:(?<=(a))a)*b", "");
+        let run = utf16("aaab");
+        let (matched, steps) = backward.steps_for(&run, 0).expect("nested lookbehind");
+        assert_eq!(span(&matched), Some((1, 4)));
+        let mut limited = backward.clone();
+        limited.set_limits(Limits {
+            max_steps: steps - 1,
+            max_stack_depth: 64,
+        });
+        assert_eq!(limited.exec(&run, 0), Err(MatchError::StepLimit));
     }
 
     #[test]
