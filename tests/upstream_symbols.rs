@@ -136,10 +136,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("put-private-name-with-constant-symbol.js", Passes),
     // Further well-known symbol scripts, with the same reasons.
     ("big-int-prototype-symbol-to-string-tag.js", Passes),
-    (
-        "date-symbol-toprimitive.js",
-        Fails("Invalid or unsupported binding Date"),
-    ),
+    ("date-symbol-toprimitive.js", Passes),
     (
         "map-iterator-fast-watchpoint-invalidate-symbol-iterator.js",
         Passes,
