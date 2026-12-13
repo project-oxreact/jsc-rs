@@ -190,6 +190,10 @@ impl Runtime<'_> {
                     "Date".to_owned()
                 } else if object.is_regexp() {
                     "RegExp".to_owned()
+                } else if object.has_typed_intrinsics() {
+                    // The tag of a buffer or a view comes from the @@toStringTag of its
+                    // prototype chain, so a replaced prototype loses it.
+                    "Object".to_owned()
                 } else if object.is_shared_buffer() {
                     "SharedArrayBuffer".to_owned()
                 } else if object.is_array_buffer() {

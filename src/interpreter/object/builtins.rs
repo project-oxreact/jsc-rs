@@ -508,7 +508,7 @@ impl Runtime<'_> {
         let typed_guard = match method {
             // A view with real prototype accessors can inherit a custom
             // iterator while retaining its integer-indexed own properties.
-            ObjectMethod::SetPrototypeOf if matches!(arg(0),R::Object(o) if o.has_view_intrinsics()) => {
+            ObjectMethod::SetPrototypeOf if matches!(arg(0),R::Object(o) if o.has_typed_intrinsics()) => {
                 false
             }
             ObjectMethod::GetPrototypeOf => self.realm.prototypes()?.buffers.is_none(),
