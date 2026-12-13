@@ -316,7 +316,11 @@ fn an_index_past_the_string_can_hold_an_accessor() {
 }
 
 #[test]
-fn typed_array_elements_still_require_wrapper_conversion() {
-    let error = eval("new Uint8Array([new String('1')])[0]").unwrap_err();
-    assert!(error.contains("Unsupported"), "{error}");
+fn typed_array_elements_convert_wrapper_strings() {
+    // ToNumber of a String wrapper reads its valueOf result, like native.
+    assert_eq!(
+        text("new Uint8Array([new String('1'), new String('2.9'), new String('x')]).join(',')"),
+        "1,2,0"
+    );
+    assert_eq!(text("new Uint8Array([new String('1')])[0]"), "1");
 }

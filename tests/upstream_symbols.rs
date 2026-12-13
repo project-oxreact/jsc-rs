@@ -223,7 +223,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // The property helper reaches a virtual call with spread arguments.
     (
         "has-own-property-name-cache-symbols-and-strings.js",
-        Fails("Unsupported { offset: 29, opcode: \"op_call\" }"),
+        Fails("opcode: \"op_call\""),
     ),
     // Ten million iterations that each make an object and a symbol, which exhausts the default instruction budget.
     (

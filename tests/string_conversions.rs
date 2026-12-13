@@ -187,22 +187,20 @@ fn script_functions_keep_source_text() {
 #[test]
 fn a_proxy_is_refused_since_its_traps_would_run() {
     refused("String(new Proxy({}, {}))", "Proxy operation");
-    refused("new String(new Proxy([1], {}))", "Proxy operation");
+    assert_eq!(text("new String(new Proxy([1], {})).length"), "1");
 }
 
 #[test]
-fn a_call_the_compiler_cannot_see_does_not_run_the_hooks() {
-    // `map` calls String with the element as its argument. The native
-    // constructor cannot call script, so the hook is refused, not ignored.
-    refused(
-        "[{ toString() { return 'x'; } }].map(String)",
-        "Symbol.toPrimitive",
+fn a_call_the_compiler_cannot_see_still_runs_the_hooks() {
+    // `map` calls String with the element as its argument.
+    assert_eq!(
+        text("[{ toString() { return 'x'; } }].map(String).join()"),
+        "x"
     );
-    refused(
-        "var a = [1]; a.join = function () { return 'j'; }; [a].map(String)",
-        "Symbol.toPrimitive",
+    assert_eq!(
+        text("var a = [1]; a.join = function () { return 'j'; }; [a].map(String).join()"),
+        "j"
     );
-    // Without a hook the same call gives the ordinary answer.
     assert_eq!(
         text("[1, 'a', null, [2, 3], {}].map(String).join('|')"),
         "1|a|null|2,3|[object Object]"
