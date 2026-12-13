@@ -295,6 +295,57 @@ t('assign-number-identity', function () {
     let r = Object.assign(7, {});
     return [r !== 7, r == 7, r === r, Object.assign(7, {}) === r].join('|');
 });
+t('assign-string-target', function () {
+    let r = Object.assign('ab', {x: 1});
+    return [typeof r, r instanceof String, Object.getPrototypeOf(r) === String.prototype, r.valueOf(), r.x,
+        Object.getOwnPropertyNames(r).join(','), Object.keys(r).join(','), desc(r, '0'), desc(r, 'length')].join('|');
+});
+t('assign-string-empty', function () {
+    let r = Object.assign('', {});
+    return [r.valueOf(), r.length, Object.getOwnPropertyNames(r).join(','), r instanceof String].join('|');
+});
+t('assign-string-index-readonly', function () {
+    try { Object.assign('ab', {0: 'x'}); return 'no'; }
+    catch (e) { return [e.name, e.message].join('|'); }
+});
+t('assign-string-length-readonly', function () {
+    try { Object.assign('ab', {length: 0}); return 'no'; }
+    catch (e) { return [e.name, e.message].join('|'); }
+});
+t('assign-string-past-end', function () {
+    let r = Object.assign('ab', {2: 'c'});
+    return [r[0], r[1], r[2], r.length, Object.keys(r).join(','), desc(r, '2')].join('|');
+});
+t('assign-string-symbol', function () {
+    let s = Symbol('s'), log = [], src = {get a(){ log.push('a'); return 1 }};
+    src[s] = 2;
+    let r = Object.assign('xy', src);
+    let syms = Object.getOwnPropertySymbols(r);
+    return [r.valueOf(), r.a, r[s], log.join(','), syms.length, syms[0] === s,
+        Object.getOwnPropertyDescriptor(r, s).enumerable, keys(r)].join('|');
+});
+t('assign-string-rope', function () {
+    let text = 'a'.repeat(8) + 'b'.repeat(8);
+    let r = Object.assign(text, {x: 1});
+    return [r.valueOf() === text, r.length, r[0], r[15], r.x].join('|');
+});
+t('assign-string-existing', function () {
+    let r = Object.assign('ab', {toString: 'own'});
+    return [r.toString, r.valueOf(), typeof String.prototype.toString, Object.getOwnPropertyDescriptor(r, 'toString').value].join('|');
+});
+t('assign-string-descriptors', function () {
+    let r = Object.assign('ab', {x: 1});
+    return [Object.isExtensible(r), Object.isFrozen(r), Object.isSealed(r),
+        Object.getOwnPropertySymbols(r).length, desc(r, 'x'), desc(r, '1')].join('|');
+});
+t('assign-string-identity', function () {
+    let r = Object.assign('ab', {});
+    return [r !== 'ab', r == 'ab', r === r, Object.assign('ab', {}) === r].join('|');
+});
+t('assign-string-null-sources', function () {
+    let r = Object.assign('ab', null, undefined, 5, true, Symbol('x'));
+    return [r.valueOf(), Object.keys(r).join(','), Object.getOwnPropertyNames(r).join(',')].join('|');
+});
 "#;
 
 const EXPECTED: &[&str] = &[
@@ -349,6 +400,17 @@ const EXPECTED: &[&str] = &[
     "assign-number-mutation:ok:1||3|a,c|a",
     "assign-number-typed-source:ok:7|8|5|0,1",
     "assign-number-identity:ok:true|true|true|false",
+    "assign-string-target:ok:object|true|true|ab|1|0,1,length,x|0,1,x|a,false,true,false|2,false,false,false",
+    "assign-string-empty:ok:|0|length|true",
+    "assign-string-index-readonly:ok:TypeError|Attempted to assign to readonly property.",
+    "assign-string-length-readonly:ok:TypeError|Attempted to assign to readonly property.",
+    "assign-string-past-end:ok:a|b|c|2|0,1,2|c,true,true,true",
+    "assign-string-symbol:ok:xy|1|2|a|1|true|true|0,1,length,a,sym:s",
+    "assign-string-rope:ok:true|16|a|b|1",
+    "assign-string-existing:ok:own|ab|function|own",
+    "assign-string-descriptors:ok:true|false|false|0|1,true,true,true|b,false,true,false",
+    "assign-string-identity:ok:true|true|true|false",
+    "assign-string-null-sources:ok:ab|0,1|0,1,length",
 ];
 
 fn run_script(shell: &OsStr, native_lib: Option<&Path>, source: &str) -> Output {
