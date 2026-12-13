@@ -166,9 +166,11 @@ pub(super) enum Host {
     RegExpValue,
     /// Steps used by the bytecode lowering of `RegExp.prototype.test`.
     RegExpTestReceiver,
-    /// Whether the argument's ToString must run an observable script conversion.
-    RegExpTestNeedsConversion,
-    RegExpTestInput,
+    /// Whether a RegExp method argument's ToString must run script code.
+    RegExpStringNeedsConversion,
+    /// Normalize a RegExp method argument to a string.
+    RegExpStringInput,
+    /// Steps used by the bytecode lowering of `RegExp.prototype.test`.
     RegExpTestResult,
     RegExpTestBuiltin,
     IsCallable,
@@ -1885,7 +1887,7 @@ impl Builtin {
                 }
                 Word::UNDEFINED
             }
-            Host::RegExpTestNeedsConversion => {
+            Host::RegExpStringNeedsConversion => {
                 let needs = match &first {
                     RuntimeValue::Object(object) if object.is_typed() => {
                         object.has_to_primitive()? || object.defines_method("toString")?
@@ -1904,7 +1906,7 @@ impl Builtin {
                 };
                 return Ok(Word::from_bool(needs).into());
             }
-            Host::RegExpTestInput => {
+            Host::RegExpStringInput => {
                 let text = runtime.regexp_string(first, site)?;
                 let input = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
                 return Ok(RuntimeValue::String(input.into_owned().into()));

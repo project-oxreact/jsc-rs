@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
 //
-// Original jsc-rs code is BSD 3-Clause (see LICENSE). The `RegExp.prototype.test`
-// dispatch order and errors are adapted from WebKit at revision
+// Original jsc-rs code is BSD 3-Clause (see LICENSE). The
+// `RegExp.prototype.test` and `RegExp.prototype.exec` dispatch order and
+// errors are adapted from WebKit at revision
 // 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
 //
 //   Source/JavaScriptCore/runtime/RegExpPrototype.cpp
@@ -26,21 +27,45 @@
 // License along with this library; if not, write to the Free Software
 // Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
 
-//! Lower `RegExp.prototype.test` into the observable `RegExpExec` sequence.
+//! Lower `RegExp.prototype.test` and `RegExp.prototype.exec` into the
+//! observable `RegExpExec` sequence.
 //!
-//! The receiver must be an object, the argument is converted to a string, then
-//! `exec` is read. A callable `exec` runs with the receiver and string; its
-//! result must be null or an object. A non-callable `exec` falls back to the
-//! built-in matcher, which requires a real RegExp receiver.
+//! `test` requires an object receiver, converts the argument to a string, then
+//! reads `exec`. A callable `exec` runs with the receiver and string; its result
+//! must be null or an object. A non-callable `exec` falls back to the built-in
+//! matcher, which requires a real RegExp receiver. `exec` converts its argument
+//! before the built-in matcher reads `lastIndex`.
 //!
 //! A conversion that only the script can observe (`toString`, `valueOf` or
 //! `Symbol.toPrimitive` on the argument) runs through ordinary bytecode so its
 //! getter order and exceptions match the native engine. Other arguments keep
 //! the intrinsic conversion, including dates, arrays and typed arrays.
 
+use super::builtins::RegExpMethod;
 use super::*;
 
 impl Compiler<'_> {
+    /// Convert a RegExp method argument with the observable `ToString`
+    /// sequence, then normalize it to a string.
+    fn regexp_argument(&mut self, argument: i32, call: (usize, usize)) -> Result<i32> {
+        let input = self.local()?;
+        self.mov(input, argument)?;
+        let needs = self.emit_call(
+            Callee::Host(Host::RegExpStringNeedsConversion),
+            &[argument],
+            call,
+            false,
+        )?;
+        let after_conversion = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(needs)], after_conversion)?;
+        let text = self.symbol_to_string(argument, call)?;
+        self.mov(input, text)?;
+        self.out.bind(after_conversion)?;
+        // Normalize to a string and reject symbols.
+        self.emit_call(Callee::Host(Host::RegExpStringInput), &[input], call, false)
+    }
+
     pub(super) fn regexp_test(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
         let receiver = inputs[0];
         let undefined = self.constant(RuntimeValue::Scalar(super::Word::UNDEFINED))?;
@@ -52,22 +77,7 @@ impl Compiler<'_> {
             call,
             false,
         )?;
-        let input = self.local()?;
-        self.mov(input, argument)?;
-        let needs = self.emit_call(
-            Callee::Host(Host::RegExpTestNeedsConversion),
-            &[argument],
-            call,
-            false,
-        )?;
-        let after_conversion = self.out.new_label();
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(needs)], after_conversion)?;
-        let text = self.symbol_to_string(argument, call)?;
-        self.mov(input, text)?;
-        self.out.bind(after_conversion)?;
-        // Normalize to a string and reject symbols before `exec` is read.
-        let input = self.emit_call(Callee::Host(Host::RegExpTestInput), &[input], call, false)?;
+        let input = self.regexp_argument(argument, call)?;
 
         let key = self.constant(RuntimeValue::text("exec"))?;
         let exec = self.get_member((receiver, key))?;
@@ -105,5 +115,19 @@ impl Compiler<'_> {
         self.mov(result, value)?;
         self.out.bind(done)?;
         Ok(result)
+    }
+
+    pub(super) fn regexp_exec(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
+        let receiver = inputs[0];
+        let undefined = self.constant(RuntimeValue::Scalar(super::Word::UNDEFINED))?;
+        let argument = inputs.get(1).copied().unwrap_or(undefined);
+        // ToString precedes the built-in matcher's `lastIndex` read.
+        let input = self.regexp_argument(argument, call)?;
+        self.emit_call(
+            Callee::Host(Host::RegExpMethod(RegExpMethod::Exec)),
+            &[receiver, input],
+            call,
+            false,
+        )
     }
 }
