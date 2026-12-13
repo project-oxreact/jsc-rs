@@ -285,7 +285,6 @@ const REFUSED: &[&str] = &[
     "print(WebAssembly.validate(EMPTY, { builtins: ['js-string'] }))",
     "print(String(new WebAssembly.Module(EMPTY, { importedStringConstants: 's' })))",
     "print(Object.keys(WebAssembly))",
-    "var i = inst(MEMEXPORT); print(typeof i.exports.mem.grow)",
 ];
 
 #[test]

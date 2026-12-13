@@ -90,3 +90,4 @@ t('exported setProto null', function(){ var f = E().seven; return Object.setProt
 t('exported setProto array', function(){ var f = E().seven; Object.setPrototypeOf(f, Array.prototype); return f instanceof Array });
 t('exported instanceof Function', function(){ var f = E().seven; return [f instanceof Function, String(f), '' + f].join() });
 t('table get', function(){ var e = E(), tb = new WebAssembly.Table({ element: 'anyfunc', initial: 1 }); tb.set(0, e.seven); return [tb.get(0) === e.seven, tb.get(0) instanceof Function, Object.getPrototypeOf(tb.get(0)) === Function.prototype] });
+t('Reflect.construct nt', function(){ var y = Reflect.construct(WebAssembly.Module, [B], Object); return Object.getPrototypeOf(y)===Object.prototype });

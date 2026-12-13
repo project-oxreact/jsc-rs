@@ -96,9 +96,12 @@
 //!   views then read as empty, and the next read of `buffer` makes a new one.
 //!   A memory an instance exports has one cell however many names export it,
 //!   and a memory a script imports keeps its own cell, so `exports.m === m`.
-//!   Its `grow` is a method only when called as one (`m.grow(1)`): this engine
-//!   has no function values for the members of the prototypes, so reading `m.grow`
-//!   is refused.
+//!   `grow`, the `buffer` getter, `toFixedLengthBuffer` and `toResizableBuffer`
+//!   are properties of `WebAssembly.Memory.prototype`, function objects with the
+//!   engine's names, lengths and attributes (see the `namespace` module). Each
+//!   brands its receiver first, so `grow.call({})` and a getter read through an
+//!   object that merely inherits from the prototype throw the engine's
+//!   `TypeError`, in the realm the function belongs to.
 //! * A **global** cell holds a [`wasm_exec::Global`] handle, the same shared cell an
 //!   instance that imports or exports the global runs over, so a mutable global is
 //!   one variable for scripts and instances alike. `value` is an accessor of the
@@ -233,10 +236,10 @@
 //! * Memories: shared memories (their buffer is a `SharedArrayBuffer`, which
 //!   this engine has no values for), `address: 'i64'` memories, memories of
 //!   more than [`MAX_PAGES`] pages or that would have to grow past it,
-//!   `transfer`/`slice` of a memory's buffer, `toFixedLengthBuffer` and
-//!   `toResizableBuffer`, and reading `grow` or another member of the
-//!   prototype as a value. The errors for the other argument checks are the
-//!   engine's.
+//!   `transfer`/`slice` of a memory's buffer, `toResizableBuffer` of a memory
+//!   with a maximum (the buffer would have to follow the memory as it grows),
+//!   and an argument of `grow` whose conversion would run the script's own
+//!   `valueOf`. The errors for the other argument checks are the engine's.
 //! * Compile options that name `builtins` or `importedStringConstants`.
 //! * `WebAssembly.Module.customSections` with a name that is a `Date`, which the
 //!   engine cannot convert on its own. A name with a script's own `toString` or
@@ -698,9 +701,10 @@ impl Realm {
     }
 }
 
-/// The names of `WebAssembly.Memory.prototype` that the engine runs by name
-/// only, besides `buffer`, which the object answers itself.
-const MEMORY_METHODS: [&str; 3] = ["grow", "toFixedLengthBuffer", "toResizableBuffer"];
+/// What the members of `WebAssembly.Memory.prototype` throw for a receiver
+/// that is no memory, in the engine's words.
+const NOT_A_MEMORY: &str =
+    "WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value";
 
 /// The names of `WebAssembly.Table.prototype` that the engine runs by name
 /// only, besides `length`, which the object answers itself.
@@ -759,7 +763,7 @@ impl ObjectRef {
     pub(crate) fn has_wasm_prototype(&self) -> bool {
         matches!(
             self.wasm_slot(),
-            Some(Slot::Instance(_) | Slot::Memory(_) | Slot::Table(_) | Slot::Global(_))
+            Some(Slot::Instance(_) | Slot::Table(_) | Slot::Global(_))
         )
     }
 
@@ -812,17 +816,18 @@ impl ObjectRef {
                 Ok(None)
             };
         }
-        if let Slot::Memory(memory) = &slot {
+        if let Slot::Memory(_) = &slot {
+            // The members of the prototype are properties of it. What
+            // remains is the members of `Object.prototype` without a
+            // function value here.
             let Some(name) = name.as_deref() else {
                 return Ok(None);
             };
-            let virtual_name =
-                name == "buffer" || MEMORY_METHODS.contains(&name) || self.wasm_shared_name(name);
-            if !virtual_name || self.wasm_is_own(&PropertyKey::string(key))? {
+            if !self.wasm_shared_name(name)
+                || is_conversion_name(name)
+                || self.wasm_is_own(&PropertyKey::string(key))?
+            {
                 return Ok(None);
-            }
-            if name == "buffer" {
-                return self.wasm_memory_buffer(memory).map(Some);
             }
             return Err(unsupported_read());
         }
@@ -869,7 +874,7 @@ impl ObjectRef {
 
     /// The `buffer` of a memory: one object until the memory grows, then a
     /// new one, the old one detached.
-    fn wasm_memory_buffer(&self, memory: &MemoryData) -> Result<R, Error> {
+    pub(super) fn wasm_memory_buffer(&self, memory: &MemoryData) -> Result<R, Error> {
         let realm = &self.0.realm;
         let generation = memory.memory.generation();
         if memory.buffer_generation.get() == Some(generation)
@@ -899,18 +904,6 @@ impl ObjectRef {
         };
         let name = key.as_string().and_then(|u| String::from_utf16(u).ok());
         match (&slot, name.as_deref()) {
-            (Slot::Memory(_), Some("buffer")) => {
-                if self.wasm_is_own(key)? {
-                    return Ok(false);
-                }
-                if strict {
-                    self.0
-                        .realm
-                        .refuse("TypeError", "Attempted to assign to readonly property.");
-                    return Err(Error::Property);
-                }
-                Ok(true)
-            }
             (Slot::Table(_), Some("length")) => {
                 // An accessor with no setter, like `buffer`.
                 if self.wasm_is_own(key)? {
@@ -968,10 +961,9 @@ impl ObjectRef {
         match slot {
             // A conversion of the object finds `toString` and `valueOf` where
             // every object does, in `Object.prototype`, and not on the object.
-            Slot::Memory(_) => (name == "buffer"
-                || MEMORY_METHODS.contains(&name)
-                || (self.wasm_shared_name(name) && !is_conversion_name(name)))
-            .then_some(true),
+            Slot::Memory(_) => {
+                (self.wasm_shared_name(name) && !is_conversion_name(name)).then_some(true)
+            }
             Slot::Global(_) => (name == "value" || self.wasm_shared_name(name)).then_some(true),
             Slot::Namespace | Slot::Prototype(_) => {
                 Self::wasm_modelled_has(&slot, name).then_some(true)
@@ -1024,8 +1016,7 @@ impl ObjectRef {
         matches!(
             self.wasm_slot(),
             Some(
-                Slot::Memory(_)
-                    | Slot::Global(_)
+                Slot::Global(_)
                     | Slot::Table(_)
                     | Slot::Instance(_)
                     | Slot::Namespace
@@ -1789,6 +1780,45 @@ impl Runtime<'_> {
         Ok(R::Object(cell))
     }
 
+    /// The members of `WebAssembly.Memory.prototype`, called with `this` as
+    /// the receiver. Every one of them brands the receiver first, in the
+    /// engine's words, whichever member it is.
+    pub(crate) fn wasm_memory_function(
+        &self,
+        function: WasmFunction,
+        this: &R,
+        args: &[R],
+        construct: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.wasm_not_constructor(construct, site)?;
+        let Some(receiver) = this.object().ok().filter(|object| object.is_wasm_memory()) else {
+            return Err(self.throw_type_error(NOT_A_MEMORY, site));
+        };
+        match function {
+            WasmFunction::MemoryGrow => self.wasm_memory_grow(receiver, args, site),
+            // The buffers of this engine's memories are fixed-length, so
+            // the fixed-length buffer is the buffer.
+            WasmFunction::MemoryBuffer | WasmFunction::MemoryToFixedLengthBuffer => {
+                let memory = receiver.wasm_memory_data().ok_or(Error::Heap)?;
+                receiver.wasm_memory_buffer(&memory)
+            }
+            WasmFunction::MemoryToResizableBuffer => {
+                let memory = receiver.wasm_memory_data().ok_or(Error::Heap)?;
+                if memory.memory.maximum().is_none() {
+                    return Err(self.throw_type_error(
+                        "WebAssembly.Memory.prototype.toResizableBuffer requires a memory with a maximum",
+                        site,
+                    ));
+                }
+                // A resizable buffer follows the memory as it grows, which
+                // a buffer of this engine does not.
+                Err(self.wasm_refuse(site))
+            }
+            _ => Err(self.wasm_refuse(site)),
+        }
+    }
+
     /// `memory.grow(delta)`: `args` follows the receiver.
     pub(crate) fn wasm_memory_grow(
         &self,
@@ -1797,10 +1827,7 @@ impl Runtime<'_> {
         site: Site<'_>,
     ) -> Result<R, Error> {
         let Some(memory) = receiver.wasm_memory_data() else {
-            return Err(self.throw_type_error(
-                "WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value",
-                site,
-            ));
+            return Err(self.throw_type_error(NOT_A_MEMORY, site));
         };
         let delta = self.wasm_u32(args.first().unwrap_or(&UNDEFINED), site)?;
         if delta > WASM_MAX_DECLARABLE_PAGES {

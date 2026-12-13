@@ -1,0 +1,15 @@
+grow,buffer,toFixedLengthBuffer,toResizableBuffer,constructor,Symbol(Symbol.toStringTag)
+grow,buffer,toFixedLengthBuffer,toResizableBuffer
+grow,buffer,toFixedLengthBuffer,toResizableBuffer,constructor
+grow,buffer,toFixedLengthBuffer,toResizableBuffer
+grow v:function w:true e:true c:true
+buffer v:undefined w:undefined e:true c:true get:get buffer/0
+toFixedLengthBuffer v:function w:true e:true c:true
+toResizableBuffer v:function w:true e:true c:true
+constructor v:function w:true e:false c:true
+v:string w:false e:false c:true
+function grow 1 v:number w:false e:false c:true v:string w:false e:false c:true length,name false
+function get buffer 0 v:number w:false e:false c:true v:string w:false e:false c:true length,name false
+0 toFixedLengthBuffer 0 toResizableBuffer
+false true false
+false 0

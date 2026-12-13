@@ -93,3 +93,4 @@ exported instanceof Function => true,function 0() {
     [native code]
 }
 table get => true,true,true
+Reflect.construct nt => true

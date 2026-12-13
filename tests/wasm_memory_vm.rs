@@ -181,9 +181,6 @@ fn growth_stops_at_the_bound() {
 const REFUSED: &[&str] = &[
     "new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true })",
     "new WebAssembly.Memory({ initial: 1n, address: 'i64' })",
-    "var m = new WebAssembly.Memory({ initial: 1 }); print(typeof m.grow)",
-    "var m = new WebAssembly.Memory({ initial: 1 }); var g = m.grow; g(1)",
-    "var m = new WebAssembly.Memory({ initial: 1 }); print(typeof m.toFixedLengthBuffer)",
     "var m = new WebAssembly.Memory({ initial: 1 }); print(m.buffer.slice(0, 1).byteLength)",
 ];
 

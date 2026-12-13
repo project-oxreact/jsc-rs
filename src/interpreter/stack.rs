@@ -567,6 +567,11 @@ impl<'a, B: Copy> Stack<'a, B> {
                 Some(HostConstructor::Collection(kind)) => {
                     Err(runtime.collection_call_error(kind, site))
                 }
+                // The getter of a WebAssembly prototype, with the object the
+                // property was read from as its receiver.
+                Some(HostConstructor::Wasm(function)) => {
+                    runtime.wasm_function(function, &call.receiver, args, false, None, site)
+                }
                 _ => runtime.call_collection_function(
                     call.function.collection_function().ok_or(Error::Heap)?,
                     &call.receiver,

@@ -900,7 +900,7 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
         }
         Host::Date(_) => false,
         Host::RegExpMethod(_) => object.is_some_and(|o| o.is_regexp()),
-        Host::WasmGrow => object.is_some_and(|o| o.is_wasm_memory() || o.is_wasm_table()),
+        Host::WasmGrow => object.is_some_and(|o| o.is_wasm_table()),
         Host::BufferResize | Host::BufferTransfer { .. } => {
             object.is_some_and(|o| o.is_array_buffer())
         }
@@ -2828,13 +2828,10 @@ impl Builtin {
                 let RuntimeValue::Object(object) = first else {
                     return Err(number_receiver_error(first, &runtime, site));
                 };
-                if object.is_wasm_table() {
-                    return runtime.wasm_table_grow(object, &args[1..], site);
-                }
-                if !object.is_wasm_memory() {
+                if !object.is_wasm_table() {
                     return Err(number_receiver_error(first, &runtime, site));
                 }
-                return runtime.wasm_memory_grow(object, &args[1..], site);
+                return runtime.wasm_table_grow(object, &args[1..], site);
             }
             Host::WellKnownSymbol(kind) => return runtime.well_known_symbol(kind),
             Host::SymbolObject => return runtime.symbol_object(),

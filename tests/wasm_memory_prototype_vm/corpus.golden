@@ -1,0 +1,114 @@
+grow bad this !! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+grow undefined this !! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+grow primitive !! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+grow no args !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+grow args => 1:131072
+grow apply => 2
+grow too many !! RangeError: WebAssembly.Memory.grow would exceed the memory's declared maximum size
+buffer getter bad !! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+buffer getter ok => 196608
+buffer getter proto !! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+buffer on proto !! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+foreign grow bad => true:false:WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+foreign grow on ours => 3
+foreign getter bad => true:false
+foreign getter ours => 196608
+foreign cell proto => true:true:false
+ctor !! TypeError: function is not a constructor (evaluating 'new M.grow(1)')
+ctor getter !! TypeError: function is not a constructor (evaluating 'new mg()')
+identity => true:true
+own override => mine2:1
+proto override => p2
+proto delete => undefined
+subclass => x1:131072:true
+reflect construct => hi:65536:true:Memory
+setproto => undefined:undefined
+setproto call => 1
+setproto obj => 131073
+objproto swap !! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+descr => true,true,true
+getter set => object
+getter set strict !! TypeError: Attempted to assign to readonly property.
+frozen => 1
+toFixed => [object ArrayBuffer]
+toFixed bad !! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+toStringTag => [object WebAssembly.Memory][object WebAssembly.Memory]
+map call => 3
+arg order => WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+typeof grow => function
+typeof fixed => functionfunction
+extracted !! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+extracted this => 3
+extracted obj !! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+extracted obj ok => 1
+reflect apply !! RangeError: WebAssembly.Memory.grow would exceed the memory's declared maximum size
+apply spread args => 4
+apply null !! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+getter via defineProperty !! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+getter via defineProperty ok => 65536
+getter reflect get => 262144
+getter reflect get bad !! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+getter on subclass instance => 131072:2
+getter override => mine:65536
+getter own define => 5:1
+getter own define getter => own
+proto getter replace => replaced:262144
+proto delete getter => undefined
+proto getter set => v3
+getPrototypeOf => true
+subclass proto => true
+setPrototypeOf obj => P1:1
+setPrototypeOf chain => 1:1:65536
+create !! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+create getter !! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+create from instance !! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+class extends call super => 101:x:131072
+reflect construct newtarget => F1:1:true
+reflect construct bad nt !! TypeError: Reflect.construct requires the third argument be a constructor if present
+reflect construct no new !! TypeError: calling WebAssembly.Memory constructor without new is invalid
+reflect construct proto getter => skip
+foreign grow => 1:2:4
+foreign identity => true:false:true
+foreign buffer realm => true:false
+foreign buffer by main getter => false:true:true
+foreign mem by foreign getter => true:false:true
+foreign range error => true:false
+foreign type error call => true:false
+foreign type error implicit => true:false
+foreign type error getter => true:false
+foreign grow arg error => true:false:Expect an integer argument in the range: [0, 2^32 - 1]
+foreign function proto => true:true
+foreign class => true:1:true
+foreign reflect construct => true:1
+foreign reflect construct 2 => true:1
+own keys of cell => 0:0
+in operator => true:false:true
+hasOwn => true:false:true
+descr buffer => function,,true,true,get buffer,0
+descr methods => true/true/true/grow/1/undefined,true/true/true/toFixedLengthBuffer/0/undefined,true/true/true/toResizableBuffer/0/undefined
+fn own props => length,name|length,name|false
+typeof getter => functionfunctiontruetrue
+toString tag => [object WebAssembly.Memory]:[object WebAssembly.Memory]:WebAssembly.Memory:false
+ctor prop => true:true:false
+new on method !! TypeError: function is not a constructor (evaluating 'new m.grow(1)')
+new on getter !! TypeError: function is not a constructor (evaluating 'new mg()')
+Reflect.construct method !! TypeError: Reflect.construct requires the first argument be a constructor
+call grow w/ valueOf bad this => TypeError
+grow strings !! RangeError: WebAssembly.Memory.grow would exceed the memory's declared maximum size
+grow bad !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+grow neg !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+grow inf !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+grow big !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+grow object !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+grow null => 4
+grow undefined !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+grow symbol !! TypeError: Cannot convert a symbol to a number
+grow bigint !! TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+grow extra => 4
+buffer identity => true:false:0
+buffer detached => true:0:131072
+buffer toFixed identity => true
+buffer toFixed after grow => true:true
+toResizable nomax !! TypeError: WebAssembly.Memory.prototype.toResizableBuffer requires a memory with a maximum
+toFixed arg => 262144
+exported memory => function:true:true:1:true

@@ -450,7 +450,7 @@ impl HostConstructor {
                         | ReflectApply
                         | ReflectConstruct { .. }
                 )
-        )
+        ) || matches!(self, Self::Wasm(function) if function.is_getter())
     }
 
     // Both bytecode calls and job callbacks arrive here after entering the
@@ -505,7 +505,9 @@ impl HostConstructor {
                     target.object().ok().map(ObjectRef::identity)
                         != callee.object().ok().map(ObjectRef::identity)
                 });
-                runtime.wasm_function(function, args, construct, target, site)
+                let undefined = R::Scalar(Word::UNDEFINED);
+                let this = if construct { &undefined } else { receiver };
+                runtime.wasm_function(function, this, args, construct, target, site)
             }
             Self::Date | Self::Function | Self::GeneratorFunction | Self::Error(_) => {
                 Err(runtime.unsupported(site))

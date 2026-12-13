@@ -85,6 +85,12 @@ pub(crate) enum WasmFunction {
     /// The argument checks of `Module.customSections` that come before the
     /// name is converted, which only the frame of that function runs.
     ModuleCheck,
+    /// `WebAssembly.Memory.prototype.grow`.
+    MemoryGrow,
+    /// The `get buffer` accessor of `WebAssembly.Memory.prototype`.
+    MemoryBuffer,
+    MemoryToFixedLengthBuffer,
+    MemoryToResizableBuffer,
 }
 
 impl WasmFunction {
@@ -92,8 +98,17 @@ impl WasmFunction {
     pub(crate) fn length(self) -> u32 {
         match self {
             Self::ModuleCustomSections | Self::ModuleCheck => 2,
+            Self::MemoryBuffer
+            | Self::MemoryToFixedLengthBuffer
+            | Self::MemoryToResizableBuffer => 0,
             _ => 1,
         }
+    }
+
+    /// Whether this is the function of an accessor property, which the
+    /// interpreter runs when the property is read.
+    pub(crate) fn is_getter(self) -> bool {
+        matches!(self, Self::MemoryBuffer)
     }
 
     pub(crate) fn name(self) -> &'static str {
@@ -109,6 +124,10 @@ impl WasmFunction {
             Self::ModuleImports => "imports",
             Self::ModuleExports => "exports",
             Self::ModuleCustomSections | Self::ModuleCheck => "customSections",
+            Self::MemoryGrow => "grow",
+            Self::MemoryBuffer => "get buffer",
+            Self::MemoryToFixedLengthBuffer => "toFixedLengthBuffer",
+            Self::MemoryToResizableBuffer => "toResizableBuffer",
         }
     }
 
@@ -154,7 +173,6 @@ const ABSENT: [&str; 6] = [
 fn prototype_members(kind: Prototype) -> &'static [&'static str] {
     match kind {
         Prototype::Instance => &["exports"],
-        Prototype::Memory => &["grow", "buffer", "toFixedLengthBuffer", "toResizableBuffer"],
         Prototype::Table => &["length", "grow", "get", "set"],
         Prototype::Global => &["valueOf", "value"],
     }
@@ -165,7 +183,6 @@ fn prototype_members(kind: Prototype) -> &'static [&'static str] {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::interpreter::object) enum Prototype {
     Instance,
-    Memory,
     Table,
     Global,
 }
@@ -253,10 +270,10 @@ impl Realm {
         self.define_tag(namespace, "WebAssembly")?;
         self.wasm.insert(namespace, Slot::Namespace);
 
-        // A prototype object holds `constructor` and the tag of what it
-        // makes; `members` says which Slot answers for the rest.
-        let prototype = |constructor: Value, tag: &str, kind: Option<Prototype>| {
-            let object = space.new_object(Some(roots.object))?;
+        // A prototype object holds its members, then `constructor` and the
+        // tag of what it makes, in the engine's order; `kind` says which Slot
+        // answers for the members this engine does not install.
+        let prototype = |constructor: Value, tag: &str, kind: Option<Prototype>, object: Value| {
             space.define_own_property(
                 constructor,
                 &"prototype".into(),
@@ -268,6 +285,15 @@ impl Realm {
                 self.wasm.insert(object, Slot::Prototype(kind));
             }
             Ok::<_, ObjError>(object)
+        };
+        // The members that are properties of the prototype: methods, and
+        // accessors whose getter is a function object.
+        let accessor = |owner: Value, key: &str, getter: Value| {
+            space.define_own_property(
+                owner,
+                &key.into(),
+                &Descriptor::accessor(Some(getter), None, Some(true), Some(true)),
+            )
         };
 
         let mut made = Vec::new();
@@ -301,16 +327,53 @@ impl Realm {
                 &Descriptor::data(Some(value), Some(false), Some(false), Some(true)),
             )?;
         }
-        let module_prototype = prototype(module, "WebAssembly.Module", None)?;
+        let module_prototype = prototype(
+            module,
+            "WebAssembly.Module",
+            None,
+            space.new_object(Some(roots.object))?,
+        )?;
         let instance = function(WasmFunction::Instance)?;
-        let instance_prototype =
-            prototype(instance, "WebAssembly.Instance", Some(Prototype::Instance))?;
+        let instance_prototype = prototype(
+            instance,
+            "WebAssembly.Instance",
+            Some(Prototype::Instance),
+            space.new_object(Some(roots.object))?,
+        )?;
         let memory = function(WasmFunction::Memory)?;
-        let memory_prototype = prototype(memory, "WebAssembly.Memory", Some(Prototype::Memory))?;
+        let memory_object = space.new_object(Some(roots.object))?;
+        define(
+            memory_object,
+            "grow",
+            function(WasmFunction::MemoryGrow)?,
+            true,
+        )?;
+        accessor(
+            memory_object,
+            "buffer",
+            function(WasmFunction::MemoryBuffer)?,
+        )?;
+        for kind in [
+            WasmFunction::MemoryToFixedLengthBuffer,
+            WasmFunction::MemoryToResizableBuffer,
+        ] {
+            define(memory_object, kind.name(), function(kind)?, true)?;
+        }
+        let memory_prototype = prototype(memory, "WebAssembly.Memory", None, memory_object)?;
         let table = function(WasmFunction::Table)?;
-        let table_prototype = prototype(table, "WebAssembly.Table", Some(Prototype::Table))?;
+        let table_prototype = prototype(
+            table,
+            "WebAssembly.Table",
+            Some(Prototype::Table),
+            space.new_object(Some(roots.object))?,
+        )?;
         let global = function(WasmFunction::Global)?;
-        let global_prototype = prototype(global, "WebAssembly.Global", Some(Prototype::Global))?;
+        let global_prototype = prototype(
+            global,
+            "WebAssembly.Global",
+            Some(Prototype::Global),
+            space.new_object(Some(roots.object))?,
+        )?;
 
         // The order of the engine's own listing.
         let wasm_error = |index: usize| roots.error_constructors[ERROR_NAMES.len() + index];
@@ -453,15 +516,17 @@ impl Runtime<'_> {
         if !self.realm().wasm_direct_intact(function)? {
             return Err(self.unsupported(site));
         }
-        self.wasm_function(function, args, construct, None, site)
+        self.wasm_function(function, &UNDEFINED, args, construct, None, site)
     }
 
     /// Runs the function of the namespace `function`, called or constructed
-    /// from a function object. `new_target` is `new.target` when it names
-    /// another constructor than the callee.
+    /// from a function object. `this` is the receiver of a call, which the
+    /// functions of the prototypes brand; `new_target` is `new.target` when
+    /// it names another constructor than the callee.
     pub(crate) fn wasm_function(
         &self,
         function: WasmFunction,
+        this: &R,
         args: &[R],
         construct: bool,
         new_target: Option<&R>,
@@ -500,6 +565,12 @@ impl Runtime<'_> {
                 self.wasm_module_custom_sections(args, construct, site)?
             }
             WasmFunction::ModuleCheck => self.wasm_module_check(args, construct, site)?,
+            WasmFunction::MemoryGrow
+            | WasmFunction::MemoryBuffer
+            | WasmFunction::MemoryToFixedLengthBuffer
+            | WasmFunction::MemoryToResizableBuffer => {
+                self.wasm_memory_function(function, this, args, construct, site)?
+            }
         };
         if let (Some(prototype), R::Object(cell)) = (derived, &value) {
             let realm = self.realm();
