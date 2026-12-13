@@ -1274,6 +1274,7 @@ fn compile_validated_block(
     emit_prologue(&mut enc);
 
     let mut index_keys = None;
+    let mut typeof_constants = None;
     for item in instructions(bytes) {
         if enc.len() > MAX_CODE_BYTES {
             return Err(CompileError::Platform(PlatformError::CodeTooLarge {
@@ -2504,15 +2505,72 @@ fn compile_validated_block(
                 emit_store_local(&mut enc, Gpr::Rax, dst)?;
             }
             "op_typeof" => {
-                let _dst = expect_local(inst, 0, locals)?;
-                let _src = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                // `RuntimeValue::type_name` maps every scalar tag to a fixed string:
+                // undefined, boolean, null (as "object") and every other scalar (Int32 and
+                // Double) to "number". Each result string is a block constant whenever the
+                // block compares `typeof` against that literal, so load that exact constant
+                // instead of allocating. Non-scalar cells and tags without a matching pool
+                // constant keep the VM result through a single-instruction handoff.
+                let dst = expect_local(inst, 0, locals)?;
+                let src = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
-                let site = enc.jmp_rel32();
+                emit_load_vreg(&mut enc, src, Gpr::Rax)?;
+                // Keep compile work linear in the block size even with many typeof sites.
+                let [undefined_const, boolean_const, object_const, number_const] =
+                    *typeof_constants.get_or_insert_with(|| {
+                        ["undefined", "boolean", "object", "number"]
+                            .map(|name| typeof_constant_index(block.constants(), name))
+                    });
+
+                enc.cmpq_ir(VALUE_UNDEFINED as i32, Gpr::Rax);
+                let undefined_branch = enc.je_rel32();
+                enc.movq_rr(Gpr::Rax, Gpr::Rcx);
+                enc.andq_ir(!1i32, Gpr::Rcx);
+                enc.cmpq_ir(VALUE_FALSE as i32, Gpr::Rcx);
+                let boolean_branch = enc.je_rel32();
+                enc.cmpq_ir(VALUE_NULL as i32, Gpr::Rax);
+                let object_branch = enc.je_rel32();
+                enc.testq_rr(Gpr::R14, Gpr::Rax);
+                let number_branch = enc.jne_rel32();
+
+                // String, object, BigInt, symbol and function cells stay with the VM.
+                let cell_site = enc.jmp_rel32();
                 pending_slows.push(PendingSlow {
-                    site,
+                    site: cell_site,
                     pc,
-                    reason: SlowExitReason::DirectSlowCall,
+                    reason: SlowExitReason::VmHelper,
                 });
+
+                let mut store_sites = Vec::new();
+                for (branch, index) in [
+                    (undefined_branch, undefined_const),
+                    (boolean_branch, boolean_const),
+                    (object_branch, object_const),
+                    (number_branch, number_const),
+                ] {
+                    let handler = enc.len();
+                    enc.patch_rel32(branch, handler)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    if let Some(index) = index {
+                        emit_load_vreg(&mut enc, VirtualRegister::Constant(index), Gpr::Rax)?;
+                        store_sites.push(enc.jmp_rel32());
+                    } else {
+                        let site = enc.jmp_rel32();
+                        pending_slows.push(PendingSlow {
+                            site,
+                            pc,
+                            reason: SlowExitReason::VmHelper,
+                        });
+                    }
+                }
+
+                let store_label = enc.len();
+                for site in store_sites {
+                    enc.patch_rel32(site, store_label)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                }
+                enc.decq_r(Gpr::R13);
+                emit_store_local(&mut enc, Gpr::Rax, dst)?;
             }
             "op_to_this" => {
                 let _receiver = expect_source(inst, 0, locals, arg_limit, block.constants().len())?;
@@ -2678,6 +2736,25 @@ fn compile_validated_block(
                     // Int32, or mixed Int32/Double via SSE2 `ucomisd`. Non-number cells slow-exit.
                     emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
                     emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                    // Identical marshalled cell handles are the same JavaScript value, so
+                    // strict equality holds without inspecting the cell (strings, symbols,
+                    // BigInts and objects all keep identity here). Non-cell words fall
+                    // through: equal doubles still need the NaN and -0 rules.
+                    enc.cmpq_rr(Gpr::Rdx, Gpr::Rsi);
+                    let distinct_words = enc.jne_rel32();
+                    enc.movq_i64r(NOT_CELL_MASK, Gpr::Rcx);
+                    enc.testq_rr(Gpr::Rcx, Gpr::Rsi);
+                    let distinct_not_cell = enc.jne_rel32();
+                    enc.cmpq_ir(16, Gpr::Rsi);
+                    let distinct_small = enc.jb_rel32();
+                    enc.cmpq_rr(Gpr::Rdx, Gpr::Rsi);
+                    enc.setcc_r(cond, Gpr::Rax);
+                    let same_cell_word_done = enc.jmp_rel32();
+                    let distinct = enc.len();
+                    for site in [distinct_words, distinct_not_cell, distinct_small] {
+                        enc.patch_rel32(site, distinct)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    }
                     enc.cmpq_ir(VALUE_UNDEFINED as i32, Gpr::Rsi);
                     let lhs_is_misc = enc.jbe_rel32();
                     enc.cmpq_ir(VALUE_UNDEFINED as i32, Gpr::Rdx);
@@ -2728,6 +2805,8 @@ fn compile_validated_block(
                     enc.setcc_r(cond, Gpr::Rax);
 
                     let done_cmp = enc.len();
+                    enc.patch_rel32(same_cell_word_done, done_cmp)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                     for site in done_fast {
                         enc.patch_rel32(site, done_cmp)
                             .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
@@ -5006,6 +5085,23 @@ fn const_int32(vreg: VirtualRegister, constants: &[RuntimeValue]) -> Option<i32>
         .get(index as usize)
         .and_then(RuntimeValue::as_scalar)
         .and_then(ValueBits::as_i32)
+}
+
+/// Locate a flat string constant equal to `name` for native `typeof` results.
+fn typeof_constant_index(constants: &[RuntimeValue], name: &str) -> Option<u32> {
+    let expected: Vec<u16> = name.encode_utf16().collect();
+    constants.iter().enumerate().find_map(|(index, value)| {
+        // `try_string_units` stringifies scalars too, so `VALUE_UNDEFINED` would otherwise
+        // match "undefined". Only an actual string constant can hold a `typeof` result.
+        if !value.is_string_like() {
+            return None;
+        }
+        let units = value.try_string_units(64).ok()?;
+        if units.as_ref() != expected.as_slice() {
+            return None;
+        }
+        u32::try_from(index).ok()
+    })
 }
 
 fn const_number(vreg: VirtualRegister, constants: &[RuntimeValue]) -> Option<f64> {

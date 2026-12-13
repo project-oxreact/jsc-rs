@@ -451,6 +451,132 @@ fn hot_pow_loops_osr_natively_with_exact_budgets_and_delegated_fractional_expone
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
+fn native_typeof_scalar_tags_and_identical_cell_equality_avoid_round_trips() {
+    // One loop per scalar tag so the block's constant pool holds the compared string.
+    let source = "
+        function isNumber(x, n) {
+            let s = 0;
+            for (let i = 0; i < n; i = i + 1) {
+                if (typeof x === 'number') s = s + 1; else s = s + 2;
+            }
+            return s;
+        }
+        function isBoolean(x, n) {
+            let s = 0;
+            for (let i = 0; i < n; i = i + 1) {
+                if (typeof x === 'boolean') s = s + 1; else s = s + 2;
+            }
+            return s;
+        }
+        function isUndefined(x, n) {
+            let s = 0;
+            for (let i = 0; i < n; i = i + 1) {
+                if (typeof x === 'undefined') s = s + 1; else s = s + 2;
+            }
+            return s;
+        }
+        function isNull(x, n) {
+            let s = 0;
+            for (let i = 0; i < n; i = i + 1) {
+                let v = typeof x;
+                if (v === 'object') s = s + 1; else s = s + 2;
+            }
+            return s;
+        }
+        let total = 0;
+        for (var k = 0; k < 50; k = k + 1) {
+            total = total + isNumber(7, 25);
+            total = total + isBoolean(true, 25);
+            total = total + isUndefined(undefined, 25);
+            total = total + isNull(null, 25);
+        }
+        total;
+    ";
+    let expected = compile_js(source).execute_value(600_000).unwrap();
+    let run = execute_script_with_baseline(&compile_js(source), 600_000).unwrap();
+    assert_eq!(run.value, expected);
+    assert_eq!(run.stats.refused_blocks, 0, "{:?}", run.stats);
+    assert!(run.stats.compiled_blocks >= 4, "{:?}", run.stats);
+    assert!(run.stats.native_osr_entries >= 1, "{:?}", run.stats);
+    // Every tag above is a scalar or null and must be answered without leaving native code.
+    // In particular the undefined tag must load the pool's string, not the undefined scalar.
+    assert_eq!(
+        run.stats.slow_exits, 0,
+        "scalar typeof must not hand off: {:?}",
+        run.stats
+    );
+    assert_eq!(run.stats.jettisons, 0, "{:?}", run.stats);
+
+    // Identical marshalled handles (here a parameter compared with itself) are the same
+    // JavaScript value, including strings and objects, so no guard exit is needed.
+    let identity_source = "
+        function selfString(x, n) {
+            let s = 0;
+            for (let i = 0; i < n; i = i + 1) {
+                if (x === x) s = s + 1; else s = s + 2;
+            }
+            return s;
+        }
+        function selfObject(x, n) {
+            let s = 0;
+            for (let i = 0; i < n; i = i + 1) {
+                if (x === x) s = s + 1; else s = s + 2;
+            }
+            return s;
+        }
+        let total = 0;
+        for (var k = 0; k < 60; k = k + 1) {
+            total = total + selfString('alpha', 20);
+            total = total + selfObject({a: 1}, 20);
+        }
+        total;
+    ";
+    let expected_identity = compile_js(identity_source).execute_value(300_000).unwrap();
+    let identity = execute_script_with_baseline(&compile_js(identity_source), 300_000).unwrap();
+    assert_eq!(identity.value, expected_identity);
+    assert_eq!(identity.stats.refused_blocks, 0, "{:?}", identity.stats);
+    assert_eq!(
+        identity.stats.slow_exits, 0,
+        "identical cells must compare natively: {:?}",
+        identity.stats
+    );
+
+    // A non-scalar typeof still takes the VM result for that one instruction, must not
+    // change any value, and must not be auto-jettisoned.
+    let object_source = "
+        function isObject(x, n) {
+            let s = 0;
+            for (let i = 0; i < n; i = i + 1) {
+                if (typeof x === 'object') s = s + 1; else s = s + 2;
+            }
+            return s;
+        }
+        let total = 0;
+        for (var k = 0; k < 80; k = k + 1) { total = total + isObject({a: 1}, 20); }
+        total;
+    ";
+    let expected_object = compile_js(object_source).execute_value(300_000).unwrap();
+    let object = execute_script_with_baseline(&compile_js(object_source), 300_000).unwrap();
+    assert_eq!(object.value, expected_object);
+    assert!(object.stats.slow_exits > 0, "{:?}", object.stats);
+
+    // Exact instruction budget parity across promotion and delegated typeof instructions.
+    for budget in [200usize, 1_500, 6_000, 18_000] {
+        let interp = compile_js(source).execute_value(budget);
+        let actual = execute_script_with_baseline(&compile_js(source), budget).map(|r| r.value);
+        match (interp, actual) {
+            (
+                Err(interpreter::Error::BudgetExceeded(epc)),
+                Err(interpreter::Error::BudgetExceeded(apc)),
+            ) => assert_eq!(apc, epc, "typeof budget pc at {budget}"),
+            (Ok(ev), Ok(av)) => assert_eq!(av, ev, "typeof value at budget {budget}"),
+            (e, a) => panic!("typeof mismatch at budget={budget}: interp={e:?} baseline={a:?}"),
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
 fn a_cached_native_exit_charges_the_same_instructions_as_a_cold_call() {
     // Reuse the compiled function after each interruption. A slow exit must
     // return control at the arithmetic opcode before charging it a second time.
