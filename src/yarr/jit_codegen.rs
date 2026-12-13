@@ -123,6 +123,12 @@ const MAX_CAPTURE_GROUPS: usize = 8;
 /// Maximum fixed width of a selected assertion body.
 const MAX_ASSERTION_WIDTH: usize = 64;
 
+/// Maximum units in a first-character set used for deterministic dispatch.
+const MAX_FIRST_UNITS: usize = 16;
+
+/// Maximum total units in a prefix-shared literal alternation.
+const MAX_LITERAL_TRIE_UNITS: usize = 64;
+
 /// The width of one subject unit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum UnitWidth {
@@ -349,6 +355,18 @@ fn fixed_width(node: &Node, max: usize) -> Option<usize> {
             }
             total
         }
+        Node::Alt(alternatives) => {
+            let mut width = None;
+            for alternative in alternatives {
+                let candidate = fixed_width(alternative, max)?;
+                match width {
+                    Some(width) if width != candidate => return None,
+                    Some(_) => {}
+                    None => width = Some(candidate),
+                }
+            }
+            width?
+        }
         Node::Repeat(repeat) if repeat.min == repeat.max && repeat.max <= MAX_REPEAT_COPIES => {
             let body = fixed_width(&repeat.body, max)?;
             let total = repeat.min.checked_mul(body)?;
@@ -360,6 +378,408 @@ fn fixed_width(node: &Node, max: usize) -> Option<usize> {
         _ => return None,
     };
     (width <= max).then_some(width)
+}
+
+/// Whether `node` can enter a capturing group whose body matches empty.
+/// Such a group can set an empty capture, so an empty iteration of an
+/// enclosing optional repeat is observable.
+fn has_empty_capture(node: &Node) -> bool {
+    match node {
+        Node::Group { body, .. } | Node::CaptureChain { body, .. } => {
+            min_width(body) == 0 || has_empty_capture(body)
+        }
+        Node::ScopedModifiers { body, .. }
+        | Node::Lookahead { body, .. }
+        | Node::Lookbehind { body, .. } => has_empty_capture(body),
+        Node::Concat(nodes) | Node::Alt(nodes) => nodes.iter().any(has_empty_capture),
+        Node::Repeat(repeat) => has_empty_capture(&repeat.body),
+        Node::NestedRepeats { body, .. } => has_empty_capture(body),
+        Node::Empty
+        | Node::Char(_)
+        | Node::Any
+        | Node::Class(_)
+        | Node::Start
+        | Node::End
+        | Node::WordBoundary(_)
+        | Node::BackRef(_)
+        | Node::NamedBackReference { .. }
+        | Node::NamedBackRefs(_) => false,
+    }
+}
+
+/// Build a body whose empty matches are not observable, matching the
+/// reference matcher's empty-iteration guard for optional repeat copies.
+/// `None` means the transformation is not proved safe and the plan should
+/// fall back.
+///
+/// `required` marks a position where an empty match is observable even
+/// without a nested capture, such as the body of a capturing group. When it
+/// is false, a capture-neutral empty match may be kept because taking the
+/// empty iteration and skipping it set the same captures.
+fn non_empty_body(node: &Node, required: bool) -> Option<Node> {
+    if min_width(node) > 0 {
+        return Some(node.clone());
+    }
+    if !required && !has_empty_capture(node) {
+        return Some(node.clone());
+    }
+    match node {
+        Node::Group { index, body } => Some(Node::Group {
+            index: *index,
+            body: Box::new(non_empty_body(body, true)?),
+        }),
+        Node::CaptureChain { indices, body } => Some(Node::CaptureChain {
+            indices: indices.clone(),
+            body: Box::new(non_empty_body(body, true)?),
+        }),
+        Node::Repeat(repeat) if repeat.min == 0 && repeat.max > 0 => {
+            let mut forced = repeat.clone();
+            forced.min = 1;
+            forced.body = Box::new(non_empty_body(&repeat.body, true)?);
+            Some(Node::Repeat(forced))
+        }
+        Node::Alt(alternatives) => {
+            let mut kept = Vec::with_capacity(alternatives.len());
+            for alternative in alternatives {
+                if min_width(alternative) > 0 {
+                    kept.push(alternative.clone());
+                    continue;
+                }
+                let Some(forced) = non_empty_body(alternative, required) else {
+                    continue;
+                };
+                if min_width(&forced) > 0 || (!required && !has_empty_capture(&forced)) {
+                    kept.push(forced);
+                }
+            }
+            if kept.is_empty() {
+                None
+            } else if kept.len() == 1 {
+                kept.pop()
+            } else {
+                Some(Node::Alt(kept))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn nullable(node: &Node) -> bool {
+    match node {
+        Node::Empty
+        | Node::Start
+        | Node::End
+        | Node::WordBoundary(_)
+        | Node::Lookahead { .. }
+        | Node::Lookbehind { .. } => true,
+        Node::Char(_) | Node::Any | Node::Class(_) => false,
+        Node::BackRef(_) | Node::NamedBackRefs(_) => true,
+        Node::Group { body, .. } | Node::CaptureChain { body, .. } => nullable(body),
+        Node::ScopedModifiers { body, .. } => nullable(body),
+        Node::NestedRepeats { .. } => true,
+        Node::Alt(alternatives) => alternatives.iter().any(nullable),
+        Node::Concat(nodes) => nodes.iter().all(nullable),
+        Node::Repeat(repeat) => repeat.min == 0 || nullable(&repeat.body),
+        Node::NamedBackReference { .. } => {
+            unreachable!("named backreference resolved before matching")
+        }
+    }
+}
+
+enum FirstSet {
+    Empty,
+    Units(Vec<u32>),
+    Unknown,
+}
+
+fn insert_first(units: &mut Vec<u32>, unit: u32) -> bool {
+    if units.contains(&unit) {
+        return true;
+    }
+    if units.len() >= MAX_FIRST_UNITS {
+        return false;
+    }
+    units.push(unit);
+    true
+}
+
+fn first_set(node: &Node, width: UnitWidth, ignore_case: bool) -> FirstSet {
+    match node {
+        Node::Char(ch) => {
+            if *ch > width.max_unit() || (ignore_case && *ch > 0x7F) {
+                return FirstSet::Unknown;
+            }
+            let mut units = vec![*ch];
+            if ignore_case && let Some(variant) = ascii_case_variant(*ch) {
+                let variant = u32::from(variant);
+                if !units.contains(&variant) {
+                    units.push(variant);
+                }
+            }
+            FirstSet::Units(units)
+        }
+        Node::Class(class) => {
+            if class.negated {
+                return FirstSet::Unknown;
+            }
+            let ranges = if ignore_case {
+                match expand_ascii_case_ranges(&class.ranges) {
+                    Some(ranges) => ranges,
+                    None => return FirstSet::Unknown,
+                }
+            } else {
+                class.ranges.clone()
+            };
+            let mut units = Vec::new();
+            for &(lo, hi) in &ranges {
+                if hi > width.max_unit() {
+                    return FirstSet::Unknown;
+                }
+                for unit in lo..=hi {
+                    if !insert_first(&mut units, unit) {
+                        return FirstSet::Unknown;
+                    }
+                }
+            }
+            if units.is_empty() {
+                FirstSet::Unknown
+            } else {
+                FirstSet::Units(units)
+            }
+        }
+        Node::Any => FirstSet::Unknown,
+        Node::Empty
+        | Node::Start
+        | Node::End
+        | Node::WordBoundary(_)
+        | Node::Lookahead { .. }
+        | Node::Lookbehind { .. } => FirstSet::Empty,
+        Node::Group { body, .. } | Node::CaptureChain { body, .. } => {
+            first_set(body, width, ignore_case)
+        }
+        Node::ScopedModifiers { .. } => FirstSet::Unknown,
+        Node::Alt(alternatives) => {
+            let mut units = Vec::new();
+            for alternative in alternatives {
+                match first_set(alternative, width, ignore_case) {
+                    FirstSet::Units(more) => {
+                        for unit in more {
+                            if !insert_first(&mut units, unit) {
+                                return FirstSet::Unknown;
+                            }
+                        }
+                    }
+                    FirstSet::Empty => return FirstSet::Empty,
+                    FirstSet::Unknown => return FirstSet::Unknown,
+                }
+            }
+            if units.is_empty() {
+                FirstSet::Empty
+            } else {
+                FirstSet::Units(units)
+            }
+        }
+        Node::Concat(nodes) => {
+            let mut optional = Vec::new();
+            for node in nodes {
+                match first_set(node, width, ignore_case) {
+                    FirstSet::Empty => continue,
+                    FirstSet::Units(units) => {
+                        if optional.is_empty() {
+                            return FirstSet::Units(units);
+                        }
+                        for unit in units {
+                            if !insert_first(&mut optional, unit) {
+                                return FirstSet::Unknown;
+                            }
+                        }
+                        return FirstSet::Units(optional);
+                    }
+                    FirstSet::Unknown => {
+                        if let Node::Repeat(repeat) = node {
+                            if repeat.max == 0 {
+                                continue;
+                            }
+                            if repeat.min == 0 {
+                                match first_set(&repeat.body, width, ignore_case) {
+                                    FirstSet::Units(units) => {
+                                        for unit in units {
+                                            if !insert_first(&mut optional, unit) {
+                                                return FirstSet::Unknown;
+                                            }
+                                        }
+                                        continue;
+                                    }
+                                    FirstSet::Empty => continue,
+                                    FirstSet::Unknown => return FirstSet::Unknown,
+                                }
+                            }
+                        }
+                        return FirstSet::Unknown;
+                    }
+                }
+            }
+            FirstSet::Empty
+        }
+        Node::Repeat(repeat) => {
+            if repeat.min == 0 {
+                FirstSet::Empty
+            } else {
+                match first_set(&repeat.body, width, ignore_case) {
+                    FirstSet::Units(units) => FirstSet::Units(units),
+                    _ => FirstSet::Unknown,
+                }
+            }
+        }
+        Node::BackRef(_) | Node::NamedBackRefs(_) | Node::NestedRepeats { .. } => FirstSet::Unknown,
+        Node::NamedBackReference { .. } => {
+            unreachable!("named backreference resolved before matching")
+        }
+    }
+}
+
+fn sets_disjoint(sets: &[Vec<u32>]) -> bool {
+    for (index, set) in sets.iter().enumerate() {
+        for other in &sets[index + 1..] {
+            if set.iter().any(|unit| other.contains(unit)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn literal_units(node: &Node, width: UnitWidth) -> Option<Vec<u16>> {
+    match node {
+        Node::Char(ch) => {
+            if *ch > width.max_unit() {
+                return None;
+            }
+            Some(vec![*ch as u16])
+        }
+        Node::Group { index, body } if *index == 0 => literal_units(body, width),
+        Node::Concat(nodes) => {
+            let mut units = Vec::new();
+            for node in nodes {
+                units.extend(literal_units(node, width)?);
+            }
+            Some(units)
+        }
+        Node::Empty => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+struct LiteralTrie {
+    children: Vec<(u16, LiteralTrie)>,
+    terminal: bool,
+}
+
+impl LiteralTrie {
+    fn new() -> Self {
+        Self {
+            children: Vec::new(),
+            terminal: false,
+        }
+    }
+
+    /// Insert one literal. Returns false when the set is not prefix-free,
+    /// which would need backtracking to choose between overlapping strings.
+    fn insert(&mut self, units: &[u16]) -> bool {
+        let mut node = self;
+        for &unit in units {
+            if node.terminal {
+                return false;
+            }
+            let index = match node.children.iter().position(|(value, _)| *value == unit) {
+                Some(index) => index,
+                None => {
+                    node.children.push((unit, LiteralTrie::new()));
+                    node.children.len() - 1
+                }
+            };
+            node = &mut node.children[index].1;
+        }
+        if node.terminal || !node.children.is_empty() {
+            return false;
+        }
+        node.terminal = true;
+        true
+    }
+
+    fn nodes(&self) -> usize {
+        1 + self
+            .children
+            .iter()
+            .map(|(_, child)| child.nodes())
+            .sum::<usize>()
+    }
+}
+
+fn literal_trie(alternatives: &[Node], width: UnitWidth) -> Option<LiteralTrie> {
+    let mut trie = LiteralTrie::new();
+    let mut total = 0usize;
+    for alternative in alternatives {
+        let units = literal_units(alternative, width)?;
+        if units.is_empty() {
+            return None;
+        }
+        total = total.checked_add(units.len())?;
+        if total > MAX_LITERAL_TRIE_UNITS || !trie.insert(&units) {
+            return None;
+        }
+    }
+    if trie.nodes() <= 1 {
+        return None;
+    }
+    Some(trie)
+}
+
+fn max_width(node: &Node, cap: usize) -> Option<usize> {
+    let width = match node {
+        Node::Empty
+        | Node::Start
+        | Node::End
+        | Node::WordBoundary(_)
+        | Node::Lookahead { .. }
+        | Node::Lookbehind { .. } => 0,
+        Node::Char(_) | Node::Any | Node::Class(_) => 1,
+        Node::Group { body, .. } | Node::CaptureChain { body, .. } => max_width(body, cap)?,
+        Node::ScopedModifiers { body, .. } => max_width(body, cap)?,
+        Node::Concat(nodes) => {
+            let mut total = 0usize;
+            for node in nodes {
+                total = total.checked_add(max_width(node, cap)?)?;
+                if total > cap {
+                    return None;
+                }
+            }
+            total
+        }
+        Node::Alt(alternatives) => {
+            let mut maximum = 0usize;
+            for alternative in alternatives {
+                maximum = maximum.max(max_width(alternative, cap)?);
+            }
+            maximum
+        }
+        Node::Repeat(repeat) => {
+            if repeat.max == QUANTIFY_INFINITE {
+                return None;
+            }
+            let body = max_width(&repeat.body, cap)?;
+            let total = repeat.max.checked_mul(body)?;
+            if total > cap {
+                return None;
+            }
+            total
+        }
+        Node::BackRef(_) | Node::NamedBackRefs(_) | Node::NestedRepeats { .. } => return None,
+        Node::NamedBackReference { .. } => {
+            unreachable!("named backreference resolved before matching")
+        }
+    };
+    (width <= cap).then_some(width)
 }
 
 fn starts_with_start(node: &Node) -> bool {
@@ -518,7 +938,14 @@ impl Emitter {
             self.branch_cond(fail, Condition::Lo);
         }
 
-        self.emit_node(body, backtrack, exhausted, stack_exhausted, dot_all)?;
+        self.emit_node(
+            body,
+            backtrack,
+            exhausted,
+            stack_exhausted,
+            dot_all,
+            min_units,
+        )?;
 
         self.bind(success);
         self.move_register(0, 2);
@@ -565,12 +992,15 @@ impl Emitter {
         exhausted: usize,
         stack_exhausted: usize,
         dot_all: bool,
+        guaranteed_remaining: usize,
     ) -> Option<()> {
         match node {
             Node::Empty => Some(()),
-            Node::Char(ch) => self.emit_char(*ch, fail, exhausted),
-            Node::Any => self.emit_any(fail, exhausted, dot_all),
-            Node::Class(class) => self.emit_class(class, fail, exhausted),
+            Node::Char(ch) => self.emit_char(*ch, fail, exhausted, guaranteed_remaining >= 1),
+            Node::Any => self.emit_any(fail, exhausted, dot_all, guaranteed_remaining >= 1),
+            Node::Class(class) => {
+                self.emit_class(class, fail, exhausted, guaranteed_remaining >= 1)
+            }
             Node::Start => {
                 self.emit_start(fail, exhausted);
                 Some(())
@@ -603,18 +1033,27 @@ impl Emitter {
                 dot_all,
                 true,
             ),
-            Node::Concat(nodes) => {
-                for node in nodes {
-                    self.emit_node(node, fail, exhausted, stack_exhausted, dot_all)?;
-                }
-                Some(())
-            }
+            Node::Concat(nodes) => self.emit_concat(
+                nodes,
+                fail,
+                exhausted,
+                stack_exhausted,
+                dot_all,
+                guaranteed_remaining,
+            ),
             Node::Group { index, body } => {
                 if *index == 0 || *index > self.group_count {
                     return None;
                 }
                 self.emit_save_start(*index, exhausted);
-                self.emit_node(body, fail, exhausted, stack_exhausted, dot_all)?;
+                self.emit_node(
+                    body,
+                    fail,
+                    exhausted,
+                    stack_exhausted,
+                    dot_all,
+                    guaranteed_remaining,
+                )?;
                 self.emit_save_end(*index, exhausted);
                 Some(())
             }
@@ -629,22 +1068,131 @@ impl Emitter {
                 for &index in indices {
                     self.emit_save_start(index, exhausted);
                 }
-                self.emit_node(body, fail, exhausted, stack_exhausted, dot_all)?;
+                self.emit_node(
+                    body,
+                    fail,
+                    exhausted,
+                    stack_exhausted,
+                    dot_all,
+                    guaranteed_remaining,
+                )?;
                 for &index in indices.iter().rev() {
                     self.emit_save_end(index, exhausted);
                 }
                 Some(())
             }
-            Node::Alt(alternatives) => {
-                self.emit_alt(alternatives, fail, exhausted, stack_exhausted, dot_all)
-            }
-            Node::Repeat(repeat) => {
-                self.emit_repeat(repeat, fail, exhausted, stack_exhausted, dot_all)
-            }
+            Node::Alt(alternatives) => self.emit_alt(
+                alternatives,
+                fail,
+                exhausted,
+                stack_exhausted,
+                dot_all,
+                guaranteed_remaining,
+            ),
+            Node::Repeat(repeat) => self.emit_repeat(
+                repeat,
+                fail,
+                exhausted,
+                stack_exhausted,
+                dot_all,
+                guaranteed_remaining,
+            ),
             Node::NestedRepeats { .. }
             | Node::ScopedModifiers { .. }
             | Node::NamedBackReference { .. } => None,
         }
+    }
+
+    fn emit_concat(
+        &mut self,
+        nodes: &[Node],
+        fail: usize,
+        exhausted: usize,
+        stack_exhausted: usize,
+        dot_all: bool,
+        mut guaranteed_remaining: usize,
+    ) -> Option<()> {
+        let mut index = 0;
+        while index < nodes.len() {
+            let mut run = Vec::new();
+            let mut run_end = index;
+            while run_end < nodes.len() {
+                match &nodes[run_end] {
+                    Node::Char(ch)
+                        if *ch <= self.width.max_unit() && (!self.ignore_case || *ch <= 0x7F) =>
+                    {
+                        run.push(*ch as u16);
+                        run_end += 1;
+                    }
+                    _ => break,
+                }
+            }
+            if !run.is_empty() {
+                self.emit_literal_run(&run, fail, exhausted, guaranteed_remaining >= run.len())?;
+                guaranteed_remaining = guaranteed_remaining.saturating_sub(run.len());
+                index = run_end;
+                continue;
+            }
+            let node = &nodes[index];
+            self.emit_node(
+                node,
+                fail,
+                exhausted,
+                stack_exhausted,
+                dot_all,
+                guaranteed_remaining,
+            )?;
+            guaranteed_remaining = match max_width(node, MAX_CODE_WORDS) {
+                Some(width) => guaranteed_remaining.saturating_sub(width),
+                None => 0,
+            };
+            index += 1;
+        }
+        Some(())
+    }
+
+    fn emit_literal_run(
+        &mut self,
+        units: &[u16],
+        fail: usize,
+        exhausted: usize,
+        bounds_guaranteed: bool,
+    ) -> Option<()> {
+        if units.is_empty() {
+            return Some(());
+        }
+        if units.len() > u16::MAX as usize {
+            return None;
+        }
+        if !bounds_guaranteed {
+            self.emit(encode_sub_reg64(4, 1, 2));
+            self.load_immediate32(5, units.len() as u16);
+            self.compare64(4, 5);
+            self.branch_cond(fail, Condition::Lo);
+        }
+        for &unit in units {
+            self.charge(exhausted);
+            self.load_unit();
+            self.load_immediate32(6, unit);
+            self.compare32(5, 6);
+            if self.ignore_case {
+                if let Some(variant) = ascii_case_variant(u32::from(unit)) {
+                    let matched = self.new_label();
+                    self.branch_cond(matched, Condition::Eq);
+                    self.load_immediate32(6, variant);
+                    self.compare32(5, 6);
+                    self.branch_cond(fail, Condition::Ne);
+                    self.bind(matched);
+                } else {
+                    self.branch_cond(fail, Condition::Ne);
+                }
+            } else {
+                self.branch_cond(fail, Condition::Ne);
+            }
+            self.advance();
+        }
+        self.atoms += units.len();
+        Some(())
     }
 
     fn emit_start(&mut self, fail: usize, exhausted: usize) {
@@ -741,7 +1289,7 @@ impl Emitter {
             self.branch_cond(assert_fail, Condition::Lo);
             self.sub_reg64(2, 2, 5);
         }
-        self.emit_assertion_body(body, assert_fail, exhausted, dot_all)?;
+        self.emit_assertion_body(body, assert_fail, exhausted, stack_exhausted, dot_all)?;
         if positive {
             self.emit_assertion_pop_keep(exhausted);
             self.branch(after);
@@ -765,13 +1313,14 @@ impl Emitter {
         node: &Node,
         fail: usize,
         exhausted: usize,
+        stack_exhausted: usize,
         dot_all: bool,
     ) -> Option<()> {
         match node {
             Node::Empty => Some(()),
-            Node::Char(ch) => self.emit_char(*ch, fail, exhausted),
-            Node::Any => self.emit_any(fail, exhausted, dot_all),
-            Node::Class(class) => self.emit_class(class, fail, exhausted),
+            Node::Char(ch) => self.emit_char(*ch, fail, exhausted, false),
+            Node::Any => self.emit_any(fail, exhausted, dot_all, false),
+            Node::Class(class) => self.emit_class(class, fail, exhausted, false),
             Node::Start => {
                 self.emit_start(fail, exhausted);
                 Some(())
@@ -789,7 +1338,7 @@ impl Emitter {
                     return None;
                 }
                 self.emit_save_start(*index, exhausted);
-                self.emit_assertion_body(body, fail, exhausted, dot_all)?;
+                self.emit_assertion_body(body, fail, exhausted, stack_exhausted, dot_all)?;
                 self.emit_save_end(*index, exhausted);
                 Some(())
             }
@@ -804,7 +1353,7 @@ impl Emitter {
                 for &index in indices {
                     self.emit_save_start(index, exhausted);
                 }
-                self.emit_assertion_body(body, fail, exhausted, dot_all)?;
+                self.emit_assertion_body(body, fail, exhausted, stack_exhausted, dot_all)?;
                 for &index in indices.iter().rev() {
                     self.emit_save_end(index, exhausted);
                 }
@@ -812,9 +1361,12 @@ impl Emitter {
             }
             Node::Concat(nodes) => {
                 for node in nodes {
-                    self.emit_assertion_body(node, fail, exhausted, dot_all)?;
+                    self.emit_assertion_body(node, fail, exhausted, stack_exhausted, dot_all)?;
                 }
                 Some(())
+            }
+            Node::Alt(alternatives) => {
+                self.emit_assertion_alt(alternatives, fail, exhausted, stack_exhausted, dot_all)
             }
             Node::Repeat(repeat) if repeat.min == repeat.max && repeat.max <= MAX_REPEAT_COPIES => {
                 let captures = repeat.captures;
@@ -827,12 +1379,64 @@ impl Emitter {
                     if let Some((first, last)) = captures {
                         self.emit_clear(first, last, exhausted);
                     }
-                    self.emit_assertion_body(&repeat.body, fail, exhausted, dot_all)?;
+                    self.emit_assertion_body(
+                        &repeat.body,
+                        fail,
+                        exhausted,
+                        stack_exhausted,
+                        dot_all,
+                    )?;
                 }
                 Some(())
             }
             _ => None,
         }
+    }
+
+    /// Emit a fixed-width alternation inside an assertion body. Only
+    /// deterministically dispatchable alternatives are accepted, because a
+    /// choice frame pushed here would outlive the assertion frame on the
+    /// failure path.
+    fn emit_assertion_alt(
+        &mut self,
+        alternatives: &[Node],
+        fail: usize,
+        exhausted: usize,
+        stack_exhausted: usize,
+        dot_all: bool,
+    ) -> Option<()> {
+        if alternatives.len() < 2 || alternatives.iter().any(nullable) {
+            return None;
+        }
+        let mut sets = Vec::with_capacity(alternatives.len());
+        for alternative in alternatives {
+            match first_set(alternative, self.width, self.ignore_case) {
+                FirstSet::Units(units) => sets.push(units),
+                _ => return None,
+            }
+        }
+        if !sets_disjoint(&sets) {
+            return None;
+        }
+        let after = self.new_label();
+        let labels: Vec<usize> = (0..alternatives.len()).map(|_| self.new_label()).collect();
+        self.bounds_check(fail);
+        self.load_unit();
+        for (label, set) in labels.iter().zip(&sets) {
+            for &unit in set {
+                self.load_immediate32(6, unit as u16);
+                self.compare32(5, 6);
+                self.branch_cond(*label, Condition::Eq);
+            }
+        }
+        self.branch(fail);
+        for (index, alternative) in alternatives.iter().enumerate() {
+            self.bind(labels[index]);
+            self.emit_assertion_body(alternative, fail, exhausted, stack_exhausted, dot_all)?;
+            self.branch(after);
+        }
+        self.bind(after);
+        Some(())
     }
 
     fn emit_assertion_push(&mut self, exhausted: usize, stack_exhausted: usize) {
@@ -1012,15 +1616,51 @@ impl Emitter {
         exhausted: usize,
         stack_exhausted: usize,
         dot_all: bool,
+        guaranteed_remaining: usize,
     ) -> Option<()> {
         if alternatives.is_empty() {
             return None;
+        }
+        if alternatives.len() >= 2 && !alternatives.iter().any(nullable) {
+            let mut sets = Vec::with_capacity(alternatives.len());
+            let mut deterministic = true;
+            for alternative in alternatives {
+                match first_set(alternative, self.width, self.ignore_case) {
+                    FirstSet::Units(units) => sets.push(units),
+                    _ => {
+                        deterministic = false;
+                        break;
+                    }
+                }
+            }
+            if deterministic && sets_disjoint(&sets) {
+                return self.emit_dispatch_alt(
+                    alternatives,
+                    &sets,
+                    fail,
+                    (exhausted, stack_exhausted),
+                    dot_all,
+                    guaranteed_remaining,
+                );
+            }
+        }
+        if !self.ignore_case
+            && let Some(trie) = literal_trie(alternatives, self.width)
+        {
+            return self.emit_literal_trie(&trie, fail, exhausted, guaranteed_remaining);
         }
         let after = self.new_label();
         for alternative in &alternatives[..alternatives.len() - 1] {
             let next = self.new_label();
             self.emit_choice_push(next, exhausted, stack_exhausted);
-            self.emit_node(alternative, fail, exhausted, stack_exhausted, dot_all)?;
+            self.emit_node(
+                alternative,
+                fail,
+                exhausted,
+                stack_exhausted,
+                dot_all,
+                guaranteed_remaining,
+            )?;
             self.branch(after);
             self.bind(next);
         }
@@ -1030,17 +1670,120 @@ impl Emitter {
             exhausted,
             stack_exhausted,
             dot_all,
+            guaranteed_remaining,
         )?;
         self.bind(after);
         Some(())
     }
 
-    fn emit_char(&mut self, ch: u32, fail: usize, exhausted: usize) -> Option<()> {
+    fn emit_literal_trie(
+        &mut self,
+        trie: &LiteralTrie,
+        fail: usize,
+        exhausted: usize,
+        guaranteed_remaining: usize,
+    ) -> Option<()> {
+        let after = self.new_label();
+        self.emit_literal_trie_node(trie, fail, exhausted, guaranteed_remaining, after)?;
+        self.bind(after);
+        Some(())
+    }
+
+    fn emit_literal_trie_node(
+        &mut self,
+        node: &LiteralTrie,
+        fail: usize,
+        exhausted: usize,
+        guaranteed: usize,
+        after: usize,
+    ) -> Option<()> {
+        if node.terminal {
+            self.branch(after);
+            return Some(());
+        }
+        if node.children.is_empty() {
+            return None;
+        }
+        if guaranteed == 0 {
+            self.bounds_check(fail);
+        }
+        self.charge(exhausted);
+        self.load_unit();
+        let labels: Vec<usize> = node.children.iter().map(|_| self.new_label()).collect();
+        for ((unit, _), label) in node.children.iter().zip(&labels) {
+            self.load_immediate32(6, *unit);
+            self.compare32(5, 6);
+            self.branch_cond(*label, Condition::Eq);
+        }
+        self.branch(fail);
+        for ((_, child), label) in node.children.iter().zip(labels) {
+            self.bind(label);
+            self.advance();
+            self.atoms += 1;
+            self.emit_literal_trie_node(
+                child,
+                fail,
+                exhausted,
+                guaranteed.saturating_sub(1),
+                after,
+            )?;
+        }
+        Some(())
+    }
+
+    fn emit_dispatch_alt(
+        &mut self,
+        alternatives: &[Node],
+        sets: &[Vec<u32>],
+        fail: usize,
+        (exhausted, stack_exhausted): (usize, usize),
+        dot_all: bool,
+        guaranteed_remaining: usize,
+    ) -> Option<()> {
+        let after = self.new_label();
+        let labels: Vec<usize> = (0..alternatives.len()).map(|_| self.new_label()).collect();
+        if guaranteed_remaining == 0 {
+            self.bounds_check(fail);
+        }
+        self.load_unit();
+        for (label, set) in labels.iter().zip(sets) {
+            for &unit in set {
+                self.load_immediate32(6, unit as u16);
+                self.compare32(5, 6);
+                self.branch_cond(*label, Condition::Eq);
+            }
+        }
+        self.branch(fail);
+        for (index, alternative) in alternatives.iter().enumerate() {
+            self.bind(labels[index]);
+            self.emit_node(
+                alternative,
+                fail,
+                exhausted,
+                stack_exhausted,
+                dot_all,
+                guaranteed_remaining.max(1),
+            )?;
+            self.branch(after);
+        }
+        self.bind(after);
+        Some(())
+    }
+
+    fn emit_char(
+        &mut self,
+        ch: u32,
+        fail: usize,
+        exhausted: usize,
+        bounds_guaranteed: bool,
+    ) -> Option<()> {
         if ch > self.width.max_unit() || (self.ignore_case && ch > 0x7F) {
             return None;
         }
         self.charge(exhausted);
-        self.bounds_check(fail);
+        if !bounds_guaranteed {
+            self.bounds_check(fail);
+        }
         self.load_unit();
         self.load_immediate32(6, ch as u16);
         self.compare32(5, 6);
@@ -1063,9 +1806,17 @@ impl Emitter {
         Some(())
     }
 
-    fn emit_any(&mut self, fail: usize, exhausted: usize, dot_all: bool) -> Option<()> {
+    fn emit_any(
+        &mut self,
+        fail: usize,
+        exhausted: usize,
+        dot_all: bool,
+        bounds_guaranteed: bool,
+    ) -> Option<()> {
         self.charge(exhausted);
-        self.bounds_check(fail);
+        if !bounds_guaranteed {
+            self.bounds_check(fail);
+        }
         self.load_unit();
         if !dot_all {
             let terminators: &[u16] = match self.width {
@@ -1083,7 +1834,13 @@ impl Emitter {
         Some(())
     }
 
-    fn emit_class(&mut self, class: &CharacterClass, fail: usize, exhausted: usize) -> Option<()> {
+    fn emit_class(
+        &mut self,
+        class: &CharacterClass,
+        fail: usize,
+        exhausted: usize,
+        bounds_guaranteed: bool,
+    ) -> Option<()> {
         let ranges = if self.ignore_case {
             expand_ascii_case_ranges(&class.ranges)?
         } else {
@@ -1095,7 +1852,9 @@ impl Emitter {
             }
         }
         self.charge(exhausted);
-        self.bounds_check(fail);
+        if !bounds_guaranteed {
+            self.bounds_check(fail);
+        }
         self.load_unit();
         let matched = self.new_label();
         if ranges.is_empty() {
@@ -1142,6 +1901,7 @@ impl Emitter {
         exhausted: usize,
         stack_exhausted: usize,
         dot_all: bool,
+        guaranteed_remaining: usize,
     ) -> Option<()> {
         if repeat.min > repeat.max {
             return None;
@@ -1157,40 +1917,71 @@ impl Emitter {
                 repeat,
                 captures,
                 fail,
-                exhausted,
-                stack_exhausted,
+                (exhausted, stack_exhausted),
                 dot_all,
+                guaranteed_remaining,
             );
         }
         if repeat.max > MAX_REPEAT_COPIES {
             return None;
         }
+        let body_max = max_width(&repeat.body, MAX_CODE_WORDS).unwrap_or(0);
+        let optional_body = if repeat.min < repeat.max && min_width(&repeat.body) == 0 {
+            Some(non_empty_body(&repeat.body, false)?)
+        } else {
+            None
+        };
+        let optional_body = optional_body.as_ref().unwrap_or(&repeat.body);
         if repeat.min == repeat.max {
-            for _ in 0..repeat.min {
+            for copy in 0..repeat.min {
                 if let Some((first, last)) = captures {
                     self.emit_clear(first, last, exhausted);
                 }
-                self.emit_node(&repeat.body, fail, exhausted, stack_exhausted, dot_all)?;
+                let guarantee = guaranteed_remaining.saturating_sub(copy.saturating_mul(body_max));
+                self.emit_node(
+                    &repeat.body,
+                    fail,
+                    exhausted,
+                    stack_exhausted,
+                    dot_all,
+                    guarantee,
+                )?;
             }
             return Some(());
         }
-        for _ in 0..repeat.min {
+        for copy in 0..repeat.min {
             if let Some((first, last)) = captures {
                 self.emit_clear(first, last, exhausted);
             }
-            self.emit_node(&repeat.body, fail, exhausted, stack_exhausted, dot_all)?;
+            let guarantee = guaranteed_remaining.saturating_sub(copy.saturating_mul(body_max));
+            self.emit_node(
+                &repeat.body,
+                fail,
+                exhausted,
+                stack_exhausted,
+                dot_all,
+                guarantee,
+            )?;
         }
         let after = self.new_label();
         if repeat.greedy {
-            for _ in repeat.min..repeat.max {
+            for copy in repeat.min..repeat.max {
                 self.emit_choice_push(after, exhausted, stack_exhausted);
                 if let Some((first, last)) = captures {
                     self.emit_clear(first, last, exhausted);
                 }
-                self.emit_node(&repeat.body, fail, exhausted, stack_exhausted, dot_all)?;
+                let guarantee = guaranteed_remaining.saturating_sub(copy.saturating_mul(body_max));
+                self.emit_node(
+                    optional_body,
+                    fail,
+                    exhausted,
+                    stack_exhausted,
+                    dot_all,
+                    guarantee,
+                )?;
             }
         } else {
-            for _ in repeat.min..repeat.max {
+            for copy in repeat.min..repeat.max {
                 let body = self.new_label();
                 self.emit_choice_push(body, exhausted, stack_exhausted);
                 self.branch(after);
@@ -1198,7 +1989,15 @@ impl Emitter {
                 if let Some((first, last)) = captures {
                     self.emit_clear(first, last, exhausted);
                 }
-                self.emit_node(&repeat.body, fail, exhausted, stack_exhausted, dot_all)?;
+                let guarantee = guaranteed_remaining.saturating_sub(copy.saturating_mul(body_max));
+                self.emit_node(
+                    optional_body,
+                    fail,
+                    exhausted,
+                    stack_exhausted,
+                    dot_all,
+                    guarantee,
+                )?;
             }
         }
         self.bind(after);
@@ -1210,16 +2009,17 @@ impl Emitter {
         repeat: &RepeatSpec,
         captures: Option<(usize, usize)>,
         fail: usize,
-        exhausted: usize,
-        stack_exhausted: usize,
+        (exhausted, stack_exhausted): (usize, usize),
         dot_all: bool,
+        guaranteed_remaining: usize,
     ) -> Option<()> {
         if repeat.min > MAX_REPEAT_COPIES || captures.is_some() {
             return None;
         }
         let atom = simple_atom(&repeat.body)?;
-        for _ in 0..repeat.min {
-            self.emit_atom(atom, fail, exhausted, dot_all)?;
+        for copy in 0..repeat.min {
+            let guarantee = guaranteed_remaining.saturating_sub(copy);
+            self.emit_atom(atom, fail, exhausted, dot_all, guarantee >= 1)?;
         }
         // Save the position after the mandatory copies. This is the lowest
         // position a greedy repeat may backtrack to.
@@ -1230,7 +2030,7 @@ impl Emitter {
             let scan = self.new_label();
             let scan_done = self.new_label();
             self.bind(scan);
-            self.emit_atom(atom, scan_done, exhausted, dot_all)?;
+            self.emit_atom(atom, scan_done, exhausted, dot_all, false)?;
             self.branch(scan);
             self.bind(scan_done);
             self.emit_repeat_push(handler, 11, exhausted, stack_exhausted);
@@ -1249,7 +2049,7 @@ impl Emitter {
             self.add_imm64(10, 10, self.entry_bytes);
             self.branch(after);
         } else {
-            self.emit_atom(atom, fail, exhausted, dot_all)?;
+            self.emit_atom(atom, fail, exhausted, dot_all, false)?;
             self.store64(2, 10, 8);
             self.add_imm64(10, 10, self.entry_bytes);
             self.branch(after);
@@ -1264,11 +2064,12 @@ impl Emitter {
         fail: usize,
         exhausted: usize,
         dot_all: bool,
+        bounds_guaranteed: bool,
     ) -> Option<()> {
         match atom {
-            SimpleAtom::Char(ch) => self.emit_char(ch, fail, exhausted),
-            SimpleAtom::Any => self.emit_any(fail, exhausted, dot_all),
-            SimpleAtom::Class(class) => self.emit_class(class, fail, exhausted),
+            SimpleAtom::Char(ch) => self.emit_char(ch, fail, exhausted, bounds_guaranteed),
+            SimpleAtom::Any => self.emit_any(fail, exhausted, dot_all, bounds_guaranteed),
+            SimpleAtom::Class(class) => self.emit_class(class, fail, exhausted, bounds_guaranteed),
         }
     }
 
@@ -1737,6 +2538,13 @@ mod tests {
             ("(?=(?:ab){2})abab", ""),
             ("(?<=^a)b", ""),
             ("(?=a)a", "i"),
+            ("(?=a|b)c", ""),
+            ("(?!a|b)c", ""),
+            ("(?<=a|b)c", ""),
+            ("(?<!a|b)c", ""),
+            ("(?=ab|cd)e", ""),
+            ("(?=(a)|(b))c", ""),
+            ("(?=a|b)c", "i"),
         ] {
             assert!(
                 compile_code_flags(pattern, flags, UnitWidth::Utf16).is_some(),
@@ -1744,7 +2552,10 @@ mod tests {
             );
         }
         for pattern in [
-            "(?=a|b)c",
+            "(?=ab|ac)d",
+            "(?=a|bc)d",
+            "(?=^|$)a",
+            "(?=a|)b",
             "(?=a*)b",
             "(?<=a*)b",
             "(?=(?=a)a)a",
@@ -1838,7 +2649,8 @@ mod tests {
     fn refuses_unsupported_patterns() {
         for pattern in [
             "a{17}",
-            "(?=a|b)c",
+            "(?=ab|ac)d",
+            "(?=a|bc)d",
             "(?=a*)b",
             "(?<=a*)b",
             "(?=(?=a)a)a",
@@ -1856,6 +2668,73 @@ mod tests {
         assert!(compile_code("a", UnitWidth::Latin1).is_some());
         assert!(compile_code("é", UnitWidth::Latin1).is_some());
         assert!(compile_code("Ω", UnitWidth::Latin1).is_none());
+    }
+
+    #[test]
+    fn deterministic_alternation_removes_choices() {
+        assert_eq!(
+            compile_code("a|b", UnitWidth::Utf16)
+                .unwrap()
+                .summary()
+                .choices,
+            0
+        );
+        assert_eq!(
+            compile_code("a|b|c", UnitWidth::Utf16)
+                .unwrap()
+                .summary()
+                .choices,
+            0
+        );
+        assert_eq!(
+            compile_code("a|bc", UnitWidth::Utf16)
+                .unwrap()
+                .summary()
+                .choices,
+            0
+        );
+        assert_eq!(
+            compile_code("[a-c]|xy", UnitWidth::Utf16)
+                .unwrap()
+                .summary()
+                .choices,
+            0
+        );
+        assert_eq!(
+            compile_code("(a)|(b)", UnitWidth::Utf16)
+                .unwrap()
+                .summary()
+                .choices,
+            0
+        );
+        assert_eq!(
+            compile_code("(?=a)a|b", UnitWidth::Utf16)
+                .unwrap()
+                .summary()
+                .choices,
+            0
+        );
+        assert_eq!(
+            compile_code("ab|ac", UnitWidth::Utf16)
+                .unwrap()
+                .summary()
+                .choices,
+            0
+        );
+        assert_eq!(
+            compile_code("a|a", UnitWidth::Utf16)
+                .unwrap()
+                .summary()
+                .choices,
+            1
+        );
+        assert_eq!(
+            compile_code("a|", UnitWidth::Utf16)
+                .unwrap()
+                .summary()
+                .choices,
+            1
+        );
     }
 
     #[test]
@@ -1962,6 +2841,11 @@ mod tests {
             ("(?<!a)b", "", UnitWidth::Utf16),
             ("(?=(a))a", "", UnitWidth::Utf16),
             ("(?<=(a))b", "", UnitWidth::Utf16),
+            ("(?=a|b)c", "", UnitWidth::Utf16),
+            ("(?<=a|b)c", "", UnitWidth::Utf16),
+            ("(?=(a)|(b))c", "", UnitWidth::Utf16),
+            ("cat|car|can", "", UnitWidth::Utf16),
+            ("cat|car|can", "", UnitWidth::Latin1),
             ("\\babc\\b", "", UnitWidth::Utf16),
             ("abc", "i", UnitWidth::Utf16),
             ("[a-c]+", "i", UnitWidth::Utf16),

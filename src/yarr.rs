@@ -6735,6 +6735,12 @@ mod tests {
             ("(a)?\\1", &["", "a", "aa"]),
             ("(a*)\\1", &["", "a", "aa", "aaaa"]),
             ("(?<x>a)\\k<x>", &["aa", "a", "ab"]),
+            ("(?:a|b|c)d", &["ad", "bd", "cd", "dd", ""]),
+            ("(?:[a-c]|x|y)z", &["az", "bz", "cz", "xz", "yz", "wz"]),
+            ("(?:foo|bar|baz)", &["foo", "bar", "baz", "qux", ""]),
+            ("(?:cat|dog)(?:s)?", &["cat", "cats", "dog", "dogs", "dodo"]),
+            ("(a)|(b)", &["a", "b", "c"]),
+            ("(?=a)a|b", &["a", "b", "c"]),
             ("(?:a?){2}b", &["b", "ab", "aab", "aaab"]),
             ("(?:){2}a", &["a"]),
             ("(?:a*){2}b", &["b", "ab", "aaab", "aaaab"]),
@@ -6770,8 +6776,13 @@ mod tests {
             ("😀", "u", &["😀", "a"][..]),
             ("(?=😀)😀", "u", &["😀", "a"][..]),
             ("a{17}", "", &["aaaaaaaaaaaaaaaaa", "a"][..]),
-            ("(?=a|b)c", "", &["ac", "bc", "c"][..]),
+            ("(?=ab|ac)d", "", &["abd", "acd", "ad"][..]),
+            ("(?=a|bc)d", "", &["ad", "bcd", "d"][..]),
+            ("(?=^|$)a", "", &["a", ""][..]),
+            ("(?=a|)b", "", &["b", "ab"][..]),
             ("(?=a*)b", "", &["b", "ab"][..]),
+            ("((a)?)?b", "", &["b", "ab"][..]),
+            ("(?:(a*)(b*))?c", "", &["c", "abc", "ac"][..]),
             ("(?<=a*)b", "", &["ab", "b"][..]),
             ("(?=(?=a)a)a", "", &["a", "b"][..]),
             ("(?=(a)\\1)b", "", &["aab", "b"][..]),
@@ -6924,7 +6935,20 @@ mod tests {
             ("(?=(?:ab){2})abab", "", &["abab", "ab", "xabab"]),
             ("(?<=^a)b", "", &["ab", "xab"]),
             ("(?=\\babc)abc", "", &["abc", "xabc"]),
-            ("(?=a)a", "i", &["a", "A"]),
+            ("(?=a|b)[ab]", "", &["a", "b", "c", ""]),
+            ("cat|car|can", "", &["cat", "car", "can", "cab", "ca", ""]),
+            ("Ω|Ψ|Φ", "", &["Ω", "Ψ", "Φ", "α", ""]),
+            ("(?:cat|car|can)", "", &["cat", "car", "can", "cab"]),
+            ("a|ab", "", &["a", "ab", "b"]),
+            ("ab|a", "", &["a", "ab", "b"]),
+            ("(?!a|b)c", "", &["cc", "ac", "bc"]),
+            ("(?<=a|b)c", "", &["ac", "bc", "cc"]),
+            ("(?<!a|b)c", "", &["cc", "ac", "bc"]),
+            ("(?=ab|cd)..", "", &["ab", "cd", "ad"]),
+            ("(?<=ab|cd)e", "", &["abe", "cde", "ace"]),
+            ("(?=(a)|(b))[ab]", "", &["a", "b", "c"]),
+            ("(?!(a)|(b))c", "", &["cc", "ac", "bc"]),
+            ("(?=a|b)[ab]", "i", &["A", "b", "c"]),
         ];
         for (pattern, flags, inputs) in cases {
             let mut codegen = regex(pattern, flags);
@@ -6966,6 +6990,76 @@ mod tests {
         assert!(matched.is_some());
         assert_eq!(assertion.codegen_stats().work, 4);
         assert_eq!(steps, 5);
+    }
+
+    #[test]
+    fn codegen_nested_optional_captures() {
+        let cases: &[(&str, &[&str])] = &[
+            ("(a)?b", &["b", "ab", "aab", "a", ""]),
+            ("((a)?b)?c", &["c", "bc", "abc", "ab", "ac", ""]),
+            ("(a)?(b)?c", &["c", "ac", "bc", "abc", "ab"]),
+            ("(?:(a)?(b)?)?c", &["c", "ac", "bc", "abc", "b"]),
+            ("((a)|(b))?c", &["c", "ac", "bc", "cc"]),
+            ("(?:(a)?){2}b", &["b", "ab", "aab", "aaab"]),
+            ("(a{0,2})?b", &["b", "ab", "aab", "aaab"]),
+            ("(a*)?b", &["b", "ab", "aab", "aaab"]),
+            ("(a?)?b", &["b", "ab", "aab"]),
+            ("(a{0,3})?b", &["b", "ab", "aab", "aaab"]),
+            ("(?:a{0,2})?b", &["b", "ab", "aab"]),
+            ("(a|)?b", &["b", "ab", "a"]),
+            ("(a*|b)?c", &["c", "ac", "bc", "aac"]),
+            ("((a*))?b", &["b", "ab", "aab"]),
+            ("(a{0,2}){0,2}b", &["b", "ab", "aab", "aaaab"]),
+            ("(?:(a)?b){0,2}c", &["c", "bc", "abc", "abbc", "ababc"]),
+            ("(?:(a)(b))?c", &["c", "abc", "ac", "bc"]),
+            ("((a)?(b)?)c", &["c", "ac", "bc", "abc"]),
+            ("(?:(a)?b){2}c", &["c", "bc", "abbc", "ababc"]),
+        ];
+        for (pattern, inputs) in cases {
+            let mut codegen = regex(pattern, "");
+            codegen.set_codegen_enabled(true);
+            assert!(codegen.codegen_ready(), "{pattern}");
+            let mut reference = regex(pattern, "");
+            reference.set_bytecode_enabled(true);
+            for input in *inputs {
+                let units = utf16(input);
+                for start in 0..=units.len() {
+                    assert_eq!(
+                        codegen.exec_from(&units, start),
+                        reference.exec_from(&units, start),
+                        "{pattern} input {input:?} start {start}"
+                    );
+                }
+            }
+        }
+
+        for flags in ["g", "y"] {
+            let mut codegen = regex("((a)?b)?c", flags);
+            codegen.set_codegen_enabled(true);
+            let mut reference = regex("((a)?b)?c", flags);
+            reference.set_bytecode_enabled(true);
+            let input = utf16("xabcbc");
+            for last_index in 0..=input.len() + 1 {
+                assert_eq!(
+                    codegen.exec(&input, last_index),
+                    reference.exec(&input, last_index),
+                    "{flags} lastIndex {last_index}"
+                );
+            }
+        }
+
+        let mut codegen = regex("((a)?b)?c", "g");
+        codegen.set_codegen_enabled(true);
+        assert!(codegen.codegen_latin1_ready());
+        let text = b"xabcbc";
+        let units = utf16("xabcbc");
+        for last_index in 0..=text.len() + 1 {
+            assert_eq!(
+                codegen.exec_latin1(text, last_index),
+                codegen.exec(&units, last_index),
+                "latin1 lastIndex {last_index}"
+            );
+        }
     }
 
     #[test]
@@ -7058,6 +7152,83 @@ mod tests {
     }
 
     #[test]
+    fn codegen_adversarial_caps() {
+        // Static stack cap: too many simultaneous choices are refused.
+        let pattern = "(?:a?)".repeat(65);
+        let mut too_deep = Regex::new(&pattern, "").unwrap();
+        too_deep.set_codegen_enabled(true);
+        assert!(!too_deep.codegen_ready());
+
+        // Runtime stack cap: the same plan fits when the limit allows it.
+        let mut nested = regex("(?:a?){16}", "");
+        nested.set_codegen_enabled(true);
+        assert!(nested.codegen_ready());
+        let summary = nested.codegen_summary().expect("summary");
+        let entry_bytes = summary.entry_bytes as usize;
+        assert!(summary.max_stack_entries <= 64);
+        assert!(summary.max_stack_entries >= 2);
+        nested.set_limits(Limits {
+            max_steps: 1_000,
+            max_stack_depth: 0,
+        });
+        assert_eq!(nested.exec_str("a", 0), Err(MatchError::StackLimit));
+        assert_eq!(nested.codegen_stats().stack_exhausted, 1);
+        nested.set_limits(Limits {
+            max_steps: 1_000,
+            max_stack_depth: 16,
+        });
+        assert_eq!(span(&nested.exec_str("a", 0).unwrap()), Some((0, 1)));
+        assert!(nested.codegen_stats().max_stack_bytes > 0);
+        assert!(
+            nested.codegen_stats().max_stack_bytes
+                <= (summary.max_stack_entries * entry_bytes) as u64
+        );
+
+        // Work cap: a tiny budget stops the generated scan explicitly.
+        let mut work = regex("a*", "");
+        work.set_codegen_enabled(true);
+        work.set_limits(Limits {
+            max_steps: 2,
+            max_stack_depth: 64,
+        });
+        assert_eq!(work.exec_str("aaaa", 0), Err(MatchError::StepLimit));
+        assert!(work.codegen_stats().exhausted >= 1);
+
+        // Code-size cap: an oversized literal is refused and falls back.
+        let long = "a".repeat(1_500);
+        let mut large = Regex::new(&long, "").unwrap();
+        large.set_codegen_enabled(true);
+        assert!(!large.codegen_ready());
+        let input = utf16(&long);
+        assert!(large.exec_from(&input, 0).unwrap().is_some());
+    }
+
+    #[test]
+    fn codegen_counters_are_shared_across_threads() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Regex>();
+        assert_send_sync::<CodegenStats>();
+
+        let mut pattern = regex("a|b", "g");
+        pattern.set_codegen_enabled(true);
+        pattern.reset_codegen_stats();
+        let input = utf16("ab");
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    for _ in 0..4 {
+                        assert!(pattern.exec_from(&input, 0).unwrap().is_some());
+                    }
+                });
+            }
+        });
+        let stats = pattern.codegen_stats();
+        assert_eq!(stats.searches, 8);
+        assert_eq!(stats.matches, 8);
+        assert!(stats.work > 0);
+    }
+
+    #[test]
     fn codegen_backtracking_respects_stack_and_work() {
         let mut pattern = regex("a{0,3}ab", "");
         pattern.set_codegen_enabled(true);
@@ -7075,25 +7246,27 @@ mod tests {
         assert_eq!(span(&pattern.exec_str("aaab", 0).unwrap()), Some((0, 4)));
         assert!(pattern.codegen_stats().max_stack_bytes > 0);
 
-        let mut alternatives = regex("a|b", "");
+        // `ab|a` is prefix-overlapping, so it still pushes a choice and
+        // performs a backward transfer.
+        let mut alternatives = regex("ab|a", "");
         alternatives.set_codegen_enabled(true);
         alternatives.reset_codegen_stats();
-        let (_, steps) = alternatives.steps_for(&utf16("b"), 0).unwrap();
-        assert_eq!(alternatives.codegen_stats().work, 4);
-        assert_eq!(steps, 5);
+        let (_, steps) = alternatives.steps_for(&utf16("ac"), 0).unwrap();
+        assert_eq!(alternatives.codegen_stats().work, 5);
+        assert_eq!(steps, 6);
 
-        let mut capture = regex("(a|b)c", "");
+        let mut capture = regex("(ab|a)b", "");
         capture.set_codegen_enabled(true);
         capture.set_limits(Limits {
             max_steps: 100,
             max_stack_depth: 0,
         });
-        assert_eq!(capture.exec_str("bc", 0), Err(MatchError::StackLimit));
+        assert_eq!(capture.exec_str("ab", 0), Err(MatchError::StackLimit));
         capture.set_limits(Limits {
             max_steps: 100,
             max_stack_depth: 4,
         });
-        let matched = capture.exec_str("bc", 0).unwrap().expect("capture");
+        let matched = capture.exec_str("ab", 0).unwrap().expect("capture");
         assert_eq!(matched.captures, vec![Some((0, 2)), Some((0, 1))]);
     }
 
@@ -7119,6 +7292,15 @@ mod tests {
             ("(?!a)b", "g"),
             ("(?<!a)b", "g"),
             ("(?=(a))a", "g"),
+            ("(?=a|b)[ab]", "g"),
+            ("(?<=a|b)c", "g"),
+            ("(?=(a)|(b))[ab]", "g"),
+            ("(?:a|b)c", "g"),
+            ("(?:a|b|c)", "ig"),
+            ("cat|car|can", "g"),
+            ("a|ab", "g"),
+            ("ab|a", "g"),
+            ("(?:[a-c]|x)y", "g"),
             ("^abc", "gm"),
             ("abc$", "gm"),
             ("^abc$", "g"),
@@ -7235,8 +7417,8 @@ mod tests {
             vec![Some((0, 4)), Some((0, 2))]
         );
         let stats = backtracking.codegen_stats();
-        assert_eq!(steps, 13);
-        assert_eq!(stats.work, 13);
+        assert_eq!(steps, 12);
+        assert_eq!(stats.work, 12);
         assert_eq!(stats.max_stack_bytes, 96);
         assert_eq!(
             backtracking
@@ -7278,6 +7460,134 @@ mod tests {
             star_suffix.codegen_stats().work,
             prefilter.skipped,
             prefilter.candidates
+        );
+    }
+
+    #[test]
+    fn codegen_dispatch_negative_cases() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("(?:a|b)c", "i", &["AC", "Bc", "aC", "cc", ""]),
+            ("(?:^a|^b)c", "m", &["ac", "b\nbc", "xac"]),
+            ("(?:a|b).", "s", &["a\n", "b\r", "c\n"]),
+            ("(?:a|b)$", "m", &["a\nb", "ab", "b"]),
+            ("(?:a|b)?", "", &["", "a", "b", "c"]),
+            ("(?:a|b)?c", "", &["", "c", "ac", "bc", "cc"]),
+            ("(?:(?:a|b)|(?:c|d))e", "", &["ae", "be", "ce", "de", "ee"]),
+        ];
+        for (pattern, flags, inputs) in cases {
+            let mut codegen = regex(pattern, flags);
+            codegen.set_codegen_enabled(true);
+            assert!(codegen.codegen_ready(), "{pattern} {flags}");
+            let mut reference = regex(pattern, flags);
+            reference.set_bytecode_enabled(true);
+            for input in *inputs {
+                let units = utf16(input);
+                for start in 0..=units.len() {
+                    assert_eq!(
+                        codegen.exec_from(&units, start),
+                        reference.exec_from(&units, start),
+                        "{pattern} {flags} input {input:?} start {start}"
+                    );
+                }
+            }
+        }
+
+        // A surrogate pair is two units, so dispatch must not skip it.
+        let input = [0x0061u16, 0xD83D, 0xDE00, 0x0062];
+        let mut codegen = regex("(?:a|b).", "");
+        codegen.set_codegen_enabled(true);
+        let mut reference = regex("(?:a|b).", "");
+        reference.set_bytecode_enabled(true);
+        for start in 0..=input.len() {
+            assert_eq!(
+                codegen.exec_from(&input, start),
+                reference.exec_from(&input, start),
+                "surrogate start {start}"
+            );
+        }
+    }
+
+    #[test]
+    fn codegen_dispatch_cache_reuse() {
+        let mut pattern = regex("(?:a|b|c)d", "g");
+        pattern.set_codegen_enabled(true);
+        pattern.reset_codegen_stats();
+        let units = utf16("ad bd cd dd");
+        for _ in 0..3 {
+            assert_eq!(span(&pattern.exec_from(&units, 0).unwrap()), Some((0, 2)));
+            assert_eq!(span(&pattern.exec_from(&units, 3).unwrap()), Some((3, 5)));
+            assert_eq!(span(&pattern.exec_from(&units, 6).unwrap()), Some((6, 8)));
+            assert_eq!(pattern.exec_from(&units, 9).unwrap(), None);
+        }
+        let stats = pattern.codegen_stats();
+        assert_eq!(stats.searches, 12);
+        assert_eq!(stats.matches, 9);
+        assert!(stats.work > 0);
+        assert_eq!(stats.fallbacks, 0);
+    }
+
+    #[test]
+    fn codegen_literal_trie_measurements() {
+        let inputs = ["cat", "car", "can", "cab", "ca", "dog"];
+        let mut codegen = regex("cat|car|can", "");
+        codegen.set_codegen_enabled(true);
+        assert!(codegen.codegen_ready());
+        assert_eq!(codegen.codegen_summary().expect("summary").choices, 0);
+        let mut reference = regex("cat|car|can", "");
+        reference.set_bytecode_enabled(true);
+        let mut codegen_total = 0;
+        let mut bytecode_total = 0;
+        for input in inputs {
+            let units = utf16(input);
+            let (codegen_match, codegen_steps) = codegen.steps_for(&units, 0).expect("codegen");
+            let (bytecode_match, bytecode_steps) =
+                reference.steps_for(&units, 0).expect("bytecode");
+            assert_eq!(span(&codegen_match), span(&bytecode_match));
+            codegen_total += codegen_steps;
+            bytecode_total += bytecode_steps;
+        }
+        println!("codegen literal trie: steps codegen={codegen_total} bytecode={bytecode_total}");
+        assert!(codegen_total < bytecode_total);
+    }
+
+    #[test]
+    fn codegen_dispatch_measurements() {
+        let matrix: &[(&str, &[&str])] = &[
+            ("(?:a|b|c)d", &["ad", "bd", "cd", "dd"]),
+            ("(?:[a-c]|x|y)z", &["az", "bz", "cz", "xz", "yz", "wz"]),
+            ("(?:foo|bar|baz)", &["foo", "bar", "baz", "qux"]),
+            ("(?:cat|dog)(?:s)?", &["cat", "cats", "dog", "dogs", "dodo"]),
+        ];
+        let mut codegen_total = 0;
+        let mut bytecode_total = 0;
+        for (pattern, inputs) in matrix {
+            let mut codegen = regex(pattern, "");
+            codegen.set_codegen_enabled(true);
+            assert!(codegen.codegen_ready(), "{pattern}");
+            let mut reference = regex(pattern, "");
+            reference.set_bytecode_enabled(true);
+            for input in *inputs {
+                let units = utf16(input);
+                let (codegen_match, codegen_steps) =
+                    codegen.steps_for(&units, 0).expect("codegen search");
+                let (bytecode_match, bytecode_steps) =
+                    reference.steps_for(&units, 0).expect("bytecode search");
+                assert_eq!(span(&codegen_match), span(&bytecode_match));
+                assert_eq!(
+                    codegen_match.map(|matched| matched.captures),
+                    bytecode_match.map(|matched| matched.captures),
+                    "{pattern} {input}"
+                );
+                codegen_total += codegen_steps;
+                bytecode_total += bytecode_steps;
+            }
+        }
+        println!(
+            "codegen dispatch matrix: steps codegen={codegen_total} bytecode={bytecode_total}"
+        );
+        assert!(
+            codegen_total < bytecode_total,
+            "codegen {codegen_total} bytecode {bytecode_total}"
         );
     }
 

@@ -1012,6 +1012,108 @@ mod tests {
     }
 
     #[test]
+    fn literal_trie_executes() {
+        for input in ["cat", "car", "can"] {
+            assert_eq!(
+                utf16("cat|car|can", &units(input), 0, 100).outcome,
+                Outcome::Match(3),
+                "{input}"
+            );
+        }
+        for input in ["cab", "ca", "dog", ""] {
+            assert_eq!(
+                utf16("cat|car|can", &units(input), 0, 100).outcome,
+                Outcome::NoMatch,
+                "{input}"
+            );
+        }
+        assert_eq!(
+            utf16("cat|car|can", &units("catx"), 0, 100).outcome,
+            Outcome::Match(3)
+        );
+        assert_eq!(
+            utf16("(?:cat|car|can)", &units("car"), 0, 100).outcome,
+            Outcome::Match(3)
+        );
+        // Prefix literals keep alternative order and use the choice path.
+        assert_eq!(
+            utf16("a|ab", &units("ab"), 0, 100).outcome,
+            Outcome::Match(1)
+        );
+        assert_eq!(
+            utf16("ab|a", &units("ab"), 0, 100).outcome,
+            Outcome::Match(2)
+        );
+    }
+
+    #[test]
+    fn deterministic_alternation_executes() {
+        assert_eq!(utf16("a|b", &units("b"), 0, 100).outcome, Outcome::Match(1));
+        assert_eq!(
+            utf16("a|bc", &units("bc"), 0, 100).outcome,
+            Outcome::Match(2)
+        );
+        assert_eq!(
+            utf16("[a-c]|xy", &units("b"), 0, 100).outcome,
+            Outcome::Match(1)
+        );
+        assert_eq!(
+            utf16("[a-c]|xy", &units("xy"), 0, 100).outcome,
+            Outcome::Match(2)
+        );
+        assert_eq!(
+            utf16("[a-c]|xy", &units("y"), 0, 100).outcome,
+            Outcome::NoMatch
+        );
+        let result = utf16("(a)|(b)", &units("b"), 0, 100);
+        assert_eq!(result.outcome, Outcome::Match(1));
+        assert_eq!(result.captures, vec![Some((0, 1)), None, Some((0, 1))]);
+        assert_eq!(
+            utf16("ab|ac", &units("ac"), 0, 100).outcome,
+            Outcome::Match(2)
+        );
+        assert_eq!(utf16("a|", &[], 0, 100).outcome, Outcome::Match(0));
+        assert_eq!(utf16("a|a", &units("a"), 0, 100).outcome, Outcome::Match(1));
+        assert_eq!(
+            utf16("(?=a)a|b", &units("a"), 0, 100).outcome,
+            Outcome::Match(1)
+        );
+    }
+
+    #[test]
+    fn optional_empty_body_captures() {
+        let result = utf16("(a{0,2})?b", &units("b"), 0, 100);
+        assert_eq!(result.outcome, Outcome::Match(1));
+        assert_eq!(result.captures, vec![Some((0, 1)), None]);
+
+        let result = utf16("(a*)?b", &units("b"), 0, 100);
+        assert_eq!(result.outcome, Outcome::Match(1));
+        assert_eq!(result.captures, vec![Some((0, 1)), None]);
+
+        let result = utf16("(a?)?b", &units("b"), 0, 100);
+        assert_eq!(result.outcome, Outcome::Match(1));
+        assert_eq!(result.captures, vec![Some((0, 1)), None]);
+
+        let result = utf16("(a|)?b", &units("b"), 0, 100);
+        assert_eq!(result.outcome, Outcome::Match(1));
+        assert_eq!(result.captures, vec![Some((0, 1)), None]);
+
+        let result = utf16("(a{0,2})?b", &units("aab"), 0, 100);
+        assert_eq!(result.outcome, Outcome::Match(3));
+        assert_eq!(result.captures, vec![Some((0, 3)), Some((0, 2))]);
+
+        let result = utf16("(a*)?b", &units("aaab"), 0, 100);
+        assert_eq!(result.outcome, Outcome::Match(4));
+        assert_eq!(result.captures, vec![Some((0, 4)), Some((0, 3))]);
+
+        // The inner empty capture is observable, so an optional body that
+        // cannot consume must be skipped.
+        let result = utf16("(a{0,2}){0,2}b", &units("b"), 0, 100);
+        assert_eq!(result.outcome, Outcome::Match(1));
+        assert_eq!(result.captures, vec![Some((0, 1)), None]);
+    }
+
+    #[test]
     fn fixed_width_assertions_execute() {
         assert_eq!(
             utf16("(?=a)a", &units("a"), 0, 100).outcome,
@@ -1077,6 +1179,41 @@ mod tests {
             utf16("(?!)a", &units("a"), 0, 100).outcome,
             Outcome::NoMatch
         );
+    }
+
+    #[test]
+    fn assertion_alternatives_execute() {
+        for (pattern, input, start, expected) in [
+            ("(?=a|b)[ab]", "a", 0, Outcome::Match(1)),
+            ("(?=a|b)[ab]", "b", 0, Outcome::Match(1)),
+            ("(?=a|b)[ab]", "c", 0, Outcome::NoMatch),
+            ("(?!a|b)c", "cc", 0, Outcome::Match(1)),
+            ("(?!a|b)c", "ac", 0, Outcome::NoMatch),
+            ("(?<=a|b)c", "ac", 1, Outcome::Match(2)),
+            ("(?<=a|b)c", "bc", 1, Outcome::Match(2)),
+            ("(?<=a|b)c", "cc", 1, Outcome::NoMatch),
+            ("(?<!a|b)c", "cc", 1, Outcome::Match(2)),
+            ("(?<!a|b)c", "ac", 1, Outcome::NoMatch),
+            ("(?=ab|cd)ab", "ab", 0, Outcome::Match(2)),
+            ("(?=ab|cd)cd", "cd", 0, Outcome::Match(2)),
+            ("(?<=ab|cd)e", "abe", 2, Outcome::Match(3)),
+            ("(?<=ab|cd)e", "cde", 2, Outcome::Match(3)),
+        ] {
+            let result = utf16(pattern, &units(input), start, 100);
+            assert_eq!(result.outcome, expected, "{pattern} {input} {start}");
+        }
+
+        let result = utf16("(?=(a)|(b))[ab]", &units("b"), 0, 100);
+        assert_eq!(result.outcome, Outcome::Match(1));
+        assert_eq!(result.captures, vec![Some((0, 1)), None, Some((0, 1))]);
+
+        let result = utf16("(?!(a)|(b))c", &units("cc"), 0, 100);
+        assert_eq!(result.outcome, Outcome::Match(1));
+        assert_eq!(result.captures, vec![Some((0, 1)), None, None]);
+
+        let result = utf16("(?=(a)|(b))[ab]", &units("c"), 0, 100);
+        assert_eq!(result.outcome, Outcome::NoMatch);
+        assert!(result.captures.iter().all(Option::is_none));
     }
 
     #[test]
@@ -1415,16 +1552,22 @@ mod tests {
 
     #[test]
     fn work_budget_covers_backward_transfers() {
-        let input = units("b");
-        assert_eq!(utf16("a|b", &input, 0, 1).outcome, Outcome::Exhausted);
-        assert_eq!(utf16("a|b", &input, 0, 2).outcome, Outcome::Exhausted);
-        assert_eq!(utf16("a|b", &input, 0, 3).outcome, Outcome::Exhausted);
-        assert_eq!(utf16("a|b", &input, 0, 4).outcome, Outcome::Match(1));
+        // `ab|a` is prefix-overlapping, so the literal trie declines it and
+        // the first alternative must backtrack to the second.
+        let input = units("ac");
+        for budget in 1..=4 {
+            assert_eq!(
+                utf16("ab|a", &input, 0, budget).outcome,
+                Outcome::Exhausted,
+                "budget {budget}"
+            );
+        }
+        assert_eq!(utf16("ab|a", &input, 0, 5).outcome, Outcome::Match(1));
     }
 
     #[test]
     fn bounded_stack_is_enforced() {
-        let bytes = code("a|b", UnitWidth::Utf16);
+        let bytes = code("ab|a", UnitWidth::Utf16);
         let result = execute_with_options(
             &bytes,
             Options {
@@ -1432,7 +1575,7 @@ mod tests {
                 group_count: 0,
                 stack_capacity: 0,
             },
-            Subject::Utf16(&units("b")),
+            Subject::Utf16(&units("ac")),
             0,
             100,
         )
@@ -1447,7 +1590,7 @@ mod tests {
                 group_count: 0,
                 stack_capacity: 24,
             },
-            Subject::Utf16(&units("b")),
+            Subject::Utf16(&units("ac")),
             0,
             100,
         )
