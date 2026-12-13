@@ -7,6 +7,7 @@ use jsc_rs::{
 use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
+    ("eval('var Math=1');print(Math,globalThis.Math)", "1 1"),
     ("function probe(s){try{eval(s)}catch(e){print(e.name)}}
       probe('with(1)#a');probe('with( ){}');probe('with(1)');",
      "SyntaxError\nSyntaxError\nSyntaxError"),
@@ -221,7 +222,6 @@ fn dynamic_execution_limits() {
             "class C { #v=3; f(){return eval('this.#v')} } new C().f()",
             "eval syntax",
         ),
-        ("eval('var Math=1')", "eval replacing a host global"),
         (
             "Function(['return 2'])",
             "Function intrinsic object conversion",
