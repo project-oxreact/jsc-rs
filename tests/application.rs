@@ -95,3 +95,24 @@ fn event_handlers_see_typed_constructors_without_shell_services() {
         "false,255,undefined,undefined,undefined"
     );
 }
+
+#[test]
+fn host_controls_the_fifo_between_events() {
+    let mut log = String::new();
+    let mut app = Context::with_checkpoints(&[("send", 1)], &[], |i, args| {
+        assert_eq!(i, 0);
+        log.push_str(&args[0].to_string());
+        Ok(Primitive::Undefined)
+    })
+    .unwrap();
+    let cb=app.evaluate(&units("Promise.resolve().then(()=>send('a')); queueMicrotask(()=>{send('b');throw 42}); try{queueMicrotask()} catch(e){if(!(e instanceof TypeError))throw e;send('s')} (()=>queueMicrotask(()=>send('c')))"), 20000).unwrap();
+    app.call(&cb, &[], 5000).unwrap();
+    assert_eq!(app.pending_microtasks(), 3);
+    assert_eq!(app.checkpoint(1, 5000).unwrap(), 1);
+    assert!(app.remaining_instructions() < 5000);
+    assert!(matches!(app.checkpoint(4,5000),Err(Error::Thrown(h)) if h.value().to_string()=="42"));
+    assert_eq!(app.checkpoint(4, 5000).unwrap(), 1);
+    assert_eq!(app.pending_microtasks(), 0);
+    drop(app);
+    assert_eq!(log, "sabc");
+}

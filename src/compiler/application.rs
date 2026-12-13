@@ -65,6 +65,7 @@ pub struct Context<H> {
     session: Persistent,
     host: H,
     first_host: u32,
+    manual: bool,
 }
 
 impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H> {
@@ -72,7 +73,29 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
     /// receives the index in this list and the actual arguments. Returning
     /// Err throws the supplied primitive at the call site in JavaScript.
     pub fn new(globals: &[(&str, u32)], kernels: &[NumericKernel], host: H) -> Result<Self, Error> {
+        Self::create(globals, kernels, host, false)
+    }
+
+    /// Let the host choose each microtask checkpoint, including the one
+    /// after startup. Installs queueMicrotask on the same FIFO as promises.
+    pub fn with_checkpoints(
+        globals: &[(&str, u32)],
+        kernels: &[NumericKernel],
+        host: H,
+    ) -> Result<Self, Error> {
+        Self::create(globals, kernels, host, true)
+    }
+
+    fn create(
+        globals: &[(&str, u32)],
+        kernels: &[NumericKernel],
+        host: H,
+        manual: bool,
+    ) -> Result<Self, Error> {
         let mut names = std::collections::HashSet::new();
+        if manual {
+            names.insert("queueMicrotask");
+        }
         for name in globals
             .iter()
             .map(|g| g.0)
@@ -82,13 +105,20 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
                 return Err(Error::DuplicateName);
             }
         }
-        let session = Persistent::new().ok_or(interpreter::Error::Heap)?;
+        let mut session = Persistent::new().ok_or(interpreter::Error::Heap)?;
+        if manual {
+            session.set_manual_microtasks(true)?;
+            let name: Vec<_> = "queueMicrotask".encode_utf16().collect();
+            let function = session.embedded_function(u32::MAX, &name, 1., false)?;
+            session.define_global_builtin(&name, &function)?;
+        }
         session.inner.install_kernels(kernels)?;
         let first_host = u32::try_from(kernels.len()).map_err(|_| interpreter::Error::Heap)?;
         for (index, &(name, length)) in globals.iter().enumerate() {
             let id = u32::try_from(index)
                 .ok()
                 .and_then(|i| first_host.checked_add(i))
+                .filter(|&id| id != u32::MAX)
                 .ok_or(interpreter::Error::Heap)?;
             let name: Vec<_> = name.encode_utf16().collect();
             let function = session.embedded_function(id, &name, length.into(), false)?;
@@ -99,7 +129,25 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
             session,
             host,
             first_host,
+            manual,
         })
+    }
+
+    /// Admit at most max_jobs from the FIFO, subject to a shared instruction
+    /// budget. On a thrown callback the host may drain the remaining jobs later.
+    pub fn checkpoint(&mut self, max_jobs: usize, budget: usize) -> Result<usize, Error> {
+        self.check_ready()?;
+        let step = self.session.microtask_checkpoint(max_jobs, budget)?;
+        self.finish(step)?;
+        Ok(self.session.checkpoint_jobs())
+    }
+
+    pub fn pending_microtasks(&self) -> usize {
+        self.session.pending_microtasks()
+    }
+
+    pub fn remaining_instructions(&self) -> usize {
+        self.session.remaining_instructions()
     }
 
     pub fn stats(&self) -> DirectStats {
@@ -150,6 +198,20 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
             match step {
                 Step::Done(Outcome::Value(value)) => return Ok(root(value)),
                 Step::Done(Outcome::Thrown(value)) => return Err(Error::Thrown(root(value))),
+                Step::Host(call) if self.manual && call.id == u32::MAX => {
+                    let undefined = RuntimeValue::from(ValueBits::UNDEFINED);
+                    let callback = call
+                        .args
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| undefined.clone());
+                    let answer = match self.session.enqueue_microtask(callback) {
+                        Ok(()) => Ok(undefined),
+                        Err(interpreter::Error::Thrown { value, .. }) => Err(value),
+                        Err(error) => return Err(error.into()),
+                    };
+                    step = self.session.resume(answer)?;
+                }
                 Step::Host(call) => {
                     let index = call
                         .id

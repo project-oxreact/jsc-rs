@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Persistent embeddings choose the boundary between script and jobs.
+use super::Word;
+use super::{
+    Persistent, PersistentOutcome as Outcome, PersistentStep as Step, RuntimeValue,
+    interpreter::Error,
+};
+
+const BUDGET: usize = 100_000;
+fn units(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+fn session() -> Persistent {
+    let mut s = Persistent::new().unwrap();
+    s.set_manual_microtasks(true).unwrap();
+    s
+}
+fn eval(s: &mut Persistent, src: &str) -> RuntimeValue {
+    match s.evaluate(&units(src), BUDGET).unwrap() {
+        Outcome::Value(v) => v,
+        other => panic!("{other:?}"),
+    }
+}
+fn log(s: &mut Persistent) -> String {
+    let RuntimeValue::String(v) = eval(s, "log") else {
+        panic!()
+    };
+    String::from_utf16_lossy(&v)
+}
+fn drain(s: &mut Persistent, jobs: usize) -> usize {
+    match s.microtask_checkpoint(jobs, BUDGET).unwrap() {
+        Step::Done(Outcome::Value(value)) => assert!(value.as_scalar().unwrap().is_undefined()),
+        other => panic!("{other:?}"),
+    }
+    s.checkpoint_jobs()
+}
+#[test]
+fn manual_scripts_calls_and_throws_share_one_fifo() {
+    let mut s = session();
+    let f = eval(
+        &mut s,
+        "var log='';Promise.resolve().then(()=>{log+='a';Promise.resolve().then(()=>log+='c')});(function(){log+='s';Promise.resolve().then(()=>log+='b')})",
+    );
+    assert!(matches!(
+        s.call(f, Word::UNDEFINED.into(), &[], BUDGET),
+        Ok(Step::Done(Outcome::Value(_)))
+    ));
+    assert!(matches!(
+        s.evaluate(
+            &units("Promise.resolve().then(()=>log+='!');throw 42"),
+            BUDGET
+        ),
+        Ok(Outcome::Thrown(_))
+    ));
+    assert_eq!(log(&mut s), "s");
+    assert_eq!(s.pending_microtasks(), 3);
+    assert_eq!(drain(&mut s, 0), 0);
+    assert_eq!(s.remaining_instructions(), BUDGET);
+    assert_eq!(drain(&mut s, 2), 2);
+    assert_eq!(s.pending_microtasks(), 2);
+    assert_eq!(log(&mut s), "sab");
+    assert_eq!(drain(&mut s, 8), 2);
+    assert_eq!(log(&mut s), "sab!c");
+    assert_eq!(s.pending_microtasks(), 0);
+    assert_eq!(drain(&mut s, 1), 0);
+}
+#[test]
+fn thenable_and_await_are_jobs_but_executor_and_getter_are_synchronous() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "var log=''; async function run(){log+='s';let x=await new Promise(r=>{log+='e';r({get then(){log+='g';return f=>{log+='t';f('a')}}})}); log+=x} run()",
+    );
+    assert_eq!(log(&mut s), "seg");
+    assert_eq!(drain(&mut s, 1), 1);
+    assert_eq!(log(&mut s), "segt");
+    assert_eq!(drain(&mut s, 1), 1);
+    assert_eq!(log(&mut s), "segta");
+    assert_eq!(s.pending_microtasks(), 0);
+}
+#[test]
+fn instruction_abort_keeps_later_jobs_but_never_replays_a_started_job() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "var log='';Promise.resolve().then(()=>{log+='a';for(let i=0;i<200;i++)log+='x'});Promise.resolve().then(()=>log+='b')",
+    );
+    assert!(matches!(
+        s.microtask_checkpoint(2, 0),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert_eq!(s.checkpoint_jobs(), 0);
+    assert_eq!(s.pending_microtasks(), 2);
+    assert!(matches!(
+        s.microtask_checkpoint(2, 90),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert_eq!(s.checkpoint_jobs(), 1);
+    assert_eq!(s.pending_microtasks(), 1);
+    let prefix = log(&mut s);
+    assert!(prefix.starts_with('a') && prefix.len() < 201);
+    assert_eq!(drain(&mut s, 2), 1);
+    assert_eq!(log(&mut s), prefix + "b");
+    eval(&mut s, "Promise.resolve('c').then(x=>log+=x)");
+    assert_eq!(drain(&mut s, 1), 1);
+    assert!(log(&mut s).ends_with("bc"));
+}
+#[test]
+fn manual_policy_is_local_and_restoring_automatic_does_not_run_js() {
+    let mut manual = session();
+    let mut auto = Persistent::new().unwrap();
+    for s in [&mut manual, &mut auto] {
+        eval(s, "var log='';Promise.resolve().then(()=>log+='a')");
+    }
+    assert_eq!(log(&mut auto), "a");
+    assert_eq!(log(&mut manual), "");
+    assert!(matches!(
+        auto.microtask_checkpoint(1, 100),
+        Err(Error::Unsupported { .. })
+    ));
+    manual.set_manual_microtasks(false).unwrap();
+    assert_eq!(manual.pending_microtasks(), 1);
+    assert_eq!(log(&mut manual), "");
+    assert_eq!(log(&mut manual), "a");
+}
+
+fn host(s: &Persistent, id: u32, name: &str) -> RuntimeValue {
+    let f = s.embedded_function(id, &units(name), 1., false).unwrap();
+    s.define_global(&units(name), &f).unwrap();
+    f
+}
+fn done(step: Step) {
+    assert!(matches!(step, Step::Done(Outcome::Value(_))), "{step:?}");
+}
+
+#[test]
+fn host_binding_queues_in_promise_order_and_reports_a_throw_once() {
+    let mut s = session();
+    host(&s, 1, "queueMicrotask");
+    let Step::Host(call)=s.begin(&units("var log='',token={};Promise.resolve().then(()=>log+='a');queueMicrotask(function(){'use strict';if(this===undefined&&arguments.length===0)log+='b';Promise.resolve().then(()=>log+='d');throw token});Promise.resolve().then(()=>log+='c')"),BUDGET).unwrap() else{panic!()};
+    s.enqueue_microtask(call.args[0].clone()).unwrap();
+    done(s.resume(Ok(Word::UNDEFINED.into())).unwrap());
+    let token = eval(&mut s, "token");
+    assert_eq!(log(&mut s), "");
+    let Step::Done(Outcome::Thrown(e)) = s.microtask_checkpoint(10, BUDGET).unwrap() else {
+        panic!()
+    };
+    assert_eq!(e, token);
+    assert_eq!(s.checkpoint_jobs(), 2);
+    assert_eq!(s.pending_microtasks(), 2);
+    assert_eq!(log(&mut s), "ab");
+    assert_eq!(drain(&mut s, 8), 2);
+    assert_eq!(log(&mut s), "abcd");
+}
+#[test]
+fn suspended_checkpoint_shares_budgets_and_rejects_recursive_drains() {
+    let mut s = session();
+    let f = host(&s, 7, "callback");
+    eval(
+        &mut s,
+        "var log='';Promise.resolve().then(callback).then(x=>log+=x)",
+    );
+    let Step::Host(call) = s.microtask_checkpoint(1, BUDGET).unwrap() else {
+        panic!()
+    };
+    assert_eq!(call.id, 7);
+    assert_eq!(s.checkpoint_jobs(), 1);
+    let remaining = s.remaining_instructions();
+    assert!(matches!(
+        s.microtask_checkpoint(10, BUDGET),
+        Err(Error::Unsupported { .. })
+    ));
+    assert!(matches!(
+        s.set_manual_microtasks(false),
+        Err(Error::Unsupported { .. })
+    ));
+    assert_eq!(s.remaining_instructions(), remaining);
+    done(
+        s.begin(&units("log+='n';Promise.resolve().then(()=>log+='a')"), 0)
+            .unwrap(),
+    );
+    assert!(s.remaining_instructions() < remaining);
+    s.enqueue_microtask(f).unwrap();
+    done(s.resume(Ok(RuntimeValue::text("b"))).unwrap());
+    assert_eq!(s.checkpoint_jobs(), 1);
+    assert_eq!(s.pending_microtasks(), 3);
+    assert_eq!(log(&mut s), "n");
+    let Step::Host(call) = s.microtask_checkpoint(3, BUDGET).unwrap() else {
+        panic!()
+    };
+    assert_eq!(call.id, 7);
+    assert!(call.args.is_empty());
+    assert_eq!(s.checkpoint_jobs(), 2);
+    let token = eval(&mut s, "({})");
+    let Step::Done(Outcome::Thrown(reason)) = s.resume(Err(token.clone())).unwrap() else {
+        panic!()
+    };
+    assert_eq!(reason, token);
+    assert_eq!(drain(&mut s, 8), 1);
+    assert_eq!(log(&mut s), "nab");
+}
+#[test]
+fn invalid_callbacks_never_enter_the_queue_and_proxy_calls_use_the_vm() {
+    let mut s = session();
+    let mut other = session();
+    for value in [
+        eval(&mut s, "({})"),
+        eval(&mut other, "(()=>42)"),
+        Word::NULL.into(),
+    ] {
+        let Err(Error::Thrown { value, .. }) = s.enqueue_microtask(value) else {
+            panic!()
+        };
+        s.define_global(&units("bad"), &value).unwrap();
+        let RuntimeValue::String(name) = eval(&mut s, "bad.name") else {
+            panic!()
+        };
+        assert_eq!(String::from_utf16_lossy(&name), "TypeError");
+    }
+    assert_eq!(s.pending_microtasks(), 0);
+    let proxy = eval(
+        &mut s,
+        "var log='';new Proxy(()=>log+='bad',{apply(){log+='proxy'}})",
+    );
+    s.enqueue_microtask(proxy).unwrap();
+    assert_eq!(drain(&mut s, 1), 1);
+    assert_eq!(log(&mut s), "proxy");
+}

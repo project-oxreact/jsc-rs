@@ -2838,7 +2838,18 @@ fn drive_in_place<B: ScriptHost>(
         }
         if stack.tasks.busy() || stack.live.is_empty() {
             if stack.live.is_empty() && !stack.tasks.busy() {
+                if stack.tasks.manual && quota.is_none() {
+                    // A request returned to the embedder. It may attach
+                    // handlers before requesting a real checkpoint.
+                    break true;
+                }
                 stack.tasks.notify_at_checkpoint(&realm)?;
+                if stack.tasks.manual && stack.tasks.pending_microtasks() == 0 {
+                    // Tasks such as timers and deferred Wasm work belong
+                    // to separate host turns, never to a microtask drain.
+                    realm.clear_kept_objects()?;
+                    break true;
+                }
             }
             if stack.live.is_empty() && stack.tasks.idle() {
                 realm.clear_kept_objects()?;
@@ -2864,6 +2875,9 @@ fn drive_in_place<B: ScriptHost>(
                 if *left == 0 {
                     break false;
                 }
+                if stack.tasks.manual && stack.budget == 0 {
+                    return Err(Error::BudgetExceeded(0));
+                }
                 *left -= 1;
                 stack.tasks.charge_job();
             }
@@ -2878,11 +2892,15 @@ fn drive_in_place<B: ScriptHost>(
             stack.step(&functions, script_source, &realm, &mut available, |args| {
                 host(print, args, Runtime::new(&realm), script_source)
             })?;
-            // What a timer's callback threw ends the run, like the exception
-            // of the script, and nothing queued runs after it.
             if let Some(value) = stack.tasks.uncaught.take() {
-                stack.tasks.abandon();
                 stack.completion = Some(Err(Error::Thrown { offset: 0, value }));
+                if stack.tasks.manual {
+                    // Let the embedder report this exception and continue
+                    // the same FIFO with the next checkpoint.
+                    break false;
+                }
+                // A timer exception ends the shell run.
+                stack.tasks.abandon();
             }
             continue;
         }

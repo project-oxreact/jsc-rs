@@ -112,6 +112,7 @@ impl Ord for Timer {
 }
 
 enum Job {
+    Callback(R),
     Import(String, R),
     Publish(R, Outcome),
     Reaction(R),
@@ -157,6 +158,7 @@ enum After {
         action: ConstructorUse,
     },
     Script,
+    Callback,
     Job,
     /// A timer's callback, run by the event loop with nobody to catch it.
     Timer,
@@ -180,6 +182,9 @@ enum After {
 
 #[derive(Default)]
 pub(super) struct Tasks {
+    /// An embedding owns checkpoint timing. Synchronous continuations
+    /// still run immediately, including getters and promise executors.
+    pub(super) manual: bool,
     pub(super) modules: Option<Box<Modules>>,
     pub(super) loading: Option<(String, R)>,
     pub(super) installing: Option<(String, R)>,
@@ -200,7 +205,7 @@ pub(super) struct Tasks {
     /// The time of the timer that ran last, in milliseconds.
     clock: f64,
     timer_count: u64,
-    /// What a timer's callback threw. The event loop ends with it.
+    /// A timer or an explicitly enqueued callback threw to the host.
     pub(super) uncaught: Option<R>,
     /// The script called `quit`. The run ends before anything else runs.
     pub(super) quit: bool,
@@ -244,6 +249,27 @@ impl Tasks {
 
     pub(super) fn publish_input(&mut self, target: R, result: Outcome) {
         self.queue.push_back(Job::Publish(target, result));
+    }
+
+    pub(super) fn enqueue_microtask(&mut self, callback: R) {
+        self.queue.push_back(Job::Callback(callback));
+    }
+
+    pub(super) fn pending_microtasks(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// A terminated invocation must never supply the continuation for a
+    /// subsequent request. In manual mode retain jobs not yet admitted.
+    pub(super) fn abort_request(&mut self) {
+        self.next = None;
+        self.after.clear();
+        self.loading = None;
+        self.installing = None;
+        self.uncaught = None;
+        if !self.manual {
+            self.abandon();
+        }
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -304,7 +330,7 @@ impl Tasks {
                     mark(target);
                     mark(value);
                 }
-                Job::Reaction(source) => mark(source),
+                Job::Callback(source) | Job::Reaction(source) => mark(source),
                 Job::Thenable {
                     target,
                     object,
@@ -361,6 +387,7 @@ impl Tasks {
                 After::RestoreGlobal(_)
                 | After::Module(_)
                 | After::Script
+                | After::Callback
                 | After::Job
                 | After::Timer
                 | After::Drain => {}
@@ -912,10 +939,19 @@ impl Tasks {
             Job::Thenable { target, .. } | Job::Reaction(target) => {
                 realm.intrinsic_global(target.object()?).unwrap_or(0)
             }
-            Job::Import(..) | Job::Publish(..) => 0,
+            Job::Callback(..) | Job::Import(..) | Job::Publish(..) => 0,
         };
         realm.enter_global(origin);
         let source = match job {
+            Job::Callback(function) => {
+                self.next = Some(Step::Call {
+                    function,
+                    receiver: UNDEFINED,
+                    args: Vec::new(),
+                    construct: false,
+                });
+                return Ok(());
+            }
             Job::Thenable {
                 target,
                 object,
@@ -1086,6 +1122,12 @@ impl Tasks {
                 self.cleanup(realm, registry)
             }
             After::Job => Ok(()),
+            After::Callback => {
+                // A queueMicrotask exception belongs to the host. It does
+                // not reject a synthetic promise.
+                self.uncaught = result.err();
+                Ok(())
+            }
             After::Timer => {
                 if let Err(reason) = result {
                     self.uncaught = Some(reason);
@@ -1168,8 +1210,15 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
             {
                 return Ok(());
             }
-            self.tasks.after.push(After::Job);
-            let Some(job) = self.tasks.queue.pop_front() else {
+            let job = self.tasks.queue.pop_front();
+            self.tasks
+                .after
+                .push(if matches!(job, Some(Job::Callback(_))) {
+                    After::Callback
+                } else {
+                    After::Job
+                });
+            let Some(job) = job else {
                 // A task of the event loop starts once the microtasks and the
                 // requests of modules have drained, and drains them in turn
                 // before the next one.
@@ -1307,7 +1356,10 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                             super::super::object::WasmFunction::Instantiate
                         ))
                     )
-                    || matches!(self.tasks.after.last(), Some(After::Cleanup(_)));
+                    || matches!(
+                        self.tasks.after.last(),
+                        Some(After::Cleanup(_) | After::Callback)
+                    );
                 let owner = if let Some(info) = object.callback_info() {
                     self.frame(info.parent.frame).global
                 } else {

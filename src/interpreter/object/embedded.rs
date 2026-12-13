@@ -93,3 +93,10 @@ impl ObjectRef {
         }
     }
 }
+
+impl ObjectRef {
+    /// A callback's lexical links index a particular VM's frame table.
+    pub(in crate::interpreter) fn belongs_to(&self, realm: &Rc<Realm>) -> bool {
+        Rc::ptr_eq(&self.0.realm, realm)
+    }
+}

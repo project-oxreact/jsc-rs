@@ -1163,6 +1163,8 @@ pub(crate) use interpreter::HostCall;
 pub(crate) use interpreter::{PersistentOutcome, PersistentStep};
 
 #[cfg(test)]
+mod checkpoint_tests;
+#[cfg(test)]
 mod direct_tests;
 #[cfg(test)]
 mod host_call_tests;
@@ -1183,6 +1185,57 @@ impl Persistent {
             inner,
             zone: date::Zone::default(),
         })
+    }
+
+    /// Opt into explicit checkpoints between complete requests. Changing
+    /// the policy does not itself execute any JavaScript.
+    #[allow(dead_code)]
+    pub(crate) fn set_manual_microtasks(
+        &mut self,
+        enabled: bool,
+    ) -> std::result::Result<(), interpreter::Error> {
+        self.inner.set_manual_microtasks(enabled)
+    }
+
+    /// Start a bounded checkpoint. Answer Host steps through resume as
+    /// usual. Done(Value(undefined)) completes the slice. Check the FIFO
+    /// before starting another task, since the job cap may have stopped it.
+    #[allow(dead_code)]
+    pub(crate) fn microtask_checkpoint(
+        &mut self,
+        max_jobs: usize,
+        budget: usize,
+    ) -> std::result::Result<PersistentStep, interpreter::Error> {
+        self.inner
+            .microtask_checkpoint(max_jobs, budget, shell_print(), host_call(&mut self.zone))
+    }
+
+    /// Enqueue a same-realm callback in promise order, including from
+    /// a suspended host call. Noncallables return a JS TypeError.
+    #[allow(dead_code)]
+    pub(crate) fn enqueue_microtask(
+        &mut self,
+        callback: RuntimeValue,
+    ) -> std::result::Result<(), interpreter::Error> {
+        self.inner.enqueue_microtask(callback)
+    }
+
+    /// Queued jobs only, excluding any currently suspended invocation.
+    #[allow(dead_code)]
+    pub(crate) fn pending_microtasks(&self) -> usize {
+        self.inner.pending_microtasks()
+    }
+
+    /// Jobs admitted by the current or most recent checkpoint.
+    #[allow(dead_code)]
+    pub(crate) fn checkpoint_jobs(&self) -> usize {
+        self.inner.checkpoint_jobs()
+    }
+
+    /// Shared instruction allowance left in the current or last request.
+    #[allow(dead_code)]
+    pub(crate) fn remaining_instructions(&self) -> usize {
+        self.inner.remaining_instructions()
     }
 
     /// Start one script, with its own instruction budget when it is the

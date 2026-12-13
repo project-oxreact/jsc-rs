@@ -39,6 +39,11 @@ pub(crate) struct Persistent<B: ScriptHost + 'static> {
     suspended: usize,
     // An engine error that dropped every frame, for the answers still due.
     aborted: Option<Error>,
+    // Only the outer request owns these counters, including while a
+    // checkpoint is suspended in the embedder and JS reenters.
+    remaining_jobs: Option<usize>,
+    checkpoint_limit: usize,
+    checkpoint_jobs: usize,
 }
 
 impl<B: ScriptHost + Copy + 'static> Persistent<B> {
@@ -70,6 +75,9 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
             machine: Some(machine),
             suspended: 0,
             aborted: None,
+            remaining_jobs: None,
+            checkpoint_limit: 0,
+            checkpoint_jobs: 0,
         })
     }
 
@@ -78,6 +86,89 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         kernels: &[crate::domjit::NumericKernel],
     ) -> Result<(), Error> {
         self.realm.install_typed_functions(&[], kernels)
+    }
+
+    fn require_idle(&self) -> Result<(), Error> {
+        if let Some(error) = &self.aborted {
+            return Err(error.clone());
+        }
+        if self.is_suspended() {
+            return Err(Error::Unsupported {
+                offset: 0,
+                opcode: "microtask checkpoint during host call",
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_manual_microtasks(&mut self, enabled: bool) -> Result<(), Error> {
+        self.require_idle()?;
+        self.machine.as_mut().ok_or(Error::Heap)?.stack.tasks.manual = enabled;
+        Ok(())
+    }
+
+    /// The host can enqueue the argument of a queueMicrotask binding
+    /// while a call is suspended. Never execute it on this stack.
+    pub(crate) fn enqueue_microtask(&mut self, callback: RuntimeValue) -> Result<(), Error> {
+        if let Some(error) = &self.aborted {
+            return Err(error.clone());
+        }
+        let tasks = &mut self.machine.as_mut().ok_or(Error::Heap)?.stack.tasks;
+        if !tasks.manual {
+            return Err(Error::Unsupported {
+                offset: 0,
+                opcode: "automatic microtask policy",
+            });
+        }
+        if !matches!(&callback, RuntimeValue::Object(o) if o.belongs_to(&self.realm) && o.is_callable()?)
+        {
+            return Err(Error::Thrown {
+                offset: 0,
+                value: self.realm.exception(
+                    "TypeError",
+                    RuntimeValue::text("queueMicrotask requires a function"),
+                )?,
+            });
+        }
+        tasks.enqueue_microtask(callback);
+        Ok(())
+    }
+
+    pub(crate) fn pending_microtasks(&self) -> usize {
+        self.machine
+            .as_ref()
+            .map_or(0, |m| m.stack.tasks.pending_microtasks())
+    }
+
+    pub(crate) fn checkpoint_jobs(&self) -> usize {
+        self.checkpoint_jobs
+    }
+
+    pub(crate) fn remaining_instructions(&self) -> usize {
+        self.machine.as_ref().map_or(0, |m| m.stack.budget)
+    }
+
+    /// The job quota stops between jobs. Instruction exhaustion aborts
+    /// the current invocation without replaying it or dropping the FIFO.
+    pub(crate) fn microtask_checkpoint(
+        &mut self,
+        max_jobs: usize,
+        budget: usize,
+        print: B,
+        host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
+    ) -> Result<Step, Error> {
+        self.require_idle()?;
+        if !self.machine.as_ref().ok_or(Error::Heap)?.stack.tasks.manual {
+            return Err(Error::Unsupported {
+                offset: 0,
+                opcode: "automatic microtask policy",
+            });
+        }
+        self.start(budget)?;
+        self.checkpoint_limit = max_jobs;
+        self.remaining_jobs = Some(max_jobs);
+        self.checkpoint_jobs = 0;
+        self.run(print, host)
     }
 
     /// Start one script. The instruction budget applies to a top-level request
@@ -256,6 +347,12 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
     ) -> Result<Step, Error> {
         let machine = self.machine.as_mut().ok_or(Error::Heap)?;
+        let quota = if self.suspended == 0 {
+            self.remaining_jobs.as_mut()
+        } else {
+            None
+        };
+        let draining = quota.is_some();
         let result = drive_in_place(
             machine,
             &self.root,
@@ -263,12 +360,15 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
             (&[], "", None),
             print,
             host,
-            None,
+            quota,
             #[cfg(feature = "baseline-jit")]
             None,
             #[cfg(feature = "dfg-tier")]
             None,
         );
+        if let Some(left) = self.remaining_jobs {
+            self.checkpoint_jobs = self.checkpoint_limit - left;
+        }
         if let Err(error) = result {
             return Err(self.fail(error));
         }
@@ -279,6 +379,12 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         }
         let completion = machine.stack.completion.take();
         self.finish();
+        if draining {
+            self.remaining_jobs = None;
+            if completion.is_none() {
+                return Ok(Step::Done(Outcome::Value(Word::UNDEFINED.into())));
+            }
+        }
         match completion {
             Some(Ok(value)) => Ok(Step::Done(Outcome::Value(value))),
             Some(Err(Error::Thrown { value, .. })) => Ok(Step::Done(Outcome::Thrown(value))),
@@ -370,10 +476,11 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         }
     }
 
-    /// Drop every frame and queued job after an engine error and keep the
+    /// Drop active frames and their continuations on error and keep the
     /// realm. Answers still due for host calls that waited fail with the same
     /// error. An invariant failure ends the session instead.
     fn fail(&mut self, error: Error) -> Error {
+        self.remaining_jobs = None;
         if matches!(error, Error::Heap) {
             self.machine = None;
         } else if let Some(Machine {
@@ -383,7 +490,7 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
             while !stack.live.is_empty() {
                 stack.pop(available);
             }
-            stack.tasks.abandon();
+            stack.tasks.abort_request();
             stack.completion = None;
             stack.yielded = None;
             stack.nested = 0;
