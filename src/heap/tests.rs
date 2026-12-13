@@ -29,6 +29,11 @@ impl Drop for DropCounter {
 
 impl Trace for Node {
     const TRACKED_COST: bool = true;
+
+    fn can_skip_eden(&self) -> bool {
+        true
+    }
+
     fn trace(&self, tracer: &mut Tracer<'_, Self>) {
         for &edge in &self.edges {
             tracer.visit(edge);
@@ -442,6 +447,7 @@ fn verify_detects_corruption() {
     heap.cells.remove(a.index(), a.generation()); // a root and a weak now name a dead cell
     assert!(heap.verify().is_err());
     heap.live_bytes = 0;
+    heap.young.clear(); // repair generation membership after manual slot removal
     heap.roots.remove(root.0.index, root.0.generation);
     assert!(
         heap.verify().is_err(),
@@ -792,4 +798,145 @@ fn interior_cost_and_pruning_are_remeasured_and_saturation_is_reversible() {
     let report = heap.collect_eden();
     assert_eq!((report.freed_bytes, report.live_bytes), (usize::MAX, 5));
     heap.verify().unwrap();
+}
+
+#[test]
+fn only_dirty_owners_retrace_and_full_ignores_remembered_owners() {
+    let mut heap = TestHeap::new();
+    let old: Vec<_> = (0..32).map(|i| node(&mut heap, i)).collect();
+    let roots: Vec<_> = old.iter().map(|&v| heap.add_root(v).unwrap()).collect();
+    assert_eq!(heap.collect().promoted_cells, 32);
+    assert_eq!(heap.collect_eden().traced_cells, 0);
+    let a = node(&mut heap, 32);
+    let b = node(&mut heap, 33);
+    link(&mut heap, old[0], a);
+    link(&mut heap, old[0], b);
+    link(&mut heap, b, b);
+    heap.remove_root(roots[0]).unwrap();
+    let r = heap.collect_eden();
+    assert_eq!(
+        (
+            r.traced_cells,
+            r.remembered_scans,
+            r.conservative_scans,
+            r.promoted_cells
+        ),
+        (3, 1, 0, 2)
+    );
+    assert_eq!(heap.collect_eden().traced_cells, 0);
+    heap.write_barrier(old[0]).unwrap();
+    let other = node(&mut TestHeap::new(), 1);
+    assert_eq!(heap.write_barrier(other), Err(HeapError::WrongHeap));
+    assert_eq!(heap.collect().freed_cells, 3);
+    assert_eq!(heap.write_barrier(old[0]), Err(HeapError::StaleHandle));
+    let reused = node(&mut heap, 34);
+    assert_eq!(heap.write_barrier(b), Err(HeapError::StaleHandle));
+    assert_eq!(heap.collect_eden().remembered_scans, 0);
+    assert!(!heap.contains(reused));
+    heap.verify().unwrap();
+}
+
+#[test]
+fn shared_payloads_default_to_conservative_and_explicit_barriers_work() {
+    struct Shared(Rc<StdCell<Option<Handle>>>, bool);
+    impl Trace for Shared {
+        const TRACKED_COST: bool = true;
+        fn trace(&self, t: &mut Tracer<'_, Self>) {
+            if let Some(edge) = self.0.get() {
+                t.visit(edge)
+            }
+        }
+        fn can_skip_eden(&self) -> bool {
+            self.1
+        }
+    }
+    for tracked in [false, true] {
+        let mut heap = Heap::new();
+        let edges = Rc::new(StdCell::new(None));
+        let owner = heap.alloc(Shared(edges.clone(), tracked)).unwrap();
+        heap.add_root(owner).unwrap();
+        heap.collect();
+        let child = heap.alloc(Shared(Default::default(), true)).unwrap();
+        if tracked {
+            heap.write_barrier(owner).unwrap();
+        }
+        edges.set(Some(child));
+        let r = heap.collect_eden();
+        assert_eq!(r.traced_cells, 2);
+        assert_eq!(r.conservative_scans, usize::from(!tracked));
+        assert_eq!(r.remembered_scans, usize::from(tracked));
+        heap.verify().unwrap();
+    }
+}
+
+#[test]
+fn generated_mutations_match_full_trace_with_old_roots() {
+    // Identical operations on two independent heaps. Model minor-GC
+    // retention with temporary roots for every previously promoted cell.
+    let mut rng = Rng(0x759e_159b_6e1c_83a1);
+    for _ in 0..12 {
+        let mut heaps = [TestHeap::new(), TestHeap::new()];
+        let mut live: Vec<[Handle; 2]> = vec![];
+        for turn in 0..9 {
+            let eden = turn % 3 != 2;
+            let old = live.len();
+            for tag in 0..5 {
+                live.push([node(&mut heaps[0], tag), node(&mut heaps[1], tag)]);
+            }
+            for _ in 0..10 {
+                let owner = live[rng.below(live.len())];
+                let key = live[rng.below(live.len())];
+                let value = live[rng.below(live.len())];
+                let action = rng.below(5);
+                for (side, heap) in heaps.iter_mut().enumerate() {
+                    let n = heap.get_mut(owner[side]).unwrap();
+                    match action {
+                        0 => n.edges.clear(),
+                        1 => n.entries.clear(),
+                        2 => n.entries.push((key[side], value[side])),
+                        3 => n.cost = 17 + turn,
+                        _ => n.edges.push(value[side]),
+                    }
+                }
+            }
+            let root = live[rng.below(live.len())];
+            let mut outcome = vec![];
+            for (side, heap) in heaps.iter_mut().enumerate() {
+                let mut roots = vec![heap.add_root(root[side]).unwrap()];
+                if eden && side == 1 {
+                    roots.extend(live[..old].iter().map(|h| heap.add_root(h[side]).unwrap()));
+                }
+                let weaks: Vec<_> = live
+                    .iter()
+                    .map(|h| heap.new_weak(h[side]).unwrap())
+                    .collect();
+                let r = if eden && side == 0 {
+                    heap.collect_eden()
+                } else {
+                    heap.collect()
+                };
+                let reachable: Vec<_> = weaks
+                    .iter()
+                    .map(|&w| heap.weak_get(w).unwrap().is_some())
+                    .collect();
+                outcome.push((
+                    r.live_bytes,
+                    r.freed_bytes,
+                    r.weaks_cleared,
+                    r.allocated_bytes,
+                    r.released_bytes,
+                    reachable,
+                ));
+                for root in roots {
+                    heap.remove_root(root).unwrap();
+                }
+                for weak in weaks {
+                    heap.release_weak(weak).unwrap();
+                }
+                heap.verify().unwrap();
+            }
+            assert_eq!(outcome[0], outcome[1]);
+            live.retain(|h| heaps[0].contains(h[0]));
+        }
+    }
 }

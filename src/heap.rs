@@ -32,9 +32,9 @@
 //! * Explicit roots are registered with [`Heap::add_root`].
 //! * [`Heap::collect`] is stop-the-world mark and sweep over the whole heap.
 //!   [`Heap::collect_eden`] additionally retains every survivor of the previous
-//!   collection. It scans all old cells for edges into Eden. There are no write
-//!   barriers, concurrency or finalizers, and no extra-memory accounting beyond
-//!   [`Trace::cost`].
+//!   collection. Old owners with a complete write barrier are scanned only
+//!   after mutation. The default is conservative. The Rust heap is single
+//!   threaded, with no concurrent mutator and no JS execution in the GC.
 //! * Payloads report edges from [`Trace::trace`]. Weak map style edges are
 //!   reported with [`Tracer::ephemeron`]; the payload prunes dead entries in
 //!   [`Trace::prune`], which runs after marking and before sweeping.
@@ -118,7 +118,15 @@ pub trait Trace: Sized {
     /// weak-map style (key, value) pairs through [`Tracer::ephemeron`].
     fn trace(&self, tracer: &mut Tracer<'_, Self>);
 
-    /// Called once per surviving cell after marking and before sweeping, so the
+    /// Opt in per payload only when a clean old cell cannot acquire any
+    /// new edges (including ephemerons and weak slots) without get_mut or
+    /// write_barrier, and pruning again is unnecessary until such a write.
+    /// The default covers untracked mutation through shared references.
+    fn can_skip_eden(&self) -> bool {
+        false
+    }
+
+    /// Called once per scanned survivor after marking and before sweeping, so the
     /// payload can drop edges to cells that are about to be freed. Must not
     /// make a dead cell reachable (it can only read liveness).
     fn prune(&mut self, _live: &Liveness<'_>) {}
@@ -143,8 +151,16 @@ pub enum CollectionScope {
     Full,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Age {
+    Young,
+    Clean,
+    Remembered,
+    Conservative,
+}
+
 struct Cell<T> {
-    tenured: bool,
+    age: Age,
     value: T,
     cost: usize,
 }
@@ -380,6 +396,15 @@ impl Default for Config {
 /// What one collection did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Collection {
+    /// Payload trace calls (includes old owners rescanned in Eden).
+    pub traced_cells: usize,
+    /// Distinct old owners dirtied since the previous collection and
+    /// rescanned during this Eden. A full trace ignores the remembered set.
+    pub remembered_scans: usize,
+    /// Old owners that required conservative scanning during this Eden.
+    pub conservative_scans: usize,
+    /// Young survivors promoted during this collection.
+    pub promoted_cells: usize,
     /// New payloads and observed positive cost deltas since the previous
     /// collection, including growth during weak processing.
     pub allocated_bytes: usize,
@@ -439,7 +464,14 @@ pub struct Heap<T: Trace> {
     id: u32,
     config: Config,
     cells: Slab<Cell<T>>,
+    // Between collections the marks are exactly the old generation.
+    // Eden only adds marks. Full clears the marks and starts from roots.
     marks: Vec<u32>,
+    // Slots cannot be recycled until sweep. Each non-clean slot is on
+    // exactly one list, rebuilt on promotion or a full trace.
+    young: Vec<u32>,
+    remembered: Vec<u32>,
+    conservative: Vec<u32>,
     roots: Slab<Handle>,
     weaks: Slab<WeakState>,
     // u32 slots times usize per slot fits in u128, even when the public
@@ -472,6 +504,9 @@ impl<T: Trace> Heap<T> {
             config,
             cells: Slab::new(),
             marks: Vec::new(),
+            young: Vec::new(),
+            remembered: Vec::new(),
+            conservative: Vec::new(),
             roots: Slab::new(),
             weaks: Slab::new(),
             live_bytes: 0,
@@ -497,8 +532,9 @@ impl<T: Trace> Heap<T> {
         let (index, generation) = self.cells.insert(Cell {
             value,
             cost,
-            tenured: false,
+            age: Age::Young,
         })?;
+        self.young.push(index);
         self.marks.resize(self.cells.entries.len(), 0);
         self.costs.update(&mut self.live_bytes, 0, cost);
         Ok(Handle(Key {
@@ -513,10 +549,26 @@ impl<T: Trace> Heap<T> {
         self.cell(handle.0).map(|cell| &cell.value)
     }
 
-    /// The payload of a live cell, mutably. There are no write barriers because
-    /// every collection marks the whole heap.
+    /// Record a potential owner mutation before publishing new edges.
+    /// A safepoint must not intervene between this barrier and the store.
+    /// Repeated writes coalesce. A dirty cell is never a full-GC root.
+    pub fn write_barrier(&mut self, owner: Handle) -> Result<(), HeapError> {
+        if self.cell(owner.0)?.age == Age::Clean {
+            let index = owner.index();
+            self.remembered.push(index);
+            self.cells.entries[index as usize]
+                .value
+                .as_mut()
+                .unwrap()
+                .age = Age::Remembered;
+        }
+        Ok(())
+    }
+
+    /// Conservatively remember the owner before lending mutable access.
+    /// No collection can run during the borrow, even on an unwinding write.
     pub fn get_mut(&mut self, handle: Handle) -> Result<&mut T, HeapError> {
-        self.cell(handle.0)?;
+        self.write_barrier(handle)?;
         self.finish_write();
         let key = handle.0;
         self.pending_cost = Some(key.index);
@@ -640,7 +692,19 @@ impl<T: Trace> Heap<T> {
                 self.costs.refresh(&mut self.live_bytes, cell);
             }
         }
+        let mut report = Collection::default();
         let mut work = Vec::new();
+        match scope {
+            CollectionScope::Full => self.marks.fill(0),
+            CollectionScope::Eden => {
+                // Already marked old owners need a trace even if no root
+                // reaches them. A clean old root needs no work at all.
+                work.extend_from_slice(&self.remembered);
+                work.extend_from_slice(&self.conservative);
+                report.remembered_scans = self.remembered.len();
+                report.conservative_scans = self.conservative.len();
+            }
+        }
         let mut waiting = HashMap::new();
         let mut tracer = Tracer {
             heap: self.id,
@@ -655,15 +719,7 @@ impl<T: Trace> Heap<T> {
             tracer.visit(root);
         }
         let cells = tracer.cells;
-        if scope == CollectionScope::Eden {
-            // Trace even unreachable old owners. A new child may have been
-            // installed through interior mutability since the last scan.
-            for (index, generation, cell) in cells.iter() {
-                if cell.tenured {
-                    tracer.visit_slot(index, generation);
-                }
-            }
-        }
+        let mut invalid = std::collections::HashSet::new();
         while let Some(index) = tracer.work.pop() {
             // A key being processed releases the ephemeron values that waited on it.
             if let Some(values) = tracer.waiting.remove(&index) {
@@ -674,7 +730,14 @@ impl<T: Trace> Heap<T> {
             if let Some(entry) = cells.entries.get(index as usize)
                 && let Some(cell) = &entry.value
             {
+                report.traced_cells += 1;
+                let prior = tracer.stale_edges;
                 cell.value.trace(&mut tracer);
+                // Slot-only identities (e.g. symbol keys) may become
+                // resolvable later. Never cache a failed validation.
+                if prior != tracer.stale_edges {
+                    invalid.insert(index);
+                }
             }
         }
         let (stale_edges, ephemeron_marks) = (tracer.stale_edges, tracer.ephemeron_marks);
@@ -695,23 +758,54 @@ impl<T: Trace> Heap<T> {
             heap: self.id,
             marks: &self.marks,
         };
-        for (index, _, cell) in self.cells.iter_mut() {
-            if self.marks[index as usize] != 0 {
-                cell.value.prune(&live);
-                self.costs.refresh(&mut self.live_bytes, cell);
-                cell.tenured = true;
+        // Prune only after the ephemeron fixed point, before dropping any
+        // payloads. A survivor that acquired a shared edge provider must
+        // join the conservative list even if it was previously clean.
+        let mut freed = 0u128;
+        let mut prune = |index: u32, cell: &mut Cell<T>, fallback: &mut Vec<u32>| {
+            if marks[index as usize] == 0 {
+                return;
+            }
+            report.promoted_cells += usize::from(cell.age == Age::Young);
+            cell.value.prune(&live);
+            self.costs.refresh(&mut self.live_bytes, cell);
+            cell.age = if cell.value.can_skip_eden() && !invalid.contains(&index) {
+                Age::Clean
+            } else {
+                fallback.push(index);
+                Age::Conservative
+            };
+        };
+        match scope {
+            CollectionScope::Full => {
+                self.conservative.clear();
+                for (index, _, cell) in self.cells.iter_mut() {
+                    prune(index, cell, &mut self.conservative);
+                }
+                self.cells.retain(|index, cell| {
+                    if marks[index as usize] == 0 {
+                        freed += cell.cost as u128;
+                        return false;
+                    }
+                    true
+                });
+            }
+            CollectionScope::Eden => {
+                let fallback = std::mem::take(&mut self.conservative);
+                for &index in self.young.iter().chain(&self.remembered).chain(&fallback) {
+                    let cell = self.cells.entries[index as usize].value.as_mut().unwrap();
+                    prune(index, cell, &mut self.conservative);
+                }
+
+                for &index in &self.young {
+                    if marks[index as usize] == 0 {
+                        freed += self.cells.take(index).unwrap().cost as u128;
+                    }
+                }
             }
         }
-
-        let mut freed = 0u128;
-        self.cells.retain(|index, cell| {
-            if marks[index as usize] == 0 {
-                freed += cell.cost as u128;
-                return false;
-            }
-            true
-        });
-        self.marks.fill(0);
+        self.young.clear();
+        self.remembered.clear();
         self.live_bytes -= freed;
         let costs = std::mem::take(&mut self.costs);
         // Eden never postpones an automatic full collection.
@@ -735,6 +829,7 @@ impl<T: Trace> Heap<T> {
             weaks_cleared,
             ephemeron_marks,
             stale_edges,
+            ..report
         }
     }
 
@@ -798,8 +893,44 @@ impl<T: Trace> Heap<T> {
         {
             return Err("slab bookkeeping is inconsistent");
         }
-        if self.marks.len() != self.cells.entries.len() || self.marks.iter().any(|&m| m != 0) {
-            return Err("mark bits are set or missized outside a collection");
+        if self.marks.len() != self.cells.entries.len() {
+            return Err("mark table size does not match the slab");
+        }
+        let mut ages = vec![Age::Clean; self.marks.len()];
+        for (list, age) in [
+            (&self.young, Age::Young),
+            (&self.remembered, Age::Remembered),
+            (&self.conservative, Age::Conservative),
+        ] {
+            for &index in list {
+                let Some(slot) = ages.get_mut(index as usize) else {
+                    return Err("invalid generation list index");
+                };
+                if *slot != Age::Clean {
+                    return Err("duplicate generation list entry");
+                }
+                *slot = age;
+            }
+        }
+        for (index, entry) in self.cells.entries.iter().enumerate() {
+            let expected = if let Some(cell) = &entry.value {
+                if cell.age != ages[index] {
+                    return Err("generation list missing owner");
+                }
+                if cell.age == Age::Young {
+                    0
+                } else {
+                    entry.generation
+                }
+            } else {
+                if ages[index] != Age::Clean {
+                    return Err("dead cell on generation list");
+                }
+                0
+            };
+            if self.marks[index] != expected {
+                return Err("mark does not match tenured generation");
+            }
         }
         let bytes = self
             .cells
