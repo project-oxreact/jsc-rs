@@ -500,6 +500,7 @@ pub(crate) fn unsupported_baseline_kind(kind: &interpreter::FunctionKind) -> Opt
 }
 
 enum Control {
+    Block { stop: Label, offset: usize },
     Loop { stop: Label, step: Label },
     Switch { stop: Label, scope: usize },
 }
@@ -1766,6 +1767,29 @@ impl<'a> Compiler<'a> {
                 }
             }
             StmtKind::Declaration(decl) => self.declaration(p, decl, next)?,
+            StmtKind::Block(_) if p.labelled_blocks.contains(&id) => {
+                let stop = self.out.new_label();
+                self.controls.push(Control::Block { stop, offset });
+                self.block(p, id, next)?;
+                self.controls.pop();
+                self.out.bind(stop)?;
+            }
+            StmtKind::BlockBreak(label) => {
+                let (index, target) = self
+                    .controls
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(index, control)| match control {
+                        Control::Block { stop, offset } if label == offset => Some((index, *stop)),
+                        _ => None,
+                    })
+                    .ok_or(Error::Unsupported {
+                        offset,
+                        feature: "unbound block label",
+                    })?;
+                self.transfer(finally::Transfer::Jump { index, target })?;
+            }
             StmtKind::Block(_) => self.block(p, id, next)?,
             StmtKind::If {
                 test,
@@ -1823,7 +1847,7 @@ impl<'a> Compiler<'a> {
                                 if is_break { *stop } else { *step }
                             }
                             Control::Switch { stop, .. } if is_break && skip.is_none() => *stop,
-                            Control::Switch { .. } => return None,
+                            Control::Switch { .. } | Control::Block { .. } => return None,
                         };
                         Some((index, label))
                     })

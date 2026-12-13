@@ -315,7 +315,7 @@ impl Compiler<'_> {
         self.store(slot, value)?;
         self.mark_initialized(name, offset)?;
         if kind.is_resource() {
-            self.register_resource(value, offset)?;
+            self.register_resource(value, offset, kind == DeclKind::AwaitUsing)?;
         }
         Ok(())
     }

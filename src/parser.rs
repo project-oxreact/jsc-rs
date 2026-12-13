@@ -126,7 +126,7 @@ fn new_parser(mut lexer: Lexer<'_>, new_target: bool) -> Parser<'_> {
         in_field_initializer: false,
         function_scope: 0,
         loops: 0,
-        loop_labels: Vec::new(),
+        labels: Vec::new(),
         depth: 0,
         cover: Box::default(),
         arrow_heads: HashMap::new(),
@@ -238,6 +238,11 @@ enum KeywordMode {
     Operator,
 }
 
+enum LabelTarget {
+    Loop(usize),
+    Block(usize),
+}
+
 struct Parser<'a> {
     lexer: Lexer<'a>,
     // Includes leading trivia, so changing lexical goals preserves ASI and spans.
@@ -258,7 +263,7 @@ struct Parser<'a> {
     // Index zero is the script. Each function starts a fresh var boundary.
     function_scope: usize,
     loops: usize,
-    loop_labels: Vec<(String, usize, usize)>,
+    labels: Vec<(String, usize, LabelTarget)>,
     depth: usize,
     arrow_heads: HashMap<(usize, bool, KeywordMode, KeywordMode), bool>,
 }

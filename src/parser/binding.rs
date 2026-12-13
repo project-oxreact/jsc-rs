@@ -77,7 +77,7 @@ impl<'a> Parser<'a> {
             in_field_initializer: self.in_field_initializer,
             function_scope: 0,
             loops: 0,
-            loop_labels: Vec::new(),
+            labels: Vec::new(),
             depth: self.depth,
             cover: Box::default(),
             arrow_heads: std::mem::take(&mut self.arrow_heads),
@@ -200,6 +200,10 @@ impl<'a> Parser<'a> {
         kind: DeclKind,
         allow_in: bool,
     ) -> Parsed<PatternDeclaration> {
+        if kind == DeclKind::AwaitUsing {
+            self.top_level_await |= self.function_scope == 0;
+            self.bump();
+        }
         self.bump();
         let mut bindings = Vec::new();
         loop {

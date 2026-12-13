@@ -49,20 +49,27 @@ impl Parser<'_> {
         {
             let name = self.identifier()?;
             self.expect(":")?;
-            if !(self.word("for") || self.word("while") || self.word("do")) {
-                return Err(self.error("only loop labels are supported"));
-            }
+            let block = self.at("{");
+            let target = if block {
+                LabelTarget::Block(self.token.span.start.offset)
+            } else if self.word("for") || self.word("while") || self.word("do") {
+                LabelTarget::Loop(self.loops)
+            } else {
+                return Err(self.error("only loop and block labels are supported"));
+            };
             if self
-                .loop_labels
+                .labels
                 .iter()
                 .any(|(label, scope, _)| *scope == self.function_scope && *label == name)
             {
-                return Err(self.error("duplicate loop label"));
+                return Err(self.error("duplicate label"));
             }
-            self.loop_labels
-                .push((name, self.function_scope, self.loops));
+            self.labels.push((name, self.function_scope, target));
             let body = self.statement(false)?;
-            self.loop_labels.pop();
+            if block {
+                self.program.labelled_blocks.insert(body);
+            }
+            self.labels.pop();
             self.depth -= 1;
             return Ok(body);
         }
@@ -145,7 +152,8 @@ impl Parser<'_> {
             self.for_statement()?
         } else if self.word("break") || self.word("continue") {
             let is_break = self.word("break");
-            if self.loops == 0 {
+            self.bump();
+            if self.loops == 0 && self.can_end() {
                 if !is_break {
                     return Err(self.error("continue requires an enclosing loop"));
                 }
@@ -156,18 +164,21 @@ impl Parser<'_> {
                     return Err(self.error("break requires an enclosing loop or switch"));
                 }
             }
-            self.bump();
             let jump = if !self.can_end() {
                 let name = self.identifier()?;
-                let (_, _, depth) = self
-                    .loop_labels
+                let (_, _, target) = self
+                    .labels
                     .iter()
                     .rev()
                     .find(|(label, scope, _)| *scope == self.function_scope && *label == name)
-                    .ok_or_else(|| self.error("unknown loop label"))?;
-                Some(StmtKind::LoopJump {
-                    is_break,
-                    skip: self.loops - depth - 1,
+                    .ok_or_else(|| self.error("unknown label"))?;
+                Some(match target {
+                    LabelTarget::Loop(depth) => StmtKind::LoopJump {
+                        is_break,
+                        skip: self.loops - depth - 1,
+                    },
+                    LabelTarget::Block(offset) if is_break => StmtKind::BlockBreak(*offset),
+                    _ => return Err(self.error("continue requires a loop label")),
                 })
             } else {
                 None
@@ -505,10 +516,21 @@ impl Parser<'_> {
     // Contextual declarations require an identifier on the same line.
     // In a loop, "using of iterable" assigns to an ordinary identifier.
     fn resource_kind(&self, in_loop: bool) -> Option<DeclKind> {
-        if !self.contextual("using") {
-            return None;
-        }
         let mut lexer = self.lexer.clone();
+        let kind = if self.contextual("using") {
+            DeclKind::Using
+        } else if self.word("await") && self.await_mode == KeywordMode::Operator {
+            let using = lexer.next_token();
+            if using.escaped
+                || using.line_break_before
+                || !matches!(&using.kind,TokenKind::Identifier(name) if name=="using")
+            {
+                return None;
+            }
+            DeclKind::AwaitUsing
+        } else {
+            return None;
+        };
         let next = lexer.next_token();
         if next.line_break_before
             || !matches!(
@@ -525,7 +547,7 @@ impl Parser<'_> {
         {
             return None;
         }
-        Some(DeclKind::Using)
+        Some(kind)
     }
 
     pub(super) fn declaration_kind(&self) -> Option<DeclKind> {

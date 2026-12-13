@@ -146,10 +146,14 @@ impl Compiler<'_> {
     pub(super) fn finish_resource(
         &mut self,
         guard: Region,
+        trailing: Option<i32>,
         dispose: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<()> {
         let cleanup = self.begin_cleanup(guard)?;
         self.catch_disposal(cleanup.kind, cleanup.value, dispose)?;
+        if let Some(state) = trailing {
+            self.flush_async_disposal(state)?;
+        }
         self.resume_completion(cleanup)
     }
 

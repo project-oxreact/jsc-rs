@@ -14,6 +14,7 @@ pub struct FunctionId(pub usize);
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Program {
     pub body: Vec<StmtId>,
+    pub labelled_blocks: std::collections::HashSet<StmtId>,
     pub expressions: Vec<Expr>,
     pub statements: Vec<Stmt>,
     pub functions: Vec<Function>,
@@ -388,6 +389,7 @@ pub enum StmtKind {
     },
     Break,
     Continue,
+    BlockBreak(usize),
     LoopJump {
         is_break: bool,
         skip: usize,
@@ -458,11 +460,12 @@ pub enum DeclKind {
     Let,
     Const,
     Using,
+    AwaitUsing,
 }
 
 impl DeclKind {
     pub(crate) fn is_resource(self) -> bool {
-        matches!(self, Self::Using)
+        matches!(self, Self::Using | Self::AwaitUsing)
     }
 }
 

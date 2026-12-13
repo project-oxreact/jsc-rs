@@ -43,6 +43,34 @@ const CASES: &[(&str, &str)] = &[
         "for(let s of ['using x=null','{using x;}','{using x=null,x=null}','{using let=null}','{using {x}=null}','for(using x in {}){}','switch(1){case 1:using x=null}','if(true)using x=null','for(using x;false;){}'])try{eval(s)}catch(e){print(e.name)}",
         "SyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError",
     ),
+    (
+        "async function f(){await using x={get [Symbol.asyncDispose](){print('async');return null},get [Symbol.dispose](){print('sync');return function(){print(this===x);return {then(){print('bad')}}}}};return 3}f().then(x=>print(x));print('tick')",
+        "async\nsync\ntrue\ntick\n3",
+    ),
+    (
+        "async function f(){using a={[Symbol.dispose](){print('sync')}};await using b=null,c=undefined;print('body')}f().then(()=>print('done'));Promise.resolve().then(()=>print('job'));print('tick')",
+        "body\ntick\nsync\njob\ndone",
+    ),
+    (
+        "async function f(){await using a={[Symbol.asyncDispose](){print('A');return Promise.reject('a')}},b={[Symbol.dispose](){print('B');throw 'b'}};throw 'c'}f().catch(e=>print(e instanceof SuppressedError,e.error,e.suppressed.error,e.suppressed.suppressed));print('tick')",
+        "B\ntick\nA\ntrue a b c",
+    ),
+    (
+        "async function* f(){try{await using a={async [Symbol.asyncDispose](){await 1;gc();print('dispose')}};yield 1}finally{print('finally')}}let g=f();g.next().then(x=>print(x.value));g.return(9).then(x=>print(x.value,x.done));gc()",
+        "1\ndispose\nfinally\n9 true",
+    ),
+    (
+        "async function f(){for(let v of [{},{[Symbol.asyncDispose]:1},{[Symbol.dispose]:1}])try{await using x=v}catch(e){print(e.message)}}f()",
+        "@@asyncDispose and @@dispose must not be undefined or null\n@@asyncDispose must be callable\n@@dispose must be callable",
+    ),
+    (
+        "async function f(){for await(await using x of [1,2].map(n=>({n,async [Symbol.asyncDispose](){await 0;print('d',n)}}))){print(x.n);if(x.n===1)continue;break}}f().then(()=>print('done'))",
+        "1\nd 1\n2\nd 2\ndone",
+    ),
+    (
+        "async function f(){await using a=null,b={[Symbol.asyncDispose](){throw 'bad'}},c=null}f().catch(x=>print('error',x));Promise.resolve().then(()=>print('job'))",
+        "job\nerror bad",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {
@@ -151,4 +179,70 @@ const SYNC: &[&str] = &[
 #[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
 fn native_using_stress() {
     stress(SYNC, compare);
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn native_await_using_stress() {
+    stress(
+        &[
+            "await-using-declaration-basic",
+            "await-using-declaration-error",
+            "await-using-declaration-for-of",
+            "await-using-declaration-generator",
+            "await-using-declaration-mixed",
+            "await-using-declaration-syntax-errors",
+            "for-await-using-erm",
+            "for-using-initializer-continue-dispose-once",
+        ],
+        compare,
+    );
+}
+
+const MODULE: &[(&str, &str)] = &[
+    (
+        "main",
+        "import {v} from './dep';using x={[Symbol.dispose](){print('end')}};print('main',v)",
+    ),
+    (
+        "dep",
+        "export let v=1;await using x={async [Symbol.asyncDispose](){await 0;gc();v++;print('closed')}};print('dep')",
+    ),
+];
+
+#[test]
+fn module_waits_for_disposal() {
+    use jsc_rs::modules::{self, Evaluation};
+    let files: std::collections::HashMap<_, _> = MODULE.iter().copied().collect();
+    let graph = modules::link("main", &files)
+        .unwrap()
+        .compile_async()
+        .unwrap();
+    let mut log = Vec::new();
+    let state = graph
+        .execute_with_output(100_000, |args| {
+            log.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .unwrap();
+    assert!(matches!(state, Evaluation::Fulfilled(_)), "{state:?}");
+    assert_eq!(log, ["dep", "closed", "main 2", "end"]);
+}
+
+#[path = "modules/fixture.rs"]
+mod fixture;
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_resource_module() {
+    let result = fixture::native(0, MODULE);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        "dep\nclosed\nmain 2\nend\n"
+    );
+    module_waits_for_disposal();
 }
