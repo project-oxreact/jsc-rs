@@ -3375,8 +3375,7 @@ fn drive_in_place<B: ScriptHost>(
                 }
                 let hosted = match target {
                     Callee::Host(builtin) if builtin.caller_source_origin() => {
-                        let (code, _) = active.call_origin(offset);
-                        let origin = code.file();
+                        let origin = active.caller_file(offset);
                         let url = origin.as_deref().unwrap_or(source_url);
                         Some(Ok(if url.is_empty() {
                             RuntimeValue::Scalar(Word::NULL)
