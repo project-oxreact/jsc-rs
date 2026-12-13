@@ -13,16 +13,12 @@ pub enum Execution {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     pub(super) site: Site,
-    pub(super) arguments: Vec<i32>,
-    pub(super) signature: Vec<Rep>,
+    pub(super) arguments: Vec<Scalar>,
     pub(super) saved: Vec<Option<(ValueId, Scalar)>>,
 }
 impl Snapshot {
     pub fn argument(&self, index: usize) -> Option<Scalar> {
-        self.signature
-            .get(index)?
-            .decode(*self.arguments.get(index)?)
-            .ok()
+        self.arguments.get(index).copied()
     }
     pub fn site(&self) -> Site {
         self.site

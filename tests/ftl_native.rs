@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #![cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[path = "ftl/doubles.rs"]
+mod doubles;
 #[path = "ftl/host.rs"]
 mod host;
 #[path = "ftl/live.rs"]
@@ -171,7 +173,7 @@ fn refuse_effectful_functions_at_compile_time() {
         "function f(a){return eval('a')}",
         "function f(a){try{return a}catch(e){return 1}}",
         "async function f(a){return a}",
-        "function f(a){return 1.5}",
+        "function f(a){return null}",
     ] {
         let s = script(source);
         assert!(

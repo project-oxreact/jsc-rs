@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[path = "edges.rs"]
 mod edges;
+#[path = "double_x86.rs"]
+mod fp;
 #[path = "osr.rs"]
 mod osr;
 const GUARD: u64 = 6;
@@ -61,6 +63,11 @@ fn guards(a: &mut Asm, code: &Lowered) -> Result<()> {
         // Rebuild the entire word to reject malformed payloads as well as
         // other tags. No raw word can become an address.
         match rep {
+            Rep::Double => {
+                fp::guard(a, i)?;
+                a.movq_rm(Rax, slot(code.procedure().len() + i)?, Rsi);
+                continue;
+            }
             Rep::Int32 => a.box_int32(Rax, Rax, R10),
             Rep::Boolean => {
                 a.andl_ir(1, Rax);
@@ -140,7 +147,12 @@ fn emit_value(
             a.movq_mr(slot(p.len() + i)?, Rsi, Rax);
         }
         O::Const32 => a.movl_i32r(v.as_const32().ok_or(ErrKind::InvalidPlan)?, Rax),
-        O::Trunc | O::Identity => a.movl_rr(Rax, Rax),
+        O::ConstDouble => a.movq_i64r(
+            v.as_const_double().ok_or(ErrKind::InvalidPlan)?.to_bits(),
+            Rax,
+        ),
+        O::Identity | O::BitwiseCast => (),
+        O::Trunc => a.movl_rr(Rax, Rax),
         O::CheckAdd | O::CheckSub | O::CheckMul => {
             match op {
                 O::CheckAdd => a.addl_rr(Rcx, Rax),
@@ -161,6 +173,7 @@ fn emit_value(
         O::Shl => a.shll_cl_r(Rax),
         O::SShr => a.sarl_cl_r(Rax),
         O::ZShr => a.shrl_cl_r(Rax),
+        O::EqualOrUnordered => fp::falsy(a),
         O::Equal | O::NotEqual | O::LessThan | O::LessEqual | O::GreaterThan | O::GreaterEqual => {
             let cond = match op {
                 O::Equal => C::Equal,
@@ -182,6 +195,7 @@ fn emit_value(
                     a.movl_rr(Rax, Rax);
                     a.box_int32(Rax, Rax, R10)
                 }
+                Rep::Double => fp::box_result(a)?,
                 Rep::Boolean => a.addl_ir(VALUE_FALSE as i32, Rax),
                 Rep::Void => return Err(ErrKind::InvalidPlan),
             }
@@ -361,6 +375,7 @@ impl Image {
                     Completion::Return(
                         bits.as_i32()
                             .map(Scalar::Int32)
+                            .or_else(|| bits.as_double().map(Scalar::double))
                             .or_else(|| bits.as_bool().map(Scalar::Boolean))
                             .ok_or(ErrKind::InvalidExit)?,
                     )

@@ -214,9 +214,10 @@ impl Lowered {
         let (values, regs) = slots.split_at(self.procedure.len());
         let args = regs[..self.signature().len()]
             .iter()
-            .map(|&x| x as i32)
-            .collect();
-        self.snapshot(site, args, |id| values[id.index() as usize] as i32)
+            .zip(self.signature())
+            .map(|(&x, rep)| rep.decode(x).map_err(|_| NativeError::InvalidExit))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.snapshot(site, args, |id| values[id.index() as usize])
             .map_err(|_| NativeError::InvalidExit)
     }
 }

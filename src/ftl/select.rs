@@ -41,6 +41,7 @@ impl Cache {
         for (r, v) in signature.iter_mut().zip(args) {
             *r = match v.as_scalar() {
                 Some(w) if w.is_boolean() => Rep::Boolean,
+                Some(w) if w.is_double() => Rep::Double,
                 Some(w) if w.is_int32() && w.is_well_formed() => Rep::Int32,
                 // No coercion. A cached image checks the mismatched tag and
                 // exits before committing any bytecode.

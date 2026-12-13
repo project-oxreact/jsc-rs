@@ -42,14 +42,23 @@ pub(super) fn emit(source: Source, stop: &AtomicBool) -> Result<Lowered, Error> 
                     };
                     let arg =
                         p.add_argument_reg(o, Reg::gpr((slot - FIRST) as u8).ok_or(Error::Limit)?);
-                    p.add_trunc(o, arg)?
+                    if source.reps[i] == Rep::Double {
+                        p.add_bitwise_cast(o, arg)?
+                    } else {
+                        p.add_trunc(o, arg)?
+                    }
                 }
-                K::Constant => {
-                    p.add_const32(o, source.literals[i].ok_or(Error::InvalidNode(i))?.bits())
-                }
+                K::Constant => match source.literals[i].ok_or(Error::InvalidNode(i))? {
+                    Scalar::Double(bits) => p.add_const_double(o, f64::from_bits(bits)),
+                    other => p.add_const32(o, other.bits() as i32),
+                },
                 K::GetLocal if source.phis.contains_key(&i) => {
                     let arg = p.add_argument_reg(o, source.phis[&i]);
-                    p.add_trunc(o, arg)?
+                    if source.reps[i] == Rep::Double {
+                        p.add_bitwise_cast(o, arg)?
+                    } else {
+                        p.add_trunc(o, arg)?
+                    }
                 }
                 K::GetLocal => p.add_identity(o, input(0))?,
                 K::Return => match body.flow {
@@ -60,9 +69,20 @@ pub(super) fn emit(source: Source, stop: &AtomicBool) -> Result<Lowered, Error> 
                     }
                     Flow::Branch { yes, no } => {
                         p.set_branch(block, blocks[yes], blocks[no])?;
-                        p.add_branch(o, input(0))?
+                        let mut condition = input(0);
+                        if source.reps[node.children[0]] == Rep::Double {
+                            let zero = p.add_const_double(o, 0.);
+                            let falsy = p.add_equal_or_unordered(o, condition, zero)?;
+                            let no = p.add_const32(o, 0);
+                            condition = p.add_compare(O::Equal, o, falsy, no)?;
+                        }
+                        p.add_branch(o, condition)?
                     }
                 },
+                K::LogicalNot if source.reps[node.children[0]] == Rep::Double => {
+                    let zero = p.add_const_double(o, 0.);
+                    p.add_equal_or_unordered(o, input(0), zero)?
+                }
                 K::LogicalNot => {
                     let zero = p.add_const32(o, 0);
                     p.add_compare(O::Equal, o, input(0), zero)?

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! An eligible graph owns frozen integers and booleans. It cannot hold
+//! An eligible graph owns frozen numbers and booleans. It cannot hold
 //! a GC reference, touch JS state or call a user conversion. Compilation
 //! can be cancelled between frontend analysis and B3 emission without
 //! publishing any partially initialized procedure.

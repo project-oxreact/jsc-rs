@@ -150,7 +150,7 @@ fn checked_exit_preserves_prior_values() {
             panic!("{body}")
         };
         assert_eq!(actual, reason);
-        assert_eq!(frame.arguments, args);
+        assert_eq!(frame.arguments, args.map(Scalar::Int32));
         assert!(
             code.exits()
                 .iter()
@@ -439,10 +439,14 @@ fn eligibility_and_cancellation() {
 }
 #[test]
 fn reject_unsupported_effects_constants_and_joins() {
+    assert_eq!(
+        check(&function("return 2.5"), &[0, 1]),
+        Outcome::Return(Scalar::double(2.5))
+    );
     for body in [
         "return a.x",
         "return a()",
-        "return 2.5",
+        "return null",
         "return 'x'",
         "let i=a;if(b){i=a===b}return i",
         "return a**b",

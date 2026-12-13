@@ -178,7 +178,9 @@ fn fuel_after_osr_overflow_matches_interpreter() {
 #[ignore = "requires bounded NATIVE_JSC"]
 fn bounded_osr_comparison() {
     let source = "function f(n,b){let i=0;let s=0;while(i<n){s=s+b;i=i+1}return s}
-                  print(f(520,4250000)); print(f(565,-2))";
+                  print(f(520,4250000)); print(f(565,-2));
+                  function updates(a){var n=540;while(n>0){a++;--n}return a}
+                  print(updates(2147483137))";
     let native = std::process::Command::new("timeout")
         .arg("15s")
         .arg(std::env::var_os("NATIVE_JSC").unwrap())
@@ -189,7 +191,7 @@ fn bounded_osr_comparison() {
     let s = script(source);
     let mut tier = ftl::FtlTier::new(&s);
     let mut values = String::new();
-    tier.execute_with_output(20000, |args| {
+    tier.execute_with_output(32000, |args| {
         values.push_str(&format!("{}\n", args[0].to_number()))
     })
     .unwrap();
@@ -200,6 +202,83 @@ fn bounded_osr_comparison() {
             tier.stats().exits,
             tier.stats().native_returns
         ),
-        (1, 1, 1)
+        (2, 2, 1)
     );
+}
+
+#[test]
+fn checked_local_updates_and_postfix_values() {
+    for body in [
+        "let x=a++;return x+a",
+        "return ++a",
+        "return --b",
+        "let x=b--;return x+b",
+    ] {
+        let f = function(body, &[I, I]);
+        compare(&f, [7, 11]);
+        let exit = compare(&f, [i32::MAX, i32::MIN]);
+        assert!(matches!(exit.completion, Completion::Exit(_)), "{body}");
+    }
+    let stats = compare_osr(
+        "function sum(n){var s=0;for(var i=0;i<n;i++)s=s+i;return s}sum(550)",
+        15000,
+    );
+    assert_eq!(
+        (stats.osr_entries, stats.native_returns),
+        (1, 1),
+        "{stats:?}"
+    );
+    let overflow = "function f(a){let n=540;while(n>0){a++;--n}return a}f(2147483137)";
+    let stats = compare_osr(overflow, 16000);
+    assert_eq!((stats.osr_entries, stats.exits), (1, 1), "{stats:?}");
+    let offset = stats.last_exit.unwrap().1.origin.offset;
+    let s = script(overflow);
+    let bytes = &s.function_block(0).unwrap().bytecode().bytes;
+    assert_eq!(
+        jsc_rs::bytecode::decode_at(bytes, offset)
+            .unwrap()
+            .opcode()
+            .name,
+        "op_inc"
+    );
+}
+
+#[test]
+fn observable_updates_do_not_enter_unchecked() {
+    let source = "
+        function inc(x){return ++x}
+        for (var i=0;i<40;i++) inc(i);
+        var calls=0;
+        var object={valueOf(){calls++;return 41}};
+        inc(object)+calls";
+    let (value, stats) = hot(source);
+    assert_eq!(value, int(43));
+    assert_eq!(stats.guards, 1);
+    let s = script("function f(x){return x++}");
+    assert!(matches!(
+        ftl::compile_function(&s, 0, &[B], &ACTIVE),
+        Err(NativeError::Lowering(_))
+    ));
+}
+
+#[test]
+fn update_retry_fuel_charges_the_original_opcodes_once() {
+    use jsc_rs::interpreter::Error;
+    let source = "function f(a){let old=a++;return old+a}f(2147483647)";
+    let s = script(source);
+    for _ in 0..36 {
+        s.execute_value(128).unwrap();
+    }
+    let mut tier = ftl::FtlTier::new(&s);
+    let reference = script(source);
+    for fuel in 1..=40 {
+        match (tier.execute_value(fuel), reference.execute_value(fuel)) {
+            (Ok(x), Ok(y)) => assert_eq!(x, y),
+            (Err(Error::BudgetExceeded(x)), Err(Error::BudgetExceeded(y))) => {
+                assert_eq!(x, y, "fuel {fuel}")
+            }
+            other => panic!("fuel {fuel} {other:?}"),
+        }
+    }
+    assert!(tier.stats().budget_exits > 0 && tier.stats().exits > 0);
 }

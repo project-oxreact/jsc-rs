@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Checked integer lowering from DFG into B3. Executable Script functions require the opt-in baseline-jit feature.
+//! Checked scalar lowering from DFG into B3. Executable Script functions require the opt-in baseline-jit feature.
 //!
-//! Entry ABI: one Int32 or Boolean per formal parameter, excluding
+//! Entry ABI: one Int32, Double or Boolean per formal parameter, excluding
 //! `this`. Predictions are hints, never proof of an operand's type.
 //! Every intermediate must have a known representation. In particular a
 //! boolean is transported in an Int32 but is not a Number at an exit.
@@ -48,25 +48,33 @@ const FIRST: u32 = THIS_ARGUMENT_REGISTER as u32 + 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rep {
     Int32,
+    Double,
     Boolean,
     Void,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scalar {
     Int32(i32),
+    /// Raw IEEE-754 bits so equality distinguishes signed zeros.
+    Double(u64),
     Boolean(bool),
 }
 impl Scalar {
     fn rep(self) -> Rep {
         match self {
             Self::Int32(_) => Rep::Int32,
+            Self::Double(_) => Rep::Double,
             Self::Boolean(_) => Rep::Boolean,
         }
     }
-    fn bits(self) -> i32 {
+    pub fn double(value: f64) -> Self {
+        Self::Double(crate::values::purify_nan(value).to_bits())
+    }
+    fn bits(self) -> u64 {
         match self {
-            Self::Int32(x) => x,
-            Self::Boolean(x) => i32::from(x),
+            Self::Int32(x) => x as u32 as u64,
+            Self::Double(x) => x,
+            Self::Boolean(x) => u64::from(x),
         }
     }
 }
@@ -151,14 +159,15 @@ fn literal(value: &RuntimeValue) -> Option<Scalar> {
     };
     word.as_i32()
         .map(Scalar::Int32)
+        .or_else(|| word.as_double().map(Scalar::double))
         .or_else(|| word.as_bool().map(Scalar::Boolean))
 }
 fn operation(id: usize, kind: K, inputs: &[Rep]) -> Result<Rep, Error> {
     use Rep::{Boolean as B, Int32 as I, Void};
     match (kind, inputs) {
         (K::GetLocal, [r]) if *r != Void => Ok(*r),
-        (K::Return, [I | B]) => Ok(Void),
-        (K::LogicalNot, [I | B]) => Ok(B),
+        (K::Return, [I | B | Rep::Double]) => Ok(Void),
+        (K::LogicalNot, [I | B | Rep::Double]) => Ok(B),
         (K::ValueBitNot | K::ValueNegate | K::UInt32ToNumber, [I]) => Ok(I),
         (
             K::ValueAdd

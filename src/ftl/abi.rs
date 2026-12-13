@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Boxed entry and exit boundary. Only tagged Int32 and Boolean arguments
+//! Boxed entry and exit boundary. Only tagged Number and Boolean arguments
 //! enter this tier. Rejecting another value is a request to stay in the
 //! caller, never a JavaScript exception or an implicit ToNumber.
 use super::*;
@@ -8,6 +8,7 @@ use crate::values::ValueBits;
 impl Scalar {
     pub fn boxed(self) -> ValueBits {
         match self {
+            Self::Double(x) => ValueBits::from_number_purified(f64::from_bits(x)),
             Self::Boolean(b) => ValueBits::from_bool(b),
             Self::Int32(x) => ValueBits::from_i32(x),
         }
@@ -17,13 +18,28 @@ impl Lowered {
     pub fn signature(&self) -> &[Rep] {
         &self.source.signature
     }
-    pub(super) fn check_args(&self, args: &[i32]) -> Result<(), Fault> {
+    pub(super) fn legacy_args(&self, args: &[i32]) -> Result<Vec<Scalar>, Fault> {
         if args.len() != self.signature().len() {
             return Err(Fault::Arguments);
         }
-        for (index, (&x, rep)) in args.iter().zip(self.signature()).enumerate() {
-            if *rep == Rep::Boolean && !matches!(x, 0 | 1) {
-                return Err(Fault::ArgumentType(index));
+        self.signature()
+            .iter()
+            .zip(args)
+            .enumerate()
+            .map(|(i, (rep, &x))| match rep {
+                Rep::Int32 => Ok(Scalar::Int32(x)),
+                Rep::Boolean if matches!(x, 0 | 1) => Ok(Scalar::Boolean(x != 0)),
+                _ => Err(Fault::ArgumentType(i)),
+            })
+            .collect()
+    }
+    pub(super) fn check_args(&self, args: &[Scalar]) -> Result<(), Fault> {
+        if args.len() != self.signature().len() {
+            return Err(Fault::Arguments);
+        }
+        for (i, (&x, rep)) in args.iter().zip(self.signature()).enumerate() {
+            if x.rep() != *rep {
+                return Err(Fault::ArgumentType(i));
             }
         }
         Ok(())
@@ -38,20 +54,21 @@ impl Lowered {
         if args.len() != self.signature().len() {
             return Err(Fault::Arguments);
         }
-        let mut unboxed = [0; b3::GPR_COUNT as usize];
+        let mut unboxed = [Scalar::Int32(0); b3::GPR_COUNT as usize];
         for (index, arg) in args.iter().enumerate() {
             budget.step()?;
             let RuntimeValue::Scalar(bits) = arg else {
                 return Err(Fault::ArgumentType(index));
             };
             unboxed[index] = match self.signature()[index] {
-                Rep::Int32 if bits.is_well_formed() => bits.as_i32(),
-                Rep::Boolean => bits.as_bool().map(i32::from),
+                Rep::Int32 if bits.is_well_formed() => bits.as_i32().map(Scalar::Int32),
+                Rep::Double => bits.as_double().map(Scalar::double),
+                Rep::Boolean => bits.as_bool().map(Scalar::Boolean),
                 _ => None,
             }
             .ok_or(Fault::ArgumentType(index))?;
         }
-        self.capture_b3_with(&unboxed[..args.len()], budget)
+        self.capture_b3_scalars(&unboxed[..args.len()], budget)
     }
 }
 impl Snapshot {

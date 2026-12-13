@@ -12,28 +12,68 @@ use std::{sync::atomic::AtomicBool, time::Instant};
 #[test]
 #[ignore = "bounded release measurement, run explicitly"]
 fn native_loop() {
-    let units: Vec<_> = "function sum(n){let i=0;let s=0;while(i<n){s=s+i;i=i+1}return s}"
-        .encode_utf16()
-        .collect();
+    measure(
+        "sum",
+        "function sum(n){let i=0;let s=0;while(i<n){s=s+i;i=i+1}return s}",
+        512,
+        130816,
+        512,
+    );
+    measure(
+        "nested",
+        "function f(n){var s=0;var j=0;for(var i=0;i<n;i++){for(j=0;j<n;j++){if(j<i)s++;else s--}}return s}",
+        16,
+        -16,
+        272,
+    );
+}
+
+// Pair timings on the same sealed image. Both modes check the same
+// cancellation flag. Scheduling and frequency vary, so only assert
+// semantic and accounting invariants, never a wall-clock threshold.
+fn measure(label: &str, source: &str, n: i32, expected: i32, edges: usize) {
+    let units: Vec<_> = source.encode_utf16().collect();
     let script = compiler::compile(&units).unwrap();
     let stop = AtomicBool::new(false);
     let f = ftl::compile_function(&script, 0, &[Rep::Int32], &stop).unwrap();
-    let args = [RuntimeValue::Scalar(ValueBits::from_i32(512))];
-    let run = || f.run(&args, 20000, &stop).unwrap();
-    let first = run();
-    assert_eq!(first.completion, Completion::Return(Scalar::Int32(130816)));
-    assert_eq!(first.backedges, 512);
-    let mut samples = [0; 7];
-    for ns in &mut samples {
-        let start = Instant::now();
-        for _ in 0..16 {
-            assert_eq!(run(), first);
+    let args = [RuntimeValue::Scalar(ValueBits::from_i32(n))];
+    let run = |batched| {
+        if batched {
+            f.run(&args, 20000, &stop).unwrap()
+        } else {
+            f.run_with_poll(&args, 20000, || {
+                stop.load(std::sync::atomic::Ordering::Acquire)
+            })
+            .unwrap()
         }
-        *ns = start.elapsed().as_nanos() / 16;
+    };
+    let first = [run(false), run(true)];
+    for (result, interval) in first.iter().zip([1, ftl::POLL_INTERVAL]) {
+        assert_eq!(
+            result.completion,
+            Completion::Return(Scalar::Int32(expected))
+        );
+        assert_eq!(result.backedges, edges);
+        assert_eq!(result.entries, 1 + edges / interval);
+        assert_eq!(result.steps, first[0].steps);
+        assert_eq!(result.remaining, first[0].remaining);
     }
-    samples.sort_unstable();
-    println!(
-        "median {} ns/call, {} entries, {} bytecodes, {} backedges",
-        samples[3], first.entries, first.steps, first.backedges
-    );
+    let mut samples = [[0; 2]; 7];
+    for (sample, pair) in samples.iter_mut().enumerate() {
+        for mode in [sample % 2, 1 - sample % 2] {
+            let start = Instant::now();
+            for _ in 0..16 {
+                assert_eq!(run(mode == 1), first[mode]);
+            }
+            pair[mode] = start.elapsed().as_nanos() / 16;
+        }
+    }
+    for (mode, result) in first.iter().enumerate() {
+        let mut times = samples.map(|pair| pair[mode]);
+        times.sort_unstable();
+        println!(
+            "{label} median {} ns/call, {} entries, {} bytecodes, {} backedges",
+            times[3], result.entries, result.steps, result.backedges
+        );
+    }
 }

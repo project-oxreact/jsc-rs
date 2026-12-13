@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Bridge the straight-line graph builder and the DFG control-flow and
 //! pruned phi plans. Each block is parsed once, in reverse postorder.
-//! The only temporary bytecode is a register import prefix and a return
-//! for a block's branch operand. Neither can escape into origin maps.
+//! Temporary moves model register imports and local update data flow.
+//! A synthetic return carries branch operands. All bytecode origins and
+//! retry sites refer to the actual input stream.
 use super::*;
 use crate::{
     bytecode::{Value::Register, decode_at},
@@ -81,7 +82,7 @@ fn order(cfg: &dfg::Cfg) -> Vec<usize> {
 
 struct Fragment {
     graph: DfgGraph,
-    origins: HashMap<usize, usize>,
+    origins: HashMap<usize, (usize, Option<K>)>,
     flow: Flow,
 }
 fn fragment(view: BlockView<'_>, b: &CfgBlock, ids: &[usize]) -> Result<Fragment, Error> {
@@ -151,17 +152,40 @@ fn fragment(view: BlockView<'_>, b: &CfgBlock, ids: &[usize]) -> Result<Fragment
             "op_ret" if matches!(flow, Flow::Return) => {
                 output = Some(ins.register(0).ok_or(Error::InvalidGraph)?);
             }
-            "op_mov" | "op_add" | "op_sub" | "op_mul" | "op_div" | "op_mod" | "op_negate"
-            | "op_bitand" | "op_bitor" | "op_bitxor" | "op_lshift" | "op_rshift" | "op_urshift"
-            | "op_unsigned" | "op_bitnot" | "op_not" | "op_eq" | "op_neq" | "op_stricteq"
-            | "op_nstricteq" | "op_less" | "op_lesseq" | "op_greater" | "op_greatereq" => {
+            "op_inc" | "op_dec" => {
+                // The straight-line builder has no Inc/Dec nodes. Let it
+                // track the read and write to the same slot, then replace
+                // this definition with checked arithmetic in append().
+                let raw = ins.register(0).ok_or(Error::InvalidGraph)?;
+                if !matches!(Vr::from_offset(raw), Some(Vr::Local(_))) {
+                    return Err(Error::Bytecode(offset, name));
+                }
+                let mut update = Emitter::new();
+                update
+                    .emit(147, &[Register(raw), Register(raw)])
+                    .map_err(|_| Error::InvalidGraph)?;
+                let pc = code.bytes.len();
+                let kind = if name == "op_inc" {
+                    K::ValueAdd
+                } else {
+                    K::ValueSub
+                };
+                origins.insert(pc, (offset, Some(kind)));
+                code.bytes
+                    .extend(update.finish().map_err(|_| Error::InvalidGraph)?.bytes);
+            }
+            "op_to_numeric" | "op_mov" | "op_add" | "op_sub" | "op_mul" | "op_div" | "op_mod"
+            | "op_negate" | "op_bitand" | "op_bitor" | "op_bitxor" | "op_lshift" | "op_rshift"
+            | "op_urshift" | "op_unsigned" | "op_bitnot" | "op_not" | "op_eq" | "op_neq"
+            | "op_stricteq" | "op_nstricteq" | "op_less" | "op_lesseq" | "op_greater"
+            | "op_greatereq" => {
                 if !matches!(
                     ins.register(0).and_then(Vr::from_offset),
                     Some(Vr::Local(_))
                 ) {
                     return Err(Error::Bytecode(offset, name));
                 }
-                origins.insert(code.bytes.len(), offset);
+                origins.insert(code.bytes.len(), (offset, None));
                 code.bytes.extend_from_slice(ins.bytes());
             }
             _ => return Err(Error::Bytecode(offset, name)),
@@ -178,7 +202,10 @@ fn fragment(view: BlockView<'_>, b: &CfgBlock, ids: &[usize]) -> Result<Fragment
         .map_err(|_| Error::InvalidGraph)?;
     origins.insert(
         code.bytes.len(),
-        *b.instruction_offsets.last().ok_or(Error::InvalidGraph)?,
+        (
+            *b.instruction_offsets.last().ok_or(Error::InvalidGraph)?,
+            None,
+        ),
     );
     code.bytes
         .extend(end.finish().map_err(|_| Error::InvalidGraph)?.bytes);
@@ -217,7 +244,7 @@ impl Source {
         let mut remap = Vec::new();
         let import = FIRST + self.signature.len() as u32;
         for mut node in frag.graph.nodes {
-            let Some(&offset) = frag.origins.get(&node.origin.offset) else {
+            let Some(&(offset, update)) = frag.origins.get(&node.origin.offset) else {
                 // Every prefix move imports the reaching definition of this local.
                 remap.push(match node.def {
                     Some(Vr::Local(r)) => tail[r as usize],
@@ -252,6 +279,32 @@ impl Source {
                     for c in &mut node.children {
                         *c = remap[*c].ok_or(Error::InvalidGraph)?;
                         inputs.push(self.reps[*c]);
+                    }
+                    // ToNumeric has no visible effects for a proven Int32.
+                    // Keep the postfix old value distinct and charge the
+                    // conversion and the update at their own bytecodes.
+                    if node.kind == K::ToNumeric && inputs == [Rep::Int32] {
+                        node.kind = K::GetLocal;
+                        node.prediction = None;
+                    }
+                    if let Some(kind) = update {
+                        if node.kind != K::GetLocal || inputs != [Rep::Int32] {
+                            return Err(Error::Representation(self.nodes.len()));
+                        }
+                        let one = self.push(
+                            Node {
+                                kind: K::Constant,
+                                origin: node.origin,
+                                children: vec![],
+                                def: None,
+                                prediction: None,
+                            },
+                            Rep::Int32,
+                            Some(Scalar::Int32(1)),
+                        )?;
+                        node.kind = kind;
+                        node.children.push(one);
+                        inputs.push(Rep::Int32);
                     }
                     operation(self.nodes.len(), node.kind, &inputs)?
                 }

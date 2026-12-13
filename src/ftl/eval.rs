@@ -18,7 +18,7 @@ pub enum Outcome {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
-    pub arguments: Vec<i32>,
+    pub arguments: Vec<Scalar>,
     /// None denotes an unavailable/dead local.
     pub locals: Vec<Option<Scalar>>,
 }
@@ -31,9 +31,10 @@ pub enum Fault {
     InvalidCode,
 }
 impl Rep {
-    pub(super) fn decode(self, x: i32) -> Result<Scalar, Fault> {
+    pub(super) fn decode(self, x: u64) -> Result<Scalar, Fault> {
         match self {
-            Rep::Int32 => Ok(Scalar::Int32(x)),
+            Rep::Int32 => Ok(Scalar::Int32(x as i32)),
+            Rep::Double => Ok(Scalar::double(f64::from_bits(x))),
             Rep::Boolean if matches!(x, 0 | 1) => Ok(Scalar::Boolean(x != 0)),
             _ => Err(Fault::InvalidCode),
         }
@@ -105,8 +106,9 @@ fn high(kind: K, x: i32, y: i32) -> Result<i32, Reason> {
     };
     Ok(result)
 }
-fn low(value: &b3::Value, values: &[i32], args: &[i32]) -> Result<Option<i32>, Fault> {
-    let child = |i| values[value.child(i).index() as usize];
+fn low(value: &b3::Value, values: &[u64], args: &[u64]) -> Result<Option<u64>, Fault> {
+    let raw = |i| values[value.child(i).index() as usize];
+    let child = |i| raw(i) as i32;
     let binary = |op: fn(Const32, Option<Const32>) -> Option<Const32>| {
         op(Const32::new(child(0)), Some(Const32::new(child(1)))).map(Const32::value)
     };
@@ -115,10 +117,14 @@ fn low(value: &b3::Value, values: &[i32], args: &[i32]) -> Result<Option<i32>, F
     };
     Ok(match value.opcode() {
         O::Const32 => value.as_const32(),
+        O::ConstDouble => return Ok(value.as_const_double().map(f64::to_bits)),
         O::ArgumentReg => {
-            Some(args[value.as_argument_reg().ok_or(Fault::InvalidCode)?.index() as usize])
+            return Ok(Some(
+                args[value.as_argument_reg().ok_or(Fault::InvalidCode)?.index() as usize],
+            ));
         }
-        O::Identity | O::Trunc => Some(child(0)),
+        O::Identity | O::BitwiseCast => return Ok(Some(raw(0))),
+        O::Trunc => Some(child(0)),
         O::CheckAdd => binary(Const32::checked_add),
         O::CheckSub => binary(Const32::checked_sub),
         O::CheckMul => binary(Const32::checked_mul),
@@ -131,6 +137,10 @@ fn low(value: &b3::Value, values: &[i32], args: &[i32]) -> Result<Option<i32>, F
         O::Shl => binary(Const32::shl),
         O::SShr => binary(Const32::s_shr),
         O::ZShr => binary(Const32::z_shr),
+        O::EqualOrUnordered => {
+            let (x, y) = (f64::from_bits(raw(0)), f64::from_bits(raw(1)));
+            Some(i32::from(x == y || x.is_nan() || y.is_nan()))
+        }
         O::Equal => compare(Const32::equal),
         O::NotEqual => compare(Const32::not_equal),
         O::LessThan => compare(Const32::less_than),
@@ -138,7 +148,8 @@ fn low(value: &b3::Value, values: &[i32], args: &[i32]) -> Result<Option<i32>, F
         O::LessEqual => compare(Const32::less_equal),
         O::GreaterEqual => compare(Const32::greater_equal),
         _ => return Err(Fault::InvalidCode),
-    })
+    }
+    .map(|x| x as u32 as u64))
 }
 impl Lowered {
     /// Definition of each local immediately before an exiting DFG node.
@@ -151,6 +162,13 @@ impl Lowered {
         self.eval_dfg_with(args, &mut Budget::new(fuel, &ACTIVE))
     }
     pub fn eval_dfg_with(&self, args: &[i32], budget: &mut Budget<'_>) -> Result<Outcome, Fault> {
+        self.eval_dfg_scalars(&self.legacy_args(args)?, budget)
+    }
+    pub fn eval_dfg_scalars(
+        &self,
+        args: &[Scalar],
+        budget: &mut Budget<'_>,
+    ) -> Result<Outcome, Fault> {
         let s = &self.source;
         self.check_args(args)?;
         let mut values = vec![0; s.nodes.len()];
@@ -168,8 +186,15 @@ impl Lowered {
                 budget.step()?;
                 let x = n.children.first().map_or(0, |&id| values[id]);
                 let y = n.children.get(1).map_or(0, |&id| values[id]);
+                let truthy = || match s.reps[n.children[0]] {
+                    Rep::Double => f64::from_bits(x) != 0. && !f64::from_bits(x).is_nan(),
+                    _ => x != 0,
+                };
                 let value = match (n.kind, n.def) {
-                    (K::GetArgument, Some(Vr::Argument(slot))) => args[(slot - FIRST) as usize],
+                    (K::LogicalNot, _) => u64::from(!truthy()),
+                    (K::GetArgument, Some(Vr::Argument(slot))) => {
+                        args[(slot - FIRST) as usize].bits()
+                    }
                     (K::Constant, _) => s.literals[i].ok_or(Fault::InvalidCode)?.bits(),
                     (K::GetLocal, Some(Vr::Local(r))) if n.children.is_empty() => {
                         locals[r as usize].ok_or(Fault::InvalidCode)?.bits()
@@ -181,7 +206,7 @@ impl Lowered {
                             }
                             Flow::Jump(to) => to,
                             Flow::Branch { yes, no } => {
-                                if x != 0 {
+                                if truthy() {
                                     yes
                                 } else {
                                     no
@@ -190,8 +215,9 @@ impl Lowered {
                         };
                         break;
                     }
-                    _ => match high(n.kind, x, y) {
-                        Ok(value) => value,
+                    (K::GetLocal, _) => x,
+                    _ => match high(n.kind, x as i32, y as i32) {
+                        Ok(value) => value as u32 as u64,
                         Err(reason) => {
                             return Ok(Outcome::Exit {
                                 node: i,
@@ -212,15 +238,15 @@ impl Lowered {
             }
         }
     }
-    fn read_scalar(&self, id: ValueId, values: &[i32]) -> Result<Scalar, Fault> {
+    fn read_scalar(&self, id: ValueId, values: &[u64]) -> Result<Scalar, Fault> {
         let index = id.index() as usize;
         self.source.reps[self.owners[index]].decode(values[index])
     }
     pub(super) fn exit(
         &self,
         id: ValueId,
-        args: &[i32],
-        values: &[i32],
+        args: &[Scalar],
+        values: &[u64],
     ) -> Result<Execution, Fault> {
         let index = self
             .sites
@@ -234,8 +260,8 @@ impl Lowered {
     pub(super) fn snapshot(
         &self,
         site: Site,
-        arguments: Vec<i32>,
-        read: impl Fn(ValueId) -> i32,
+        arguments: Vec<Scalar>,
+        read: impl Fn(ValueId) -> u64,
     ) -> Result<Snapshot, Fault> {
         let saved = self.maps[&site.node]
             .iter()
@@ -250,7 +276,6 @@ impl Lowered {
             .collect::<Result<_, _>>()?;
         Ok(Snapshot {
             site,
-            signature: self.source.signature.clone(),
             arguments,
             saved,
         })
@@ -285,12 +310,21 @@ impl Lowered {
         args: &[i32],
         budget: &mut Budget<'_>,
     ) -> Result<Execution, Fault> {
+        self.capture_b3_scalars(&self.legacy_args(args)?, budget)
+    }
+    pub fn capture_b3_scalars(
+        &self,
+        args: &[Scalar],
+        budget: &mut Budget<'_>,
+    ) -> Result<Execution, Fault> {
         self.check_args(args)?;
         let p = &self.procedure;
         let mut values = vec![0; p.len()];
         let mut block = p.block_id(0);
         let mut regs = [0; b3::GPR_COUNT as usize];
-        regs[..args.len()].copy_from_slice(args);
+        for (reg, arg) in regs.iter_mut().zip(args) {
+            *reg = arg.bits();
+        }
         loop {
             for &id in p.block_values(block) {
                 budget.step()?;
