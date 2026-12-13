@@ -71,6 +71,26 @@ const CASES: &[(&str, &str)] = &[
         "try{class C{x=eval(\"super()\")}new C}catch(e){print(e.name,e.message)}try{class C{static x=()=>eval(\"eval('arguments')\")}C.x()}catch(e){print(e.name)}",
         "SyntaxError Unexpected token '('. super call is not valid in this context.\nSyntaxError",
     ),
+    (
+        "class Base{constructor(v){this.v=v}}class C extends Base{#x=this.v*2;constructor(v){return eval(\"()=>{super(v);return this.#x}\")}}let f=new C(8);gc();print(f());try{f()}catch(e){print(e.name)}",
+        "16\nReferenceError",
+    ),
+    (
+        "let r=createGlobalObject();class C{#n=4;m(){const s=\"this.#n\";try{r.eval(s)}catch(e){print(e instanceof r.SyntaxError)}try{r.Function(\"return \"+s)}catch(e){print(e instanceof r.SyntaxError)}return eval(s)}}print(new C().m())",
+        "true\ntrue\n4",
+    ),
+    (
+        "class C{#n=2; f(){return eval(\"o=>o.#n\")} m(){return eval(\"(()=>{let a=this;return class Inner{#n=9;read(){return eval('this.#n')} has(o){return eval('#n in o')}}})()\")}}let c=new C,read=c.f(),D=c.m(),d=new D;gc();print(read(c),d.read(),d.has(c),d.has(d))",
+        "2 9 false true",
+    ),
+    (
+        "class A{get x(){return this.v}}class B extends A{constructor(v=eval('super()')){this.v=6;print(v===this)}m(){return eval(\"()=>super.x\")}}let f=new B().m();gc();print(f());Object.setPrototypeOf(B.prototype,{get x(){return 2*this.v}});print(f())",
+        "true\n6\n12",
+    ),
+    (
+        "class C{#n=13; *g(){yield 1;return eval(\"this.#n\")}async a(){await 0;return eval(\"this.#n+1\")}}let c=new C,it=c.g();it.next();c.a().then(v=>print(v));gc();print(it.next().value)",
+        "13\n14",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {
@@ -141,17 +161,28 @@ fn stress(name: &str) -> String {
 #[test]
 #[ignore = "requires bounded NATIVE_JSC and WEBKIT_SOURCE"]
 fn native_class_eval_stress() {
-    compare(&stress("private-names-available-on-direct-eval"), "");
-    compare(
-        &stress("private-brand-installed-after-super-call-from-eval"),
-        "",
-    );
-    let source = stress("class-syntax-super-in-eval")
-        .replace("1e4", "3")
-        .replace("1000", "3");
-    assert_eq!(source.matches("i < 3").count(), 4);
-    compare(&source, "");
-    compare(&stress("class-field-eval-arguments-in-nested-scope"), "");
+    for name in [
+        "private-names-available-on-direct-eval",
+        "private-brand-installed-after-super-call-from-eval",
+        "class-field-eval-arguments-in-nested-scope",
+        "private-names-available-on-eval-during-field-initialization",
+        "class-fields-private-use-eval",
+        "private-access-nested-eval",
+        "eval-and-super",
+    ] {
+        compare(&stress(name), "");
+    }
+    for (name, loops) in [
+        ("class-syntax-super-in-eval", 4),
+        ("declared-private-field-in-eval", 1),
+        ("undeclared-private-field-in-eval", 2),
+    ] {
+        let source = stress(name)
+            .replace("i < 1e4", "i < 3")
+            .replace("i < 1000", "i < 3");
+        assert_eq!(source.matches("i < 3").count(), loops, "{name}");
+        compare(&source, "");
+    }
 }
 
 #[test]
