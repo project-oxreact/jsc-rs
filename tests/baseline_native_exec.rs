@@ -493,20 +493,30 @@ fn native_slow_exit_covers_increment_overflow_strings_and_non_int32_conditions()
     );
     assert!(locals.contains(&i32_val(42)));
 
-    // op_inc overflow on i32::MAX.
-    let NativeExecution::SlowExit { pc, reason, .. } =
+    // op_inc on i32::MAX promotes natively to canonical Double(2147483648.0), while a non-number
+    // operand slow-exits before modifying the local.
+    let NativeExecution::Return { value, .. } =
         inc_ov.execute_entry(&[i32_val(i32::MAX)], 10_000).unwrap()
     else {
-        panic!("expected inc overflow");
+        panic!("expected native double promotion on i32::MAX++");
     };
-    assert_eq!(reason, SlowExitReason::Int32Overflow);
     assert_eq!(
+        value.as_scalar().unwrap().raw(),
+        ValueBits::from_number_purified(2_147_483_648.0).raw()
+    );
+    let NativeExecution::SlowExit { pc, reason, .. } =
+        inc_ov.execute_entry(&[str_val("5")], 10_000).unwrap()
+    else {
+        panic!("expected slow exit for non-number op_inc/op_to_numeric");
+    };
+    assert_eq!(reason, SlowExitReason::LhsNotInt32);
+    assert!(matches!(
         decode_at(&script.function_block(1).unwrap().bytecode().bytes, pc)
             .unwrap()
             .opcode()
             .name,
-        "op_inc"
-    );
+        "op_to_numeric" | "op_inc"
+    ));
 
     // Null, undefined, -0.0, and NaN are handled natively as falsy in `if (c)` (`op_jfalse`),
     // non-zero doubles (`1.5`, `±Infinity`) are natively truthy, while strings (`"ok"`, `""`)
@@ -1773,5 +1783,151 @@ fn native_mixed_comparisons_preserve_non_number_slow_exits_and_budget_parity() {
             }
             Err(other) => panic!("unexpected interpreter error at budget={budget}: {other:?}"),
         }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_inc_and_dec_promote_overflow_and_doubles_with_exact_exits() {
+    use jsc_rs::bytecode::decode_at;
+
+    let script = compile_js(
+        "
+        function preInc(x) { return ++x; }
+        function postInc(x) { let old = x++; return old + x; }
+        function preDec(x) { return --x; }
+        function postDec(x) { let old = x--; return old + x; }
+        function incLoopCrossMax(start, end) {
+            let acc = 0;
+            for (let i = start; i < end; i++) {
+                acc = acc + 1;
+            }
+            return acc;
+        }
+        function decLoopCrossMin(start, end) {
+            let acc = 0;
+            for (let i = start; i > end; i--) {
+                acc = acc + 1;
+            }
+            return acc;
+        }
+        ",
+    );
+    let pre_inc = compile_script_function(&script, 0).unwrap();
+    let post_inc = compile_script_function(&script, 1).unwrap();
+    let pre_dec = compile_script_function(&script, 2).unwrap();
+    let post_dec = compile_script_function(&script, 3).unwrap();
+    let inc_cross = compile_script_function(&script, 4).unwrap();
+    let dec_cross = compile_script_function(&script, 5).unwrap();
+
+    let scalar = |v: f64| RuntimeValue::Scalar(ValueBits::from_number_purified(v));
+    let edges = [
+        f64::NEG_INFINITY,
+        -9_007_199_254_740_992.0,
+        -2_147_483_649.0,
+        f64::from(i32::MIN),
+        -1.5,
+        -1.0,
+        -0.0,
+        0.0,
+        0.5,
+        1.0,
+        f64::from(i32::MAX),
+        2_147_483_648.0,
+        9_007_199_254_740_992.0,
+        f64::INFINITY,
+        f64::NAN,
+    ];
+
+    for x in edges {
+        let NativeExecution::Return { value, .. } =
+            pre_inc.execute_entry(&[scalar(x)], 10_000).unwrap()
+        else {
+            panic!("unexpected exit in preInc({x})");
+        };
+        assert_eq!(
+            value.as_scalar().unwrap().raw(),
+            ValueBits::from_number_purified(x + 1.0).raw(),
+            "preInc({x})"
+        );
+
+        let NativeExecution::Return { value, .. } =
+            post_inc.execute_entry(&[scalar(x)], 10_000).unwrap()
+        else {
+            panic!("unexpected exit in postInc({x})");
+        };
+        assert_eq!(
+            value.as_scalar().unwrap().raw(),
+            ValueBits::from_number_purified(x + (x + 1.0)).raw(),
+            "postInc({x})"
+        );
+
+        let NativeExecution::Return { value, .. } =
+            pre_dec.execute_entry(&[scalar(x)], 10_000).unwrap()
+        else {
+            panic!("unexpected exit in preDec({x})");
+        };
+        assert_eq!(
+            value.as_scalar().unwrap().raw(),
+            ValueBits::from_number_purified(x - 1.0).raw(),
+            "preDec({x})"
+        );
+
+        let NativeExecution::Return { value, .. } =
+            post_dec.execute_entry(&[scalar(x)], 10_000).unwrap()
+        else {
+            panic!("unexpected exit in postDec({x})");
+        };
+        assert_eq!(
+            value.as_scalar().unwrap().raw(),
+            ValueBits::from_number_purified(x + (x - 1.0)).raw(),
+            "postDec({x})"
+        );
+    }
+
+    // Crossing i32::MAX upward and i32::MIN downward in native loops with zero slow exits.
+    let NativeExecution::Return { value, .. } = inc_cross
+        .execute_entry(&[i32_val(2_147_483_640), scalar(2_147_483_660.0)], 50_000)
+        .unwrap()
+    else {
+        panic!("expected native return in incLoopCrossMax");
+    };
+    assert_eq!(value, i32_val(20));
+
+    let NativeExecution::Return { value, .. } = dec_cross
+        .execute_entry(&[i32_val(-2_147_483_640), scalar(-2_147_483_660.0)], 50_000)
+        .unwrap()
+    else {
+        panic!("expected native return in decLoopCrossMin");
+    };
+    assert_eq!(value, i32_val(20));
+
+    // Non-number operands must slow-exit cleanly with exact PC and pre-op budget.
+    let bytes = &script.function_block(0).unwrap().bytecode().bytes;
+    for bad in [
+        str_val("5"),
+        RuntimeValue::Scalar(ValueBits::UNDEFINED),
+        RuntimeValue::Scalar(ValueBits::NULL),
+        RuntimeValue::Scalar(ValueBits::from_bool(true)),
+    ] {
+        let NativeExecution::SlowExit {
+            pc,
+            reason,
+            remaining_budget,
+        } = pre_inc.execute_entry(&[bad], 50).unwrap()
+        else {
+            panic!("expected slow exit in preInc for non-number");
+        };
+        assert_eq!(reason, SlowExitReason::LhsNotInt32);
+        let op = decode_at(bytes, pc).unwrap().opcode().name;
+        assert!(matches!(op, "op_to_numeric" | "op_inc"), "unexpected {op}");
+        let mut prefix_ops = 0usize;
+        let mut cursor = 0usize;
+        while cursor < pc {
+            prefix_ops += 1;
+            cursor += decode_at(bytes, cursor).unwrap().size();
+        }
+        assert_eq!(cursor, pc);
+        assert_eq!(remaining_budget, 50 - prefix_ops);
     }
 }

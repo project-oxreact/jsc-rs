@@ -409,3 +409,97 @@ fn generators_stay_on_the_resumable_interpreter_stack() {
         ))
     );
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn hot_double_loops_osr_and_inc_dec_promotion_execute_natively_with_exact_budgets() {
+    let source = "
+        function doubleLoop(limit) {
+            var acc = 0.25;
+            for (var x = 0.5; x < limit; x++) {
+                if (x >= 100.5 && x !== 200.5) {
+                    acc = acc + x;
+                }
+            }
+            return acc;
+        }
+        function crossMaxInc(start, end) {
+            var count = 0;
+            for (var i = start; i < end; i++) {
+                count++;
+            }
+            return count;
+        }
+        function crossMinDec(start, end) {
+            var count = 0;
+            for (var i = start; i > end; i--) {
+                count++;
+            }
+            return count;
+        }
+        function truthyCountdown(start) {
+            var steps = 0;
+            var x = start;
+            while (x) {
+                steps++;
+                x = x - 0.5;
+                if (x < 0) x = NaN;
+            }
+            return steps;
+        }
+        var a = doubleLoop(700.5);
+        var b = crossMaxInc(2147483000, 2147483750);
+        var c = crossMinDec(-2147483000, -2147483750);
+        var d = truthyCountdown(350.0);
+        var e = doubleLoop(25.5);
+        var f = truthyCountdown(NaN);
+        a + b + c + d + e + f;
+    ";
+    let interp_script = compile_js(source);
+    let expected = interp_script.execute_value(1_500_000).unwrap();
+
+    let jit_script = compile_js(source);
+    let run = execute_script_with_baseline(&jit_script, 1_500_000).unwrap();
+    assert_eq!(run.value, expected);
+    assert_eq!(
+        run.value.as_scalar().unwrap().raw(),
+        expected.as_scalar().unwrap().raw()
+    );
+    assert!(
+        run.stats.compiled_blocks >= 4,
+        "expected all 4 hot double loop functions to compile: {:?}",
+        run.stats
+    );
+    assert!(
+        run.stats.native_osr_entries >= 4,
+        "expected OSR entry across all 4 double loops: {:?}",
+        run.stats
+    );
+    assert!(
+        run.stats.native_entries >= 2,
+        "expected post-OSR native entry calls (doubleLoop(25.5), truthyCountdown(NaN)): {:?}",
+        run.stats
+    );
+    assert_eq!(
+        run.stats.slow_exits, 0,
+        "double comparisons, inc/dec promotion, and double truthiness must stay native: {:?}",
+        run.stats
+    );
+    assert_eq!(run.stats.last_slow_exit, None);
+
+    // Verify exact instruction budget exhaustion PC parity across double OSR + promotion.
+    for budget in [100usize, 1_500, 6_000, 15_000, 40_000] {
+        let interp = compile_js(source).execute_value(budget);
+        let jit = execute_script_with_baseline(&compile_js(source), budget).map(|r| r.value);
+        match (interp, jit) {
+            (
+                Err(interpreter::Error::BudgetExceeded(epc)),
+                Err(interpreter::Error::BudgetExceeded(apc)),
+            ) => {
+                assert_eq!(apc, epc, "budget exhaustion pc diverged at budget={budget}");
+            }
+            (Ok(ev), Ok(av)) => assert_eq!(av, ev),
+            (e, a) => panic!("budget mismatch at {budget}: interp={e:?}, baseline={a:?}"),
+        }
+    }
+}

@@ -1702,11 +1702,6 @@ fn compile_validated_block(
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
                 emit_load_vreg(&mut enc, VirtualRegister::Local(slot), Gpr::Rsi)?;
                 let not_int = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
-                pending_slows.push(PendingSlow {
-                    site: not_int,
-                    pc,
-                    reason: SlowExitReason::LhsNotInt32,
-                });
                 enc.movl_rr(Gpr::Rsi, Gpr::Rax);
                 if opcode.name == "op_inc" {
                     enc.addl_ir(1, Gpr::Rax);
@@ -1714,12 +1709,37 @@ fn compile_validated_block(
                     enc.subl_ir(1, Gpr::Rax);
                 }
                 let overflow = enc.jo_rel32();
-                pending_slows.push(PendingSlow {
-                    site: overflow,
-                    pc,
-                    reason: SlowExitReason::Int32Overflow,
-                });
                 enc.box_int32(Gpr::Rax, Gpr::Rax, Gpr::R14);
+                let done_int = enc.jmp_rel32();
+
+                // Inline SSE2 promotion for Int32 overflow (`i32::MAX++`, `i32::MIN--`) and
+                // boxed IEEE-754 double operands; non-numbers slow-exit before budget/store.
+                let double_path = enc.len();
+                enc.patch_rel32(not_int, double_path)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                enc.patch_rel32(overflow, double_path)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                let not_num = enc
+                    .extract_number_to_xmm(Gpr::Rsi, Gpr::Rcx, Xmm::Xmm0, Gpr::R14)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                pending_slows.push(PendingSlow {
+                    site: not_num,
+                    pc,
+                    reason: SlowExitReason::LhsNotInt32,
+                });
+                enc.movq_i64r(1.0f64.to_bits(), Gpr::Rcx);
+                enc.movq_gpr_xmm(Gpr::Rcx, Xmm::Xmm1);
+                if opcode.name == "op_inc" {
+                    enc.addsd_rr(Xmm::Xmm1, Xmm::Xmm0);
+                } else {
+                    enc.subsd_rr(Xmm::Xmm1, Xmm::Xmm0);
+                }
+                enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, Gpr::Rax, Gpr::Rcx, Gpr::R14)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+
+                let store_label = enc.len();
+                enc.patch_rel32(done_int, store_label)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 enc.decq_r(Gpr::R13);
                 emit_store_local(&mut enc, Gpr::Rax, slot)?;
             }

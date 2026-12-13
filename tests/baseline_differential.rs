@@ -594,6 +594,129 @@ const CASES: &[DifferentialCase] = &[
         expect_slow_exit: true,
         expect_refusal: false,
     },
+    DifferentialCase {
+        name: "mixed_double_comparisons_branches_and_truthiness",
+        source: "
+            function cmpMask(a, b) {
+                var m = 0;
+                if (a < b) m += 1;
+                if (a <= b) m += 2;
+                if (a > b) m += 4;
+                if (a >= b) m += 8;
+                if (a == b) m += 16;
+                if (a != b) m += 32;
+                if (a === b) m += 64;
+                if (a !== b) m += 128;
+                if (!(a < b)) m += 256;
+                if (!(a <= b)) m += 512;
+                if (!(a > b)) m += 1024;
+                if (!(a >= b)) m += 2048;
+                return m;
+            }
+            function truthyMask(x) {
+                var r = 0;
+                if (x) r += 1;
+                if (!x) r += 2;
+                if (!!x) r += 4;
+                switch (x) {
+                    case 0: r += 10; break;
+                    case 1.5: r += 20; break;
+                    default: r += 40; break;
+                }
+                return r;
+            }
+            for (var i = 0; i < 45; i++) {
+                cmpMask(i, i + 1);
+                truthyMask(i);
+            }
+            __emit('cmp_nz_pz', cmpMask(-0, 0));
+            __emit('cmp_nan_nan', cmpMask(NaN, NaN));
+            __emit('cmp_nan_0', cmpMask(NaN, 0));
+            __emit('cmp_0_nan', cmpMask(0, NaN));
+            __emit('cmp_inf_inf', cmpMask(Infinity, Infinity));
+            __emit('cmp_ninf_inf', cmpMask(-Infinity, Infinity));
+            __emit('cmp_int_dbl', cmpMask(2147483647, 2147483648));
+            __emit('cmp_dbl_int', cmpMask(1.5, 2));
+            __emit('cmp_str_num', cmpMask(1.5, '1.5'));
+            __emit('cmp_bool_num', cmpMask(1.0, true));
+            __emit('cmp_undef_dbl', cmpMask(undefined, 1.5));
+            __emit('truth_nz', truthyMask(-0));
+            __emit('truth_pz', truthyMask(0));
+            __emit('truth_nan', truthyMask(NaN));
+            __emit('truth_1_5', truthyMask(1.5));
+            __emit('truth_inf', truthyMask(Infinity));
+            __emit('truth_ninf', truthyMask(-Infinity));
+            __emit('truth_str', truthyMask('ok'));
+            cmpMask(-0, 0) + truthyMask(-0);
+        ",
+        budget: 1_000_000,
+        expect_osr: false,
+        expect_slow_exit: true,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "double_inc_dec_promotion_and_hot_double_osr",
+        source: "
+            function sumFractional(limit) {
+                var acc = 0;
+                for (var x = 0.5; x < limit; x++) {
+                    acc = acc + x;
+                }
+                return acc;
+            }
+            function crossMaxInc(start, end) {
+                var total = 0;
+                for (var i = start; i < end; i++) {
+                    total++;
+                }
+                return total;
+            }
+            function crossMinDec(start, end) {
+                var total = 0;
+                for (var i = start; i > end; i--) {
+                    total++;
+                }
+                return total;
+            }
+            function stepEdges(x) {
+                var a = x;
+                var b = a++;
+                var c = ++a;
+                var d = a--;
+                var e = --a;
+                return b + c + d + e;
+            }
+            function countdownTruthy(start) {
+                var n = 0;
+                var v = start;
+                while (v) {
+                    n++;
+                    v = v - 0.5;
+                }
+                return n;
+            }
+            for (var k = 0; k < 45; k++) {
+                stepEdges(k);
+            }
+            __emit('frac_osr', sumFractional(700.5));
+            __emit('frac_entry', sumFractional(15.5));
+            __emit('cross_max', crossMaxInc(2147483000, 2147483750));
+            __emit('cross_min', crossMinDec(-2147483000, -2147483750));
+            __emit('countdown_osr', countdownTruthy(350.0));
+            __emit('edge_nz', stepEdges(-0));
+            __emit('edge_half', stepEdges(0.5));
+            __emit('edge_max', stepEdges(2147483647));
+            __emit('edge_min', stepEdges(-2147483648));
+            __emit('edge_nan', stepEdges(NaN));
+            __emit('edge_inf', stepEdges(Infinity));
+            __emit('edge_2p53', stepEdges(9007199254740992));
+            crossMaxInc(2147483640, 2147483660);
+        ",
+        budget: 1_500_000,
+        expect_osr: true,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
 ];
 
 fn full_source(case: &DifferentialCase) -> String {
