@@ -703,6 +703,339 @@ fn display_names_are_cached_per_locale() {
     assert_eq!(zone.time_zone_display_name(false), Some("Nepal Time"));
 }
 
+// ---------------------------------------------------------------------------
+// Disambiguation, unusual transitions, far years and cache bounds.
+// ---------------------------------------------------------------------------
+
+/// Finds the first UTC instant in `[start, end)` at which the zone's offset differs from the
+/// offset at `start`, by an hourly scan and a bisection to the millisecond. `None` if the
+/// offset is constant. Both bounds are UTC time values and the window is small, so the work is
+/// bounded by the window rather than by the size of the calendar.
+fn find_transition(zone: &mut DateCache, start: i64, end: i64) -> Option<i64> {
+    let mut at = start;
+    let mut previous = zone.uncached_local_time_offset(at as f64, TimeType::UtcTime);
+    while at < end {
+        let next = (at + HOUR).min(end);
+        let offset = zone.uncached_local_time_offset(next as f64, TimeType::UtcTime);
+        if offset != previous {
+            let (mut low, mut high) = (at, next);
+            while high - low > 1 {
+                let middle = low + (high - low) / 2;
+                if zone.uncached_local_time_offset(middle as f64, TimeType::UtcTime) == previous {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            return Some(high);
+        }
+        previous = offset;
+        at = next;
+    }
+    None
+}
+
+/// Checks WebKit's rule at the one offset change in `[start, end)`: a wall-clock reading that a
+/// gap skipped, or that an overlap repeats, takes the offset in effect before the change
+/// (`UCAL_TZ_LOCAL_FORMER`). A gap reading resolves to an instant whose local reading is just
+/// past the gap; an overlap reading resolves to the first of its two instants. The cached local
+/// lookup must agree with ICU.
+fn check_transition(zone_id: &str, start: i64, end: i64) {
+    let mut zone = cache(zone_id);
+    let transition = find_transition(&mut zone, start, end)
+        .unwrap_or_else(|| panic!("{zone_id} has no offset change in {start}..{end}"));
+    let before = zone.uncached_local_time_offset((transition - 1) as f64, TimeType::UtcTime);
+    let after = zone.uncached_local_time_offset(transition as f64, TimeType::UtcTime);
+    assert_ne!(before, after, "{zone_id} at {transition}");
+    let (before_offset, after_offset) = (i64::from(before.offset), i64::from(after.offset));
+
+    // These wall-clock readings are the ones a gap skipped or an overlap repeats; take a
+    // reading in the middle so it is inside the skipped or repeated interval.
+    let low = transition + before_offset.min(after_offset);
+    let high = transition + before_offset.max(after_offset);
+    let wall = low + (high - low) / 2;
+    let resolved = from_local(&mut zone, wall);
+    // The offset before the change is used, for a gap and for an overlap alike.
+    assert_eq!(resolved, wall - before_offset, "{zone_id} local {wall}");
+    assert_eq!(
+        zone.local_time_offset(wall, TimeType::LocalTime),
+        zone.uncached_local_time_offset(wall as f64, TimeType::LocalTime),
+        "{zone_id} cached local offset at {wall}"
+    );
+
+    if after_offset > before_offset {
+        // A gap: the reading just past it names the same instant once the new offset applies.
+        let shifted = wall + (after_offset - before_offset);
+        assert_eq!(
+            from_local(&mut zone, shifted),
+            resolved,
+            "{zone_id} after gap"
+        );
+    } else {
+        // An overlap: the same wall-clock reading also names the later instant, at or after
+        // the change, while the rule picked the earlier one.
+        assert!(resolved < wall - after_offset, "{zone_id} overlap {wall}");
+        assert!(wall - after_offset >= transition, "{zone_id} overlap end");
+    }
+}
+
+#[test]
+fn gaps_and_overlaps_take_the_offset_before_the_transition() {
+    for (zone_id, start, end) in [
+        (
+            "America/New_York",
+            utc(2021.0, 2.0, 14.0, 5.0, 0.0, 0.0),
+            utc(2021.0, 2.0, 14.0, 9.0, 0.0, 0.0),
+        ),
+        (
+            "America/New_York",
+            utc(2021.0, 10.0, 7.0, 4.0, 0.0, 0.0),
+            utc(2021.0, 10.0, 7.0, 8.0, 0.0, 0.0),
+        ),
+        // A half-hour shift, a forty-five-minute base offset and a negative offset.
+        (
+            "Australia/Lord_Howe",
+            utc(2021.0, 9.0, 2.0, 14.0, 0.0, 0.0),
+            utc(2021.0, 9.0, 2.0, 17.0, 0.0, 0.0),
+        ),
+        (
+            "Pacific/Chatham",
+            utc(2021.0, 8.0, 25.0, 13.0, 0.0, 0.0),
+            utc(2021.0, 8.0, 25.0, 16.0, 0.0, 0.0),
+        ),
+        (
+            "America/St_Johns",
+            utc(2021.0, 2.0, 14.0, 4.0, 0.0, 0.0),
+            utc(2021.0, 2.0, 14.0, 7.0, 0.0, 0.0),
+        ),
+        (
+            "Europe/Dublin",
+            utc(2021.0, 9.0, 31.0, 0.0, 0.0, 0.0),
+            utc(2021.0, 9.0, 31.0, 3.0, 0.0, 0.0),
+        ),
+        // A DST start at local midnight, a suspended interval and a whole skipped day.
+        (
+            "America/Sao_Paulo",
+            utc(2018.0, 10.0, 4.0, 1.0, 0.0, 0.0),
+            utc(2018.0, 10.0, 4.0, 5.0, 0.0, 0.0),
+        ),
+        (
+            "Africa/Cairo",
+            utc(2010.0, 8.0, 9.0, 19.0, 0.0, 0.0),
+            utc(2010.0, 8.0, 9.0, 23.0, 0.0, 0.0),
+        ),
+        (
+            "Africa/Cairo",
+            utc(2010.0, 8.0, 30.0, 19.0, 0.0, 0.0),
+            utc(2010.0, 8.0, 30.0, 23.0, 0.0, 0.0),
+        ),
+        (
+            "Pacific/Apia",
+            utc(2011.0, 11.0, 30.0, 8.0, 0.0, 0.0),
+            utc(2011.0, 11.0, 30.0, 12.0, 0.0, 0.0),
+        ),
+        (
+            "Asia/Tehran",
+            utc(2021.0, 2.0, 21.0, 19.0, 0.0, 0.0),
+            utc(2021.0, 2.0, 21.0, 23.0, 0.0, 0.0),
+        ),
+    ] {
+        check_transition(zone_id, start, end);
+    }
+}
+
+#[test]
+fn historical_and_unusual_transitions_are_resolved() {
+    // Samoa skipped 30 December 2011 entirely when it moved across the date line, from -10 to
+    // +14. A wall time on the skipped day takes the offset before the change.
+    let mut apia = cache("Pacific/Apia");
+    let skipped = utc(2011.0, 11.0, 30.0, 12.0, 0.0, 0.0);
+    assert_eq!(from_local(&mut apia, skipped), skipped + 10 * HOUR);
+    let read = apia.ms_to_gregorian_date_time((skipped + 10 * HOUR) as f64, TimeType::LocalTime);
+    assert_eq!((read.month(), read.month_day(), read.hour()), (11, 31, 12));
+    assert_eq!(
+        offset(&mut apia, utc(2011.0, 11.0, 29.0, 12.0, 0.0, 0.0)).0,
+        -10 * HOUR as i32
+    );
+    assert_eq!(
+        offset(&mut apia, utc(2011.0, 11.0, 31.0, 12.0, 0.0, 0.0)).0,
+        14 * HOUR as i32
+    );
+    // A setter crossing the skipped day lands on the next real local day.
+    let mut d =
+        LocalDate::new(from_local(&mut apia, utc(2011.0, 11.0, 29.0, 12.0, 0.0, 0.0)) as f64);
+    assert_eq!(
+        d.set_date(&mut apia, &[30.0]),
+        utc(2011.0, 11.0, 30.0, 22.0, 0.0, 0.0) as f64
+    );
+    assert_eq!(
+        (d.get_date(&mut apia), d.get_hours(&mut apia)),
+        (31.0, 12.0)
+    );
+
+    // Egypt suspended DST for Ramadan in 2010 and restored it for three weeks, from 10 to 30
+    // September, a short interval between two changes. The season still resolves normally.
+    let mut cairo = cache("Africa/Cairo");
+    assert_eq!(
+        offset(&mut cairo, utc(2010.0, 8.0, 1.0, 12.0, 0.0, 0.0)),
+        (2 * HOUR as i32, false)
+    );
+    assert_eq!(
+        offset(&mut cairo, utc(2010.0, 8.0, 15.0, 12.0, 0.0, 0.0)),
+        (3 * HOUR as i32, true)
+    );
+    assert_eq!(
+        offset(&mut cairo, utc(2010.0, 9.0, 15.0, 12.0, 0.0, 0.0)),
+        (2 * HOUR as i32, false)
+    );
+    assert_eq!(
+        from_local(&mut cairo, utc(2010.0, 8.0, 15.0, 12.0, 0.0, 0.0)),
+        utc(2010.0, 8.0, 15.0, 9.0, 0.0, 0.0)
+    );
+
+    // Iran still observed DST in 2021: +4:30 in summer, +3:30 in winter.
+    let mut tehran = cache("Asia/Tehran");
+    assert_eq!(
+        offset(&mut tehran, utc(2021.0, 5.0, 15.0, 12.0, 0.0, 0.0)),
+        (16_200_000, true)
+    );
+    assert_eq!(
+        offset(&mut tehran, utc(2021.0, 0.0, 15.0, 12.0, 0.0, 0.0)),
+        (12_600_000, false)
+    );
+
+    // A local mean time with seconds, from before a zone adopted standard time.
+    let t = cache("America/St_Johns").ms_to_gregorian_date_time(
+        utc(1900.0, 0.0, 1.0, 0.0, 0.0, 0.0) as f64,
+        TimeType::LocalTime,
+    );
+    assert_eq!(t.utc_offset_in_minute(), -210);
+}
+
+#[test]
+fn far_years_and_clipping_use_the_equivalent_year_in_a_zone() {
+    let mut zone = cache("America/New_York");
+    // Both caches ask ICU about an equivalent year once the value leaves the range.
+    for ms in [
+        8_640_000_000_000_000_i64 + 86_400_000,
+        -8_640_000_000_000_000 - 86_400_000,
+        i64::MAX / 4,
+        i64::MIN / 4,
+    ] {
+        let equivalent = calendar::equivalent_time(ms);
+        assert_eq!(
+            zone.local_time_offset(ms, TimeType::UtcTime),
+            zone.uncached_local_time_offset(equivalent as f64, TimeType::UtcTime),
+            "{ms}"
+        );
+        assert_eq!(
+            zone.local_time_offset(ms, TimeType::LocalTime),
+            zone.uncached_local_time_offset(equivalent as f64, TimeType::LocalTime),
+            "{ms}"
+        );
+    }
+    // The constructor clips the resolved UTC value, not the local fields.
+    assert_eq!(
+        zone.date_from_components(&[275_760.0, 8.0, 13.0, 0.0, 0.0, 0.0], TimeType::UtcTime),
+        MAX
+    );
+    assert!(
+        zone.date_from_components(&[275_760.0, 8.0, 13.0, 0.0, 0.0, 1.0], TimeType::UtcTime)
+            .is_nan()
+    );
+    assert!(
+        zone.date_from_components(&[275_761.0, 0.0, 1.0], TimeType::LocalTime)
+            .is_nan()
+    );
+    // The last instant still decomposes locally and the getters read it.
+    assert!(
+        zone.ms_to_gregorian_date_time(MAX, TimeType::LocalTime)
+            .is_valid()
+    );
+    assert!(LocalDate::new(MAX).get_full_year(&mut zone).is_finite());
+}
+
+#[test]
+fn local_time_cache_matches_its_source_and_invalidates() {
+    // A bounded walk of wall-clock values across one transition per zone; every cached answer
+    // must equal the uncached one.
+    for (zone_id, start) in [
+        ("America/New_York", utc(2021.0, 2.0, 10.0, 0.0, 0.0, 0.0)),
+        ("Australia/Lord_Howe", utc(2021.0, 9.0, 1.0, 0.0, 0.0, 0.0)),
+        ("Africa/Cairo", utc(2010.0, 8.0, 5.0, 0.0, 0.0, 0.0)),
+        ("Pacific/Apia", utc(2011.0, 11.0, 28.0, 0.0, 0.0, 0.0)),
+    ] {
+        let mut zone = cache(zone_id);
+        for hour in 0..(10 * 24) {
+            let wall = start + hour * HOUR;
+            assert_eq!(
+                zone.local_time_offset(wall, TimeType::LocalTime),
+                zone.uncached_local_time_offset(wall as f64, TimeType::LocalTime),
+                "{zone_id} at {wall}"
+            );
+        }
+    }
+    // The local cache belongs to the zone and is forgotten on a switch or an explicit clear.
+    let mut zone = cache("America/New_York");
+    let wall = utc(2021.0, 2.0, 14.0, 2.0, 30.0, 0.0);
+    assert_eq!(
+        zone.local_time_offset(wall, TimeType::LocalTime).offset,
+        -5 * HOUR as i32
+    );
+    zone.set_time_zone("Asia/Kathmandu").unwrap();
+    assert_eq!(
+        zone.local_time_offset(wall, TimeType::LocalTime).offset,
+        20_700_000
+    );
+    zone.clear_for_time_zone_change();
+    assert_eq!(
+        zone.local_time_offset(wall, TimeType::LocalTime).offset,
+        20_700_000
+    );
+}
+
+#[test]
+fn local_time_cache_bounds_repeated_lookups() {
+    let calls = std::cell::Cell::new(0_u32);
+    let mut cache = DstCache::new();
+    let lookup = |cache: &mut DstCache, ms: i64| {
+        cache.local_time_offset(ms, TimeType::LocalTime, &mut |m, t| {
+            calls.set(calls.get() + 1);
+            fake_zone(m, t)
+        })
+    };
+    let day = 86_400_000_i64;
+    for i in 0..1000 {
+        let ms = i * day / 3;
+        assert_eq!(
+            lookup(&mut cache, ms),
+            fake_zone(ms as f64, TimeType::LocalTime),
+            "{ms}"
+        );
+    }
+    for i in (0..1000).rev() {
+        let ms = i * day / 3;
+        assert_eq!(
+            lookup(&mut cache, ms),
+            fake_zone(ms as f64, TimeType::LocalTime),
+            "{ms}"
+        );
+    }
+    // A repeated lookup is a hit, not a new question to the source.
+    let before = calls.get();
+    for _ in 0..100 {
+        let _ = lookup(&mut cache, 150 * day);
+    }
+    assert!(calls.get() - before <= 5, "{}", calls.get() - before);
+    // The epoch counter wraps by resetting the cache, not by growing without bound.
+    cache.epoch = u64::from(u32::MAX) + 1;
+    assert_eq!(
+        lookup(&mut cache, 150 * day),
+        fake_zone((150 * day) as f64, TimeType::LocalTime)
+    );
+    assert!(cache.epoch < 100);
+}
+
 struct Lcg(u64);
 
 impl Lcg {
