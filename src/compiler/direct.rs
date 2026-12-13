@@ -464,6 +464,11 @@ impl Compiler<'_> {
             // the string, or the wrapper around it, is made.
             *first = self.string_argument(*first, call)?;
         }
+        if let Callee::Host(host @ (Host::BigIntAsIntN | Host::BigIntAsUintN)) = callee
+            && !construct
+        {
+            return self.bigint_as_n(host, &inputs, call);
+        }
         if let Callee::Host(Host::Symbol(SymbolMethod::For)) = callee
             && !construct
         {

@@ -63,6 +63,10 @@ pub(super) enum Host {
     BigInt,
     BigIntAsIntN,
     BigIntAsUintN,
+    /// Steps used by the bytecode lowering of `BigInt.asIntN`/`asUintN`.
+    ToIndex,
+    BigIntDefaultString,
+    ToBigInt,
     ParseInt,
     ParseFloat,
     IsNaN,
@@ -1568,6 +1572,9 @@ impl Builtin {
                     | Host::BigInt
                     | Host::BigIntAsIntN
                     | Host::BigIntAsUintN
+                    | Host::ToIndex
+                    | Host::BigIntDefaultString
+                    | Host::ToBigInt
             )
             && args.iter().any(RuntimeValue::is_rope)
         {
@@ -1739,6 +1746,17 @@ impl Builtin {
                     ));
                 }
                 let value = crate::interpreter::bigint::convert(argument(args, 0))?;
+                return Ok(crate::interpreter::bigint::make(value));
+            }
+            Host::ToIndex => {
+                let bits = crate::interpreter::bigint::to_index(first)?;
+                return Ok(Word::from_number_purified(bits as f64).into());
+            }
+            Host::BigIntDefaultString => {
+                return runtime.bigint_default_string(first, site);
+            }
+            Host::ToBigInt => {
+                let value = crate::interpreter::bigint::to_bigint(first)?;
                 return Ok(crate::interpreter::bigint::make(value));
             }
             Host::BigIntAsIntN | Host::BigIntAsUintN => {

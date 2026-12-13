@@ -212,6 +212,52 @@ impl Runtime<'_> {
         }
     }
 
+    /// The fallback when ordinary conversion finds no callable `valueOf` or
+    /// `toString` for ToBigInt: the object's intrinsic string form, a Date's
+    /// number form, or the native "No default value" error.
+    pub(crate) fn bigint_default_string(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
+        if self.has_method(
+            value,
+            &R::text("toString"),
+            Some(crate::interpreter::PrototypeKind::Object),
+            site,
+        )? {
+            return Err(self.throw_type_error("No default value", site));
+        }
+        let object = match value {
+            R::Object(object) => object,
+            _ => return self.regexp_string(value, site),
+        };
+        if object.is_array()? || object.is_proxy() {
+            return Err(self.throw_type_error("No default value", site));
+        }
+        if let Some(time) = object.date_value() {
+            return Ok(R::Scalar(crate::interpreter::Word::from_number_purified(
+                time,
+            )));
+        }
+        let realm = self.realm();
+        let object_prototype = realm.prototypes()?.object;
+        let mut cursor = Some(object.0.id);
+        let mut has_object_prototype = false;
+        while let Some(step) = cursor {
+            if step == object_prototype {
+                has_object_prototype = true;
+                break;
+            }
+            cursor = realm
+                .space
+                .get_prototype_of(step)
+                .map_err(|_| Error::Heap)?;
+        }
+        if !has_object_prototype {
+            return Err(self.throw_type_error("No default value", site));
+        }
+        Ok(value
+            .intrinsic_string()?
+            .unwrap_or_else(|| value.to_js_string()))
+    }
+
     /// Validate `BigInt.prototype.toString`'s receiver before its radix is
     /// converted.
     pub(crate) fn check_bigint_receiver(&self, receiver: &R, site: Site<'_>) -> Result<R, Error> {

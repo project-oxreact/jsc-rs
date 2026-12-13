@@ -17,6 +17,9 @@ pub(super) enum Hint {
     PropertyKey,
     Specifier,
     Join,
+    /// Number hint for `ToBigInt`, whose fallback keeps an object's string
+    /// form instead of converting it to a number.
+    BigInt,
 }
 
 impl Compiler<'_> {
@@ -164,7 +167,7 @@ impl Compiler<'_> {
             ordinary,
         )?;
         let (label, methods) = match hint {
-            Hint::Number => ("number", ["valueOf", "toString"]),
+            Hint::Number | Hint::BigInt => ("number", ["valueOf", "toString"]),
             Hint::String | Hint::PropertyKey | Hint::Specifier | Hint::Join => {
                 ("string", ["toString", "valueOf"])
             }
@@ -184,7 +187,7 @@ impl Compiler<'_> {
         }
         for name in methods {
             let key = self.constant(RuntimeValue::text(name))?;
-            if matches!(hint, Hint::Number) && name == "toString" {
+            if matches!(hint, Hint::Number | Hint::BigInt) && name == "toString" {
                 // valueOf has no member to read on a Date, but it still runs
                 // before toString.
                 let value = self.emit_call(
@@ -199,7 +202,7 @@ impl Compiler<'_> {
                     .branch(opcode("op_jfalse"), &[Register(object)], done)?;
             }
             let next = self.out.new_label();
-            if name == "toString" && matches!(hint, Hint::Number | Hint::Join) {
+            if name == "toString" && matches!(hint, Hint::Number | Hint::Join | Hint::BigInt) {
                 let ordinary = self.out.new_label();
                 let virtual_array =
                     self.slice_step(array_slice::Step::ArrayString, &[input], call)?;
@@ -291,6 +294,15 @@ impl Compiler<'_> {
             Hint::Number => {
                 let value = self.emit_call(
                     Callee::Host(Host::BorrowedSlice(array_slice::Step::DefaultNumber)),
+                    &[input],
+                    call,
+                    false,
+                )?;
+                self.mov(result, value)?;
+            }
+            Hint::BigInt => {
+                let value = self.emit_call(
+                    Callee::Host(Host::BigIntDefaultString),
                     &[input],
                     call,
                     false,
