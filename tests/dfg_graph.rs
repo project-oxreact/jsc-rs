@@ -1476,3 +1476,100 @@ fn graph_to_number_in_compiler_emitted_bytecode() {
     let inst = decode_at(&fb.bytecode().bytes, off).unwrap();
     assert_eq!(inst.opcode().name, "op_to_number");
 }
+
+#[test]
+fn graph_typeof_is_string_ident_with_def_use() {
+    use jsc_rs::bytecode::{Value, Width, decode_at};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    let enter = encode(opcode_id("op_enter").unwrap(), &[], Width::Narrow).unwrap();
+    let mov = encode(
+        opcode_id("op_mov").unwrap(),
+        &[Value::Register(-2), Value::Register(6)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let t_start = enter.len() + mov.len();
+    let t = encode(
+        opcode_id("op_typeof").unwrap(),
+        &[Value::Register(-3), Value::Register(-2)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ret = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(-3)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = Bytecode {
+        bytes: [enter, mov, t, ret].concat(),
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 4, 0, &[]);
+    let graph = build_graph(&block).unwrap();
+    let idx = graph
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::TypeOf)
+        .expect("TypeOf node");
+    let node = &graph.nodes[idx];
+    assert_eq!(node.children.len(), 1);
+    assert_eq!(graph.nodes[graph.return_node].children[0], idx);
+    assert!(graph.uses_of(idx).contains(&graph.return_node));
+    let inst = decode_at(&code.bytes, t_start).unwrap();
+    assert_eq!(inst.opcode().name, "op_typeof");
+    assert_eq!(node.origin.offset, t_start);
+    let Prediction::TypeOf(pred) = node.prediction.unwrap() else {
+        panic!("typeof prediction")
+    };
+    // TypeOf result prediction is SpecStringIdent (a subset of SpecString).
+    assert_eq!(pred.kind, ResultKind::String);
+    assert_eq!(pred.result.bits(), SpeculatedType::STRING);
+}
+
+#[test]
+fn graph_typeof_in_compiler_bytecode_and_rejection() {
+    use jsc_rs::bytecode::{Value, Width, decode_at, instructions};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    // Real compiler bytecode: typeof emits op_typeof (dst, value).
+    let program = script("function f(x){ return typeof x } f(1)");
+    let fb = program.function_block(0).unwrap();
+    let off = instructions(&fb.bytecode().bytes)
+        .find_map(|item| {
+            let inst = item.unwrap();
+            (inst.opcode().name == "op_typeof").then_some(inst.offset())
+        })
+        .expect("compiler emitted op_typeof");
+    let inst = decode_at(&fb.bytecode().bytes, off).unwrap();
+    assert_eq!(inst.operands().count(), 2);
+
+    // Rejection: operand read before op_enter.
+    let t = encode(
+        opcode_id("op_typeof").unwrap(),
+        &[Value::Register(-3), Value::Register(-9)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ret = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(-3)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = Bytecode {
+        bytes: [t, ret].concat(),
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 4, 0, &[]);
+    let err = build_graph(&block).unwrap_err();
+    assert!(
+        matches!(err, GraphError::UndefinedRegister { .. }),
+        "{err:?}"
+    );
+}

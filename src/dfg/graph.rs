@@ -8,7 +8,7 @@
 
 //! Minimal straight-line DFG graph built from interpreter bytecode.
 //!
-//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`), non-strict equality (`op_eq`/`op_neq`), `op_to_number`, and `op_ret` are supported,
+//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`), non-strict equality (`op_eq`/`op_neq`), `op_to_number`, `op_typeof`, and `op_ret` are supported,
 //! which covers a function body of moves, arithmetic over arguments/constants
 //! and a single return value. Everything else is a structured
 //! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
@@ -72,6 +72,7 @@ pub const OP_IS_BOOLEAN: u8 = 178;
 pub const OP_IS_NUMBER: u8 = 179;
 pub const OP_IS_OBJECT: u8 = 180;
 pub const OP_TO_NUMBER: u8 = 191;
+pub const OP_TYPEOF: u8 = 188;
 pub const OP_RET: u8 = 107;
 
 /// Whether the node is `op_eq` (CompareEq) or `op_neq` (LogicalNot of it).
@@ -187,6 +188,9 @@ pub enum NodeKind {
     /// `ToNumber` from op_to_number; `NodeResultJS | NodeMustGenerate` —
     /// always effectful (valueOf/toString can run user code).
     ToNumber,
+    /// `TypeOf` from op_typeof; `NodeResultJS`, result prediction
+    /// `SpecStringIdent` (the typeof string is always an identifier).
+    TypeOf,
     /// Terminal `Return` (`DFGNodeType.h` `Return`).
     Return,
 }
@@ -225,6 +229,7 @@ pub enum Prediction {
     Relational(AddResultPrediction),
     LooseEqual(AddResultPrediction),
     ToNumber(AddResultPrediction),
+    TypeOf(AddResultPrediction),
 }
 
 /// The built graph: nodes in creation order plus the definition map
@@ -1164,6 +1169,46 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     kind: NodeKind::ToNumber,
                     origin: CodeOrigin::new(offset),
                     children: vec![operand_node],
+                    def: Some(dst_reg),
+                    prediction: Some(prediction),
+                });
+            }
+            OP_TYPEOF => {
+                // op_typeof schema: dst, value — no profile operands. TypeOf is
+                // NodeResultJS and never effectful for prediction purposes; its
+                // result is always a string identifier (SpecStringIdent).
+                let mut operands = inst.operands();
+                let mismatch = || GraphError::SchemaMismatch {
+                    offset,
+                    opcode: inst.opcode(),
+                };
+                let Value::Register(dst) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(value) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                if operands.next().is_some() {
+                    return Err(mismatch());
+                }
+                let value_reg =
+                    VirtualRegister::from_offset(value).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let value_node = builder.get(offset, value_reg)?;
+                let prediction = Prediction::TypeOf(AddResultPrediction {
+                    kind: ResultKind::String,
+                    arith_mode: ArithMode::NotSet,
+                    result: SpeculatedType::from_bits(SpeculatedType::STRING),
+                    flags: super::NodeFlags::empty(),
+                    operand_speculation: AddOperandSpeculation::DontSpeculateInt32,
+                });
+                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
+                builder.push(Node {
+                    kind: NodeKind::TypeOf,
+                    origin: CodeOrigin::new(offset),
+                    children: vec![value_node],
                     def: Some(dst_reg),
                     prediction: Some(prediction),
                 });
