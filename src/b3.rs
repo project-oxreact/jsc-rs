@@ -18,6 +18,7 @@
 //   Source/JavaScriptCore/b3/B3ArgumentRegValue.h (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3CheckValue.{h,cpp} (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3Effects.h / B3HeapRange.h (Copyright (C) 2015-2017 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3MemoryValue.h / B3FenceValue.h (Copyright (C) 2015-2017 / 2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3UpsilonValue.h / B3PatchpointValue.h (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3Validate.cpp       (Copyright (C) 2015-2017 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3ReduceStrength.cpp (Copyright (C) 2008-2023 Apple Inc.)
@@ -83,7 +84,8 @@ pub use const32::Const32;
 pub use const64::Const64;
 pub use dominators::{Dominators, MAX_NODES_FOR_SEMI_NCA, naive_dominator_sets};
 pub use eval::{
-    EvalOutcome, EvalTermination, EvalValue, PatchpointEvent, TrapKind, eval_procedure,
+    EvalOutcome, EvalTermination, EvalValue, MAX_EVAL_MEMORY_BYTES, PatchpointEvent, TrapKind,
+    eval_procedure, eval_procedure_with_memory,
 };
 pub use float_common::{P_NAN, P_NAN_BITS, f_max, f_min, purify_nan, purify_nan_f32};
 pub use lowering::{
@@ -100,9 +102,9 @@ pub use procedure::{CheckFold, CheckedFold, Folded, Procedure};
 pub use ssa::fix_ssa;
 pub use validate::validate_procedure;
 pub use value::{
-    BlockId, COMPARE_OPCODES, Effects, GPR_COUNT, GraphOrder, HandleId, HeapRange, Kind, Opcode,
-    Origin, PatchpointMeta, ProcedureId, Reg, Type, Value, ValueError, ValueId, VariableId,
-    WorkBudget,
+    BlockId, COMPARE_OPCODES, Effects, GPR_COUNT, GraphOrder, HandleId, HeapRange, Kind,
+    MemoryMeta, Mutability, Opcode, Origin, PatchpointMeta, ProcedureId, Reg, Type, Value,
+    ValueError, ValueId, VariableId, WorkBudget,
 };
 
 #[cfg(test)]

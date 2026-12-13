@@ -18,7 +18,7 @@ use super::common::{
 use super::float_common::{f_max, f_min, purify_nan, purify_nan_f32};
 use super::procedure::Procedure;
 use super::validate::validate_procedure;
-use super::value::{BlockId, Opcode, Payload, Type, ValueError, ValueId};
+use super::value::{BlockId, HeapRange, Opcode, Payload, Type, ValueError, ValueId};
 
 /// A concrete scalar value produced during B3 evaluation.
 #[derive(Clone, Copy, Debug)]
@@ -68,6 +68,7 @@ pub enum TrapKind {
     CheckMulOverflow,
     IntDivByZero,
     IntDivOverflow,
+    MemoryOutOfBounds { address: i64, size: usize },
 }
 
 /// Recorded execution of an effectful `Patchpoint` (tag + evaluated live args).
@@ -104,13 +105,16 @@ pub enum EvalTermination {
 pub struct EvalOutcome {
     pub termination: EvalTermination,
     pub patchpoints: Vec<PatchpointEvent>,
+    pub fences: Vec<(HeapRange, HeapRange)>,
+    pub final_memory: Vec<u8>,
     pub steps: usize,
 }
 
 impl EvalOutcome {
     /// Semantic bit-exact equivalence across optimization boundaries: compares
-    /// return value bits / trap kind and the ordered patchpoint effect trace,
-    /// independent of internal block/value indices or step counts.
+    /// return value bits / trap kind, ordered patchpoint and fence traces, and
+    /// final memory bytes, independent of internal block/value indices or step
+    /// counts.
     pub fn semantically_eq(&self, other: &EvalOutcome) -> bool {
         let term_ok = match (&self.termination, &other.termination) {
             (EvalTermination::Returned(Some(a)), EvalTermination::Returned(Some(b))) => {
@@ -133,6 +137,8 @@ impl EvalOutcome {
             _ => false,
         };
         term_ok
+            && self.fences == other.fences
+            && self.final_memory == other.final_memory
             && self.patchpoints.len() == other.patchpoints.len()
             && self
                 .patchpoints
@@ -145,19 +151,57 @@ impl EvalOutcome {
 /// Deterministic symbolic frame pointer used by the pure evaluator.
 const SYMBOLIC_FRAME_POINTER: i64 = 0x1000_0000;
 
+/// Maximum byte size accepted for the bounded evaluator's linear memory buffer.
+pub const MAX_EVAL_MEMORY_BYTES: usize = 1 << 20;
+
+fn check_memory_range(base: i64, offset: i32, size: usize, mem_len: usize) -> Result<usize, i64> {
+    match base.checked_add(i64::from(offset)) {
+        Some(a) if a >= 0 => {
+            let start = a as usize;
+            if start.checked_add(size).is_some_and(|end| end <= mem_len) {
+                Ok(start)
+            } else {
+                Err(a)
+            }
+        }
+        _ => Err(base.wrapping_add(i64::from(offset))),
+    }
+}
+
 /// Evaluate a validated B3 [`Procedure`] iteratively from entry block 0 with
-/// `args` bound to GPR `ArgumentReg(0..args.len())` and an explicit
-/// `step_budget` on executed B3 values.
+/// `args` bound to GPR `ArgumentReg(0..args.len())`, empty linear memory, and
+/// an explicit `step_budget` on executed B3 values.
 pub fn eval_procedure(
     proc: &Procedure,
     args: &[i64],
     step_budget: usize,
 ) -> Result<EvalOutcome, ValueError> {
+    eval_procedure_with_memory(proc, args, &[], step_budget)
+}
+
+/// Evaluate a validated B3 [`Procedure`] iteratively from entry block 0 with
+/// `args` bound to GPR `ArgumentReg(0..args.len())`, a bounded linear byte
+/// buffer `initial_memory` for `Load`/`Store`, and an explicit `step_budget`.
+pub fn eval_procedure_with_memory(
+    proc: &Procedure,
+    args: &[i64],
+    initial_memory: &[u8],
+    step_budget: usize,
+) -> Result<EvalOutcome, ValueError> {
+    if initial_memory.len() > MAX_EVAL_MEMORY_BYTES {
+        return Err(ValueError::BudgetExceeded {
+            pass: "eval_memory",
+            limit: MAX_EVAL_MEMORY_BYTES,
+        });
+    }
     validate_procedure(proc)?;
+    let mut memory = initial_memory.to_vec();
     if proc.block_len() == 0 || !proc.is_block_live(proc.block_id(0)) {
         return Ok(EvalOutcome {
             termination: EvalTermination::Returned(None),
             patchpoints: Vec::new(),
+            fences: Vec::new(),
+            final_memory: memory,
             steps: 0,
         });
     }
@@ -166,6 +210,7 @@ pub fn eval_procedure(
     let mut phi_shadow: Vec<Option<EvalValue>> = vec![None; proc.len()];
     let mut var_slots: Vec<Option<EvalValue>> = vec![None; proc.variable_len()];
     let mut patchpoints: Vec<PatchpointEvent> = Vec::new();
+    let mut fences: Vec<(HeapRange, HeapRange)> = Vec::new();
     let mut cur_block = proc.block_id(0);
     let mut steps = 0usize;
 
@@ -176,6 +221,8 @@ pub fn eval_procedure(
                 return Ok(EvalOutcome {
                     termination: EvalTermination::StepBudgetExceeded { steps },
                     patchpoints,
+                    fences,
+                    final_memory: memory,
                     steps,
                 });
             }
@@ -254,6 +301,127 @@ pub fn eval_procedure(
                     var_slots[var.index() as usize] = Some(v);
                     None
                 }
+                Opcode::Load => {
+                    let meta = val.as_memory().ok_or(ValueError::Validation {
+                        block: Some(cur_block),
+                        value: Some(vid),
+                        detail: "Load missing MemoryMeta",
+                    })?;
+                    let base = match get(val.child(0), &slots)? {
+                        EvalValue::I64(p) => p,
+                        _ => {
+                            return Err(ValueError::Validation {
+                                block: Some(cur_block),
+                                value: Some(vid),
+                                detail: "Load pointer did not evaluate to Int64",
+                            });
+                        }
+                    };
+                    let size = meta.access_byte_size();
+                    let start = match check_memory_range(base, meta.offset, size, memory.len()) {
+                        Ok(s) => s,
+                        Err(address) => {
+                            return Ok(EvalOutcome {
+                                termination: EvalTermination::Trapped {
+                                    value: vid,
+                                    kind: TrapKind::MemoryOutOfBounds { address, size },
+                                },
+                                patchpoints,
+                                fences,
+                                final_memory: memory,
+                                steps,
+                            });
+                        }
+                    };
+                    if meta.has_fence() {
+                        fences.push((meta.range, meta.fence_range));
+                    }
+                    let slice = &memory[start..start + size];
+                    let loaded = match meta.access_type {
+                        Type::Int32 => {
+                            EvalValue::I32(i32::from_le_bytes(slice.try_into().expect("4 bytes")))
+                        }
+                        Type::Int64 => {
+                            EvalValue::I64(i64::from_le_bytes(slice.try_into().expect("8 bytes")))
+                        }
+                        Type::Float => {
+                            EvalValue::F32(f32::from_le_bytes(slice.try_into().expect("4 bytes")))
+                        }
+                        Type::Double => {
+                            EvalValue::F64(f64::from_le_bytes(slice.try_into().expect("8 bytes")))
+                        }
+                        Type::Void => unreachable!("validated non-Void Load"),
+                    };
+                    Some(loaded)
+                }
+                Opcode::Store => {
+                    let meta = val.as_memory().ok_or(ValueError::Validation {
+                        block: Some(cur_block),
+                        value: Some(vid),
+                        detail: "Store missing MemoryMeta",
+                    })?;
+                    let stored = get(val.child(0), &slots)?;
+                    let base = match get(val.child(1), &slots)? {
+                        EvalValue::I64(p) => p,
+                        _ => {
+                            return Err(ValueError::Validation {
+                                block: Some(cur_block),
+                                value: Some(vid),
+                                detail: "Store pointer did not evaluate to Int64",
+                            });
+                        }
+                    };
+                    let size = meta.access_byte_size();
+                    let start = match check_memory_range(base, meta.offset, size, memory.len()) {
+                        Ok(s) => s,
+                        Err(address) => {
+                            return Ok(EvalOutcome {
+                                termination: EvalTermination::Trapped {
+                                    value: vid,
+                                    kind: TrapKind::MemoryOutOfBounds { address, size },
+                                },
+                                patchpoints,
+                                fences,
+                                final_memory: memory,
+                                steps,
+                            });
+                        }
+                    };
+                    if meta.has_fence() {
+                        fences.push((meta.fence_range, meta.range));
+                    }
+                    match (meta.access_type, stored) {
+                        (Type::Int32, EvalValue::I32(v)) => {
+                            memory[start..start + 4].copy_from_slice(&v.to_le_bytes());
+                        }
+                        (Type::Int64, EvalValue::I64(v)) => {
+                            memory[start..start + 8].copy_from_slice(&v.to_le_bytes());
+                        }
+                        (Type::Float, EvalValue::F32(v)) => {
+                            memory[start..start + 4].copy_from_slice(&v.to_le_bytes());
+                        }
+                        (Type::Double, EvalValue::F64(v)) => {
+                            memory[start..start + 8].copy_from_slice(&v.to_le_bytes());
+                        }
+                        _ => {
+                            return Err(ValueError::Validation {
+                                block: Some(cur_block),
+                                value: Some(vid),
+                                detail: "Store value did not match MemoryMeta access_type",
+                            });
+                        }
+                    }
+                    None
+                }
+                Opcode::Fence => {
+                    let (read, write) = val.as_fence().ok_or(ValueError::Validation {
+                        block: Some(cur_block),
+                        value: Some(vid),
+                        detail: "Fence missing Fence payload",
+                    })?;
+                    fences.push((read, write));
+                    None
+                }
                 Opcode::Patchpoint => {
                     let meta = val.as_patchpoint().expect("Patchpoint metadata");
                     let mut pp_args = Vec::with_capacity(val.num_children());
@@ -288,6 +456,8 @@ pub fn eval_procedure(
                                 kind: TrapKind::CheckFailed,
                             },
                             patchpoints,
+                            fences,
+                            final_memory: memory,
                             steps,
                         });
                     }
@@ -329,6 +499,8 @@ pub fn eval_procedure(
                             return Ok(EvalOutcome {
                                 termination: EvalTermination::SideExit { value: vid, kind },
                                 patchpoints,
+                                fences,
+                                final_memory: memory,
                                 steps,
                             });
                         }
@@ -382,6 +554,8 @@ pub fn eval_procedure(
                                         kind: TrapKind::IntDivByZero,
                                     },
                                     patchpoints,
+                                    fences,
+                                    final_memory: memory,
                                     steps,
                                 });
                             } else if a == i32::MIN && b == -1 {
@@ -391,6 +565,8 @@ pub fn eval_procedure(
                                         kind: TrapKind::IntDivOverflow,
                                     },
                                     patchpoints,
+                                    fences,
+                                    final_memory: memory,
                                     steps,
                                 });
                             } else {
@@ -407,6 +583,8 @@ pub fn eval_procedure(
                                         kind: TrapKind::IntDivByZero,
                                     },
                                     patchpoints,
+                                    fences,
+                                    final_memory: memory,
                                     steps,
                                 });
                             } else if a == i64::MIN && b == -1 {
@@ -416,6 +594,8 @@ pub fn eval_procedure(
                                         kind: TrapKind::IntDivOverflow,
                                     },
                                     patchpoints,
+                                    fences,
+                                    final_memory: memory,
                                     steps,
                                 });
                             } else {
@@ -442,6 +622,8 @@ pub fn eval_procedure(
                                         kind: TrapKind::IntDivByZero,
                                     },
                                     patchpoints,
+                                    fences,
+                                    final_memory: memory,
                                     steps,
                                 });
                             } else if a == i32::MIN && b == -1 {
@@ -451,6 +633,8 @@ pub fn eval_procedure(
                                         kind: TrapKind::IntDivOverflow,
                                     },
                                     patchpoints,
+                                    fences,
+                                    final_memory: memory,
                                     steps,
                                 });
                             } else {
@@ -467,6 +651,8 @@ pub fn eval_procedure(
                                         kind: TrapKind::IntDivByZero,
                                     },
                                     patchpoints,
+                                    fences,
+                                    final_memory: memory,
                                     steps,
                                 });
                             } else if a == i64::MIN && b == -1 {
@@ -476,6 +662,8 @@ pub fn eval_procedure(
                                         kind: TrapKind::IntDivOverflow,
                                     },
                                     patchpoints,
+                                    fences,
+                                    final_memory: memory,
                                     steps,
                                 });
                             } else {
@@ -499,6 +687,8 @@ pub fn eval_procedure(
                                         kind: TrapKind::IntDivByZero,
                                     },
                                     patchpoints,
+                                    fences,
+                                    final_memory: memory,
                                     steps,
                                 });
                             }
@@ -512,6 +702,8 @@ pub fn eval_procedure(
                                         kind: TrapKind::IntDivByZero,
                                     },
                                     patchpoints,
+                                    fences,
+                                    final_memory: memory,
                                     steps,
                                 });
                             }
@@ -525,6 +717,8 @@ pub fn eval_procedure(
                                         kind: TrapKind::IntDivByZero,
                                     },
                                     patchpoints,
+                                    fences,
+                                    final_memory: memory,
                                     steps,
                                 });
                             }
@@ -538,6 +732,8 @@ pub fn eval_procedure(
                                         kind: TrapKind::IntDivByZero,
                                     },
                                     patchpoints,
+                                    fences,
+                                    final_memory: memory,
                                     steps,
                                 });
                             }
@@ -848,6 +1044,8 @@ pub fn eval_procedure(
                     return Ok(EvalOutcome {
                         termination: EvalTermination::Returned(ret),
                         patchpoints,
+                        fences,
+                        final_memory: memory,
                         steps,
                     });
                 }
@@ -855,6 +1053,8 @@ pub fn eval_procedure(
                     return Ok(EvalOutcome {
                         termination: EvalTermination::Oops { block: cur_block },
                         patchpoints,
+                        fences,
+                        final_memory: memory,
                         steps,
                     });
                 }

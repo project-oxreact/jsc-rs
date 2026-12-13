@@ -344,6 +344,9 @@ fn safe_fold_constant(proc: &Procedure, id: ValueId) -> Option<Folded> {
         | Opcode::Upsilon
         | Opcode::Get
         | Opcode::Set
+        | Opcode::Load
+        | Opcode::Store
+        | Opcode::Fence
         | Opcode::ArgumentReg
         | Opcode::FramePointer
         | Opcode::Nop

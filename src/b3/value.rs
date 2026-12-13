@@ -232,6 +232,9 @@ pub enum Opcode {
     Upsilon,
     Get,
     Set,
+    Load,
+    Store,
+    Fence,
     Patchpoint,
     Jump,
     Branch,
@@ -364,6 +367,14 @@ impl HeapRange {
     }
 }
 
+/// Read mutability annotation for memory loads (`B3::Mutability`, from `B3Effects.h`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum Mutability {
+    #[default]
+    Mutable,
+    Immutable,
+}
+
 /// Side-effect summary for a B3 [`Value`], adapted from pinned
 /// `Source/JavaScriptCore/b3/B3Effects.h`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -371,6 +382,7 @@ pub struct Effects {
     pub terminal: bool,
     pub exits_sideways: bool,
     pub control_dependent: bool,
+    pub reads_mutability: Mutability,
     pub writes_local_state: bool,
     pub reads_local_state: bool,
     pub reads_pinned: bool,
@@ -386,6 +398,7 @@ impl Effects {
             terminal: false,
             exits_sideways: false,
             control_dependent: false,
+            reads_mutability: Mutability::Mutable,
             writes_local_state: false,
             reads_local_state: false,
             reads_pinned: false,
@@ -402,6 +415,7 @@ impl Effects {
             terminal: false,
             exits_sideways: true,
             control_dependent: true,
+            reads_mutability: Mutability::Mutable,
             writes_local_state: false,
             reads_local_state: false,
             reads_pinned: true,
@@ -418,6 +432,7 @@ impl Effects {
             terminal: false,
             exits_sideways: true,
             control_dependent: false,
+            reads_mutability: Mutability::Mutable,
             writes_local_state: false,
             reads_local_state: false,
             reads_pinned: false,
@@ -512,8 +527,81 @@ impl PatchpointMeta {
     }
 }
 
+/// Metadata for a B3 `Load` or `Store` memory operation, adapted from pinned
+/// `Source/JavaScriptCore/b3/B3MemoryValue.h`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MemoryMeta {
+    pub access_type: Type,
+    pub offset: i32,
+    pub range: HeapRange,
+    pub fence_range: HeapRange,
+    pub mutability: Mutability,
+    pub control_dependent: bool,
+    pub traps: bool,
+}
+
+impl MemoryMeta {
+    /// Default load metadata (`control_dependent = true`, `Mutable`, non-fenced, non-trapping).
+    pub const fn load(access_type: Type, offset: i32, range: HeapRange) -> MemoryMeta {
+        MemoryMeta {
+            access_type,
+            offset,
+            range,
+            fence_range: HeapRange::EMPTY,
+            mutability: Mutability::Mutable,
+            control_dependent: true,
+            traps: false,
+        }
+    }
+
+    /// Default store metadata (`control_dependent = true`, non-fenced, non-trapping).
+    pub const fn store(access_type: Type, offset: i32, range: HeapRange) -> MemoryMeta {
+        MemoryMeta {
+            access_type,
+            offset,
+            range,
+            fence_range: HeapRange::EMPTY,
+            mutability: Mutability::Mutable,
+            control_dependent: true,
+            traps: false,
+        }
+    }
+
+    pub const fn with_fence_range(mut self, fence_range: HeapRange) -> MemoryMeta {
+        self.fence_range = fence_range;
+        self
+    }
+
+    pub const fn with_mutability(mut self, mutability: Mutability) -> MemoryMeta {
+        self.mutability = mutability;
+        self
+    }
+
+    pub const fn with_control_dependent(mut self, control_dependent: bool) -> MemoryMeta {
+        self.control_dependent = control_dependent;
+        self
+    }
+
+    pub const fn with_traps(mut self, traps: bool) -> MemoryMeta {
+        self.traps = traps;
+        self
+    }
+
+    pub const fn has_fence(self) -> bool {
+        !self.fence_range.is_empty()
+    }
+
+    pub const fn access_byte_size(self) -> usize {
+        match self.access_type {
+            Type::Int32 | Type::Float => 4,
+            Type::Int64 | Type::Double => 8,
+            Type::Void => 0,
+        }
+    }
+}
+
 /// The per-value payload, the data behind `Value::dumpMeta` and the
-/// `Const*Value`/`ArgumentRegValue`/`UpsilonValue`/`PatchpointValue` members.
+/// `Const*Value`/`ArgumentRegValue`/`UpsilonValue`/`MemoryValue`/`FenceValue`/`PatchpointValue` members.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Payload {
     None,
@@ -525,6 +613,8 @@ pub enum Payload {
     Phi(Type),
     Upsilon(Option<ValueId>),
     Variable { id: VariableId, ty: Type },
+    Memory(MemoryMeta),
+    Fence { read: HeapRange, write: HeapRange },
     Patchpoint { ty: Type, meta: PatchpointMeta },
 }
 
@@ -621,6 +711,51 @@ impl Value {
                 e.reads_local_state = true;
                 e
             }
+            Opcode::Load => match self.payload {
+                Payload::Memory(meta) => {
+                    let mut e = Effects::none();
+                    e.reads = meta.range;
+                    e.reads_mutability = meta.mutability;
+                    e.control_dependent = meta.control_dependent;
+                    if meta.has_fence() {
+                        e.writes = meta.fence_range;
+                        e.fence = true;
+                    }
+                    if meta.traps {
+                        e.exits_sideways = true;
+                        e.reads = HeapRange::TOP;
+                    }
+                    e
+                }
+                _ => Effects::for_call(),
+            },
+            Opcode::Store => match self.payload {
+                Payload::Memory(meta) => {
+                    let mut e = Effects::none();
+                    e.writes = meta.range;
+                    e.control_dependent = meta.control_dependent;
+                    if meta.has_fence() {
+                        e.reads = meta.fence_range;
+                        e.fence = true;
+                    }
+                    if meta.traps {
+                        e.exits_sideways = true;
+                        e.reads = HeapRange::TOP;
+                    }
+                    e
+                }
+                _ => Effects::for_call(),
+            },
+            Opcode::Fence => match self.payload {
+                Payload::Fence { read, write } => {
+                    let mut e = Effects::none();
+                    e.reads = read;
+                    e.writes = write;
+                    e.fence = true;
+                    e
+                }
+                _ => Effects::for_call(),
+            },
             Opcode::Jump | Opcode::Branch | Opcode::Return | Opcode::Oops => {
                 let mut e = Effects::none();
                 e.terminal = true;
@@ -653,15 +788,10 @@ impl Value {
     }
 
     /// Whether this value carries the `controlDependent` effect: it must not
-    /// be moved across control flow. In the pinned `constantEffectsForOpcode`
-    /// only Div/UDiv/Mod/UMod set `controlDependent` in this scalar subset;
-    /// `Depend` does NOT — it constrains ordering through its data edge (its
-    /// operand) instead.
+    /// be moved across control flow without proving guaranteed execution and
+    /// trap safety.
     pub const fn control_dependent(&self) -> bool {
-        matches!(
-            self.kind.opcode(),
-            Opcode::Div | Opcode::UDiv | Opcode::Mod | Opcode::UMod
-        )
+        self.effects().control_dependent
     }
 
     /// Whether this value is a terminal (`Effects::terminal`): control never
@@ -777,6 +907,22 @@ impl Value {
     pub fn as_upsilon_phi(&self) -> Option<ValueId> {
         match self.payload {
             Payload::Upsilon(phi) => phi,
+            _ => None,
+        }
+    }
+
+    /// Memory metadata of a `Load` or `Store` value (`MemoryValue`).
+    pub fn as_memory(&self) -> Option<MemoryMeta> {
+        match self.payload {
+            Payload::Memory(meta) => Some(meta),
+            _ => None,
+        }
+    }
+
+    /// Fence `(read, write)` heap ranges of a `Fence` value (`FenceValue`).
+    pub fn as_fence(&self) -> Option<(HeapRange, HeapRange)> {
+        match self.payload {
+            Payload::Fence { read, write } => Some((read, write)),
             _ => None,
         }
     }
@@ -1175,9 +1321,11 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::PurifyNaN
         | Opcode::SExt8
         | Opcode::SExt16 => num_args == 1,
-        // Phi and Get are childless; Upsilon and Set take 1 value child; Patchpoint is varargs.
-        Opcode::Phi | Opcode::Get => num_args == 0,
-        Opcode::Upsilon | Opcode::Set => num_args == 1,
+        // Phi, Get, and Fence are childless; Upsilon, Set, and Load take 1 child;
+        // Store takes 2 children (value, pointer); Patchpoint is varargs.
+        Opcode::Phi | Opcode::Get | Opcode::Fence => num_args == 0,
+        Opcode::Upsilon | Opcode::Set | Opcode::Load => num_args == 1,
+        Opcode::Store => num_args == 2,
         Opcode::Patchpoint => true,
         Opcode::Return => num_args <= 1,
         // Jump is childless and Branch takes exactly its predicate child
@@ -1646,6 +1794,55 @@ pub(crate) fn type_for(
                     detail: "Set requires a non-Void variable type",
                 });
             }
+            _ => return Err(ValueError::BadPayload { opcode }),
+        },
+        // Load: 1 Int64 pointer child, non-Void result type carried in MemoryMeta.
+        Opcode::Load => match payload {
+            Payload::Memory(meta) if meta.access_type != Type::Void => {
+                if children[0].ty != Type::pointer_type() {
+                    return Err(ValueError::BadType {
+                        opcode,
+                        detail: "Load pointer child must be Int64 (pointerType)",
+                    });
+                }
+                meta.access_type
+            }
+            Payload::Memory(_) => {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "Load requires a non-Void access type",
+                });
+            }
+            _ => return Err(ValueError::BadPayload { opcode }),
+        },
+        // Store: 2 children (non-Void value matching access_type, Int64 pointer), Void result.
+        Opcode::Store => match payload {
+            Payload::Memory(meta) if meta.access_type != Type::Void => {
+                if children[0].ty != meta.access_type {
+                    return Err(ValueError::BadType {
+                        opcode,
+                        detail: "Store value child type must match MemoryMeta access_type",
+                    });
+                }
+                if children[1].ty != Type::pointer_type() {
+                    return Err(ValueError::BadType {
+                        opcode,
+                        detail: "Store pointer child must be Int64 (pointerType)",
+                    });
+                }
+                Type::Void
+            }
+            Payload::Memory(_) => {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "Store requires a non-Void access type",
+                });
+            }
+            _ => return Err(ValueError::BadPayload { opcode }),
+        },
+        // Fence: childless memory ordering barrier, Void result.
+        Opcode::Fence => match payload {
+            Payload::Fence { .. } => Type::Void,
             _ => return Err(ValueError::BadPayload { opcode }),
         },
         // Patchpoint: varargs non-Void children, declared result type (may be Void).

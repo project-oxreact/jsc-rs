@@ -224,6 +224,70 @@ pub fn validate_procedure(proc: &Procedure) -> Result<(), ValueError> {
                         });
                     }
                 }
+                Opcode::Load => {
+                    let Some(meta) = val.as_memory() else {
+                        return Err(ValueError::Validation {
+                            block: Some(block),
+                            value: Some(vid),
+                            detail: "Load must carry MemoryMeta payload",
+                        });
+                    };
+                    if meta.access_type == Type::Void || val.ty() != meta.access_type {
+                        return Err(ValueError::Validation {
+                            block: Some(block),
+                            value: Some(vid),
+                            detail: "Load result type does not match non-Void MemoryMeta access_type",
+                        });
+                    }
+                    if child_vals[0].ty() != Type::pointer_type() {
+                        return Err(ValueError::Validation {
+                            block: Some(block),
+                            value: Some(vid),
+                            detail: "Load pointer child must have Int64 pointer type",
+                        });
+                    }
+                }
+                Opcode::Store => {
+                    let Some(meta) = val.as_memory() else {
+                        return Err(ValueError::Validation {
+                            block: Some(block),
+                            value: Some(vid),
+                            detail: "Store must carry MemoryMeta payload",
+                        });
+                    };
+                    if meta.access_type == Type::Void || val.ty() != Type::Void {
+                        return Err(ValueError::Validation {
+                            block: Some(block),
+                            value: Some(vid),
+                            detail: "Store must have Void result and non-Void access_type",
+                        });
+                    }
+                    if child_vals[0].ty() != meta.access_type {
+                        return Err(ValueError::Validation {
+                            block: Some(block),
+                            value: Some(vid),
+                            detail: "Store value child type does not match MemoryMeta access_type",
+                        });
+                    }
+                    if child_vals[1].ty() != Type::pointer_type() {
+                        return Err(ValueError::Validation {
+                            block: Some(block),
+                            value: Some(vid),
+                            detail: "Store pointer child must have Int64 pointer type",
+                        });
+                    }
+                }
+                Opcode::Fence
+                    if val.as_fence().is_none()
+                        || val.ty() != Type::Void
+                        || val.num_children() != 0 =>
+                {
+                    return Err(ValueError::Validation {
+                        block: Some(block),
+                        value: Some(vid),
+                        detail: "Fence must be childless Void with Fence payload",
+                    });
+                }
                 _ => {}
             }
 

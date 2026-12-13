@@ -39,8 +39,9 @@ use super::common::{
 use super::dominators::Dominators;
 use super::natural_loops::NaturalLoops;
 use super::value::{
-    BlockId, GraphOrder, HandleId, Kind, Opcode, Origin, PatchpointMeta, Payload, ProcedureId, Reg,
-    Type, Value, ValueError, ValueId, VariableId, num_children_for_kind, type_for,
+    BlockId, GraphOrder, HandleId, HeapRange, Kind, MemoryMeta, Opcode, Origin, PatchpointMeta,
+    Payload, ProcedureId, Reg, Type, Value, ValueError, ValueId, VariableId, num_children_for_kind,
+    type_for,
 };
 use super::{Const32, Const64, ConstDouble, ConstFloat};
 
@@ -2166,6 +2167,52 @@ impl Procedure {
             origin,
             vec![value],
             Payload::Variable { id: var, ty },
+        )
+    }
+
+    /// `proc.add<MemoryValue>(Load, access_type, origin, pointer, offset, range, fence_range)`.
+    pub fn add_load(
+        &mut self,
+        origin: Origin,
+        pointer: ValueId,
+        meta: MemoryMeta,
+    ) -> Result<ValueId, ValueError> {
+        self.add(
+            Kind::new(Opcode::Load),
+            origin,
+            vec![pointer],
+            Payload::Memory(meta),
+        )
+    }
+
+    /// `proc.add<MemoryValue>(Store, origin, value, pointer, offset, range, fence_range)`.
+    pub fn add_store(
+        &mut self,
+        origin: Origin,
+        value: ValueId,
+        pointer: ValueId,
+        meta: MemoryMeta,
+    ) -> Result<ValueId, ValueError> {
+        self.add(
+            Kind::new(Opcode::Store),
+            origin,
+            vec![value, pointer],
+            Payload::Memory(meta),
+        )
+    }
+
+    /// `proc.add<FenceValue>(origin, read, write)`.
+    pub fn add_fence(
+        &mut self,
+        origin: Origin,
+        read: HeapRange,
+        write: HeapRange,
+    ) -> Result<ValueId, ValueError> {
+        self.add(
+            Kind::new(Opcode::Fence),
+            origin,
+            Vec::new(),
+            Payload::Fence { read, write },
         )
     }
 
