@@ -285,6 +285,9 @@ fn att_instruction(inst: GprInst) -> Option<String> {
         }
         GprInst::Jump { target } => format!(".byte 0xe9\n.long .L{} - . - 4", target.0),
         GprInst::Ret => "ret".to_string(),
+        // A slow exit targets a host path, not a program label, so the generic
+        // fixture listing does not name it.
+        GprInst::SlowExit(_) => return None,
     };
     Some(line)
 }
@@ -758,5 +761,288 @@ fn placed_callees_become_call_instructions_or_explicit_refusals() {
             offset: i64::from(i32::MAX) + 1,
         }),
         Err(GprError::ImmediateOutOfRange)
+    );
+}
+
+#[test]
+fn lowered_loop_result_matches_the_bounded_model_and_label_offsets() {
+    let program = [
+        GprInst::Move {
+            width: GprWidth::W64,
+            dst: Gpr::Rax,
+            src: GprOperand::Imm(0),
+        },
+        GprInst::Move {
+            width: GprWidth::W64,
+            dst: Gpr::Rcx,
+            src: GprOperand::Imm(1),
+        },
+        GprInst::Label(Label(0)),
+        GprInst::Add {
+            width: GprWidth::W64,
+            dst: Gpr::Rax,
+            src: GprOperand::Reg(Gpr::Rcx),
+        },
+        GprInst::Add {
+            width: GprWidth::W64,
+            dst: Gpr::Rcx,
+            src: GprOperand::Imm(1),
+        },
+        GprInst::Cmp {
+            width: GprWidth::W64,
+            left: Gpr::Rcx,
+            right: GprOperand::Imm(5),
+        },
+        GprInst::Branch {
+            condition: Condition::NotEqual,
+            target: Label(0),
+        },
+        GprInst::Ret,
+    ];
+    let mut machine = Machine::default();
+    machine.execute(&program).unwrap();
+    assert!(machine.returned);
+    assert_eq!(machine.register(Gpr::Rax), 10);
+    assert_eq!(machine.register(Gpr::Rcx), 5);
+
+    let encoded = encode_gpr(&program).unwrap();
+    let label_offset = encoded
+        .labels
+        .iter()
+        .find(|(label, _)| *label == Label(0))
+        .map(|(_, offset)| *offset)
+        .unwrap();
+    let prefix = encode_gpr(&program[..2]).unwrap();
+    assert_eq!(label_offset, prefix.bytes.len());
+    let (_, branch_offset, target) = encoded.branch_sites[0];
+    assert_eq!(target, label_offset);
+    let next_ip = branch_offset + 6;
+    let rel = i32::from_le_bytes(
+        encoded.bytes[branch_offset + 2..next_ip]
+            .try_into()
+            .unwrap(),
+    );
+    assert_eq!(i64::from(rel), label_offset as i64 - next_ip as i64);
+}
+
+#[test]
+fn allocated_procedure_resolves_colors_and_spills_through_the_frame() {
+    use crate::air::{
+        AllocateOptions, BankBudget, Block, Code, FramePlan, Inst, Mention, Role, allocate,
+    };
+    let a = crate::air::Tmp::gp(10);
+    let b = crate::air::Tmp::gp(11);
+    let code = Code::new([Block::new(
+        [
+            Inst::mentions([Mention::new(a, Role::Def)]),
+            Inst::mentions([Mention::new(b, Role::Def)]),
+            Inst::mentions([Mention::new(a, Role::Use)]),
+            Inst::mentions([Mention::new(b, Role::Use)]),
+        ],
+        [],
+    )]);
+    let options = AllocateOptions {
+        gp: BankBudget {
+            palette: vec![0],
+            widths: [(a, 8), (b, 8)].into(),
+            ..BankBudget::default()
+        },
+        ..AllocateOptions::default()
+    };
+    let allocation = allocate(&code, &options).unwrap();
+    let a_place = resolve_tmp(a, &allocation).unwrap();
+    let b_place = resolve_tmp(b, &allocation).unwrap();
+    let (reg_place, stack_place) = match (a_place, b_place) {
+        (reg @ Place::Reg(_), stack @ Place::Stack { .. })
+        | (stack @ Place::Stack { .. }, reg @ Place::Reg(_)) => (reg, stack),
+        _ => panic!("one of two interfering temporaries must spill"),
+    };
+    let Place::Reg(register) = reg_place else {
+        unreachable!()
+    };
+    let Place::Stack { disp, byte_size } = stack_place else {
+        unreachable!()
+    };
+    assert_eq!(byte_size, 8);
+    assert!(disp < 0);
+
+    let frame = FramePlan {
+        local_frame_size: 16,
+        call_arg_area: 0,
+        frame_size: 16,
+        uses_simd: false,
+        regions: Vec::new(),
+        accesses: Vec::new(),
+    };
+    let insts = [
+        AllocatedInst::Move {
+            width: GprWidth::W64,
+            dst: reg_place,
+            src: Place::Imm(7),
+        },
+        AllocatedInst::Move {
+            width: GprWidth::W64,
+            dst: stack_place,
+            src: reg_place,
+        },
+        AllocatedInst::Move {
+            width: GprWidth::W64,
+            dst: reg_place,
+            src: Place::Imm(0),
+        },
+        AllocatedInst::Move {
+            width: GprWidth::W64,
+            dst: reg_place,
+            src: stack_place,
+        },
+        AllocatedInst::Return,
+    ];
+    let lowered = lower_procedure(&insts, Some(&frame)).unwrap();
+    assert!(matches!(lowered.first(), Some(GprInst::FrameEnter { .. })));
+    assert!(matches!(
+        lowered.as_slice(),
+        [.., GprInst::FrameLeave, GprInst::Ret]
+    ));
+    let mut machine = Machine::default();
+    machine.execute(&lowered).unwrap();
+    assert_eq!(machine.register(register), 7);
+    let mut partial = Machine::default();
+    partial.execute(&lowered[..lowered.len() - 2]).unwrap();
+    let address = partial.regs[Gpr::Rbp.code() as usize] as i64 + i64::from(disp);
+    assert_eq!(partial.memory.get(&address), Some(&7));
+    let encoded = encode_gpr(&lowered).unwrap();
+    assert!(!encoded.bytes.is_empty());
+    assert!(encoded.labels.is_empty());
+}
+
+#[test]
+fn allocated_procedure_refuses_forms_the_hardware_cannot_encode() {
+    let stack = Place::Stack {
+        disp: -8,
+        byte_size: 8,
+    };
+    assert_eq!(
+        lower_procedure(
+            &[AllocatedInst::Move {
+                width: GprWidth::W64,
+                dst: Place::Imm(1),
+                src: Place::Imm(2),
+            }],
+            None,
+        ),
+        Err(ProcedureError::ImmediateDestination)
+    );
+    assert_eq!(
+        lower_procedure(
+            &[AllocatedInst::Move {
+                width: GprWidth::W64,
+                dst: stack,
+                src: stack,
+            }],
+            None,
+        ),
+        Err(ProcedureError::MemoryToMemory)
+    );
+    assert_eq!(
+        lower_procedure(
+            &[AllocatedInst::Move {
+                width: GprWidth::W64,
+                dst: stack,
+                src: Place::Imm(1),
+            }],
+            None,
+        ),
+        Err(ProcedureError::ImmediateStore)
+    );
+    assert_eq!(
+        lower_procedure(
+            &[AllocatedInst::Add {
+                width: GprWidth::W64,
+                dst: stack,
+                src: Place::Imm(1),
+            }],
+            None,
+        ),
+        Err(ProcedureError::MemoryOperand)
+    );
+    assert_eq!(
+        lower_procedure(
+            &[AllocatedInst::Add {
+                width: GprWidth::W64,
+                dst: Place::Reg(Gpr::Rax),
+                src: stack,
+            }],
+            None,
+        ),
+        Err(ProcedureError::MemoryOperand)
+    );
+    assert_eq!(
+        lower_procedure(
+            &[AllocatedInst::Move {
+                width: GprWidth::W64,
+                dst: Place::Reg(Gpr::Rax),
+                src: Place::Stack {
+                    disp: -8,
+                    byte_size: 4,
+                },
+            }],
+            None,
+        ),
+        Err(ProcedureError::SlotTooSmall {
+            width: 8,
+            byte_size: 4,
+        })
+    );
+}
+
+#[test]
+fn slow_exits_stay_unlinked_until_the_host_links_them() {
+    let program = [GprInst::SlowExit(SlowExit::Int32Overflow), GprInst::Ret];
+    let mut encoded = encode_gpr(&program).unwrap();
+    assert_eq!(encoded.bytes[..5], [0xe9, 0, 0, 0, 0]);
+    assert!(!encoded.is_fully_linked());
+    let assembled = assemble(&[".byte 0xe9\n.long 5 - . - 4".to_string(), "ret".to_string()]);
+    encoded.link_slow_exits(5).unwrap();
+    assert_eq!(encoded.bytes, assembled);
+    assert!(encoded.is_fully_linked());
+
+    let mut unlinked = encode_gpr(&program).unwrap();
+    let before = unlinked.bytes.clone();
+    assert_eq!(
+        unlinked.link_slow_exits(usize::MAX),
+        Err(GprError::BranchOutOfRange)
+    );
+    assert_eq!(unlinked.bytes, before);
+    assert!(!unlinked.is_fully_linked());
+
+    let mut machine = Machine::default();
+    assert_eq!(
+        machine.execute(&program),
+        Err(ModelError::Unsupported("a slow exit"))
+    );
+}
+
+#[test]
+fn allocated_procedure_passes_slow_exits_through() {
+    let lowered = lower_procedure(
+        &[
+            AllocatedInst::SlowExit(SlowExit::Host("checked division")),
+            AllocatedInst::Return,
+        ],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        lowered,
+        vec![
+            GprInst::SlowExit(SlowExit::Host("checked division")),
+            GprInst::Ret,
+        ]
+    );
+    let encoded = encode_gpr(&lowered).unwrap();
+    assert_eq!(encoded.slow_exits.len(), 1);
+    assert_eq!(
+        encoded.slow_exits[0].reason,
+        SlowExit::Host("checked division")
     );
 }

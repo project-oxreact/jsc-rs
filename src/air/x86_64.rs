@@ -4,13 +4,20 @@
 //! and resolved stack displacements, reuses the checked Baseline encoders and
 //! `rel32` fixup patcher, and never allocates or executes executable memory.
 //!
-//! Arithmetic, register moves, compares, conditional/unconditional branches,
-//! 32- and 64-bit frame-pointer loads/stores, frame entry and leave, and `ret`
-//! are covered. SIMD, 8- and 16-bit operands, scaled addressing, calls and
-//! patchpoints return an explicit [`GprError::Unsupported`] rather than being
-//! guessed. Labels are resolved after encoding, with duplicate, undefined and
-//! out-of-range fixups rejected. A frame entry requires a 16-byte aligned size
-//! that fits a signed 32-bit displacement.
+//! Encoding follows the pinned `assembler/X86Assembler.h`,
+//! `assembler/MacroAssemblerX86_64.h`, `assembler/X86_64Registers.h`, and
+//! `b3/air/AirLowerAfterRegAlloc.cpp`; notices are in `air/WEBKIT-LICENSES`.
+//!
+//! Covered: register/immediate moves, 32- and 64-bit add and subtract, compares
+//! and tests, conditional and unconditional branches, frame-pointer loads and
+//! stores, frame entry and leave, ABI calls in register and memory forms, host
+//! slow exits, and `ret`. Byte/word widths, multiply, divide, shifts, SIMD,
+//! general scaled memory operands, and patchpoints are not representable in
+//! this phase; a caller cannot ask for them and silently get different code.
+//! A callee form that would need materialization returns
+//! [`GprError::Unsupported`]. Labels are resolved after encoding, with
+//! duplicate, undefined, and out-of-range fixups rejected. A frame entry
+//! requires a 16-byte aligned size that fits a signed 32-bit displacement.
 //! The fixture program is assembled with the local GNU assembler and must match
 //! byte for byte; `rel32` branches are written with explicit long opcodes in
 //! that listing because the assembler otherwise shortens a nearby label.
@@ -18,6 +25,12 @@
 use crate::air::{AddressBase, Bank, CCallee, FramePlan, StackAddress};
 use crate::baseline::x86_64::{AddressError, Condition, Gpr, X86_64Encoder, patch_rel32};
 use std::collections::BTreeMap;
+
+mod model;
+mod procedure;
+
+pub use model::{MODEL_MAX_STEPS, MODEL_MEMORY_WINDOW, Machine, ModelError};
+pub use procedure::{AllocatedInst, Place, ProcedureError, lower_procedure, resolve_tmp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GprWidth {
@@ -49,6 +62,26 @@ pub enum CallTarget {
         scale: u8,
         disp: i32,
     },
+}
+
+/// Why control leaves the fast path through an unlinked `rel32` jump. The
+/// host links these after emission; an unlinked slow exit is never executed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlowExit {
+    /// A checked 32-bit arithmetic result does not fit the fast path.
+    Int32Overflow,
+    /// The operation is deliberately left to the host.
+    Host(&'static str),
+}
+
+/// One emitted slow-exit jump awaiting a host target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlowBranch {
+    pub reason: SlowExit,
+    pub branch_offset: usize,
+    pub disp32_offset: usize,
+    pub next_ip_offset: usize,
+    pub target: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +131,8 @@ pub enum GprInst {
     /// `mov rsp, rbp; pop rbp`. A `ret` is a separate instruction.
     FrameLeave,
     Call(CallTarget),
+    /// Jump to a host slow path that is linked after emission.
+    SlowExit(SlowExit),
     Branch {
         condition: Condition,
         target: Label,
@@ -113,6 +148,7 @@ pub struct EncodedGpr {
     pub bytes: Vec<u8>,
     pub labels: Vec<(Label, usize)>,
     pub branch_sites: Vec<(Label, usize, usize)>,
+    pub slow_exits: Vec<SlowBranch>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +168,33 @@ pub enum GprError {
     CallAddress(AddressError),
 }
 
+impl std::fmt::Display for GprError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported(what) => write!(f, "{what} is not encoded in this phase"),
+            Self::ImmediateOutOfRange => write!(f, "the immediate does not fit its encoding"),
+            Self::DuplicateLabel(label) => write!(f, "label {label} is defined twice"),
+            Self::MissingLabel(label) => write!(f, "label {label} is not defined"),
+            Self::BranchOutOfRange => write!(f, "a rel32 target exceeds the signed range"),
+            Self::UnalignedFrame(size) => {
+                write!(f, "frame size {size} is not 16-byte aligned")
+            }
+            Self::FrameOutOfRange(size) => {
+                write!(
+                    f,
+                    "frame size {size} does not fit a signed 32-bit displacement"
+                )
+            }
+            Self::MissingAccess(index) => {
+                write!(f, "frame access {index} is outside the resolved plan")
+            }
+            Self::CallAddress(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for GprError {}
+
 struct Fixup {
     label: Label,
     disp32_offset: usize,
@@ -150,6 +213,7 @@ pub fn encode_gpr(program: &[GprInst]) -> Result<EncodedGpr, GprError> {
     let mut encoder = X86_64Encoder::new();
     let mut labels = BTreeMap::new();
     let mut fixups = Vec::new();
+    let mut slow_exits = Vec::new();
 
     for inst in program {
         match *inst {
@@ -239,6 +303,16 @@ pub fn encode_gpr(program: &[GprInst]) -> Result<EncodedGpr, GprError> {
                 encoder.movq_rr(Gpr::Rbp, Gpr::Rsp);
                 encoder.pop_r(Gpr::Rbp);
             }
+            GprInst::SlowExit(reason) => {
+                let site = encoder.jmp_rel32();
+                slow_exits.push(SlowBranch {
+                    reason,
+                    branch_offset: site.branch_offset,
+                    disp32_offset: site.disp32_offset,
+                    next_ip_offset: site.next_ip_offset,
+                    target: None,
+                });
+            }
             GprInst::Call(target) => match target {
                 CallTarget::Reg(register) => encoder.call_r(register),
                 CallTarget::Addr { base, disp } => encoder.call_m(disp, base),
@@ -292,7 +366,34 @@ pub fn encode_gpr(program: &[GprInst]) -> Result<EncodedGpr, GprError> {
         bytes,
         labels: labels.into_iter().collect(),
         branch_sites,
+        slow_exits,
     })
+}
+
+impl EncodedGpr {
+    /// Whether every emitted slow exit already names a host target.
+    #[must_use]
+    pub fn is_fully_linked(&self) -> bool {
+        self.slow_exits.iter().all(|branch| branch.target.is_some())
+    }
+
+    /// Link every slow exit to one host slow-path entry. The displacement is
+    /// checked before it is written; on error the bytes and targets are left
+    /// unchanged.
+    #[must_use = "link errors are returned, not logged"]
+    pub fn link_slow_exits(&mut self, target_offset: usize) -> Result<(), GprError> {
+        for branch in &mut self.slow_exits {
+            patch_rel32(
+                &mut self.bytes,
+                branch.disp32_offset,
+                branch.next_ip_offset,
+                target_offset,
+            )
+            .map_err(|_| GprError::BranchOutOfRange)?;
+            branch.target = Some(target_offset);
+        }
+        Ok(())
+    }
 }
 
 /// The prologue instruction for a frame plan, or an explicit alignment or

@@ -86,6 +86,13 @@
 //! displacement that does not fit are rejected. `CCallSpecial::generate`
 //! does not emit an index callee; the bytes still record that instruction.
 //!
+//! On Linux x86-64, [`encode_gpr`] turns the covered GPR instruction list into
+//! checked bytes with resolved labels and unlinked host slow exits, and
+//! [`lower_procedure`] builds that list from an allocation, using
+//! [`resolve_tmp`] for colors and spills and [`frame_code`] for the resolved
+//! frame. [`Machine`] is a bounded architectural model of the same list, used
+//! to check intended results without executing encoded memory.
+//!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
 //! let tmp = Tmp::gp(0);
@@ -125,6 +132,10 @@ mod verify;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod x86_64;
 
+/// The Air GPR lowering names physical registers and condition codes, so the
+/// checked Baseline types are part of its public surface.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use crate::baseline::x86_64::{AddressError, Condition, Gpr};
 pub use allocate::{
     AllocateError, AllocateOptions, Allocation, BankAllocation, BankBudget, allocate,
 };
@@ -172,8 +183,10 @@ pub use spill_plan::{
 pub use verify::{AllocationFault, verify_allocation};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use x86_64::{
-    CallTarget, EncodedGpr, GprError, GprInst, GprOperand, GprWidth, Label, call_inst, encode_gpr,
-    frame_code, frame_enter, frame_leave, gpr_from_index, stack_address, stack_load, stack_store,
+    AllocatedInst, CallTarget, EncodedGpr, GprError, GprInst, GprOperand, GprWidth, Label,
+    MODEL_MAX_STEPS, MODEL_MEMORY_WINDOW, Machine, ModelError, Place, ProcedureError, call_inst,
+    encode_gpr, frame_code, frame_enter, frame_leave, gpr_from_index, lower_procedure, resolve_tmp,
+    stack_address, stack_load, stack_store,
 };
 
 use std::collections::BTreeSet;
