@@ -133,10 +133,17 @@ fn register_limit_counts_only_live_activations() {
 }
 
 #[test]
+fn calls_use_the_reassigned_function_binding() {
+    assert_eq!(
+        eval("function f(){} f=0; try { f() } catch(e) { e instanceof TypeError }"),
+        Word::TRUE
+    );
+}
+
+#[test]
 fn reject_unsupported_calls_and_redeclarations() {
     for text in [
         "function f(){function g(){} return g()} g()",
-        "function f(){} f=0; f()",
         "function f(){} function f(){}",
         "function f(){} var f=3",
     ] {

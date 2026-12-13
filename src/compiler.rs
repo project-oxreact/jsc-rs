@@ -1972,7 +1972,7 @@ mod tests {
     }
 
     #[test]
-    fn templates_convert_arrays_and_reject_tags_and_custom_coercion() {
+    fn templates_convert_objects_and_arrays_and_reject_tags() {
         assert!(matches!(
             compile_str("tag`x`"),
             Err(Error::Unsupported {
@@ -1987,28 +1987,17 @@ mod tests {
                 ..
             })
         ));
-        assert!(matches!(
-            compile_str("`${{}}`").unwrap().execute_value(10_000),
-            Err(interpreter::Error::Unsupported {
-                opcode: "op_to_string",
-                ..
-            })
-        ));
-        for (source, expected) in [("`${[]}`", ""), ("`${[1,2]}`", "1,2")] {
+        for (source, expected) in [
+            ("`${{}}`", "[object Object]"),
+            ("`${[]}`", ""),
+            ("`${[1,2]}`", "1,2"),
+            ("let a=[]; a.join=0; `${a}`", "[object Array]"),
+        ] {
             assert_eq!(
                 compile_str(source).unwrap().execute_value(10_000).unwrap(),
                 RuntimeValue::text(expected)
             );
         }
-        assert!(matches!(
-            compile_str("let a=[]; a.join=0; `${a}`")
-                .unwrap()
-                .execute_value(10_000),
-            Err(interpreter::Error::Unsupported {
-                opcode: "op_to_string",
-                ..
-            })
-        ));
     }
 
     #[test]

@@ -161,10 +161,17 @@ fn captures_survive_wide_slots_unwinding_and_reentrant_execution() {
 }
 
 #[test]
+fn shell_hint_does_not_freeze_a_local_function_binding() {
+    assert_eq!(
+        eval("function outer(){function g(){}noInline(g);g=1;return g}outer()"),
+        Word::from_i32(1)
+    );
+}
+
+#[test]
 fn shell_hints_require_a_single_unshadowed_target() {
     for source in [
         "function outer(){function g(){}function g(){}return g()}outer()",
-        "function outer(){function g(){}noInline(g);g=1}outer()",
         "function outer(){function g(){}noInline(g,1)}outer()",
     ] {
         assert!(
