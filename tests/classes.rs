@@ -8,6 +8,11 @@ use jsc_rs::{
 use std::{path::PathBuf, process::Command};
 
 const CASES: &[(&str, &str)] = &[
+    (
+        "class C extends Date { valueOf(){return super.valueOf()+1} }
+         let d=new C(42);print(d instanceof Date,d instanceof C,d.getTime(),Number(d))",
+        "true true 42 43",
+    ),
     ("class C extends Uint8Array { constructor(n){super(n);this.target=new.target} sum(){return this[0]+this[1]} }
       class D extends C { x=3 } let a=new D([256,5]);gc();
       print(a.sum(),a.x,a.target===D,a instanceof C,a instanceof D,a instanceof Uint8Array,a.constructor===D)",
@@ -1330,13 +1335,6 @@ fn declarations_emit_definitions_and_preserve_completion() {
 
 #[test]
 fn unsupported_class_features() {
-    assert!(matches!(
-        compile(&"class C extends Date {}".encode_utf16().collect::<Vec<_>>()),
-        Err(compiler::Error::Unsupported {
-            feature: "class heritage from a native constructor",
-            ..
-        })
-    ));
     for source in [
         "let C=class eval{}",
         "let C=class {constructor(){} constructor(){}}",

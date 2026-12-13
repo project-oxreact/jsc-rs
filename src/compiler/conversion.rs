@@ -138,6 +138,21 @@ impl Compiler<'_> {
         call: (usize, usize),
         hint: Hint,
     ) -> Result<i32> {
+        self.convert_primitive(input, call, hint, true)
+    }
+
+    // OrdinaryToPrimitive must not consult @@toPrimitive again.
+    pub(super) fn ordinary_primitive(&mut self, input: i32, hint: Hint) -> Result<i32> {
+        self.convert_primitive(input, (0, 0), hint, false)
+    }
+
+    fn convert_primitive(
+        &mut self,
+        input: i32,
+        call: (usize, usize),
+        hint: Hint,
+        exotic: bool,
+    ) -> Result<i32> {
         if input >= FIRST_CONSTANT_REGISTER {
             return Ok(input);
         }
@@ -158,59 +173,31 @@ impl Compiler<'_> {
             self.out
                 .branch(opcode("op_jfalse"), &[Register(object)], done)?;
         }
-        let key = self.emit_call(
-            Callee::Host(Host::WellKnownSymbol(WellKnown::ToPrimitive)),
-            &[],
-            call,
-            false,
-        )?;
-        let method = self.get_member((input, key))?;
-        let ordinary = self.out.new_label();
-        self.out.branch(
-            opcode("op_jundefined_or_null"),
-            &[Register(method)],
-            ordinary,
-        )?;
-        let label = match hint {
-            Hint::Number | Hint::BigInt | Hint::Element => "number",
-            Hint::Default => "default",
-            Hint::String | Hint::PropertyKey | Hint::Specifier | Hint::Join => "string",
-        };
-        self.call_to_primitive(input, method, label, call, result, done)?;
-
-        self.out.bind(ordinary)?;
-        if matches!(hint, Hint::Default) {
-            // Date.prototype[Symbol.toPrimitive] reads the default hint as the
-            // string hint, and a valueOf the script gave the Date does not run
-            // before its toString.
-            let plain = self.out.new_label();
-            let date = self.emit_call(Callee::Host(Host::IsDate), &[input], call, false)?;
-            self.out
-                .branch(opcode("op_jfalse"), &[Register(date)], plain)?;
-            self.ordinary_primitive(input, result, done, call, Hint::Join)?;
-            self.out.bind(plain)?;
-        }
-        self.ordinary_primitive(input, result, done, call, hint)?;
-        self.out.bind(done)?;
-        Ok(result)
-    }
-
-    /// OrdinaryToPrimitive: the methods in the order the hint gives, then the
-    /// default of an object that has none to call.
-    fn ordinary_primitive(
-        &mut self,
-        input: i32,
-        result: i32,
-        done: Label,
-        call: (usize, usize),
-        hint: Hint,
-    ) -> Result<()> {
-        let methods = match hint {
-            Hint::Number | Hint::BigInt | Hint::Element | Hint::Default => ["valueOf", "toString"],
+        let (label, methods) = match hint {
+            Hint::Default => ("default", ["valueOf", "toString"]),
+            Hint::Number | Hint::BigInt | Hint::Element => ("number", ["valueOf", "toString"]),
             Hint::String | Hint::PropertyKey | Hint::Specifier | Hint::Join => {
-                ["toString", "valueOf"]
+                ("string", ["toString", "valueOf"])
             }
         };
+        if exotic {
+            let key = self.emit_call(
+                Callee::Host(Host::WellKnownSymbol(WellKnown::ToPrimitive)),
+                &[],
+                call,
+                false,
+            )?;
+            let method = self.get_member((input, key))?;
+            let ordinary = self.out.new_label();
+            self.out.branch(
+                opcode("op_jundefined_or_null"),
+                &[Register(method)],
+                ordinary,
+            )?;
+            self.call_to_primitive(input, method, label, call, result, done)?;
+
+            self.out.bind(ordinary)?;
+        }
         let defaults = self.out.new_label();
         let to_string = self.out.new_label();
         if matches!(hint, Hint::Number | Hint::Element | Hint::Default) {
@@ -233,20 +220,6 @@ impl Compiler<'_> {
                 self.out.bind(to_string)?;
             }
             let key = self.constant(RuntimeValue::text(name))?;
-            if matches!(hint, Hint::Number | Hint::BigInt | Hint::Element) && name == "toString" {
-                // valueOf has no member to read on a Date, but it still runs
-                // before toString.
-                let value = self.emit_call(
-                    Callee::Host(Host::BorrowedSlice(array_slice::Step::VirtualValueOf)),
-                    &[input],
-                    call,
-                    false,
-                )?;
-                self.mov(result, value)?;
-                let object = self.conversion_test("op_is_object", result)?;
-                self.out
-                    .branch(opcode("op_jfalse"), &[Register(object)], done)?;
-            }
             let next = self.out.new_label();
             if name == "toString"
                 && matches!(

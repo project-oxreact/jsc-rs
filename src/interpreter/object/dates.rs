@@ -109,6 +109,13 @@ impl Realm {
             define(prototype, name, f, true)?;
         }
         define(prototype, "constructor", ctor, true)?;
+        let name = "[Symbol.toPrimitive]";
+        let primitive = self.dynamic_intrinsic(function, name, method(name))?;
+        self.space.define_own_property(
+            prototype,
+            &self.well_known_key(WellKnown::ToPrimitive)?,
+            &Descriptor::data(Some(primitive), Some(false), Some(false), Some(true)),
+        )?;
         Ok((prototype, ctor))
     }
 }
@@ -133,10 +140,61 @@ impl Runtime<'_> {
 }
 
 impl ObjectRef {
+    /// Numeric opcodes without a call frame may only read the slot when
+    /// both steps of ToPrimitive would invoke the unmodified intrinsics.
+    pub(in crate::interpreter) fn intrinsic_date_number(&self) -> Result<f64, Error> {
+        let Root { realm, id, .. } = &*self.0;
+        let builtin = |key: PropertyKey, name| -> Result<bool, Error> {
+            let mut cursor = Some(*id);
+            while let Some(cell) = cursor {
+                match realm
+                    .space
+                    .get_own_property(cell, &key)
+                    .map_err(|_| Error::Heap)?
+                {
+                    Some(Property::Data { value, .. }) => {
+                        return Ok(matches!(
+                            realm.load(value)?, R::Object(f) if f.host_constructor() == Some(method(name))
+                        ));
+                    }
+                    Some(_) => return Ok(false),
+                    None => {
+                        cursor = realm
+                            .space
+                            .get_prototype_of(cell)
+                            .map_err(|_| Error::Heap)?
+                    }
+                }
+            }
+            Ok(false)
+        };
+        let symbol = realm
+            .well_known_key(WellKnown::ToPrimitive)
+            .map_err(|_| Error::Heap)?;
+        if builtin(symbol, "[Symbol.toPrimitive]")? && builtin("valueOf".into(), "valueOf")? {
+            return self.date_value().ok_or(Error::Heap);
+        }
+        Err(Error::Unsupported {
+            offset: 0,
+            opcode: "Date numeric conversion",
+        })
+    }
+
     /// C snapshots share a data-only prototype within each context. Never
     /// discard changes to the intrinsic properties during that translation.
     pub(crate) fn pristine_date_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
-        if keys.len() != MEMBERS.len() + 1 {
+        let symbol = self
+            .0
+            .realm
+            .well_known_key(WellKnown::ToPrimitive)
+            .map_err(|_| Error::Heap)?;
+        if keys.len() != MEMBERS.len() + 2
+            || !matches!(
+                self.own_data_property(&symbol),
+                Ok(DataProperty { value: R::Object(f), writable: false, enumerable: false, configurable: true })
+                    if f.host_constructor() == Some(method("[Symbol.toPrimitive]"))
+            )
+        {
             return Ok(false);
         }
         for name in MEMBERS.iter().copied().chain(["constructor"]) {

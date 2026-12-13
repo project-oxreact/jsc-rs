@@ -17,7 +17,6 @@ pub(super) enum Step {
     DefaultNumber,
     ArrayString,
     ArrayTag,
-    VirtualValueOf,
     NativeDefault,
     WasmValue,
     Length,
@@ -127,17 +126,6 @@ impl Step {
                 };
                 return Ok(tag);
             }
-            // A Date answers valueOf without a member to read. Anything else
-            // gives the object itself, as Object.prototype.valueOf does.
-            Self::VirtualValueOf => match first {
-                RuntimeValue::Object(o)
-                    if let Some(time) = o.date_value()
-                        && !o.has("valueOf".into())? =>
-                {
-                    time
-                }
-                _ => return Ok(first.clone()),
-            },
             // Shell views have a real toString and may inherit conversion
             // hooks. An absent virtual Object.prototype.valueOf just returns
             // the object, so undefined here skips straight to toString.

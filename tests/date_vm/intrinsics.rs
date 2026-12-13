@@ -29,7 +29,7 @@ try{g.Date.prototype.toISOString.call(new Date(NaN))}catch(e){print(e instanceof
         "let log='';let target=new Proxy(function(){},{get(t,k){log+=k;gc();return t[k]}});
 let t=Reflect.construct(Date,[{[Symbol.toPrimitive](h){log+=h;return 12}}],target);
 print(log,Date.prototype.valueOf.call(t)); log='';
-let x=new Date(5);x[Symbol.toPrimitive]=()=>{throw 3};print(new Date(x).getTime());
+let x=new Date(5);Object.defineProperty(x,Symbol.toPrimitive,{value(){throw 3}});print(new Date(x).getTime());
 let d=new Date(0);d.setUTCMonth({valueOf(){d.setTime(86400000);return 1}});print(d.toISOString());
 let a={valueOf(){log+='a';return NaN}},b={valueOf(){log+='b';throw 4}};
 try{Date.UTC(a,b)}catch(e){print(e,log)}
@@ -42,6 +42,30 @@ let u=Date.UTC,parse=Date.parse;Date=1;gc();print(u(1970,0),parse({toString(){re
 let d=new Date(0);for(let f of [()=>new Date(1n),()=>Date.parse(Symbol()),()=>Date.UTC(1n),()=>d.setUTCFullYear(Symbol())])try{f()}catch(e){print(e.name)}
 print(d.getTime())",
         "NaN NaN 949363200000 NaN NaN NaN\nTypeError\nTypeError\nTypeError\nTypeError\n0",
+    ),
+    (
+        "let p=Date.prototype,s=Symbol.toPrimitive,f=p[s],d=Object.getOwnPropertyDescriptor(p,s);
+print(f.name,f.length,d.writable,d.enumerable,d.configurable,Object.getOwnPropertySymbols(p)[0]===s);
+let log='',obj={get toString(){log+='s';return function(){log+='S';gc();return {}}},
+get valueOf(){log+='v';return function(){log+='V';return 4}},[s](){throw 9}};
+for(let h of ['default','number','string']){log='';print(f.call(obj,h),log)}
+for(let g of [()=>f.call(1,'number'),()=>f.call(obj),()=>f.call(obj,'other'),()=>f.call({toString:0,valueOf:0},'default')])try{g()}catch(e){print(e.name)}
+let t=new Date(2);t.toString=()=>'text';t.valueOf=()=>42;
+print(String(t),Number(t),f.call(t,'default'),f.call(t,'number'));
+delete Date.prototype.valueOf;delete t.valueOf;print(f.call(t,'number'))",
+        "[Symbol.toPrimitive] 1 false false true true\n4 sSvV\n4 vV\n4 sSvV\nTypeError\nTypeError\nTypeError\nTypeError\ntext 42 text 42\ntext",
+    ),
+    (
+        "let log='',json=Date.prototype.toJSON;
+let o={[Symbol.toPrimitive](h){log+=h;return 'NaN'},get toISOString(){log+='get';gc();return function(){return this===o}}};
+print(json.length,json.call(o,42),log);
+for(let x of [NaN,Infinity,-Infinity])print(json.call({valueOf(){return x},get toISOString(){throw 1}}));
+let a=new Date(0);a.toISOString=()=>17;print(a.toJSON());
+let b=new Date(NaN);b.valueOf=()=>0;try{b.toJSON()}catch(e){print(e.name)}
+for(let x of [null,undefined,{},1])try{json.call(x)}catch(e){print(e.name)}
+for(let x of [{get valueOf(){throw 1}},{get toISOString(){throw 2}},{toISOString(){throw 3}}])try{json.call(x)}catch(e){print(e)}
+let g=createGlobalObject();try{g.Date.prototype.toJSON.call({})}catch(e){print(e instanceof g.TypeError,e instanceof TypeError)}",
+        "1 true numberget\nnull\nnull\nnull\n17\nRangeError\nTypeError\nTypeError\nTypeError\nTypeError\n1\n2\n3\ntrue false",
     ),
 ];
 

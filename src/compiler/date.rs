@@ -73,7 +73,6 @@ pub(super) enum Method {
     SetTime,
     ToIsoString,
     ToUtcString,
-    ToJson,
     ToString(Format),
 }
 
@@ -88,23 +87,24 @@ pub(super) enum Date {
     Utc,
     Parse,
     Now,
-    /// The receiver is the first argument.
-    Method(Method),
+    JsonReceiver,
+    NonFinite,
+    /// Missing property on an unrelated receiver.
+    Missing,
 }
 
 impl Date {
     pub(super) fn takes_receiver(self) -> bool {
-        matches!(self, Self::Method(_))
+        matches!(self, Self::Missing)
     }
 
     /// `<expression>.<name>(...)` for a Date method. None if the name is not supported.
-    pub(super) fn method(name: &str) -> Option<Self> {
+    pub(super) fn method(name: &str) -> Option<Method> {
         let method = match name {
             "getTime" => Method::GetTime,
             "setTime" => Method::SetTime,
             "toISOString" => Method::ToIsoString,
             "toUTCString" | "toGMTString" => Method::ToUtcString,
-            "toJSON" => Method::ToJson,
             "toDateString" => Method::ToString(Format::Date),
             "toTimeString" => Method::ToString(Format::Time),
             "getTimezoneOffset" => Method::Get {
@@ -156,7 +156,7 @@ impl Date {
                 }
             }
         };
-        Some(Self::Method(method))
+        Some(method)
     }
 
     pub(super) fn call(
@@ -218,10 +218,22 @@ impl Date {
                 number(calendar::time_clip(time))
             }
             Self::Now => number(now()),
-            Self::Method(method) => {
-                let (object, time) = receiver(args).ok_or_else(|| unsupported.clone())?;
-                method.call(offset, object, time, &args[1..], runtime, site, zone)
+            Self::Missing => Err(unsupported),
+            Self::JsonReceiver => {
+                if args[0].as_scalar().is_some_and(Word::is_undefined_or_null) {
+                    return Err(
+                        runtime.throw_type_error("Date.prototype.toJSON requires an object", site)
+                    );
+                }
+                runtime.construct_object(args.first(), offset)
             }
+            Self::NonFinite => Ok(Word::from_bool(
+                args[0]
+                    .as_scalar()
+                    .and_then(Word::as_number)
+                    .is_some_and(|n| !n.is_finite()),
+            )
+            .into()),
         }
     }
 }
@@ -302,25 +314,11 @@ impl Method {
                 Err(error) => Err(runtime.throw_range_error(&error.to_string(), site)),
             },
             Self::ToUtcString => Ok(RuntimeValue::text(&date.to_utc_string())),
-            // toJSON on a Date: null for a non-finite time value, else toISOString.
-            Self::ToJson if !time.is_finite() => Ok(Word::NULL.into()),
-            Self::ToJson => date
-                .to_iso_string()
-                .map(|text| RuntimeValue::text(&text))
-                .map_err(|_| unsupported()),
             Self::ToString(format) => {
                 let text = zone.format(format, time).ok_or_else(unsupported)?;
                 Ok(RuntimeValue::text(&text))
             }
         }
-    }
-}
-
-/// The Date receiver of a method call, which the compiler passes as the first argument.
-fn receiver(args: &[RuntimeValue]) -> Option<(&ObjectRef, f64)> {
-    match args.first()? {
-        RuntimeValue::Object(object) => Some((object, object.date_value()?)),
-        _ => None,
     }
 }
 
@@ -415,7 +413,8 @@ pub(super) fn is_method_key(key: &RuntimeValue) -> bool {
     key.as_utf16().is_some_and(|units| {
         units.len() <= 24 && {
             let name = String::from_utf16_lossy(units);
-            matches!(name.as_ref(), "valueOf" | "toString") || Date::method(&name).is_some()
+            matches!(name.as_ref(), "valueOf" | "toString" | "toJSON")
+                || Date::method(&name).is_some()
         }
     })
 }

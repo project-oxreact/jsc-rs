@@ -201,6 +201,7 @@ impl RuntimeValue {
         match self {
             // ToNumber of a Date reads valueOf, the time value. A typed array
             // converts through its string form.
+            Self::Object(o) if o.date_value().is_some() => o.intrinsic_date_number(),
             Self::Object(o) if o.conversion_primitive()?.is_some() => {
                 Err(super::object::symbol_number_error())
             }
@@ -216,7 +217,7 @@ impl RuntimeValue {
                         Some(text) => {
                             Ok(number::to_number(&text.encode_utf16().collect::<Vec<_>>()))
                         }
-                        None => Ok(o.date_value().unwrap_or(f64::NAN)),
+                        None => Ok(f64::NAN),
                     },
                 }
             }

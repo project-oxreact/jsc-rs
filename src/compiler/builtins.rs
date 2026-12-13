@@ -728,10 +728,10 @@ impl Compiler<'_> {
         if matches!(key, "call" | "apply") {
             return Some(Host::Forward(key == "apply"));
         }
-        // Date methods are chosen by name alone. toString and valueOf stay with
-        // StringMethod, which checks for a Date receiver when the call runs.
-        if let Some(date) = Date::method(key) {
-            return Some(Host::Date(date));
+        // Date methods are concrete. Keep the missing-method diagnostic
+        // for these names on unrelated receivers.
+        if key == "toJSON" || Date::method(key).is_some() {
+            return Some(Host::Date(Date::Missing));
         }
         match key {
             "toFixed" => return Some(Host::NumberMethod(NumberMethod::Fixed)),
@@ -897,7 +897,7 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
             receiver.collection_kind().is_none()
                 && matches!(method.receiver(receiver), Receiver::Valid)
         }
-        Host::Date(_) => object.is_some_and(|o| o.date_value().is_some()),
+        Host::Date(_) => false,
         Host::RegExpMethod(_) => object.is_some_and(|o| o.is_regexp()),
         Host::WasmGrow => object.is_some_and(|o| o.is_wasm_memory() || o.is_wasm_table()),
         Host::BufferResize | Host::BufferTransfer { .. } => {
@@ -917,7 +917,7 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
 
 fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
     // A function object's missing methods are ordinary undefined properties.
-    // Unlike typed arrays, dates and RegExp objects, it has no
+    // Unlike typed arrays and RegExp objects, it has no
     // virtual members that need a script function value as a stand-in.
     if matches!(receiver,RuntimeValue::Object(o) if o.concrete_view_method(key)) {
         return false;

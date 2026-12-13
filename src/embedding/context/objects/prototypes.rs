@@ -225,7 +225,12 @@ impl Snapshot {
             {
                 Ok(self.prototypes.typed_array)
             }
-            PrototypeKind::Date if parent==Some(self.prototypes.object) && object.pristine_date_members(&keys).map_err(|_|Failure::Execution)? => Ok(self.prototypes.date),
+            PrototypeKind::Date
+                if parent == Some(self.prototypes.object)
+                    && object.pristine_date_members(&keys).map_err(|_| Failure::Execution)? =>
+            {
+                Ok(self.prototypes.date)
+            }
             PrototypeKind::RegExp
                 if parent == Some(self.prototypes.object)
                     && pristine_regexp_prototype(object, &keys)? =>
