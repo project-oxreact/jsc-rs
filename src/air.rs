@@ -72,10 +72,12 @@
 //! used. An integer immediate that fits in a signed 32-bit form moves
 //! directly at the argument width. A wider integer is materialized with
 //! `BigImm` into a temporary and then moved. A bad immediate is refused
-//! before any move is produced. A callee or an address base that an
-//! argument move would replace is copied to a fresh temporary first,
-//! including when no scratch remains and a stack argument reuses that
-//! register. This does not emit code or allocate executable memory.
+//! before any move is produced. A callee, an address base, or either
+//! register of a base-index callee that an argument move would replace is
+//! copied to a fresh temporary first, including when no scratch remains
+//! and a stack argument reuses that register. The scale and the
+//! displacement stay on the callee. This does not emit code or allocate
+//! executable memory.
 //!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
@@ -123,10 +125,10 @@ pub use ccall::{
     CCALL_CLOBBERS_FP, CCALL_CLOBBERS_GP, CCALL_ROLE_WIDTH, CCALL_SCRATCH_GPR, CCallArg,
     CCallArguments, CCallError, CCallInst, CCallLowering, CCallMove, CCallMoves, CCallOperand,
     CCallPlan, CCallResults, CCallSource, CCallee, CPlace, CRegOperand, CReturn, CValue,
-    CallingConvention, FP_ARGUMENT_REGISTERS, GP_ARGUMENT_REGISTERS, ImmForm, MAX_C_ARGUMENTS,
-    RETURN_FPR, RETURN_GPR, RETURN_GPR2, SCALAR_CALLER_SAVES_FP, SCALAR_CALLER_SAVES_GP,
-    build_c_call, c_call_result, call_arg_accesses, check_c_call, lower_c_call, marshal_c_call,
-    place_c_call,
+    CallingConvention, FP_ARGUMENT_REGISTERS, GP_ARGUMENT_REGISTERS, ImmForm, IndexFormError,
+    MAX_C_ARGUMENTS, RETURN_FPR, RETURN_GPR, RETURN_GPR2, SCALAR_CALLER_SAVES_FP,
+    SCALAR_CALLER_SAVES_GP, build_c_call, c_call_result, call_arg_accesses, check_c_call,
+    lower_c_call, marshal_c_call, place_c_call,
 };
 pub use color::{ColorError, ColorOptions, Coloring, MAX_PALETTE, MAX_PRECOLORED, color};
 pub use frame::{

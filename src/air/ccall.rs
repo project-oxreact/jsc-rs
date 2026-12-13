@@ -24,7 +24,12 @@
 // including a pair whose source is already the destination), and
 // b3/air/AirOpcode.opcodes (Move sign-extends a signed 32-bit immediate
 // into a register or an address; Move32 zero-extends it; BigImm targets
-// a register only).
+// a register only),
+// assembler/AbstractMacroAssembler.h (a base-index address is a base,
+// an index, a scale of 1, 2, 4, or 8, and a signed 32-bit displacement;
+// x86 requires no extend), and
+// assembler/X86Assembler.h (the index cannot be rsp; r12 remains a valid
+// index).
 // See air/WEBKIT-LICENSES for the original notices and terms.
 // Original jsc-rs contributions are BSD-3-Clause (see LICENSE).
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
@@ -57,7 +62,13 @@
 //! scalar caller-saves except rax, rdx, and xmm0, including r10. A stack
 //! argument stays on the plan and is not an operand. A bare immediate or
 //! an address with no base is rejected. A big immediate has no temporary.
-//! An address callee records its base, which is a use.
+//! An address callee records its base, which is a use. A base-index callee
+//! records the base, the index, the scale, and the displacement. Both
+//! registers are uses. `CCallSpecial::isValid` does not accept an index
+//! callee; the form is recorded so both registers stay live, and no call
+//! is emitted. The scale is the multiplier 1, 2, 4, or 8. A displacement
+//! must fit in a signed 32-bit offset. rsp cannot be the index. r12 can,
+//! and rsp can be the base.
 //!
 //! [`lower_c_call`] turns one scalar pseudo-call into that patch and the
 //! moves around it. Virtual sources store stack arguments before they
@@ -67,10 +78,12 @@
 //! stack destination that aliases another source, is moved. A scratch
 //! register that is a source or a destination of any of those copies is
 //! not used, including a source that is already in its destination.
-//! A callee or an address base that an argument move would replace is
-//! copied to a fresh GP temporary before those moves and before an
-//! immediate is materialized. The call uses that copy. A source that is
-//! already the callee register is not copied. Result moves stay in result
+//! A callee, an address base, or either register of a base-index callee
+//! that an argument move would replace is copied to its own fresh GP
+//! temporary before those moves and before an immediate is materialized.
+//! The base is copied before the index. When they are the same register,
+//! one copy covers both. The call uses the copies. A source that is
+//! already that register is not copied. Result moves stay in result
 //! order unless a destination is a hardware register. Nothing is emitted.
 //!
 //! An integer argument may be an immediate. A value that fits in a signed
@@ -244,10 +257,12 @@ pub struct CCallMoves {
 
 /// The callee operand.
 ///
-/// A GP temporary, a big immediate, and an address with an explicit base
-/// are representable. `Imm` is the immediate form `CCallSpecial::isValid`
-/// rejects. `Address` has no base temporary, so it is rejected instead of
-/// dropping one. The address displacement is recorded and is not emitted.
+/// A GP temporary, a big immediate, an address with an explicit base, and
+/// a base-index address are representable. `Imm` is the immediate form
+/// `CCallSpecial::isValid` rejects. `Address` has no base temporary, so it
+/// is rejected instead of dropping one. `CCallSpecial::isValid` also
+/// rejects an index; [`CCallee::Index`] still records one so both registers
+/// stay live. The address displacement is recorded and is not emitted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CCallee {
     Tmp {
@@ -261,6 +276,17 @@ pub enum CCallee {
     /// Simple or extended-offset address. `base` is a use.
     Addr {
         base: Tmp,
+        offset: i64,
+    },
+    /// `base + index * scale + offset`. Both registers are uses.
+    ///
+    /// `scale` is the multiplier, not the SIB log. Legal x86 scales are
+    /// 1, 2, 4, and 8. `offset` must fit in a signed 32-bit displacement.
+    /// The index cannot be rsp. r12 is a valid index.
+    Index {
+        base: Tmp,
+        index: Tmp,
+        scale: u8,
         offset: i64,
     },
     Imm,
@@ -335,6 +361,10 @@ impl CCallInst {
                 ) => {
                     mentions.push(Mention::new(tmp, Role::Use));
                 }
+                CCallOperand::Callee(CCallee::Index { base, index, .. }) => {
+                    mentions.push(Mention::new(base, Role::Use));
+                    mentions.push(Mention::new(index, Role::Use));
+                }
                 CCallOperand::Reg(reg) => mentions.push(Mention::new(reg.tmp, reg.role)),
             }
         }
@@ -401,8 +431,8 @@ pub enum CCallError {
     Clobbers,
     /// A planned move is not a register copy or a register/stack pair.
     MoveForm,
-    /// A scratch register is the callee or its address base, so an
-    /// argument move would overwrite it before the call.
+    /// A scratch register is the callee, its address base, or a base-index
+    /// register, so an argument move would overwrite it before the call.
     Scratch {
         tmp: Tmp,
     },
@@ -410,6 +440,8 @@ pub enum CCallError {
     Width {
         width: u32,
     },
+    /// A base-plus-index callee is not a legal x86-64 index form.
+    IndexForm(IndexFormError),
     /// The immediate is not an integer, or its place is not a GP register
     /// or GP stack slot.
     ImmediateKind {
@@ -503,6 +535,48 @@ impl std::fmt::Display for CCallError {
             Self::ImmediateRange { index, value } => write!(
                 f,
                 "argument {index} immediate {value} does not fit in a signed 32-bit immediate"
+            ),
+            Self::IndexForm(fault) => write!(f, "{fault}"),
+        }
+    }
+}
+
+/// Why a base-plus-index callee is not a legal x86-64 form.
+///
+/// Checked after the registers are known to be GP temporaries: rsp as the
+/// index, then the scale, then the displacement. The base is reported
+/// before the index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexFormError {
+    /// The base or the index is not a GP temporary at or below
+    /// [`MAX_TMP_INDEX`](super::MAX_TMP_INDEX).
+    Register { tmp: Tmp },
+    /// The index register is rsp. r12 is not this error.
+    StackIndex { tmp: Tmp },
+    /// The scale is not 1, 2, 4, or 8. 16 is a shift amount, not a scale.
+    Scale { scale: u8 },
+    /// The displacement does not fit in a signed 32-bit offset.
+    Displacement { offset: i64 },
+}
+
+impl std::fmt::Display for IndexFormError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Register { tmp } => {
+                write!(
+                    f,
+                    "c-call base-index register {tmp} is not a gp temporary in range"
+                )
+            }
+            Self::StackIndex { tmp } => {
+                write!(f, "c-call base-index index {tmp} is the stack pointer")
+            }
+            Self::Scale { scale } => {
+                write!(f, "c-call base-index scale {scale} is not 1, 2, 4, or 8")
+            }
+            Self::Displacement { offset } => write!(
+                f,
+                "c-call base-index displacement {offset} does not fit in a signed 32-bit offset"
             ),
         }
     }
@@ -801,8 +875,9 @@ pub enum CCallResults {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CCallLowering {
     pub plan: CCallPlan,
-    /// Copies of a callee or address base that an argument move would
-    /// replace. Empty when the call still uses the original register.
+    /// Width-8 copies of a callee, an address base, or a base-index
+    /// register that an argument move would replace. The base is copied
+    /// before the index. Empty when those registers stay in place.
     pub preserve: Vec<CCallMove>,
     pub arguments: CCallArguments,
     pub call: CCallInst,
@@ -810,10 +885,10 @@ pub struct CCallLowering {
 }
 
 impl CCallLowering {
-    /// Straight-line instructions: a callee copy when an argument move
-    /// would replace that register, then argument moves, the patch, and
-    /// result moves. A GP move of 4 bytes is a zero-extending copy. This
-    /// does not emit a call.
+    /// Straight-line instructions: each preserved address register, base
+    /// before index, then argument moves, the patch, and result moves. A
+    /// GP move of 4 bytes is a zero-extending copy. This does not emit a
+    /// call.
     #[must_use = "c-call lowering errors are returned, not logged"]
     pub fn insts(&self) -> Result<Vec<Inst>, CCallError> {
         let mut insts = Vec::new();
@@ -866,10 +941,13 @@ impl CCallLowering {
 /// into a register first. An empty result-destination list leaves the
 /// result moves empty. A non-empty list must match the placed results.
 /// Every argument is checked before a fresh temporary is chosen or a
-/// shuffle is planned. When an argument register would replace the callee
-/// or an address base, that GP is copied to a fresh temporary before any
-/// argument move or immediate, and the patch uses the copy. A source that
-/// is already that register is left in place.
+/// shuffle is planned. When an argument register would replace the callee,
+/// an address base, or either register of a base-index callee, that GP is
+/// copied to a fresh temporary before any argument move or immediate, and
+/// the patch uses the copy. The base is copied before the index. The same
+/// register is copied once. A source that is already that register is left
+/// in place. A scale, displacement, or index register that x86 cannot
+/// encode is rejected before a shuffle is planned.
 ///
 /// ```
 /// use jsc_rs::air::{
@@ -1179,10 +1257,10 @@ fn forbidden_gp(
     scratch: &ShuffleScratch,
 ) -> BTreeSet<u32> {
     let mut forbidden = BTreeSet::new();
-    if let CCallee::Tmp { tmp, .. } | CCallee::Addr { base: tmp, .. } = callee
-        && tmp.bank == Bank::Gp
-    {
-        forbidden.insert(tmp.index);
+    for tmp in address_registers(callee).into_iter().flatten() {
+        if tmp.bank == Bank::Gp {
+            forbidden.insert(tmp.index);
+        }
     }
     for arg in prepared {
         if let PreparedSource::Loc(ShuffleLoc::Reg(tmp)) = arg.source
@@ -1209,41 +1287,72 @@ fn forbidden_gp(
     forbidden
 }
 
-/// Copy a GP callee or address base that an argument register would
-/// replace. The copy runs before argument moves, so a shuffle may then
-/// donate that register. An identity source is not a replacement.
+/// Copy each distinct GP address register that an argument register would
+/// replace. The base is copied before the index. The copies run before
+/// argument moves, so a shuffle may then donate those registers. An
+/// identity source is not a replacement. The same register is copied once
+/// and both fields use that copy.
 fn preserve_overwritten(
     callee: CCallee,
     prepared: &[PreparedArg],
     forbidden: &mut BTreeSet<u32>,
 ) -> Result<(CCallee, Vec<CCallMove>), CCallError> {
-    enum Held {
-        Tmp { width: u32 },
-        Addr { offset: i64 },
+    let mut saved = Vec::new();
+    for tmp in address_registers(callee).into_iter().flatten() {
+        if tmp.bank != Bank::Gp || saved.contains(&tmp) {
+            continue;
+        }
+        if argument_overwrites(prepared, tmp) {
+            saved.push(tmp);
+        }
     }
-    let (saved, held) = match callee {
-        CCallee::Tmp { tmp, width } if tmp.bank == Bank::Gp => (tmp, Held::Tmp { width }),
-        CCallee::Addr { base, offset } if base.bank == Bank::Gp => (base, Held::Addr { offset }),
-        _ => return Ok((callee, Vec::new())),
-    };
-    if !argument_overwrites(prepared, saved) {
+    if saved.is_empty() {
         return Ok((callee, Vec::new()));
     }
-    let relay = allocate_relay(forbidden)?;
-    let retargeted = match held {
-        Held::Tmp { width } => CCallee::Tmp { tmp: relay, width },
-        Held::Addr { offset } => CCallee::Addr {
-            base: relay,
+    let mut relays = Vec::with_capacity(saved.len());
+    let mut copies = Vec::with_capacity(saved.len());
+    for original in saved {
+        let relay = allocate_relay(forbidden)?;
+        relays.push((original, relay));
+        copies.push(CCallMove::Copy(ShuffleStep {
+            kind: StepKind::Move,
+            src: ShuffleLoc::reg(original),
+            dst: ShuffleLoc::reg(relay),
+            width: 8,
+        }));
+    }
+    Ok((retarget_callee(callee, &relays), copies))
+}
+
+fn retarget_callee(callee: CCallee, relays: &[(Tmp, Tmp)]) -> CCallee {
+    let map = |tmp: Tmp| {
+        relays
+            .iter()
+            .find(|(src, _)| *src == tmp)
+            .map_or(tmp, |(_, relay)| *relay)
+    };
+    match callee {
+        CCallee::Tmp { tmp, width } => CCallee::Tmp {
+            tmp: map(tmp),
+            width,
+        },
+        CCallee::Addr { base, offset } => CCallee::Addr {
+            base: map(base),
             offset,
         },
-    };
-    let copy = CCallMove::Copy(ShuffleStep {
-        kind: StepKind::Move,
-        src: ShuffleLoc::reg(saved),
-        dst: ShuffleLoc::reg(relay),
-        width: 8,
-    });
-    Ok((retargeted, vec![copy]))
+        CCallee::Index {
+            base,
+            index,
+            scale,
+            offset,
+        } => CCallee::Index {
+            base: map(base),
+            index: map(index),
+            scale,
+            offset,
+        },
+        other => other,
+    }
 }
 
 fn argument_overwrites(prepared: &[PreparedArg], tmp: Tmp) -> bool {
@@ -1325,14 +1434,23 @@ fn result_copies(
 }
 
 fn reject_callee_scratch(callee: CCallee, scratch: &ShuffleScratch) -> Result<(), CCallError> {
-    let tmp = match callee {
-        CCallee::Tmp { tmp, .. } | CCallee::Addr { base: tmp, .. } => tmp,
-        CCallee::BigImm { .. } | CCallee::Imm | CCallee::Address => return Ok(()),
-    };
-    if scratch.gp.contains(&tmp) || scratch.fp.contains(&tmp) {
-        return Err(CCallError::Scratch { tmp });
+    for tmp in address_registers(callee).into_iter().flatten() {
+        if scratch.gp.contains(&tmp) || scratch.fp.contains(&tmp) {
+            return Err(CCallError::Scratch { tmp });
+        }
     }
     Ok(())
+}
+
+/// GP uses of the callee, base then index. A temporary and an address
+/// contribute the one register. A base-index form contributes both, even
+/// when they are the same temporary.
+fn address_registers(callee: CCallee) -> [Option<Tmp>; 2] {
+    match callee {
+        CCallee::Tmp { tmp, .. } | CCallee::Addr { base: tmp, .. } => [Some(tmp), None],
+        CCallee::Index { base, index, .. } => [Some(base), Some(index)],
+        CCallee::BigImm { .. } | CCallee::Imm | CCallee::Address => [None, None],
+    }
 }
 
 fn aliases_argument_source(source: ShuffleLoc) -> bool {
@@ -1568,10 +1686,38 @@ fn check_callee(callee: CCallee) -> Result<(), CCallError> {
         CCallee::Addr { base, .. } if base.bank == Bank::Gp && base.index <= MAX_TMP_INDEX => {
             Ok(())
         }
+        CCallee::Index {
+            base,
+            index,
+            scale,
+            offset,
+        } => check_index(base, index, scale, offset),
         CCallee::Tmp { .. } | CCallee::Addr { .. } | CCallee::Imm | CCallee::Address => {
             Err(CCallError::Callee)
         }
     }
+}
+
+fn check_index(base: Tmp, index: Tmp, scale: u8, offset: i64) -> Result<(), CCallError> {
+    for tmp in [base, index] {
+        if tmp.bank != Bank::Gp || tmp.index > MAX_TMP_INDEX {
+            return Err(CCallError::IndexForm(IndexFormError::Register { tmp }));
+        }
+    }
+    if index == Tmp::gp(STACK_POINTER) {
+        return Err(CCallError::IndexForm(IndexFormError::StackIndex {
+            tmp: index,
+        }));
+    }
+    if !matches!(scale, 1 | 2 | 4 | 8) {
+        return Err(CCallError::IndexForm(IndexFormError::Scale { scale }));
+    }
+    if !fits_signed_imm32(offset) {
+        return Err(CCallError::IndexForm(IndexFormError::Displacement {
+            offset,
+        }));
+    }
+    Ok(())
 }
 
 fn expect_def(operand: Option<&CCallOperand>, tmp: Tmp) -> Result<(), CCallError> {
@@ -1598,28 +1744,30 @@ fn is_hardware_reg(tmp: Tmp) -> bool {
 
 fn reject_clobber_overlap(inst: &CCallInst) -> Result<(), CCallError> {
     for operand in &inst.operands {
-        let Some((tmp, role)) = operand_role(*operand) else {
-            continue;
-        };
-        if (role.is_late_def() || role.is_late_use()) && inst.late_clobbers.contains(&tmp) {
-            return Err(CCallError::Clobbers);
-        }
-        if (role.is_early_def() || role.is_early_use()) && inst.early_clobbers.contains(&tmp) {
-            return Err(CCallError::Clobbers);
+        for (tmp, role) in operand_roles(*operand).into_iter().flatten() {
+            if (role.is_late_def() || role.is_late_use()) && inst.late_clobbers.contains(&tmp) {
+                return Err(CCallError::Clobbers);
+            }
+            if (role.is_early_def() || role.is_early_use()) && inst.early_clobbers.contains(&tmp) {
+                return Err(CCallError::Clobbers);
+            }
         }
     }
     Ok(())
 }
 
-fn operand_role(operand: CCallOperand) -> Option<(Tmp, Role)> {
+fn operand_roles(operand: CCallOperand) -> [Option<(Tmp, Role)>; 2] {
     match operand {
         CCallOperand::Callee(CCallee::Tmp { tmp, .. } | CCallee::Addr { base: tmp, .. }) => {
-            Some((tmp, Role::Use))
+            [Some((tmp, Role::Use)), None]
         }
-        CCallOperand::Reg(reg) => Some((reg.tmp, reg.role)),
+        CCallOperand::Callee(CCallee::Index { base, index, .. }) => {
+            [Some((base, Role::Use)), Some((index, Role::Use))]
+        }
+        CCallOperand::Reg(reg) => [Some((reg.tmp, reg.role)), None],
         CCallOperand::Special
         | CCallOperand::Callee(CCallee::BigImm { .. } | CCallee::Imm | CCallee::Address)
-        | CCallOperand::Stack { .. } => None,
+        | CCallOperand::Stack { .. } => [None, None],
     }
 }
 
