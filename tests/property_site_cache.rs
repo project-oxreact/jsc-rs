@@ -213,7 +213,11 @@ fn in_negative_and_inherited_presence_plans_refuse_hooks_and_exotics() {
         }
         for (let i = 0; i < 8; i++) {
             sum += ('resize' in buffer) ? 1 : 0;
+            sum += ('transfer' in buffer) ? 1 : 0;
             sum += ('getInt8' in view) ? 1 : 0;
+            sum += ('buffer' in view) ? 1 : 0;
+            sum += ('byteOffset' in view) ? 1 : 0;
+            sum += ('byteLength' in view) ? 1 : 0;
             sum += ('next' in iter) ? 1 : 0;
             sum += ('next' in mapIter) ? 1 : 0;
         }
