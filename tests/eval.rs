@@ -69,6 +69,19 @@ const CASES: &[(&str, &str)] = &[
     ("var a=1;eval('var b=2');function f(){eval('var a=4'); print(a,delete a,a)}
        f();print(delete a,delete b,typeof b)","4 true 1\nfalse true undefined"),
     ("function f(){eval('var a={x:4, getX(){return this.x}}');return a.getX()}print(f())","4"),
+    ("let x=1; function f(){let x=9; let indirect=eval;
+       return [eval('x'),(0,eval)('x'),globalThis.eval('x'),indirect('x'),eval?.('x')].join()}
+       print(f(),typeof eval,globalThis.eval===eval,eval.length,eval.name)", "9,1,1,1,1 function true 1 eval"),
+    ("let x=4;function f(){'use strict';let x=9;let g=eval;g('var a=2;x++;');
+      print(g('this')===globalThis,g('typeof arguments'),x,a)}
+      f();print(x,globalThis.a,eval.call(null,'x'),eval.apply({},['x']))", "true undefined 9 2\n5 2 5 5"),
+    ("let x=3;function f(eval){let x=6;return eval('x')}
+      print(f(eval),f(x=>x),eval(5,globalThis.eval=x=>x+2),eval(3))","6 x 5 5"),
+    ("let e=eval;try{e('x')}catch(err){print(err.name)}let x=4;
+      let f=e('let hidden=x;()=>++hidden');print(f(),f(),typeof hidden);
+      try{e('throw 22')}catch(n){print(n)}try{new eval('2')}catch(err){print(err.name)}",
+      "ReferenceError\n5 6 undefined\n22\nTypeError"),
+    ("let x=1; function f(){let x=7;print(eval(...['x']),eval('x'),(eval)('x'))}f()", "7 7 7"),
 ];
 
 fn script(source: &str) -> Script {
@@ -92,7 +105,7 @@ fn output(source: &str) -> String {
 }
 
 #[test]
-fn direct_eval() {
+fn eval_cases() {
     for &(source, expected) in CASES {
         assert_eq!(output(source), expected, "{source}");
     }
@@ -141,7 +154,7 @@ fn direct_eval_limits() {
 }
 #[test]
 #[ignore = "requires NATIVE_JSC and timeout"]
-fn native_direct_eval() {
+fn native_eval() {
     let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
     for &(source, _) in CASES {
         let reference = Command::new("timeout")

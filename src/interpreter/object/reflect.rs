@@ -99,6 +99,12 @@ impl Runtime<'_> {
                 {
                     return Ok(());
                 }
+                if matches!(
+                    object.host_constructor(),
+                    Some(super::HostConstructor::Eval)
+                ) {
+                    return Err(self.throw_type_error(message, site));
+                }
                 // These are constructors, but their host paths do not
                 // implement script newTarget semantics.
                 if object.host_constructor().is_some() || object.error_constructor_kind().is_some()

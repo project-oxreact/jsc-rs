@@ -379,6 +379,7 @@ struct Compiler<'a> {
     locals: i32,
     calls: HashMap<usize, (i32, Callee<Builtin>)>,
     eval_sites: HashMap<usize, interpreter::EvalCompiler<Builtin>>,
+    global_eval: Option<interpreter::EvalCompiler<Builtin>>,
     eval: bool,
     scopes: &'a mut Vec<Scope>,
     environments: Vec<Vec<i32>>,
@@ -521,6 +522,7 @@ impl<'a> Compiler<'a> {
             locals: 1,
             calls: HashMap::new(),
             eval_sites: HashMap::new(),
+            global_eval: None,
             eval: false,
             environments: vec![],
             pending_environments: vec![],
@@ -555,6 +557,7 @@ impl<'a> Compiler<'a> {
             derived_this: self.derived_this,
             calls: self.calls,
             eval_sites: self.eval_sites,
+            global_eval: self.global_eval,
             handlers: self.handlers,
             expression_spans: self.expression_spans,
             spread_sites: self.spread_sites,
@@ -575,6 +578,11 @@ impl<'a> Compiler<'a> {
         let mut aliases = self.reserve_hoists(p, owner)?;
         self.mutable_functions(p, body, &mut aliases)?;
         self.compile_declarations(p, body, &aliases, depth)?;
+        if self.base == 0 && self.argument_references.dynamic {
+            // Capture script lexical addresses before any initializer can
+            // run. Global code may be invoked on either side of the TDZ.
+            self.global_eval = Some(self.eval_compiler(false)?);
+        }
         // A function has no statement completion value. Its string directives
         // have already been handled by the parser and need no runtime value.
         let mut prologue = !self.is_script();

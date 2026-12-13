@@ -22,14 +22,29 @@ impl Compiler<'_> {
         call: (usize, usize),
         depth: u16,
     ) -> Result<i32> {
+        // Resolve before argument evaluation. Only the original intrinsic
+        // receives the direct scope. A shadow or replacement is a normal call.
+        let callee = self.identifier("eval", call.0)?;
+        if spread::contains(p, arguments) {
+            let args = self.spread_arguments(p, arguments, depth)?;
+            let receiver = self.constant(Word::UNDEFINED)?;
+            let (offset, dst) = self.varargs_site(
+                Callee::Register(callee),
+                receiver,
+                args,
+                call,
+                CallKind::Call,
+            )?;
+            let compiler = self.eval_compiler(self.strict)?;
+            self.eval_sites.insert(offset, compiler);
+            return Ok(dst);
+        }
         let mut inputs = Vec::with_capacity(arguments.len());
         for &arg in arguments {
             inputs.push(self.expr(p, arg, depth)?);
         }
         let this = self.argument_window(&inputs, None)?;
         let dst = self.local()?;
-        let callee = self.local()?;
-        // The register for the intrinsic is symbolic, as on host calls.
         // The site describes the scope and lexical this, so an uninitialized
         // derived receiver is checked only when eval actually reads it.
         let site = self.out.emit(
@@ -46,6 +61,17 @@ impl Compiler<'_> {
             ],
         )?;
         self.expression_spans.insert(site.offset(), call);
+        self.calls
+            .insert(site.offset(), (callee, Callee::Register(callee)));
+        let compiler = self.eval_compiler(self.strict)?;
+        self.eval_sites.insert(site.offset(), compiler);
+        Ok(dst)
+    }
+
+    pub(super) fn eval_compiler(
+        &mut self,
+        strict: bool,
+    ) -> Result<interpreter::EvalCompiler<Builtin>> {
         let cost = self.scopes.len()
             + self
                 .scopes
@@ -60,18 +86,14 @@ impl Compiler<'_> {
         let context = Context {
             scopes: self.eval_scopes(),
             level: self.level + 1,
-            strict: self.strict,
+            strict,
             shell: self.shell,
             cost,
             in_default: self.hidden_body_names.is_some(),
         };
-        self.eval_sites.insert(
-            site.offset(),
-            Box::new(move |source, runtime, offset, budget, base| {
-                context.compile(source, runtime, offset, budget, base)
-            }),
-        );
-        Ok(dst)
+        Ok(Box::new(move |source, runtime, offset, budget, base| {
+            context.compile(source, runtime, offset, budget, base)
+        }))
     }
 }
 

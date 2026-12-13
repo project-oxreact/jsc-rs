@@ -33,7 +33,10 @@ impl Compiler<'_> {
     // Only code containing possible direct eval needs extensible function
     // scopes. Global property resolution is also needed for indirect calls.
     pub(super) fn prepare_vars(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
-        if !self.eval && self.argument_references.direct_eval && (self.base == 0 || !self.strict) {
+        if !self.eval
+            && ((self.base == 0 && self.argument_references.dynamic)
+                || (!self.strict && self.argument_references.direct_eval))
+        {
             let object = if self.base == 0 {
                 self.static_identifier("globalThis", 0)?
             } else {
@@ -68,6 +71,9 @@ impl Compiler<'_> {
             if self.scopes[scope].contains_key(name) {
                 continue;
             }
+            if name == "eval" && !self.eval {
+                continue;
+            }
             if self.host_global(name) {
                 return Err(Error::Unsupported {
                     offset: 0,
@@ -97,7 +103,7 @@ impl Compiler<'_> {
     }
 
     fn object_vars(&self) -> bool {
-        (self.eval && !self.strict) || (self.base == 0 && self.argument_references.direct_eval)
+        (self.eval && !self.strict) || (self.base == 0 && self.argument_references.dynamic)
     }
 
     pub(super) fn mutable_functions<'p>(
@@ -106,7 +112,7 @@ impl Compiler<'_> {
         body: &[StmtId],
         aliases: &mut HashSet<&'p str>,
     ) -> Result<()> {
-        if self.functions.base.is_none() && !self.argument_references.direct_eval {
+        if self.functions.base.is_none() && !self.argument_references.dynamic {
             return Ok(());
         }
         for &id in body {
@@ -137,7 +143,7 @@ impl Compiler<'_> {
         name != "this"
             && !name.contains('.')
             && self.var_objects(name).next().is_some()
-            && !self.host_global(name)
+            && (name == "eval" || !self.host_global(name))
     }
 
     // Resolve before the RHS. A call on the RHS may itself add a closer

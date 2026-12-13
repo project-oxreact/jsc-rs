@@ -197,9 +197,7 @@ impl Compiler<'_> {
         let spread = spread::contains(p, arguments);
         if !construct
             && !optional
-            && !spread
             && matches!(&p.expr(callee).kind, ExprKind::Identifier(name) if name == "eval")
-            && self.binding("eval").is_none()
         {
             return self.direct_eval(p, arguments, call, next);
         }
@@ -296,6 +294,10 @@ impl Compiler<'_> {
             | ExprKind::Call { .. }
             | ExprKind::Conditional { .. }
             | ExprKind::OptionalChain(_) => Callee::Register(self.expr(p, callee, next)?),
+            ExprKind::Binary {
+                op: BinaryOp::Comma,
+                ..
+            } if self.argument_references.dynamic => Callee::Register(self.expr(p, callee, next)?),
             _ if optional => Callee::Register(self.expr(p, callee, next)?),
             _ => return Err(unsupported()),
         };
@@ -520,6 +522,17 @@ impl Compiler<'_> {
         call: (usize, usize),
         kind: CallKind,
     ) -> Result<i32> {
+        Ok(self.varargs_site(callee, receiver, list, call, kind)?.1)
+    }
+
+    pub(super) fn varargs_site(
+        &mut self,
+        callee: Callee<Builtin>,
+        receiver: i32,
+        list: i32,
+        call: (usize, usize),
+        kind: CallKind,
+    ) -> Result<(usize, i32)> {
         // Like op_call, static calls use a symbolic callee register.
         let target = match callee {
             Callee::Register(reg) => reg,
@@ -545,7 +558,7 @@ impl Compiler<'_> {
         )?;
         self.expression_spans.insert(site.offset(), call);
         self.calls.insert(site.offset(), (target, callee));
-        Ok(dst)
+        Ok((site.offset(), dst))
     }
 
     pub(super) fn function_value(&mut self, index: usize, declaration: bool) -> Result<i32> {

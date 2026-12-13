@@ -55,6 +55,7 @@ pub(super) struct Prototypes {
     pub(super) print: Value,
     pub(super) regexp: Value,
     regexp_constructor: Value,
+    eval: Value,
     pub(super) map_iterator: Value,
     pub(super) set_iterator: Value,
     pub(super) array_iterator: Value,
@@ -84,6 +85,7 @@ impl Prototypes {
             self.print,
             self.regexp,
             self.regexp_constructor,
+            self.eval,
             self.map_iterator,
             self.set_iterator,
             self.array_iterator,
@@ -137,6 +139,35 @@ impl Realm {
 
     pub(in crate::interpreter) fn global_this(self: &Rc<Self>) -> Result<R, Error> {
         self.load(self.prototypes()?.global)
+    }
+
+    fn dynamic_global(
+        self: &Rc<Self>,
+        global: Value,
+        object: Value,
+        name: &str,
+        kind: HostConstructor,
+    ) -> Result<Value, ObjError> {
+        let function = self
+            .space
+            .new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
+        self.space.set_prototype_of(function, Some(object))?;
+        let label = self
+            .store(R::text(name))
+            .map_err(|_| ObjError::NotAnObject)?;
+        for (owner, key, value, writable) in [
+            (function, "name", label, false),
+            (function, "length", Value::number(1.0), false),
+            (global, name, function, true),
+        ] {
+            self.space.define_own_property(
+                owner,
+                &key.into(),
+                &Descriptor::data(Some(value), Some(writable), Some(false), Some(true)),
+            )?;
+        }
+        self.host_constructors.borrow_mut().insert(function, kind);
+        Ok(function)
     }
 
     fn init_prototypes(self: &Rc<Self>) -> Result<Prototypes, ObjError> {
@@ -674,6 +705,7 @@ impl Realm {
             set,
             regexp,
             regexp_constructor,
+            eval: self.dynamic_global(global, object, "eval", HostConstructor::Eval)?,
             map_iterator,
             set_iterator,
             array_iterator,

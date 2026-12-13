@@ -149,7 +149,7 @@ impl Compiler<'_> {
         for b in &decl.bindings {
             // Keep function literals in slots when initialization can be
             // repeated by a loop or bypassed by a case jump.
-            let entry = if !self.argument_references.direct_eval
+            let entry = if !self.argument_references.dynamic
                 && self.functions.base.is_none()
                 && self.controls.is_empty()
                 && decl.kind == DeclKind::Const

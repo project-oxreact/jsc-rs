@@ -11,14 +11,8 @@ use crate::emitter::Bytecode;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-pub(crate) struct DynamicCode<B> {
-    pub main: Block<B>,
-    pub functions: Vec<Block<B>>,
-    pub cost: usize,
-}
-
-pub(crate) type EvalCompiler<B> =
-    Box<dyn Fn(&[u16], Runtime<'_>, usize, &mut usize, usize) -> Result<DynamicCode<B>, Error>>;
+mod dynamic;
+pub(crate) use dynamic::{DynamicCode, EvalCompiler};
 
 // A suspended eval frame owns its bytecode and source. Cloning the handle
 // keeps both stable while calls push, pop or reclaim frames.
@@ -120,6 +114,7 @@ pub(crate) struct Block<B> {
     pub environments: Vec<Vec<i32>>,
     pub calls: HashMap<usize, (i32, Callee<B>)>,
     pub eval_sites: HashMap<usize, EvalCompiler<B>>,
+    pub global_eval: Option<EvalCompiler<B>>,
     /// Source span of each throwing expression, keyed by its instruction offset.
     /// Exceptions from the operator quote the expression like JavaScriptCore.
     pub expression_spans: HashMap<usize, (usize, usize)>,
@@ -474,10 +469,7 @@ pub(crate) fn execute_script<B: Copy>(
 ) -> Result<RuntimeValue, Error> {
     let realm = std::rc::Rc::<Realm>::default();
     let mut functions: Vec<_> = functions.iter().map(Code::Script).collect();
-    // Escaping callbacks keep absolute indices until execution ends.
-    // Bound both block count and retained source, bytecode and scope plans.
-    let mut remaining_functions = 8192usize;
-    let mut remaining_code = 4 * 1024 * 1024usize;
+    let mut dynamic = dynamic::Dynamic::new();
     let entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
     let mut available = MAX_STACK_WORDS - entry.registers.len();
     let mut stack = Stack {
@@ -533,72 +525,6 @@ pub(crate) fn execute_script<B: Copy>(
             continue;
         }
         match result? {
-            Exit::Eval {
-                offset,
-                resume,
-                dst,
-                input,
-            } => {
-                active.pc = resume;
-                let Some(len) = input.string_len() else {
-                    active.frame().0.write(dst, input)?;
-                    continue;
-                };
-                // Charge before flattening ropes or entering the parser.
-                const MAX_EVAL_UNITS: usize = 16 * 1024;
-                if len > MAX_EVAL_UNITS {
-                    return Err(Error::Unsupported {
-                        offset,
-                        opcode: "eval source limit",
-                    });
-                }
-                budget = budget
-                    .checked_sub(len)
-                    .ok_or(Error::BudgetExceeded(offset))?;
-                let units = input.try_string_units(MAX_EVAL_UNITS)?;
-                let compile = block.eval_sites.get(&offset).ok_or(Error::Heap)?;
-                let code = match compile(
-                    &units,
-                    Runtime::new(&realm),
-                    offset,
-                    &mut budget,
-                    functions.len(),
-                ) {
-                    Ok(unit) => {
-                        let source: Rc<[u16]> = units.into_owned().into();
-                        if !unit.functions.is_empty() {
-                            let limit = Error::Unsupported {
-                                offset,
-                                opcode: "dynamic function limit",
-                            };
-                            remaining_functions = remaining_functions
-                                .checked_sub(unit.functions.len())
-                                .ok_or_else(|| limit.clone())?;
-                            remaining_code =
-                                remaining_code.checked_sub(unit.cost + len).ok_or(limit)?;
-                            functions.extend(
-                                unit.functions
-                                    .into_iter()
-                                    .map(|b| Code::Eval(Rc::new((b, source.clone())))),
-                            );
-                        }
-                        Code::Eval(Rc::new((unit.main, source)))
-                    }
-                    Err(Error::Thrown { value, .. }) => {
-                        if let Some(value) = unwind(&mut stack, &mut available, offset, value)? {
-                            return Err(Error::Thrown { offset, value });
-                        }
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                };
-                active.call_site = offset;
-                active.dst = Destination::Register(dst);
-                let parent = stack.ancestor(0).ok_or(Error::Heap)?;
-                if let Some(child) = stack.activate(code, &[], parent, &realm, &mut available)? {
-                    stack.push(child);
-                }
-            }
             Exit::Accessor {
                 offset,
                 resume,
@@ -812,6 +738,46 @@ pub(crate) fn execute_script<B: Copy>(
                     }
                     _ => None,
                 };
+                if matches!(host_constructor, Some(HostConstructor::Eval)) && !construct {
+                    let input = args
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| Word::UNDEFINED.into());
+                    if input.string_len().is_none() {
+                        active.frame().0.write(dst, input)?;
+                        continue;
+                    }
+                    let direct = block.eval_sites.get(&offset);
+                    let compiler = direct.or(main.global_eval.as_ref());
+                    let code = match dynamic.compile(
+                        compiler,
+                        &input,
+                        &mut functions,
+                        Runtime::new(&realm),
+                        offset,
+                        &mut budget,
+                    ) {
+                        Ok(code) => code,
+                        Err(Error::Thrown { value, .. }) => {
+                            if let Some(value) = unwind(&mut stack, &mut available, offset, value)?
+                            {
+                                return Err(Error::Thrown { offset, value });
+                            }
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    active.call_site = offset;
+                    active.dst = Destination::Register(dst);
+                    let hops = if direct.is_some() { 0 } else { block.level };
+                    let parent = stack.ancestor(hops).ok_or(Error::Heap)?;
+                    if let Some(child) =
+                        stack.activate(code, &[], parent, &realm, &mut available)?
+                    {
+                        stack.push(child);
+                    }
+                    continue;
+                }
                 let wasm = match target {
                     Callee::Register(reg) if !construct => {
                         let value = active.frame().0.read(reg)?;
@@ -846,6 +812,10 @@ pub(crate) fn execute_script<B: Copy>(
                             .and_then(|&(start, end)| source.get(start..end))
                             .unwrap_or_default();
                         Some(match host_constructor.expect("checked above") {
+                            HostConstructor::Eval => Err(Runtime::new(&realm).throw_type_error(
+                                "eval is not a constructor",
+                                Site { offset, text },
+                            )),
                             HostConstructor::RegExp => Runtime::new(&realm).construct_regex(
                                 &args,
                                 construct,

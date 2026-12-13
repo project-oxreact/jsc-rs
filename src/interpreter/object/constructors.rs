@@ -10,6 +10,7 @@ use crate::property::Descriptor;
 /// A host function exposed as a first-class callable object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HostConstructor {
+    Eval,
     RegExp,
 }
 
