@@ -17,3 +17,8 @@ rules in Source/WTF/icu/unicode/utf8.h.
 The normalization adapter in src/string_normalize.rs uses the rules from
 Source/JavaScriptCore/runtime/StringPrototype.cpp. Its original notice
 and terms are retained in src/strings.rs.
+
+Math.sumPrecise adapts Source/JavaScriptCore/runtime/MathObject.cpp and
+Source/WTF/wtf/PreciseSum.{h,cpp}. Their original notices are retained in
+src/compiler/WEBKIT-LICENSES. The xsum MIT notice from PreciseSum.cpp
+appears in src/precise_sum.rs.

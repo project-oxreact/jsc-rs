@@ -21,8 +21,9 @@
 //! Callers must not assume exact bit equality across platforms or libm
 //! versions.
 //!
-//! The stateful `Math.random` path lives in the interpreter. The iterable-based
-//! `Math.sumPrecise` remains unsupported.
+//! The stateful `Math.random` path lives in the interpreter. `Math.sumPrecise`
+//! is lowered to an iterator loop by the compiler (`sum_precise.rs`); the exact
+//! accumulator it feeds lives in [`crate::precise_sum`].
 
 use super::{RuntimeValue, Word};
 use crate::numeric;

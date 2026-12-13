@@ -72,6 +72,12 @@ pub(super) enum Host {
     NumberIsSafeInteger,
     Math(MathMethod),
     MathRandom,
+    /// The `Math.sumPrecise` marker, lowered to an iterator loop plus the
+    /// prepare/add/compute host calls.
+    SumPrecise,
+    SumPrecisePrepare,
+    SumPreciseAdd,
+    SumPreciseCompute,
     Object(ObjectMethod),
     ObjectPrototype(ObjectPrototypeMethod),
     Reflect(ReflectMethod),
@@ -518,6 +524,7 @@ impl Compiler<'_> {
                 "WebAssembly" => return super::wasm_builtins::resolve(key).map(Host::WebAssembly),
                 "Symbol" => return SymbolMethod::from_name(key).map(Host::Symbol),
                 "Math" if key == "random" => return Some(Host::MathRandom),
+                "Math" if key == "sumPrecise" => return Some(Host::SumPrecise),
                 "Math" => {
                     return math_builtins::method(key).map(Host::Math);
                 }
@@ -1048,6 +1055,10 @@ impl Builtin {
                 Host::Print
                     | Host::CollectGarbage
                     | Host::MathRandom
+                    | Host::SumPrecise
+                    | Host::SumPrecisePrepare
+                    | Host::SumPreciseAdd
+                    | Host::SumPreciseCompute
                     | Host::Json(_)
                     | Host::ArrayMethod(ArrayMethod::Join)
                     | Host::BigInt
@@ -1493,6 +1504,12 @@ impl Builtin {
                     _ => key.clone(),
                 });
             }
+            Host::SumPrecise => {
+                return Err(Error::Unsupported {
+                    offset: self.offset,
+                    opcode: "op_call",
+                });
+            }
             Host::GroupBy(_) => {
                 return Err(Error::Unsupported {
                     offset: self.offset,
@@ -1501,6 +1518,17 @@ impl Builtin {
             }
             Host::GroupByPrepare(kind) => {
                 return runtime.group_by_prepare(kind, argument(args, 0), argument(args, 1), site);
+            }
+            Host::SumPrecisePrepare => {
+                return runtime.sum_precise_prepare(argument(args, 0), site);
+            }
+            Host::SumPreciseAdd => {
+                return runtime
+                    .sum_precise_add(argument(args, 0), argument(args, 1), site)
+                    .map(|()| Word::UNDEFINED.into());
+            }
+            Host::SumPreciseCompute => {
+                return runtime.sum_precise_compute(argument(args, 0), site);
             }
             Host::GroupByAdd(kind) => {
                 return runtime
@@ -1886,6 +1914,13 @@ fn symbol_conversion_error(host: Host, args: &[RuntimeValue]) -> Option<Error> {
         {
             number()
         }
+        // The sumPrecise markers never reach this conversion: the lowered
+        // loop passes each yielded value to SumPreciseAdd, which reports a
+        // symbol as a non-number itself.
+        Host::SumPrecise
+        | Host::SumPrecisePrepare
+        | Host::SumPreciseAdd
+        | Host::SumPreciseCompute => None,
         Host::ParseInt | Host::ParseFloat | Host::Uri(_) if symbol(0) => string(),
         Host::ParseInt if symbol(1) => number(),
         // The receiver is a string; the first argument is what it searches or

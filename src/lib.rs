@@ -35,6 +35,7 @@ pub mod number_format;
 pub mod numeric;
 pub mod objects;
 pub mod parser;
+pub mod precise_sum;
 pub mod property;
 pub mod regex_exec;
 pub mod regex_replace;

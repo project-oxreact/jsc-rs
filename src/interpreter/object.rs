@@ -31,6 +31,7 @@ mod regex_replace;
 mod regexp_escape;
 mod set_algebra;
 mod string_split;
+mod sum_precise;
 mod symbol_objects;
 mod symbols;
 mod typed;
@@ -137,6 +138,9 @@ pub(super) struct Realm {
     // The ArrayBuffer and typed array behind each such object, and the bytes
     // the live buffers reserve.
     typed: typed::TypedStore,
+    // The `Math.sumPrecise` accumulator behind each in-progress call. The
+    // field is visible to the sibling `sum_precise` module only.
+    pub(in crate::interpreter) sums: sum_precise::SumSlots,
     // The WebAssembly modules, instances and exported functions.
     wasm: wasm::WasmStore,
 }
@@ -209,6 +213,12 @@ impl Realm {
         Ok(())
     }
 
+    /// The realm's collector, for a module outside `object.rs` that makes a
+    /// fresh cell before storing into a side table (as `typed.rs` does).
+    pub(super) fn collect_public(&self) -> Result<(), Error> {
+        self.collect()
+    }
+
     /// Drops the side-table entries of cells that a collection has freed.
     fn prune(&self) {
         let vm = self.space.vm();
@@ -221,6 +231,7 @@ impl Realm {
         self.host_constructors
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        self.sums.retain(|id| vm.is_live(id).unwrap_or(true));
         self.callbacks
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));

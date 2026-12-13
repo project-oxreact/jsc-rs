@@ -92,6 +92,7 @@ mod regex_literal;
 mod regex_test;
 mod shell;
 mod spread;
+mod sum_precise;
 mod switch;
 mod uri;
 mod wasm_builtins;

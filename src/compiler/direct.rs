@@ -203,12 +203,6 @@ impl Compiler<'_> {
         {
             return self.direct_eval(p, arguments, call, next);
         }
-        if spread && construct {
-            return Err(Error::Unsupported {
-                offset,
-                feature: "spread in host constructor",
-            });
-        }
         // Parentheses preserve a member reference, but a chain ending in
         // a call produces a plain value with no receiver.
         let member = match p.expr(callee).kind {
@@ -219,6 +213,25 @@ impl Compiler<'_> {
             }
             _ => callee,
         };
+        let is_sum_precise = matches!(&p.expr(member).kind, ExprKind::Member { object, property, .. }
+            if matches!(self.method(p, *object, property), Some(Host::SumPrecise)));
+        if spread && construct {
+            return Err(Error::Unsupported {
+                offset,
+                feature: "spread in host constructor",
+            });
+        }
+        if spread && is_sum_precise {
+            // Spread into a host call cannot feed the lowered sumPrecise loop.
+            return Err(Error::Unsupported {
+                offset,
+                feature: "spread in host call",
+            });
+        }
+        if construct && is_sum_precise {
+            // The marker only lowers a plain call.
+            return Err(unsupported());
+        }
         let mut inputs = Vec::new();
         let callee = match &p.expr(member).kind {
             ExprKind::Member {
@@ -357,6 +370,12 @@ impl Compiler<'_> {
             if matches!(method, ObjectMethod::Values | ObjectMethod::Entries) {
                 return self.object_enumerable(method, &inputs, call);
             }
+        }
+        if let Callee::Host(Host::SumPrecise) = callee {
+            if construct {
+                return Err(unsupported());
+            }
+            return self.sum_precise(&inputs, call);
         }
         if let Callee::Host(Host::CollectionConstructor(kind)) = callee
             && construct

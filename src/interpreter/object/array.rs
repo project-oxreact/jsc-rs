@@ -240,6 +240,12 @@ impl ObjectRef {
             .ok_or(Error::Property)
     }
 
+    /// The array length, visible to other `object` modules (the `sumPrecise`
+    /// host path among them) without duplicating the `pub(super)` method.
+    pub(crate) fn array_length_any(&self) -> Result<u32, Error> {
+        self.array_length()
+    }
+
     pub(super) fn array_get(&self, index: u32) -> Result<R, Error> {
         let value = self
             .0
