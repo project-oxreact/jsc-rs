@@ -36,6 +36,7 @@ pub(crate) enum BuiltinFrame {
     NumberToString,
     Number { construct: bool },
     String { construct: bool },
+    StringAt,
     BufferLength,
 }
 

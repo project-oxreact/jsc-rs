@@ -747,6 +747,18 @@ impl Realm {
         // read-only, non-configurable properties, `for` and `keyFor`.
         let function_prototype =
             self.dynamic_intrinsic(object, "", HostConstructor::FunctionPrototype)?;
+        // `String.prototype.at` is a host function in StringPrototype.cpp, so
+        // expose the same first-class value for its length and borrowed calls.
+        let string_at = self.dynamic_intrinsic(
+            function_prototype,
+            "at",
+            HostConstructor::Builtin(BuiltinFrame::StringAt),
+        )?;
+        space.define_own_property(
+            string,
+            &"at".into(),
+            &Descriptor::data(Some(string_at), Some(true), Some(false), Some(true)),
+        )?;
         let symbol = self.function_value(
             function_prototype,
             "Symbol",

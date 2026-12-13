@@ -3,6 +3,7 @@
 //! the caller. Conversions run in the callee, using the same budget and
 //! exception handlers as calls made by script.
 
+use super::builtins::StringMethod;
 use super::*;
 use crate::interpreter::{BuiltinFrame, Error as VmError, ScriptHost};
 use conversion::Hint;
@@ -147,6 +148,14 @@ impl Compiler<'_> {
                     self.primitive(first, call, Hint::Number)?
                 };
                 return Ok((self.forward_intrinsic(first - 1, &[value], construct)?, 1));
+            }
+            StringAt => {
+                // `this` is the string receiver and the first argument is the
+                // index. The borrowed lowering converts the receiver before
+                // the index, matching stringProtoFuncAt.
+                let value =
+                    self.borrowed_string_at(StringMethod::At, &[first - 1, first], false, call)?;
+                return Ok((value, 1));
             }
             BufferLength => {
                 let length = self.numeric_input(first)?;

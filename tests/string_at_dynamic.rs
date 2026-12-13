@@ -7,15 +7,18 @@
 //! `valueOf`/`toString` calls and their exceptions stay observable. The
 //! existing string `at`/`charAt` implementations produce UTF-16 code units.
 //! Borrowed calls convert the receiver with ToString (rejecting nullish and
-//! unboxing string wrappers) before the index conversion. The ignored test
-//! compares a bounded generated corpus with the native shell.
+//! unboxing string wrappers) before the index conversion. The ignored tests
+//! compare a bounded generated corpus and the pinned `at-method.js` string
+//! half with the native shell.
 //!
 //! ```text
-//! NATIVE_JSC=/path/to/bounded/jsc WEBKIT_RELEASE=/path/to/release \
+//! NATIVE_JSC=/path/to/bounded/jsc WEBKIT_SOURCE=/path/to/WebKit \
+//!   WEBKIT_RELEASE=/path/to/release \
 //!   cargo test --test string_at_dynamic -- --ignored
 //! ```
 
 use std::ffi::{OsStr, OsString};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -64,6 +67,11 @@ show("borrowUtf16", () => [String.prototype.at.call("a😀b", -2), String.protot
 show("borrowApply", () => [String.prototype.at.apply("abc", [1]), String.prototype.charAt.apply("abc", [1])]);
 show("borrowApplyObject", () => String.prototype.at.apply({ toString() { return "abc"; } }, [1]));
 show("borrowApplyEmpty", () => attempt(() => String.prototype.at.apply("abc", [])));
+show("atLength", () => String.prototype.at.length);
+show("atName", () => String.prototype.at.name);
+show("atDescriptor", () => { let d = Object.getOwnPropertyDescriptor(String.prototype, "at"); return [d.writable, d.enumerable, d.configurable, typeof d.value, d.value.length, d.value.name]; });
+show("atPrototype", () => Object.getPrototypeOf(String.prototype.at) === Function.prototype);
+show("detached", () => { let at = String.prototype.at; let log = []; let r = at.call({ toString() { log.push("r"); return "abcdef"; } }, { valueOf() { log.push("i"); return -2; } }); return [r, log]; });
 show("borrowOrder", () => { let log = []; let r = String.prototype.at.call({ toString() { log.push("r"); return "abc"; } }, { valueOf() { log.push("i"); return 1; } }); return [r, log]; });
 show("snapshotAt", () => { String.prototype.at = function (i) { return "base:" + i; }; let k = "at"; return "abc"[k]((String.prototype.at = function () { return "late"; }, 1)); });
 show("snapshotBorrow", () => { String.prototype.at = function (i) { return "base:" + i; }; return String.prototype.at.call("abc", (String.prototype.at = function () { return "late"; }, 1)); });
@@ -110,6 +118,11 @@ borrowUtf16:["\ude00","\ud83d"]
 borrowApply:["b","b"]
 borrowApplyObject:"b"
 borrowApplyEmpty:"a"
+atLength:1
+atName:"at"
+atDescriptor:[true,false,true,"function",1,"at"]
+atPrototype:true
+detached:["e",["r","i"]]
 borrowOrder:["b",["r","i"]]
 snapshotAt:"base:1"
 snapshotBorrow:"base:1"
@@ -265,4 +278,37 @@ show("shadow-undefined", function () {
     let expected = run_script(&native, Some(&lib), script);
     let actual = run_script(rust_shell(), None, script);
     assert_same_output("dynamic at corpus", &expected, &actual);
+}
+
+#[test]
+#[ignore = "needs WEBKIT_SOURCE, NATIVE_JSC and WEBKIT_RELEASE"]
+fn pinned_at_method_string_half_matches_native() {
+    let path = PathBuf::from(
+        std::env::var_os("WEBKIT_SOURCE")
+            .expect("WEBKIT_SOURCE must name the pinned WebKit checkout"),
+    )
+    .join("JSTests/stress/at-method.js");
+    let source = fs::read_to_string(&path).expect("read pinned at-method test");
+    let start = source
+        .find("shouldBe(String.prototype.at.length, 1);")
+        .expect("pinned at-method test no longer contains the string half");
+    // The typed array half precedes this point; only the String.prototype half
+    // is extracted here.
+    let helpers = r#"
+function shouldBe(actual, expected) {
+    if (actual !== expected)
+        throw new Error(`expected ${expected} but got ${actual}`);
+}
+function shouldThrowTypeError(func) {
+    let error;
+    try { func(); } catch (e) { error = e; }
+    if (!(error instanceof TypeError))
+        throw new Error('Expected TypeError!');
+}
+"#;
+    let script = format!("{helpers}{}\nprint(\"ok\");\n", &source[start..]);
+    let (native, lib) = native_shell();
+    let expected = run_script(&native, Some(&lib), &script);
+    let actual = run_script(rust_shell(), None, &script);
+    assert_same_output("at-method.js string half", &expected, &actual);
 }
