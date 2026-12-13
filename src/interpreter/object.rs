@@ -506,7 +506,6 @@ impl ObjectRef {
             });
         }
         if self.is_callback()
-            && !self.is_wasm_function()
             && (["arguments", "caller"]
                 .iter()
                 .any(|name| key.iter().copied().eq(name.encode_utf16()))

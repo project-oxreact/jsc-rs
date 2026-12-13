@@ -347,6 +347,7 @@ impl Realm {
         if function.host_constructor() == Some(HostConstructor::Function)
             && object.is_callback()
             && object.callback_info().is_none()
+            && !object.is_wasm_function()
             && !matches!(
                 object.host_constructor(),
                 Some(
@@ -356,8 +357,8 @@ impl Realm {
                 )
             )
         {
-            // An exported or virtual host function does not yet have its
-            // JavaScript function prototype chain in this object space.
+            // A virtual host function does not yet have its JavaScript
+            // function prototype chain in this object space.
             return Err(Error::Unsupported {
                 offset,
                 opcode: "host function prototype",

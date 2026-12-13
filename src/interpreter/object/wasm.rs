@@ -71,12 +71,21 @@
 //!   `exports` object it answers with is a frozen object without a prototype,
 //!   as in the engine, and a hidden edge keeps it alive with the instance.
 //! * An **exported function** is a cell whose slot names the instance and the
-//!   export. It is callable from a script through a variable that holds it
-//!   (`const f = instance.exports.f; f(1)`) or as `instance.exports.f(1)`,
-//!   `typeof` says `"function"`, and it has the engine's `name` (the function
-//!   index) and `length` (the parameter count). A hidden edge keeps the
-//!   instance cell alive for as long as the function is. One function has
-//!   one cell however many names export it, so `===` works as it does there.
+//!   function index. It is a `Function` of the realm: its prototype is
+//!   `Function.prototype` (so `instanceof Function` holds), `typeof` says
+//!   `"function"`, and it has the engine's own `length` (the parameter count)
+//!   and `name` (the function index as a string), in that order, read-only and
+//!   configurable, and no `prototype`, so it is not a constructor. It is
+//!   callable from a script through a variable that holds it
+//!   (`const f = instance.exports.f; f(1)`) or as `instance.exports.f(1)`. A
+//!   hidden edge keeps the instance cell alive for as long as the function is,
+//!   and the instance finds the function objects it has made again by index
+//!   (see `wasm_function_holder`), so one function has one cell however it is
+//!   reached (by any of its export names, or out of a table that holds it) and
+//!   `===` works as it does there. The members `Function.prototype` has in the
+//!   engine and not in this realm (`call`, `apply`, `bind`, `toString`) read as
+//!   missing as values, as they do on script functions (a direct `f.call(...)`
+//!   still calls); `caller` and `arguments` are refused.
 //! * A **memory** cell holds a [`wasm_exec::Memory`] handle, the same shared
 //!   store the instances that use the memory run over. Its `buffer` is a
 //!   fixed-length `ArrayBuffer` whose bytes are that store
@@ -477,21 +486,49 @@ impl Realm {
         {
             return Ok(cell);
         }
+        let cell = self.new_wasm_function(data, instance_cell, index)?;
+        self.wasm_register_function(instance_cell, index, &cell)?;
+        Ok(cell)
+    }
+
+    /// A new function object for function `index` of an instance: a function
+    /// of the realm (`Function.prototype` is its prototype) with the own
+    /// `length` and `name` the engine gives it, in that order, read-only and
+    /// configurable like any function's, and no `prototype`, so it is not a
+    /// constructor. The name is the index, as a string.
+    fn new_wasm_function(
+        self: &Rc<Self>,
+        data: &Rc<InstanceData>,
+        instance_cell: &ObjectRef,
+        index: u32,
+    ) -> Result<ObjectRef, Error> {
         let (params, results) = {
             let guard = data.instance.try_borrow().map_err(|_| Error::Heap)?;
             let ty = guard.function_type_at(index).ok_or(Error::Heap)?;
             (ty.params.clone(), ty.results.clone())
         };
+        let length = params.len() as f64;
         let function = Rc::new(FunctionData {
             instance: Rc::clone(data),
             index,
             params,
             results,
         });
-        let roots = self.prototypes()?;
-        let cell = self.new_wasm_cell(Some(Slot::Function(function)), Some(roots.object))?;
+        let proto = self.prototypes()?.function_prototype;
+        let cell = self.new_wasm_cell(Some(Slot::Function(function)), Some(proto))?;
         self.hold(&cell, instance_cell)?;
-        self.wasm_register_function(instance_cell, index, &cell)?;
+        // The name is a new string cell: nothing may collect between making
+        // it and defining it.
+        let name = self.store(R::text(&index.to_string()))?;
+        for (key, value) in [("length", Value::number(length)), ("name", name)] {
+            self.space
+                .define_own_property(
+                    cell.0.id,
+                    &key.into(),
+                    &Descriptor::data(Some(value), Some(false), Some(false), Some(true)),
+                )
+                .map_err(|_| Error::Heap)?;
+        }
         Ok(cell)
     }
 }
@@ -615,10 +652,6 @@ impl ObjectRef {
                     .held_at(self.0.id, EDGE_EXPORTS)?
                     .ok_or(Error::Heap)?,
             ),
-            (Slot::Function(function), Some("name")) => Some(R::text(&function.index.to_string())),
-            (Slot::Function(function), Some("length")) => {
-                Some(Word::from_number_purified(function.params.len() as f64).into())
-            }
             _ => None,
         })
     }
@@ -1824,24 +1857,15 @@ impl Runtime<'_> {
                     .map_err(|_| Error::Heap)?;
                 continue;
             }
-            let (index, params, results) = {
-                let guard = data.instance.borrow();
-                let index = guard.function_index(name).ok_or(Error::Heap)?;
-                let ty = guard.function_type(name).ok_or(Error::Heap)?;
-                (index, ty.params.clone(), ty.results.clone())
-            };
+            let index = data
+                .instance
+                .borrow()
+                .function_index(name)
+                .ok_or(Error::Heap)?;
             let function = match by_index.iter().find(|(known, _)| *known == index) {
                 Some((_, cell)) => cell.clone(),
                 None => {
-                    let function = Rc::new(FunctionData {
-                        instance: Rc::clone(&data),
-                        index,
-                        params,
-                        results,
-                    });
-                    let cell =
-                        realm.new_wasm_cell(Some(Slot::Function(function)), Some(roots.object))?;
-                    realm.hold(&cell, &instance_cell)?;
+                    let cell = realm.new_wasm_function(&data, &instance_cell, index)?;
                     by_index.push((index, cell.clone()));
                     cell
                 }

@@ -237,6 +237,10 @@ const EXPORTED_CALLS: &[(&str, &str)] = &[
         "3",
     ),
     (
+        "var f = inst(MATH).exports.add; print(f instanceof Function, f.name, f.length)",
+        "true 0 2",
+    ),
+    (
         "var f = inst(INT64).exports.id; print(f(0xffffffffffffffffn), typeof f(4n), f(-9223372036854775808n))",
         "-1 bigint -9223372036854775808",
     ),
@@ -263,7 +267,6 @@ const REFUSED: &[&str] = &[
     "print(typeof WebAssembly.Module.exports)",
     "print(Object.keys(WebAssembly))",
     "var i = inst(MEMEXPORT); print(typeof i.exports.mem.grow)",
-    "print(inst(MATH).exports.add instanceof Function)",
 ];
 
 #[test]
