@@ -386,12 +386,7 @@ fn inherited_typed_methods() {
     );
 }
 
-const REFUSED: [&str; 7] = [
-    "var a = new BigInt64Array(1); try { a[0] = { valueOf() { return 1n } }; print(a[0]) } catch (e) { print(e.name) }",
-    "var a = new BigUint64Array(1); try { a[0] = Object(3n); print(a[0]) } catch (e) { print(e.name) }",
-    "var a = new BigInt64Array(1); a[0] = new BigInt64Array([5n]); print(a[0])",
-    "var a = new BigInt64Array(1); a[0] = [7n]; print(a[0])",
-    "var u = new Uint8Array(1); try { u[0] = { valueOf() { return 1n } }; print(u[0]) } catch (e) { print(e.name) }",
+const REFUSED: [&str; 2] = [
     "print(new BigInt64Array((1 << 21) + 1).length)",
     "print(new BigInt64Array(new ArrayBuffer((1 << 24) + 8)).length)",
 ];

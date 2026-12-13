@@ -1200,6 +1200,27 @@ impl ObjectRef {
 }
 
 impl Runtime<'_> {
+    /// Whether a script assignment to `base[key]` must first convert an object
+    /// `value` through ToNumber/ToBigInt. Named keys on a typed array are
+    /// ordinary properties and keep the object unchanged.
+    pub(crate) fn typed_element_needs_conversion(
+        &self,
+        base: &R,
+        key: &R,
+        value: &R,
+    ) -> Result<bool, Error> {
+        let R::Object(object) = base else {
+            return Ok(false);
+        };
+        if !object.is_typed_array() || !matches!(value, R::Object(_)) {
+            return Ok(false);
+        }
+        let key = key.key()?;
+        Ok(key
+            .as_string()
+            .is_some_and(|units| canonical_numeric(units).is_some()))
+    }
+
     fn buffer_error(&self, error: buffers::Error, site: Site<'_>) -> Error {
         match error {
             buffers::Error::Type(error) => self.throw_type_error(&error.to_string(), site),
