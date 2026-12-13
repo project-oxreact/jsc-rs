@@ -2403,3 +2403,123 @@ fn float_conversions_fold_nan_subnormals_precision_signed_zero() {
     let id = proc.add_double_to_float(Origin::NONE, idd).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
+
+// ---- IToD / IToF (Int32/Int64 -> Double/Float) through the SSA representation ----
+
+#[test]
+fn itod_itof_validate_int_child_and_result_type() {
+    let mut proc = Procedure::new();
+    let i32v = proc.add_const32(Origin::bytecode(2200), -7);
+    let i64v = proc.add_const64(Origin::bytecode(2201), i64::MIN);
+    // IToD: Int32 and Int64 -> Double.
+    for child in [i32v, i64v] {
+        let id = proc.add_itod(Origin::bytecode(2202), child).unwrap();
+        let v = proc.value(id);
+        assert_eq!(v.opcode(), Opcode::IToD);
+        assert_eq!(v.num_children(), 1);
+        assert_eq!(v.ty(), Type::Double);
+        assert_eq!(v.origin().bytecode_index(), Some(2202));
+    }
+    // IToF: -> Float.
+    let id = proc.add_itof(Origin::bytecode(2203), i32v).unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Float);
+    assert_eq!(proc.value(id).origin().bytecode_index(), Some(2203));
+    // Float/Double children rejected (B3Validate: child must be Int).
+    let f = proc.add_const_float(Origin::NONE, 1.0);
+    let d = proc.add_const_double(Origin::NONE, 1.0);
+    assert!(matches!(
+        proc.add_itod(Origin::NONE, f),
+        Err(ValueError::BadType {
+            opcode: Opcode::IToD,
+            ..
+        })
+    ));
+    assert!(matches!(
+        proc.add_itof(Origin::NONE, d),
+        Err(ValueError::BadType {
+            opcode: Opcode::IToF,
+            ..
+        })
+    ));
+    // Wrong opcode through the specialized builder is rejected by debug_assert
+    // in debug builds; here just ensure the arity rule fires for a Void child.
+    let ret = proc.add_return(Origin::NONE, None).unwrap();
+    assert!(matches!(
+        proc.add_itod(Origin::NONE, ret),
+        Err(ValueError::BadType {
+            opcode: Opcode::IToD,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn itod_itof_fold_int_extrema_exactly() {
+    let mut proc = Procedure::new();
+    // Int32 extrema -> double/float: all Int32 values are exactly representable.
+    for v in [i32::MIN, i32::MIN + 1, -1, 0, 1, i32::MAX - 1, i32::MAX] {
+        let c = proc.add_const32(Origin::NONE, v);
+        let idd = proc.add_itod(Origin::NONE, c).unwrap();
+        let idf = proc.add_itof(Origin::NONE, c).unwrap();
+        match proc.fold_binary(idd).expect("itod folds") {
+            Folded::F64(x) => assert_eq!(x, v as f64, "IToD({v})"),
+            other => panic!("{other:?}"),
+        }
+        match proc.fold_binary(idf).expect("itof folds") {
+            Folded::F32(x) => assert_eq!(x, v as f32, "IToF({v})"),
+            other => panic!("{other:?}"),
+        }
+    }
+    // Int64: values beyond 2^24 round to nearest even in float/double.
+    for v in [
+        i64::MIN,
+        i64::MIN + 1,
+        -1,
+        0,
+        1,
+        i64::MAX - 1,
+        i64::MAX,
+        1i64 << 53,
+        (1i64 << 53) + 2,
+    ] {
+        let c = proc.add_const64(Origin::NONE, v);
+        let idd = proc.add_itod(Origin::NONE, c).unwrap();
+        let idf = proc.add_itof(Origin::NONE, c).unwrap();
+        match proc.fold_binary(idd).unwrap() {
+            Folded::F64(x) => assert_eq!(x.to_bits(), (v as f64).to_bits(), "IToD({v})"),
+            other => panic!("{other:?}"),
+        }
+        match proc.fold_binary(idf).unwrap() {
+            Folded::F32(x) => assert_eq!(x.to_bits(), (v as f32).to_bits(), "IToF({v})"),
+            other => panic!("{other:?}"),
+        }
+    }
+    // Non-constant child: no fold.
+    let arg = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let id = proc.add_itod(Origin::NONE, arg).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+    let idi = proc.add_itof(Origin::NONE, arg).unwrap();
+    assert_eq!(proc.fold_binary(idi), None);
+}
+
+#[test]
+fn itod_builder_rejects_wrong_opcode_in_all_builds() {
+    // Specialized builder with a non-IToD/IToF opcode is rejected in every
+    // build (the pinned constructor's RELEASE_ASSERT opcode check analogue).
+    let mut proc = Procedure::new();
+    let c = proc.add_const32(Origin::NONE, 1);
+    assert!(matches!(
+        proc.add_int_to_float(Opcode::Neg, Origin::NONE, c),
+        Err(ValueError::BadType {
+            opcode: Opcode::Neg,
+            ..
+        })
+    ));
+    assert!(matches!(
+        proc.add_int_to_float(Opcode::FloatToDouble, Origin::NONE, c),
+        Err(ValueError::BadType {
+            opcode: Opcode::FloatToDouble,
+            ..
+        })
+    ));
+}

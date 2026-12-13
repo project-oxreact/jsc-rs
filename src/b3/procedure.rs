@@ -509,6 +509,34 @@ impl Procedure {
         self.add_float_conversion(Opcode::DoubleToFloat, origin, child)
     }
 
+    /// IToD (Int32/Int64 -> Double) and IToF (Int32/Int64 -> Float): one Int
+    /// child, result type pinned by B3Validate, origin preserved. The
+    /// builder rejects any other opcode (pinned constructor check).
+    pub fn add_int_to_float(
+        &mut self,
+        opcode: Opcode,
+        origin: Origin,
+        child: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        // Pinned constructor checks the opcode in every build (RELEASE_ASSERT
+        // analogue): only IToD/IToF may go through this specialized builder.
+        if !matches!(opcode, Opcode::IToD | Opcode::IToF) {
+            return Err(ValueError::BadType {
+                opcode,
+                detail: "add_int_to_float only accepts IToD/IToF",
+            });
+        }
+        self.add(Kind::new(opcode), origin, vec![child], Payload::None)
+    }
+
+    pub fn add_itod(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
+        self.add_int_to_float(Opcode::IToD, origin, child)
+    }
+
+    pub fn add_itof(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
+        self.add_int_to_float(Opcode::IToF, origin, child)
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -941,6 +969,26 @@ impl Procedure {
                     }
                     (Opcode::DoubleToFloat, Payload::ConstDouble(a)) => {
                         Some(Folded::F32(ConstDouble::new(a).double_to_float().value()))
+                    }
+                    _ => None,
+                }
+            }
+            // IToD/IToF fold a constant Int child through the landed
+            // iToDConstant/iToFConstant folds (static_cast to double/float).
+            Opcode::IToD | Opcode::IToF => {
+                let child = self.value(value.child(0));
+                match (value.opcode(), child.payload()) {
+                    (Opcode::IToD, Payload::Const32(a)) => {
+                        Some(Folded::F64(Const32::new(a).i_to_d()))
+                    }
+                    (Opcode::IToD, Payload::Const64(a)) => {
+                        Some(Folded::F64(Const64::new(a).i_to_d()))
+                    }
+                    (Opcode::IToF, Payload::Const32(a)) => {
+                        Some(Folded::F32(Const32::new(a).i_to_f()))
+                    }
+                    (Opcode::IToF, Payload::Const64(a)) => {
+                        Some(Folded::F32(Const64::new(a).i_to_f()))
                     }
                     _ => None,
                 }

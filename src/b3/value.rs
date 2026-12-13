@@ -120,6 +120,8 @@ pub enum Opcode {
     FMax,
     FloatToDouble,
     DoubleToFloat,
+    IToD,
+    IToF,
     Return,
 }
 
@@ -472,7 +474,9 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::Floor
         | Opcode::FTrunc
         | Opcode::FloatToDouble
-        | Opcode::DoubleToFloat => num_args == 1,
+        | Opcode::DoubleToFloat
+        | Opcode::IToD
+        | Opcode::IToF => num_args == 1,
         Opcode::Return => num_args <= 1,
     };
     if ok {
@@ -739,6 +743,26 @@ pub(crate) fn type_for(
                 return Err(ValueError::BadType {
                     opcode,
                     detail: "DoubleToFloat requires a Double child",
+                });
+            }
+            Type::Float
+        }
+        // IToD: Int (Int32/Int64) -> Double; IToF: Int -> Float (pinned
+        // typeFor; B3Validate pins Int child and the exact result type).
+        Opcode::IToD => {
+            if !children[0].ty.is_int() {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "IToD requires an Int32 or Int64 child",
+                });
+            }
+            Type::Double
+        }
+        Opcode::IToF => {
+            if !children[0].ty.is_int() {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "IToF requires an Int32 or Int64 child",
                 });
             }
             Type::Float
