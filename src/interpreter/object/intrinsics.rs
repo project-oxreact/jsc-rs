@@ -170,6 +170,9 @@ pub(crate) enum BuiltinFrame {
         pattern: bool,
         flags: bool,
     },
+    BigIntAsN {
+        signed: bool,
+    },
     BigIntToString,
     NumberToString,
     NumberToFixed,
@@ -224,7 +227,10 @@ impl BuiltinFrame {
             Self::WeakMethod(_, method) => method.length(),
             Self::Disposable(_, method) => method.length(),
             Self::Object(method) => method.length(),
-            Self::FunctionApply | Self::ObjectGroupBy | Self::ReflectConstruct { .. } => 2,
+            Self::BigIntAsN { .. }
+            | Self::FunctionApply
+            | Self::ObjectGroupBy
+            | Self::ReflectConstruct { .. } => 2,
             Self::Reflect(method) | Self::ReflectWithReceiver(method) => method.length(),
             Self::ReflectApply | Self::TypedElementPut => 3,
             Self::TypedSetArrayLike | Self::TypedSetTypedOffset => 2,
@@ -355,6 +361,16 @@ impl BuiltinFrame {
             CollectionFunction::RegExpProtoFlags if !construct => Some(Self::RegExpFlagsGetter),
             CollectionFunction::Symbol(SymbolMethod::Create) => Some(Self::SymbolCreate),
             CollectionFunction::Symbol(SymbolMethod::For) => Some(Self::SymbolFor),
+            // An extracted asN must run both conversions in order, just
+            // like a statically resolved call. Primitive arguments need
+            // no callbacks and can keep the direct native path.
+            CollectionFunction::BigIntStatic(method)
+                if !construct && (input_object || matches!(args.get(1), Some(R::Object(_)))) =>
+            {
+                Some(Self::BigIntAsN {
+                    signed: method == bigint_objects::BigIntStatic::AsIntN,
+                })
+            }
             CollectionFunction::PrimitivePrototype(PrimitiveMethod::BigIntToString)
                 if input_object && !construct =>
             {

@@ -1195,19 +1195,31 @@ impl Compiler<'_> {
         self.mov(tried, false_value)?;
         for name in ["toString", "valueOf"] {
             let key = self.constant(RuntimeValue::text(name))?;
-            let method = self.get_member((input, key))?;
             let next = self.out.new_label();
+            let convert = self.out.new_label();
+            let value = self.local()?;
+            if name == "toString" {
+                let lookup = self.out.new_label();
+                let text = self.array_string_or_lookup(input, call, lookup)?;
+                self.mov(tried, true_value)?;
+                self.mov(value, text)?;
+                self.out.branch(opcode("op_jmp"), &[], convert)?;
+                self.out.bind(lookup)?;
+            }
+            let method = self.get_member((input, key))?;
             let callable = self.symbol_test("op_is_callable", method)?;
             self.out
                 .branch(opcode("op_jfalse"), &[Register(callable)], next)?;
             self.mov(tried, true_value)?;
-            let value = self.emit_call_with_receiver(
+            let returned = self.emit_call_with_receiver(
                 Callee::Register(method),
                 &[],
                 call,
                 false,
                 Some(input),
             )?;
+            self.mov(value, returned)?;
+            self.out.bind(convert)?;
             let object = self.symbol_test("op_is_object", value)?;
             let convert = self.out.new_label();
             self.out

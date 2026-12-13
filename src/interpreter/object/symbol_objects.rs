@@ -335,10 +335,8 @@ impl ObjectRef {
         for (value, (name, wanted)) in [(first, first_method), (second, second_method)] {
             match self.wrapper_method((name, wanted))? {
                 WrapperMethod::Intrinsic => return Ok(Some(value)),
-                // Object.prototype.toString is virtual, so it is not an own
-                // property on its prototype. A wrapper whose chain reaches it
-                // gets the ordinary object tag; valueOf returns the wrapper
-                // itself and conversion moves on to toString.
+                // The default method returns the ordinary tag, including
+                // after a wrapper loses its original Symbol prototype.
                 WrapperMethod::ObjectDefault if name == "toString" => {
                     return Ok(Some(
                         self.tagged_object_string()?
@@ -369,6 +367,11 @@ impl ObjectRef {
                 .get_own_property(step, &key)
                 .map_err(|_| Error::Heap)?
             {
+                Some(ref property)
+                    if name == "toString" && realm.default_object_string(step, property) =>
+                {
+                    return Ok(WrapperMethod::ObjectDefault);
+                }
                 Some(Property::Data { value, .. }) => {
                     if value == Value::UNDEFINED || value == Value::NULL {
                         return Ok(WrapperMethod::Absent);

@@ -831,6 +831,14 @@ impl Compiler<'_> {
                 )?;
                 return Ok((self.regexp_exec(&[receiver, first], call)?, 1));
             }
+            BigIntAsN { signed } => {
+                let host = if signed {
+                    Host::BigIntAsIntN
+                } else {
+                    Host::BigIntAsUintN
+                };
+                return Ok((self.bigint_as_n(host, &[first, first + 1], call)?, 2));
+            }
             BigIntToString => {
                 return Ok((self.bigint_to_string_call(&[first - 1, first], call)?, 1));
             }

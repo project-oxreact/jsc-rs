@@ -175,6 +175,27 @@ impl Compiler<'_> {
         Ok(dst)
     }
 
+    // An array's virtual toString precedes the concrete Object method.
+    // Test descriptors without running a getter. The VM frame then reads
+    // join once and can resume after user code or nested element conversion.
+    pub(super) fn array_string_or_lookup(
+        &mut self,
+        input: i32,
+        call: (usize, usize),
+        lookup: Label,
+    ) -> Result<i32> {
+        let virtual_array = self.slice_step(array_slice::Step::ArrayString, &[input], call)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(virtual_array)], lookup)?;
+        self.emit_call_with_receiver(
+            Callee::Array(interpreter::ArrayBuiltin::ToString),
+            &[],
+            call,
+            false,
+            Some(input),
+        )
+    }
+
     // ToPrimitive invokes each method in a VM frame.
     pub(super) fn primitive(
         &mut self,
@@ -290,19 +311,7 @@ impl Compiler<'_> {
                 )
             {
                 let ordinary = self.out.new_label();
-                let virtual_array =
-                    self.slice_step(array_slice::Step::ArrayString, &[input], call)?;
-                self.out
-                    .branch(opcode("op_jfalse"), &[Register(virtual_array)], ordinary)?;
-                // The virtual array method may call a custom join or iterate
-                // nested elements. A VM call keeps recursion off the Rust stack.
-                let value = self.emit_call_with_receiver(
-                    Callee::Array(interpreter::ArrayBuiltin::ToString),
-                    &[],
-                    call,
-                    false,
-                    Some(input),
-                )?;
+                let value = self.array_string_or_lookup(input, call, ordinary)?;
                 self.mov(result, value)?;
                 let object = self.conversion_test("op_is_object", result)?;
                 self.out

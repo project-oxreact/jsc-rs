@@ -553,7 +553,7 @@ impl ObjectRef {
 }
 
 impl Realm {
-    fn default_object_string(&self, id: Value, property: &Property<Value>) -> bool {
+    pub(super) fn default_object_string(&self, id: Value, property: &Property<Value>) -> bool {
         property.value().is_some_and(|value| {
             self.host_constructors.borrow().get(value)
                 == Some(&HostConstructor::Builtin(BuiltinFrame::ObjectToString))
