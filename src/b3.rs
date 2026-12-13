@@ -85,7 +85,8 @@ pub mod validate;
 pub mod value;
 
 pub use air_select::{
-    AirIntWidth, AirOp, AirSelection, SelectedAirBlock, eval_air_selection, select_b3_to_air,
+    AirAddress, AirIntWidth, AirOp, AirScalarType, AirSelection, SelectedAirBlock,
+    eval_air_selection, eval_air_selection_with_memory, select_b3_to_air,
     select_lowering_plan_to_air,
 };
 pub use common::{

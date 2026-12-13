@@ -5,21 +5,22 @@
 //                                              Copyright (C) 2014-2026 the V8 project authors)
 // See src/b3/WEBKIT-LICENSES for the complete original notices.
 
-//! Verified pure B3-to-Air selection boundary for the scalar integer and
-//! control subset (`Int32`, `Int64`, `Jump`, `Branch`, `Return`, `Oops`,
-//! `Phi`/`Upsilon`).
+//! Verified pure B3-to-Air selection boundary covering scalar integer (`Int32`,
+//! `Int64`), floating-point (`Float`, `Double`, IEEE-754 ops, conversions,
+//! cross-bank casts, `EqualOrUnordered`), memory (`Load`, `Store`, `Fence`),
+//! and control (`Jump`, `Branch`, `Return`, `Oops`, `Phi`/`Upsilon`).
 //!
 //! Consumes ONLY public [`crate::air`] interfaces (`Code`, `Block`, `Inst`,
-//! `Mention`, `Role`, `Tmp`, `Options`, `AllocateOptions`, `BankBudget`,
+//! `Mention`, `Role`, `Tmp`, `Bank`, `Options`, `AllocateOptions`, `BankBudget`,
 //! `analyze`, `allocate`) without mutating Air internals or emitting machine
 //! bytes. Every selected [`AirSelection`] is immediately verified by
-//! `air::analyze` and explicitly refuses unsupported opcodes or non-integer
-//! types via [`ValueError::UnsupportedOpcode`] / [`ValueError::BadType`].
+//! `air::analyze` and explicitly refuses unsupported opcodes/types via
+//! [`ValueError::UnsupportedOpcode`] / [`ValueError::BadType`].
 
 use std::collections::{BTreeMap, HashMap};
 
 use crate::air::{
-    self, AllocateError, AllocateOptions, Allocation, BankBudget, Block as AirBlock,
+    self, AllocateError, AllocateOptions, Allocation, Bank, BankBudget, Block as AirBlock,
     Code as AirCode, Inst as AirInst, Liveness as AirLiveness, MAX_BLOCKS, MAX_INSTS,
     MAX_TMP_INDEX, Mention, Options as AirOptions, Role, Tmp,
 };
@@ -29,17 +30,22 @@ use super::common::{
     count_trailing_zeros_i32, count_trailing_zeros_i64, popcount_i32, popcount_i64, rotate_left,
     rotate_right,
 };
-use super::eval::{EvalOutcome, EvalTermination, EvalValue, TrapKind};
+use super::eval::{EvalOutcome, EvalTermination, EvalValue, MAX_EVAL_MEMORY_BYTES, TrapKind};
+use super::float_common::{f_max, f_min, purify_nan, purify_nan_f32};
 use super::lowering::{LowerBlockId, LoweringPlan};
 use super::procedure::Procedure;
 use super::value::{
-    BlockId, GPR_COUNT, HandleId, Opcode, ProcedureId, Type, ValueError, ValueId, WorkBudget,
+    BlockId, GPR_COUNT, HandleId, HeapRange, MemoryMeta, Opcode, ProcedureId, Type, ValueError,
+    ValueId, WorkBudget,
 };
 
 /// Symbolic frame pointer matching [`super::eval`].
 const SYMBOLIC_FRAME_POINTER: i64 = 0x1000_0000;
 
-/// Integer operand/result width in the pure integer Air subset.
+/// Number of reserved precolored FP register indices (`xmm0..xmm15`).
+const FPR_COUNT: u32 = 16;
+
+/// Integer operand/result width in Air selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AirIntWidth {
     W32,
@@ -54,16 +60,79 @@ impl AirIntWidth {
         }
     }
 
-    const fn def_role(self) -> Role {
+    pub const fn scalar_type(self) -> AirScalarType {
         match self {
-            AirIntWidth::W32 => Role::ZDef,
-            AirIntWidth::W64 => Role::Def,
+            AirIntWidth::W32 => AirScalarType::Int32,
+            AirIntWidth::W64 => AirScalarType::Int64,
         }
     }
 }
 
-/// Selected integer/control Air operation, 1-to-1 with each [`AirInst`] in
-/// [`AirSelection::code`].
+/// Portable scalar register type (GP or FP bank + width) in Air selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AirScalarType {
+    Int32,
+    Int64,
+    Float,
+    Double,
+}
+
+impl AirScalarType {
+    pub const fn bank(self) -> Bank {
+        match self {
+            AirScalarType::Int32 | AirScalarType::Int64 => Bank::Gp,
+            AirScalarType::Float | AirScalarType::Double => Bank::Fp,
+        }
+    }
+
+    pub const fn bytes(self) -> u32 {
+        match self {
+            AirScalarType::Int32 | AirScalarType::Float => 4,
+            AirScalarType::Int64 | AirScalarType::Double => 8,
+        }
+    }
+
+    pub const fn is_int(self) -> bool {
+        matches!(self, AirScalarType::Int32 | AirScalarType::Int64)
+    }
+
+    pub const fn is_float(self) -> bool {
+        matches!(self, AirScalarType::Float | AirScalarType::Double)
+    }
+
+    pub const fn def_role(self) -> Role {
+        match self {
+            AirScalarType::Int32 => Role::ZDef,
+            AirScalarType::Int64 | AirScalarType::Float | AirScalarType::Double => Role::Def,
+        }
+    }
+
+    pub const fn from_b3(opcode: Opcode, ty: Type) -> Result<AirScalarType, ValueError> {
+        match ty {
+            Type::Int32 => Ok(AirScalarType::Int32),
+            Type::Int64 => Ok(AirScalarType::Int64),
+            Type::Float => Ok(AirScalarType::Float),
+            Type::Double => Ok(AirScalarType::Double),
+            Type::Tuple(_) => Err(ValueError::UnsupportedOpcode {
+                opcode,
+                detail: "tuple type is not yet supported in this Air selection stage",
+            }),
+            Type::Void => Err(ValueError::BadType {
+                opcode,
+                detail: "expected scalar numeric type in Air selection",
+            }),
+        }
+    }
+}
+
+/// Checked base + signed 32-bit displacement memory address in Air selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AirAddress {
+    pub base: Tmp,
+    pub offset: i32,
+}
+
+/// Selected Air operation, 1-to-1 with each [`AirInst`] in [`AirSelection::code`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AirOp {
     Nop,
@@ -75,6 +144,14 @@ pub enum AirOp {
         dst: Tmp,
         value: i64,
     },
+    MoveImmF32 {
+        dst: Tmp,
+        bits: u32,
+    },
+    MoveImmF64 {
+        dst: Tmp,
+        bits: u64,
+    },
     CopyReg {
         src: Tmp,
         dst: Tmp,
@@ -83,7 +160,7 @@ pub enum AirOp {
         dst: Tmp,
     },
     Move {
-        width: AirIntWidth,
+        ty: AirScalarType,
         src: Tmp,
         dst: Tmp,
     },
@@ -93,43 +170,57 @@ pub enum AirOp {
         dst: Tmp,
     },
     PhiRead {
-        width: AirIntWidth,
+        ty: AirScalarType,
         shadow: Tmp,
         dst: Tmp,
     },
     UpsilonMove {
-        width: AirIntWidth,
+        ty: AirScalarType,
         src: Tmp,
         shadow: Tmp,
     },
     Unary {
         op: Opcode,
-        src_width: AirIntWidth,
-        dst_width: AirIntWidth,
+        src_ty: AirScalarType,
+        dst_ty: AirScalarType,
         src: Tmp,
         dst: Tmp,
     },
     Binary {
         op: Opcode,
         chill: bool,
-        width: AirIntWidth,
+        ty: AirScalarType,
         lhs: Tmp,
         rhs: Tmp,
         dst: Tmp,
     },
     Compare {
         op: Opcode,
-        operand_width: AirIntWidth,
+        operand_ty: AirScalarType,
         lhs: Tmp,
         rhs: Tmp,
         dst: Tmp,
     },
     Select {
-        width: AirIntWidth,
+        ty: AirScalarType,
         cond: Tmp,
         if_true: Tmp,
         if_false: Tmp,
         dst: Tmp,
+    },
+    Load {
+        addr: AirAddress,
+        meta: MemoryMeta,
+        dst: Tmp,
+    },
+    Store {
+        value: Tmp,
+        addr: AirAddress,
+        meta: MemoryMeta,
+    },
+    Fence {
+        read: HeapRange,
+        write: HeapRange,
     },
     Jump {
         target: u32,
@@ -141,7 +232,7 @@ pub enum AirOp {
         not_taken: u32,
     },
     Return {
-        value: Option<(Tmp, AirIntWidth)>,
+        value: Option<(Tmp, AirScalarType)>,
     },
     Oops,
 }
@@ -155,7 +246,7 @@ pub struct SelectedAirBlock {
     pub b3_values: Vec<ValueId>,
 }
 
-/// Verified pure B3-to-Air selection output for the integer + control subset.
+/// Verified pure B3-to-Air selection output across GP and FP banks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AirSelection {
     proc_id: ProcedureId,
@@ -167,7 +258,9 @@ pub struct AirSelection {
     b3_to_tmp: HashMap<ValueId, Tmp>,
     phi_to_shadow_tmp: HashMap<ValueId, Tmp>,
     precolored_gprs: BTreeMap<Tmp, u32>,
-    tmp_widths: BTreeMap<Tmp, u32>,
+    precolored_fprs: BTreeMap<Tmp, u32>,
+    gp_tmp_widths: BTreeMap<Tmp, u32>,
+    fp_tmp_widths: BTreeMap<Tmp, u32>,
 }
 
 impl AirSelection {
@@ -224,21 +317,47 @@ impl AirSelection {
         &self.precolored_gprs
     }
 
+    pub fn precolored_fprs(&self) -> &BTreeMap<Tmp, u32> {
+        &self.precolored_fprs
+    }
+
+    /// GP temporary spill widths (alias retained for integer-only callers).
     pub fn tmp_widths(&self) -> &BTreeMap<Tmp, u32> {
-        &self.tmp_widths
+        &self.gp_tmp_widths
+    }
+
+    pub fn gp_tmp_widths(&self) -> &BTreeMap<Tmp, u32> {
+        &self.gp_tmp_widths
+    }
+
+    pub fn fp_tmp_widths(&self) -> &BTreeMap<Tmp, u32> {
+        &self.fp_tmp_widths
+    }
+
+    /// Run public [`crate::air::allocate`] over GP temporaries (with empty FP palette).
+    pub fn allocate_gp(&self, gp_palette: &[u32]) -> Result<Allocation, AllocateError> {
+        self.allocate_banks(gp_palette, &[])
     }
 
     /// Run public [`crate::air::allocate`] (coloring, spill assignment,
     /// spill/fill planning, and independent [`crate::air::verify_allocation`])
-    /// over the selected GP temporaries with the given physical register palette.
-    pub fn allocate_gp(&self, gp_palette: &[u32]) -> Result<Allocation, AllocateError> {
+    /// over both GP and FP banks simultaneously.
+    pub fn allocate_banks(
+        &self,
+        gp_palette: &[u32],
+        fp_palette: &[u32],
+    ) -> Result<Allocation, AllocateError> {
         let opts = AllocateOptions {
             gp: BankBudget {
                 palette: gp_palette.to_vec(),
                 precolored: self.precolored_gprs.clone(),
-                widths: self.tmp_widths.clone(),
+                widths: self.gp_tmp_widths.clone(),
             },
-            fp: BankBudget::default(),
+            fp: BankBudget {
+                palette: fp_palette.to_vec(),
+                precolored: self.precolored_fprs.clone(),
+                widths: self.fp_tmp_widths.clone(),
+            },
             ..AllocateOptions::default()
         };
         air::allocate(&self.code, &opts)
@@ -249,13 +368,9 @@ fn int_width_of(opcode: Opcode, ty: Type) -> Result<AirIntWidth, ValueError> {
     match ty {
         Type::Int32 => Ok(AirIntWidth::W32),
         Type::Int64 => Ok(AirIntWidth::W64),
-        Type::Float | Type::Double | Type::Tuple(_) => Err(ValueError::UnsupportedOpcode {
+        _ => Err(ValueError::BadType {
             opcode,
-            detail: "pure B3-to-Air integer selector only supports Int32/Int64/Void types",
-        }),
-        Type::Void => Err(ValueError::BadType {
-            opcode,
-            detail: "expected Int32 or Int64 value type in Air selection",
+            detail: "expected Int32 or Int64 type in Air selection",
         }),
     }
 }
@@ -267,19 +382,23 @@ fn push_unique_use(mentions: &mut Vec<Mention>, tmp: Tmp) {
     }
 }
 
-fn coalescable_copy(width: AirIntWidth, src: Tmp, dst: Tmp) -> AirInst {
-    match width {
-        AirIntWidth::W32 => AirInst::coalescable_zmove(src, dst),
-        AirIntWidth::W64 => AirInst::coalescable_move(src, dst),
+fn coalescable_copy(ty: AirScalarType, src: Tmp, dst: Tmp) -> AirInst {
+    debug_assert_eq!(src.bank, dst.bank);
+    match ty {
+        AirScalarType::Int32 => AirInst::coalescable_zmove(src, dst),
+        AirScalarType::Int64 | AirScalarType::Float | AirScalarType::Double => {
+            AirInst::coalescable_move(src, dst)
+        }
     }
 }
 
-/// Select a validated B3 [`Procedure`] in the integer + control subset into a
-/// verified [`AirSelection`], bounded by `budget`.
+/// Select a validated B3 [`Procedure`] into a verified [`AirSelection`],
+/// bounded by `budget`.
 ///
-/// Explicitly rejects unlowered `Get`/`Set`, unlowered `Switch`/`EntrySwitch`,
-/// floats, tuples, memory ops (`Load`/`Store`/`Fence`), `Check*`, and
-/// `Patchpoint` with [`ValueError::UnsupportedOpcode`].
+/// Supports scalar integer (`Int32`/`Int64`), floating-point (`Float`/`Double`),
+/// memory (`Load`/`Store`/`Fence`), and control (`Jump`/`Branch`/`Return`/`Oops`,
+/// `Phi`/`Upsilon`). Explicitly refuses unsupported opcodes (`Get`/`Set`,
+/// `Switch`/`EntrySwitch`, `BottomTuple`/`Extract`, `Check*`, `Patchpoint`).
 pub fn select_b3_to_air(
     proc: &mut Procedure,
     budget: WorkBudget,
@@ -306,22 +425,44 @@ pub fn select_lowering_plan_to_air(
         });
     }
 
-    // Reserve GP Tmp indices 0..GPR_COUNT for precolored argument GPRs;
-    // virtual SSA/Phi temps start at GPR_COUNT.
-    let mut next_vtmp: u32 = u32::from(GPR_COUNT);
-    let mut alloc_tmp =
-        |width: AirIntWidth, tmp_widths: &mut BTreeMap<Tmp, u32>| -> Result<Tmp, ValueError> {
-            if next_vtmp > MAX_TMP_INDEX {
-                return Err(ValueError::BudgetExceeded {
-                    pass: "select_b3_to_air_tmps",
-                    limit: MAX_TMP_INDEX as usize,
-                });
+    // Reserve indices 0..16 in both GP and FP banks for precolored physical registers.
+    let mut next_gp: u32 = u32::from(GPR_COUNT);
+    let mut next_fp: u32 = FPR_COUNT;
+    let mut gp_tmp_widths: BTreeMap<Tmp, u32> = BTreeMap::new();
+    let mut fp_tmp_widths: BTreeMap<Tmp, u32> = BTreeMap::new();
+
+    let mut alloc_tmp = |ty: AirScalarType,
+                         gp_w: &mut BTreeMap<Tmp, u32>,
+                         fp_w: &mut BTreeMap<Tmp, u32>|
+     -> Result<Tmp, ValueError> {
+        let t = match ty.bank() {
+            Bank::Gp => {
+                if next_gp > MAX_TMP_INDEX {
+                    return Err(ValueError::BudgetExceeded {
+                        pass: "select_b3_to_air_tmps",
+                        limit: MAX_TMP_INDEX as usize,
+                    });
+                }
+                let tmp = Tmp::gp(next_gp);
+                next_gp += 1;
+                gp_w.insert(tmp, ty.bytes());
+                tmp
             }
-            let t = Tmp::gp(next_vtmp);
-            next_vtmp += 1;
-            tmp_widths.insert(t, width.bytes());
-            Ok(t)
+            Bank::Fp => {
+                if next_fp > MAX_TMP_INDEX {
+                    return Err(ValueError::BudgetExceeded {
+                        pass: "select_b3_to_air_tmps",
+                        limit: MAX_TMP_INDEX as usize,
+                    });
+                }
+                let tmp = Tmp::fp(next_fp);
+                next_fp += 1;
+                fp_w.insert(tmp, ty.bytes());
+                tmp
+            }
         };
+        Ok(t)
+    };
 
     let mut b3_to_air_block: HashMap<BlockId, u32> = HashMap::with_capacity(lower_blocks.len());
     for lb in lower_blocks {
@@ -331,9 +472,9 @@ pub fn select_lowering_plan_to_air(
     let mut b3_to_tmp: HashMap<ValueId, Tmp> = HashMap::new();
     let mut phi_to_shadow_tmp: HashMap<ValueId, Tmp> = HashMap::new();
     let mut precolored_gprs: BTreeMap<Tmp, u32> = BTreeMap::new();
-    let mut tmp_widths: BTreeMap<Tmp, u32> = BTreeMap::new();
+    let precolored_fprs: BTreeMap<Tmp, u32> = BTreeMap::new();
 
-    // Pre-assign virtual Tmps for every non-Void B3 value and every Phi shadow slot.
+    // Pre-assign virtual Tmps in the appropriate GP/FP bank for every scalar B3 value.
     for lb in lower_blocks {
         if lb.ops.len() > MAX_INSTS {
             return Err(ValueError::BudgetExceeded {
@@ -344,10 +485,11 @@ pub fn select_lowering_plan_to_air(
         for op in &lb.ops {
             tracker.tick()?;
             let opcode = op.kind.opcode();
-            // Reject unsupported opcodes explicitly up front.
             match opcode {
                 Opcode::Const32
                 | Opcode::Const64
+                | Opcode::ConstFloat
+                | Opcode::ConstDouble
                 | Opcode::ArgumentReg
                 | Opcode::FramePointer
                 | Opcode::Nop
@@ -363,6 +505,8 @@ pub fn select_lowering_plan_to_air(
                 | Opcode::UMod
                 | Opcode::MulHigh
                 | Opcode::UMulHigh
+                | Opcode::FMin
+                | Opcode::FMax
                 | Opcode::BitAnd
                 | Opcode::BitOr
                 | Opcode::BitXor
@@ -375,6 +519,17 @@ pub fn select_lowering_plan_to_air(
                 | Opcode::Ctz
                 | Opcode::Popcount
                 | Opcode::Neg
+                | Opcode::Abs
+                | Opcode::Sqrt
+                | Opcode::Ceil
+                | Opcode::Floor
+                | Opcode::FTrunc
+                | Opcode::PurifyNaN
+                | Opcode::FloatToDouble
+                | Opcode::DoubleToFloat
+                | Opcode::IToD
+                | Opcode::IToF
+                | Opcode::BitwiseCast
                 | Opcode::SExt8
                 | Opcode::SExt16
                 | Opcode::SExt8To64
@@ -392,7 +547,11 @@ pub fn select_lowering_plan_to_air(
                 | Opcode::Below
                 | Opcode::AboveEqual
                 | Opcode::BelowEqual
+                | Opcode::EqualOrUnordered
                 | Opcode::Select
+                | Opcode::Load
+                | Opcode::Store
+                | Opcode::Fence
                 | Opcode::Phi
                 | Opcode::Upsilon
                 | Opcode::Jump
@@ -402,27 +561,25 @@ pub fn select_lowering_plan_to_air(
                 _ => {
                     return Err(ValueError::UnsupportedOpcode {
                         opcode,
-                        detail: "opcode is outside the pure integer/control B3-to-Air selection subset",
+                        detail: "opcode is outside the supported B3-to-Air selection subset",
                     });
                 }
             }
 
             if op.ty != Type::Void {
-                let w = int_width_of(opcode, op.ty)?;
-                let dst = alloc_tmp(w, &mut tmp_widths)?;
+                let st = AirScalarType::from_b3(opcode, op.ty)?;
+                let dst = alloc_tmp(st, &mut gp_tmp_widths, &mut fp_tmp_widths)?;
                 b3_to_tmp.insert(op.b3_id, dst);
                 if opcode == Opcode::Phi {
-                    let shadow = alloc_tmp(w, &mut tmp_widths)?;
+                    let shadow = alloc_tmp(st, &mut gp_tmp_widths, &mut fp_tmp_widths)?;
                     phi_to_shadow_tmp.insert(op.b3_id, shadow);
                 }
             }
         }
     }
 
-    // Emit parallel AirBlocks (`air::Block`) and typed `SelectedAirBlock`s.
     let mut air_blocks = Vec::with_capacity(lower_blocks.len());
     let mut selected_blocks = Vec::with_capacity(lower_blocks.len());
-
     let map_lower_block = |id: LowerBlockId| -> u32 { id.0 };
 
     for lb in lower_blocks {
@@ -434,14 +591,14 @@ pub fn select_lowering_plan_to_air(
             tracker.tick()?;
             let opcode = lo.kind.opcode();
             let b3_val = proc.value(lo.b3_id);
-            let child_tmp = |ci: usize| -> Result<(Tmp, AirIntWidth), ValueError> {
+            let child_tmp = |ci: usize| -> Result<(Tmp, AirScalarType), ValueError> {
                 let cid = b3_val.child(ci);
                 let c_ty = proc.value(cid).ty();
-                let w = int_width_of(opcode, c_ty)?;
+                let st = AirScalarType::from_b3(opcode, c_ty)?;
                 let t = b3_to_tmp.get(&cid).copied().ok_or(ValueError::OutOfRange {
                     id: HandleId::Value(cid),
                 })?;
-                Ok((t, w))
+                Ok((t, st))
             };
 
             let (air_inst, air_op) =
@@ -463,6 +620,22 @@ pub fn select_lowering_plan_to_air(
                             AirOp::MoveImm64 { dst, value },
                         )
                     }
+                    Opcode::ConstFloat => {
+                        let dst = b3_to_tmp[&lo.b3_id];
+                        let bits = b3_val.as_const_float().unwrap_or(0.0).to_bits();
+                        (
+                            AirInst::mentions([Mention::new(dst, Role::Def)]),
+                            AirOp::MoveImmF32 { dst, bits },
+                        )
+                    }
+                    Opcode::ConstDouble => {
+                        let dst = b3_to_tmp[&lo.b3_id];
+                        let bits = b3_val.as_const_double().unwrap_or(0.0).to_bits();
+                        (
+                            AirInst::mentions([Mention::new(dst, Role::Def)]),
+                            AirOp::MoveImmF64 { dst, bits },
+                        )
+                    }
                     Opcode::ArgumentReg => {
                         let dst = b3_to_tmp[&lo.b3_id];
                         let reg = b3_val
@@ -471,7 +644,7 @@ pub fn select_lowering_plan_to_air(
                         let r_idx = u32::from(reg.index());
                         let src = Tmp::gp(r_idx);
                         precolored_gprs.insert(src, r_idx);
-                        tmp_widths.insert(src, 8);
+                        gp_tmp_widths.insert(src, 8);
                         (
                             AirInst::coalescable_move(src, dst),
                             AirOp::CopyReg { src, dst },
@@ -486,19 +659,17 @@ pub fn select_lowering_plan_to_air(
                     }
                     Opcode::Identity | Opcode::Opaque => {
                         let dst = b3_to_tmp[&lo.b3_id];
-                        let (src, width) = child_tmp(0)?;
-                        (
-                            coalescable_copy(width, src, dst),
-                            AirOp::Move { width, src, dst },
-                        )
+                        let (src, ty) = child_tmp(0)?;
+                        (coalescable_copy(ty, src, dst), AirOp::Move { ty, src, dst })
                     }
                     Opcode::Depend => {
                         let dst = b3_to_tmp[&lo.b3_id];
-                        let (phantom, width) = child_tmp(0)?;
+                        let width = int_width_of(opcode, lo.ty)?;
+                        let (phantom, _) = child_tmp(0)?;
                         (
                             AirInst::mentions([
                                 Mention::new(phantom, Role::Use),
-                                Mention::new(dst, width.def_role()),
+                                Mention::new(dst, width.scalar_type().def_role()),
                             ]),
                             AirOp::Depend {
                                 width,
@@ -510,14 +681,14 @@ pub fn select_lowering_plan_to_air(
                     Opcode::Phi => {
                         let dst = b3_to_tmp[&lo.b3_id];
                         let shadow = phi_to_shadow_tmp[&lo.b3_id];
-                        let width = int_width_of(opcode, lo.ty)?;
+                        let ty = AirScalarType::from_b3(opcode, lo.ty)?;
                         (
-                            coalescable_copy(width, shadow, dst),
-                            AirOp::PhiRead { width, shadow, dst },
+                            coalescable_copy(ty, shadow, dst),
+                            AirOp::PhiRead { ty, shadow, dst },
                         )
                     }
                     Opcode::Upsilon => {
-                        let (src, width) = child_tmp(0)?;
+                        let (src, ty) = child_tmp(0)?;
                         let phi_id = b3_val.as_upsilon_phi().ok_or(ValueError::Validation {
                             block: Some(lb.b3_id),
                             value: Some(lo.b3_id),
@@ -529,8 +700,8 @@ pub fn select_lowering_plan_to_air(
                             },
                         )?;
                         (
-                            coalescable_copy(width, src, shadow),
-                            AirOp::UpsilonMove { width, src, shadow },
+                            coalescable_copy(ty, src, shadow),
+                            AirOp::UpsilonMove { ty, src, shadow },
                         )
                     }
                     Opcode::Add
@@ -542,6 +713,8 @@ pub fn select_lowering_plan_to_air(
                     | Opcode::UMod
                     | Opcode::MulHigh
                     | Opcode::UMulHigh
+                    | Opcode::FMin
+                    | Opcode::FMax
                     | Opcode::BitAnd
                     | Opcode::BitOr
                     | Opcode::BitXor
@@ -551,19 +724,19 @@ pub fn select_lowering_plan_to_air(
                     | Opcode::RotL
                     | Opcode::RotR => {
                         let dst = b3_to_tmp[&lo.b3_id];
-                        let width = int_width_of(opcode, lo.ty)?;
+                        let ty = AirScalarType::from_b3(opcode, lo.ty)?;
                         let (lhs, _) = child_tmp(0)?;
                         let (rhs, _) = child_tmp(1)?;
                         let mut mentions = Vec::with_capacity(3);
                         push_unique_use(&mut mentions, lhs);
                         push_unique_use(&mut mentions, rhs);
-                        mentions.push(Mention::new(dst, width.def_role()));
+                        mentions.push(Mention::new(dst, ty.def_role()));
                         (
                             AirInst::mentions(mentions),
                             AirOp::Binary {
                                 op: opcode,
                                 chill: lo.kind.is_chill(),
-                                width,
+                                ty,
                                 lhs,
                                 rhs,
                                 dst,
@@ -571,6 +744,17 @@ pub fn select_lowering_plan_to_air(
                         )
                     }
                     Opcode::Neg
+                    | Opcode::Abs
+                    | Opcode::Sqrt
+                    | Opcode::Ceil
+                    | Opcode::Floor
+                    | Opcode::FTrunc
+                    | Opcode::PurifyNaN
+                    | Opcode::FloatToDouble
+                    | Opcode::DoubleToFloat
+                    | Opcode::IToD
+                    | Opcode::IToF
+                    | Opcode::BitwiseCast
                     | Opcode::Clz
                     | Opcode::Ctz
                     | Opcode::Popcount
@@ -582,17 +766,17 @@ pub fn select_lowering_plan_to_air(
                     | Opcode::ZExt32
                     | Opcode::Trunc => {
                         let dst = b3_to_tmp[&lo.b3_id];
-                        let dst_width = int_width_of(opcode, lo.ty)?;
-                        let (src, src_width) = child_tmp(0)?;
+                        let dst_ty = AirScalarType::from_b3(opcode, lo.ty)?;
+                        let (src, src_ty) = child_tmp(0)?;
                         (
                             AirInst::mentions([
                                 Mention::new(src, Role::Use),
-                                Mention::new(dst, dst_width.def_role()),
+                                Mention::new(dst, dst_ty.def_role()),
                             ]),
                             AirOp::Unary {
                                 op: opcode,
-                                src_width,
-                                dst_width,
+                                src_ty,
+                                dst_ty,
                                 src,
                                 dst,
                             },
@@ -607,9 +791,10 @@ pub fn select_lowering_plan_to_air(
                     | Opcode::Above
                     | Opcode::Below
                     | Opcode::AboveEqual
-                    | Opcode::BelowEqual => {
+                    | Opcode::BelowEqual
+                    | Opcode::EqualOrUnordered => {
                         let dst = b3_to_tmp[&lo.b3_id];
-                        let (lhs, operand_width) = child_tmp(0)?;
+                        let (lhs, operand_ty) = child_tmp(0)?;
                         let (rhs, _) = child_tmp(1)?;
                         let mut mentions = Vec::with_capacity(3);
                         push_unique_use(&mut mentions, lhs);
@@ -619,7 +804,7 @@ pub fn select_lowering_plan_to_air(
                             AirInst::mentions(mentions),
                             AirOp::Compare {
                                 op: opcode,
-                                operand_width,
+                                operand_ty,
                                 lhs,
                                 rhs,
                                 dst,
@@ -628,7 +813,7 @@ pub fn select_lowering_plan_to_air(
                     }
                     Opcode::Select => {
                         let dst = b3_to_tmp[&lo.b3_id];
-                        let width = int_width_of(opcode, lo.ty)?;
+                        let ty = AirScalarType::from_b3(opcode, lo.ty)?;
                         let (cond, _) = child_tmp(0)?;
                         let (if_true, _) = child_tmp(1)?;
                         let (if_false, _) = child_tmp(2)?;
@@ -636,11 +821,11 @@ pub fn select_lowering_plan_to_air(
                         push_unique_use(&mut mentions, cond);
                         push_unique_use(&mut mentions, if_true);
                         push_unique_use(&mut mentions, if_false);
-                        mentions.push(Mention::new(dst, width.def_role()));
+                        mentions.push(Mention::new(dst, ty.def_role()));
                         (
                             AirInst::mentions(mentions),
                             AirOp::Select {
-                                width,
+                                ty,
                                 cond,
                                 if_true,
                                 if_false,
@@ -648,12 +833,64 @@ pub fn select_lowering_plan_to_air(
                             },
                         )
                     }
+                    Opcode::Load => {
+                        let dst = b3_to_tmp[&lo.b3_id];
+                        let meta = b3_val
+                            .as_memory()
+                            .ok_or(ValueError::BadPayload { opcode })?;
+                        let dst_ty = AirScalarType::from_b3(opcode, meta.access_type)?;
+                        let (base, _) = child_tmp(0)?;
+                        let addr = AirAddress {
+                            base,
+                            offset: meta.offset,
+                        };
+                        (
+                            AirInst::mentions([
+                                Mention::new(base, Role::Use),
+                                Mention::new(dst, dst_ty.def_role()),
+                            ]),
+                            AirOp::Load { addr, meta, dst },
+                        )
+                    }
+                    Opcode::Store => {
+                        let meta = b3_val
+                            .as_memory()
+                            .ok_or(ValueError::BadPayload { opcode })?;
+                        let (value, _) = child_tmp(0)?;
+                        let (base, _) = child_tmp(1)?;
+                        let addr = AirAddress {
+                            base,
+                            offset: meta.offset,
+                        };
+                        let mut mentions = Vec::with_capacity(2);
+                        push_unique_use(&mut mentions, value);
+                        push_unique_use(&mut mentions, base);
+                        (
+                            AirInst::mentions(mentions),
+                            AirOp::Store { value, addr, meta },
+                        )
+                    }
+                    Opcode::Fence => {
+                        let (read, write) =
+                            b3_val.as_fence().ok_or(ValueError::BadPayload { opcode })?;
+                        (AirInst::pad(), AirOp::Fence { read, write })
+                    }
                     Opcode::Jump => {
                         let target = map_lower_block(lb.successors[0]);
                         (AirInst::pad(), AirOp::Jump { target })
                     }
                     Opcode::Branch => {
-                        let (cond, cond_width) = child_tmp(0)?;
+                        let (cond, cond_st) = child_tmp(0)?;
+                        let cond_width = match cond_st {
+                            AirScalarType::Int32 => AirIntWidth::W32,
+                            AirScalarType::Int64 => AirIntWidth::W64,
+                            _ => {
+                                return Err(ValueError::BadType {
+                                    opcode,
+                                    detail: "Branch condition must be Int32 or Int64",
+                                });
+                            }
+                        };
                         let taken = map_lower_block(lb.successors[0]);
                         let not_taken = map_lower_block(lb.successors[1]);
                         (
@@ -668,11 +905,11 @@ pub fn select_lowering_plan_to_air(
                     }
                     Opcode::Return => {
                         if b3_val.num_children() == 1 {
-                            let (ret_tmp, ret_w) = child_tmp(0)?;
+                            let (ret_tmp, ret_ty) = child_tmp(0)?;
                             (
                                 AirInst::mentions([Mention::new(ret_tmp, Role::Use)]),
                                 AirOp::Return {
-                                    value: Some((ret_tmp, ret_w)),
+                                    value: Some((ret_tmp, ret_ty)),
                                 },
                             )
                         } else {
@@ -724,23 +961,57 @@ pub fn select_lowering_plan_to_air(
         b3_to_tmp,
         phi_to_shadow_tmp,
         precolored_gprs,
-        tmp_widths,
+        precolored_fprs,
+        gp_tmp_widths,
+        fp_tmp_widths,
     })
 }
 
-/// Bounded pure reference evaluator over [`AirSelection`] for differential
-/// cross-checking against [`super::eval::eval_procedure`].
+fn check_memory_range(base: i64, offset: i32, size: usize, mem_len: usize) -> Result<usize, i64> {
+    match base.checked_add(i64::from(offset)) {
+        Some(a) if a >= 0 => {
+            let start = a as usize;
+            if start.checked_add(size).is_some_and(|end| end <= mem_len) {
+                Ok(start)
+            } else {
+                Err(a)
+            }
+        }
+        _ => Err(base.wrapping_add(i64::from(offset))),
+    }
+}
+
+/// Bounded pure reference evaluator over [`AirSelection`] with empty memory.
 pub fn eval_air_selection(
     sel: &AirSelection,
     args: &[i64],
     step_budget: usize,
 ) -> Result<EvalOutcome, ValueError> {
+    eval_air_selection_with_memory(sel, args, &[], step_budget)
+}
+
+/// Bounded pure reference evaluator over [`AirSelection`] with a linear byte
+/// memory buffer for differential cross-checking against
+/// [`super::eval::eval_procedure_with_memory`].
+pub fn eval_air_selection_with_memory(
+    sel: &AirSelection,
+    args: &[i64],
+    initial_memory: &[u8],
+    step_budget: usize,
+) -> Result<EvalOutcome, ValueError> {
+    if initial_memory.len() > MAX_EVAL_MEMORY_BYTES {
+        return Err(ValueError::BudgetExceeded {
+            pass: "eval_memory",
+            limit: MAX_EVAL_MEMORY_BYTES,
+        });
+    }
+    let mut memory = initial_memory.to_vec();
     if sel.blocks.is_empty() {
         return Ok(EvalOutcome {
             termination: EvalTermination::Returned(None),
             patchpoints: Vec::new(),
             fences: Vec::new(),
-            final_memory: Vec::new(),
+            final_memory: memory,
             steps: 0,
         });
     }
@@ -755,6 +1026,7 @@ pub fn eval_air_selection(
         regs.entry(pre_tmp).or_insert(0);
     }
 
+    let mut fences: Vec<(HeapRange, HeapRange)> = Vec::new();
     let mut cur_block: u32 = 0;
     let mut steps = 0usize;
 
@@ -765,8 +1037,8 @@ pub fn eval_air_selection(
                 return Ok(EvalOutcome {
                     termination: EvalTermination::StepBudgetExceeded { steps },
                     patchpoints: Vec::new(),
-                    fences: Vec::new(),
-                    final_memory: Vec::new(),
+                    fences,
+                    final_memory: memory,
                     steps,
                 });
             }
@@ -788,6 +1060,12 @@ pub fn eval_air_selection(
                 AirOp::MoveImm64 { dst, value } => {
                     regs.insert(dst, value as u64);
                 }
+                AirOp::MoveImmF32 { dst, bits } => {
+                    regs.insert(dst, u64::from(bits));
+                }
+                AirOp::MoveImmF64 { dst, bits } => {
+                    regs.insert(dst, bits);
+                }
                 AirOp::CopyReg { src, dst } => {
                     let v = read(src, &regs)?;
                     regs.insert(dst, v);
@@ -795,21 +1073,21 @@ pub fn eval_air_selection(
                 AirOp::LoadFramePointer { dst } => {
                     regs.insert(dst, SYMBOLIC_FRAME_POINTER as u64);
                 }
-                AirOp::Move { width, src, dst }
+                AirOp::Move { ty, src, dst }
                 | AirOp::PhiRead {
-                    width,
+                    ty,
                     shadow: src,
                     dst,
                 }
                 | AirOp::UpsilonMove {
-                    width,
+                    ty,
                     src,
                     shadow: dst,
                 } => {
                     let v = read(src, &regs)?;
-                    let masked = match width {
-                        AirIntWidth::W32 => u64::from(v as u32),
-                        AirIntWidth::W64 => v,
+                    let masked = match ty {
+                        AirScalarType::Int32 | AirScalarType::Float => u64::from(v as u32),
+                        AirScalarType::Int64 | AirScalarType::Double => v,
                     };
                     regs.insert(dst, masked);
                 }
@@ -819,38 +1097,124 @@ pub fn eval_air_selection(
                 }
                 AirOp::Unary {
                     op,
-                    dst_width,
+                    src_ty,
+                    dst_ty,
                     src,
                     dst,
-                    ..
                 } => {
                     let a = read(src, &regs)?;
-                    let res: u64 = match (op, dst_width) {
-                        (Opcode::Neg, AirIntWidth::W32) => {
+                    let res: u64 = match (op, src_ty, dst_ty) {
+                        (Opcode::Neg, AirScalarType::Int32, AirScalarType::Int32) => {
                             u64::from((a as i32).wrapping_neg() as u32)
                         }
-                        (Opcode::Neg, AirIntWidth::W64) => (a as i64).wrapping_neg() as u64,
-                        (Opcode::Clz, AirIntWidth::W32) => {
+                        (Opcode::Neg, AirScalarType::Int64, AirScalarType::Int64) => {
+                            (a as i64).wrapping_neg() as u64
+                        }
+                        (Opcode::Neg, AirScalarType::Float, AirScalarType::Float) => {
+                            u64::from((-f32::from_bits(a as u32)).to_bits())
+                        }
+                        (Opcode::Neg, AirScalarType::Double, AirScalarType::Double) => {
+                            (-f64::from_bits(a)).to_bits()
+                        }
+                        (Opcode::Abs, AirScalarType::Float, AirScalarType::Float) => {
+                            u64::from(f32::from_bits(a as u32).abs().to_bits())
+                        }
+                        (Opcode::Abs, AirScalarType::Double, AirScalarType::Double) => {
+                            f64::from_bits(a).abs().to_bits()
+                        }
+                        (Opcode::Sqrt, AirScalarType::Float, AirScalarType::Float) => {
+                            u64::from(f32::from_bits(a as u32).sqrt().to_bits())
+                        }
+                        (Opcode::Sqrt, AirScalarType::Double, AirScalarType::Double) => {
+                            f64::from_bits(a).sqrt().to_bits()
+                        }
+                        (Opcode::Ceil, AirScalarType::Float, AirScalarType::Float) => {
+                            u64::from(f32::from_bits(a as u32).ceil().to_bits())
+                        }
+                        (Opcode::Ceil, AirScalarType::Double, AirScalarType::Double) => {
+                            f64::from_bits(a).ceil().to_bits()
+                        }
+                        (Opcode::Floor, AirScalarType::Float, AirScalarType::Float) => {
+                            u64::from(f32::from_bits(a as u32).floor().to_bits())
+                        }
+                        (Opcode::Floor, AirScalarType::Double, AirScalarType::Double) => {
+                            f64::from_bits(a).floor().to_bits()
+                        }
+                        (Opcode::FTrunc, AirScalarType::Float, AirScalarType::Float) => {
+                            u64::from(f32::from_bits(a as u32).trunc().to_bits())
+                        }
+                        (Opcode::FTrunc, AirScalarType::Double, AirScalarType::Double) => {
+                            f64::from_bits(a).trunc().to_bits()
+                        }
+                        (Opcode::PurifyNaN, AirScalarType::Float, AirScalarType::Float) => {
+                            u64::from(purify_nan_f32(f32::from_bits(a as u32)).to_bits())
+                        }
+                        (Opcode::PurifyNaN, AirScalarType::Double, AirScalarType::Double) => {
+                            purify_nan(f64::from_bits(a)).to_bits()
+                        }
+                        (Opcode::FloatToDouble, AirScalarType::Float, AirScalarType::Double) => {
+                            f64::from(f32::from_bits(a as u32)).to_bits()
+                        }
+                        (Opcode::DoubleToFloat, AirScalarType::Double, AirScalarType::Float) => {
+                            u64::from((f64::from_bits(a) as f32).to_bits())
+                        }
+                        (Opcode::IToD, AirScalarType::Int32, AirScalarType::Double) => {
+                            f64::from(a as i32).to_bits()
+                        }
+                        (Opcode::IToD, AirScalarType::Int64, AirScalarType::Double) => {
+                            (a as i64 as f64).to_bits()
+                        }
+                        (Opcode::IToF, AirScalarType::Int32, AirScalarType::Float) => {
+                            u64::from((a as i32 as f32).to_bits())
+                        }
+                        (Opcode::IToF, AirScalarType::Int64, AirScalarType::Float) => {
+                            u64::from((a as i64 as f32).to_bits())
+                        }
+                        (Opcode::BitwiseCast, AirScalarType::Int32, AirScalarType::Float)
+                        | (Opcode::BitwiseCast, AirScalarType::Float, AirScalarType::Int32) => {
+                            u64::from(a as u32)
+                        }
+                        (Opcode::BitwiseCast, AirScalarType::Int64, AirScalarType::Double)
+                        | (Opcode::BitwiseCast, AirScalarType::Double, AirScalarType::Int64) => a,
+                        (Opcode::Clz, AirScalarType::Int32, AirScalarType::Int32) => {
                             u64::from(count_leading_zeros_i32(a as i32) as u32)
                         }
-                        (Opcode::Clz, AirIntWidth::W64) => count_leading_zeros_i64(a as i64) as u64,
-                        (Opcode::Ctz, AirIntWidth::W32) => {
+                        (Opcode::Clz, AirScalarType::Int64, AirScalarType::Int64) => {
+                            count_leading_zeros_i64(a as i64) as u64
+                        }
+                        (Opcode::Ctz, AirScalarType::Int32, AirScalarType::Int32) => {
                             u64::from(count_trailing_zeros_i32(a as i32) as u32)
                         }
-                        (Opcode::Ctz, AirIntWidth::W64) => {
+                        (Opcode::Ctz, AirScalarType::Int64, AirScalarType::Int64) => {
                             count_trailing_zeros_i64(a as i64) as u64
                         }
-                        (Opcode::Popcount, AirIntWidth::W32) => {
+                        (Opcode::Popcount, AirScalarType::Int32, AirScalarType::Int32) => {
                             u64::from(popcount_i32(a as i32) as u32)
                         }
-                        (Opcode::Popcount, AirIntWidth::W64) => popcount_i64(a as i64) as u64,
-                        (Opcode::SExt8, AirIntWidth::W32) => u64::from((a as i8 as i32) as u32),
-                        (Opcode::SExt16, AirIntWidth::W32) => u64::from((a as i16 as i32) as u32),
-                        (Opcode::SExt8To64, AirIntWidth::W64) => (a as i8 as i64) as u64,
-                        (Opcode::SExt16To64, AirIntWidth::W64) => (a as i16 as i64) as u64,
-                        (Opcode::SExt32, AirIntWidth::W64) => i64::from(a as i32) as u64,
-                        (Opcode::ZExt32, AirIntWidth::W64) => u64::from(a as u32),
-                        (Opcode::Trunc, AirIntWidth::W32) => u64::from(a as u32),
+                        (Opcode::Popcount, AirScalarType::Int64, AirScalarType::Int64) => {
+                            popcount_i64(a as i64) as u64
+                        }
+                        (Opcode::SExt8, AirScalarType::Int32, AirScalarType::Int32) => {
+                            u64::from((a as i8 as i32) as u32)
+                        }
+                        (Opcode::SExt16, AirScalarType::Int32, AirScalarType::Int32) => {
+                            u64::from((a as i16 as i32) as u32)
+                        }
+                        (Opcode::SExt8To64, AirScalarType::Int32, AirScalarType::Int64) => {
+                            (a as i8 as i64) as u64
+                        }
+                        (Opcode::SExt16To64, AirScalarType::Int32, AirScalarType::Int64) => {
+                            (a as i16 as i64) as u64
+                        }
+                        (Opcode::SExt32, AirScalarType::Int32, AirScalarType::Int64) => {
+                            i64::from(a as i32) as u64
+                        }
+                        (Opcode::ZExt32, AirScalarType::Int32, AirScalarType::Int64) => {
+                            u64::from(a as u32)
+                        }
+                        (Opcode::Trunc, AirScalarType::Int64, AirScalarType::Int32) => {
+                            u64::from(a as u32)
+                        }
                         _ => {
                             return Err(ValueError::UnsupportedOpcode {
                                 opcode: op,
@@ -863,15 +1227,15 @@ pub fn eval_air_selection(
                 AirOp::Binary {
                     op,
                     chill,
-                    width,
+                    ty,
                     lhs,
                     rhs,
                     dst,
                 } => {
                     let lv = read(lhs, &regs)?;
                     let rv = read(rhs, &regs)?;
-                    let res: u64 = match width {
-                        AirIntWidth::W32 => {
+                    let res: u64 = match ty {
+                        AirScalarType::Int32 => {
                             let a = lv as i32;
                             let b = rv as i32;
                             let r: i32 = match op {
@@ -892,8 +1256,8 @@ pub fn eval_air_selection(
                                                 kind: TrapKind::IntDivByZero,
                                             },
                                             patchpoints: Vec::new(),
-                                            fences: Vec::new(),
-                                            final_memory: Vec::new(),
+                                            fences,
+                                            final_memory: memory,
                                             steps,
                                         });
                                     } else if a == i32::MIN && b == -1 {
@@ -903,8 +1267,8 @@ pub fn eval_air_selection(
                                                 kind: TrapKind::IntDivOverflow,
                                             },
                                             patchpoints: Vec::new(),
-                                            fences: Vec::new(),
-                                            final_memory: Vec::new(),
+                                            fences,
+                                            final_memory: memory,
                                             steps,
                                         });
                                     } else {
@@ -921,8 +1285,8 @@ pub fn eval_air_selection(
                                                 kind: TrapKind::IntDivByZero,
                                             },
                                             patchpoints: Vec::new(),
-                                            fences: Vec::new(),
-                                            final_memory: Vec::new(),
+                                            fences,
+                                            final_memory: memory,
                                             steps,
                                         });
                                     } else if a == i32::MIN && b == -1 {
@@ -932,8 +1296,8 @@ pub fn eval_air_selection(
                                                 kind: TrapKind::IntDivOverflow,
                                             },
                                             patchpoints: Vec::new(),
-                                            fences: Vec::new(),
-                                            final_memory: Vec::new(),
+                                            fences,
+                                            final_memory: memory,
                                             steps,
                                         });
                                     } else {
@@ -948,8 +1312,8 @@ pub fn eval_air_selection(
                                                 kind: TrapKind::IntDivByZero,
                                             },
                                             patchpoints: Vec::new(),
-                                            fences: Vec::new(),
-                                            final_memory: Vec::new(),
+                                            fences,
+                                            final_memory: memory,
                                             steps,
                                         });
                                     }
@@ -963,8 +1327,8 @@ pub fn eval_air_selection(
                                                 kind: TrapKind::IntDivByZero,
                                             },
                                             patchpoints: Vec::new(),
-                                            fences: Vec::new(),
-                                            final_memory: Vec::new(),
+                                            fences,
+                                            final_memory: memory,
                                             steps,
                                         });
                                     }
@@ -981,13 +1345,13 @@ pub fn eval_air_selection(
                                 _ => {
                                     return Err(ValueError::UnsupportedOpcode {
                                         opcode: op,
-                                        detail: "unsupported binary op in Air evaluator",
+                                        detail: "unsupported Int32 binary op in Air evaluator",
                                     });
                                 }
                             };
                             u64::from(r as u32)
                         }
-                        AirIntWidth::W64 => {
+                        AirScalarType::Int64 => {
                             let a = lv as i64;
                             let b = rv as i64;
                             let r: i64 = match op {
@@ -1008,8 +1372,8 @@ pub fn eval_air_selection(
                                                 kind: TrapKind::IntDivByZero,
                                             },
                                             patchpoints: Vec::new(),
-                                            fences: Vec::new(),
-                                            final_memory: Vec::new(),
+                                            fences,
+                                            final_memory: memory,
                                             steps,
                                         });
                                     } else if a == i64::MIN && b == -1 {
@@ -1019,8 +1383,8 @@ pub fn eval_air_selection(
                                                 kind: TrapKind::IntDivOverflow,
                                             },
                                             patchpoints: Vec::new(),
-                                            fences: Vec::new(),
-                                            final_memory: Vec::new(),
+                                            fences,
+                                            final_memory: memory,
                                             steps,
                                         });
                                     } else {
@@ -1037,8 +1401,8 @@ pub fn eval_air_selection(
                                                 kind: TrapKind::IntDivByZero,
                                             },
                                             patchpoints: Vec::new(),
-                                            fences: Vec::new(),
-                                            final_memory: Vec::new(),
+                                            fences,
+                                            final_memory: memory,
                                             steps,
                                         });
                                     } else if a == i64::MIN && b == -1 {
@@ -1048,8 +1412,8 @@ pub fn eval_air_selection(
                                                 kind: TrapKind::IntDivOverflow,
                                             },
                                             patchpoints: Vec::new(),
-                                            fences: Vec::new(),
-                                            final_memory: Vec::new(),
+                                            fences,
+                                            final_memory: memory,
                                             steps,
                                         });
                                     } else {
@@ -1064,8 +1428,8 @@ pub fn eval_air_selection(
                                                 kind: TrapKind::IntDivByZero,
                                             },
                                             patchpoints: Vec::new(),
-                                            fences: Vec::new(),
-                                            final_memory: Vec::new(),
+                                            fences,
+                                            final_memory: memory,
                                             steps,
                                         });
                                     }
@@ -1079,8 +1443,8 @@ pub fn eval_air_selection(
                                                 kind: TrapKind::IntDivByZero,
                                             },
                                             patchpoints: Vec::new(),
-                                            fences: Vec::new(),
-                                            final_memory: Vec::new(),
+                                            fences,
+                                            final_memory: memory,
                                             steps,
                                         });
                                     }
@@ -1097,26 +1461,66 @@ pub fn eval_air_selection(
                                 _ => {
                                     return Err(ValueError::UnsupportedOpcode {
                                         opcode: op,
-                                        detail: "unsupported binary op in Air evaluator",
+                                        detail: "unsupported Int64 binary op in Air evaluator",
                                     });
                                 }
                             };
                             r as u64
+                        }
+                        AirScalarType::Float => {
+                            let a = f32::from_bits(lv as u32);
+                            let b = f32::from_bits(rv as u32);
+                            let r: f32 = match op {
+                                Opcode::Add => a + b,
+                                Opcode::Sub => a - b,
+                                Opcode::Mul => a * b,
+                                Opcode::Div => a / b,
+                                Opcode::Mod => a % b,
+                                Opcode::FMin => f_min(a, b),
+                                Opcode::FMax => f_max(a, b),
+                                _ => {
+                                    return Err(ValueError::UnsupportedOpcode {
+                                        opcode: op,
+                                        detail: "unsupported Float binary op in Air evaluator",
+                                    });
+                                }
+                            };
+                            u64::from(r.to_bits())
+                        }
+                        AirScalarType::Double => {
+                            let a = f64::from_bits(lv);
+                            let b = f64::from_bits(rv);
+                            let r: f64 = match op {
+                                Opcode::Add => a + b,
+                                Opcode::Sub => a - b,
+                                Opcode::Mul => a * b,
+                                Opcode::Div => a / b,
+                                Opcode::Mod => a % b,
+                                Opcode::FMin => f_min(a, b),
+                                Opcode::FMax => f_max(a, b),
+                                _ => {
+                                    return Err(ValueError::UnsupportedOpcode {
+                                        opcode: op,
+                                        detail: "unsupported Double binary op in Air evaluator",
+                                    });
+                                }
+                            };
+                            r.to_bits()
                         }
                     };
                     regs.insert(dst, res);
                 }
                 AirOp::Compare {
                     op,
-                    operand_width,
+                    operand_ty,
                     lhs,
                     rhs,
                     dst,
                 } => {
                     let lv = read(lhs, &regs)?;
                     let rv = read(rhs, &regs)?;
-                    let flag = match operand_width {
-                        AirIntWidth::W32 => {
+                    let flag = match operand_ty {
+                        AirScalarType::Int32 => {
                             let (a, b) = (lv as i32, rv as i32);
                             let (ua, ub) = (lv as u32, rv as u32);
                             match op {
@@ -1133,7 +1537,7 @@ pub fn eval_air_selection(
                                 _ => false,
                             }
                         }
-                        AirIntWidth::W64 => {
+                        AirScalarType::Int64 => {
                             let (a, b) = (lv as i64, rv as i64);
                             let (ua, ub) = (lv, rv);
                             match op {
@@ -1150,11 +1554,27 @@ pub fn eval_air_selection(
                                 _ => false,
                             }
                         }
+                        AirScalarType::Float => {
+                            let a = f32::from_bits(lv as u32);
+                            let b = f32::from_bits(rv as u32);
+                            match op {
+                                Opcode::EqualOrUnordered => a == b || a.is_nan() || b.is_nan(),
+                                _ => false,
+                            }
+                        }
+                        AirScalarType::Double => {
+                            let a = f64::from_bits(lv);
+                            let b = f64::from_bits(rv);
+                            match op {
+                                Opcode::EqualOrUnordered => a == b || a.is_nan() || b.is_nan(),
+                                _ => false,
+                            }
+                        }
                     };
                     regs.insert(dst, u64::from(u32::from(flag)));
                 }
                 AirOp::Select {
-                    width,
+                    ty,
                     cond,
                     if_true,
                     if_false,
@@ -1166,11 +1586,79 @@ pub fn eval_air_selection(
                     } else {
                         read(if_false, &regs)?
                     };
-                    let masked = match width {
-                        AirIntWidth::W32 => u64::from(chosen as u32),
-                        AirIntWidth::W64 => chosen,
+                    let masked = match ty {
+                        AirScalarType::Int32 | AirScalarType::Float => u64::from(chosen as u32),
+                        AirScalarType::Int64 | AirScalarType::Double => chosen,
                     };
                     regs.insert(dst, masked);
+                }
+                AirOp::Load { addr, meta, dst } => {
+                    let base = read(addr.base, &regs)? as i64;
+                    let size = meta.access_byte_size();
+                    let start = match check_memory_range(base, addr.offset, size, memory.len()) {
+                        Ok(s) => s,
+                        Err(address) => {
+                            return Ok(EvalOutcome {
+                                termination: EvalTermination::Trapped {
+                                    value: b3_val,
+                                    kind: TrapKind::MemoryOutOfBounds { address, size },
+                                },
+                                patchpoints: Vec::new(),
+                                fences,
+                                final_memory: memory,
+                                steps,
+                            });
+                        }
+                    };
+                    if meta.has_fence() {
+                        fences.push((meta.range, meta.fence_range));
+                    }
+                    let slice = &memory[start..start + size];
+                    let raw = match meta.access_type {
+                        Type::Int32 | Type::Float => {
+                            u64::from(u32::from_le_bytes(slice.try_into().expect("4 bytes")))
+                        }
+                        Type::Int64 | Type::Double => {
+                            u64::from_le_bytes(slice.try_into().expect("8 bytes"))
+                        }
+                        Type::Void | Type::Tuple(_) => unreachable!("validated scalar Load"),
+                    };
+                    regs.insert(dst, raw);
+                }
+                AirOp::Store { value, addr, meta } => {
+                    let base = read(addr.base, &regs)? as i64;
+                    let v = read(value, &regs)?;
+                    let size = meta.access_byte_size();
+                    let start = match check_memory_range(base, addr.offset, size, memory.len()) {
+                        Ok(s) => s,
+                        Err(address) => {
+                            return Ok(EvalOutcome {
+                                termination: EvalTermination::Trapped {
+                                    value: b3_val,
+                                    kind: TrapKind::MemoryOutOfBounds { address, size },
+                                },
+                                patchpoints: Vec::new(),
+                                fences,
+                                final_memory: memory,
+                                steps,
+                            });
+                        }
+                    };
+                    if meta.has_fence() {
+                        fences.push((meta.fence_range, meta.range));
+                    }
+                    match meta.access_type {
+                        Type::Int32 | Type::Float => {
+                            memory[start..start + 4].copy_from_slice(&(v as u32).to_le_bytes());
+                        }
+                        Type::Int64 | Type::Double => {
+                            memory[start..start + 8].copy_from_slice(&v.to_le_bytes());
+                        }
+                        Type::Void | Type::Tuple(_) => unreachable!("validated scalar Store"),
+                    }
+                }
+                AirOp::Fence { read, write } => {
+                    fences.push((read, write));
                 }
                 AirOp::Jump { target } => {
                     cur_block = target;
@@ -1192,15 +1680,25 @@ pub fn eval_air_selection(
                 }
                 AirOp::Return { value } => {
                     let ret = match value {
-                        Some((t, AirIntWidth::W32)) => Some(EvalValue::I32(read(t, &regs)? as i32)),
-                        Some((t, AirIntWidth::W64)) => Some(EvalValue::I64(read(t, &regs)? as i64)),
+                        Some((t, AirScalarType::Int32)) => {
+                            Some(EvalValue::I32(read(t, &regs)? as i32))
+                        }
+                        Some((t, AirScalarType::Int64)) => {
+                            Some(EvalValue::I64(read(t, &regs)? as i64))
+                        }
+                        Some((t, AirScalarType::Float)) => {
+                            Some(EvalValue::F32(f32::from_bits(read(t, &regs)? as u32)))
+                        }
+                        Some((t, AirScalarType::Double)) => {
+                            Some(EvalValue::F64(f64::from_bits(read(t, &regs)?)))
+                        }
                         None => None,
                     };
                     return Ok(EvalOutcome {
                         termination: EvalTermination::Returned(ret),
                         patchpoints: Vec::new(),
-                        fences: Vec::new(),
-                        final_memory: Vec::new(),
+                        fences,
+                        final_memory: memory,
                         steps,
                     });
                 }
@@ -1210,8 +1708,8 @@ pub fn eval_air_selection(
                             block: block.b3_block,
                         },
                         patchpoints: Vec::new(),
-                        fences: Vec::new(),
-                        final_memory: Vec::new(),
+                        fences,
+                        final_memory: memory,
                         steps,
                     });
                 }

@@ -5,10 +5,9 @@
 
 use jsc_rs::air::{self, Options as AirOptions};
 use jsc_rs::b3::{
-    EvalOutcome, EvalTermination, EvalValue, HeapRange, LoweringPlan, MemoryMeta, Opcode, Origin,
-    PatchpointMeta, PipelineConfig, Procedure, Reg, Type, ValueError, WorkBudget,
-    eval_air_selection, eval_procedure, lower_switches_to_branches, optimize_procedure,
-    select_b3_to_air,
+    EvalOutcome, EvalTermination, EvalValue, LoweringPlan, Opcode, Origin, PatchpointMeta,
+    PipelineConfig, Procedure, Reg, Type, ValueError, WorkBudget, eval_air_selection,
+    eval_procedure, lower_switches_to_branches, optimize_procedure, select_b3_to_air,
 };
 
 #[test]
@@ -280,22 +279,7 @@ fn b3_to_air_handles_duplicate_branch_targets_and_chilled_division_matrix() {
 
 #[test]
 fn b3_to_air_explicitly_rejects_unsupported_opcodes_types_and_budget_exhaustion() {
-    // 1. Float opcode rejected explicitly.
-    let mut p_flt = Procedure::new();
-    let b = p_flt.append_block();
-    let f = p_flt.add_const_double(Origin::NONE, 1.5);
-    let r = p_flt.add_return(Origin::NONE, Some(f)).unwrap();
-    p_flt.append_to_block(b, f).unwrap();
-    p_flt.append_to_block(b, r).unwrap();
-    assert!(matches!(
-        select_b3_to_air(&mut p_flt, WorkBudget::DEFAULT),
-        Err(ValueError::UnsupportedOpcode {
-            opcode: Opcode::ConstDouble,
-            ..
-        })
-    ));
-
-    // 2. Unlowered Switch rejected explicitly.
+    // 1. Unlowered Switch rejected explicitly.
     let mut p_sw = Procedure::new();
     let b0 = p_sw.append_block();
     let b1 = p_sw.append_block();
@@ -314,30 +298,28 @@ fn b3_to_air_explicitly_rejects_unsupported_opcodes_types_and_budget_exhaustion(
         })
     ));
 
-    // 3. Memory Load rejected explicitly in pure integer+control selector.
-    let mut p_mem = Procedure::new();
-    let bm = p_mem.append_block();
-    let ptr = p_mem.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
-    let ld = p_mem
-        .add_load(
-            Origin::NONE,
-            ptr,
-            MemoryMeta::load(Type::Int32, 0, HeapRange::TOP),
-        )
-        .unwrap();
-    let rm = p_mem.add_return(Origin::NONE, Some(ld)).unwrap();
-    for v in [ptr, ld, rm] {
-        p_mem.append_to_block(bm, v).unwrap();
-    }
+    // 2. Unlowered EntrySwitch rejected explicitly.
+    let mut p_esw = Procedure::new();
+    p_esw.set_num_entrypoints(2).unwrap();
+    let eb0 = p_esw.append_block();
+    let eb1 = p_esw.append_block();
+    let eb2 = p_esw.append_block();
+    let esw = p_esw.add_entry_switch(Origin::NONE);
+    p_esw.append_to_block(eb0, esw).unwrap();
+    p_esw.set_entry_switch(eb0, &[eb1, eb2]).unwrap();
+    let er1 = p_esw.add_return(Origin::NONE, None).unwrap();
+    let er2 = p_esw.add_return(Origin::NONE, None).unwrap();
+    p_esw.append_to_block(eb1, er1).unwrap();
+    p_esw.append_to_block(eb2, er2).unwrap();
     assert!(matches!(
-        select_b3_to_air(&mut p_mem, WorkBudget::DEFAULT),
+        select_b3_to_air(&mut p_esw, WorkBudget::DEFAULT),
         Err(ValueError::UnsupportedOpcode {
-            opcode: Opcode::Load,
+            opcode: Opcode::EntrySwitch,
             ..
         })
     ));
 
-    // 4. Patchpoint rejected explicitly.
+    // 3. Patchpoint rejected explicitly at this stage.
     let mut p_pp = Procedure::new();
     let bp = p_pp.append_block();
     let pp = p_pp
@@ -354,7 +336,7 @@ fn b3_to_air_explicitly_rejects_unsupported_opcodes_types_and_budget_exhaustion(
         })
     ));
 
-    // 5. Tuple rejected explicitly.
+    // 4. Tuple rejected explicitly at this stage.
     let mut p_tup = Procedure::new();
     let tt = p_tup.add_tuple(vec![Type::Int32, Type::Int32]).unwrap();
     let bt_blk = p_tup.append_block();
@@ -370,7 +352,7 @@ fn b3_to_air_explicitly_rejects_unsupported_opcodes_types_and_budget_exhaustion(
         })
     ));
 
-    // 6. WorkBudget exhaustion & staleness check.
+    // 5. WorkBudget exhaustion & staleness check.
     let mut p_ok = Procedure::new();
     let bok = p_ok.append_block();
     let c1 = p_ok.add_const32(Origin::NONE, 1);
