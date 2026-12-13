@@ -155,6 +155,72 @@ impl R {
         Ok(R::Object(result))
     }
 
+    /// `with` of a plain array and a number index inside it, which nothing can observe, or
+    /// `undefined` when the call needs the whole algorithm. `self` is the receiver.
+    pub(crate) fn array_with_fast(&self, index: &R, value: &R) -> Result<R, Error> {
+        let none = R::Scalar(Word::UNDEFINED);
+        let R::Object(array) = self else {
+            return Ok(none);
+        };
+        if index.as_scalar().and_then(Word::as_number).is_none() {
+            return Ok(none);
+        }
+        if array.is_proxy() || !array.is_array()? || !array.plain_search(None)? {
+            return Ok(none);
+        }
+        let length = f64::from(array.array_length()?);
+        let relative = to_integer(index);
+        if relative >= length || relative < -length {
+            return Ok(none);
+        }
+        if length > f64::from(MAX_COPY_ELEMENTS) {
+            return Ok(none);
+        }
+        self.array_with(&[index.clone(), value.clone()])
+    }
+
+    /// `toSpliced` of a plain array whose start and count are numbers or left out, which nothing
+    /// can observe, or `undefined` when the call needs the whole algorithm. `rest` holds the
+    /// arguments.
+    pub(crate) fn array_to_spliced_fast(&self, rest: &R) -> Result<R, Error> {
+        let none = R::Scalar(Word::UNDEFINED);
+        let (R::Object(array), R::Object(rest)) = (self, rest) else {
+            return Ok(none);
+        };
+        if array.is_proxy() || !array.is_array()? || !array.plain_search(None)? {
+            return Ok(none);
+        }
+        let passed = rest.array_length()?;
+        let mut args = Vec::new();
+        for index in 0..passed {
+            let value = rest.array_get(index)?;
+            if index < 2
+                && !value
+                    .as_scalar()
+                    .is_some_and(|word| word.is_number() || word.is_undefined())
+            {
+                return Ok(none);
+            }
+            args.push(value);
+        }
+        let length = array.array_length()?;
+        if u64::from(length) + u64::from(passed) > u64::from(MAX_COPY_ELEMENTS) {
+            return Ok(none);
+        }
+        self.array_to_spliced(&args)
+    }
+
+    /// `toSpliced` of a plain array whose start and count the frame has converted, with the items
+    /// in the array `rest` after its first two elements.
+    pub(crate) fn array_to_spliced_plan(&self, start: &R, count: &R, rest: &R) -> Result<R, Error> {
+        let rest = rest.object()?;
+        let mut args = vec![start.clone(), count.clone()];
+        for index in 2..rest.array_length()? {
+            args.push(rest.array_get(index)?);
+        }
+        self.array_to_spliced(&args)
+    }
+
     /// `Array.prototype.toSorted` with the default UTF-16 comparison.
     pub(crate) fn array_to_sorted(&self, args: &[R]) -> Result<R, Error> {
         let array = self.object()?;

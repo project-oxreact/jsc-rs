@@ -39,6 +39,7 @@ pub(super) enum Step {
     FillReceiver,
     DeleteCount,
     Count,
+    WithIndex,
 }
 
 impl Step {
@@ -323,6 +324,20 @@ impl Step {
                         n.min(length)
                     }
                 }
+            }
+            // `with`: the index to replace, or the `RangeError` of an index outside the array.
+            Self::WithIndex => {
+                let length = args[1].try_to_number()?;
+                let relative = builtins::to_integer_or_infinity(first.try_to_number()?);
+                let actual = if relative >= 0.0 {
+                    relative
+                } else {
+                    length + relative
+                };
+                if actual >= length || actual < 0.0 {
+                    return Err(runtime.throw_range_error("Array index out of range", site));
+                }
+                actual
             }
             Self::Count => {
                 let count = (args[1].try_to_number()? - first.try_to_number()?).max(0.0);

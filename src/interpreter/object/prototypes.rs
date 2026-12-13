@@ -79,6 +79,8 @@ pub(super) struct Prototypes {
     array_index_of: Value,
     array_last_index_of: Value,
     array_includes: Value,
+    array_with: Value,
+    array_to_spliced: Value,
     array_sort: Value,
     array_to_sorted: Value,
     array_reverse: Value,
@@ -783,6 +785,26 @@ impl Realm {
             &"includes".into(),
             &Descriptor::data(Some(includes), Some(true), Some(false), Some(true)),
         )?;
+        let with_ = self.dynamic_intrinsic(
+            function_prototype,
+            "with",
+            HostConstructor::Builtin(BuiltinFrame::Array(ArrayBuiltin::With)),
+        )?;
+        space.define_own_property(
+            array,
+            &"with".into(),
+            &Descriptor::data(Some(with_), Some(true), Some(false), Some(true)),
+        )?;
+        let to_spliced = self.dynamic_intrinsic(
+            function_prototype,
+            "toSpliced",
+            HostConstructor::Builtin(BuiltinFrame::Array(ArrayBuiltin::ToSpliced)),
+        )?;
+        space.define_own_property(
+            array,
+            &"toSpliced".into(),
+            &Descriptor::data(Some(to_spliced), Some(true), Some(false), Some(true)),
+        )?;
         // `sort` and `toSorted` are builtins of their own, so that they can be borrowed, called
         // and bound like any function, and found missing once deleted.
         let sort = self.dynamic_intrinsic(
@@ -1443,6 +1465,8 @@ impl Realm {
             array_index_of: indexof,
             array_last_index_of: lastindexof,
             array_includes: includes,
+            array_with: with_,
+            array_to_spliced: to_spliced,
             array_sort: sort,
             array_to_sorted: to_sorted,
             array_reverse: reverse,
@@ -1827,6 +1851,8 @@ impl ObjectRef {
             index_of,
             last_index_of,
             includes,
+            with_,
+            to_spliced,
         ) = {
             let roots = realm.prototypes()?;
             (
@@ -1841,6 +1867,8 @@ impl ObjectRef {
                 roots.array_index_of,
                 roots.array_last_index_of,
                 roots.array_includes,
+                roots.array_with,
+                roots.array_to_spliced,
             )
         };
         let (sort, to_sorted, reverse, to_reversed, fill, copy_within, iteration) = {
@@ -1874,6 +1902,8 @@ impl ObjectRef {
                 ("indexOf", index_of),
                 ("lastIndexOf", last_index_of),
                 ("includes", includes),
+                ("with", with_),
+                ("toSpliced", to_spliced),
                 ("sort", sort),
                 ("toSorted", to_sorted),
                 ("reverse", reverse),

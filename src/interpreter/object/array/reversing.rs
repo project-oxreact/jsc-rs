@@ -27,6 +27,10 @@ impl Runtime<'_> {
             let message = if matches!(copies, R::Scalar(word) if *word == Word::TRUE) {
                 "Array.prototype.toReversed requires that |this| not be null or undefined"
                     .to_string()
+            } else if let R::String(name) = copies {
+                // A method that names itself: `with` and `toSpliced`.
+                let name = String::from_utf16_lossy(name);
+                format!("Array.prototype.{name} requires that |this| not be null or undefined")
             } else {
                 let text = String::from_utf16_lossy(site.text);
                 format!("{receiver} is not an object (evaluating '{text}')")

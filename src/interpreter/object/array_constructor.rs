@@ -20,6 +20,8 @@ pub(crate) enum ArrayBuiltin {
     IndexOf,
     LastIndexOf,
     Includes,
+    With,
+    ToSpliced,
     At,
     Construct,
     From,

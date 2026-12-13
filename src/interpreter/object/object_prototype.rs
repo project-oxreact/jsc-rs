@@ -299,7 +299,7 @@ impl Runtime<'_> {
                 };
             }
         }
-        // `indexOf`, `lastIndexOf` and `includes` are functions of the realm too. Strings and the
+        // `indexOf`, `lastIndexOf`, `includes`, `with` and `toSpliced` are functions of the realm too. Strings and the
         // views and collections that have methods of their own keep their lookups; an array, an
         // ordinary object and a number read the property like any other call, and an absent one
         // is the `TypeError` of the call.
@@ -309,6 +309,8 @@ impl Runtime<'_> {
                 k if k == PropertyKey::from("indexOf")
                     || k == PropertyKey::from("lastIndexOf")
                     || k == PropertyKey::from("includes")
+                    || k == PropertyKey::from("with")
+                    || k == PropertyKey::from("toSpliced")
             )
             && match receiver {
                 R::Object(object) => {

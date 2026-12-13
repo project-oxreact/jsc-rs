@@ -218,6 +218,12 @@ pub(super) enum Host {
     /// concrete function value to receive the variadic call.
     ArrayPushList,
     ArrayUnshiftList,
+    /// `[array, start, count, rest]`: the copy of a plain array that `toSpliced` makes.
+    ArrayToSplicedPlan,
+    /// `[array, index, value]`: `with` of a plain array, or `undefined` when it is not one.
+    ArrayWithFast,
+    /// `[array, rest]`: `toSpliced` of a plain array, or `undefined` when it is not one.
+    ArrayToSplicedFast,
     /// Steps used by the bytecode lowering of `Array.prototype.toLocaleString`.
     ArrayLocaleLength,
     ArrayLocaleDefault,
@@ -920,6 +926,8 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
                         | ArrayMethod::Fill
                         | ArrayMethod::CopyWithin
                         | ArrayMethod::Splice
+                        | ArrayMethod::With
+                        | ArrayMethod::ToSpliced
                 ))
                 || (typed
                     && matches!(
@@ -2131,6 +2139,25 @@ impl Builtin {
                     });
                 }
                 return first.array_push_list(argument(args, 1));
+            }
+            Host::ArrayWithFast => {
+                return first.array_with_fast(argument(args, 1), argument(args, 2));
+            }
+            Host::ArrayToSplicedFast => {
+                return first.array_to_spliced_fast(argument(args, 1));
+            }
+            Host::ArrayToSplicedPlan => {
+                if !first.is_array() {
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    });
+                }
+                return first.array_to_spliced_plan(
+                    argument(args, 1),
+                    argument(args, 2),
+                    argument(args, 3),
+                );
             }
             Host::ArrayUnshiftList => {
                 if !first.is_array() {
