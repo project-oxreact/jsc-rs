@@ -109,12 +109,12 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "symbol-registry.js",
-        Fails("Unsupported { offset: 264, opcode: \"op_call\" }"),
+        Fails("Unsupported { offset: 361, opcode: \"op_call\" }"),
     ),
     ("symbol-seal-and-freeze.js", Passes),
     (
         "symbol-species.js",
-        Fails("Invalid or unsupported binding Array"),
+        Fails("Invalid or unsupported binding Int32Array at UTF-16 offset 38"),
     ),
     (
         "symbol-toprimitive.js",
@@ -123,8 +123,10 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("to-this-symbol.js", Passes),
     // Subclasses and private elements.
     (
+        // Derived arrays construct successfully. The splice, slice and concat
+        // chain still drops the subclass, tripping the script assertion.
         "array-symbol-species-lazy-watchpoints.js",
-        Fails("Unsupported class heritage"),
+        Fails("Exception: Error"),
     ),
     (
         "get-private-name-with-different-symbol.js",

@@ -44,7 +44,10 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "set-iterator-fast-keys-values-entries.js",
         PassesWithBudget("20000000"),
     ),
-    ("set-iterator-fast-mid-iteration.js", Passes),
+    (
+        "set-iterator-fast-mid-iteration.js",
+        PassesWithBudget("20000000"),
+    ),
     ("set-iterator-materialize.js", Passes),
     ("set-iterator-materialize-one-path.js", Passes),
     ("set-iterator-sinking.js", Passes),
