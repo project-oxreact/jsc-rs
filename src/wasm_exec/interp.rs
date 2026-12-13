@@ -27,7 +27,8 @@ enum BulkSource {
     Element(u32),
 }
 
-pub(crate) enum TableAccess {
+pub(crate) enum RefAccess {
+    Global(Option<Value>),
     Bulk {
         source: Option<u32>,
         external: bool,
@@ -61,25 +62,25 @@ pub(crate) enum Raise {
 }
 
 impl Request {
-    fn table(table: u32, access: TableAccess) -> Self {
+    fn access(slot: u32, access: RefAccess) -> Self {
         use crate::wasm_module::{RefType, ValueType};
         let results = match access {
-            TableAccess::Get(_) => vec![ValueType::Ref(RefType::FuncRef)],
-            TableAccess::Grow { .. } => vec![ValueType::I32],
+            RefAccess::Global(None) | RefAccess::Get(_) => vec![ValueType::Ref(RefType::FuncRef)],
+            RefAccess::Grow { .. } => vec![ValueType::I32],
             _ => Vec::new(),
         };
         Self {
-            table: Some(access),
+            access: Some(access),
             raise: None,
             args: vec![],
-            slot: table,
+            slot,
             results,
         }
     }
     fn raise(event: Raise) -> Self {
         Self {
             raise: Some(event),
-            table: None,
+            access: None,
             args: vec![],
             slot: 0,
             results: vec![],
@@ -90,7 +91,7 @@ impl Request {
 /// The call arguments have already been removed and charged against fuel.
 pub(crate) struct Request {
     pub raise: Option<Raise>,
-    pub table: Option<TableAccess>,
+    pub access: Option<RefAccess>,
     pub slot: u32,
     pub args: Vec<Value>,
     pub results: Vec<crate::wasm_module::ValueType>,
@@ -365,7 +366,7 @@ impl State {
         if let Some(slot) = host.vm_slot() {
             return Ok(Some(Request {
                 raise: None,
-                table: None,
+                access: None,
                 slot,
                 args,
                 results: host.results.clone(),
@@ -641,9 +642,9 @@ impl State {
                 )
             }
         };
-        Ok(Some(Request::table(
+        Ok(Some(Request::access(
             destination,
-            TableAccess::Bulk {
+            RefAccess::Bulk {
                 source,
                 external: linked.vm_table(destination),
                 start,
@@ -896,7 +897,7 @@ pub(super) fn drive(
                     state.slide(base, params as usize)?;
                 }
                 host!(
-                    Ok::<_, Stop>(Some(Request::table(table, TableAccess::Call { index, ty }))),
+                    Ok::<_, Stop>(Some(Request::access(table, RefAccess::Call { index, ty }))),
                     tail
                 );
             }
@@ -988,6 +989,13 @@ pub(super) fn drive(
                     .get_mut(base + index as usize)
                     .ok_or(Trap::Inconsistent)? = value;
             }
+            Op::ImportedFunctionGlobal { index, write } => {
+                let value = write.then(|| state.pop_function()).transpose()?;
+                host!(Ok::<_, Stop>(Some(Request::access(
+                    index,
+                    RefAccess::Global(value)
+                ))));
+            }
             Op::GlobalGet(index) => {
                 let value = state
                     .globals
@@ -1022,34 +1030,34 @@ pub(super) fn drive(
             Op::MemoryFill => state.memory_fill()?,
             Op::TableGet(table) if linked.vm_table(table) => {
                 let index = state.pop()? as u32;
-                host!(Ok::<_, Stop>(Some(Request::table(
+                host!(Ok::<_, Stop>(Some(Request::access(
                     table,
-                    TableAccess::Get(index)
+                    RefAccess::Get(index)
                 ))));
             }
             Op::TableSet(table) if linked.vm_table(table) => {
                 let value = state.pop_function()?;
                 let index = state.pop()? as u32;
-                host!(Ok::<_, Stop>(Some(Request::table(
+                host!(Ok::<_, Stop>(Some(Request::access(
                     table,
-                    TableAccess::Set { index, value }
+                    RefAccess::Set { index, value }
                 ))));
             }
             Op::TableGrow(table) if linked.vm_table(table) => {
                 let delta = state.pop()? as u32;
                 let value = state.pop_function()?;
-                host!(Ok::<_, Stop>(Some(Request::table(
+                host!(Ok::<_, Stop>(Some(Request::access(
                     table,
-                    TableAccess::Grow { delta, value }
+                    RefAccess::Grow { delta, value }
                 ))));
             }
             Op::TableFill(table) if linked.vm_table(table) => {
                 let count = state.pop()? as u32;
                 let value = state.pop_function()?;
                 let index = state.pop()? as u32;
-                host!(Ok::<_, Stop>(Some(Request::table(
+                host!(Ok::<_, Stop>(Some(Request::access(
                     table,
-                    TableAccess::Fill {
+                    RefAccess::Fill {
                         index,
                         count,
                         value

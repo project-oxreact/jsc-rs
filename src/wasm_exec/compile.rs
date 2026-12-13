@@ -75,6 +75,10 @@ pub(super) enum Op {
     LocalGet(u32),
     LocalSet(u32),
     LocalTee(u32),
+    ImportedFunctionGlobal {
+        index: u32,
+        write: bool,
+    },
     GlobalGet(u32),
     GlobalSet(u32),
     Load {
@@ -714,13 +718,26 @@ impl Compiler<'_> {
                 let index = self.var_u32()?;
                 self.emit(Op::LocalTee(index), 1, 1)?;
             }
-            0x23 => {
+            0x23 | 0x24 => {
                 let index = self.var_u32()?;
-                self.emit(Op::GlobalGet(index), 0, 1)?;
-            }
-            0x24 => {
-                let index = self.var_u32()?;
-                self.emit(Op::GlobalSet(index), 1, 0)?;
+                let write = op == 0x24;
+                let global = self
+                    .env
+                    .module
+                    .globals
+                    .get(index as usize)
+                    .ok_or_else(|| inconsistent("global index"))?;
+                let access = if global.init.is_none()
+                    && global.ty.mutable
+                    && global.ty.value == ValueType::Ref(crate::wasm_module::RefType::FuncRef)
+                {
+                    Op::ImportedFunctionGlobal { index, write }
+                } else if write {
+                    Op::GlobalSet(index)
+                } else {
+                    Op::GlobalGet(index)
+                };
+                self.emit(access, u32::from(write), u32::from(!write))?;
             }
             0x25 => {
                 let table = self.var_u32()?;

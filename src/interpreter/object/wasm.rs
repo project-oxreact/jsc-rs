@@ -122,7 +122,8 @@
 //!   instance's own (see the `globals` module). Because the cell of a `funcref`
 //!   global means nothing to another instance, an immutable `funcref` import is a
 //!   copy that holds the function (the object it was given, if it is a global
-//!   object, is still the one exported again), and a mutable one is refused. A
+//!   object, is still the one exported again). A mutable import translates
+//!   each access through the original global object. A
 //!   global converts to a primitive as its `valueOf` says, so `g + 1`, `g < 2`,
 //!   `-g`, `Number(g)` and the like read the value, while `String(g)` and
 //!   template literals give `[object WebAssembly.Global]`. While the global's
@@ -203,9 +204,7 @@
 //!   number of distinct values held by tables at once. `grow` of a table by
 //!   `table.grow` inside an instance fails with `-1` past the same room, where
 //!   the engine allows ten million entries.
-//! * Globals: importing a mutable `funcref` global (the cell of a `funcref` global
-//!   is an index of one instance's functions, which another cannot share),
-//!   more than a fixed number of distinct values held by globals
+//! * Globals: more than a fixed number of distinct values held by globals
 //!   and tables at once, and a script getter on a descriptor. A global whose `valueOf`, `toString`, `@@toPrimitive` or tag the
 //!   script replaced, on the object or on a prototype, is refused where a
 //!   conversion would have to run it without a frame (an operator other than
@@ -416,7 +415,8 @@ const EDGE_EXPORTS: usize = 0;
 const EDGE_MEMORY: usize = 1;
 const EDGE_FUNCTIONS: usize = 2;
 const EDGE_TAGS: usize = 3;
-const EDGE_TABLES: usize = 4;
+const EDGE_GLOBALS: usize = 4;
+const EDGE_TABLES: usize = 5;
 
 #[derive(Default)]
 pub(super) struct WasmStore {
@@ -2506,6 +2506,24 @@ impl Runtime<'_> {
         }
         if let Some(memory) = imported_memory {
             realm.hold_at(&instance_cell, memory, EDGE_MEMORY)?;
+        }
+        // A mutable function global belongs to its original index space,
+        // even if the consumer never exports it. Keep its cell as a GC edge.
+        let mut holder = None;
+        for (index, cell) in &offered.globals {
+            let global = cell.wasm_global_data().ok_or(Error::Heap)?;
+            if global.global.is_mutable() && global.global.ty() == ValueType::Ref(RefType::FuncRef)
+            {
+                let globals = match &holder {
+                    Some(holder) => holder,
+                    None => {
+                        let object = realm.new_wasm_cell(None, None)?;
+                        realm.hold_at(&instance_cell, &object, EDGE_GLOBALS)?;
+                        holder.insert(object)
+                    }
+                };
+                realm.hold_at(globals, cell, *index as usize)?;
+            }
         }
         // The tables it imports stay alive with it, as the room they reserved
         // goes when their objects do.

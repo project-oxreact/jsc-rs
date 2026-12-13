@@ -22,7 +22,7 @@ enum Phase {
     Primitive,
 }
 
-enum TableOutcome {
+enum AccessOutcome {
     Call(ObjectRef),
     Resume(Vec<W>),
 }
@@ -215,15 +215,15 @@ impl Invocation {
         Ok(())
     }
 
-    /// Imported function tables can store host handles or indices of a
+    /// Imported function globals and tables can store host handles or indices of a
     /// different instance. Access the live table through its original cell.
-    fn table_access(
+    fn reference_access(
         &self,
         call: &mut Suspension,
-        access: wasm_exec::TableAccess,
+        access: wasm_exec::RefAccess,
         site: Site<'_>,
-    ) -> Result<TableOutcome, Error> {
-        use wasm_exec::TableAccess::*;
+    ) -> Result<AccessOutcome, Error> {
+        use wasm_exec::RefAccess::*;
         let realm = &self.realm;
         let runtime = Runtime::new(realm);
         let imported = |index: u32| {
@@ -234,6 +234,34 @@ impl Invocation {
                 .cloned()
         };
         let (access, cell) = match access {
+            Global(write) => {
+                let holder = realm
+                    .held_at(self.instance.identity(), EDGE_GLOBALS)?
+                    .ok_or(Error::Heap)?;
+                let object = realm
+                    .held_at(holder.object()?.identity(), call.request.slot as usize)?
+                    .ok_or(Error::Heap)?;
+                let cell = object.object()?;
+                let data = cell.wasm_global_data().ok_or(Error::Heap)?;
+                return Ok(AccessOutcome::Resume(if let Some(value) = write {
+                    let encoded = realm
+                        .global_reference(
+                            data.owner.as_ref().map(|owner| (owner, cell)),
+                            RefType::FuncRef,
+                            &self.decode(value)?,
+                        )?
+                        .ok_or(Error::Heap)?;
+                    data.global.set(encoded).map_err(|_| Error::Heap)?;
+                    vec![]
+                } else {
+                    vec![runtime.encode_function(
+                        &realm.global_js(cell, &data)?,
+                        &self.function.instance,
+                        &self.instance,
+                        site,
+                    )?]
+                }));
+            }
             Bulk {
                 source,
                 external,
@@ -251,7 +279,7 @@ impl Invocation {
                     site,
                 )?;
                 call.publish_table(start, &items).map_err(|_| Error::Heap)?;
-                return Ok(TableOutcome::Resume(vec![]));
+                return Ok(AccessOutcome::Resume(vec![]));
             }
             other => (other, imported(call.request.slot)?),
         };
@@ -273,8 +301,8 @@ impl Invocation {
             )
         };
         let bounds = || runtime.wasm_trap(Trap::OutOfBoundsTable, site);
-        Ok(TableOutcome::Resume(match access {
-            Bulk { .. } => return Err(Error::Heap),
+        Ok(AccessOutcome::Resume(match access {
+            Global(_) | Bulk { .. } => return Err(Error::Heap),
             Call { index, ty } => {
                 let value = read(index, Trap::OutOfBoundsCallIndirect)?;
                 let Some(function) = value.object().ok().and_then(ObjectRef::wasm_function) else {
@@ -290,7 +318,7 @@ impl Invocation {
                     call.indirect(&instance, ty, &function.params, &function.results)
                 };
                 checked.map_err(|trap| runtime.wasm_trap(trap, site))?;
-                return Ok(TableOutcome::Call(value.object()?.clone()));
+                return Ok(AccessOutcome::Call(value.object()?.clone()));
             }
             Get(index) => vec![Runtime::new(&self.realm).encode_function(
                 &read(index, Trap::OutOfBoundsTable)?,
@@ -547,14 +575,14 @@ impl Invocation {
                             value,
                         });
                     }
-                    let cell = if let Some(access) = call.request.table.take() {
-                        match self.table_access(&mut call, access, site)? {
-                            TableOutcome::Resume(values) => {
+                    let cell = if let Some(access) = call.request.access.take() {
+                        match self.reference_access(&mut call, access, site)? {
+                            AccessOutcome::Resume(values) => {
                                 self.call = Some(call);
                                 args = values;
                                 continue;
                             }
-                            TableOutcome::Call(cell) => cell,
+                            AccessOutcome::Call(cell) => cell,
                         }
                     } else {
                         realm.wasm_function_cell(

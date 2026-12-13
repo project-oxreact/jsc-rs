@@ -395,7 +395,7 @@ pub use host::{
     Caller, HostError, HostErrorKind, HostFunction, Imports, LinkError, LinkErrorKind, Origin,
 };
 pub use interp::MAX_HOST_DEPTH;
-pub(crate) use interp::{Raise, TableAccess};
+pub(crate) use interp::{Raise, RefAccess};
 pub use shared::{Global, GlobalError, Memory, MemoryError, Table, TableError};
 
 use host::{Linked, Linker};
@@ -825,7 +825,7 @@ fn link_imports(
     let mut memory = None;
     let mut tables = Vec::new();
     for (position, import) in module.imports.iter().enumerate() {
-        linker.select(position, import.module, import.name);
+        let vm_binding = linker.select(position, import.module, import.name);
         let type_index = match import.desc {
             ImportDesc::Tag(_) if linker.vm_tags() => continue,
             ImportDesc::Tag(_) => return Err(unsupported("tag imports require JavaScript")),
@@ -856,7 +856,7 @@ fn link_imports(
                 // functions of the instance that made it, which means
                 // nothing here, and a mutable one would have to change in
                 // step with the instance it was made by.
-                if ty.mutable && ty.value == ValueType::Ref(RefType::FuncRef) {
+                if !vm_binding && ty.mutable && ty.value == ValueType::Ref(RefType::FuncRef) {
                     return Err(unsupported("imported mutable funcref globals"));
                 }
                 if let Some(function) = function {

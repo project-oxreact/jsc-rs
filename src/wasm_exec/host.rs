@@ -555,9 +555,14 @@ pub(super) struct Linker {
 }
 
 impl Linker {
-    pub(super) fn select(&mut self, position: usize, module: &str, name: &str) {
+    /// Restore a JS binding by declaration position. Only these imports
+    /// have a VM cell to translate mutable function references.
+    pub(super) fn select(&mut self, position: usize, module: &str, name: &str) -> bool {
         if let Some(entry) = self.imports.vm_entries.remove(&position) {
             self.imports.entry(module, name, entry);
+            true
+        } else {
+            false
         }
     }
 

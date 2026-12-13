@@ -174,10 +174,6 @@ fn what_a_global_holds_survives_collections_and_cycles() {
 
 /// Programs that run natively and require an unsupported interface here.
 const REFUSED: &[&str] = &[
-    // The cell of a funcref global means nothing to another instance, so a mutable one cannot be
-    // shared.
-    "inst(MUTF, { e: { mf: G('funcref', true) } })",
-    "var a = inst(FNCM).exports; inst(MUTF, { e: { mf: a.g1 } })",
     // A script's own getter on what the constructor or the import reads would have to run.
     "new WebAssembly.Global({ get value() { return 'externref' } })",
     "new WebAssembly.Global({ value: 'externref', get mutable() { return true } }, 1)",
@@ -204,30 +200,52 @@ fn unsupported_paths_fail_explicitly() {
     }
 }
 
-/// A refusal is not a wrong answer: what ran before it keeps its effects, and the program is not
-/// reported as having run.
+const MUTABLE: &str = r#"var SHARE=mod(types([[[],[FNC]],[[FNC],[]],[[],[]],[[],[I32]]]),
+ sec(2,vec([imp('e','mf',[3,FNC,1]),imp('e','cb',[0,2])])),
+ funcs([0,1,0,3,3]),sec(4,vec([[FNC,0,1]])),
+ sec(7,vec([exp('get',0,1),exp('set',0,2),exp('after',0,3),exp('run',0,4),exp('own',0,5)])),
+ sec(10,vec([body([GET,0]),body([32,0,SET,0]),body([16,0,GET,0]),
+ body([65,0,GET,0,TSET,0,65,0,17,3,0]),body([65,13])])));
+function exercise(g){
+ var a=inst(FNCM).exports,b=inst(MUTF,{e:{mf:g}}).exports;
+ var c=inst(SHARE,{e:{mf:g,cb:function(){g.value=a.f1;gc()}}}).exports;
+ print(b.mf===g,b.mfnull(),c.get()===null);
+ c.set(c.own);gc();print(g.value===c.own,c.get()===c.own,c.run());
+ print(c.after()===a.f1,c.run(),b.mfnull());
+ g.value=a.f0;print(c.get()===a.f0,c.run());
+ c.set(null);print(g.value===null,b.mfnull())
+}
+exercise(G('funcref',true));exercise(inst(FNCM).exports.g1);
+var seen=0;
+try{inst(SHARE,{e:{mf:G('funcref',false),get cb(){seen++}}})}catch(e){print(e.name,seen,e.message.split(' (evaluating')[0])}
+var z=G('funcref',true);
+WebAssembly.instantiate(MUTF,{e:{mf:z}}).then(function(r){print(r.instance.exports.mf===z,r.instance.exports.mfnull())});"#;
+const MUTABLE_RESULT: &str = "true 1 true
+true true 13
+true 9 0
+true 7
+true 1
+true 1 true
+true true 13
+true 9 0
+true 7
+true 1
+LinkError 0 imported global e:mf must be a same mutability
+true 1";
+
 #[test]
-fn a_refused_link_changes_nothing() {
-    let source = program(
-        "var m = G('externref', true, { k: 1 });
-         print(m.value.k);
-         inst(MUTF, { e: { mf: G('funcref',true) } });",
-    );
-    let compiled = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
-    let mut out = Vec::new();
-    let result = compiled.execute_value_with_output(100_000_000, |args| {
-        out.push(
-            args.iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" "),
-        );
-    });
-    assert!(
-        matches!(result, Err(Error::Unsupported { .. })),
-        "{result:?}"
-    );
-    assert_eq!(out, ["1"]);
+fn mutable_funcref_globals_share_live_cells() {
+    assert_eq!(lines(&program(MUTABLE)).join("\n"), MUTABLE_RESULT);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_mutable_funcref_globals_share_live_cells() {
+    let (native, library) = live_binaries();
+    let file = program_file(&program(MUTABLE));
+    let output = run_program(&native, Some(&library), &file, &[]);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(output.trim_end(), MUTABLE_RESULT);
 }
 
 // ---------------------------------------------------------------------------------------
