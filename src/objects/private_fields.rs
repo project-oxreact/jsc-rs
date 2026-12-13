@@ -10,6 +10,10 @@ pub(super) struct PrivateFields {
 }
 
 impl PrivateFields {
+    pub(super) fn estimated_size(&self) -> usize {
+        size_of::<Self>() + self.slots.capacity() * size_of::<(Value, Value)>()
+    }
+
     pub(super) fn visit_values(&self, visit: &mut impl FnMut(Value)) {
         for (&name, &value) in &self.slots {
             visit(name);

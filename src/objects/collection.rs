@@ -165,7 +165,7 @@ pub(super) struct Cursor {
     flavor: CollectionKind,
     mode: IterationKind,
     target: Option<Value>,
-    entries: Entries<CollectionKey, Entry>,
+    entries: Option<Entries<CollectionKey, Entry>>,
 }
 
 /// The internal slots of an `Array` iterator: a live cursor over the array's
@@ -243,14 +243,14 @@ impl Collection {
 
     /// An estimate of the table's heap use for the tracing heap's accounting.
     pub(super) fn estimated_size(&self) -> usize {
-        const PER_ENTRY: usize = 128;
-        match self {
-            Self::Registry(r) => r.estimated_size(),
-            Self::WeakRef(_) => 0,
-            Self::Weak(t) => t.entries.capacity() * std::mem::size_of::<(Handle, Value)>(),
-            Self::Table(table) => table.table.size() * PER_ENTRY,
-            Self::Iterator(_) | Self::ArrayIterator(_) => 0,
-        }
+        size_of::<Self>()
+            + match self {
+                Self::Registry(r) => r.estimated_size(),
+                Self::WeakRef(_) => 0,
+                Self::Weak(t) => t.entries.capacity() * std::mem::size_of::<(Handle, Value)>(),
+                Self::Table(table) => table.table.estimated_storage(),
+                Self::Iterator(_) | Self::ArrayIterator(_) => 0,
+            }
     }
 }
 
@@ -420,7 +420,7 @@ impl ObjectSpace {
                 flavor,
                 mode,
                 target: Some(target),
-                entries,
+                entries: Some(entries),
             })));
         })?;
         Ok(cell)
@@ -525,17 +525,22 @@ impl ObjectSpace {
         }
         self.vm
             .write(cell, |object| match object.collection.as_deref_mut() {
-                Some(Collection::Iterator(cursor)) => Some(match cursor.entries.next() {
-                    Some((_, entry)) => IterationStep::Item {
-                        mode: cursor.mode,
-                        key: entry.key,
-                        value: entry.value,
-                    },
-                    None => {
-                        cursor.target = None;
-                        IterationStep::Done
-                    }
-                }),
+                Some(Collection::Iterator(cursor)) => {
+                    Some(match cursor.entries.as_mut().and_then(Iterator::next) {
+                        Some((_, entry)) => IterationStep::Item {
+                            mode: cursor.mode,
+                            key: entry.key,
+                            value: entry.value,
+                        },
+                        None => {
+                            cursor.target = None;
+                            // Do not retain an uncharged table after the target
+                            // is no longer reachable from the cursor.
+                            cursor.entries = None;
+                            IterationStep::Done
+                        }
+                    })
+                }
                 _ => None,
             })?
             .ok_or(ObjError::NotAnObject)

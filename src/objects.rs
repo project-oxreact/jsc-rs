@@ -442,9 +442,28 @@ impl Trace for Object {
     }
 
     fn cost(&self) -> usize {
-        std::mem::size_of::<Self>()
+        // Charge owned slot storage, including spare capacity. Inline
+        // array headers are already in Object. Shared primitive storage,
+        // opaque callbacks and external VM side tables are excluded.
+        size_of::<Self>()
             + self.props.estimated_size()
-            + self.array.as_ref().map_or(0, Elements::estimated_size)
+            + self
+                .array
+                .as_ref()
+                .map_or(0, |a| a.estimated_size() - size_of::<Elements>())
+            + self
+                .function
+                .as_ref()
+                .map_or(0, |f| f.captures.capacity() * size_of::<Value>())
+            + self
+                .private_fields
+                .as_deref()
+                .map_or(0, PrivateFields::estimated_size)
+            + self.proxy.as_ref().map_or(0, |_| size_of::<proxy::State>())
+            + self
+                .promise
+                .as_deref()
+                .map_or(0, promise::Slot::estimated_size)
             + self.collection.as_ref().map_or(0, |c| c.estimated_size())
     }
 }

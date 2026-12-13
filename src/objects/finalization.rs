@@ -17,6 +17,11 @@ struct Group {
 }
 
 impl Group {
+    fn storage(&self) -> usize {
+        self.live.capacity() * size_of::<(Handle, Value)>()
+            + self.ready.capacity() * size_of::<Value>()
+    }
+
     fn prune(&mut self, live: &Liveness<'_>) {
         self.live.retain(|&(target, holdings)| {
             if live.is_live(target) {
@@ -34,6 +39,9 @@ pub(super) struct Registry {
     unkeyed: Group,
     tokens: HashMap<Handle, Group>,
     ready_tokens: Vec<Handle>,
+    // Sum vector capacities incrementally so adding N token groups does
+    // not require N scans. Refresh after pruning merges or drops groups.
+    group_bytes: usize,
     count: usize,
     dead: usize,
 }
@@ -53,7 +61,7 @@ impl Registry {
         std::mem::size_of::<Self>()
             + self.tokens.capacity() * std::mem::size_of::<(Handle, Group)>()
             + self.ready_tokens.capacity() * std::mem::size_of::<Handle>()
-            + self.count * std::mem::size_of::<(Handle, Value)>()
+            + self.group_bytes
     }
 
     pub(super) fn prune(&mut self, live: &Liveness<'_>) {
@@ -74,6 +82,8 @@ impl Registry {
             }
             true
         });
+        self.group_bytes =
+            self.unkeyed.storage() + self.tokens.values().map(Group::storage).sum::<usize>();
     }
 
     fn take(&mut self) -> Option<Value> {
@@ -87,6 +97,7 @@ impl Registry {
                 if group.ready.is_empty() {
                     self.ready_tokens.pop();
                     if group.live.is_empty() {
+                        self.group_bytes -= group.storage();
                         self.tokens.remove(&token);
                     }
                 }
@@ -108,6 +119,7 @@ impl ObjectSpace {
             unkeyed: Group::default(),
             tokens: HashMap::new(),
             ready_tokens: Vec::new(),
+            group_bytes: 0,
             count: 0,
             dead: 0,
         };
@@ -158,7 +170,9 @@ impl ObjectSpace {
                 Some(token) => r.tokens.entry(token).or_default(),
                 None => &mut r.unkeyed,
             };
+            let before = group.storage();
             group.live.push((target, holdings));
+            r.group_bytes += group.storage() - before;
             r.count += 1;
             true
         })
@@ -173,6 +187,7 @@ impl ObjectSpace {
             let Some(group) = r.tokens.remove(&token) else {
                 return false;
             };
+            r.group_bytes -= group.storage();
             r.count -= group.live.len() + group.ready.len();
             r.dead -= group.ready.len();
             true

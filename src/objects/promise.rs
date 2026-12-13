@@ -131,6 +131,15 @@ pub(crate) enum Reaction {
 }
 
 impl Slot {
+    pub(super) fn estimated_size(&self) -> usize {
+        size_of::<Self>()
+            + match self {
+                Slot::AsyncGenerator(g) => g.requests.capacity() * size_of::<Request>(),
+                Slot::Promise(p) => p.reactions.capacity() * size_of::<Reaction>(),
+                Slot::Function(_) => 0,
+            }
+    }
+
     pub(super) fn visit(&self, visit: &mut impl FnMut(Value)) {
         match self {
             Slot::AsyncGenerator(generator) => {

@@ -311,6 +311,16 @@ impl<K: MapKey, V> OrderedHashMap<K, V> {
         Self::default()
     }
 
+    // Charge the table once to its collection owner. Live cursors share
+    // this storage. Hash control bytes and B-tree nodes are estimates.
+    pub(crate) fn estimated_storage(&self) -> usize {
+        let table = self.table.borrow();
+        size_of::<Table<K, V>>()
+            + 2 * size_of::<usize>()
+            + table.index.capacity() * (size_of::<(KeySlot<K>, u64)>() + 1)
+            + table.entries.len() * (size_of::<(u64, K, V)>() + 3 * size_of::<usize>())
+    }
+
     /// Return the number of entries.
     pub fn size(&self) -> usize {
         self.table.borrow().entries.len()

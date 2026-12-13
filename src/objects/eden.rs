@@ -173,3 +173,91 @@ fn weak_holding_is_queued_once_and_survives_until_taken() {
     collect(&space);
     assert!(!alive(&space, holding));
 }
+
+#[test]
+fn storage_growth_is_charged_once_and_shrinkage_preserves_pressure() {
+    let space = ObjectSpace {
+        vm: Vm::with_config(crate::heap::Config {
+            min_bytes_per_cycle: 1,
+            growth_percent: 0,
+        }),
+        ..ObjectSpace::new()
+    };
+    let scope = space.vm().scope().unwrap();
+    let owner = object(&space, &scope, None);
+    let array = space.new_array(None, 0).unwrap();
+    let map = space.new_collection(None, CollectionKind::Map).unwrap();
+    let promise = object(&space, &scope, None);
+    scope.root(array).unwrap();
+    scope.root(map).unwrap();
+    let initial = collect(&space);
+    assert!(space.vm().collect_if_needed().unwrap().is_none());
+    let cost = |cell| space.vm().read(cell, Trace::cost).unwrap();
+    let before = [owner, array, map, promise].map(cost);
+    put(&space, owner, "named", owner);
+    space.put_private_field(owner, array, map, true).unwrap();
+    put(&space, array, "1", owner);
+    put(&space, array, "90000", map);
+    space
+        .collection_set(map, CollectionKey::Undefined, Value::UNDEFINED, owner)
+        .unwrap();
+    space
+        .vm()
+        .write(promise, |object| {
+            let mut state = promise::State::default();
+            state.reactions.push_back(promise::Reaction::Forward(owner));
+            object.promise = Some(Box::new(promise::Slot::Promise(state)));
+        })
+        .unwrap();
+    let after = [owner, array, map, promise].map(cost);
+    for (a, b) in before.into_iter().zip(after) {
+        assert!(a < b);
+    }
+    let grown = eden(&space);
+    assert_eq!(grown.live_bytes, after.into_iter().sum::<usize>());
+    assert_eq!(grown.allocated_bytes, grown.live_bytes - initial.live_bytes);
+    assert_eq!(eden(&space).allocated_bytes, 0);
+    space
+        .define_own_property(
+            array,
+            &key("length"),
+            &Descriptor::data(Some(Value::int32(0)), None, None, None),
+        )
+        .unwrap();
+    space.collection_clear(map).unwrap();
+    let smaller = eden(&space);
+    assert!(smaller.released_bytes > 0);
+    assert_eq!(
+        smaller.live_bytes + smaller.released_bytes,
+        grown.live_bytes
+    );
+    assert!(space.vm().collect_if_needed().unwrap().is_some());
+    assert!(space.vm().collect_if_needed().unwrap().is_none());
+}
+
+#[test]
+fn registry_pruning_accounts_for_ready_storage() {
+    let space = ObjectSpace::new();
+    let scope = space.vm().scope().unwrap();
+    let proto = object(&space, &scope, None);
+    let reg = space.new_registry(proto, proto).unwrap();
+    scope.root(reg).unwrap();
+    let start = collect(&space);
+    let token = object(&space, &scope, None);
+    let target = space.new_object(None).unwrap();
+    space
+        .register_finalizer(reg, target.handle().unwrap(), proto, token.handle())
+        .unwrap();
+    let ready = eden(&space);
+    assert_eq!(
+        ready.live_bytes + ready.freed_bytes + ready.released_bytes,
+        start.live_bytes + ready.allocated_bytes
+    );
+    assert_eq!(space.take_finalizer(reg).unwrap(), Some((proto, proto)));
+    let drained = eden(&space);
+    assert!(drained.released_bytes > 0);
+    assert_eq!(
+        drained.live_bytes + drained.released_bytes,
+        ready.live_bytes
+    );
+}
