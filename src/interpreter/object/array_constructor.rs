@@ -13,6 +13,7 @@ pub(crate) enum ArrayBuiltin {
     Slice,
     Splice,
     Concat,
+    Push,
     At,
     Construct,
     From,
@@ -187,6 +188,42 @@ impl Runtime<'_> {
             self.realm.collection_functions.borrow().get(&getter),
             Some((_, CollectionFunction::Identity))
         ) && source.plain_search(None)?)
+    }
+
+    /// Whether a call of `push` (or `pop`) on this array may skip the function of the property:
+    /// the property that the call finds is the original function of a realm and the array is
+    /// one that the host method handles exactly. Anything else, a replacement, an alias in
+    /// another place, a proxy, a frozen array, a subclass with an indexed prototype, is called
+    /// as the function value that it is.
+    pub(crate) fn array_push_pop_uses_function(
+        &self,
+        array: &ObjectRef,
+        push: bool,
+    ) -> Result<bool, Error> {
+        let key = PropertyKey::from(if push { "push" } else { "pop" });
+        let space = &self.realm.space;
+        let mut cursor = Some(array.identity());
+        while let Some(step) = cursor {
+            if let Some(property) = space
+                .get_own_property(step, &key)
+                .map_err(|_| Error::Property)?
+            {
+                let original = match property.value() {
+                    Some(value) => matches!(
+                        self.realm.load(*value)?,
+                        R::Object(function) if matches!(
+                            function.host_constructor(),
+                            Some(HostConstructor::Builtin(BuiltinFrame::Array(builtin)))
+                                if builtin == ArrayBuiltin::Push
+                        )
+                    ),
+                    None => false,
+                };
+                return Ok(!(original && array.plain_push_pop(push)?));
+            }
+            cursor = space.get_prototype_of(step).map_err(|_| Error::Property)?;
+        }
+        Ok(true)
     }
 
     pub(crate) fn array_species_is_default(

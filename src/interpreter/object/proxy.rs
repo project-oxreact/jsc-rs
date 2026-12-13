@@ -110,7 +110,7 @@ impl ObjectRef {
             .is_ok_and(|s| s.is_some())
     }
 
-    fn ordinary_for_proxy(&self) -> bool {
+    pub(super) fn ordinary_for_proxy(&self) -> bool {
         !self.is_proxy()
             && !self.is_callback()
             && !self.has_array_storage()

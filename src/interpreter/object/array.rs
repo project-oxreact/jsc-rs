@@ -347,6 +347,73 @@ impl ObjectRef {
             .unwrap_or_default())
     }
 
+    /// Whether storing at an index at or beyond the length of this array, or reading and
+    /// deleting its last element, can run no script and meets no other exotic behaviour: the
+    /// prototypes are ordinary objects without an indexed property, the array is extensible
+    /// and its length can change. The host `push` and `pop` are exact for such an array.
+    pub(crate) fn plain_push_pop(&self, push: bool) -> Result<bool, Error> {
+        let realm = &self.0.realm;
+        let space = &realm.space;
+        let fail = |_| Error::Property;
+        if !self.has_array_storage() {
+            return Ok(false);
+        }
+        if push {
+            if !space.is_extensible(self.0.id).map_err(fail)? {
+                return Ok(false);
+            }
+            // Close to the largest length, the elements go past the largest index and the
+            // length is refused by the generic algorithm. A call has at most `MAX_ARGUMENTS`
+            // arguments, so the host `push` never meets that.
+            let headroom = u32::try_from(crate::interpreter::MAX_ARGUMENTS).unwrap_or(u32::MAX);
+            if self.array_length()?.checked_add(headroom).is_none() {
+                return Ok(false);
+            }
+        }
+        let writable = space
+            .get_own_property(self.0.id, &length_key())
+            .map_err(fail)?
+            .is_some_and(|property| property.writable() == Some(true));
+        if !writable {
+            return Ok(false);
+        }
+        if !push {
+            // The last element must be a data property: a getter has script to run.
+            let length = self.array_length()?;
+            if length > 0
+                && space
+                    .get_own_property(self.0.id, &index_key(length - 1))
+                    .map_err(fail)?
+                    .is_some_and(|property| property.value().is_none())
+            {
+                return Ok(false);
+            }
+        }
+        let mut current = space.get_prototype_of(self.0.id).map_err(fail)?;
+        while let Some(id) = current {
+            let R::Object(prototype) = realm.load(id)? else {
+                return Ok(false);
+            };
+            if !(prototype.ordinary_for_proxy() || prototype.has_array_storage()) {
+                return Ok(false);
+            }
+            if let Some(indices) = space.array_own_indices(id).map_err(fail)? {
+                if !indices.is_empty() {
+                    return Ok(false);
+                }
+            } else if space
+                .own_keys(id)
+                .map_err(fail)?
+                .iter()
+                .any(|key| key.array_index().is_some())
+            {
+                return Ok(false);
+            }
+            current = space.get_prototype_of(id).map_err(fail)?;
+        }
+        Ok(true)
+    }
+
     fn has_inherited_indexed_properties(&self) -> Result<bool, Error> {
         let space = &self.0.realm.space;
         let mut current = space

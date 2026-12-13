@@ -72,6 +72,7 @@ pub(super) struct Prototypes {
     array_concat: Value,
     array_to_string: Value,
     array_join: Value,
+    array_push: Value,
     array_sort: Value,
     array_to_sorted: Value,
     array_reverse: Value,
@@ -704,6 +705,17 @@ impl Realm {
             array,
             &"concat".into(),
             &Descriptor::data(Some(concat), Some(true), Some(false), Some(true)),
+        )?;
+        // `push` the same way.
+        let push = self.dynamic_intrinsic(
+            function_prototype,
+            "push",
+            HostConstructor::Builtin(BuiltinFrame::Array(ArrayBuiltin::Push)),
+        )?;
+        space.define_own_property(
+            array,
+            &"push".into(),
+            &Descriptor::data(Some(push), Some(true), Some(false), Some(true)),
         )?;
         // `sort` and `toSorted` are builtins of their own, so that they can be borrowed, called
         // and bound like any function, and found missing once deleted.
@@ -1358,6 +1370,7 @@ impl Realm {
             array_concat: concat,
             array_to_string: to_string,
             array_join: join,
+            array_push: push,
             array_sort: sort,
             array_to_sorted: to_sorted,
             array_reverse: reverse,
@@ -1712,7 +1725,7 @@ impl ObjectRef {
     /// Reject a missing or modified member before sharing the context prototype.
     pub(crate) fn pristine_array_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
-        if keys.len() != 30 {
+        if keys.len() != 31 {
             return Ok(false);
         }
         let function = |key: &PropertyKey, expected: CollectionFunction| {
@@ -1726,15 +1739,18 @@ impl ObjectRef {
         let unscopables = realm
             .well_known_key(WellKnown::Unscopables)
             .map_err(|_| Error::Heap)?;
-        let (at, slice, splice, concat, to_string, join) = {
+        let (to_string, join) = {
+            let roots = realm.prototypes()?;
+            (roots.array_to_string, roots.array_join)
+        };
+        let (at, slice, splice, concat, push) = {
             let roots = realm.prototypes()?;
             (
                 roots.array_at,
                 roots.array_slice,
                 roots.array_splice,
                 roots.array_concat,
-                roots.array_to_string,
-                roots.array_join,
+                roots.array_push,
             )
         };
         let (sort, to_sorted, reverse, to_reversed, fill, copy_within, iteration) = {
@@ -1761,6 +1777,7 @@ impl ObjectRef {
                 ("concat", concat),
                 ("toString", to_string),
                 ("join", join),
+                ("push", push),
                 ("sort", sort),
                 ("toSorted", to_sorted),
                 ("reverse", reverse),

@@ -26,6 +26,8 @@ pub(super) enum Step {
     PlainRange,
     PlainSplice,
     PlainConcat,
+    PlainPush,
+    RealArray,
     ConcatReceiver,
     BoxReceiver,
     SpliceReceiver,
@@ -212,6 +214,27 @@ impl Step {
             // that can run script while it reads: the arguments are in a rest array.
             Self::PlainConcat => {
                 return Ok(Word::from_bool(super::array_concat::plain(args, runtime)?).into());
+            }
+            // `push` of a plain array with the arguments in a rest array, the new length being
+            // one that an array can have.
+            Self::PlainPush => {
+                let plain = if let RuntimeValue::Object(array) = first
+                    && array.is_array()?
+                    && let RuntimeValue::Object(rest) = &args[1]
+                {
+                    array
+                        .array_length()?
+                        .checked_add(rest.array_length()?)
+                        .is_some()
+                        && array.plain_push_pop(true)?
+                } else {
+                    false
+                };
+                return Ok(Word::from_bool(plain).into());
+            }
+            // An array object itself, not a proxy of one.
+            Self::RealArray => {
+                return Ok(Word::from_bool(first.is_array()).into());
             }
             Self::ConcatReceiver => {
                 if first.as_scalar().is_some_and(Word::is_undefined_or_null) {

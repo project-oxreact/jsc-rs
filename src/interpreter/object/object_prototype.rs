@@ -274,6 +274,19 @@ impl Runtime<'_> {
                 return Ok(true);
             }
         }
+        // `push` of an array stays a host step while the property that the call finds is the
+        // original function and the array is an ordinary one; a function that is anything else is
+        // called. Nothing else has a virtual `push`: a proxy, an object that is not an array and a
+        // primitive read the property like any other, and an absent one is the `TypeError` of the
+        // call.
+        if home == Some(PrototypeKind::Array) && key.key()? == PropertyKey::from("push") {
+            return match receiver {
+                R::Object(array) if array.has_array_storage() => {
+                    self.array_push_pop_uses_function(array, true)
+                }
+                _ => Ok(true),
+            };
+        }
         // `slice` and `concat` are shared with strings (and `slice` with typed views), whose virtual
         // method stays: only an
         // array finds the function of `Array.prototype` without looking, and a call on `null`
