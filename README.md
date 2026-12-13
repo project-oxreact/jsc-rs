@@ -70,8 +70,9 @@ booleans, null, undefined, symbols, UTF-16 strings, templates, object
 literals with methods and dense or sparse arrays. It supports branches,
 `switch`, loops, recursion, destructuring in declarations and parameters,
 default and rest parameters, mapped and strict `arguments`, `throw` and
-`try`/`catch`/`finally`. Spread works in array literals and direct calls to
-script functions.
+`try`/`catch`/`finally`. Optional chaining skips property lookups and calls
+after a nullish value. Spread works in array literals and in calls to
+script functions, methods and constructors.
 
 Functions can be declared inside blocks, passed to array methods such as
 `map`, `flatMap`, `filter` and `reduce`, or returned as closures. Script
@@ -86,15 +87,18 @@ the function's current `prototype` and exposes the constructor through
 `new.target`. Returning an object replaces the new instance. Returning a
 primitive keeps it. `instanceof` checks the prototype chain.
 
-Base class declarations support explicit and default constructors, instance
-methods and static methods. Calling a class without `new` throws a
-`TypeError`. Inheritance, class fields, private methods, spread arguments
-to `new` and `Reflect.construct` remain unsupported.
+Class declarations support explicit and default constructors, instance
+methods, static methods and inheritance between script classes. Derived
+constructors can call `super()` and methods can call `super.method()`.
+Calling a class without `new` throws a `TypeError`. Class fields, private
+methods, subclassing builtins and `Reflect.construct` remain unsupported.
 
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
 links. Symbol keys retain their identity through property access and
-collection lookup. Arrays, numeric typed arrays, Maps and Sets have live
+collection lookup. Maps and Sets distinguish BigInt keys from numbers.
+`Object.groupBy` and `Map.groupBy` group iterable values by callback result.
+Arrays, numeric typed arrays, Maps and Sets have live
 iterators that work with `for...of` and `Array.from`, including its mapping
 callback. Maps and Sets support `forEach`. A Map can fill a missing entry
 with `getOrInsert` or compute it lazily with a direct call to
@@ -103,7 +107,8 @@ and `intersection` accept Sets and the keys of Maps.
 
 Scripts can parse and serialize JSON and access `ArrayBuffer` storage
 through typed arrays and `DataView`. Typed arrays support `set`, `fill`,
-`copyWithin`, `slice` and `subarray`. UTC date operations work in the
+`copyWithin`, `slice` and `subarray`. Numeric typed arrays also support
+`forEach`, `map` and `filter`. UTC date operations work in the
 default build. Local time requires the `system-icu` feature.
 
 Regular expressions support a subset of patterns in `test`, `exec`, `match`,
@@ -124,8 +129,12 @@ memory.
 The [JavaScript interface](src/interpreter/object/wasm.rs) supports
 `WebAssembly.validate`, `new WebAssembly.Module` and
 `new WebAssembly.Instance`. Scripts can call numeric exports, including
-`i64` functions that take and return BigInts. Asynchronous compilation,
-JavaScript function imports and exported memory objects remain unsupported.
+`i64` functions that take and return BigInts. Scripts can construct,
+import, export and grow a `WebAssembly.Memory`. Its buffer shares bytes
+with the running module. Growth detaches the old buffer, so scripts must
+read `memory.buffer` again to create fresh views. Shared memory, 64-bit
+memory, asynchronous compilation and JavaScript function imports remain
+unsupported.
 
 The parser accepts more syntax than the compiler can execute. General
 closures, classes, coercion, prototype dispatch and iterator protocols
