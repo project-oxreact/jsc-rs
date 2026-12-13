@@ -1011,11 +1011,14 @@ impl<'a, B: Copy> Stack<'a, B> {
                         ),
                         Some(
                             HostConstructor::Builtin(_)
+                            | HostConstructor::Number
+                            | HostConstructor::BigInt
                             | HostConstructor::Error(_)
                             | HostConstructor::WeakReference(_)
                             | HostConstructor::Disposable(_)
                             | HostConstructor::Wasm(_),
-                        ) => BuiltinFrame::for_call(
+                        )
+                        | None => BuiltinFrame::for_call(
                             &call.function,
                             args,
                             construct.then_some(&call.receiver),
@@ -1045,6 +1048,18 @@ impl<'a, B: Copy> Stack<'a, B> {
             let site = Site { offset, text: &[] };
             let runtime = Runtime::new(realm);
             let result = match call.function.host_constructor() {
+                Some(HostConstructor::Number) => {
+                    runtime.construct_number(args, construct, construct.then_some(&call.receiver))
+                }
+                Some(HostConstructor::BigInt) if !construct => runtime.construct_bigint(args, site),
+                Some(HostConstructor::BigInt) => Err(Error::Thrown {
+                    offset,
+                    value: realm.not_constructor(
+                        &RuntimeValue::Object(call.function),
+                        site.text,
+                        false,
+                    )?,
+                }),
                 Some(HostConstructor::WeakReference(kind)) => {
                     Err(runtime.weak_call_error(kind, site))
                 }
@@ -1068,8 +1083,10 @@ impl<'a, B: Copy> Stack<'a, B> {
             };
             return match result {
                 Ok(value) => self.last_mut().ok_or(Error::Heap)?.receive(value, realm),
-                Err(Error::Thrown { value, .. }) => self.raise(available, offset, value),
-                Err(error) => Err(error),
+                Err(error) => match realm.builtin_exception(error) {
+                    Ok(value) => self.raise(available, offset, value),
+                    Err(error) => Err(error),
+                },
             };
         }
         let info = call.function.callback_info().ok_or(Error::Heap)?;

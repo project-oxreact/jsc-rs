@@ -329,3 +329,94 @@ fn what_has_no_value_here_is_refused_by_name() {
         assert!(error.contains("Unsupported"), "{source}\n{error}");
     }
 }
+
+#[test]
+fn numeric_builtins_work_as_proxy_targets_traps_and_accessors() {
+    assert_eq!(
+        text(
+            r#"
+            let pNum = new Proxy(Number, {});
+            let pBig = new Proxy(BigInt, {});
+            let pParseInt = new Proxy(parseInt, {});
+            let pParseFloat = new Proxy(parseFloat, {});
+            let pIsNaN = new Proxy(isNaN, {});
+            let pIsFinite = new Proxy(isFinite, {});
+            let pNumIsNaN = new Proxy(Number.isNaN, {});
+            let pNumIsFinite = new Proxy(Number.isFinite, {});
+            let pNumIsInt = new Proxy(Number.isInteger, {});
+            let pNumIsSafe = new Proxy(Number.isSafeInteger, {});
+            let pAsIntN = new Proxy(BigInt.asIntN, {});
+            let pAsUintN = new Proxy(BigInt.asUintN, {});
+            let pNumVal = new Proxy(Number.prototype.valueOf, {});
+            let pNumStr = new Proxy(Number.prototype.toString, {});
+            let pBigVal = new Proxy(BigInt.prototype.valueOf, {});
+            let pBigStr = new Proxy(BigInt.prototype.toString, {});
+
+            let nObj = new pNum("42");
+            let bigCtorErr;
+            try { new pBig(1); bigCtorErr = "no error"; } catch (e) { bigCtorErr = e.name; }
+            let parseIntCtorErr;
+            try { new pParseInt("1"); parseIntCtorErr = "no error"; } catch (e) { parseIntCtorErr = e.name; }
+            let bigErr;
+            try { pBig(1.5); bigErr = "no error"; } catch (e) { bigErr = e.name; }
+            let recvErr;
+            try { pNumVal.call({}); recvErr = "no error"; } catch (e) { recvErr = e.name; }
+
+            let acc = {};
+            Object.defineProperty(acc, "n", { get: Number });
+            Object.defineProperty(acc, "numVal", { get: Number.prototype.valueOf });
+            Object.defineProperty(acc, "bigVal", { get: BigInt.prototype.valueOf });
+            Object.defineProperty(acc, "pi", { get: parseInt });
+            Object.defineProperty(acc, "pf", { get: parseFloat });
+            Object.defineProperty(acc, "in", { get: isNaN });
+            Object.defineProperty(acc, "if", { get: isFinite });
+            Object.defineProperty(acc, "set", { set: Number });
+            acc.set = "7";
+
+            let numAccErr;
+            try { acc.numVal; numAccErr = "no error"; } catch (e) { numAccErr = e.name; }
+            let bigAccErr;
+            try { acc.bigVal; bigAccErr = "no error"; } catch (e) { bigAccErr = e.name; }
+
+            let trapProxy = new Proxy({ a: 1 }, { get: Number });
+            let trapParseInt = new Proxy({ "16": 9 }, { has: Number.isFinite });
+
+            [
+                pNum("42"),
+                typeof nObj,
+                nObj instanceof Number,
+                nObj.valueOf(),
+                pBig("123"),
+                bigCtorErr,
+                parseIntCtorErr,
+                bigErr,
+                recvErr,
+                pParseInt("0x10"),
+                pParseFloat("3.25"),
+                pIsNaN("abc"),
+                pIsFinite("42"),
+                pNumIsNaN("abc"),
+                pNumIsFinite(42),
+                pNumIsInt(4.0),
+                pNumIsSafe(9007199254740991),
+                pAsIntN(8, 255n),
+                pAsUintN(8, -1n),
+                pNumVal.call(new Number(9)),
+                pNumStr.call(255, 16),
+                pBigVal.call(Object(7n)),
+                pBigStr.call(255n, 16),
+                acc.n,
+                Number.isNaN(acc.pi),
+                Number.isNaN(acc.pf),
+                acc.in,
+                acc.if,
+                numAccErr,
+                bigAccErr,
+                Number.isNaN(trapProxy.a),
+                ("16" in trapParseInt),
+            ].join("|")
+            "#
+        ),
+        "42|object|true|42|123|TypeError|TypeError|RangeError|TypeError|16|3.25|true|true|false|true|true|true|-1|255|9|ff|7|ff|0|true|true|true|false|TypeError|TypeError|true|false"
+    );
+}

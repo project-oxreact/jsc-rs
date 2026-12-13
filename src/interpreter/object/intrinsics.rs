@@ -926,6 +926,8 @@ impl HostConstructor {
         matches!(
             self,
             Self::Object
+                | Self::Number
+                | Self::BigInt
                 | Self::Error(_)
                 | Self::SharedArrayBuffer
                 | Self::WeakReference(_)
@@ -969,6 +971,10 @@ impl HostConstructor {
                         | ReflectApply
                         | ReflectConstruct { .. }
                         | Math(_)
+                        | IsFinite
+                        | IsNaN
+                        | ParseInt
+                        | ParseFloat
                 )
         ) || self.dynamic_function_prefix().is_some()
             || matches!(self, Self::Wasm(function) if function.is_accessor())

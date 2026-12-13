@@ -400,8 +400,7 @@ impl Realm {
         let string = space.new_object(Some(object))?;
         let number = space.new_object(Some(object))?;
         let boolean = space.new_object(Some(object))?;
-        let number_constructor =
-            space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
+        let number_constructor = self.vm_function(object)?;
         let boolean_constructor =
             space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
         let string_constructor =
@@ -414,8 +413,7 @@ impl Realm {
             (boolean, boolean_constructor),
         )?;
         let bigint = space.new_object(Some(object))?;
-        let bigint_constructor =
-            space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
+        let bigint_constructor = self.vm_function(object)?;
         let bigint_to_string =
             self.init_bigint_objects(object, global, (bigint, bigint_constructor))?;
         let function_prototype =

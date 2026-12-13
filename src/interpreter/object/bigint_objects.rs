@@ -97,8 +97,12 @@ impl Realm {
             ("asUintN", BigIntStatic::AsUintN),
             ("asIntN", BigIntStatic::AsIntN),
         ] {
-            let value =
-                self.function_value(object, name, 2, CollectionFunction::BigIntStatic(function))?;
+            let value = self.numeric_function_value(
+                object,
+                name,
+                2,
+                CollectionFunction::BigIntStatic(function),
+            )?;
             member(constructor, name, value)?;
         }
         let name = self.prototype_string("BigInt")?;
@@ -119,7 +123,7 @@ impl Realm {
             ("toLocaleString", PrimitiveMethod::BigIntToLocaleString),
             ("valueOf", PrimitiveMethod::BigIntValueOf),
         ] {
-            let function = self.function_value(
+            let function = self.numeric_function_value(
                 object,
                 name,
                 0,

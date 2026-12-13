@@ -177,6 +177,11 @@ impl PrimitiveMethod {
             _ => Primitive::Number,
         }
     }
+
+    /// Whether this prototype member belongs to `Number` or `BigInt`.
+    pub(super) fn is_numeric(self) -> bool {
+        matches!(self.primitive(), Primitive::Number | Primitive::BigInt)
+    }
 }
 
 /// The function properties of `Number` that are not constants.
@@ -314,12 +319,21 @@ impl Realm {
             ),
         ] {
             for &(name, method, length) in members {
-                let function = self.function_value(
-                    object,
-                    name,
-                    length,
-                    CollectionFunction::PrimitivePrototype(method),
-                )?;
+                let function = if method.is_numeric() {
+                    self.numeric_function_value(
+                        object,
+                        name,
+                        length,
+                        CollectionFunction::PrimitivePrototype(method),
+                    )?
+                } else {
+                    self.function_value(
+                        object,
+                        name,
+                        length,
+                        CollectionFunction::PrimitivePrototype(method),
+                    )?
+                };
                 space.define_own_property(
                     prototype,
                     &name.into(),
@@ -337,7 +351,7 @@ impl Realm {
         };
         let define_static = |function: NumberStatic| -> Result<(), ObjError> {
             let (name, length) = statics(function);
-            let value = self.function_value(
+            let value = self.numeric_function_value(
                 object,
                 name,
                 length,
@@ -406,6 +420,19 @@ impl Realm {
         define_static(NumberStatic::ParseInt)?;
         define_static(NumberStatic::ParseFloat)?;
         Ok(())
+    }
+
+    /// A function value backed by `vm_function` so it also works as a property
+    /// hook, Proxy trap, or Proxy target.
+    pub(super) fn numeric_function_value(
+        self: &Rc<Self>,
+        object: Value,
+        name: &str,
+        length: u32,
+        function: CollectionFunction,
+    ) -> Result<Value, ObjError> {
+        let id = self.vm_function(object)?;
+        self.register_builtin(id, name, length, CollectionKind::Map, function)
     }
 
     /// A function value with a name and a length, run by `function`.

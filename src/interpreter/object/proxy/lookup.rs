@@ -16,7 +16,18 @@ impl Trap {
                     || f.callback_info().is_some()
                     || (f.is_proxy() && f.proxy_callable(false))
                     || f.host_constructor()
-                        .is_some_and(|kind| kind.is_object_intrinsic()) =>
+                        .is_some_and(|kind| kind.is_object_intrinsic())
+                    || f.collection_function().is_some_and(|(_, cf)| {
+                        matches!(
+                            cf,
+                            super::super::CollectionFunction::NumberStatic(_)
+                                | super::super::CollectionFunction::BigIntStatic(_)
+                        ) || matches!(
+                            cf,
+                            super::super::CollectionFunction::PrimitivePrototype(method)
+                                if method.is_numeric()
+                        )
+                    }) =>
             {
                 self.schedule(f, R::Object(handler), reflect)
             }
