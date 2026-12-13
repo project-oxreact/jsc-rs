@@ -622,6 +622,57 @@ fn truncated_function_body_is_split_point_equivalent() {
 }
 
 #[test]
+fn empty_code_section_is_valid() {
+    let bytes = module(&[section(1, &[0]), section(10, &[0])]);
+    let validated = check_all_splits(&bytes).expect("empty code section");
+    assert_eq!(section_events(&validated), [Section::Type, Section::Code]);
+    assert!(validated.function_bodies.is_empty());
+}
+
+#[test]
+fn malformed_function_size_leb_is_rejected() {
+    let [types, functions] = type_and_function_sections();
+    let payload = [1, 0x80, 0x80, 0x80, 0x80, 0x80];
+    let bytes = module(&[types, functions, section(10, &payload)]);
+    let mut parser = StreamingParser::new();
+    let error = parser.push(&bytes).unwrap_err();
+    assert_eq!(error.message, "can't get 0th Code function's size");
+    assert_eq!(Err(FinishError::Module(error)), one_shot(&bytes));
+}
+
+#[test]
+fn truncated_function_size_waits_for_the_end_of_stream() {
+    let [types, functions] = type_and_function_sections();
+    let payload = [1, 0x80];
+    let bytes = module(&[types, functions, section(10, &payload)]);
+    let mut parser = StreamingParser::new();
+    parser.push(&bytes).expect("waits for more size bytes");
+    assert_eq!(parser.state(), State::FunctionSize);
+    let error = parser.finish().unwrap_err();
+    assert_eq!(Err(error), one_shot(&bytes));
+}
+
+#[test]
+fn finish_is_idempotent_after_a_failure() {
+    let [types, functions] = type_and_function_sections();
+    let bytes = module(&[types, functions, section(10, &[1, 5, 0, 0x0b])]);
+    let mut parser = StreamingParser::new();
+    parser.push(&bytes).expect("framed");
+    let first = parser.finish().unwrap_err();
+    let second = parser.finish().unwrap_err();
+    assert_eq!(first, second);
+}
+
+#[test]
+fn pushing_after_a_failure_returns_the_stored_error() {
+    let mut parser = StreamingParser::new();
+    parser.push(&HEADER).expect("header");
+    let first = parser.push(&[14]).unwrap_err();
+    assert_eq!(parser.error(), Some(&first));
+    assert_eq!(parser.push(&[]).unwrap_err(), first);
+}
+
+#[test]
 fn section_offsets_are_absolute() {
     let bytes = one_function();
     let validated = one_shot(&bytes).unwrap();

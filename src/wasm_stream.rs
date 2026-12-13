@@ -279,6 +279,7 @@ pub struct StreamingParser {
     error: Option<wasm_module::Error>,
     events: Vec<Event>,
     finished: Option<Validated>,
+    finish_error: Option<FinishError>,
     max_size: usize,
     /// Absolute offset of the next framing byte.
     cursor: usize,
@@ -312,6 +313,7 @@ impl StreamingParser {
             error: None,
             events: Vec::new(),
             finished: None,
+            finish_error: None,
             max_size: max_size.min(wasm_module::MAX_MODULE_SIZE),
             cursor: 0,
             section: Section::Begin,
@@ -418,12 +420,17 @@ impl StreamingParser {
     /// Signals the end of the stream and validates the whole module and its
     /// function bodies.
     pub fn finish(&mut self) -> Result<Validated, FinishError> {
+        if let Some(error) = &self.finish_error {
+            return Err(error.clone());
+        }
         match self.state {
             State::Cancelled => return Err(FinishError::Cancelled),
             State::FatalError => {
-                return Err(FinishError::Module(self.error.clone().unwrap_or_else(
-                    || wasm_module::error(ErrorKind::Malformed, 0, "the stream already failed"),
-                )));
+                let error = FinishError::Module(self.error.clone().unwrap_or_else(|| {
+                    wasm_module::error(ErrorKind::Malformed, 0, "the stream already failed")
+                }));
+                self.finish_error = Some(error.clone());
+                return Err(error);
             }
             State::Finished => {
                 if let Some(validated) = &self.finished {
@@ -438,12 +445,16 @@ impl StreamingParser {
             Err(error) => {
                 self.error = Some(error.clone());
                 self.state = State::FatalError;
-                return Err(FinishError::Module(error));
+                let error = FinishError::Module(error);
+                self.finish_error = Some(error.clone());
+                return Err(error);
             }
         };
         if let Err(error) = crate::wasm_validate::validate_bodies(&module, &self.buffer) {
             self.state = State::FatalError;
-            return Err(FinishError::Function(error));
+            let error = FinishError::Function(error);
+            self.finish_error = Some(error.clone());
+            return Err(error);
         }
         let validated = Validated {
             sections: module.sections.clone(),
