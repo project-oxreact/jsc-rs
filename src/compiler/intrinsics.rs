@@ -953,6 +953,11 @@ impl Compiler<'_> {
                 (Host::Json(interpreter::JsonMethod::Stringify), inputs)
             }
             Json(false) => return Ok((self.json_parse_frame(first)?, 2)),
+            DollarGlobalObjectFor => {
+                let args = self.local()?;
+                self.emit("op_create_rest", &[Register(args), Unsigned(0)])?;
+                return Ok((self.call_host_list(Host::DollarGlobalObjectFor, args)?, 0));
+            }
             Global("noInline" | "neverInlineFunction" | "noDFG" | "noFTL") => {
                 return Ok((self.constant(Word::UNDEFINED)?, 1));
             }

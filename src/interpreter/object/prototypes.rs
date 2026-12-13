@@ -292,7 +292,8 @@ impl Realm {
             | HostConstructor::Disposable(_)
             | HostConstructor::Iterator
             | HostConstructor::Collection(_)
-            | HostConstructor::CreateGlobalObject => 0.0,
+            | HostConstructor::CreateGlobalObject
+            | HostConstructor::CreateRealm => 0.0,
             HostConstructor::Wasm(function) => f64::from(function.length()),
             _ => 1.0,
         };

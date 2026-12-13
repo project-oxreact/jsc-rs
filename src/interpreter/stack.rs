@@ -2422,6 +2422,8 @@ fn execute_script_inner<B: ScriptHost>(
                         Some(
                             if builtin == HostConstructor::CreateGlobalObject && !construct {
                                 realm.create_global(&mut stack.budget, offset)
+                            } else if builtin == HostConstructor::CreateRealm && !construct {
+                                realm.create_realm(&mut stack.budget, offset)
                             } else {
                                 builtin.invoke(
                                     Runtime::new(&realm),

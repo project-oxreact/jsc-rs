@@ -133,6 +133,7 @@ impl ObjectRef {
                 | HostConstructor::Eval
                 | HostConstructor::IsView
                 | HostConstructor::CreateGlobalObject
+                | HostConstructor::CreateRealm
                 | HostConstructor::ProxyRevocable
                 | HostConstructor::Builtin(_),
             ) => true,

@@ -166,6 +166,10 @@ impl<'a> Runtime<'a> {
     pub(super) const fn realm(&self) -> &'a Rc<Realm> {
         self.realm
     }
+
+    pub(crate) fn global_object_for(&self, value: &R) -> Result<R, Error> {
+        self.realm.global_object_for(value)
+    }
 }
 
 /// The receiver of an operation after `ToObject`.

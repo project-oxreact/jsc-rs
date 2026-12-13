@@ -121,6 +121,7 @@ impl Runtime<'_> {
                         super::HostConstructor::Eval
                             | super::HostConstructor::Load
                             | super::HostConstructor::CreateGlobalObject
+                            | super::HostConstructor::CreateRealm
                             | super::HostConstructor::Builtin(_)
                             | super::HostConstructor::IsView
                             | super::HostConstructor::FunctionPrototype

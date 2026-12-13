@@ -355,6 +355,7 @@ impl Realm {
         snapshot: Option<Box<iteration::Snapshot>>,
     ) -> Result<ObjectRef, Error> {
         self.space.vm().protect(id).map_err(|_| Error::Heap)?;
+        self.register_object_global(id);
         if let Some(keys) = &snapshot {
             self.snapshot_bytes
                 .set(self.snapshot_bytes.get() + keys.bytes);

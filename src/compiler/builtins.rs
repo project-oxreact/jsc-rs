@@ -60,6 +60,8 @@ pub(super) enum Host {
     CollectGarbage(crate::heap::CollectionScope),
     /// The shell-only `transferArrayBuffer` test hook.
     TransferArrayBuffer,
+    /// The shell-only `$.globalObjectFor` method.
+    DollarGlobalObjectFor,
     Shell(super::shell::Intrinsic),
     String,
     StringFromCharCode,
@@ -1594,6 +1596,21 @@ impl Builtin {
                     ));
                 }
                 return runtime.shell_transfer_array_buffer(args, site);
+            }
+            Host::DollarGlobalObjectFor => {
+                if self.construct {
+                    return Err(runtime.throw_type_error(
+                        &format!(
+                            "function is not a constructor (evaluating '{}')",
+                            call_text(site)
+                        ),
+                        site,
+                    ));
+                }
+                let Some(first) = args.first() else {
+                    return Err(runtime.throw_error("Error", "Not enough arguments", site));
+                };
+                return runtime.global_object_for(first);
             }
             Host::Print => {
                 print(&date::printable(self.offset, args, zone)?)?;

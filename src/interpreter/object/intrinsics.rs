@@ -11,6 +11,8 @@ use prototypes::Prototypes;
 pub(crate) enum BuiltinFrame {
     Json(bool),
     Global(&'static str),
+    /// `$.globalObjectFor(value)`.
+    DollarGlobalObjectFor,
     AsyncIteratorIdentity,
     AsyncDispose,
     AsyncFromSync(crate::interpreter::ResumeMode, bool),
@@ -737,11 +739,18 @@ impl HostConstructor {
             | Self::AsyncFunction
             | Self::AsyncGeneratorFunction
             | Self::Error(_) => Err(runtime.unsupported(site)),
-            Self::Load | Self::CreateGlobalObject | Self::Eval | Self::Builtin(_) if !construct => {
+            Self::Load
+            | Self::CreateGlobalObject
+            | Self::CreateRealm
+            | Self::Eval
+            | Self::Builtin(_)
+                if !construct =>
+            {
                 Err(runtime.unsupported(site))
             }
             Self::BigInt
             | Self::CreateGlobalObject
+            | Self::CreateRealm
             | Self::Builtin(_)
             | Self::IsView
             | Self::Eval

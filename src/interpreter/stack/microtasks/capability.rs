@@ -51,6 +51,7 @@ pub(super) fn script_constructor(value: &R) -> Result<bool, Error> {
                 HostConstructor::Eval
                     | HostConstructor::Load
                     | HostConstructor::CreateGlobalObject
+                    | HostConstructor::CreateRealm
                     | HostConstructor::Builtin(_)
                     | HostConstructor::IsView
                     | HostConstructor::FunctionPrototype

@@ -22,6 +22,7 @@ pub(crate) enum HostConstructor {
     DataView,
     TypedArray(Option<crate::buffers::ElementType>),
     CreateGlobalObject,
+    CreateRealm,
     Load,
     Object,
     Error(usize),

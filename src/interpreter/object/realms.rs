@@ -6,6 +6,7 @@ use super::*;
 use crate::property::Descriptor;
 use prototypes::Prototypes;
 
+const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
 const MAX_GLOBALS: usize = 32;
 const GLOBAL_COST: usize = 256;
 
@@ -18,6 +19,7 @@ pub(super) struct Globals {
     pub(super) initializing: Cell<bool>,
     pub(super) roots: RefCell<Vec<Prototypes>>,
     owners: RefCell<HashMap<Value, usize>>,
+    object_globals: RefCell<HashMap<Value, usize>>,
 }
 
 #[derive(Default)]
@@ -100,6 +102,31 @@ impl Realm {
                 )?;
                 define(owner, name, f)?;
             }
+            self.space.define_own_property(
+                dollar,
+                &"global".into(),
+                &Descriptor::data(Some(roots.global), Some(true), Some(true), Some(true)),
+            )?;
+            let create_realm = self.dynamic_intrinsic(
+                roots.function_prototype,
+                "createRealm",
+                HostConstructor::CreateRealm,
+            )?;
+            self.space.define_own_property(
+                dollar,
+                &"createRealm".into(),
+                &Descriptor::data(Some(create_realm), Some(true), Some(true), Some(true)),
+            )?;
+            let global_object_for = self.dynamic_intrinsic(
+                roots.function_prototype,
+                "globalObjectFor",
+                HostConstructor::Builtin(BuiltinFrame::DollarGlobalObjectFor),
+            )?;
+            self.space.define_own_property(
+                dollar,
+                &"globalObjectFor".into(),
+                &Descriptor::data(Some(global_object_for), Some(true), Some(true), Some(true)),
+            )?;
             let gc = self.dynamic_intrinsic(
                 roots.function_prototype,
                 "gc",
@@ -266,6 +293,94 @@ impl Realm {
             .owners
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        self.globals
+            .object_globals
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+    }
+
+    /// Records the shell global that an object first appeared in. Only the
+    /// shell exposes `globalObjectFor`, so embeddings never pay for this map.
+    pub(super) fn register_object_global(&self, id: Value) {
+        if !self.globals.shell.get() {
+            return;
+        }
+        let global = self.current_global();
+        self.globals
+            .object_globals
+            .borrow_mut()
+            .entry(id)
+            .or_insert(global);
+    }
+
+    fn global_root(self: &Rc<Self>, index: usize) -> Result<R, Error> {
+        let global = self
+            .globals
+            .roots
+            .borrow()
+            .get(index)
+            .ok_or(Error::Heap)?
+            .global;
+        self.load(global)
+    }
+
+    fn global_index_for_root(&self, id: Value) -> Option<usize> {
+        self.globals
+            .roots
+            .borrow()
+            .iter()
+            .position(|roots| roots.roots().any(|root| root == id))
+    }
+
+    /// `$.globalObjectFor(value)`: the global of the object's realm, following
+    /// a bound target as JavaScriptCore does. Primitives have no global.
+    pub(in crate::interpreter) fn global_object_for(
+        self: &Rc<Self>,
+        value: &R,
+    ) -> Result<R, Error> {
+        let R::Object(object) = value else {
+            return Ok(UNDEFINED);
+        };
+        let mut object = object.clone();
+        while let Some(target) = object.bound_target() {
+            object = self.load(target)?.object()?.clone();
+        }
+        if object.is_proxy() {
+            let index = self
+                .globals
+                .object_globals
+                .borrow()
+                .get(&object.identity())
+                .copied()
+                .unwrap_or_else(|| self.current_global());
+            return self.global_root(index);
+        }
+        if let Some(info) = object.callback_info() {
+            return self.global_root(info.global);
+        }
+        let mut id = Some(object.identity());
+        while let Some(current) = id {
+            if let Some(index) = self.global_index_for_root(current) {
+                return self.global_root(index);
+            }
+            id = self
+                .space
+                .get_prototype_of(current)
+                .map_err(|_| Error::Heap)?;
+        }
+        let index = self
+            .globals
+            .object_globals
+            .borrow()
+            .get(&object.identity())
+            .copied();
+        if let Some(index) = index {
+            return self.global_root(index);
+        }
+        if let Some(index) = self.intrinsic_global(&object) {
+            return self.global_root(index);
+        }
+        self.global_root(self.current_global())
     }
 
     pub(in crate::interpreter) fn current_global(&self) -> usize {
@@ -341,5 +456,18 @@ impl Realm {
             .ok_or(Error::BudgetExceeded(offset))?;
         self.collect()?;
         self.load(self.build_global()?.global)
+    }
+
+    /// `$.createRealm()`: a new global and the dollar object that belongs to it.
+    pub(in crate::interpreter) fn create_realm(
+        self: &Rc<Self>,
+        budget: &mut usize,
+        offset: usize,
+    ) -> Result<R, Error> {
+        let global = self.create_global(budget, offset)?;
+        let R::Object(object) = global else {
+            return Err(Error::Heap);
+        };
+        object.get(&"$".encode_utf16().collect::<Vec<_>>())
     }
 }
