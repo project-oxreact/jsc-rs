@@ -599,8 +599,8 @@ impl Compiler<'_> {
         }
     }
 
-    /// The real prototype object behind `X.prototype` when `X` is an
-    /// unshadowed global. Computed string keys resolve like named keys.
+    /// Syntactic candidate for a borrowed method. The constructor may be
+    /// replaced at runtime, so check its actual prototype before dispatch.
     pub(super) fn prototype_kind(
         &self,
         p: &Program,
@@ -620,7 +620,7 @@ impl Compiler<'_> {
             }
             Property::Private(_) => false,
         };
-        if !is_prototype || self.binding(name).is_some() || self.dynamic_name(name) {
+        if !is_prototype || self.binding(name).is_some() {
             return None;
         }
         Some(match name.as_str() {

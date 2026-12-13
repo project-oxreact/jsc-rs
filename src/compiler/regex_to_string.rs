@@ -115,7 +115,7 @@ impl Compiler<'_> {
         object: ExprId,
         depth: u16,
         call: (usize, usize),
-    ) -> Result<Option<(i32, Label)>> {
+    ) -> Result<Option<(methods::MethodLookup, Label)>> {
         let ExprKind::Member {
             object: prototype,
             property: method,
@@ -137,19 +137,6 @@ impl Compiler<'_> {
         {
             return Ok(None);
         }
-        let (prototype_value, key) = self.member(p, object, depth)?;
-        let shadow = self.emit_call(
-            Callee::Host(Host::HasMethod {
-                home: Some(PrototypeKind::RegExp),
-                optional: false,
-            }),
-            &[key, prototype_value],
-            call,
-            false,
-        )?;
-        let args = self.out.new_label();
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(shadow)], args)?;
-        Ok(Some((shadow, args)))
+        self.borrowed_lookup(p, object, depth, call, PrototypeKind::RegExp)
     }
 }

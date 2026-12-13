@@ -7,6 +7,12 @@ use jsc_rs::{
 use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
+    ("let S=Array.isArray;print(Object.prototype.toString.call(S),Function.prototype.toString.call(S).length>0);
+       print(Object.prototype.hasOwnProperty.call({x:1},'x'),Array.prototype.slice.call('abc',1).join(),
+       Array.prototype.join.call([1,2],'-'),String.prototype.charAt.call('hi',1))",
+       "[object Function] true\ntrue b,c 1-2 i"),
+    ("let count=0; Object.defineProperty(globalThis,'Object',{get(){count++;return {prototype:{toString(){return this.x}}}}});
+       print(Object.prototype.toString.call({x:3}),count)", "3 1"),
     ("eval('var JSON=1');print(JSON,globalThis.JSON)", "1 1"),
     ("function f(){let before=()=>Number; eval('var Number={MAX_VALUE:8,isNaN(x){return x+3}}');
        return [before()===Number,Number.isNaN(1),Number.MAX_VALUE].join()}

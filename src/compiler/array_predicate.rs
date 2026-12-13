@@ -73,7 +73,7 @@ impl Compiler<'_> {
         depth: u16,
         call: (usize, usize),
         name: &str,
-    ) -> Result<Option<(i32, Label)>> {
+    ) -> Result<Option<(methods::MethodLookup, Label)>> {
         self.array_method_shadow(p, object, depth, call, name)
     }
 
@@ -83,7 +83,7 @@ impl Compiler<'_> {
         object: ExprId,
         depth: u16,
         call: (usize, usize),
-    ) -> Result<Option<(i32, Label)>> {
+    ) -> Result<Option<(methods::MethodLookup, Label)>> {
         self.predicate_shadow(p, object, depth, call, "some")
     }
 
@@ -93,7 +93,7 @@ impl Compiler<'_> {
         object: ExprId,
         depth: u16,
         call: (usize, usize),
-    ) -> Result<Option<(i32, Label)>> {
+    ) -> Result<Option<(methods::MethodLookup, Label)>> {
         self.predicate_shadow(p, object, depth, call, "every")
     }
 
@@ -103,7 +103,7 @@ impl Compiler<'_> {
         object: ExprId,
         depth: u16,
         call: (usize, usize),
-    ) -> Result<Option<(i32, Label)>> {
+    ) -> Result<Option<(methods::MethodLookup, Label)>> {
         self.predicate_shadow(p, object, depth, call, "forEach")
     }
 
@@ -113,7 +113,7 @@ impl Compiler<'_> {
         object: ExprId,
         depth: u16,
         call: (usize, usize),
-    ) -> Result<Option<(i32, Label)>> {
+    ) -> Result<Option<(methods::MethodLookup, Label)>> {
         self.predicate_shadow(p, object, depth, call, "find")
     }
 
@@ -123,7 +123,7 @@ impl Compiler<'_> {
         object: ExprId,
         depth: u16,
         call: (usize, usize),
-    ) -> Result<Option<(i32, Label)>> {
+    ) -> Result<Option<(methods::MethodLookup, Label)>> {
         self.predicate_shadow(p, object, depth, call, "findIndex")
     }
 
@@ -133,7 +133,7 @@ impl Compiler<'_> {
         object: ExprId,
         depth: u16,
         call: (usize, usize),
-    ) -> Result<Option<(i32, Label)>> {
+    ) -> Result<Option<(methods::MethodLookup, Label)>> {
         self.predicate_shadow(p, object, depth, call, "findLast")
     }
 
@@ -143,7 +143,7 @@ impl Compiler<'_> {
         object: ExprId,
         depth: u16,
         call: (usize, usize),
-    ) -> Result<Option<(i32, Label)>> {
+    ) -> Result<Option<(methods::MethodLookup, Label)>> {
         self.predicate_shadow(p, object, depth, call, "findLastIndex")
     }
 
@@ -153,7 +153,7 @@ impl Compiler<'_> {
         object: ExprId,
         depth: u16,
         call: (usize, usize),
-    ) -> Result<Option<(i32, Label)>> {
+    ) -> Result<Option<(methods::MethodLookup, Label)>> {
         self.predicate_shadow(p, object, depth, call, "reduceRight")
     }
 
@@ -163,7 +163,7 @@ impl Compiler<'_> {
         object: ExprId,
         depth: u16,
         call: (usize, usize),
-    ) -> Result<Option<(i32, Label)>> {
+    ) -> Result<Option<(methods::MethodLookup, Label)>> {
         self.predicate_shadow(p, object, depth, call, "reduce")
     }
 

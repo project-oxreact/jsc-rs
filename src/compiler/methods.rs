@@ -15,9 +15,18 @@ use parser::Property;
 /// A safety bound for a malicious prototype chain that never reaches null.
 const MAX_PROTOTYPE_CHAIN: i32 = 1 << 16;
 
+// The branch to the intrinsic skips the concrete method load. Keep both
+// registers so the ordinary path never evaluates the constructor twice.
+#[derive(Clone, Copy)]
+pub(super) struct MethodLookup {
+    concrete: i32,
+    method: i32,
+}
+
 /// A virtual array method whose explicit `.call`/`.apply` form is lowered.
 #[derive(Clone, Copy)]
 enum Borrowed {
+    Join,
     Slice,
     Splice,
     Concat,
@@ -148,6 +157,11 @@ impl Compiler<'_> {
         // replacement uses normal dispatch.
         let borrowed = if spread {
             None
+        } else if matches!(host, Some(Host::Forward(_)))
+            && let Some((shadow, args)) =
+                self.array_method_shadow(p, *object, depth, call, "join")?
+        {
+            Some((Borrowed::Join, shadow, args))
         } else if matches!(host, Some(Host::Forward(_)))
             && let Some((shadow, args)) =
                 self.array_method_shadow(p, *object, depth, call, "map")?
@@ -419,7 +433,12 @@ impl Compiler<'_> {
         } else {
             None
         };
-        let (receiver, mut key) = self.member(p, member, depth)?;
+        let (receiver, mut key) = if let Some((_, lookup, _)) = borrowed {
+            let key = Self::spelled_key(p, property).expect("borrowed call or apply");
+            (lookup.method, self.constant(RuntimeValue::text(&key))?)
+        } else {
+            self.member(p, member, depth)?
+        };
         if host.is_none() && matches!(property, Property::Computed(_)) {
             key = self.property_key(key)?;
         }
@@ -624,7 +643,7 @@ impl Compiler<'_> {
         let intrinsic = if let Some((_, shadow, _)) = borrowed {
             let intrinsic = self.out.new_label();
             self.out
-                .branch(opcode("op_jfalse"), &[Register(shadow)], intrinsic)?;
+                .branch(opcode("op_jfalse"), &[Register(shadow.concrete)], intrinsic)?;
             Some(intrinsic)
         } else {
             None
@@ -775,6 +794,19 @@ impl Compiler<'_> {
                     self.borrowed_copy_within(&inputs[1..], call)?
                 }
                 Some((Borrowed::Fill, _, _)) => self.borrowed_fill(&inputs[1..], call)?,
+                Some((Borrowed::Join, _, _)) => {
+                    if matches!(host, Host::Forward(true)) && inputs.len() > 2 {
+                        let separator = self.emit_call(
+                            Callee::Host(Host::ApplyFirstArgument),
+                            &[inputs[2]],
+                            call,
+                            false,
+                        )?;
+                        self.array_join(&[inputs[1], separator], call)?
+                    } else {
+                        self.array_join(&inputs[1..], call)?
+                    }
+                }
                 Some((Borrowed::Slice, _, _)) => self.borrowed_slice(&inputs[1..], call)?,
                 Some((Borrowed::At, _, _)) => {
                     self.borrowed_at(&inputs[1..], matches!(host, Host::Forward(true)), call)?
@@ -1510,6 +1542,31 @@ impl Compiler<'_> {
         Ok(result)
     }
 
+    pub(super) fn borrowed_lookup(
+        &mut self,
+        p: &Program,
+        object: ExprId,
+        depth: u16,
+        call: (usize, usize),
+        home: PrototypeKind,
+    ) -> Result<Option<(MethodLookup, Label)>> {
+        let pair @ (owner, key) = self.member(p, object, depth)?;
+        let concrete = self.emit_call(
+            Callee::Host(Host::HasMethod {
+                home: Some(home),
+                optional: false,
+            }),
+            &[key, owner],
+            call,
+            false,
+        )?;
+        let args = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(concrete)], args)?;
+        let method = self.read_member(p, object, pair)?;
+        Ok(Some((MethodLookup { concrete, method }, args)))
+    }
+
     /// Recognize a keyed `Object.prototype` method's explicit `.call` form
     /// before its arguments run. A concrete replacement falls back to ordinary
     /// dispatch.
@@ -1520,7 +1577,7 @@ impl Compiler<'_> {
         depth: u16,
         call: (usize, usize),
         name: &str,
-    ) -> Result<Option<(i32, Label)>> {
+    ) -> Result<Option<(methods::MethodLookup, Label)>> {
         let ExprKind::Member {
             object: prototype,
             property: method,
@@ -1542,20 +1599,7 @@ impl Compiler<'_> {
         {
             return Ok(None);
         }
-        let (owner, key) = self.member(p, object, depth)?;
-        let shadow = self.emit_call(
-            Callee::Host(Host::HasMethod {
-                home: Some(PrototypeKind::Object),
-                optional: false,
-            }),
-            &[key, owner],
-            call,
-            false,
-        )?;
-        let args = self.out.new_label();
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(shadow)], args)?;
-        Ok(Some((shadow, args)))
+        self.borrowed_lookup(p, object, depth, call, PrototypeKind::Object)
     }
 
     // Only reached after establishing that toString resolves to the

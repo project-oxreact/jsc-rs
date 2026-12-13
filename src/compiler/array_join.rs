@@ -98,8 +98,8 @@ impl Compiler<'_> {
     }
 
     pub(super) fn array_join(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
-        let receiver = inputs[0];
         let undefined = self.constant(RuntimeValue::Scalar(Word::UNDEFINED))?;
+        let receiver = inputs.first().copied().unwrap_or(undefined);
         let separator = inputs.get(1).copied().unwrap_or(undefined);
         self.array_join_with(receiver, separator, call)
     }

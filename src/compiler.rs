@@ -1251,6 +1251,7 @@ impl<'a> Compiler<'a> {
                     return Ok(value);
                 }
                 if let Some(kind) = self.prototype_kind(p, *object, property)
+                    && matches!(&p.expr(*object).kind, ExprKind::Identifier(name) if !self.dynamic_name(name))
                     && !matches!(
                         kind,
                         interpreter::PrototypeKind::Array

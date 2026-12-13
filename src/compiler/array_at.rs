@@ -58,7 +58,7 @@ impl Compiler<'_> {
         object: ExprId,
         depth: u16,
         call: (usize, usize),
-    ) -> Result<Option<(i32, Label)>> {
+    ) -> Result<Option<(methods::MethodLookup, Label)>> {
         let ExprKind::Member {
             object: prototype,
             property: method,
@@ -80,20 +80,7 @@ impl Compiler<'_> {
         {
             return Ok(None);
         }
-        let (array, key) = self.member(p, object, depth)?;
-        let shadow = self.emit_call(
-            Callee::Host(Host::HasMethod {
-                home: Some(PrototypeKind::Array),
-                optional: false,
-            }),
-            &[key, array],
-            call,
-            false,
-        )?;
-        let args = self.out.new_label();
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(shadow)], args)?;
-        Ok(Some((shadow, args)))
+        self.borrowed_lookup(p, object, depth, call, PrototypeKind::Array)
     }
 
     /// The intrinsic `at` algorithm for `inputs = [receiver, index]`, or

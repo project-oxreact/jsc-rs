@@ -63,7 +63,7 @@ impl Compiler<'_> {
         object: ExprId,
         depth: u16,
         call: (usize, usize),
-    ) -> Result<Option<(i32, Label)>> {
+    ) -> Result<Option<(methods::MethodLookup, Label)>> {
         self.array_method_shadow(p, object, depth, call, "lastIndexOf")
     }
 
