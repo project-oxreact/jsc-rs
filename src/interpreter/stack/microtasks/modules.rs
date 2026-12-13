@@ -11,6 +11,8 @@ struct Body {
     function: R,
     has_await: bool,
     pending: usize,
+    cycle_root: usize,
+    failed: bool,
     parents: Vec<usize>,
     promise: Option<R>,
 }
@@ -49,6 +51,8 @@ impl Modules {
                 function: frame.read(module.register)?,
                 has_await: module.has_await,
                 pending: module.waits.len(),
+                cycle_root: module.cycle_root,
+                failed: false,
                 parents: Vec::new(),
                 promise: None,
             });
@@ -83,6 +87,17 @@ impl Modules {
                 self.ready.clear();
                 self.limit = id;
             }
+            // Reject waiting ancestors iteratively. A later dependency
+            // must not wake another member of a failed cycle, even when
+            // that member has no direct wait edge to the rejection.
+            let mut failed = vec![id];
+            while let Some(node) = failed.pop() {
+                let body = &mut self.bodies[node];
+                if !body.failed {
+                    body.failed = true;
+                    failed.append(&mut body.parents);
+                }
+            }
             // The capability is private to the host. No script reactions
             // are attached to it, and only the first rejection takes effect.
             realm.settle(&self.capability, true, reason)?;
@@ -90,9 +105,13 @@ impl Modules {
             realm.settle(&self.capability, false, self.namespace.clone())?;
         } else {
             for parent in std::mem::take(&mut self.bodies[id].parents) {
+                let root = self.bodies[parent].cycle_root;
+                if root >= self.limit || self.bodies[root].failed {
+                    continue;
+                }
                 let body = &mut self.bodies[parent];
                 body.pending -= 1;
-                if body.pending == 0 && parent < self.limit {
+                if body.pending == 0 {
                     self.ready.push(Reverse(parent));
                 }
             }

@@ -6,8 +6,8 @@
 //! A parse error discards the entire program.
 //!
 //! Supports ordinary and async functions, arrows, generators and methods, await expressions
-//! in async bodies, nested array and
-//! object bindings, defaults and rest in parameters and binding patterns,
+//! in async bodies and module code, nested array and object bindings,
+//! defaults and rest in parameters and binding patterns,
 //! classic for, for-in, for-of, for-await-of, while and do-while loops, lexical
 //! and var declarations, if/else, switch, unlabeled jumps, returns, throw, try, new,
 //! optional chains, templates, regexp literals, arrays, object literals and spread elements.

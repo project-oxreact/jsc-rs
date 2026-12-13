@@ -87,6 +87,7 @@ impl Compiler<'_> {
                     name,
                     "testLoopCount" | "noInline" | "neverInlineFunction" | "noDFG" | "noFTL"
                 )
+            || (self.module_body && self.shell && name == "drainMicrotasks")
             || interpreter::ERROR_NAMES.contains(&name)
     }
 

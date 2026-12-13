@@ -215,7 +215,16 @@ mod fixture;
 #[ignore = "requires NATIVE_JSC and timeout"]
 fn native_async_module_graphs() {
     for (id, files) in [
-        BRANCHES, CYCLE, RELEASE, SHARED, PENDING, REJECT, ASYNC_LOOP,
+        BRANCHES,
+        CYCLE,
+        RELEASE,
+        SHARED,
+        PENDING,
+        REJECT,
+        RECOVERY,
+        EARLY,
+        FAILED_CYCLE,
+        ASYNC_LOOP,
     ]
     .into_iter()
     .enumerate()
@@ -243,6 +252,79 @@ fn native_async_module_graphs() {
             }
         }
     }
+}
+
+const FAILED_CYCLE: Files = &[
+    ("main", "import './bad';import './waiting';print('entry')"),
+    ("bad", "import './main';await Promise.reject('cycle')"),
+    (
+        "waiting",
+        "import './main';import './slow';print('waiting')",
+    ),
+    ("slow", "await 1;await 2;print('slow')"),
+];
+
+const RECOVERY: Files = &[
+    ("main","import {a, read} from './a'; print(a,read(),this===undefined,typeof arguments);"),
+    ("a","export let a;try {await {then(resolve,reject){reject(5)}}}catch(e){a=await (e+1)}finally{gc()}
+        export function read(){return a} print('recovered',a)"),
+];
+
+const EARLY: Files = &[
+    (
+        "main",
+        "import './thrower';import './sibling';print('entry')",
+    ),
+    ("thrower", "throw 'early'; await 0"),
+    ("sibling", "print('sibling')"),
+];
+
+#[test]
+fn cycle_rejection_prevents_late_wakeups() {
+    let (state, log) = run(FAILED_CYCLE);
+    assert_eq!(log, "slow");
+    assert!(matches!(state, Evaluation::Rejected(reason) if reason.to_string()=="cycle"));
+}
+
+#[test]
+fn early_throw_in_async_body_and_local_recovery() {
+    let (state, log) = run(EARLY);
+    assert_eq!(log, "sibling");
+    assert!(matches!(state, Evaluation::Rejected(reason) if reason.to_string()=="early"));
+    let (state, log) = run(RECOVERY);
+    assert_eq!(log, "recovered 6\n6 6 true undefined");
+    assert!(matches!(state, Evaluation::Fulfilled(_)));
+}
+
+#[test]
+fn repeated_budget_exhaustion_is_deterministic() {
+    let graph = compile(&[("main", "for(let i=0;i<16;i++){gc(); print(i);await i}")]);
+    let check = || {
+        let mut steps = Vec::new();
+        let result = graph.execute_with_output(175, |args| steps.push(args[0].to_string()));
+        let Err(Error::BudgetExceeded(pc)) = result else {
+            panic!("{result:?}")
+        };
+        assert!(!steps.is_empty() && steps.len() < 16, "{steps:?} {pc}");
+        (steps, pc)
+    };
+    assert_eq!(check(), check());
+}
+
+#[test]
+fn nested_shell_checkpoint_is_explicitly_unsupported() {
+    let graph = compile(&[("main", "drainMicrotasks(); await 1")]);
+    let result = graph.execute(5000);
+    assert!(
+        matches!(
+            result,
+            Err(Error::Unsupported {
+                opcode: "nested module checkpoint",
+                ..
+            })
+        ),
+        "{result:?}"
+    );
 }
 
 const ASYNC_LOOP: Files = &[

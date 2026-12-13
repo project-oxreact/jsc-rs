@@ -154,6 +154,7 @@ impl Graph {
                             bodies.push(ModuleBody {
                                 register: root.module_callback(plan.tree, has_await)?,
                                 has_await,
+                                cycle_root: rank[unit.cycle_root],
                                 waits: unit.async_dependencies.iter().map(|&d| rank[d]).collect(),
                             });
                         }

@@ -45,5 +45,6 @@ impl AsyncGraph {
 pub(crate) struct ModuleBody {
     pub register: i32,
     pub has_await: bool,
+    pub cycle_root: usize,
     pub waits: Vec<usize>,
 }

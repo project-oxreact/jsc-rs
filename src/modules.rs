@@ -20,10 +20,28 @@
 //! assert_eq!(exports.get(&[b'n' as u16]).unwrap().to_string(), "42");
 //! ```
 //!
-//! The synchronous compiler rejects graphs containing top-level `await`.
-//! The module goal excludes dynamic import,
-//! `import.meta` and import attributes. Async functions can still run inside
-//! modules. Source text and module identifiers must be representable in UTF-8.
+//! [Graph::compile] rejects graphs containing top-level `await`. Use
+//! [Graph::compile_async] for either kind of graph. It shares one instruction
+//! budget across instantiation, dependency scheduling, bodies and Promise jobs.
+//!
+//! ```
+//! use jsc_rs::modules::{self, Evaluation};
+//! use std::collections::HashMap;
+//!
+//! let sources = HashMap::from([
+//!     ("main", "export {value} from './dep'"),
+//!     ("dep", "export const value = await Promise.resolve(42)"),
+//! ]);
+//! let graph = modules::link("main", &sources).unwrap();
+//! assert!(graph.is_async());
+//! let state = graph.compile_async().unwrap().execute(10_000).unwrap();
+//! assert!(matches!(state, Evaluation::Fulfilled(_)));
+//! ```
+//!
+//! A pending evaluation has no external job source. The shell helper
+//! `drainMicrotasks()` cannot reenter an active batch of module bodies.
+//! The module goal excludes dynamic import, `import.meta` and import attributes.
+//! Source text and module identifiers must be representable in UTF-8.
 //! Linking bounds the reachable graph to 1,024 modules, 4 MiB of source,
 //! 16,384 requests and 4 KiB per ID. Re-export propagation and materialized
 //! bindings also have work and size limits. Execution uses the interpreter's
@@ -114,6 +132,7 @@ pub(crate) struct Unit {
     pub syntax: parser::Module,
     dependencies: Vec<usize>,
     pub async_dependencies: Vec<usize>,
+    pub cycle_root: usize,
     pub imports: HashMap<String, Target>,
     pub exports: Vec<(String, Target)>,
 }
@@ -131,7 +150,8 @@ impl Graph {
         self.units[0].is_async()
     }
 
-    /// Module identifiers in synchronous dependency-first evaluation order.
+    /// Module identifiers in dependency-first DFS order. In an async graph
+    /// a suspended predecessor can finish after an independent successor.
     pub fn evaluation_order(&self) -> impl Iterator<Item = &str> {
         self.order.iter().map(|&i| self.units[i].id.as_str())
     }
@@ -246,6 +266,7 @@ where
             syntax,
             dependencies,
             async_dependencies: Vec::new(),
+            cycle_root: units.len(),
             imports: HashMap::new(),
             exports: Vec::new(),
         });

@@ -52,6 +52,7 @@ pub(super) fn prepare(units: &mut [Unit], order: &[usize]) {
                 waits.push(target);
             }
         }
+        units[id].cycle_root = root[id].unwrap();
         units[id].async_dependencies = waits;
         finished[id] = true;
     }
