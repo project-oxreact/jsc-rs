@@ -1790,7 +1790,7 @@ impl Builtin {
             Host::Uri(builtin) => return uri::call(builtin, args, &runtime, site),
             Host::MathRandom => Word::from_number_purified(runtime.random()),
             Host::Math(math) => {
-                if args.iter().any(RuntimeValue::is_bigint) {
+                if math.consumed_args(args).iter().any(RuntimeValue::is_bigint) {
                     return Err(Error::BigIntType(
                         crate::interpreter::bigint::TO_NUMBER_MESSAGE,
                     ));
@@ -3285,8 +3285,12 @@ fn unwrap_globals(host: Host, args: &[RuntimeValue]) -> Result<Option<Vec<Runtim
     // searches for the argument itself.
     let text_receiver = !matches!(host, Host::StringMethod(_))
         || args.first().is_some_and(RuntimeValue::is_string_like);
+    let check_args = match host {
+        Host::Math(math) => math.consumed_args(args),
+        _ => args,
+    };
     let mut changed = None;
-    for (index, value) in args.iter().enumerate() {
+    for (index, value) in check_args.iter().enumerate() {
         let RuntimeValue::Object(object) = value else {
             continue;
         };
@@ -3346,7 +3350,15 @@ fn symbol_conversion_error(host: Host, args: &[RuntimeValue]) -> Option<Error> {
     let text_receiver = args.first().is_some_and(RuntimeValue::is_string_like);
     match host {
         Host::Number | Host::IsNaN | Host::IsFinite if symbol(0) => number(),
-        Host::Math(_) | Host::StringFromCharCode | Host::StringFromCodePoint
+        Host::Math(math)
+            if math
+                .consumed_args(args)
+                .iter()
+                .any(|arg| matches!(arg, RuntimeValue::Symbol(_))) =>
+        {
+            number()
+        }
+        Host::StringFromCharCode | Host::StringFromCodePoint
             if args
                 .iter()
                 .any(|arg| matches!(arg, RuntimeValue::Symbol(_))) =>
@@ -3404,6 +3416,10 @@ fn out_of_bounds_view_conversion(host: Host, args: &[RuntimeValue]) -> Option<Er
     if matches!(host, Host::StringMethod(_)) && args.first().is_some_and(RuntimeValue::is_array) {
         return None;
     }
+    let args = match host {
+        Host::Math(math) => math.consumed_args(args),
+        _ => args,
+    };
     args.iter().find_map(|arg| match arg {
         RuntimeValue::Object(object) => object.out_of_bounds_view_error(),
         _ => None,
@@ -3763,6 +3779,16 @@ mod tests {
             "let s=' 2a '; Number.isInteger(parseInt(s.trim(),16)) && typeof print === 'undefined'";
         let script = compile_with_shell(&source.encode_utf16().collect::<Vec<_>>(), false).unwrap();
         assert_eq!(script.execute(100).unwrap().as_bool(), Some(true));
+    }
+
+    #[test]
+    fn direct_math_without_shell_ignores_unused_trailing_arguments() {
+        let source = "Math.f16round(1.1, 1n, Symbol()) === 1.099609375 && \
+            Math.fround(1.5, Symbol(), 1n) === 1.5 && \
+            Math.clz32(1, 1n, Symbol()) === 31 && \
+            Math.imul(6, 7, 1n, Symbol()) === 42";
+        let script = compile_with_shell(&source.encode_utf16().collect::<Vec<_>>(), false).unwrap();
+        assert_eq!(script.execute(1_000).unwrap().as_bool(), Some(true));
     }
 }
 

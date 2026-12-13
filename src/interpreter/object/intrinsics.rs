@@ -780,16 +780,13 @@ impl HostConstructor {
         self.is_object_intrinsic()
             || matches!(
                 self,
-                Self::Builtin(
-                    BuiltinFrame::Math(_)
-                        | BuiltinFrame::Array(
-                            ArrayBuiltin::ForEach
-                                | ArrayBuiltin::Find
-                                | ArrayBuiltin::FindIndex
-                                | ArrayBuiltin::FindLast
-                                | ArrayBuiltin::FindLastIndex
-                        )
-                )
+                Self::Builtin(BuiltinFrame::Array(
+                    ArrayBuiltin::ForEach
+                        | ArrayBuiltin::Find
+                        | ArrayBuiltin::FindIndex
+                        | ArrayBuiltin::FindLast
+                        | ArrayBuiltin::FindLastIndex
+                ))
             )
     }
 
@@ -841,6 +838,7 @@ impl HostConstructor {
                         | Reflect(_)
                         | ReflectApply
                         | ReflectConstruct { .. }
+                        | Math(_)
                 )
         ) || self.dynamic_function_prefix().is_some()
             || matches!(self, Self::Wasm(function) if function.is_accessor())

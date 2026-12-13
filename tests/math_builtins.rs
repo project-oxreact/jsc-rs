@@ -580,3 +580,337 @@ fn random_evaluates_arguments_without_coercing_them() {
         42.0
     );
 }
+
+#[test]
+fn math_first_class_hooks_realms_and_proxies() {
+    // Math methods work as property getters, setters, and Proxy traps.
+    assert_eq!(
+        value(
+            r#"
+            let o1 = {}, o2 = {}, o3 = {}, o4 = {}, o5 = {}, o6 = {};
+            Object.defineProperty(o1, "x", { get: Math.min });
+            Object.defineProperty(o2, "x", { get: Math.hypot });
+            Object.defineProperty(o3, "x", { get: Math.clz32 });
+            Object.defineProperty(o4, "x", { get: Math.f16round });
+            Object.defineProperty(o5, "x", { get: Math.fround });
+            Object.defineProperty(o6, "x", { get: Math.imul });
+            let pGet = new Proxy({}, { get: Math.clz32 });
+            let pImul = new Proxy({}, { get: Math.imul });
+            let oSet = {};
+            Object.defineProperty(oSet, "y", { set: Math.clz32 });
+            let setErr = "";
+            try { oSet.y = 1n; } catch (e) { setErr = e.name; }
+            [o1.x, o2.x, o3.x, Number.isNaN(o4.x), Number.isNaN(o5.x), o6.x, pGet.x, pImul.x, setErr].join(",")
+            "#
+        )
+        .as_utf16()
+        .unwrap(),
+        "Infinity,0,32,true,true,0,32,0,TypeError"
+            .encode_utf16()
+            .collect::<Vec<_>>()
+    );
+
+    // Extracted, call/apply, bind, Reflect.apply, Proxy-wrapped targets and
+    // arguments, revoked proxies, and non-constructibility.
+    assert_eq!(
+        script(
+            r#"
+            let h = Math.hypot, f16 = Math.f16round, f32 = Math.fround, im = Math.imul, clz = Math.clz32;
+            let pHypot = new Proxy(h, {});
+            let pImul = new Proxy(im, {
+                apply(t, th, a) { return Reflect.apply(t, th, a) + 1; }
+            });
+            let pMath = new Proxy(Math, {
+                get(t, k, r) { return Reflect.get(t, k, r); }
+            });
+            let revFn = Proxy.revocable(h, {});
+            revFn.revoke();
+            let revFnErr = false;
+            try { revFn.proxy(3, 4); } catch (e) { revFnErr = e instanceof TypeError; }
+            let newErrs = true;
+            for (let fn of [h, f16, f32, im, clz, pHypot]) {
+                let ok = false;
+                try { new fn(); } catch (e) { ok = e instanceof TypeError; }
+                if (!ok) newErrs = false;
+            }
+            h(3, 4) === 5 &&
+                h.call(null, 1, 2, 2) === 3 &&
+                h.apply(null, [3, 4, 12]) === 13 &&
+                h.apply(null, { length: 2, 0: 3, 1: 4 }) === 5 &&
+                Number.isNaN(h.apply(null, [3, , 4])) &&
+                h.bind(null, 3)(4) === 5 &&
+                Reflect.apply(h, null, [5, 12]) === 13 &&
+                f16.call(null, 1.1) === 1.099609375 &&
+                f32.apply(null, [1.1]) === 1.100000023841858 &&
+                im.bind(null, 6)(7) === 42 &&
+                clz.call(null, 1) === 31 &&
+                pHypot(3, 4) === 5 &&
+                pImul(6, 7) === 43 &&
+                pMath.f16round(1.1) === 1.099609375 &&
+                revFnErr &&
+                newErrs
+            "#
+        )
+        .execute(200_000),
+        Ok(Word::TRUE)
+    );
+
+    // Foreign-realm Math methods throw callee-realm TypeErrors for BigInt,
+    // Symbol, boxed BigInt/Symbol, and bad Symbol.toPrimitive conversions.
+    assert_eq!(
+        script(
+            r#"
+            let g = createGlobalObject();
+            let ok = true;
+            for (let m of ["hypot", "f16round", "fround", "imul", "clz32"]) {
+                for (let bad of [
+                    1n,
+                    Symbol(),
+                    Object(1n),
+                    Object(Symbol()),
+                    { valueOf() { return 1n; } },
+                    { valueOf() { return Symbol(); } },
+                    { [Symbol.toPrimitive]() { return {}; } },
+                ]) {
+                    let caught = null;
+                    try { g.Math[m](bad); } catch (e) { caught = e; }
+                    if (!(caught instanceof g.TypeError) || (caught instanceof TypeError)) ok = false;
+                }
+            }
+            ok
+            "#
+        )
+        .execute(300_000),
+        Ok(Word::TRUE)
+    );
+}
+
+#[test]
+fn math_hypot_f16round_fround_imul_clz32_edges_coercion_gc_budget() {
+    // Numerical edges: signed zero, ties-to-even, overflow/underflow, subnormals,
+    // high-exponent ToInt32/ToUint32 wrapping (2^63..2^84), and missing args.
+    assert_eq!(
+        script(
+            r#"
+            const P = Math.pow;
+            const FLT_MAX = (2 - P(2, -23)) * P(2, 127);
+            let bitsOk = true;
+            for (let k = 0; k < 32; k++) {
+                if (Math.clz32(P(2, k)) !== 31 - k) bitsOk = false;
+            }
+            bitsOk &&
+                Object.is(Math.hypot(), 0) &&
+                Object.is(Math.hypot(-0), 0) &&
+                Object.is(Math.hypot(-0, -0), 0) &&
+                Object.is(Math.hypot(-0, -0, -0), 0) &&
+                Object.is(Math.hypot(-0, -0, -0, -0), 0) &&
+                Math.hypot(1e308, 1e308, 1e308) === 1.7320508075688772e308 &&
+                Math.hypot(1e308, 1e308, 1e308, 1e308) === Infinity &&
+                Math.hypot(5e-324, 5e-324, 5e-324) === 1e-323 &&
+                Math.hypot(Infinity, NaN, 1) === Infinity &&
+                Number.isNaN(Math.hypot(NaN, 1, 2, 3)) &&
+                Number.isNaN(Math.f16round()) &&
+                Object.is(Math.f16round(-0), -0) &&
+                Object.is(Math.f16round(-P(2, -25)), -0) &&
+                Math.f16round(1023 * P(2, -24) + P(2, -25)) === P(2, -14) &&
+                Number.isNaN(Math.fround()) &&
+                Object.is(Math.fround(-0), -0) &&
+                Object.is(Math.fround(-P(2, -150)), -0) &&
+                Math.fround(FLT_MAX) === FLT_MAX &&
+                Math.fround(FLT_MAX + P(2, 103)) === Infinity &&
+                Math.fround(1 + P(2, -24)) === 1 &&
+                Math.fround(1 + 3 * P(2, -24)) === 1 + P(2, -22) &&
+                Object.is(Math.imul(), 0) &&
+                Object.is(Math.imul(5), 0) &&
+                Object.is(Math.imul(-0, 5), 0) &&
+                Object.is(Math.imul(-1, 0), 0) &&
+                Math.imul(0xffffffff, 0xffffffff) === 1 &&
+                Math.imul(-0x80000000, -1) === -0x80000000 &&
+                Math.imul(P(2, 63) + P(2, 11), 1) === 2048 &&
+                Math.imul(P(2, 83) + P(2, 31), 1) === -2147483648 &&
+                Math.imul(P(2, 84), 1) === 0 &&
+                Math.clz32() === 32 &&
+                Math.clz32(-0) === 32 &&
+                Math.clz32(-0.999999) === 32 &&
+                Math.clz32(-1.000001) === 0 &&
+                Math.clz32(P(2, 32)) === 32 &&
+                Math.clz32(P(2, 83) + P(2, 31)) === 0 &&
+                Math.clz32(P(2, 84)) === 32
+            "#
+        )
+        .execute(200_000),
+        Ok(Word::TRUE)
+    );
+
+    // Conversion ordering and non-coercion of unused trailing arguments.
+    assert_eq!(
+        value(
+            r#"
+            let log = [];
+            let track = (label, v) => ({ [Symbol.toPrimitive](h) { log.push(label + ":" + h); return v; } });
+            let bomb = label => ({ valueOf() { log.push("bomb:" + label); throw new RangeError(label); } });
+            let e1 = "", e2 = "", e3 = "", e4 = "";
+            try { Math.hypot(Infinity, track("h1", 3), bomb("h2"), track("h3", 4)); } catch (e) { e1 = e.name + ":" + e.message; }
+            try { Math.hypot(1n, bomb("h4")); } catch (e) { e2 = e.name; }
+            try { Math.imul(bomb("i1"), bomb("i2")); } catch (e) { e3 = e.name + ":" + e.message; }
+            try { Math.imul(1n, bomb("i3")); } catch (e) { e4 = e.name; }
+            let extra = [
+                Math.f16round(track("f16", 1.5), bomb("x1"), 1n, Symbol()),
+                Math.fround(track("f32", 1.5), bomb("x2"), 1n, Symbol()),
+                Math.clz32(track("clz", 1), bomb("x3"), 1n, Symbol()),
+                Math.imul(track("im1", 6), track("im2", 7), bomb("x4"), 1n, Symbol()),
+            ];
+            [e1, e2, e3, e4, extra.join("/"), log.join(",")].join("|")
+            "#
+        )
+        .as_utf16()
+        .unwrap(),
+        "RangeError:h2|TypeError|RangeError:i1|TypeError|1.5/1.5/31/42|h1:number,bomb:h2,bomb:i1,f16:number,f32:number,clz:number,im1:number,im2:number"
+            .encode_utf16()
+            .collect::<Vec<_>>()
+    );
+
+    // GC inside conversion hooks and VM budget exhaustion.
+    assert_eq!(
+        script(
+            r#"
+            let g = createGlobalObject();
+            let count = 0;
+            function mk(v) {
+                return { valueOf() { gc(); edenGC(); fullGC(); count++; return v; } };
+            }
+            let ok = Math.hypot(mk(3), mk(4), mk(12)) === 13 &&
+                g.Math.hypot(mk(5), mk(12)) === 13 &&
+                Math.f16round(mk(1.5)) === 1.5 &&
+                Math.fround(mk(1.5)) === 1.5 &&
+                Math.imul(mk(6), mk(7)) === 42 &&
+                Math.clz32(mk(1)) === 31;
+            ok && count === 10
+            "#
+        )
+        .execute(200_000),
+        Ok(Word::TRUE)
+    );
+
+    let hypot_list = script("let a = Array(200).fill(1); Math.hypot(...a)");
+    assert!(matches!(
+        hypot_list.execute(300),
+        Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+    ));
+    let imul_hook = script("Math.imul(1, { valueOf() { while (true) {} } })");
+    assert!(matches!(
+        imul_hook.execute(300),
+        Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+    ));
+}
+
+/// Bounded differential test of `Math.hypot`, `Math.f16round`, `Math.fround`,
+/// `Math.imul`, and `Math.clz32` against pinned native jsc across numerical
+/// boundaries, observable conversions, getters/Proxy traps, and foreign realms.
+#[test]
+#[ignore = "requires the NATIVE_JSC shell"]
+fn math_precision_and_coercion_match_native() {
+    use std::process::Command;
+    let script = r#"
+        const f = new Float64Array(1), b = new BigUint64Array(f.buffer);
+        function hex(x) {
+            if (Number.isNaN(x)) return "nan";
+            f[0] = x;
+            return b[0].toString(16).padStart(16, "0");
+        }
+        function check(label, fn) {
+            try {
+                const v = fn();
+                if (typeof v === "number") print(label + "=num:" + hex(v));
+                else print(label + "=" + typeof v + ":" + String(v));
+            } catch (e) {
+                print(label + "!err:" + (e && e.name) + ":" + (e && e.message));
+            }
+        }
+        const P = Math.pow;
+        const FLT_MAX = (2 - P(2, -23)) * P(2, 127);
+        for (const t of [
+            [1.1, 1.3, 1.7], [1.7, 1.3, 1.1], [1.1, 1.3, 1.7, 1.9], [1.9, 1.7, 1.3, 1.1],
+            [1e308, 1e308, 1e308], [1e308, 1e308, 1e308, 1e308],
+            [1.0378986153331002e308, 1.0378986153331002e308, 1.0378986153331002e308],
+            [1.0378986153331004e308, 1.0378986153331004e308, 1.0378986153331004e308],
+            [5e-324, 5e-324, 5e-324], [5e-324, 1e-323, 1.5e-323], [1e-320, 2e-320, 3e-320],
+            [-0, -0], [-0, -0, -0], [-0, -0, -0, -0], [Infinity, NaN], [NaN, 1, Infinity],
+        ]) check("hypot", () => Math.hypot(...t));
+        for (const x of [0, -0, NaN, Infinity, -Infinity, P(2, -25), -P(2, -25), 3 * P(2, -25), 1023 * P(2, -24) + P(2, -25), 65504, 65520, -65520]) {
+            check("f16", () => Math.f16round(x));
+        }
+        for (const x of [0, -0, NaN, Infinity, -Infinity, P(2, -150), -P(2, -150), P(2, -126) - P(2, -150), FLT_MAX, FLT_MAX + P(2, 103), 1 + P(2, -24), 1 + 3 * P(2, -24)]) {
+            check("f32", () => Math.fround(x));
+        }
+        for (const [x, y] of [[-0, 5], [-1, 0], [0xffffffff, 0xffffffff], [-0x80000000, -1], [P(2, 63) + P(2, 11), 1], [P(2, 83) + P(2, 31), 1], [P(2, 84), 1]]) {
+            check("imul", () => Math.imul(x, y));
+        }
+        for (const x of [0, -0, 1, -1, -0.999999, -1.000001, P(2, 31), P(2, 32), P(2, 83) + P(2, 31), P(2, 84), NaN, Infinity, -Infinity]) {
+            check("clz", () => Math.clz32(x));
+        }
+        const bomb = { valueOf() { throw new RangeError("boom"); } };
+        check("ord_hypot_inf", () => Math.hypot(Infinity, bomb));
+        check("ord_hypot_1n", () => Math.hypot(1n, bomb));
+        check("ord_imul_1n", () => Math.imul(1n, bomb));
+        check("extra_f16", () => Math.f16round(1.1, bomb, 1n, Symbol()));
+        check("extra_imul", () => Math.imul(6, 7, bomb, 1n, Symbol()));
+        const oGet = {}; Object.defineProperty(oGet, "x", { get: Math.hypot });
+        check("getter_hypot", () => oGet.x);
+        const pTrap = new Proxy({}, { get: Math.clz32 });
+        check("trap_clz32", () => pTrap.x);
+        const g = createGlobalObject();
+        for (const m of ["hypot", "f16round", "fround", "imul", "clz32"]) {
+            let e1 = null;
+            try { g.Math[m](1n); } catch (e) { e1 = e; }
+            print("realm_" + m + "=" + (e1 instanceof g.TypeError) + "," + (e1 instanceof TypeError));
+        }
+    "#;
+    let jsc = std::env::var_os("NATIVE_JSC").expect("NATIVE_JSC must name the bounded jsc wrapper");
+    let path = std::env::temp_dir().join(format!(
+        "jsc-rs-math-coercion-{}-{}.js",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::write(&path, script).unwrap();
+    let output = Command::new(&jsc)
+        .arg(&path)
+        .output()
+        .expect("run native jsc");
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "native jsc failed: {} {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let native: Vec<&str> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .collect();
+    assert_eq!(native.len(), 72, "bounded line count");
+
+    let code = compile(&script.encode_utf16().collect::<Vec<_>>()).unwrap();
+    let mut rust_lines = Vec::new();
+    code.execute_value_with_output(50_000_000, |args| {
+        let line = args
+            .iter()
+            .map(|arg| match arg {
+                RuntimeValue::String(units) => String::from_utf16_lossy(units),
+                other => other
+                    .try_display(jsc_rs::interpreter::HOST_STRING_LIMIT)
+                    .unwrap(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        rust_lines.push(line);
+    })
+    .unwrap();
+    assert_eq!(rust_lines.len(), native.len());
+    for (index, (got, want)) in rust_lines.iter().zip(native.iter()).enumerate() {
+        assert_eq!(got, want, "line {index} differs");
+    }
+}

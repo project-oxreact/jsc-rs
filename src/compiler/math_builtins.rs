@@ -79,6 +79,17 @@ pub(super) enum MathMethod {
     Trunc,
 }
 
+impl MathMethod {
+    /// The prefix of `args` that this `Math` operation converts to numbers.
+    pub(super) fn consumed_args(self, args: &[RuntimeValue]) -> &[RuntimeValue] {
+        match self {
+            Self::Hypot | Self::Max | Self::Min => args,
+            Self::Atan2 | Self::Imul | Self::Pow => &args[..args.len().min(2)],
+            _ => &args[..args.len().min(1)],
+        }
+    }
+}
+
 pub(super) fn method(name: &str) -> Option<MathMethod> {
     Some(match name {
         "abs" => MathMethod::Abs,
