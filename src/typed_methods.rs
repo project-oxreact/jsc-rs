@@ -17,6 +17,7 @@
 //   Source/JavaScriptCore/runtime/JSGenericTypedArrayViewInlines.h
 //     setFromTypedArray
 //     setWithSpecificType
+//     sort, sortFloat and sortKey (the default order of TypedArray.prototype.sort)
 //
 //   Source/JavaScriptCore/runtime/JSArrayBufferView.h
 //     CopyType
@@ -78,7 +79,7 @@
 //! Bulk TypedArray operations over the existing [`TypedArray`] views.
 //!
 //! The methods here port the generic paths of `TypedArray.prototype.set`,
-//! `copyWithin`, `fill`, `reverse`, `slice` and `subarray`. They use the
+//! `copyWithin`, `fill`, `reverse`, `slice`, `subarray` and the default `sort`. They use the
 //! interior-mutable buffer storage from [`crate::buffers`], so mutating
 //! methods take `&self` and can be called through a shared view handle.
 //!
@@ -98,6 +99,14 @@
 //! path: a detached view raises `Detached`, while an out-of-bounds view is
 //! empty and raises [`RangeError::LengthOutOfRangeOfBuffer`] only if the new view
 //! would begin beyond the buffer.
+//!
+//! The default `sort` orders numbers by value, `-0` before `+0` and every NaN last, and BigInts
+//! by their signed or unsigned 64-bit value. Like `sortFloat` it first replaces each NaN of a
+//! float view with the canonical quiet NaN, so a payload or sign a script wrote through another
+//! view does not survive, not even in a view of one element. Equal elements then have equal
+//! bits, so no stable order is observable. One-byte elements are counted in a histogram, as
+//! upstream does; the others are sorted by an unsigned key of their own width, so the scratch
+//! space is one copy of the view.
 //!
 //! Species constructors, proxies, SharedArrayBuffer and concurrent resizes are
 //! out of scope. Resizable buffers are supported by reading the current view
@@ -154,7 +163,213 @@ fn bit_preserving_copy(target: ElementType, source: ElementType) -> bool {
         && target.size() == source.size()
 }
 
+/// An unsigned integer wide enough for one element of a view, to sort by.
+trait SortWord: Copy + Ord {
+    fn read(bytes: &[u8]) -> Self;
+    fn write(self, bytes: &mut [u8]);
+    fn widen(self) -> u64;
+    fn narrow(word: u64) -> Self;
+}
+
+macro_rules! sort_word {
+    ($type:ty) => {
+        impl SortWord for $type {
+            fn read(bytes: &[u8]) -> Self {
+                let mut word = [0; std::mem::size_of::<$type>()];
+                word.copy_from_slice(bytes);
+                <$type>::from_ne_bytes(word)
+            }
+            fn write(self, bytes: &mut [u8]) {
+                bytes.copy_from_slice(&self.to_ne_bytes());
+            }
+            fn widen(self) -> u64 {
+                u64::from(self)
+            }
+            fn narrow(word: u64) -> Self {
+                // The keys are built to fit the width, so nothing is cut off here.
+                debug_assert!(word <= u64::from(<$type>::MAX));
+                word as $type
+            }
+        }
+    };
+}
+sort_word!(u16);
+sort_word!(u32);
+sort_word!(u64);
+
+/// Sorts the `W`-wide elements of `bytes` by `key`, and writes back `unkey` of each key.
+fn sort_words<W: SortWord>(
+    bytes: &mut [u8],
+    width: usize,
+    key: impl Fn(u64) -> u64,
+    unkey: impl Fn(u64) -> u64,
+) -> Result<(), Error> {
+    if width == 0 || !bytes.len().is_multiple_of(width) {
+        return Err(RangeError::LengthOutOfRangeOfBuffer.into());
+    }
+    let mut keys: Vec<W> = Vec::new();
+    keys.try_reserve_exact(bytes.len() / width)
+        .map_err(|_| RangeError::LengthOutOfRangeOfBuffer)?;
+    keys.extend(
+        bytes
+            .chunks_exact(width)
+            .map(|chunk| W::narrow(key(W::read(chunk).widen()))),
+    );
+    keys.sort_unstable();
+    for (chunk, word) in bytes.chunks_exact_mut(width).zip(keys) {
+        W::narrow(unkey(word.widen())).write(chunk);
+    }
+    Ok(())
+}
+
+/// Sorts one-byte elements with a histogram, as `countingSort` does: a signed element is
+/// counted at its value plus 128, so that -128 comes first. It needs 256 counters and no copy.
+fn counting_sort(bytes: &mut [u8], signed: bool) {
+    let bias = if signed { 0x80 } else { 0 };
+    let mut counts = [0usize; 256];
+    for byte in bytes.iter() {
+        counts[usize::from(*byte ^ bias)] += 1;
+    }
+    let mut cursor = 0;
+    for (key, count) in counts.iter().enumerate() {
+        let value = u8::try_from(key).unwrap_or(u8::MAX) ^ bias;
+        bytes[cursor..cursor + count].fill(value);
+        cursor += count;
+    }
+    debug_assert_eq!(cursor, bytes.len());
+}
+
+/// The bits that tell a float format apart, as the sort needs them.
+struct FloatShape {
+    sign: u64,
+    infinity: u64,
+    canonical_nan: u64,
+    mask: u64,
+}
+
+impl FloatShape {
+    const HALF: Self = Self {
+        sign: 0x8000,
+        infinity: 0x7c00,
+        canonical_nan: 0x7e00,
+        mask: 0xffff,
+    };
+    const SINGLE: Self = Self {
+        sign: 0x8000_0000,
+        infinity: 0x7f80_0000,
+        canonical_nan: 0x7fc0_0000,
+        mask: 0xffff_ffff,
+    };
+    const DOUBLE: Self = Self {
+        sign: 1 << 63,
+        infinity: 0x7ff0_0000_0000_0000,
+        canonical_nan: 0x7ff8_0000_0000_0000,
+        mask: u64::MAX,
+    };
+
+    /// `purifyNaN` of `sortFloat` and then `sortKey`: a NaN becomes the canonical quiet NaN,
+    /// a negative float's bits are all flipped, and a positive one gets its sign bit set, so
+    /// that the keys run -Infinity, ..., -0, +0, ..., +Infinity, NaN.
+    fn key(&self, bits: u64) -> u64 {
+        let bits = if bits & !self.sign > self.infinity {
+            self.canonical_nan
+        } else {
+            bits
+        };
+        if bits & self.sign != 0 {
+            !bits & self.mask
+        } else {
+            bits | self.sign
+        }
+    }
+
+    /// The bits of the float a key stands for.
+    fn unkey(&self, key: u64) -> u64 {
+        if key & self.sign != 0 {
+            key ^ self.sign
+        } else {
+            !key & self.mask
+        }
+    }
+}
+
 impl TypedArray {
+    /// Implements the default `TypedArray.prototype.sort` (no comparator): ascending numeric
+    /// or BigInt order, `-0` before `+0`, NaN last.
+    ///
+    /// The view is read and written back as raw bytes, so only the order and the NaN
+    /// canonicalization of a float view change anything.
+    pub fn sort(&self) -> Result<(), Error> {
+        let length = validated_length(self)?;
+        let element = self.element_type();
+        let byte_count = length
+            .checked_mul(element.size())
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        let mut bytes = self.raw_bytes(0, byte_count).ok_or(TypeError::Detached)?;
+        let signed = matches!(
+            element,
+            ElementType::Int8 | ElementType::Int16 | ElementType::Int32 | ElementType::BigInt64
+        );
+        let flip = |bits: u64, sign: u64| if signed { bits ^ sign } else { bits };
+        match element {
+            ElementType::Int8 | ElementType::Uint8 | ElementType::Uint8Clamped => {
+                counting_sort(&mut bytes, signed);
+            }
+            ElementType::Int16 | ElementType::Uint16 => {
+                sort_words::<u16>(
+                    &mut bytes,
+                    element.size(),
+                    |bits| flip(bits, 0x8000),
+                    |key| flip(key, 0x8000),
+                )?;
+            }
+            ElementType::Int32 | ElementType::Uint32 => {
+                sort_words::<u32>(
+                    &mut bytes,
+                    element.size(),
+                    |bits| flip(bits, 1 << 31),
+                    |key| flip(key, 1 << 31),
+                )?;
+            }
+            ElementType::BigInt64 | ElementType::BigUint64 => {
+                sort_words::<u64>(
+                    &mut bytes,
+                    element.size(),
+                    |bits| flip(bits, 1 << 63),
+                    |key| flip(key, 1 << 63),
+                )?;
+            }
+            ElementType::Float16 => {
+                let shape = FloatShape::HALF;
+                sort_words::<u16>(
+                    &mut bytes,
+                    element.size(),
+                    |bits| shape.key(bits),
+                    |key| shape.unkey(key),
+                )?;
+            }
+            ElementType::Float32 => {
+                let shape = FloatShape::SINGLE;
+                sort_words::<u32>(
+                    &mut bytes,
+                    element.size(),
+                    |bits| shape.key(bits),
+                    |key| shape.unkey(key),
+                )?;
+            }
+            ElementType::Float64 => {
+                let shape = FloatShape::DOUBLE;
+                sort_words::<u64>(
+                    &mut bytes,
+                    element.size(),
+                    |bits| shape.key(bits),
+                    |key| shape.unkey(key),
+                )?;
+            }
+        }
+        self.write_raw_bytes(0, &bytes)
+    }
+
     /// Implements `TypedArray.prototype.copyWithin`.
     ///
     /// `target` and `start` are clamped relative indices; `end: None` means the
@@ -524,6 +739,114 @@ mod tests {
         array.copy_within(1, 0, Some(2)).unwrap();
         assert_eq!(raw_u64(&array, 1), payload_b);
         assert_eq!(raw_u64(&array, 2), (-0.0f64).to_bits());
+    }
+
+    fn bits64(view: &TypedArray) -> Vec<u64> {
+        (0..view.length())
+            .map(|index| raw_u64(view, index))
+            .collect()
+    }
+
+    #[test]
+    fn sort_orders_numbers_by_value_with_signed_zero_and_nan() {
+        let (_buffer, array) = view(ElementType::Float64, 8);
+        set_numbers(
+            &array,
+            &[
+                3.0,
+                f64::NAN,
+                -0.0,
+                0.0,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                -1.5,
+                -0.0,
+            ],
+        );
+        array.sort().unwrap();
+        let expected = [
+            f64::NEG_INFINITY.to_bits(),
+            (-1.5f64).to_bits(),
+            (-0.0f64).to_bits(),
+            (-0.0f64).to_bits(),
+            0.0f64.to_bits(),
+            3.0f64.to_bits(),
+            f64::INFINITY.to_bits(),
+            0x7ff8_0000_0000_0000,
+        ];
+        assert_eq!(bits64(&array), expected);
+
+        let (_buffer, ints) = view(ElementType::Int16, 6);
+        set_numbers(&ints, &[10.0, -3.0, 32767.0, -32768.0, 0.0, 9.0]);
+        ints.sort().unwrap();
+        assert_eq!(numbers(&ints), [-32768.0, -3.0, 0.0, 9.0, 10.0, 32767.0]);
+
+        let (_buffer, bytes) = view(ElementType::Int8, 5);
+        set_numbers(&bytes, &[127.0, -128.0, 0.0, -1.0, 1.0]);
+        bytes.sort().unwrap();
+        assert_eq!(numbers(&bytes), [-128.0, -1.0, 0.0, 1.0, 127.0]);
+        let (_buffer, bytes) = view(ElementType::Uint8Clamped, 4);
+        set_numbers(&bytes, &[255.0, 0.0, 128.0, 127.0]);
+        bytes.sort().unwrap();
+        assert_eq!(numbers(&bytes), [0.0, 127.0, 128.0, 255.0]);
+    }
+
+    #[test]
+    fn sort_canonicalizes_nans_even_in_a_view_of_one_element() {
+        for (element, canonical) in [
+            (ElementType::Float64, 0x7ff8_0000_0000_0000u64),
+            (ElementType::Float32, 0x7fc0_0000),
+            (ElementType::Float16, 0x7e00),
+        ] {
+            let (_buffer, array) = view(element, 1);
+            let ones = u64::MAX >> (64 - 8 * element.size());
+            array
+                .write_raw_bytes(0, &ones.to_ne_bytes()[..element.size()])
+                .unwrap();
+            array.sort().unwrap();
+            let bytes = array.raw_bytes(0, element.size()).unwrap();
+            let mut word = [0u8; 8];
+            word[..element.size()].copy_from_slice(&bytes);
+            assert_eq!(u64::from_ne_bytes(word), canonical, "{element:?}");
+        }
+    }
+
+    #[test]
+    fn sort_compares_bigints_exactly() {
+        let (_buffer, signed) = view(ElementType::BigInt64, 5);
+        for (index, value) in [i64::MAX, i64::MIN, (1 << 53) + 1, 1 << 53, -1]
+            .into_iter()
+            .enumerate()
+        {
+            signed.set_bigint64(index as u64, value).unwrap();
+        }
+        signed.sort().unwrap();
+        let sorted: Vec<i64> = bits64(&signed)
+            .into_iter()
+            .map(|bits| bits as i64)
+            .collect();
+        assert_eq!(sorted, [i64::MIN, -1, 1 << 53, (1 << 53) + 1, i64::MAX]);
+
+        let (_buffer, unsigned) = view(ElementType::BigUint64, 4);
+        for (index, value) in [u64::MAX, 1 << 63, (1 << 63) - 1, 0]
+            .into_iter()
+            .enumerate()
+        {
+            unsigned.set_biguint64(index as u64, value).unwrap();
+        }
+        unsigned.sort().unwrap();
+        assert_eq!(bits64(&unsigned), [0, (1 << 63) - 1, 1 << 63, u64::MAX]);
+    }
+
+    #[test]
+    fn sort_refuses_a_view_that_is_out_of_bounds() {
+        let buffer = ArrayBuffer::new(8);
+        let array = TypedArray::new(&buffer, ElementType::Uint8, 0, Some(8)).unwrap();
+        buffer.detach();
+        assert!(matches!(
+            array.sort(),
+            Err(Error::Type(TypeError::Detached))
+        ));
     }
 
     #[test]

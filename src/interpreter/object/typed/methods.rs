@@ -18,6 +18,9 @@
 //     genericTypedArrayViewProtoFuncLastIndexOf
 //     genericTypedArrayViewProtoFuncReverse
 //     genericTypedArrayViewProtoFuncToReversed
+//     genericTypedArrayViewProtoFuncSort
+//     genericTypedArrayViewProtoFuncToSorted
+//     genericTypedArrayViewProtoFuncSortImpl
 //     genericTypedArrayViewProtoFuncWith
 //     validateIntegerIndex
 //
@@ -58,7 +61,9 @@
 //
 
 //! The prototype methods `set`, `fill`, `copyWithin`, `slice`, `subarray`, `at`, `includes`,
-//! `indexOf`, `lastIndexOf`, `reverse`, `toReversed` and `with` of the typed arrays.
+//! `indexOf`, `lastIndexOf`, `reverse`, `toReversed`, `with`, `sort` and `toSorted` of the typed
+//! arrays. `sort` and `toSorted` run the default order only: a comparator that is a function is
+//! `Unsupported`, one that is neither a function nor `undefined` is the TypeError it is natively.
 //!
 //! The byte-level algorithms are in [`crate::typed_methods`]. This file converts the
 //! script's arguments the way JavaScriptCore does, in its order, and turns the results
@@ -93,6 +98,8 @@ pub(crate) enum TypedMethod {
     Reverse,
     ToReversed,
     With,
+    Sort,
+    ToSorted,
 }
 
 impl TypedMethod {
@@ -110,6 +117,8 @@ impl TypedMethod {
             Self::Reverse => "reverse",
             Self::ToReversed => "toReversed",
             Self::With => "with",
+            Self::Sort => "sort",
+            Self::ToSorted => "toSorted",
         }
     }
 }
@@ -270,6 +279,9 @@ impl Runtime<'_> {
                 Ok(result)
             }
             TypedMethod::With => self.typed_with(&view, arg(0), arg(1), site),
+            TypedMethod::Sort | TypedMethod::ToSorted => {
+                self.typed_sort(method, receiver, &view, arg(0), site)
+            }
         }
     }
 
@@ -348,6 +360,40 @@ impl Runtime<'_> {
             return Err(self.throw_type_error(&error.to_string(), site));
         }
         Ok(())
+    }
+
+    /// `sort` and `toSorted`. The comparator is checked before the view is, so a bad one
+    /// wins over a detached view. Only the default order runs here; a function comparator
+    /// would call user code from inside the sort.
+    fn typed_sort(
+        &self,
+        method: TypedMethod,
+        receiver: &ObjectRef,
+        view: &TypedArray,
+        comparator: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let callable = matches!(comparator, R::Object(object) if object.is_callback());
+        if !callable && !matches!(comparator, R::Scalar(word) if *word == Word::UNDEFINED) {
+            let message = format!(
+                "TypedArray.prototype.{} requires the comparator argument to be a function or undefined",
+                method.name()
+            );
+            return Err(self.throw_type_error(&message, site));
+        }
+        self.validate_view(view, site)?;
+        if callable {
+            return Err(self.unsupported(site));
+        }
+        if method == TypedMethod::Sort {
+            view.sort()
+                .map_err(|error| self.buffer_error(error, site))?;
+            return Ok(R::Object(receiver.clone()));
+        }
+        let (result, copy) = self.typed_copy(view, site)?;
+        copy.sort()
+            .map_err(|error| self.buffer_error(error, site))?;
+        Ok(result)
     }
 
     /// `with`: a copy of the view with one element replaced. Unlike its neighbours it

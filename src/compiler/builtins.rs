@@ -2460,6 +2460,8 @@ fn typed_method(host: Host) -> Option<TypedMethod> {
         Host::ArrayMethod(ArrayMethod::Reverse) => TypedMethod::Reverse,
         Host::ArrayMethod(ArrayMethod::ToReversed) => TypedMethod::ToReversed,
         Host::ArrayMethod(ArrayMethod::With) => TypedMethod::With,
+        Host::ArrayMethod(ArrayMethod::Sort) => TypedMethod::Sort,
+        Host::ArrayMethod(ArrayMethod::ToSorted) => TypedMethod::ToSorted,
         Host::TypedSubarray => TypedMethod::Subarray,
         _ => return None,
     })
