@@ -164,6 +164,7 @@ pub(crate) enum BuiltinFrame {
     SymbolFor,
     FromCharCode,
     FromCodePoint,
+    RegExpReplace,
     RegExpExec,
     RegExpFlagsGetter,
     RegExp {
@@ -216,7 +217,7 @@ impl BuiltinFrame {
     pub(super) fn length(self) -> u32 {
         match self {
             Self::JsonStringify => 3,
-            Self::JsonParse | Self::StringReplace(_) => 2,
+            Self::JsonParse | Self::RegExpReplace | Self::StringReplace(_) => 2,
             Self::WeakReference(op) => op.length(),
             Self::Global("gc" | "fullGC" | "edenGC") => 0,
             Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
@@ -560,6 +561,16 @@ impl Realm {
             BuiltinFrame::StringReplace(true),
         )?;
         method(roots.regexp, "exec", BuiltinFrame::RegExpExec)?;
+        let replace = self.dynamic_intrinsic(
+            roots.function_prototype,
+            "[Symbol.replace]",
+            HostConstructor::Builtin(BuiltinFrame::RegExpReplace),
+        )?;
+        self.space.define_own_property(
+            roots.regexp,
+            &self.well_known_key(WellKnown::Replace)?,
+            &Descriptor::data(Some(replace), Some(true), Some(false), Some(true)),
+        )?;
         // Number.parseInt and Number.parseFloat are the very same functions
         // as the global properties, even if one is subsequently overwritten.
         for name in ["parseInt", "parseFloat"] {
@@ -648,6 +659,7 @@ impl HostConstructor {
             Self::SharedArrayBuffer => "SharedArrayBuffer",
             Self::Builtin(BuiltinFrame::Atomic(method)) => method.name(),
             Self::Builtin(BuiltinFrame::Buffer(method)) => method.name(),
+            Self::Builtin(BuiltinFrame::RegExpReplace) => "[Symbol.replace]",
             Self::Builtin(BuiltinFrame::StringReplace(false)) => "replace",
             Self::Builtin(BuiltinFrame::StringReplace(true)) => "replaceAll",
             Self::Builtin(BuiltinFrame::StringRaw) => "raw",
@@ -701,6 +713,7 @@ impl HostConstructor {
                         | Disposable(..)
                         | IsError
                         | CaptureStackTrace
+                        | RegExpReplace
                         | StringReplace(_)
                         | StringRaw
                         | RegExpToString

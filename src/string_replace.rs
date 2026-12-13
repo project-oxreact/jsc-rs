@@ -368,6 +368,29 @@ fn substitute_into(
         return Err(ReplaceError::InvalidMatchRange);
     }
 
+    substitute_fragment(
+        result,
+        matched,
+        input,
+        position,
+        captures,
+        named_captures,
+        replacement,
+    )
+}
+
+/// VM callers split at observable named lookups. A custom exec can also
+/// return a match extending past the end, in which case the tail is empty.
+pub(crate) fn substitute_fragment<T: AsRef<[u16]>>(
+    result: &mut LimitedBuffer,
+    matched: &[u16],
+    input: &[u16],
+    position: usize,
+    captures: &[Option<T>],
+    named_captures: Option<&NamedCaptureLookup<'_>>,
+    replacement: &[u16],
+) -> Result<(), ReplaceError> {
+    let match_end = position.saturating_add(matched.len());
     let replacement_length = replacement.len();
     let Some(mut start) = find_dollar(replacement, 0) else {
         result.push(replacement)?;
@@ -458,8 +481,8 @@ fn substitute_into(
 
                     if number == 0 {
                         result.push(&replacement[original_start..start])?;
-                    } else if let Some(capture) = captures[number - 1].as_deref() {
-                        result.push(capture)?;
+                    } else if let Some(capture) = captures[number - 1].as_ref() {
+                        result.push(capture.as_ref())?;
                     }
                 }
             }

@@ -74,12 +74,11 @@ fn unsupported(site: Site<'_>) -> Error {
 
 impl Runtime<'_> {
     /// Run `replace` or `replaceAll` with a branded regular expression.
-    pub(crate) fn string_replace_regex(
+    fn string_replace_regex(
         &self,
         string: &[u16],
         pattern: &R,
         replacement: &[u16],
-        all: bool,
         site: Site<'_>,
     ) -> Result<R, Error> {
         let R::Object(object) = pattern else {
@@ -88,23 +87,15 @@ impl Runtime<'_> {
         let Some(regex) = self.realm().regexes.get(object.identity()) else {
             return Err(unsupported(site));
         };
-        let mut regex = regex.borrow_mut();
+        let mut regex = regex.borrow().clone();
         let global = regex.global();
-        if all && !global {
-            return Err(self.throw_type_error(
-                "String.prototype.replaceAll argument must not be a non-global regular expression",
-                site,
-            ));
-        }
-
         // A global replacement resets lastIndex before matching. A non-global
         // replacement searches from zero even when it is sticky, and does not
         // update the property.
         if global {
             object.set_last_index(0)?;
-        } else {
-            regex.set_last_index(0);
         }
+        regex.set_last_index(0);
 
         let outcome =
             regex_replace::replace_with_limit_last(string, &mut regex, replacement, REPLACE_LIMIT);
@@ -132,6 +123,21 @@ use crate::string_replace::{self, LimitedBuffer};
 
 #[derive(Clone, Copy)]
 pub(crate) enum ReplaceStep {
+    Fast,
+    FastText,
+    Stream,
+    Begin,
+    Builtin,
+    Execute,
+    Record,
+    Advance,
+    Next,
+    Groups,
+    Prepare,
+    Capture,
+    Arguments,
+    Commit,
+    Substitute,
     Literal(bool),
     Start(bool),
     Find,
@@ -143,6 +149,7 @@ pub(super) struct Job {
     input: Arc<[u16]>,
     output: LimitedBuffer,
     end: usize,
+    regex: Option<Box<RegexJob>>,
     search: Arc<[u16]>,
     from: Option<usize>,
     all: bool,
@@ -174,15 +181,47 @@ impl Runtime<'_> {
         use ReplaceStep::*;
         let oom = |_: ReplaceError| self.throw_range_error("Out of memory", site);
         match (step, args) {
+            (Fast, [R::Object(rx), R::Object(method)]) => {
+                Ok(boolean(self.fast_replace(rx, method)?))
+            }
+            (Fast, _) => Ok(boolean(false)),
+            (FastText, [input, rx, text]) => {
+                self.string_replace_regex(&units(input)?, rx, &units(text)?, site)
+            }
+            (Stream, [input, R::Object(rx)]) => {
+                let cell = self.realm.regexes.get(rx.identity()).ok_or(Error::Heap)?;
+                let mut pattern = cell.borrow().clone();
+                if pattern.global() {
+                    rx.set_last_index(0)?;
+                }
+                pattern.set_last_index(0);
+                let flags = pattern.flags();
+                let unicode = flags.contains(Flags::UNICODE) || flags.contains(Flags::UNICODE_SETS);
+                self.regex_job(input, unicode, None, Some(pattern))
+            }
+            (Begin, [input, flags, template]) => {
+                let flags = units(flags)?;
+                let unicode = flags.contains(&117) || flags.contains(&118);
+                self.regex_job(input, unicode, optional_text(template)?, None)
+            }
+            (Builtin, [rx, exec]) => {
+                if let R::Object(function) = exec
+                    && function.is_callable()?
+                    && (!self.local_method(function, BuiltinFrame::RegExpExec) || !rx.is_regexp())
+                {
+                    return Ok(boolean(false));
+                }
+                if !rx.is_regexp() {
+                    return Err(self.throw_type_error(
+                        "Builtin RegExp exec can only be called on a RegExp object",
+                        site,
+                    ));
+                }
+                Ok(boolean(true))
+            }
             (Literal(all), [input, pattern, replacement]) => {
                 let input = units(input)?;
-                if !replacement.is_string_like() {
-                    return Err(unsupported(site));
-                }
                 let replacement = units(replacement)?;
-                if pattern.is_regexp() {
-                    return self.string_replace_regex(&input, pattern, &replacement, all, site);
-                }
                 let replace = if all {
                     string_replace::replace_all_with_limit
                 } else {
@@ -198,6 +237,7 @@ impl Runtime<'_> {
                 input: units(input)?,
                 output: LimitedBuffer::new(REPLACE_LIMIT),
                 end: 0,
+                regex: None,
                 search: units(search)?,
                 from: Some(0),
                 all,
@@ -214,6 +254,7 @@ impl Runtime<'_> {
                     input,
                     output,
                     end,
+                    regex: _,
                     search,
                     from,
                     all,
@@ -241,10 +282,406 @@ impl Runtime<'_> {
                         let result = std::mem::replace(output, LimitedBuffer::new(0)).finish();
                         Ok(R::String(result.into()))
                     }
-                    _ => Err(Error::Heap),
+                    _ => self.regex_step(step, rest, &mut job, site),
                 }
             }
             _ => Err(Error::Heap),
         }
+    }
+}
+
+use crate::regex_exec::{ExecResult, RegExp, advance_string_index};
+use std::collections::VecDeque;
+
+// The generic protocol retains all results until exec returns null. Store
+// ranges for native matches, but keep custom results rooted by identity.
+enum Found {
+    Native(ExecResult, R),
+    Custom(R),
+}
+
+struct RegexJob {
+    unicode: bool,
+    template: Option<Arc<[u16]>>,
+    stream: Option<RegExp>,
+    pending: VecDeque<Found>,
+    slots: usize,
+    current: Replacement,
+}
+
+#[derive(Default)]
+struct Replacement {
+    position: usize,
+    matched: Arc<[u16]>,
+    captures: Vec<Option<Arc<[u16]>>>,
+    count: usize,
+    groups: Option<R>,
+    cursor: usize,
+    fragment: Option<LimitedBuffer>,
+}
+
+fn boolean(value: bool) -> R {
+    if value {
+        Word::TRUE.into()
+    } else {
+        Word::FALSE.into()
+    }
+}
+fn optional_text(value: &R) -> Result<Option<Arc<[u16]>>, Error> {
+    if value.as_scalar().is_some_and(Word::is_undefined) {
+        Ok(None)
+    } else {
+        units(value).map(Some)
+    }
+}
+fn length(value: &R) -> usize {
+    value.to_number().clamp(0., 9_007_199_254_740_991.) as usize
+}
+
+impl Replacement {
+    fn next_capture(&self) -> R {
+        if self.captures.len() < self.count {
+            Word::from_u32((self.captures.len() + 1) as u32).into()
+        } else {
+            Word::UNDEFINED.into()
+        }
+    }
+    fn commit(
+        &self,
+        input: &[u16],
+        end: &mut usize,
+        output: &mut LimitedBuffer,
+        text: &[u16],
+    ) -> Result<(), ReplaceError> {
+        if self.position >= *end {
+            output.push(&input[*end..self.position])?;
+            output.push(text)?;
+            *end = self.position + self.matched.len();
+        }
+        Ok(())
+    }
+
+    // Consume one maximal non-observable fragment. Each unescaped named
+    // reference needs its own Get and ToString, including repeated names.
+    fn substitute(
+        &mut self,
+        input: &[u16],
+        template: &[u16],
+        named: bool,
+        previous: Option<Arc<[u16]>>,
+    ) -> Result<Option<R>, ReplaceError> {
+        let buffer = self
+            .fragment
+            .get_or_insert_with(|| LimitedBuffer::new(REPLACE_LIMIT));
+        if let Some(text) = previous {
+            buffer.push(&text)?;
+        }
+        let mut at = self.cursor;
+        let mut key = None;
+        if named {
+            while at + 1 < template.len() {
+                if template[at] != u16::from(b'$') {
+                    at += 1;
+                    continue;
+                }
+                if template[at + 1] == u16::from(b'$') {
+                    at += 2;
+                    continue;
+                }
+                if template[at + 1] == u16::from(b'<') {
+                    let start = at + 2;
+                    if let Some(len) = template[start..].iter().position(|&c| c == u16::from(b'>'))
+                    {
+                        key = Some((
+                            R::String(template[start..start + len].into()),
+                            start + len + 1,
+                        ));
+                    }
+                    break;
+                }
+                at += 1;
+            }
+        }
+        let stop = if key.is_some() { at } else { template.len() };
+        string_replace::substitute_fragment(
+            buffer,
+            &self.matched,
+            input,
+            self.position,
+            &self.captures,
+            None,
+            &template[self.cursor..stop],
+        )?;
+        Ok(key.map(|(key, after)| {
+            self.cursor = after;
+            key
+        }))
+    }
+}
+
+impl Runtime<'_> {
+    fn local_method(&self, method: &ObjectRef, frame: BuiltinFrame) -> bool {
+        method.host_constructor() == Some(HostConstructor::Builtin(frame))
+            && self.realm.intrinsic_global(method) == Some(self.realm.current_global())
+    }
+
+    fn fast_replace(&self, rx: &ObjectRef, method: &ObjectRef) -> Result<bool, Error> {
+        if !rx.is_regexp() || !self.local_method(method, BuiltinFrame::RegExpReplace) {
+            return Ok(false);
+        }
+        let proto = self.realm.prototypes()?.regexp;
+        if self
+            .realm
+            .space
+            .get_prototype_of(rx.identity())
+            .map_err(|_| Error::Heap)?
+            != Some(proto)
+            || rx.own_keys()?.len() != 1
+            || !rx.has_primordial_flags_getter()?
+        {
+            return Ok(false);
+        }
+        let index = rx.own_data_property(&"lastIndex".into())?;
+        if !index.writable || index.value.as_scalar().and_then(Word::as_number).is_none() {
+            return Ok(false);
+        }
+        let object = self.realm.root(proto)?;
+        let key = self
+            .realm
+            .well_known_key(WellKnown::Replace)
+            .map_err(|_| Error::Heap)?;
+        if !matches!(object.own_data_property(&key), Ok(DataProperty{value:R::Object(f),..}) if f.identity()==method.identity())
+            || !matches!(object.own_data_property(&"exec".into()), Ok(DataProperty{value:R::Object(f),..}) if self.local_method(&f,BuiltinFrame::RegExpExec))
+        {
+            return Ok(false);
+        }
+        for (name, flag, _) in regex::REGEXP_FLAG_ACCESSORS {
+            let Ok(Some(Property::Accessor { get, .. })) =
+                self.realm.space.get_own_property(proto, &name.into())
+            else {
+                return Ok(false);
+            };
+            if !matches!(self.realm.collection_functions.borrow().get(&get), Some((_,CollectionFunction::RegExpProtoFlag(actual,_))) if *actual==flag)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn regex_job(
+        &self,
+        input: &R,
+        unicode: bool,
+        template: Option<Arc<[u16]>>,
+        stream: Option<RegExp>,
+    ) -> Result<R, Error> {
+        self.replacement_job(Job {
+            input: units(input)?,
+            output: LimitedBuffer::new(REPLACE_LIMIT),
+            end: 0,
+            search: Arc::default(),
+            from: None,
+            all: false,
+            regex: Some(Box::new(RegexJob {
+                unicode,
+                template,
+                stream,
+                pending: VecDeque::new(),
+                slots: 0,
+                current: Replacement::default(),
+            })),
+        })
+    }
+
+    fn native_match(
+        &self,
+        input: &Arc<[u16]>,
+        pattern: &RegExp,
+        mut matched: ExecResult,
+    ) -> Result<Found, Error> {
+        matched.indices = None;
+        self.realm
+            .record_shared_legacy_match(input.clone(), &matched);
+        let groups = if pattern.named_groups().is_empty() {
+            Word::UNDEFINED.into()
+        } else {
+            R::Object(self.realm.regex_named_groups_object(
+                &matched,
+                input,
+                pattern.named_groups(),
+                false,
+            )?)
+        };
+        Ok(Found::Native(matched, groups))
+    }
+
+    fn regex_step(
+        &self,
+        step: ReplaceStep,
+        args: &[R],
+        job: &mut Job,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        use ReplaceStep::*;
+        let Job {
+            input,
+            output,
+            end,
+            regex,
+            ..
+        } = job;
+        let state = regex.as_deref_mut().ok_or(Error::Heap)?;
+        let current = &mut state.current;
+        let oom = || self.throw_range_error("Out of memory", site);
+        let undefined = || R::from(Word::UNDEFINED);
+        match (step, args) {
+            (Execute, [R::Object(rx), index]) => {
+                let cell = self.realm.regexes.get(rx.identity()).ok_or(Error::Heap)?;
+                let mut pattern = cell.borrow_mut();
+                pattern.set_last_index(length(index));
+                let matched = pattern.exec_utf16(input).map_err(|_| unsupported(site))?;
+                if pattern.uses_last_index() {
+                    rx.set_last_index(pattern.last_index())?;
+                }
+                let Some(matched) = matched else {
+                    return Ok(Word::NULL.into());
+                };
+                let empty = matched.index == matched.end;
+                let found = self.native_match(input, &pattern, matched)?;
+                state.enqueue(found).map_err(|_| oom())?;
+                Ok(boolean(empty))
+            }
+            (Record, [result]) => {
+                state
+                    .enqueue(Found::Custom(result.clone()))
+                    .map_err(|_| oom())?;
+                Ok(undefined())
+            }
+            (Advance, [index]) => Ok(Word::from_number_purified(advance_string_index(
+                input,
+                length(index),
+                state.unicode,
+            ) as f64)
+            .into()),
+            (Next, []) => {
+                // The String builtin's unobservable fast path streams matches,
+                // preserving the per-callback legacy RegExp state.
+                let found = if let Some(pattern) = &mut state.stream {
+                    let Some(matched) = pattern.exec_utf16(input).map_err(|_| unsupported(site))?
+                    else {
+                        return Ok(undefined());
+                    };
+                    if matched.index == matched.end {
+                        pattern.set_last_index(advance_string_index(
+                            input,
+                            matched.end,
+                            state.unicode,
+                        ));
+                    }
+                    let found = self.native_match(input, pattern, matched)?;
+                    if !pattern.global() {
+                        state.stream = None;
+                    }
+                    found
+                } else if let Some(found) = state.pending.pop_front() {
+                    found
+                } else {
+                    return Ok(undefined());
+                };
+                match found {
+                    Found::Custom(result) => Ok(result),
+                    Found::Native(matched, groups) => {
+                        *current = Replacement {
+                            position: matched.index,
+                            matched: input[matched.index..matched.end].into(),
+                            captures: matched
+                                .captures
+                                .into_iter()
+                                .skip(1)
+                                .map(|slot| slot.map(|(a, b)| input[a..b].into()))
+                                .collect(),
+                            groups: Some(groups),
+                            ..Default::default()
+                        };
+                        Ok(boolean(true))
+                    }
+                }
+            }
+            (Groups, []) => current.groups.take().ok_or(Error::Heap),
+            (Prepare, [matched, index, size]) => {
+                let count = length(size).saturating_sub(1);
+                if count > 1 << 16 {
+                    return Err(oom());
+                }
+                *current = Replacement {
+                    position: length(index).min(input.len()),
+                    matched: units(matched)?,
+                    count,
+                    ..Default::default()
+                };
+                Ok(current.next_capture())
+            }
+            (Capture, [value]) => {
+                current.captures.push(optional_text(value)?);
+                Ok(current.next_capture())
+            }
+            (Arguments, [groups]) => {
+                let mut items = Vec::with_capacity(current.captures.len() + 4);
+                items.push(R::String(current.matched.clone()));
+                items.extend(
+                    current
+                        .captures
+                        .iter()
+                        .map(|v| v.clone().map_or_else(undefined, R::String)),
+                );
+                items.push(Word::from_u32(current.position as u32).into());
+                items.push(R::String(input.clone()));
+                if !groups.as_scalar().is_some_and(Word::is_undefined) {
+                    items.push(groups.clone())
+                }
+                self.array(items)
+            }
+            (Commit, [text]) => {
+                current
+                    .commit(input, end, output, &units(text)?)
+                    .map_err(|_| oom())?;
+                Ok(undefined())
+            }
+            (Substitute, [groups, previous]) => {
+                if groups.as_scalar().is_some_and(Word::is_null) {
+                    return Err(self.throw_type_error("null is not an object", site));
+                }
+                let template = state.template.as_deref().ok_or(Error::Heap)?;
+                let named = !groups.as_scalar().is_some_and(Word::is_undefined);
+                if let Some(key) = current
+                    .substitute(input, template, named, optional_text(previous)?)
+                    .map_err(|_| oom())?
+                {
+                    return Ok(key);
+                }
+                let text = current.fragment.take().ok_or(Error::Heap)?.finish();
+                current
+                    .commit(input, end, output, &text)
+                    .map_err(|_| oom())?;
+                Ok(undefined())
+            }
+            _ => Err(Error::Heap),
+        }
+    }
+}
+
+impl RegexJob {
+    fn enqueue(&mut self, found: Found) -> Result<(), ()> {
+        self.slots += match &found {
+            Found::Native(m, _) => m.captures.len(),
+            Found::Custom(_) => 1,
+        };
+        if self.slots > 1 << 20 || self.pending.len() >= 1 << 18 {
+            return Err(());
+        }
+        self.pending.try_reserve(1).map_err(|_| ())?;
+        self.pending.push_back(found);
+        Ok(())
     }
 }

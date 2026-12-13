@@ -724,7 +724,7 @@ impl Realm {
         Ok(R::Object(array))
     }
 
-    fn regex_named_groups_object(
+    pub(super) fn regex_named_groups_object(
         self: &Rc<Self>,
         matched: &crate::regex_exec::ExecResult,
         input: &[u16],

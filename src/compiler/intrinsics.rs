@@ -821,6 +821,7 @@ impl Compiler<'_> {
             RegExpFlagsGetter => {
                 return Ok((self.regexp_flags_getter(&[first - 1], call)?, 0));
             }
+            RegExpReplace => return Ok((self.regexp_replace_frame(first)?, 2)),
             RegExpExec => {
                 let receiver = first - 1;
                 self.emit_call(

@@ -30,7 +30,7 @@ pub(super) enum LegacyField {
 /// The last successful match's legacy static state for one realm.
 #[derive(Default)]
 pub(super) struct LegacyRegExpState {
-    input: Vec<u16>,
+    input: Arc<[u16]>,
     /// The value assigned through `RegExp.input` / `$_`, independent of the
     /// previous match's ranges until the next successful match replaces it.
     input_override: Option<Vec<u16>>,
@@ -41,9 +41,12 @@ pub(super) struct LegacyRegExpState {
 
 impl Realm {
     pub(super) fn record_legacy_match(&self, input: &[u16], matched: &ExecResult) {
+        self.record_shared_legacy_match(input.into(), matched)
+    }
+
+    pub(super) fn record_shared_legacy_match(&self, input: Arc<[u16]>, matched: &ExecResult) {
         let mut state = self.legacy_regexp.borrow_mut();
-        state.input.clear();
-        state.input.extend_from_slice(input);
+        state.input = input;
         state.input_override = None;
         state.last_match = Some((matched.index, matched.end));
         state.last_paren = if matched.captures.len() > 1 {

@@ -1457,6 +1457,13 @@ impl ObjectRef {
     pub(crate) fn pristine_regexp_method(&self, key: &PropertyKey) -> bool {
         let expected = if key == &PropertyKey::from("exec") {
             HostConstructor::Builtin(BuiltinFrame::RegExpExec)
+        } else if self
+            .0
+            .realm
+            .well_known_key(WellKnown::Replace)
+            .is_ok_and(|symbol| symbol == *key)
+        {
+            HostConstructor::Builtin(BuiltinFrame::RegExpReplace)
         } else if key == &PropertyKey::from("constructor") {
             HostConstructor::RegExp
         } else {
