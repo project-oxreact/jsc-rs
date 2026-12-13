@@ -60,6 +60,12 @@ fn measure(label: &str, source: &str, n: i32, extra: Option<f64>, expected: Scal
         signature.push(Rep::Double);
     }
     let f = ftl::compile_function(&script, 0, &signature, &stop).unwrap();
+    println!(
+        "{label} {} bytes, {} instructions, {} scratch slots",
+        f.code_size(),
+        f.instruction_count(),
+        f.scratch_slots()
+    );
     let run = |batched| {
         if batched {
             f.run(&args, 20000, &stop).unwrap()
@@ -96,4 +102,61 @@ fn measure(label: &str, source: &str, n: i32, extra: Option<f64>, expected: Scal
             times[3], result.entries, result.steps, result.backedges
         );
     }
+}
+
+#[test]
+#[ignore = "bounded release measurement, run explicitly"]
+fn alternating_hot_signatures() {
+    let input: Vec<_> = "
+        function f(n,b){var s=0;for(var i=0;i<n;i++)s+=b;return s}
+        var total=0;
+        for(var k=0;k<4;k++){total+=f(64,2);total+=f(64,0.5)}
+        total"
+        .encode_utf16()
+        .collect();
+    let original = compiler::compile(&input).unwrap();
+    let accelerated = compiler::compile(&input).unwrap();
+    let mut tier = ftl::FtlTier::new(&accelerated);
+    let budget = 14000;
+    let expected = original.execute_value(budget).unwrap();
+    assert_eq!(expected.to_number(), 640.);
+    // Warm this Script and its own version family. Each measured call
+    // still enters through the ordinary VM and runs the script body.
+    for _ in 0..2 {
+        assert_eq!(tier.execute_value(budget).unwrap(), expected);
+    }
+    let before = tier.stats().clone();
+    let mut samples = [[0; 2]; 7];
+    for (i, pair) in samples.iter_mut().enumerate() {
+        for mode in [i % 2, 1 - i % 2] {
+            let start = Instant::now();
+            let result = if mode == 0 {
+                original.execute_value(budget)
+            } else {
+                tier.execute_value(budget)
+            };
+            pair[mode] = start.elapsed().as_nanos();
+            assert_eq!(result.unwrap(), expected);
+        }
+    }
+    let stats = tier.stats();
+    assert_eq!(
+        (stats.compiled, stats.retired, stats.errors),
+        (2, 0, 0),
+        "{stats:?}"
+    );
+    assert_eq!(stats.native_returns - before.native_returns, 56);
+    assert_eq!(stats.compiled, before.compiled);
+    let median = |mode: usize| {
+        let mut times = samples.map(|pair| pair[mode]);
+        times.sort_unstable();
+        times[3]
+    };
+    println!(
+        "alternating script median {} ns interpreter, {} ns FTL, {} measured native returns, {} retired",
+        median(0),
+        median(1),
+        stats.native_returns - before.native_returns,
+        stats.retired
+    );
 }

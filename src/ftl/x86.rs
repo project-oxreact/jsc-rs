@@ -5,7 +5,7 @@
 //! computed addresses or stores through pointers supplied by JavaScript.
 use super::{
     platform::*,
-    x86_64::{BranchSite, Condition as C, Gpr::*, X86_64Encoder as Asm},
+    x86_64::{BranchSite, Condition as C, Gpr::*},
 };
 use crate::{
     b3::{self, Opcode as O, ValueId},
@@ -15,6 +15,12 @@ use crate::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[path = "count.rs"]
+mod count;
+use count::Asm;
+#[path = "layout.rs"]
+mod layout;
+use layout::Layout;
 #[path = "edges.rs"]
 mod edges;
 #[path = "double_x86.rs"]
@@ -30,11 +36,9 @@ fn slot(index: usize) -> Result<i32> {
         .and_then(|n| i32::try_from(n).ok())
         .ok_or(ErrKind::CodeSize)
 }
-fn disp(id: ValueId) -> Result<i32> {
-    slot(id.index() as usize)
-}
 fn link(a: &mut Asm, branch: BranchSite, target: usize) -> Result<()> {
-    a.patch_rel32(branch, target)
+    a.encoder
+        .patch_rel32(branch, target)
         .map_err(|_| ErrKind::InvalidPlan)?;
     Ok(())
 }
@@ -55,7 +59,7 @@ fn prologue(a: &mut Asm) {
     a.movq_mr(CTX_EXIT_REASON_OFFSET, Rdi, R11);
     a.movq_i64r(NUMBER_TAG, R10);
 }
-fn guards(a: &mut Asm, code: &Lowered) -> Result<()> {
+fn guards(a: &mut Asm, code: &Lowered, layout: &Layout) -> Result<()> {
     a.movq_mr(CTX_ARGS_PTR_OFFSET, Rdi, Rdx);
     for (i, rep) in code.signature().iter().enumerate() {
         a.movq_mr(slot(i)?, Rdx, Rcx);
@@ -65,7 +69,7 @@ fn guards(a: &mut Asm, code: &Lowered) -> Result<()> {
         match rep {
             Rep::Double => {
                 fp::guard(a, i)?;
-                a.movq_rm(Rax, slot(code.procedure().len() + i)?, Rsi);
+                a.movq_rm(Rax, slot(layout.values + i)?, Rsi);
                 continue;
             }
             Rep::Int32 => a.box_int32(Rax, Rax, R10),
@@ -84,7 +88,7 @@ fn guards(a: &mut Asm, code: &Lowered) -> Result<()> {
         } else {
             a.movl_rr(Rax, Rax)
         }
-        a.movq_rm(Rax, slot(code.procedure().len() + i)?, Rsi);
+        a.movq_rm(Rax, slot(layout.values + i)?, Rsi);
     }
     Ok(())
 }
@@ -130,28 +134,44 @@ fn emit_value(
     a: &mut Asm,
     code: &Lowered,
     id: ValueId,
+    layout: &Layout,
     exits: &mut Vec<(BranchSite, ValueId)>,
+    last: &mut Option<ValueId>,
 ) -> Result<()> {
     let p = code.procedure();
     let v = p.value(id);
     let op = v.opcode();
-    if let Some(&x) = v.children().first() {
-        a.movq_mr(disp(x)?, Rsi, Rax)
+    // Only value-preserving copies can disappear on a lifetime
+    // boundary. Bitwise narrowing of an arbitrary Int64 still needs
+    // zero-extension even when the physical slot stays the same.
+    let copy = matches!(op, O::Identity | O::BitwiseCast)
+        || (op == O::Trunc && p.value(v.child(0)).opcode() == O::ArgumentReg);
+    if copy && layout.disp(v.child(0))? == layout.disp(id)? {
+        if *last == Some(v.child(0)) {
+            *last = Some(id);
+        }
+        return Ok(());
+    }
+    if let Some(&x) = v.children().first()
+        && *last != Some(x)
+    {
+        a.movq_mr(layout.disp(x)?, Rsi, Rax)
     }
     if let Some(&y) = v.children().get(1) {
-        a.movq_mr(disp(y)?, Rsi, Rcx)
+        a.movq_mr(layout.disp(y)?, Rsi, Rcx)
     }
+    *last = None;
     match op {
         O::ArgumentReg => {
             let i = v.as_argument_reg().ok_or(ErrKind::InvalidPlan)?.index() as usize;
-            a.movq_mr(slot(p.len() + i)?, Rsi, Rax);
+            a.movq_mr(slot(layout.values + i)?, Rsi, Rax);
         }
         O::Const32 => a.movl_i32r(v.as_const32().ok_or(ErrKind::InvalidPlan)?, Rax),
         O::ConstDouble => a.movq_i64r(
             v.as_const_double().ok_or(ErrKind::InvalidPlan)?.to_bits(),
             Rax,
         ),
-        O::Identity | O::BitwiseCast => (),
+        _ if copy => (),
         O::Trunc => a.movl_rr(Rax, Rax),
         O::CheckAdd | O::CheckSub | O::CheckMul => {
             match op {
@@ -213,7 +233,8 @@ fn emit_value(
         }
         _ => return Err(ErrKind::UnsupportedControl),
     }
-    a.movq_rm(Rax, disp(id)?, Rsi);
+    a.movq_rm(Rax, layout.disp(id)?, Rsi);
+    *last = Some(id);
     Ok(())
 }
 
@@ -224,8 +245,13 @@ pub(crate) struct Image {
     resumes: Vec<Option<usize>>,
     code: Lowered,
     size: usize,
+    pub(crate) instructions: usize,
+    layout: Layout,
 }
 impl Image {
+    pub(crate) fn scratch_slots(&self) -> usize {
+        self.layout.words
+    }
     pub(crate) fn size(&self) -> usize {
         self.size
     }
@@ -235,15 +261,18 @@ impl Image {
     pub(crate) fn compile(plan: Checked, stop: &AtomicBool) -> Result<Self> {
         let code = plan.program();
         let p = code.procedure();
+        let layout = Layout::build(code, stop)?;
         let mut a = Asm::new();
-        prologue(&mut a);
-        guards(&mut a, code)?;
+        let osr = osr::Sites::prologue(&mut a, &plan, &layout)?;
         let mut exits = Vec::new();
         let mut budget_exits = Vec::new();
         let mut loop_sites = Vec::new();
         let mut edges = edges::Edges::default();
         for block in p.blocks() {
             edges.label(&a, block)?;
+            // Charges touch R9 and flags only. Every external entry
+            // and control-flow join forgets the predecessor accumulator.
+            let mut last = None;
             let mut values = p.block_values(block).iter();
             while let Some(&id) = values.next() {
                 if stop.load(Ordering::Acquire) {
@@ -254,17 +283,27 @@ impl Image {
                     if !step.consumes {
                         let point = code.block_entry(block).ok_or(ErrKind::InvalidPlan)?;
                         if point.origin.offset == step.pc as usize {
-                            loop_sites.push((point, a.len()));
+                            loop_sites.push(a.len());
+                            last = None;
                         }
                     }
+                }
+                // Materialization is shared across all iterations. The
+                // original charge and optional hint still precede the use.
+                let word = layout.slots[id.index() as usize];
+                if word < layout.constants.len() || word >= layout.values {
+                    continue;
                 }
                 if p.value(id).opcode() == O::FMin {
                     let &(op, result) = code.comparisons.get(&id).ok_or(ErrKind::InvalidPlan)?;
                     let first = p.value(id);
-                    a.movq_mr(disp(first.child(0))?, Rsi, Rax);
-                    a.movq_mr(disp(first.child(1))?, Rsi, Rcx);
+                    if last != Some(first.child(0)) {
+                        a.movq_mr(layout.disp(first.child(0))?, Rsi, Rax);
+                    }
+                    a.movq_mr(layout.disp(first.child(1))?, Rsi, Rcx);
                     fp::compare(&mut a, op)?;
-                    a.movq_rm(Rax, disp(result)?, Rsi);
+                    a.movq_rm(Rax, layout.disp(result)?, Rsi);
+                    last = Some(result);
                     // Only skip the remaining pure nodes of this comparison.
                     loop {
                         let &part = values.next().ok_or(ErrKind::InvalidPlan)?;
@@ -276,9 +315,9 @@ impl Image {
                         }
                     }
                 } else if matches!(p.value(id).opcode(), O::Jump | O::Branch) {
-                    edges.branch(&mut a, code, block, id)?;
+                    edges.branch(&mut a, code, block, id, &layout, last)?;
                 } else {
-                    emit_value(&mut a, code, id, &mut exits)?;
+                    emit_value(&mut a, code, id, &layout, &mut exits, &mut last)?;
                 }
                 if a.len() > MAX_CODE_BYTES {
                     return Err(ErrKind::CodeSize);
@@ -286,7 +325,7 @@ impl Image {
             }
         }
         let resumes = edges.resolve(&mut a)?;
-        let osr = osr::Sites::compile(code, &mut a, loop_sites)?;
+        osr.link(&mut a, &loop_sites)?;
         for (site, pc) in budget_exits {
             here(&mut a, site)?;
             a.movl_i32r(0, R9);
@@ -311,7 +350,8 @@ impl Image {
         let mut entries = vec![0];
         entries.extend(resumes.iter().flatten().copied());
         entries.extend(osr.offsets());
-        let verified = VerifiedCode::from_compiler(a.into_bytes(), entries);
+        let instructions = a.instructions;
+        let verified = VerifiedCode::from_compiler(a.encoder.into_bytes(), entries);
         let buffer = ExecutableBuffer::map(&verified)?;
         Ok(Self {
             buffer,
@@ -320,6 +360,8 @@ impl Image {
             resumes,
             code: plan.into_program(),
             size,
+            instructions,
+            layout,
         })
     }
 
@@ -340,9 +382,10 @@ impl Image {
         // Take ownership across polls. A callback can reenter this
         // image without borrowing or aliasing the outer activation.
         let mut slots = self.scratch.take();
-        slots.resize(self.code.procedure().len() + b3::GPR_COUNT as usize, 0);
+        slots.resize(self.layout.words, 0);
+        slots[..self.layout.constants.len()].copy_from_slice(&self.layout.constants);
         let mut entry = match osr {
-            Some((pc, locals)) => self.osr.import(pc, locals, &mut slots)?,
+            Some((pc, locals)) => self.osr.import(pc, locals, &mut slots, &self.layout)?,
             None => 0,
         };
         let mut words = [0; b3::GPR_COUNT as usize];
@@ -409,7 +452,12 @@ impl Image {
                     )
                 }
                 GUARD if detail < args.len() => Completion::Guard(detail),
-                EXIT_KIND_SLOW_EXIT => Completion::Exit(self.code.recover_native(detail, &slots)?),
+                EXIT_KIND_SLOW_EXIT => Completion::Exit(self.code.recover_native(
+                    detail,
+                    &slots,
+                    self.layout.values,
+                    &self.layout.slots,
+                )?),
                 EXIT_KIND_BUDGET_EXCEEDED => Completion::Budget { pc: detail },
                 _ => return Err(ErrKind::InvalidExit),
             };

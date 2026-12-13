@@ -99,3 +99,21 @@ fn remainder_and_signed_zero() {
     assert_eq!(count(&stats, "slow_exits"), 0, "{stats}");
     assert!(count(&stats, "returns") >= 10);
 }
+
+#[test]
+#[ignore = "requires bounded RUST_SHELL and NATIVE_JSC"]
+fn changing_live_loops_and_widened_entry() {
+    let stats = differential(
+        "
+        function f(n,b){var k=0;while(k<2){print(k);k++}
+            var x=0;for(var i=0;i<n;i++)x=x+b;return x}
+        print(f(520,4250000),f(7,0.5),f(8,2));
+        print(f(2,{valueOf(){print('coerce');return 3}}));
+        function q(x){return 1/x}
+        for(var i=0;i<52;i++)q(2);
+        print(q(2),q(-0),q(NaN));
+    ",
+    );
+    assert!(count(&stats, "osr") >= 3, "{stats}");
+    assert_eq!(count(&stats, "slow_exits"), 9, "{stats}");
+}

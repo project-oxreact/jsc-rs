@@ -33,7 +33,8 @@ fn compare_vm() -> Vec<f64> {
         .unwrap();
     assert_eq!(expected, result);
     let stats = tier.stats();
-    assert_eq!(stats.compiled, 4);
+    // The overflowing sum can reenter the loop with a double accumulator.
+    assert_eq!((stats.compiled, stats.loop_versions), (5, 1));
     assert!(stats.native_returns >= 4 && stats.backedges > 0);
     assert_eq!(stats.guards, 1);
     assert_eq!(stats.exits, 3);
@@ -89,9 +90,10 @@ fn exact_vm_fuel_across_retry() {
         (
             tier.stats().compiled,
             tier.stats().retired,
-            tier.stats().widened
+            tier.stats().widened,
+            tier.stats().loop_versions
         ),
-        (2, 1, 1)
+        (3, 1, 1, 1)
     );
     assert!(tier.stats().budget_exits > 0 && tier.stats().exits > 0);
 }

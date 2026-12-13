@@ -19,7 +19,14 @@ impl Edges {
         self.labels.push(a.len());
         Ok(())
     }
-    fn transfer(&mut self, a: &mut Asm, code: &Lowered, from: BlockId, to: BlockId) -> Result<()> {
+    fn transfer(
+        &mut self,
+        a: &mut Asm,
+        code: &Lowered,
+        from: BlockId,
+        to: BlockId,
+        layout: &Layout,
+    ) -> Result<()> {
         // Value slots and block argument slots are disjoint. All sources,
         // including old phi values, survive the whole parallel assignment.
         for edge in code.transfers(from, to) {
@@ -27,8 +34,8 @@ impl Edges {
             if reg < code.signature().len() || reg >= b3::GPR_COUNT as usize {
                 return Err(ErrKind::InvalidPlan);
             }
-            a.movq_mr(disp(edge.source)?, Rsi, Rax);
-            a.movq_rm(Rax, slot(code.procedure().len() + reg)?, Rsi);
+            a.movq_mr(layout.disp(edge.source)?, Rsi, Rax);
+            a.movq_rm(Rax, slot(layout.values + reg)?, Rsi);
         }
         if to.index() <= from.index() {
             a.decq_r(R11);
@@ -47,17 +54,21 @@ impl Edges {
         code: &Lowered,
         from: BlockId,
         id: ValueId,
+        layout: &Layout,
+        last: Option<ValueId>,
     ) -> Result<()> {
         let p = code.procedure();
         match *p.successors_of(from).ok_or(ErrKind::InvalidPlan)? {
-            [to] if p.value(id).opcode() == O::Jump => self.transfer(a, code, from, to),
+            [to] if p.value(id).opcode() == O::Jump => self.transfer(a, code, from, to, layout),
             [yes, no] if p.value(id).opcode() == O::Branch => {
-                a.movq_mr(disp(p.value(id).child(0))?, Rsi, Rax);
+                if last != Some(p.value(id).child(0)) {
+                    a.movq_mr(layout.disp(p.value(id).child(0))?, Rsi, Rax);
+                }
                 a.testl_rr(Rax, Rax);
                 let otherwise = a.je_rel32();
-                self.transfer(a, code, from, yes)?;
+                self.transfer(a, code, from, yes, layout)?;
                 here(a, otherwise)?;
-                self.transfer(a, code, from, no)
+                self.transfer(a, code, from, no, layout)
             }
             _ => Err(ErrKind::InvalidPlan),
         }

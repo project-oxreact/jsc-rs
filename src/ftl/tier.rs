@@ -24,6 +24,9 @@ pub struct Stats {
     pub refused: usize,
     pub code_bytes: usize,
     pub native_calls: usize,
+    pub loop_versions: usize,
+    pub loop_entries: usize,
+    pub loop_refusals: usize,
     pub osr_attempts: usize,
     pub osr_entries: usize,
     pub osr_rejected: usize,
@@ -42,6 +45,7 @@ pub struct Stats {
 pub struct FtlTier<'a> {
     script: &'a Script,
     cache: Cache,
+    loops: super::region::Loops,
     stats: Stats,
     exits: deopt::Exits<'a>,
 }
@@ -50,6 +54,7 @@ impl<'a> FtlTier<'a> {
         Self {
             script,
             cache: Cache::default(),
+            loops: super::region::Loops::default(),
             stats: Stats::default(),
             exits: deopt::Exits::default(),
         }
@@ -112,7 +117,14 @@ impl<'a> FtlTier<'a> {
             .run(self.script, index, args, &mut self.stats, |f| match osr {
                 Some(pc) => f.run_osr(pc, locals, args, budget, &ACTIVE),
                 None => f.run(args, budget, &ACTIVE),
-            })?;
+            });
+        let result = match (result, osr) {
+            (None | Some(Err(NativeError::MissingOsr(_) | NativeError::OsrLocal(_))), Some(pc)) => {
+                self.loops
+                    .run(self.script, index, pc, locals, budget, &mut self.stats)?
+            }
+            (result, _) => result?,
+        };
         let run = match result {
             Err(NativeError::MissingOsr(_) | NativeError::OsrLocal(_)) => return None,
             Ok(run) => run,

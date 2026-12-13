@@ -126,11 +126,11 @@ fn speculative_exit_or_refusal_keeps_current_activation() {
     let fractional = compare_osr(&SUM.replace("s=0", "s=3/2"), 12000);
     assert_eq!(
         (
-            fractional.osr_rejected,
-            fractional.compiled,
-            fractional.machine_entries
+            fractional.osr_entries,
+            fractional.loop_versions,
+            fractional.native_returns
         ),
-        (1, 1, 0),
+        (1, 1, 1),
         "{fractional:?}"
     );
 }
@@ -320,4 +320,124 @@ fn widened_osr_fuel_and_reentry() {
         exits += compare_osr(&source, expected.steps - delta).budget_exits;
     }
     assert!(exits >= 8);
+}
+
+const EFFECTS: &str = "
+    function f(n,b){
+        var k=0;while(k<2){print(k);k++}
+        var x=0;for(var i=0;i<n;i++)x=x+b;return x
+    }";
+
+#[test]
+fn loop_family_after_observable_prefix() {
+    let source = format!(
+        "{EFFECTS}
+        print(f(520,4250000));print(f(7,0.5));print(f(8,2));
+        var calls=0;var o={{valueOf(){{calls++;return 3}}}};
+        print(f(2,o));print(calls);print(f(3,0.25))"
+    );
+    let s = script(&source);
+    let mut tier = ftl::FtlTier::new(&s);
+    let mut values = Vec::new();
+    tier.execute_with_output(20000, |args| values.push(args[0].to_number()))
+        .unwrap();
+    assert_eq!(
+        values,
+        [
+            0.,
+            1.,
+            2210000000.,
+            0.,
+            1.,
+            3.5,
+            0.,
+            1.,
+            16.,
+            0.,
+            1.,
+            6.,
+            2.,
+            0.,
+            1.,
+            0.75
+        ]
+    );
+    let st = tier.stats();
+    assert_eq!(
+        (st.loop_versions, st.loop_entries, st.exits, st.errors),
+        (2, 4, 1, 0),
+        "{st:?}"
+    );
+    // Each warm activation may attempt both hints. Four observable
+    // prefixes and the object-valued second loop stay in bytecode.
+    assert_eq!((st.osr_rejected, st.osr_attempts), (5, 9));
+    let pc = st.last_exit.unwrap().1.origin.offset;
+    assert_eq!(
+        jsc_rs::bytecode::decode_at(&s.function_block(0).unwrap().bytecode().bytes, pc)
+            .unwrap()
+            .opcode()
+            .name,
+        "op_add"
+    );
+}
+
+#[test]
+fn region_budget_crosses_overflow_without_replaying_the_prefix() {
+    let source = format!("{EFFECTS} f(520,4250000)");
+    let mut budgets = 0;
+    let mut exits = 0;
+    for fuel in (6300..6800).step_by(12) {
+        let st = compare_osr(&source, fuel);
+        budgets += st.budget_exits;
+        exits += st.exits;
+    }
+    assert!(budgets > 3 && exits > 3, "{budgets} {exits}");
+}
+
+#[test]
+fn shared_guards_route_to_the_observed_loop() {
+    let body = "function f(a,b){var x=0;while(x<a){x++}var i=0;while(i<b){i++}return i+x}";
+    for args in ["520,3", "5,530"] {
+        let source = format!("{body} f({args})");
+        let st = compare_osr(&source, 16000);
+        assert_eq!(
+            (st.compiled, st.osr_entries, st.native_returns),
+            (1, 1, 1),
+            "{st:?}"
+        );
+        assert!(st.backedges > 0 && st.backedges < 100, "{st:?}");
+    }
+}
+
+#[test]
+fn same_formals_change_live_types_and_retire_only_the_overflowing_loop() {
+    let source = "
+        function f(n,flag){
+            var step=0;
+            for(var k=0;k<2;k++){print(k);step=flag?2147483647:0.5}
+            var x=0;for(var i=0;i<n;i++){x=x+step}
+            return x
+        }
+        print(f(520,false));
+        for(var r=0;r<11;r++)print(f(3,true));
+        print(f(4,false));print(f(3,true))";
+    let s = script(source);
+    let mut tier = ftl::FtlTier::new(&s);
+    let mut out = Vec::new();
+    tier.execute_with_output(30000, |args| out.push(args[0].to_number()))
+        .unwrap();
+    let mut expected = vec![0., 1., 260.];
+    for _ in 0..11 {
+        expected.extend([0., 1., 6442450941.]);
+    }
+    expected.extend([0., 1., 2., 0., 1., 6442450941.]);
+    assert_eq!(out, expected);
+    let st = tier.stats();
+    assert_eq!(
+        (st.loop_entries, st.exits, st.retired, st.widened),
+        (14, 8, 1, 1),
+        "{st:?}"
+    );
+    assert_eq!(st.loop_versions, 3, "{st:?}");
+    assert_eq!(st.native_returns, 6);
 }

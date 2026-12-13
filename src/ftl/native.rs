@@ -79,10 +79,14 @@ impl Checked {
     pub(crate) fn charges(&self, id: ValueId) -> &[Step] {
         &self.charges[id.index() as usize]
     }
-    fn new(view: BlockView<'_>, code: Lowered) -> Result<Self, NativeError> {
+    fn new(view: BlockView<'_>, code: Lowered, imports: bool) -> Result<Self, NativeError> {
         let p = code.procedure();
         let mut charges = vec![Vec::new(); p.len()];
         for (body, block) in code.source.blocks.iter().zip(p.blocks()) {
+            if imports && block.index() == 0 {
+                // The synthetic import block moves guarded values only.
+                continue;
+            }
             let mut next = body.origin.offset;
             let mut count = 0;
             for &id in p.block_values(block) {
@@ -136,6 +140,11 @@ pub(super) fn compile_version(
     widen: Option<usize>,
 ) -> Result<NativeFunction, NativeError> {
     poll(stop)?;
+    let view = eligible_view(script, index)?;
+    let plan = prepare_typed_block(view, signature, stop)?;
+    seal(view, index, plan, stop, widen, false)
+}
+pub(super) fn eligible_view(script: &Script, index: usize) -> Result<BlockView<'_>, NativeError> {
     let view = script
         .function_block(index)
         .ok_or(NativeError::MissingFunction)?;
@@ -148,7 +157,16 @@ pub(super) fn compile_version(
     if let Some(kind) = script.block_unsupported_kind(Some(index)) {
         return Err(NativeError::FunctionKind(kind));
     }
-    let mut plan = prepare_typed_block(view, signature, stop)?;
+    Ok(view)
+}
+pub(super) fn seal(
+    view: BlockView<'_>,
+    index: usize,
+    mut plan: Eligible,
+    stop: &AtomicBool,
+    widen: Option<usize>,
+    imports: bool,
+) -> Result<NativeFunction, NativeError> {
     if let Some(id) = widen {
         let source = &mut plan.0;
         if source.reps.get(id) != Some(&Rep::Int32) || !widenable(source.nodes[id].kind) {
@@ -158,7 +176,7 @@ pub(super) fn compile_version(
         source.resolve_joins(stop, true)?;
     }
     let code = plan.emit(stop)?;
-    let plan = Checked::new(view, code)?;
+    let plan = Checked::new(view, code, imports)?;
     let image = Image::compile(plan, stop)?;
     poll(stop)?;
     Ok(NativeFunction { index, image })
@@ -180,6 +198,15 @@ impl NativeFunction {
     }
     pub fn lowered(&self) -> &Lowered {
         self.image.program()
+    }
+    /// Static x86 instructions across the full sealed image, including
+    /// guard failures, backedge resumptions and cold exit stubs.
+    pub fn instruction_count(&self) -> usize {
+        self.image.instructions
+    }
+    /// Eight-byte scratch words per activation.
+    pub fn scratch_slots(&self) -> usize {
+        self.image.scratch_slots()
     }
     pub fn code_size(&self) -> usize {
         self.image.size()
@@ -239,15 +266,17 @@ impl Lowered {
         &self,
         index: usize,
         slots: &[u64],
+        base: usize,
+        locations: &[usize],
     ) -> Result<Snapshot, NativeError> {
         let site = *self.sites.get(index).ok_or(NativeError::InvalidExit)?;
-        let (values, regs) = slots.split_at(self.procedure.len());
+        let (values, regs) = slots.split_at(base);
         let args = regs[..self.signature().len()]
             .iter()
             .zip(self.signature())
             .map(|(&x, rep)| rep.decode(x).map_err(|_| NativeError::InvalidExit))
             .collect::<Result<Vec<_>, _>>()?;
-        self.snapshot(site, args, |id| values[id.index() as usize])
+        self.snapshot(site, args, |id| values[locations[id.index() as usize]])
             .map_err(|_| NativeError::InvalidExit)
     }
 }
