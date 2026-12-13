@@ -1262,6 +1262,15 @@ fn execute_script_inner<B: ScriptHost>(
                     stack.budget = remaining_budget;
                     Some(Ok(Exit::Return(value)))
                 }
+                Some(Ok(crate::baseline::NativeExecution::CallHandoff {
+                    pc,
+                    remaining_budget,
+                    ..
+                })) => {
+                    stack.budget = remaining_budget;
+                    active.pc = pc;
+                    None
+                }
                 Some(Ok(crate::baseline::NativeExecution::SlowExit {
                     pc,
                     remaining_budget,
@@ -1352,6 +1361,15 @@ fn execute_script_inner<B: ScriptHost>(
                         })) => {
                             stack.budget = remaining_budget;
                             Exit::Return(value)
+                        }
+                        Some(Ok(crate::baseline::NativeExecution::CallHandoff {
+                            pc,
+                            remaining_budget,
+                            ..
+                        })) => {
+                            stack.budget = remaining_budget;
+                            active.pc = pc;
+                            continue;
                         }
                         Some(Ok(crate::baseline::NativeExecution::SlowExit {
                             pc,

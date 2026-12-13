@@ -15,8 +15,8 @@
 use super::platform::{
     CTX_ARGS_PTR_OFFSET, CTX_BUDGET_OFFSET, CTX_CONSTANTS_PTR_OFFSET, CTX_EXIT_KIND_OFFSET,
     CTX_EXIT_PC_OFFSET, CTX_EXIT_REASON_OFFSET, CTX_LOCALS_PTR_OFFSET, EXIT_KIND_BUDGET_EXCEEDED,
-    EXIT_KIND_RETURN, EXIT_KIND_SLOW_EXIT, ExecutableBuffer, MAX_CODE_BYTES, NativeFrameContext,
-    PlatformError, VerifiedCode,
+    EXIT_KIND_CALL_HANDOFF, EXIT_KIND_RETURN, EXIT_KIND_SLOW_EXIT, ExecutableBuffer,
+    MAX_CODE_BYTES, NativeFrameContext, PlatformError, VerifiedCode,
 };
 use super::profile::BinaryArithProfile;
 use super::x86_64::{
@@ -35,7 +35,7 @@ use crate::tiering::Event;
 use crate::values::{
     NOT_CELL_MASK, UNDEFINED_TAG, VALUE_FALSE, VALUE_NULL, VALUE_TRUE, VALUE_UNDEFINED, ValueBits,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 /// Why native Baseline compilation declined a bytecode block (falling back to the interpreter).
@@ -190,6 +190,15 @@ pub enum NativeExecution {
         reason: SlowExitReason,
         remaining_budget: usize,
     },
+    /// Supported `op_call` handoff at exact bytecode offset `pc`, with compiled
+    /// continuation ready at `resume_pc` once the VM call returns normally.
+    /// Frame locals (including receiver and arguments) and `remaining_budget`
+    /// reflect the exact pre-`op_call` state.
+    CallHandoff {
+        pc: usize,
+        resume_pc: usize,
+        remaining_budget: usize,
+    },
     /// Execution budget reached zero immediately before bytecode offset `pc`.
     BudgetExceeded { pc: usize },
 }
@@ -208,6 +217,7 @@ pub enum ExecError {
     },
     InvalidScalarBits(u64),
     MissingOsrEntry(usize),
+    MissingCallResumeEntry(usize),
     CorruptNativeExit {
         exit_kind: u64,
         exit_reason: u64,
@@ -241,6 +251,12 @@ impl fmt::Display for ExecError {
                     "compiled block has no OSR entry at bytecode offset {offset}"
                 )
             }
+            Self::MissingCallResumeEntry(offset) => {
+                write!(
+                    f,
+                    "compiled block has no call continuation entry at bytecode offset {offset}"
+                )
+            }
             Self::CorruptNativeExit {
                 exit_kind,
                 exit_reason,
@@ -265,6 +281,7 @@ pub struct CompiledBaselineBlock {
     parameters: usize,
     constants: Vec<RuntimeValue>,
     osr_entry: Option<(usize, usize)>,
+    call_resume_entries: BTreeMap<usize, usize>,
     code_bytes: Vec<u8>,
     buffer: ExecutableBuffer,
 }
@@ -276,6 +293,7 @@ impl fmt::Debug for CompiledBaselineBlock {
             .field("locals", &self.locals)
             .field("parameters", &self.parameters)
             .field("osr_entry", &self.osr_entry)
+            .field("call_resume_count", &self.call_resume_entries.len())
             .field("code_len", &self.code_bytes.len())
             .finish()
     }
@@ -285,6 +303,7 @@ impl fmt::Debug for CompiledBaselineBlock {
 pub(crate) enum EntryKind {
     FunctionEntry,
     OsrLoop(usize),
+    CallResume(usize),
 }
 
 impl CompiledBaselineBlock {
@@ -313,6 +332,18 @@ impl CompiledBaselineBlock {
             Some((bc_offset, _)) => Some(bc_offset),
             None => None,
         }
+    }
+
+    /// Sorted bytecode offsets of compiled post-`op_call` continuation entries.
+    #[must_use]
+    pub fn call_resume_offsets(&self) -> Vec<usize> {
+        self.call_resume_entries.keys().copied().collect()
+    }
+
+    /// Whether `resume_pc` is a compiled post-`op_call` continuation entry in this block.
+    #[must_use]
+    pub fn has_call_resume_offset(&self, resume_pc: usize) -> bool {
+        self.call_resume_entries.contains_key(&resume_pc)
     }
 
     /// Immutable snapshot of the linked x86-64 machine-code bytes (for inspection/tests).
@@ -367,6 +398,19 @@ impl CompiledBaselineBlock {
         self.execute_activation_frame(EntryKind::OsrLoop(loop_offset), locals, &arg_slots, budget)
     }
 
+    /// Re-enter a compiled post-`op_call` continuation at `resume_pc` with the materialized
+    /// local frame (including the call's return value in its destination local).
+    pub fn execute_call_resume_with_locals(
+        &self,
+        resume_pc: usize,
+        locals: &mut [RuntimeValue],
+        args: &[RuntimeValue],
+        budget: usize,
+    ) -> Result<NativeExecution, ExecError> {
+        let arg_slots = build_argument_frame(self.parameters, args);
+        self.execute_activation_frame(EntryKind::CallResume(resume_pc), locals, &arg_slots, budget)
+    }
+
     pub(crate) fn execute_activation_frame(
         &self,
         entry: EntryKind,
@@ -393,6 +437,10 @@ impl CompiledBaselineBlock {
                 Some((expected, native)) if expected == bc_offset => native,
                 _ => return Err(ExecError::MissingOsrEntry(bc_offset)),
             },
+            EntryKind::CallResume(resume_pc) => *self
+                .call_resume_entries
+                .get(&resume_pc)
+                .ok_or(ExecError::MissingCallResumeEntry(resume_pc))?,
         };
 
         // Keep all non-scalar RuntimeValues (Objects, Strings, Ropes, BigInts, Symbols)
@@ -455,6 +503,20 @@ impl CompiledBaselineBlock {
                 Ok(NativeExecution::SlowExit {
                     pc: exit_pc,
                     reason,
+                    remaining_budget,
+                })
+            }
+            EXIT_KIND_CALL_HANDOFF => {
+                let resume_pc = usize::try_from(ctx.exit_reason).unwrap_or(usize::MAX);
+                if !self.call_resume_entries.contains_key(&resume_pc) {
+                    return Err(ExecError::CorruptNativeExit {
+                        exit_kind: ctx.exit_kind,
+                        exit_reason: ctx.exit_reason,
+                    });
+                }
+                Ok(NativeExecution::CallHandoff {
+                    pc: exit_pc,
+                    resume_pc,
                     remaining_budget,
                 })
             }
@@ -578,9 +640,18 @@ pub fn compile_baseline_candidate(
     }
     let osr_target = match candidate.opportunity().event {
         Event::Loop => {
-            candidate
-                .loop_live_in()
-                .map_err(|err| CompileError::Refused(RefusalReason::LoopLiveness(err)))?;
+            match candidate.loop_live_in() {
+                Ok(_) => {}
+                // Baseline preserves the entire local frame across OSR without dead-local
+                // pruning, so blocks whose loop liveness only declines `op_call` are still
+                // valid OSR candidates once `compile_validated_block` verifies every opcode
+                // and confirms `opportunity.offset` is a real `op_loop_hint`.
+                Err(LoopLivenessError::Analysis(crate::liveness::Error::Unsupported {
+                    opcode,
+                    ..
+                })) if opcode.name == "op_call" => {}
+                Err(err) => return Err(CompileError::Refused(RefusalReason::LoopLiveness(err))),
+            }
             Some(candidate.opportunity().offset)
         }
         Event::Entry | Event::Return => None,
@@ -597,6 +668,12 @@ struct PendingSlow {
     site: BranchSite,
     pc: usize,
     reason: SlowExitReason,
+}
+
+struct PendingCall {
+    site: BranchSite,
+    pc: usize,
+    resume_pc: usize,
 }
 
 struct PendingBudget {
@@ -663,8 +740,10 @@ fn compile_validated_block(
 
     let mut enc = X86_64Encoder::with_capacity(bytes.len() * 8 + 128);
     let mut bc_to_native: HashMap<usize, usize> = HashMap::new();
+    let mut loop_hint_pcs: HashSet<usize> = HashSet::new();
     let mut pending_jumps: Vec<PendingJump> = Vec::new();
     let mut pending_slows: Vec<PendingSlow> = Vec::new();
+    let mut pending_calls: Vec<PendingCall> = Vec::new();
     let mut pending_budgets: Vec<PendingBudget> = Vec::new();
     let mut pending_returns: Vec<BranchSite> = Vec::new();
 
@@ -695,8 +774,8 @@ fn compile_validated_block(
                 enc.decq_r(Gpr::R13);
             }
             "op_create_lexical_environment" => {
-                // Leaf Baseline blocks contain no closures or calls, so `last_capture` is
-                // guaranteed `None` (`stack.rs:178-180`), making environment re-entry a
+                // Baseline eligibility enforces `last_capture.is_none()` on entry, OSR, and
+                // every call continuation (`stack.rs`), making environment re-entry a
                 // budget-charging no-op once operand 2 is verified as a u32 table index.
                 let table_reg = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
                 let Some(const_idx) = table_reg.constant_index() else {
@@ -723,6 +802,7 @@ fn compile_validated_block(
             "op_loop_hint" => {
                 // Compiled blocks refund the loop_hint step (`interpreter.rs:1006`),
                 // so check budget == 0 without decrementing.
+                loop_hint_pcs.insert(pc);
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
             }
             "op_mov" => {
@@ -2434,6 +2514,47 @@ fn compile_validated_block(
                         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 }
             }
+            "op_call" => {
+                // Validate destination, callee, and reversed argument window bounds matching
+                // `interpreter.rs`, then hand off to the VM call dispatcher at exact `pc`
+                // with materialized locals and pre-call budget; re-enter at `resume_pc`.
+                let _dst = expect_local(inst, 0, locals)?;
+                let _callee = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let Some(Value::Unsigned(count)) = inst.operands().nth(2).map(|op| op.value) else {
+                    return Err(CompileError::Refused(RefusalReason::InvalidRegister {
+                        offset: pc,
+                        register: 0,
+                    }));
+                };
+                let Some(Value::Unsigned(argv_offset)) = inst.operands().nth(3).map(|op| op.value)
+                else {
+                    return Err(CompileError::Refused(RefusalReason::InvalidRegister {
+                        offset: pc,
+                        register: 0,
+                    }));
+                };
+                let count = count as usize;
+                let end = (argv_offset as usize)
+                    .checked_sub(FIRST_ARGUMENT_REGISTER as usize)
+                    .ok_or(CompileError::Refused(RefusalReason::InvalidRegister {
+                        offset: pc,
+                        register: argv_offset as i32,
+                    }))?;
+                if count == 0 || end >= locals || count - 1 > end {
+                    return Err(CompileError::Refused(RefusalReason::RegisterOutOfRange {
+                        offset: pc,
+                        register: VirtualRegister::Local(end as u32),
+                    }));
+                }
+                let resume_pc = pc + inst.size();
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                pending_calls.push(PendingCall {
+                    site,
+                    pc,
+                    resume_pc,
+                });
+            }
             "op_ret" => {
                 let src = expect_source(inst, 0, locals, arg_limit, block.constants().len())?;
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
@@ -2463,6 +2584,11 @@ fn compile_validated_block(
     // Optional OSR loop entry stub: runs the identical prologue and jumps to `osr_bc_target`.
     let mut valid_entries = vec![0usize];
     let osr_entry = if let Some(bc_target) = osr_bc_target {
+        if !loop_hint_pcs.contains(&bc_target) {
+            return Err(CompileError::Refused(RefusalReason::MissingOsrTarget(
+                bc_target,
+            )));
+        }
         let &native_target = bc_to_native.get(&bc_target).ok_or(CompileError::Refused(
             RefusalReason::MissingOsrTarget(bc_target),
         ))?;
@@ -2477,6 +2603,27 @@ fn compile_validated_block(
         None
     };
 
+    // Post-`op_call` continuation entry stubs: each unique `resume_pc` runs the standard
+    // prologue and jumps directly to the native code at `bc_to_native[resume_pc]`.
+    let mut call_resume_entries: BTreeMap<usize, usize> = BTreeMap::new();
+    for pending in &pending_calls {
+        if call_resume_entries.contains_key(&pending.resume_pc) {
+            continue;
+        }
+        let &native_target = bc_to_native
+            .get(&pending.resume_pc)
+            .ok_or(CompileError::Refused(RefusalReason::InvalidBranchTarget {
+                offset: pending.resume_pc,
+            }))?;
+        let resume_native_entry = enc.len();
+        emit_prologue(&mut enc);
+        let jmp = enc.jmp_rel32();
+        enc.patch_rel32(jmp, native_target)
+            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+        valid_entries.push(resume_native_entry);
+        call_resume_entries.insert(pending.resume_pc, resume_native_entry);
+    }
+
     // Shared return epilogue: `rax` already holds the boxed JSVALUE64 return word.
     let return_epilogue = enc.len();
     enc.movq_rm(Gpr::R13, CTX_BUDGET_OFFSET, Gpr::R15);
@@ -2487,6 +2634,19 @@ fn compile_validated_block(
     let slow_epilogue = enc.len();
     enc.movq_rm(Gpr::R13, CTX_BUDGET_OFFSET, Gpr::R15);
     enc.movq_i32m(EXIT_KIND_SLOW_EXIT as i32, CTX_EXIT_KIND_OFFSET, Gpr::R15);
+    enc.movq_rm(Gpr::Rax, CTX_EXIT_PC_OFFSET, Gpr::R15);
+    enc.movq_rm(Gpr::Rdx, CTX_EXIT_REASON_OFFSET, Gpr::R15);
+    enc.xorl_rr(Gpr::Rax, Gpr::Rax);
+    emit_epilogue(&mut enc);
+
+    // Shared call-handoff epilogue: `rax` = call pc, `rdx` = continuation resume pc.
+    let call_handoff_epilogue = enc.len();
+    enc.movq_rm(Gpr::R13, CTX_BUDGET_OFFSET, Gpr::R15);
+    enc.movq_i32m(
+        EXIT_KIND_CALL_HANDOFF as i32,
+        CTX_EXIT_KIND_OFFSET,
+        Gpr::R15,
+    );
     enc.movq_rm(Gpr::Rax, CTX_EXIT_PC_OFFSET, Gpr::R15);
     enc.movq_rm(Gpr::Rdx, CTX_EXIT_REASON_OFFSET, Gpr::R15);
     enc.xorl_rr(Gpr::Rax, Gpr::Rax);
@@ -2521,6 +2681,30 @@ fn compile_validated_block(
             enc.patch_rel32(jmp, slow_epilogue)
                 .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
             slow_trampolines.insert(key, offset);
+            offset
+        };
+        enc.patch_rel32(pending.site, target)
+            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    }
+
+    // Deduplicated per-(pc, resume_pc) call-handoff trampolines.
+    let mut call_trampolines: HashMap<(usize, usize), usize> = HashMap::new();
+    for pending in pending_calls {
+        let key = (pending.pc, pending.resume_pc);
+        let target = if let Some(&offset) = call_trampolines.get(&key) {
+            offset
+        } else {
+            let pc_i32 = i32::try_from(pending.pc)
+                .map_err(|_| CompileError::Refused(RefusalReason::FrameOffsetOverflow))?;
+            let resume_i32 = i32::try_from(pending.resume_pc)
+                .map_err(|_| CompileError::Refused(RefusalReason::FrameOffsetOverflow))?;
+            let offset = enc.len();
+            enc.movl_i32r(pc_i32, Gpr::Rax);
+            enc.movl_i32r(resume_i32, Gpr::Rdx);
+            let jmp = enc.jmp_rel32();
+            enc.patch_rel32(jmp, call_handoff_epilogue)
+                .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+            call_trampolines.insert(key, offset);
             offset
         };
         enc.patch_rel32(pending.site, target)
@@ -2579,6 +2763,7 @@ fn compile_validated_block(
         parameters,
         constants: block.constants().to_vec(),
         osr_entry,
+        call_resume_entries,
         code_bytes: snapshot,
         buffer,
     })

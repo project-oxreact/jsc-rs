@@ -25,6 +25,8 @@ pub struct BaselineStats {
     pub refused_blocks: usize,
     pub native_entries: usize,
     pub native_osr_entries: usize,
+    pub native_call_handoffs: usize,
+    pub native_call_resumes: usize,
     pub native_returns: usize,
     pub slow_exits: usize,
     pub budget_exits: usize,
@@ -142,18 +144,25 @@ impl BaselineHook for BaselineTier<'_> {
             self.compile_hot_candidates();
         }
         let compiled = self.cache.get(&block_id)?.as_ref().ok()?;
-        if let EntryKind::OsrLoop(offset) = entry
-            && compiled.osr_bytecode_offset() != Some(offset)
-        {
-            return None;
-        }
         match entry {
             EntryKind::FunctionEntry => self.stats.native_entries += 1,
-            EntryKind::OsrLoop(_) => self.stats.native_osr_entries += 1,
+            EntryKind::OsrLoop(offset) => {
+                if compiled.osr_bytecode_offset() != Some(offset) {
+                    return None;
+                }
+                self.stats.native_osr_entries += 1;
+            }
+            EntryKind::CallResume(resume_pc) => {
+                if !compiled.has_call_resume_offset(resume_pc) {
+                    return None;
+                }
+                self.stats.native_call_resumes += 1;
+            }
         }
         let result = compiled.execute_activation_frame(entry, locals, arguments, budget);
         match &result {
             Ok(NativeExecution::Return { .. }) => self.stats.native_returns += 1,
+            Ok(NativeExecution::CallHandoff { .. }) => self.stats.native_call_handoffs += 1,
             Ok(NativeExecution::SlowExit { pc, reason, .. }) => {
                 self.stats.slow_exits += 1;
                 self.stats.last_slow_exit = Some((block_id, *pc, *reason));

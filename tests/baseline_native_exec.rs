@@ -1931,3 +1931,158 @@ fn native_inc_and_dec_promote_overflow_and_doubles_with_exact_exits() {
         assert_eq!(remaining_budget, 50 - prefix_ops);
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_op_call_handoff_materializes_args_receiver_and_resumes_continuation() {
+    use jsc_rs::baseline::{ExecError, FIRST_ARGUMENT_REGISTER};
+    use jsc_rs::bytecode::{Value, decode_at};
+
+    let script = compile_js(
+        "
+        function leaf(a, b) { return a * 10 + b; }
+        function caller(x, y, tag) {
+            let live = x + 5;
+            let r1 = leaf(live, y);
+            let r2 = leaf(y, r1);
+            if (r2 > 0) return r2 + live;
+            return tag;
+        }
+        function unsupportedConstruct(C, x) { return new C(x); }
+        function unsupportedVarargs(fn, arr) { return fn(...arr); }
+        ",
+    );
+    let caller = compile_script_function(&script, 1).expect("compile caller with op_call");
+    let bytes = &script.function_block(1).unwrap().bytecode().bytes;
+
+    // Two op_call sites -> two distinct continuation entry offsets.
+    assert_eq!(caller.call_resume_offsets().len(), 2);
+    for &resume_pc in &caller.call_resume_offsets() {
+        assert!(caller.has_call_resume_offset(resume_pc));
+    }
+
+    // Unsupported call variants (`op_construct`, `op_call_varargs`) remain safely refused.
+    assert!(matches!(
+        compile_script_function(&script, 2),
+        Err(CompileError::Refused(
+            RefusalReason::UnsupportedOpcode { .. }
+        ))
+    ));
+    assert!(matches!(
+        compile_script_function(&script, 3),
+        Err(CompileError::Refused(
+            RefusalReason::UnsupportedOpcode { .. }
+        ))
+    ));
+
+    let decode_call = |pc: usize| {
+        let inst = decode_at(bytes, pc).unwrap();
+        assert_eq!(inst.opcode().name, "op_call");
+        let Value::Register(dst_reg) = inst.operands().next().unwrap().value else {
+            panic!("expected dst register");
+        };
+        assert!(dst_reg < 0);
+        let dst_slot = (!dst_reg) as usize;
+        let Value::Unsigned(argc) = inst.operands().nth(2).unwrap().value else {
+            panic!("expected argc");
+        };
+        let Value::Unsigned(argv) = inst.operands().nth(3).unwrap().value else {
+            panic!("expected argv");
+        };
+        let end = (argv as usize) - (FIRST_ARGUMENT_REGISTER as usize);
+        (inst.size(), dst_slot, argc as usize, end)
+    };
+
+    // 1. Run from entry -> CallHandoff #1 -> materialize args -> CallResume #1 -> CallHandoff #2 -> CallResume #2 -> Return.
+    let args = [i32_val(3), i32_val(7), str_val("fallback")];
+    let mut locals = vec![RuntimeValue::Scalar(ValueBits::UNDEFINED); caller.locals()];
+    let NativeExecution::CallHandoff {
+        pc: pc1,
+        resume_pc: res1,
+        remaining_budget: b1,
+    } = caller
+        .execute_entry_with_locals(&mut locals, &args, 100)
+        .unwrap()
+    else {
+        panic!("expected first CallHandoff");
+    };
+    let (size1, dst1, argc1, end1) = decode_call(pc1);
+    assert_eq!(res1, pc1 + size1);
+    assert!(caller.has_call_resume_offset(res1));
+    assert_eq!(argc1, 3); // this + 2 args
+    assert_eq!(locals[end1], RuntimeValue::Scalar(ValueBits::UNDEFINED));
+    let call1_args: Vec<_> = (end1 - (argc1 - 1)..end1)
+        .rev()
+        .map(|s| locals[s].clone())
+        .collect();
+    assert_eq!(call1_args, vec![i32_val(8), i32_val(7)]);
+
+    // Pre-call budget check: exact budget equal to instructions before `pc1` must stop at `pc1`.
+    let spent_before_call1 = 100 - b1;
+    assert_eq!(
+        caller.execute_entry(&args, spent_before_call1).unwrap(),
+        NativeExecution::BudgetExceeded { pc: pc1 }
+    );
+
+    // Invalid continuation offsets are rejected cleanly without entering native code.
+    assert_eq!(
+        caller
+            .execute_call_resume_with_locals(0, &mut locals, &args, 100)
+            .unwrap_err(),
+        ExecError::MissingCallResumeEntry(0)
+    );
+    assert_eq!(
+        caller
+            .execute_call_resume_with_locals(pc1, &mut locals, &args, 100)
+            .unwrap_err(),
+        ExecError::MissingCallResumeEntry(pc1)
+    );
+
+    // Simulate VM executing `op_call` #1: charge 1 instruction and write `leaf(8, 7) = 87`.
+    locals[dst1] = i32_val(87);
+    let NativeExecution::CallHandoff {
+        pc: pc2,
+        resume_pc: res2,
+        remaining_budget: b2,
+    } = caller
+        .execute_call_resume_with_locals(res1, &mut locals, &args, b1 - 1)
+        .unwrap()
+    else {
+        panic!("expected second CallHandoff");
+    };
+    let (size2, dst2, argc2, end2) = decode_call(pc2);
+    assert_eq!(res2, pc2 + size2);
+    assert_eq!(argc2, 3);
+    assert_eq!(locals[end2], RuntimeValue::Scalar(ValueBits::UNDEFINED));
+    let call2_args: Vec<_> = (end2 - (argc2 - 1)..end2)
+        .rev()
+        .map(|s| locals[s].clone())
+        .collect();
+    assert_eq!(call2_args, vec![i32_val(7), i32_val(87)]);
+
+    // Simulate VM executing `op_call` #2 with positive result `157`: continuation computes `157 + live(8) = 165`.
+    let mut locals_pos = locals.clone();
+    locals_pos[dst2] = i32_val(157);
+    let NativeExecution::Return {
+        value: val_pos,
+        remaining_budget: b3,
+    } = caller
+        .execute_call_resume_with_locals(res2, &mut locals_pos, &args, b2 - 1)
+        .unwrap()
+    else {
+        panic!("expected native Return after second continuation");
+    };
+    assert_eq!(val_pos, i32_val(165));
+    assert!(b3 < b2 - 1);
+
+    // Simulate VM executing `op_call` #2 with non-positive result `0`: continuation returns non-scalar `tag`.
+    let mut locals_neg = locals;
+    locals_neg[dst2] = i32_val(0);
+    let NativeExecution::Return { value: val_neg, .. } = caller
+        .execute_call_resume_with_locals(res2, &mut locals_neg, &args, b2 - 1)
+        .unwrap()
+    else {
+        panic!("expected native Return of non-scalar tag after continuation");
+    };
+    assert_eq!(val_neg, str_val("fallback"));
+}
