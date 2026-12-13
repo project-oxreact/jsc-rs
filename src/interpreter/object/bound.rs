@@ -36,6 +36,7 @@ pub(super) struct Bound {
     receiver: Value,
     tail: Value,
     count: u32,
+    pub(super) constructible: bool,
 }
 pub(super) struct Defaults {
     name: Option<String>,
@@ -48,6 +49,16 @@ impl Realm {
             function,
             "bind",
             HostConstructor::Builtin(BuiltinFrame::Bind),
+        )?;
+        let test = self.dynamic_intrinsic(
+            function,
+            "[Symbol.hasInstance]",
+            HostConstructor::Builtin(BuiltinFrame::InstanceOf { ordinary: true }),
+        )?;
+        self.space.define_own_property(
+            function,
+            &self.well_known_key(WellKnown::HasInstance)?,
+            &Descriptor::data(Some(test), Some(false), Some(false), Some(false)),
         )?;
         self.space.define_own_property(
             function,
@@ -117,6 +128,7 @@ impl Runtime<'_> {
             receiver: realm.store_with(receiver.clone(), false)?,
             tail: tail.object()?.identity(),
             count,
+            constructible: target.object()?.can_construct_bound(),
         };
         let id = realm
             .space
@@ -154,6 +166,53 @@ impl Runtime<'_> {
 }
 
 impl ObjectRef {
+    fn can_construct_bound(&self) -> bool {
+        self.bound_constructor()
+            || self.callback_info().is_some_and(|c| c.constructible)
+            || self.proxy_callable(true)
+            || self.error_constructor_kind().is_some()
+            || self.is_promise_constructor()
+            || matches!(
+                self.collection_function(),
+                Some((_, CollectionFunction::Symbol(SymbolMethod::Create)))
+            )
+            || matches!(
+                self.host_constructor(),
+                Some(
+                    HostConstructor::Iterator
+                        | HostConstructor::Array
+                        | HostConstructor::ArrayBuffer
+                        | HostConstructor::DataView
+                        | HostConstructor::TypedArray(_)
+                        | HostConstructor::Object
+                        | HostConstructor::Collection(_)
+                        | HostConstructor::Function
+                        | HostConstructor::GeneratorFunction
+                        | HostConstructor::RegExp
+                        | HostConstructor::Proxy
+                        | HostConstructor::Number
+                        | HostConstructor::Boolean
+                        | HostConstructor::String
+                        | HostConstructor::BigInt
+                )
+            )
+    }
+    pub(in crate::interpreter) fn bound_constructor(&self) -> bool {
+        self.0
+            .realm
+            .bound_functions
+            .borrow()
+            .get(&self.identity())
+            .is_some_and(|b| b.constructible)
+    }
+    pub(super) fn bound_target(&self) -> Option<Value> {
+        self.0
+            .realm
+            .bound_functions
+            .borrow()
+            .get(&self.identity())
+            .map(|b| b.target)
+    }
     pub(in crate::interpreter) fn is_bound(&self) -> bool {
         self.0
             .realm
@@ -172,6 +231,7 @@ impl Realm {
         function: &mut R,
         receiver: &mut R,
         args: &mut Vec<R>,
+        construct: bool,
         budget: &mut usize,
         offset: usize,
     ) -> Result<(), Error> {
@@ -190,7 +250,14 @@ impl Realm {
             if bound.count != 0 {
                 prefixes.push((self.root(bound.tail)?, bound.count));
             }
-            *receiver = self.load(bound.receiver)?;
+            if !construct {
+                *receiver = self.load(bound.receiver)?;
+            } else if receiver
+                .object()
+                .is_ok_and(|o| o.identity() == f.identity())
+            {
+                *receiver = self.load(bound.target)?;
+            }
             *function = self.load(bound.target)?;
         }
         if !prefixes.is_empty() {
@@ -204,5 +271,22 @@ impl Realm {
             *args = joined;
         }
         Ok(())
+    }
+}
+
+impl Runtime<'_> {
+    pub(crate) fn bound_target(&self, target: &R) -> Result<R, Error> {
+        match target.object().ok().and_then(ObjectRef::bound_target) {
+            Some(id) => self.realm().load(id),
+            None => Ok(Word::UNDEFINED.into()),
+        }
+    }
+    pub(crate) fn ordinary_instance_method(&self, value: &R) -> bool {
+        matches!(
+            value.object().ok().and_then(ObjectRef::host_constructor),
+            Some(HostConstructor::Builtin(BuiltinFrame::InstanceOf {
+                ordinary: true
+            }))
+        )
     }
 }

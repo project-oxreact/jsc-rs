@@ -1334,6 +1334,25 @@ fn execute_script_inner<B: ScriptHost>(
                     stack.frame(current).frame().0.write(local, value)?;
                 }
             }
+            Exit::BoundInstance {
+                offset,
+                resume,
+                dst,
+                constructor,
+                value,
+            } => {
+                active.pc = resume;
+                active.dst = Destination::Register(dst);
+                active.call_site = offset;
+                stack.builtin(
+                    BuiltinFrame::InstanceOf { ordinary: false },
+                    constructor,
+                    &[value],
+                    None,
+                    &realm,
+                    &mut available,
+                )?;
+            }
             Exit::Call {
                 offset,
                 resume,
@@ -1364,14 +1383,34 @@ fn execute_script_inner<B: ScriptHost>(
                 let mut args = args;
                 let function = if let Callee::Register(reg) = target {
                     let mut function = active.frame().0.read(reg)?;
-                    if !construct {
-                        realm.expand_bound(
+                    let bound = function.object().is_ok_and(|o| o.is_bound());
+                    if bound {
+                        if construct && !function.object()?.bound_constructor() {
+                            let value = realm.not_constructor(
+                                &function,
+                                &[],
+                                kind == CallKind::SuperConstruct,
+                            )?;
+                            stack.raise(&mut available, offset, value)?;
+                            continue;
+                        }
+                        let expanded = realm.expand_bound(
                             &mut function,
                             &mut receiver,
                             &mut args,
+                            construct,
                             &mut budget,
                             offset,
-                        )?;
+                        );
+                        if matches!(expanded, Err(Error::StackOverflow)) {
+                            let value = realm.exception(
+                                "RangeError",
+                                RuntimeValue::text("Maximum call stack size exceeded."),
+                            )?;
+                            stack.raise(&mut available, offset, value)?;
+                            continue;
+                        }
+                        expanded?;
                     }
                     if let Ok(object) = function.object()
                         && let Some(owner) = realm.intrinsic_global(object)

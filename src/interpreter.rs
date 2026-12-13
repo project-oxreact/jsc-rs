@@ -198,6 +198,13 @@ pub(crate) enum ResumeMode {
 }
 
 enum Exit {
+    BoundInstance {
+        offset: usize,
+        resume: usize,
+        dst: i32,
+        constructor: RuntimeValue,
+        value: RuntimeValue,
+    },
     Await {
         point: u32,
         offset: usize,
@@ -455,6 +462,10 @@ impl Frame<'_> {
             },
         )? {
             Exit::Return(value) => value.try_into(),
+            Exit::BoundInstance { offset, .. } => Err(Error::Unsupported {
+                offset,
+                opcode: "op_instanceof",
+            }),
             Exit::Await { offset, .. } => Err(Error::Unsupported {
                 offset,
                 opcode: "op_yield",
@@ -965,6 +976,15 @@ where
                         .and_then(|spans| spans.get(&offset))
                         .and_then(|&(start, end)| source.text.get(start..end))
                         .unwrap_or_default();
+                    if read(2)?.object().is_ok_and(|o| o.is_bound()) {
+                        return Ok(Exit::BoundInstance {
+                            offset,
+                            resume: pc,
+                            dst: reg(0)?,
+                            constructor: read(2)?,
+                            value: read(1)?,
+                        });
+                    }
                     let result = realm.instance_of(&read(1)?, &read(2)?, offset, text, budget)?;
                     self.write(reg(0)?, Word::from_bool(result).into())?;
                 }

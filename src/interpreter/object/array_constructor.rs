@@ -180,7 +180,8 @@ impl Runtime<'_> {
 
     pub(crate) fn custom_array_constructor(&self, receiver: &R) -> Result<bool, Error> {
         if let R::Object(o) = receiver {
-            if o.callback_info().is_some_and(|info| info.constructible)
+            if o.bound_constructor()
+                || o.callback_info().is_some_and(|info| info.constructible)
                 || o.is_promise_constructor()
                 || o.is_boxing_constructor()
                 || o.error_constructor_kind().is_some()

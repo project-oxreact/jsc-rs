@@ -120,7 +120,8 @@ impl Runtime<'_> {
             }
             // Derived host constructors allocate their instance using new.target.
             let Some(function) = base.object().ok().filter(|o| {
-                o.is_array_constructor()
+                o.bound_constructor()
+                    || o.is_array_constructor()
                     || matches!(
                         o.host_constructor(),
                         Some(
@@ -373,7 +374,9 @@ impl Realm {
         let has_instance = self
             .well_known_key(WellKnown::HasInstance)
             .map_err(|_| Error::Heap)?;
-        if function.has(has_instance)? {
+        if function.has(has_instance.clone())?
+            && !matches!(function.get_symbol(&has_instance),Ok(R::Object(method)) if matches!(method.host_constructor(),Some(HostConstructor::Builtin(BuiltinFrame::InstanceOf{ordinary:true}))))
+        {
             return Err(Error::Unsupported {
                 offset,
                 opcode: "Symbol.hasInstance",

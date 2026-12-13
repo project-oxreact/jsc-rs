@@ -105,6 +105,7 @@ impl Runtime<'_> {
                 if object
                     .callback_info()
                     .is_some_and(|info| info.constructible)
+                    || object.bound_constructor()
                     || object.proxy_callable(true)
                     || object.host_constructor() == Some(super::HostConstructor::Proxy)
                 {

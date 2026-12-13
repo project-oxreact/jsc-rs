@@ -84,3 +84,30 @@ fn calls() {
 fn live_calls() {
     check(CALLS, true)
 }
+const CONSTRUCT: &[(&str, &str)] = &[
+    (
+        "function F(a,b){this.n=a+b;this.t=new.target}let o={};let B=F.bind(o,3).bind(null);let x=new B(5);print(x.n,x.t===F,o.n,x instanceof B,x instanceof F);function G(){}let y=Reflect.construct(B,[7],G);print(y.n,y.t===G,y instanceof G,y instanceof B);let z=Reflect.construct(F,[1,2],B);print(z.t===B,Object.getPrototypeOf(z)===Object.prototype)",
+        "8 true undefined true true\n10 true true false\ntrue true",
+    ),
+    (
+        "class A{constructor(x){this.x=x;this.t=new.target}}let B=A.bind({},9);print(new B().x);try{B()}catch(e){print(e instanceof TypeError)};let f=(()=>{}).bind({});try{new f()}catch(e){print(e instanceof TypeError)}try{Reflect.construct(f,[])}catch(e){print(e instanceof TypeError)}",
+        "9\ntrue\ntrue\ntrue",
+    ),
+    (
+        "let proto={};let f=()=>{};Object.defineProperty(f,'prototype',{get(){print('proto');return proto}});let b=f.bind(null).bind(null);print(1 instanceof b,Function.prototype[Symbol.hasInstance].call(b,1));print(Object.create(proto) instanceof b,{} instanceof b);Object.defineProperty(f,Symbol.hasInstance,{value(v){return this===f&&v===1}});print(1 instanceof b,2 instanceof b);Object.defineProperty(b,Symbol.hasInstance,{value(){return true}});print(2 instanceof b,Function.prototype[Symbol.hasInstance].call(b,2))",
+        "false false\nproto\nproto\ntrue false\ntrue false\ntrue false",
+    ),
+    (
+        "function f(){}let g=f.bind(null);let h=g.bind(null);Object.defineProperty(g,Symbol.hasInstance,{get(){print('lookup')}});print({} instanceof h);let B=Array.bind(null,1);print(new B(2).join());let M=Map.bind(null,[[1,2]]);print(new M().get(1))",
+        "lookup\nfalse\n1,2\n2",
+    ),
+];
+#[test]
+fn construction() {
+    check(CONSTRUCT, false)
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn live_construction() {
+    check(CONSTRUCT, true)
+}

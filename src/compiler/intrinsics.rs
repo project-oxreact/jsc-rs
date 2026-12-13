@@ -41,6 +41,7 @@ impl Compiler<'_> {
         let first = FIRST_ARGUMENT as i32;
         let call = (0, 0);
         let (host, inputs) = match method {
+            InstanceOf { ordinary } => return self.instance_frame(ordinary),
             Bind => return self.bind_frame(),
             Object(method) => return self.object_frame(method),
             Reflect(method) => return self.reflect_frame(method, false),

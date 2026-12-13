@@ -296,7 +296,7 @@ fn protocols_that_need_a_script_call_name_themselves() {
             "Symbol.toPrimitive",
         ),
         (
-            "function C() {} C[Symbol.hasInstance] = function () { return true; }; 1 instanceof C",
+            "function C() {} Object.defineProperty(C,Symbol.hasInstance,{value:()=>true}); 1 instanceof C",
             "Symbol.hasInstance",
         ),
         ("'abc'.startsWith({[Symbol.match]: false})", "Symbol.match"),

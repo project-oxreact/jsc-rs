@@ -11,6 +11,7 @@ use prototypes::Prototypes;
 pub(crate) enum BuiltinFrame {
     ObjectValue,
     Bind,
+    InstanceOf { ordinary: bool },
     DerivedObject,
     Object(ObjectMethod),
     ObjectGroupBy,

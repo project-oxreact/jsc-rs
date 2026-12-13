@@ -97,6 +97,8 @@ pub(super) enum Host {
     ArrayFromRest,
     IntrinsicDelegate,
     NeedsIteratorCursor,
+    BoundTarget,
+    IsOrdinaryInstance,
     BindFunction,
     BindDefault(bool),
     IteratorOp(crate::interpreter::IteratorOp),
@@ -1695,6 +1697,8 @@ impl Builtin {
             Host::AdvanceBorrowedArray => {
                 return runtime.advance_borrowed_array(first, argument(args, 1), argument(args, 2));
             }
+            Host::BoundTarget => return runtime.bound_target(first),
+            Host::IsOrdinaryInstance => Word::from_bool(runtime.ordinary_instance_method(first)),
             Host::BindFunction => return runtime.bind_function(args),
             Host::BindDefault(name) => return runtime.bind_default(first, name),
             Host::IteratorOp(op) => return runtime.iterator_op(op, args, site),

@@ -90,3 +90,91 @@ impl Compiler<'_> {
         Ok((bound, 1))
     }
 }
+impl Compiler<'_> {
+    // OrdinaryHasInstance of a bound function delegates to InstanceofOperator
+    // on its target. Perform that transition as a loop even for deep chains.
+    pub(super) fn instance_frame(&mut self, ordinary: bool) -> Result<(i32, usize)> {
+        let value = FIRST_ARGUMENT as i32;
+        let target = self.snapshot(value - 1)?;
+        let no = self.out.new_label();
+        let lookup = self.out.new_label();
+        let default_test = self.out.new_label();
+        let inspect = self.out.new_label();
+        let symbol = self.emit_call(
+            Callee::Host(Host::WellKnownSymbol(interpreter::WellKnown::HasInstance)),
+            &[],
+            (0, 0),
+            false,
+        )?;
+        if ordinary {
+            self.out.branch(opcode("op_jmp"), &[], default_test)?;
+        }
+        self.out.bind(lookup)?;
+        let method = self.get_member((target, symbol))?;
+        self.out.branch(
+            opcode("op_jundefined_or_null"),
+            &[Register(method)],
+            default_test,
+        )?;
+        let builtin = self.emit_call(
+            Callee::Host(Host::IsOrdinaryInstance),
+            &[method],
+            (0, 0),
+            false,
+        )?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(builtin)], default_test)?;
+        let result = self.emit_call_with_receiver(
+            Callee::Register(method),
+            &[value],
+            (0, 0),
+            false,
+            Some(target),
+        )?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(result)], no)?;
+        let yes = self.constant(Word::TRUE)?;
+        self.emit("op_ret", &[Register(yes)])?;
+        self.out.bind(default_test)?;
+        let callable = self.conversion_test("op_is_callable", target)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(callable)], no)?;
+        let next = self.emit_call(Callee::Host(Host::BoundTarget), &[target], (0, 0), false)?;
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(next)], inspect)?;
+        self.mov(target, next)?;
+        self.out.branch(opcode("op_jmp"), &[], lookup)?;
+        self.out.bind(inspect)?;
+        let object = self.conversion_test("op_is_object", value)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], no)?;
+        let prototype = self.iterator_member(target, "prototype")?;
+        let valid = self.conversion_test("op_is_object", prototype)?;
+        let walk = self.out.new_label();
+        let current = self.snapshot(value)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(valid)], walk)?;
+        self.throw_error(
+            "TypeError",
+            "instanceof called on an object with an invalid prototype property.",
+        )?;
+        self.out.bind(walk)?;
+        let parent = self.emit_call(
+            Callee::Host(Host::Reflect(ReflectMethod::GetPrototypeOf)),
+            &[current],
+            (0, 0),
+            false,
+        )?;
+        self.mov(current, parent)?;
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(current)], no)?;
+        self.out.branch(
+            opcode("op_jnstricteq"),
+            &[Register(current), Register(prototype)],
+            walk,
+        )?;
+        self.emit("op_ret", &[Register(yes)])?;
+        self.out.bind(no)?;
+        Ok((self.constant(Word::FALSE)?, 1))
+    }
+}

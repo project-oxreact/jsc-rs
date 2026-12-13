@@ -187,19 +187,22 @@ impl Realm {
     // When new.target.prototype is not an object, GetPrototypeFromConstructor
     // falls back to the intrinsic in new.target's realm, even under Reflect.
     pub(super) fn constructor_roots(self: &Rc<Self>, target: &R) -> Result<Prototypes, Error> {
-        let object = target.object()?;
-        // GetFunctionRealm follows the forwarding target without a second Get.
-        let forwarded;
-        let object = if object.is_proxy() {
-            forwarded = self.root(object.live_slots()?.0)?;
-            &forwarded
-        } else {
-            object
-        };
+        let mut object = target.object()?.clone();
+        // GetFunctionRealm follows transparent wrappers without re-reading prototype.
+        loop {
+            let next = if let Some(target) = object.bound_target() {
+                target
+            } else if object.is_proxy() {
+                object.live_slots()?.0
+            } else {
+                break;
+            };
+            object = self.root(next)?;
+        }
         let owner = object
             .callback_info()
             .map(|c| c.global)
-            .or_else(|| self.intrinsic_global(object))
+            .or_else(|| self.intrinsic_global(&object))
             .ok_or(Error::Unsupported {
                 offset: 0,
                 opcode: "constructor realm",
