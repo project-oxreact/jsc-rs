@@ -57,7 +57,7 @@
 //! * variables: `local.get`/`set`/`tee`, `global.get`/`set`;
 //! * `table.get` and `table.set`, the reference instructions `ref.null`,
 //!   `ref.is_null` and `ref.func`, for `funcref` and `externref` only;
-//! * typed and catch-all handlers, throws and rethrows;
+//! * typed and catch-all handlers, throws, rethrows and `try_table` branches;
 //! * all loads and stores, `memory.size` and `memory.grow`;
 //! * every numeric, comparison, conversion and sign extension instruction;
 //! * the `0xfc` prefix: the saturating truncations, `memory.init`,
@@ -69,7 +69,7 @@
 //! The engine accepts these, so rejecting them would be wrong, but this port
 //! does not model them. A body that reaches one of them fails with
 //! [`ErrorKind::Unsupported`], which says nothing about whether the body is
-//! valid: `throw_ref`, `delegate`, `try_table`, indirect and reference
+//! valid: `throw_ref`, `delegate`, exception references in `try_table`, indirect and reference
 //! tail calls and typed function references (`return_call_indirect`, `call_ref`,
 //! `return_call_ref`, `br_on_null`, `br_on_non_null`, `ref.as_non_null`,
 //! `ref.eq`), the garbage collection prefix `0xfb`, SIMD (`0xfd` and `v128`

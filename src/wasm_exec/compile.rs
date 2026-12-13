@@ -150,6 +150,7 @@ enum Kind {
 
 /// A pending forward branch whose target is not known yet.
 enum Fixup {
+    Handler(usize),
     Op(usize),
     Target(usize),
 }
@@ -167,6 +168,7 @@ struct Control {
     if_false: Option<usize>,
     try_end: Option<usize>,
     catch_entry: Option<usize>,
+    catches: Vec<(Option<u32>, u32)>,
 }
 
 fn inconsistent(what: &str) -> InstantiateError {
@@ -237,6 +239,7 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
             if_false: None,
             try_end: None,
             catch_entry: None,
+            catches: vec![],
         }],
         height: 0,
         max_height: 0,
@@ -417,6 +420,7 @@ impl Compiler<'_> {
             if_false: None,
             try_end: None,
             catch_entry: None,
+            catches: vec![],
         });
         Ok(())
     }
@@ -424,6 +428,12 @@ impl Compiler<'_> {
     fn patch(&mut self, fixups: Vec<Fixup>, target: u32) -> Res<()> {
         for fixup in fixups {
             match fixup {
+                Fixup::Handler(index) => {
+                    self.handlers
+                        .get_mut(index)
+                        .ok_or_else(|| inconsistent("catch target"))?
+                        .target = target as usize
+                }
                 Fixup::Op(index) => match self.code.get_mut(index) {
                     Some(Op::Br(branch) | Op::BrIf(branch)) => branch.target = target,
                     Some(Op::Jump(destination)) => *destination = target,
@@ -445,6 +455,29 @@ impl Compiler<'_> {
                 self.become_dead();
             }
             0x01 => {}
+            0x1f => {
+                let (params, results) = self.block_type()?;
+                if self.live {
+                    self.open(Kind::Block, params, results)?;
+                } else {
+                    self.nested_dead += 1;
+                }
+                for _ in 0..self.var_u32()? {
+                    let tag = match self.reader.parse_uint8() {
+                        Some(0) => Some(self.var_u32()?),
+                        Some(2) => None,
+                        _ => return Err(unsupported("try_table catch kind")),
+                    };
+                    let depth = self.var_u32()?;
+                    if self.live {
+                        self.controls
+                            .last_mut()
+                            .ok_or_else(|| inconsistent("try_table"))?
+                            .catches
+                            .push((tag, depth));
+                    }
+                }
+            }
             0x02..=0x04 | 0x06 => {
                 let (params, results) = self.block_type()?;
                 if !self.live {
@@ -887,6 +920,16 @@ impl Compiler<'_> {
         }
         let here = self.here()?;
         self.patch(control.fixups, here)?;
+        // Closing inside out preserves priority even for identical ranges.
+        for (tag, depth) in control.catches {
+            let branch = self.branch(depth, Fixup::Handler(self.handlers.len()))?;
+            self.handlers.push(Handler {
+                range: control.start..self.code.len(),
+                tag,
+                height: branch.height,
+                target: branch.target as usize,
+            });
+        }
         if control.kind == Kind::Function {
             self.code.push(Op::Return);
             return Ok(());

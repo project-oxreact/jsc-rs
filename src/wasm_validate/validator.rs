@@ -815,6 +815,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             0x03 => self.loop_()?,
             0x04 => self.if_()?,
             0x05 => self.else_()?,
+            0x1f => self.try_table(false)?,
             0x06 => {
                 let sig = self.block_type("can't get try's signature")?;
                 self.check_arguments_and_widen(sig)?;
@@ -954,6 +955,61 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             }
         }
         self.push(Ty::from_num(op.result));
+        Ok(())
+    }
+
+    /// Catch labels are relative to the enclosing control, before the
+    /// try_table block is opened. No target vector is needed to validate.
+    fn try_table(&mut self, dead: bool) -> Res<()> {
+        let sig = self.block_type("can't get try_table's signature")?;
+        if !dead {
+            self.check_arguments_and_widen(sig)?;
+        }
+        let count = self.var_u32("can't get the number of catch statements for try_table")?;
+        if count == u32::MAX {
+            return Err(self.malformed(format!(
+                "try_table's number of catch targets is too big {count}"
+            )));
+        }
+        for i in 0..count {
+            let op = self.reader.parse_uint8().ok_or_else(|| {
+                self.malformed(format!("can't read opcode of try_table catch at index {i}"))
+            })?;
+            let tag =
+                match op {
+                    0 => Some(self.tag_signature()?),
+                    2 => None,
+                    1 | 3 => return Err(self.unsupported("exception references in try_table")),
+                    _ => return Err(self.malformed(format!(
+                        "invalid opcode of try_table catch at index {i},  opcode {op} is invalid"
+                    ))),
+                };
+            let label = self.var_u32("can't read label of try_table catch")? as usize;
+            let size = self.controls.len() + self.unreachable_blocks.saturating_sub(1) as usize;
+            if label >= size {
+                return Err(self.malformed(format!(
+                    "try_table's catch target {label} exceeds control stack size {size}"
+                )));
+            }
+            if !dead {
+                let dest = size - 1 - label;
+                if tag.map_or(0, |s| self.param_count(s)) != self.branch_arity(dest) {
+                    return Err(self.invalid("try_table target arity mismatch"));
+                }
+                if let Some(tag) = tag {
+                    for n in 0..self.param_count(tag) {
+                        if !self.param(tag, n).is_subtype_of(self.branch_type(dest, n)) {
+                            return Err(self.invalid("try_table target type mismatch"));
+                        }
+                    }
+                }
+            }
+        }
+        if dead {
+            self.unreachable_blocks += 1;
+        } else {
+            self.enter(Kind::Block, sig);
+        }
         Ok(())
     }
 
@@ -1732,6 +1788,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         match op {
             0x00 | 0x01 | 0x0f | 0x1a | 0x1b | 0xd1 => {}
             0x05 => self.else_unreachable()?,
+            0x1f => self.try_table(true)?,
             0x07 | 0x19 => self.catch(op == 7, true)?,
             0x08 => {
                 self.tag_signature()?;
@@ -1958,13 +2015,13 @@ fn is_other_valid_kind(kind: i8) -> bool {
 fn is_unsupported_opcode(op: u8) -> bool {
     matches!(
         op,
-        0x0a | 0x13..=0x15 | 0x18 | 0x1f | 0xd3..=0xd6 | 0xfb | 0xfd | 0xfe
+        0x0a | 0x13..=0x15 | 0x18 | 0xd3..=0xd6 | 0xfb | 0xfd | 0xfe
     )
 }
 
 fn unsupported_message(op: u8) -> &'static str {
     match op {
-        0x0a | 0x18 | 0x1f => "exception handling is not supported",
+        0x0a | 0x18 => "exception handling is not supported",
         0x13..=0x15 | 0xd3..=0xd6 => "tail calls and typed function references are not supported",
         0xfb => "garbage collection instructions are not supported",
         0xfd => "SIMD instructions are not supported",

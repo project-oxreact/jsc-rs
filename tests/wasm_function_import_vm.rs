@@ -186,6 +186,18 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "function b(ins){return mod(typesec([[[I32],[]],[[],[I32]]]),funcs([1]),sec(13,[1,0,0]),exports([exp('x',0,0)]),code([body(ins)]))}print(inst(b([31,I32,1,0,0,0,65,11,8,0,11])).exports.x(),inst(b([2,I32,31,I32,1,0,0,0,65,8,8,0,11,11,65,5,106])).exports.x());print(WebAssembly.validate(b([31,I32,1,0,0,1,65,2,11])),WebAssembly.validate(b([31,I32,1,2,0,65,2,11])))",
+        &["11 13", "false false"],
+    ),
+    (
+        "var b=mod(typesec([[[],[I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0]),exports([exp('x',0,1)]),code([body([2,64,31,64,1,2,0,16,0,15,11,11,65,5])]));print(c(b,function(){throw 4}).x(),c(b,function(){return 7}).x())",
+        &["5 7"],
+    ),
+    (
+        "var b=mod(typesec([[[I32],[]],[[],[I32]]]),funcs([1,1]),sec(13,[1,0,0]),exports([exp('x',0,1)]),code([body([65,22,8,0]),body([65,3,6,I32,6,I32,16,0,7,0,9,0,11,7,0,11,106])]));print(inst(b).exports.x())",
+        &["25"],
+    ),
+    (
         "function b(ins){return mod(typesec([[[I32],[]],[[],[I32]]]),funcs([1]),sec(13,[1,0,0]),exports([exp('x',0,0),exp('tag',4,0)]),code([body(ins)]))}print(inst(b([6,I32,65,11,8,0,7,0,11])).exports.x(),inst(b([6,I32,65,11,8,0,25,65,3,11])).exports.x(),WebAssembly.validate(b([65,3,8,1])));var q=inst(b([6,I32,65,11,8,0,7,0,9,0,11])).exports;try{q.x()}catch(e){print(e.is(q.tag),e.getArg(q.tag,0))}",
         &["11 3 false", "true 11"],
     ),
