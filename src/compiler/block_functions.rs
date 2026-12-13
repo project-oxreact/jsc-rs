@@ -76,6 +76,7 @@ impl Compiler<'_> {
                     | "BigInt"
                     | "Promise"
                     | "AggregateError"
+                    | "Iterator"
                     | "Map"
                     | "Set"
                     | "WeakMap"

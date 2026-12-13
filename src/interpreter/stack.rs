@@ -1283,6 +1283,8 @@ fn execute_script_inner<B: ScriptHost>(
                 let host_constructor = object.and_then(|o| o.host_constructor());
                 let builtin = if let Callee::Array(method) = target {
                     Some(BuiltinFrame::Array(method))
+                } else if construct && host_constructor == Some(HostConstructor::Iterator) {
+                    Some(BuiltinFrame::Iterator(super::IteratorBuiltin::Construct))
                 } else if construct
                     && let Some(HostConstructor::Collection(kind)) = host_constructor
                 {

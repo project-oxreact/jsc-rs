@@ -36,6 +36,7 @@ impl Compiler<'_> {
         let first = FIRST_ARGUMENT as i32;
         let call = (0, 0);
         let (host, inputs) = match method {
+            Iterator(method) => return self.iterator_frame(method),
             Array(method) => return self.array_frame(method),
             MapGroupBy => {
                 return Ok((

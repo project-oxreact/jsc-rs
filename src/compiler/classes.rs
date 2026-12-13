@@ -103,6 +103,7 @@ impl Compiler<'_> {
                         | "Boolean"
                         | "Promise"
                         | "Array"
+                        | "Iterator"
                         | "Map"
                         | "Set"
                 )

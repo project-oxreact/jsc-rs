@@ -92,6 +92,7 @@ pub(super) enum Host {
     ArrayFromRest,
     IntrinsicDelegate,
     NeedsIteratorCursor,
+    IteratorOp(crate::interpreter::IteratorOp),
     IteratorCursorMode,
     ArrayCursorIndex,
     AdvanceBorrowedArray,
@@ -629,7 +630,6 @@ impl Compiler<'_> {
             "String" => PrototypeKind::String,
             "Boolean" => PrototypeKind::Boolean,
             "BigInt" => PrototypeKind::BigInt,
-            "Iterator" => PrototypeKind::Iterator,
             "Map" => PrototypeKind::Map,
             "Set" => PrototypeKind::Set,
             "RegExp" => PrototypeKind::RegExp,
@@ -1749,6 +1749,7 @@ impl Builtin {
             Host::AdvanceBorrowedArray => {
                 return runtime.advance_borrowed_array(first, argument(args, 1), argument(args, 2));
             }
+            Host::IteratorOp(op) => return runtime.iterator_op(op, args, site),
             Host::IteratorCursorMode => {
                 return runtime.iterator_cursor_mode(first, argument(args, 1));
             }

@@ -461,7 +461,7 @@ impl Compiler<'_> {
         self.call_iterator_method(source, method, call)
     }
 
-    fn iterator_method(&mut self, source: i32, call: (usize, usize)) -> Result<i32> {
+    pub(super) fn iterator_method(&mut self, source: i32, call: (usize, usize)) -> Result<i32> {
         let key = self.emit_call(
             Callee::Host(Host::WellKnownSymbol(interpreter::WellKnown::Iterator)),
             &[],

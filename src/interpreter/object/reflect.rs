@@ -116,7 +116,10 @@ impl Runtime<'_> {
                 if object.is_array_constructor()
                     || matches!(
                         object.host_constructor(),
-                        Some(super::HostConstructor::Collection(_))
+                        Some(
+                            super::HostConstructor::Collection(_)
+                                | super::HostConstructor::Iterator
+                        )
                     )
                     || object.is_promise_constructor()
                     || object.is_boxing_constructor()

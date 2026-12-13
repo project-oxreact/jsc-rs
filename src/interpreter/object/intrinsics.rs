@@ -9,6 +9,7 @@ use prototypes::Prototypes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BuiltinFrame {
+    Iterator(IteratorBuiltin),
     Array(ArrayBuiltin),
     Collection(crate::objects::CollectionKind),
     CollectionForEach(crate::objects::CollectionKind),
@@ -33,6 +34,7 @@ pub(crate) enum BuiltinFrame {
 impl BuiltinFrame {
     pub(super) fn length(self) -> u32 {
         match self {
+            Self::Iterator(method) => method.length(),
             Self::Math("random") => 0,
             Self::ParseInt | Self::Math("atan2" | "hypot" | "imul" | "min" | "max" | "pow") => 2,
             _ => 1,
@@ -210,6 +212,8 @@ impl HostConstructor {
             .into()),
             Self::Object => runtime.construct_object(args.first(), offset),
             Self::ObjectMethod(method) if !construct => runtime.object_method(method, args, site),
+            Self::Iterator => Err(runtime
+                .throw_type_error("calling Iterator constructor without new is invalid", site)),
             Self::Collection(kind) => Err(runtime.collection_call_error(kind, site)),
             Self::Proxy => runtime.construct_proxy(args, construct, site),
             Self::ProxyRevocable if construct => {

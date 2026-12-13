@@ -118,6 +118,7 @@ mod generator;
 mod group_by;
 mod hot_blocks;
 mod intrinsics;
+mod iterator_helpers;
 pub use hot_blocks::{BaselineCandidate, LoopLivenessError};
 mod json_builtins;
 mod map_upsert;
@@ -845,7 +846,7 @@ impl<'a> Compiler<'a> {
             if self.base == 0
                 && !self.eval
                 && !self.module_body
-                && matches!(name, "Array" | "Map" | "Set")
+                && matches!(name, "Array" | "Map" | "Set" | "Iterator")
             {
                 continue;
             }

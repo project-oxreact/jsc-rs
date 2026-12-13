@@ -36,9 +36,10 @@ mod object;
 pub use object::ObjectRef;
 pub(crate) use object::{
     AGGREGATE_ERROR, ArrayBuiltin, BuiltinFrame, CollectionMethod, ERROR_KIND_COUNT, ERROR_NAMES,
-    GroupByKind, HexMethod, IteratorMethod, JsonMethod, ObjectMethod, ObjectPrototypeMethod,
-    PrimitiveMethod, Receiver, ReflectMethod, Runtime, Site, SymbolMethod, TypedMethod, TypedStep,
-    WellKnown, error_kinds, reflect_call, symbol_number_error, symbol_string_error,
+    GroupByKind, HexMethod, IteratorBuiltin, IteratorMethod, IteratorOp, JsonMethod, ObjectMethod,
+    ObjectPrototypeMethod, PrimitiveMethod, Receiver, ReflectMethod, Runtime, Site, SymbolMethod,
+    TypedMethod, TypedStep, WellKnown, error_kinds, reflect_call, symbol_number_error,
+    symbol_string_error,
 };
 use std::rc::Rc;
 mod stack;
@@ -83,7 +84,6 @@ pub(crate) const MAX_ARGUMENTS: usize = 1 << 20;
 /// Prototype roots exposed through their unshadowed global constructors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PrototypeKind {
-    Iterator,
     Array,
     TypedArray,
     Object,

@@ -70,7 +70,8 @@ pub(super) struct Prototypes {
     pub(super) generator: Value,
     pub(super) generator_function: Value,
     pub(super) function_prototype: Value,
-    iterator_prototype: Value,
+    pub(super) iterator_prototype: Value,
+    pub(super) iterator: iterator_helpers::Roots,
     pub(super) map_iterator: Value,
     pub(super) set_iterator: Value,
     pub(super) array_iterator: Value,
@@ -135,6 +136,7 @@ impl Prototypes {
                 .into_iter()
                 .flat_map(typed::BufferPrototypes::roots),
         )
+        .chain(self.iterator.values())
         .chain(self.collection_constructors)
         .chain(self.errors)
         .chain(self.error_constructors)
@@ -162,7 +164,6 @@ impl Realm {
             PrototypeKind::String => roots.string,
             PrototypeKind::Boolean => roots.boolean,
             PrototypeKind::BigInt => roots.bigint,
-            PrototypeKind::Iterator => roots.iterator_prototype,
             PrototypeKind::Map => roots.map,
             PrototypeKind::Set => roots.set,
             PrototypeKind::RegExp => roots.regexp,
@@ -223,6 +224,7 @@ impl Realm {
             HostConstructor::TypedArray(Some(_)) => 3.0,
             HostConstructor::TypedArray(None)
             | HostConstructor::FunctionPrototype
+            | HostConstructor::Iterator
             | HostConstructor::Collection(_)
             | HostConstructor::CreateGlobalObject => 0.0,
             HostConstructor::ObjectMethod(
@@ -765,6 +767,7 @@ impl Realm {
         }
         let symbol_prototype = space.new_object(Some(object))?;
         self.init_symbol_prototype(symbol_prototype, symbol, object, function_prototype)?;
+        let iterator = self.install_iterator(global, iterator_prototype, function_prototype)?;
         let collection_constructors = [
             self.install_collection_constructor(
                 global,
@@ -858,6 +861,7 @@ impl Realm {
         let (async_generator, async_generator_function) =
             self.generator_prototypes(async_iterator, function_prototype, true)?;
         let mut roots = Prototypes {
+            iterator,
             collection_constructors,
             array_constructor,
             async_generator,

@@ -10,6 +10,7 @@ use crate::property::Descriptor;
 /// A host function exposed as a first-class callable object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HostConstructor {
+    Iterator,
     Array,
     ArrayBuffer,
     IsView,
@@ -105,7 +106,10 @@ impl Runtime<'_> {
             // Derived host constructors allocate their instance using new.target.
             let Some(function) = base.object().ok().filter(|o| {
                 o.is_array_constructor()
-                    || matches!(o.host_constructor(), Some(HostConstructor::Collection(_)))
+                    || matches!(
+                        o.host_constructor(),
+                        Some(HostConstructor::Collection(_) | HostConstructor::Iterator)
+                    )
                     || o.is_promise_constructor()
                     || o.is_boxing_constructor()
                     || o.callback_info().is_some_and(|info| info.constructible)

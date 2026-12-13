@@ -16,6 +16,8 @@ mod collections;
 mod define_property;
 mod generator;
 mod intrinsics;
+mod iterator_helpers;
+pub(crate) use iterator_helpers::{IteratorBuiltin, IteratorOp};
 mod iteration;
 pub(super) use generator::GeneratorState;
 pub(crate) use intrinsics::BuiltinFrame;
@@ -135,6 +137,7 @@ pub(super) struct Realm {
     // A string stored on an object gets a traced cell. Its immutable data
     // can also be shared directly by registers without a heap lookup.
     strings: RefCell<HashMap<Value, StoredString>>,
+    iterator_slots: RefCell<HashMap<Value, Rc<RefCell<iterator_helpers::Slot>>>>,
     string_cursors: RefCell<HashMap<Value, string_iterator::StringCursor>>,
     // BigInts are primitives but still need a traced cell when stored on an
     // object or in an array. Registers share the same immutable value.
@@ -277,6 +280,9 @@ impl Realm {
         self.errors
             .borrow_mut()
             .retain(|id| vm.is_live(*id).unwrap_or(true));
+        self.iterator_slots
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.string_cursors
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));

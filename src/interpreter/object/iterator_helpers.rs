@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust code is BSD-3-Clause. Iterator algorithms and diagnostics
+// adapted from WebKit under the terms in src/compiler/ITERATOR-LICENSES.
+use super::*;
+use crate::{interpreter::WellKnown, property::Descriptor};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum IteratorBuiltin {
+    Construct,
+    From,
+    WrapperNext,
+    WrapperReturn,
+}
+impl IteratorBuiltin {
+    pub(crate) fn length(self) -> u32 {
+        match self {
+            Self::From => 1,
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IteratorOp {
+    Constructor,
+    Instance,
+    Flattenable,
+    Wrap,
+    WrappedIterator,
+    WrappedNext,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Roots {
+    constructor: Value,
+    wrapper: Value,
+}
+impl Roots {
+    pub(super) fn values(self) -> [Value; 2] {
+        [self.constructor, self.wrapper]
+    }
+}
+
+// Slots contain heap handles only. Their owner traces the outgoing edges,
+// so even a callback that closes over its own iterator can be collected.
+pub(super) enum Slot {
+    Wrapper { iterator: Value, next: Value },
+}
+impl Slot {
+    fn visit(&self, visit: &mut dyn FnMut(Value)) {
+        match *self {
+            Self::Wrapper { iterator, next } => {
+                visit(iterator);
+                visit(next);
+            }
+        }
+    }
+}
+
+impl Realm {
+    pub(super) fn install_iterator(
+        self: &Rc<Self>,
+        global: Value,
+        proto: Value,
+        function: Value,
+    ) -> Result<Roots, ObjError> {
+        use IteratorBuiltin::*;
+        let constructor =
+            self.dynamic_intrinsic(function, "Iterator", HostConstructor::Iterator)?;
+        let wrapper = self.space.new_object(Some(proto))?;
+        let define = |owner, name: &str, v, mutable| {
+            self.space.define_own_property(
+                owner,
+                &name.into(),
+                &Descriptor::data(Some(v), Some(mutable), Some(false), Some(mutable)),
+            )
+        };
+        define(global, "Iterator", constructor, true)?;
+        define(constructor, "prototype", proto, false)?;
+        for (owner, name, method) in [
+            (constructor, "from", From),
+            (wrapper, "next", WrapperNext),
+            (wrapper, "return", WrapperReturn),
+        ] {
+            let f = self.dynamic_intrinsic(
+                function,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::Iterator(method)),
+            )?;
+            define(owner, name, f, true)?;
+        }
+        for (key, value) in [
+            (PropertyKey::from("constructor"), constructor),
+            (
+                self.well_known_key(WellKnown::ToStringTag)?,
+                self.prototype_string("Iterator")?,
+            ),
+        ] {
+            let get = self
+                .space
+                .new_function(Rc::new(|_, call| Ok(call.captures[0])), vec![value])?;
+            let property = key.clone();
+            let set = self.space.new_function(
+                Rc::new(move |space, call| {
+                    let receiver = call.this;
+                    if receiver == call.captures[0] {
+                        return Err(ObjError::TypeError(
+                            "Cannot set property on Iterator.prototype",
+                        ));
+                    }
+                    let v = call.args.first().copied().unwrap_or(Value::UNDEFINED);
+                    let ok = if space.get_own_property(receiver, &property)?.is_some() {
+                        space.set(receiver, &property, v, receiver)?
+                    } else {
+                        space.create_data_property(receiver, &property, v)?
+                    };
+                    if !ok {
+                        return Err(ObjError::TypeError("Cannot set iterator property"));
+                    }
+                    Ok(Value::UNDEFINED)
+                }),
+                vec![proto],
+            )?;
+            self.space.define_own_property(
+                proto,
+                &key,
+                &Descriptor::accessor(Some(get), Some(set), Some(false), Some(true)),
+            )?;
+        }
+        Ok(Roots {
+            constructor,
+            wrapper,
+        })
+    }
+
+    // The caller collects before storing any values. In particular, a
+    // non-callable next may be a string whose cell isn't rooted until here.
+    fn iterator_object(self: &Rc<Self>, proto: Value, slot: Slot) -> Result<R, Error> {
+        let id = self
+            .space
+            .new_object(Some(proto))
+            .map_err(|_| Error::Heap)?;
+        let slot = Rc::new(RefCell::new(slot));
+        let edges = slot.clone();
+        self.space
+            .set_edge_source(id, Rc::new(move |visit| edges.borrow().visit(visit)))
+            .map_err(|_| Error::Heap)?;
+        self.iterator_slots.borrow_mut().insert(id, slot);
+        self.load(id)
+    }
+}
+
+impl Runtime<'_> {
+    pub(crate) fn iterator_op(
+        &self,
+        op: IteratorOp,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        use IteratorOp::*;
+        let realm = self.realm();
+        let roots = realm.prototypes()?;
+        match op {
+            Constructor => realm.load(roots.iterator.constructor),
+            Instance => {
+                let proto = args[0]
+                    .object()
+                    .map_or(roots.iterator_prototype, ObjectRef::identity);
+                realm.collect()?;
+                let id = realm
+                    .space
+                    .new_object(Some(proto))
+                    .map_err(|_| Error::Heap)?;
+                realm.load(id)
+            }
+            Flattenable => {
+                if !matches!(args[0], R::Object(_)) && !args[0].is_string_like() {
+                    return Err(self.throw_type_error("GetIteratorFlattenable expects its first argument to be an object or a string",site));
+                }
+                Ok(Word::UNDEFINED.into())
+            }
+            Wrap => {
+                realm.collect()?;
+                let iterator = realm.store_with(args[0].clone(), false)?;
+                let next = realm.store_with(args[1].clone(), false)?;
+                realm.iterator_object(roots.iterator.wrapper, Slot::Wrapper { iterator, next })
+            }
+            WrappedIterator | WrappedNext => {
+                let slot = args[0]
+                    .object()
+                    .ok()
+                    .and_then(|o| realm.iterator_slots.borrow().get(&o.identity()).cloned());
+                match slot.as_deref().map(RefCell::borrow).as_deref(){
+                    Some(Slot::Wrapper{iterator,next})=>realm.load(if op==WrappedIterator{*iterator}else{*next}),
+                    _=>Err(self.throw_type_error("%WrapForValidIteratorPrototype%.next requires that |this| be a WrapForValidIteratorPrototype object",site))
+                }
+            }
+        }
+    }
+}
