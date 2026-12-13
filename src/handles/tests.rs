@@ -788,3 +788,63 @@ fn matches_native_shell_outcomes() {
     drop(cases);
     slots.borrow_mut().clear();
 }
+
+#[test]
+fn sweeping_rejects_reentry_and_commits_each_drop_before_unwind() {
+    struct Probe {
+        vm: std::rc::Weak<Vm<Probe>>,
+        count: Rc<Cell<usize>>,
+        fail: bool,
+    }
+    impl Trace for Probe {
+        fn trace(&self, _: &mut Tracer<'_, Self>) {}
+    }
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            if let Some(vm) = self.vm.upgrade() {
+                assert_eq!(vm.collect(), Err(VmError::Busy));
+                assert_eq!(vm.sweep_step(1), Err(VmError::Busy));
+            }
+            self.count.set(self.count.get() + 1);
+            assert!(!self.fail, "deliberate drop panic");
+        }
+    }
+    let count = Rc::new(Cell::new(0));
+    {
+        let vm = Rc::new(Vm::new());
+        let alloc = |fail| {
+            vm.alloc(Probe {
+                vm: Rc::downgrade(&vm),
+                count: count.clone(),
+                fail,
+            })
+            .unwrap()
+        };
+        let exception = alloc(false);
+        let _ = vm.throw(exception).unwrap();
+        let dead = alloc(true);
+        alloc(false);
+        alloc(false);
+        vm.begin_collection(crate::heap::CollectionScope::Full)
+            .unwrap();
+        assert_eq!(vm.protect(dead), Err(VmError::Stale));
+        assert!(catch_unwind(AssertUnwindSafe(|| vm.finish_sweep())).is_err());
+        vm.verify().unwrap();
+        assert_eq!(vm.sweep_stats().unwrap().pending, 2);
+        alloc(false); // already free
+        alloc(false); // one assist
+        assert_eq!(vm.sweep_stats().unwrap().assists, 1);
+        assert_eq!(count.get(), 2);
+        assert_eq!(vm.exception().unwrap(), Some(exception));
+        assert_eq!(vm.finish_sweep().unwrap().cells, 1);
+        vm.clear_exception().unwrap();
+        assert_eq!(
+            vm.begin_collection(crate::heap::CollectionScope::Full)
+                .unwrap()
+                .freed_cells,
+            3
+        );
+        vm.verify().unwrap();
+    }
+    assert_eq!(count.get(), 6);
+}

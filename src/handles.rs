@@ -560,6 +560,31 @@ impl<T: Trace> Vm<T> {
         Ok(self.st()?.heap.reported_bytes())
     }
 
+    /// Complete logical collection now, deferring destruction of dead
+    /// payloads. No scope or guard is held open by the pending queue.
+    pub fn begin_collection(
+        &self,
+        scope: crate::heap::CollectionScope,
+    ) -> Result<Collection, VmError> {
+        Ok(self.st()?.heap.begin_collection(scope))
+    }
+
+    /// Destroy at most limit payloads under the ordinary VM borrow.
+    /// Reentrant operations fail with Busy, including during allocation assists.
+    pub fn sweep_step(&self, limit: usize) -> Result<crate::heap::SweepReport, VmError> {
+        Ok(self.st()?.heap.sweep_step(limit))
+    }
+
+    /// Return pending destruction and slot reuse counters.
+    pub fn sweep_stats(&self) -> Result<crate::heap::SweepStats, VmError> {
+        Ok(self.st()?.heap.sweep_stats())
+    }
+
+    /// Finish pending destruction without starting another trace.
+    pub fn finish_sweep(&self) -> Result<crate::heap::SweepReport, VmError> {
+        self.sweep_step(usize::MAX)
+    }
+
     /// Collects only if the allocation budget is spent.
     pub fn collect_if_needed(&self) -> Result<Option<Collection>, VmError> {
         Ok(self.st()?.heap.collect_if_needed())

@@ -309,3 +309,50 @@ fn cached_data_property_store_uses_the_owner_barrier() {
     );
     assert_eq!(eden(&space).traced_cells, 0);
 }
+
+#[test]
+fn queued_finalizers_keep_order_across_sweep_and_reuse() {
+    let space = ObjectSpace::new();
+    let vm = space.vm();
+    let scope = vm.scope().unwrap();
+    let new = || space.new_object(None).unwrap();
+    let callback = space
+        .new_function(Rc::new(|_, _| panic!("script during GC")), vec![])
+        .unwrap();
+    let registry = space.new_registry(new(), callback).unwrap();
+    scope.root(registry).unwrap();
+    vm.collect().unwrap();
+    let holdings = [new(), new(), new()];
+    let mut targets = Vec::new();
+    for h in holdings {
+        let target = new();
+        targets.push(target);
+        space
+            .register_finalizer(registry, target.handle().unwrap(), h, None)
+            .unwrap();
+    }
+    let weak = space
+        .new_weak_ref(new(), targets[0].handle().unwrap())
+        .unwrap();
+    scope.root(weak).unwrap();
+    assert_eq!(
+        vm.begin_collection(CollectionScope::Eden)
+            .unwrap()
+            .freed_cells,
+        3
+    );
+    assert_eq!(space.weak_ref_target(weak).unwrap(), Some(Value::UNDEFINED));
+    assert_eq!(space.registry_counts(registry).unwrap(), Some((0, 3)));
+    assert_eq!(vm.sweep_step(1).unwrap().remaining, 2);
+    scope.root(new()).unwrap();
+    vm.begin_collection(CollectionScope::Full).unwrap();
+    for h in holdings.into_iter().rev() {
+        assert!(alive(&space, h));
+        assert_eq!(space.take_finalizer(registry).unwrap(), Some((callback, h)));
+        vm.sweep_step(1).unwrap();
+    }
+    assert_eq!(space.take_finalizer(registry).unwrap(), None);
+    assert_eq!(vm.collect().unwrap().freed_cells, 3);
+    assert!(targets.into_iter().all(|v| !alive(&space, v)));
+    vm.verify().unwrap();
+}
