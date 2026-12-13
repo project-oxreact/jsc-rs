@@ -1123,6 +1123,9 @@ impl<'a, B: Copy> Stack<'a, B> {
                     runtime.construct_boolean(args, construct, construct.then_some(&call.receiver))
                 }
                 Some(HostConstructor::BigInt) if !construct => runtime.construct_bigint(args, site),
+                Some(HostConstructor::Builtin(BuiltinFrame::Math(name))) if !construct => {
+                    Ok(runtime.call_math_scalar(name, args))
+                }
                 Some(HostConstructor::BigInt) => Err(Error::Thrown {
                     offset,
                     value: realm.not_constructor(

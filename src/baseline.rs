@@ -76,6 +76,8 @@ pub(crate) mod ftl_x86;
 #[cfg(feature = "baseline-jit")]
 mod function;
 #[cfg(feature = "baseline-jit")]
+mod numeric;
+#[cfg(feature = "baseline-jit")]
 mod platform;
 mod profile;
 #[cfg(feature = "baseline-jit")]
@@ -120,8 +122,11 @@ pub(crate) use function::EntryKind;
 pub use function::{
     BaselineSiteKind, CallSiteKind, CompileError, CompiledBaselineBlock, ExecError,
     NativeExecution, PropertyAccessKind, RefusalReason, ScopeAccessKind, SlowExitReason,
-    compile_baseline_candidate, compile_script_entry, compile_script_function,
+    compile_baseline_candidate, compile_script_entry, compile_script_entry_with_features,
+    compile_script_function, compile_script_function_with_features,
 };
+#[cfg(feature = "baseline-jit")]
+pub use numeric::math::CpuFeatures;
 #[cfg(feature = "baseline-jit")]
 pub use platform::PlatformError;
 pub use profile::{

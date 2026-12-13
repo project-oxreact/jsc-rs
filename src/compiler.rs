@@ -151,7 +151,7 @@ mod atomics;
 mod import_options;
 mod json_builtins;
 mod map_upsert;
-mod math_builtins;
+pub(crate) mod math_builtins;
 mod methods;
 mod modules;
 mod object_assign;
@@ -414,6 +414,15 @@ impl<'a> BlockView<'a> {
     }
 }
 
+#[cfg(feature = "baseline-jit")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BaselineCallKind {
+    MathHost(math_builtins::MathMethod),
+    CheckMethod,
+    DynamicRegister,
+    Other,
+}
+
 impl Script {
     /// Set the script label used by error stack frames. This describes
     /// already compiled source and never opens the named file.
@@ -487,6 +496,33 @@ impl Script {
             Some(index) => self.functions.get(index)?,
         };
         unsupported_baseline_kind(&block.kind)
+    }
+
+    /// Read-only classification of an `op_call` site for Baseline numeric
+    /// specialization. Generic JS-to-JS calls and non-Math host calls stay
+    /// untouched on the shared call handoff.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn baseline_call_kind(
+        &self,
+        function_index: Option<usize>,
+        offset: usize,
+    ) -> BaselineCallKind {
+        let block = match function_index {
+            None => &self.main,
+            Some(index) => match self.functions.get(index) {
+                Some(block) => block,
+                None => return BaselineCallKind::Other,
+            },
+        };
+        match block.calls.get(&offset) {
+            Some((_, Callee::Host(builtin))) => match builtin.host {
+                Host::Math(method) => BaselineCallKind::MathHost(method),
+                Host::CheckMethod => BaselineCallKind::CheckMethod,
+                _ => BaselineCallKind::Other,
+            },
+            Some((_, Callee::Register(_))) | None => BaselineCallKind::DynamicRegister,
+            Some(_) => BaselineCallKind::Other,
+        }
     }
 
     /// Read-only views of all compiled nested function blocks in function index order.

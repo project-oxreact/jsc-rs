@@ -9,6 +9,29 @@ use crate::interpreter::RuntimeValue;
 use crate::values::{NOT_CELL_MASK, ValueBits};
 
 const MAX_RETAINED_BYTES: usize = 64 * 1024;
+const CELL_HANDLE_INDEX_MASK: u64 = 0x0000_0000_FFFF_FFF8;
+pub(in crate::baseline) const CELL_OBJECT_BIT: u64 = 1u64 << 40;
+pub(in crate::baseline) const CELL_CALLABLE_BIT: u64 = 1u64 << 41;
+
+// A pristine method inserted by a string lookup is the same callable as
+// one supplied in an argument. Give both paths identical metadata.
+fn cell_flags(value: &RuntimeValue) -> u64 {
+    let math_tag = value
+        .math_builtin_name()
+        .and_then(crate::baseline::numeric::math::MathIntrinsic::from_name)
+        .map_or(0, crate::baseline::numeric::math::MathIntrinsic::tag);
+    let obj_bit = if matches!(value, RuntimeValue::Object(_)) {
+        CELL_OBJECT_BIT
+    } else {
+        0
+    };
+    let callable_bit = if matches!(value, RuntimeValue::Object(obj) if obj.is_callback()) {
+        CELL_CALLABLE_BIT
+    } else {
+        0
+    };
+    (u64::from(math_tag) << 32) | obj_bit | callable_bit
+}
 
 pub(in crate::baseline) enum Source {
     Slot(usize),
@@ -80,8 +103,9 @@ fn scalar(word: u64) -> Result<RuntimeValue, ExecError> {
 }
 
 fn index(word: u64) -> Option<usize> {
-    (word >= 16 && word & NOT_CELL_MASK == 0 && word & 7 == 0)
-        .then(|| ((word >> 3) as usize).wrapping_sub(2))
+    let base = word & CELL_HANDLE_INDEX_MASK;
+    (base >= 16 && word & NOT_CELL_MASK == 0 && word & 7 == 0)
+        .then(|| ((base >> 3) as usize).wrapping_sub(2))
 }
 
 impl FrameScratch {
@@ -94,11 +118,11 @@ impl FrameScratch {
     /// The handle word of the register at `position` of the marshaled frame (locals, then
     /// arguments, then constants), or `None` if the register holds a scalar.
     pub(in crate::baseline) fn handle_of(&self, position: usize) -> Option<u64> {
-        let k = self
-            .non_scalars
-            .partition_point(|source| matches!(source, Source::Slot(i) if *i < position));
-        match self.non_scalars.get(k) {
-            Some(Source::Slot(i)) if *i == position => Some((k as u64 + 2) * 8),
+        // Array descriptors must compare the complete word, including its
+        // object and callable flags, with the native register at entry.
+        let word = *self.words.get(position)?;
+        match self.non_scalars.get(index(word)?) {
+            Some(Source::Slot(i)) if *i == position => Some(word),
             _ => None,
         }
     }
@@ -140,11 +164,12 @@ impl FrameScratch {
                 }
                 bits.raw()
             } else {
-                let handle = (self.non_scalars.len() as u64)
+                let base_handle = (self.non_scalars.len() as u64)
                     .checked_add(2)
                     .and_then(|n| n.checked_mul(8))
-                    .filter(|w| w & NOT_CELL_MASK == 0)
+                    .filter(|w| *w <= CELL_HANDLE_INDEX_MASK && w & NOT_CELL_MASK == 0)
                     .ok_or(ExecError::NonScalarTableOverflow)?;
+                let handle = base_handle | cell_flags(value);
                 self.growths += usize::from(self.non_scalars.len() == self.non_scalars.capacity());
                 if i < locals.len() + args.len() {
                     self.cells.record(i, value, &mut self.growths);
@@ -205,9 +230,10 @@ impl FrameScratch {
         let handle = (self.non_scalars.len() as u64)
             .checked_add(2)
             .and_then(|n| n.checked_mul(8))
-            .filter(|w| w & NOT_CELL_MASK == 0 && *w >= 16)?;
+            .filter(|w| *w <= CELL_HANDLE_INDEX_MASK && w & NOT_CELL_MASK == 0 && *w >= 16)?;
+        let word = handle | cell_flags(&value);
         self.non_scalars.push(Source::Moved(value));
-        Some(handle)
+        Some(word)
     }
 
     pub(in crate::baseline) fn materialize(

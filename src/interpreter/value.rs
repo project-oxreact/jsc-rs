@@ -190,6 +190,24 @@ impl RuntimeValue {
         }
     }
 
+    /// If `self` is a genuine, non-proxy primordial `Math.<name>` function object
+    /// (from any realm), returns its method name for guarded Baseline identity checks.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn math_builtin_name(&self) -> Option<&'static str> {
+        let Self::Object(obj) = self else {
+            return None;
+        };
+        if obj.is_proxy() {
+            return None;
+        }
+        match obj.host_constructor() {
+            Some(super::object::HostConstructor::Builtin(super::BuiltinFrame::Math(name))) => {
+                Some(name)
+            }
+            _ => None,
+        }
+    }
+
     /// Returns a flat view or owned copy of the string, rejecting strings
     /// longer than `limit` with [`Error::StringLimit`].
     pub fn try_string_units(&self, limit: usize) -> Result<Cow<'_, [u16]>, Error> {

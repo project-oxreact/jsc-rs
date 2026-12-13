@@ -537,6 +537,11 @@ impl BuiltinFrame {
                 };
                 return Some(Self::StringConcat(arity));
             }
+            Some(HostConstructor::Builtin(Self::Math(name)))
+                if Self::math_scalar_fast_path(name, args) =>
+            {
+                return None;
+            }
             Some(HostConstructor::Builtin(frame)) => return Some(frame),
             _ => {}
         }
@@ -585,6 +590,38 @@ impl BuiltinFrame {
             CollectionFunction::NumberStatic(NumberStatic::ParseFloat) => Some(Self::ParseFloat),
             _ => None,
         }
+    }
+
+    /// Whether a `Math.<name>` call has only numeric scalar consumed arguments
+    /// (or is `Math.random`), so it can execute directly without pushing a
+    /// `BuiltinFrame` or allocating a rest array.
+    fn math_scalar_fast_path(name: &'static str, args: &[R]) -> bool {
+        if name == "random" {
+            return true;
+        }
+        if name == "sumPrecise" {
+            return false;
+        }
+        let Some(method) = crate::compiler::math_builtins::method(name) else {
+            return false;
+        };
+        method
+            .consumed_args(args)
+            .iter()
+            .all(|arg| arg.as_scalar().is_some_and(Word::is_number))
+    }
+}
+
+impl Runtime<'_> {
+    /// Executes a `Math.<name>` builtin directly when [`BuiltinFrame::for_call`]
+    /// confirmed that every consumed argument is already a numeric scalar.
+    pub(in crate::interpreter) fn call_math_scalar(&self, name: &'static str, args: &[R]) -> R {
+        if name == "random" {
+            return Word::from_number_purified(self.random()).into();
+        }
+        let method = crate::compiler::math_builtins::method(name)
+            .expect("math_scalar_fast_path verified known Math method");
+        crate::compiler::math_builtins::apply(method, args).into()
     }
 }
 
@@ -1127,6 +1164,9 @@ impl HostConstructor {
             | Self::AsyncFunction
             | Self::AsyncGeneratorFunction
             | Self::Error(_) => Err(runtime.unsupported(site)),
+            Self::Builtin(BuiltinFrame::Math(name)) if !construct => {
+                Ok(runtime.call_math_scalar(name, args))
+            }
             Self::Load
             | Self::CreateGlobalObject
             | Self::CreateRealm

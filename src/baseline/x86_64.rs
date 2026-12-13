@@ -101,10 +101,15 @@ const GROUP5_OP_CALLN: u8 = 2;
 const OP2_CVTSI2SD_VSD_ED: u8 = 0x2a;
 const OP2_CVTTSD2SI_GD_WSD: u8 = 0x2c;
 const OP2_UCOMISD_VSD_WSD: u8 = 0x2e;
+const OP2_3BYTE_ESCAPE_3A: u8 = 0x3a;
+const OP2_CMOVCC: u8 = 0x40;
 const OP2_XORPD_VPD_WPD: u8 = 0x57;
 const OP2_SQRTSD_VSD_WSD: u8 = 0x51;
+const OP2_ANDPD_VPD_WPD: u8 = 0x54;
+const OP2_ORPD_VPD_WPD: u8 = 0x56;
 const OP2_ADDSD_VSD_WSD: u8 = 0x58;
 const OP2_MULSD_VSD_WSD: u8 = 0x59;
+const OP2_CVTSD2SS_VSS_WSD: u8 = 0x5a;
 const OP2_SUBSD_VSD_WSD: u8 = 0x5c;
 const OP2_DIVSD_VSD_WSD: u8 = 0x5e;
 const OP2_MOVSD_VD_WSD: u8 = 0x10;
@@ -115,10 +120,14 @@ const OP2_JCC_REL32: u8 = 0x80;
 const OP2_SETCC: u8 = 0x90;
 const OP2_IMUL_GV_EV: u8 = 0xaf;
 const OP2_MOVZX_GV_EB: u8 = 0xb6;
+const OP2_BSR_GV_EV: u8 = 0xbd;
+
+const OP3_ROUNDSD_VSD_WSD_IB: u8 = 0x0b;
 const OP2_MOVZX_GV_EW: u8 = 0xb7;
 
 const PRE_SSE_66: u8 = 0x66;
 const PRE_SSE_F2: u8 = 0xf2;
+const PRE_SSE_F3: u8 = 0xf3;
 
 const GROUP1_OP_ADD: u8 = 0;
 const GROUP1_OP_OR: u8 = 1;
@@ -1322,6 +1331,28 @@ impl X86_64Encoder {
         self.one_byte_op32_rr(OP_GROUP2_EV_CL, GROUP2_OP_SHL, dst);
     }
 
+    /// Emit `bsrl dst, src` (`[REX] 0F BD /r`), placing the index of the highest set bit of `src` in `dst`.
+    pub fn bsrl_rr(&mut self, src: Gpr, dst: Gpr) {
+        if dst.requires_rex() || src.requires_rex() {
+            self.emit_rex(false, dst.code(), src);
+        }
+        self.bytes.push(OP_2BYTE_ESCAPE);
+        self.bytes.push(OP2_BSR_GV_EV);
+        self.bytes
+            .push(MOD_RM_REGISTER | (dst.low3() << 3) | src.low3());
+    }
+
+    /// Emit `cmovcc dst, src` (`[REX] 0F 40+cc /r`, 32-bit conditional move into `dst`).
+    pub fn cmovcc32_rr(&mut self, cond: Condition, src: Gpr, dst: Gpr) {
+        if dst.requires_rex() || src.requires_rex() {
+            self.emit_rex(false, dst.code(), src);
+        }
+        self.bytes.push(OP_2BYTE_ESCAPE);
+        self.bytes.push(OP2_CMOVCC | (cond as u8));
+        self.bytes
+            .push(MOD_RM_REGISTER | (dst.low3() << 3) | src.low3());
+    }
+
     /// Emit `sarl imm8, dst` with count masked to `0..32` (`X86Assembler::sarl_i8r`).
     pub fn sarl_i8r(&mut self, imm: u8, dst: Gpr) {
         self.shift32_i8r(GROUP2_OP_SAR, imm, dst);
@@ -1662,6 +1693,78 @@ impl X86_64Encoder {
     /// Emit `divsd dst, src` (`F2 0F 5E /r`, `dst = dst / src`, `X86Assembler::divsd_rr`).
     pub fn divsd_rr(&mut self, src: Xmm, dst: Xmm) {
         self.sse_two_byte_rr(PRE_SSE_F2, false, OP2_DIVSD_VSD_WSD, dst.code(), src.code());
+    }
+
+    /// Emit `andpd dst, src` (`66 0F 54 /r`, bitwise AND of packed doubles).
+    pub fn andpd_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, false, OP2_ANDPD_VPD_WPD, dst.code(), src.code());
+    }
+
+    /// Emit `orpd dst, src` (`66 0F 56 /r`, bitwise OR of packed doubles).
+    pub fn orpd_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, false, OP2_ORPD_VPD_WPD, dst.code(), src.code());
+    }
+
+    /// Emit SSE4.1 `roundsd dst, src, imm8` (`66 [REX] 0F 3A 0B /r ib`).
+    pub fn roundsd_rri(&mut self, src: Xmm, dst: Xmm, mode: u8) {
+        self.bytes.push(PRE_SSE_66);
+        let reg_field = dst.code();
+        let rm_code = src.code();
+        if reg_field >= 8 || rm_code >= 8 {
+            let rex = PRE_REX | ((reg_field >> 3) << 2) | (rm_code >> 3);
+            self.bytes.push(rex);
+        }
+        self.bytes.push(OP_2BYTE_ESCAPE);
+        self.bytes.push(OP2_3BYTE_ESCAPE_3A);
+        self.bytes.push(OP3_ROUNDSD_VSD_WSD_IB);
+        self.bytes
+            .push(MOD_RM_REGISTER | ((reg_field & 0b111) << 3) | (rm_code & 0b111));
+        self.bytes.push(mode);
+    }
+
+    /// Emit `cvtsd2ss dst, src` (`F2 0F 5A /r`), rounding the double to f32.
+    pub fn cvtsd2ss_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(
+            PRE_SSE_F2,
+            false,
+            OP2_CVTSD2SS_VSS_WSD,
+            dst.code(),
+            src.code(),
+        );
+    }
+
+    /// Emit `cvtss2sd dst, src` (`F3 0F 5A /r`), widening the low f32 exactly.
+    pub fn cvtss2sd_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(
+            PRE_SSE_F3,
+            false,
+            OP2_CVTSD2SS_VSS_WSD,
+            dst.code(),
+            src.code(),
+        );
+    }
+
+    /// Emit `cvtsi2sd dst_xmm, src_gpr64` (`F2 REX.W 0F 2A /r`).
+    pub fn cvtsi2sd_rr64(&mut self, src: Gpr, dst: Xmm) {
+        self.sse_two_byte_rr(
+            PRE_SSE_F2,
+            true,
+            OP2_CVTSI2SD_VSD_ED,
+            dst.code(),
+            src.code(),
+        );
+    }
+
+    /// Emit `cvttsd2si dst_gpr64, src_xmm` (`F2 REX.W 0F 2C /r`), truncating
+    /// toward zero.
+    pub fn cvttsd2si_rr64(&mut self, src: Xmm, dst: Gpr) {
+        self.sse_two_byte_rr(
+            PRE_SSE_F2,
+            true,
+            OP2_CVTTSD2SI_GD_WSD,
+            dst.code(),
+            src.code(),
+        );
     }
 
     /// Emit `ucomisd dst, src` (`66 0F 2E /r`, unordered compare `dst` vs `src`, `X86Assembler::ucomisd_rr`).

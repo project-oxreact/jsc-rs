@@ -9,7 +9,7 @@ mod bridge;
 mod exit;
 #[cfg(test)]
 mod tests;
-pub(in crate::baseline) use bridge::FrameScratch;
+pub(in crate::baseline) use bridge::{CELL_CALLABLE_BIT, CELL_OBJECT_BIT, FrameScratch};
 
 use super::{EntryKind, NativeExecution, RuntimeValue};
 use crate::baseline::safepoint::{FramePlan, RootMap, Slot};

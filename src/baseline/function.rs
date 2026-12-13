@@ -13,6 +13,7 @@
 //! compiler-produced numeric bytecode blocks.
 
 use super::array_frame::{ArrayPlan, NativeArrayStats};
+use super::numeric::math::{self, CpuFeatures, MathIntrinsic};
 use super::platform::{
     CTX_ARGS_PTR_OFFSET, CTX_BUDGET_OFFSET, CTX_CONSTANTS_PTR_OFFSET, CTX_EXIT_KIND_OFFSET,
     CTX_EXIT_PC_OFFSET, CTX_EXIT_REASON_OFFSET, CTX_LOCALS_PTR_OFFSET, EXIT_KIND_BUDGET_EXCEEDED,
@@ -21,7 +22,7 @@ use super::platform::{
     VerifiedCode,
 };
 use super::profile::BinaryArithProfile;
-use super::runtime::{FrameScratch, Incoming};
+use super::runtime::{CELL_CALLABLE_BIT, CELL_OBJECT_BIT, FrameScratch, Incoming};
 use super::string_emit::{
     StringCompareKind, const_string_length_key, const_string_method_slot,
     emit_check_method_fast_path, emit_shared_has_method_fast_path, emit_string_call_fast_path,
@@ -1056,6 +1057,14 @@ fn build_argument_frame(parameters: usize, args: &[RuntimeValue]) -> Vec<Runtime
 
 /// Compile a validated [`Script`]'s top-level entry block to strict-W^X x86-64 machine code.
 pub fn compile_script_entry(script: &Script) -> Result<CompiledBaselineBlock, CompileError> {
+    compile_script_entry_with_features(script, CpuFeatures::detect())
+}
+
+/// Compile a validated [`Script`]'s top-level entry block with explicit [`CpuFeatures`].
+pub fn compile_script_entry_with_features(
+    script: &Script,
+    features: CpuFeatures,
+) -> Result<CompiledBaselineBlock, CompileError> {
     if script.block_has_eval_sites(None) {
         return Err(CompileError::Refused(RefusalReason::HasEvalSites));
     }
@@ -1065,10 +1074,12 @@ pub fn compile_script_entry(script: &Script) -> Result<CompiledBaselineBlock, Co
         ));
     }
     compile_validated_block(
+        Some(script),
         None,
         script.entry_block(),
         None,
         script.block_has_handlers(None),
+        features,
     )
 }
 
@@ -1076,6 +1087,15 @@ pub fn compile_script_entry(script: &Script) -> Result<CompiledBaselineBlock, Co
 pub fn compile_script_function(
     script: &Script,
     function_index: usize,
+) -> Result<CompiledBaselineBlock, CompileError> {
+    compile_script_function_with_features(script, function_index, CpuFeatures::detect())
+}
+
+/// Compile one nested function block of a validated [`Script`] with explicit [`CpuFeatures`].
+pub fn compile_script_function_with_features(
+    script: &Script,
+    function_index: usize,
+    features: CpuFeatures,
 ) -> Result<CompiledBaselineBlock, CompileError> {
     let Some(block) = script.function_block(function_index) else {
         return Err(CompileError::Refused(RefusalReason::FunctionOutOfRange {
@@ -1092,10 +1112,12 @@ pub fn compile_script_function(
         ));
     }
     compile_validated_block(
+        Some(script),
         Some(function_index),
         block,
         None,
         script.block_has_handlers(Some(function_index)),
+        features,
     )
 }
 
@@ -1106,6 +1128,14 @@ pub fn compile_script_function(
 /// every `op_loop_hint` in addition to the standard function entry point at offset `0`.
 pub fn compile_baseline_candidate(
     candidate: BaselineCandidate<'_>,
+) -> Result<CompiledBaselineBlock, CompileError> {
+    compile_baseline_candidate_in(None, candidate, CpuFeatures::detect())
+}
+
+pub(super) fn compile_baseline_candidate_in(
+    script: Option<&Script>,
+    candidate: BaselineCandidate<'_>,
+    features: CpuFeatures,
 ) -> Result<CompiledBaselineBlock, CompileError> {
     if candidate.has_eval_sites() {
         return Err(CompileError::Refused(RefusalReason::HasEvalSites));
@@ -1168,10 +1198,12 @@ pub fn compile_baseline_candidate(
         Event::Entry | Event::Return => None,
     };
     compile_validated_block(
+        script,
         candidate.function_index(),
         candidate.block(),
         osr_target,
         has_handlers,
+        features,
     )
 }
 
@@ -1260,10 +1292,12 @@ fn index_key_copies(bytes: &[u8]) -> Result<BTreeSet<usize>, CompileError> {
 }
 
 fn compile_validated_block(
+    script: Option<&Script>,
     function_index: Option<usize>,
     block: BlockView<'_>,
     osr_bc_target: Option<usize>,
     has_exception_handlers: bool,
+    features: CpuFeatures,
 ) -> Result<CompiledBaselineBlock, CompileError> {
     let bytecode = block.bytecode();
     let bytes = &bytecode.bytes;
@@ -3041,15 +3075,32 @@ fn compile_validated_block(
                 enc.cmpq_ir(VALUE_NULL as i32, Gpr::Rax);
                 let is_nullish = enc.je_rel32();
                 let not_num = enc.branch_if_not_number(Gpr::Rsi, Gpr::R14);
-                pending_slows.push(PendingSlow {
-                    site: not_num,
-                    pc,
-                    reason: SlowExitReason::NonInt32OrBooleanCondition,
-                });
                 let is_double = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
                 enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
                 let is_true_2 = enc.jne_rel32();
                 let is_false_2 = enc.jmp_rel32();
+
+                // Non-number cell path: `RuntimeValue::Object` cells are always truthy
+                // (e.g. `globalThis` / `Math` checks in shell mode), while strings,
+                // BigInts, and symbols keep the existing slow exit.
+                let not_num_label = enc.len();
+                enc.patch_rel32(not_num, not_num_label)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                enc.movq_i64r(NOT_CELL_MASK, Gpr::Rcx);
+                enc.testq_rr(Gpr::Rcx, Gpr::Rsi);
+                pending_slows.push(PendingSlow {
+                    site: enc.jne_rel32(),
+                    pc,
+                    reason: SlowExitReason::NonInt32OrBooleanCondition,
+                });
+                enc.movq_i64r(CELL_OBJECT_BIT, Gpr::Rcx);
+                enc.testq_rr(Gpr::Rcx, Gpr::Rsi);
+                let is_true_obj = enc.jne_rel32();
+                pending_slows.push(PendingSlow {
+                    site: enc.jmp_rel32(),
+                    pc,
+                    reason: SlowExitReason::NonInt32OrBooleanCondition,
+                });
 
                 let double_path = enc.len();
                 enc.patch_rel32(is_double, double_path)
@@ -3085,6 +3136,8 @@ fn compile_validated_block(
                 enc.patch_rel32(is_true_1, true_label)
                     .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 enc.patch_rel32(is_true_2, true_label)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                enc.patch_rel32(is_true_obj, true_label)
                     .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 enc.patch_rel32(is_true_3, true_label)
                     .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
@@ -4117,6 +4170,7 @@ fn compile_validated_block(
                     }));
                 }
                 let resume_pc = pc + inst.size();
+                let argc = count_usize - 1;
                 call_sites.insert(
                     pc,
                     CallSite {
@@ -4131,6 +4185,173 @@ fn compile_validated_block(
                         resume_pc,
                     },
                 );
+                let call_kind = if kind == CallSiteKind::Call {
+                    script
+                        .map(|script| script.baseline_call_kind(function_index, pc))
+                        .unwrap_or(crate::compiler::BaselineCallKind::Other)
+                } else {
+                    crate::compiler::BaselineCallKind::Other
+                };
+                match call_kind {
+                    crate::compiler::BaselineCallKind::MathHost(method) => {
+                        let intrinsic = MathIntrinsic::from_method(method).filter(|intrinsic| {
+                            intrinsic.is_emittable(features) && intrinsic.supports_arity(argc)
+                        });
+                        if let Some(intrinsic) = intrinsic {
+                            emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                            let mut fallbacks = Vec::new();
+                            emit_inline_math_intrinsic(
+                                &mut enc,
+                                intrinsic,
+                                end,
+                                argc,
+                                &mut fallbacks,
+                            )?;
+                            enc.decq_r(Gpr::R13);
+                            emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                            let done = enc.jmp_rel32();
+                            if !fallbacks.is_empty() {
+                                let handoff_label = enc.len();
+                                for site in fallbacks {
+                                    enc.patch_rel32(site, handoff_label).map_err(|e| {
+                                        CompileError::Refused(RefusalReason::Link(e))
+                                    })?;
+                                }
+                                let call_site = enc.jmp_rel32();
+
+                                pending_calls.push(PendingCall {
+                                    site: call_site,
+                                    pc,
+                                    resume_pc,
+                                });
+                            }
+                            let after_call = enc.len();
+                            enc.patch_rel32(done, after_call)
+                                .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                            continue;
+                        }
+                    }
+                    crate::compiler::BaselineCallKind::CheckMethod if argc >= 1 => {
+                        let link = |e| CompileError::Refused(RefusalReason::Link(e));
+                        emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                        let target_vreg = VirtualRegister::Local((end - 1) as u32);
+                        emit_load_vreg(&mut enc, target_vreg, Gpr::Rax)?;
+                        enc.movq_i64r(NOT_CELL_MASK, Gpr::Rcx);
+                        enc.testq_rr(Gpr::Rcx, Gpr::Rax);
+                        let not_cell = enc.jne_rel32();
+                        enc.movq_i64r(CELL_CALLABLE_BIT, Gpr::Rcx);
+                        enc.testq_rr(Gpr::Rcx, Gpr::Rax);
+                        let not_callable = enc.je_rel32();
+                        enc.movq_i64r(VALUE_UNDEFINED, Gpr::Rax);
+                        enc.decq_r(Gpr::R13);
+                        emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                        let done = enc.jmp_rel32();
+                        let handoff_label = enc.len();
+                        enc.patch_rel32(not_cell, handoff_label).map_err(link)?;
+                        enc.patch_rel32(not_callable, handoff_label).map_err(link)?;
+                        let call_site = enc.jmp_rel32();
+
+                        pending_calls.push(PendingCall {
+                            site: call_site,
+                            pc,
+                            resume_pc,
+                        });
+                        let after_call = enc.len();
+                        enc.patch_rel32(done, after_call).map_err(link)?;
+                        continue;
+                    }
+                    crate::compiler::BaselineCallKind::DynamicRegister
+                        if argc <= math::MAX_VARIADIC_ARGS =>
+                    {
+                        let candidates: Vec<MathIntrinsic> = MathIntrinsic::ALL
+                            .into_iter()
+                            .filter(|intrinsic| {
+                                intrinsic.is_emittable(features) && intrinsic.supports_arity(argc)
+                            })
+                            .collect();
+                        if !candidates.is_empty() {
+                            let link = |e| CompileError::Refused(RefusalReason::Link(e));
+                            emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                            let mut fallbacks = Vec::new();
+                            let mut done_jumps = Vec::new();
+                            // Real builtin identity guard: reject scalars and all non-Math
+                            // cells (user functions, replacements, proxies, bound/borrowed
+                            // calls) in 4 instructions before touching any arguments.
+                            emit_load_vreg(&mut enc, callee, Gpr::Rax)?;
+                            enc.movq_i64r(NOT_CELL_MASK, Gpr::Rcx);
+                            enc.testq_rr(Gpr::Rcx, Gpr::Rax);
+                            fallbacks.push(enc.jne_rel32());
+                            enc.shrq_i8r(32, Gpr::Rax);
+                            enc.andl_ir(0xff, Gpr::Rax);
+                            enc.testl_rr(Gpr::Rax, Gpr::Rax);
+                            fallbacks.push(enc.je_rel32());
+                            enc.movl_rr(Gpr::Rax, Gpr::R8);
+
+                            for intrinsic in candidates {
+                                enc.cmpl_ir(i32::from(intrinsic.tag()), Gpr::R8);
+                                let next_tag = enc.jne_rel32();
+                                emit_inline_math_intrinsic(
+                                    &mut enc,
+                                    intrinsic,
+                                    end,
+                                    argc,
+                                    &mut fallbacks,
+                                )?;
+                                done_jumps.push(enc.jmp_rel32());
+                                let next_label = enc.len();
+                                enc.patch_rel32(next_tag, next_label).map_err(link)?;
+                            }
+
+                            // Identity miss or argument/CPU guard miss: hand off cleanly at
+                            // exact pre-call state and budget; re-enter at `resume_pc`.
+                            let handoff_label = enc.len();
+                            for site in fallbacks {
+                                enc.patch_rel32(site, handoff_label).map_err(link)?;
+                            }
+                            // A register site can alternate between Math and String builtins.
+                            // Both fast paths check fuel, but only the committed one charges it.
+                            let string_done = if block.is_register_call(pc) && count_usize <= 3 {
+                                needs_string_tables = true;
+                                let receiver_local = end as u32;
+                                let arg0_local = (count_usize >= 2).then_some((end - 1) as u32);
+                                let arg1_local = (count_usize >= 3).then_some((end - 2) as u32);
+                                emit_string_call_fast_path(
+                                    &mut enc,
+                                    dst,
+                                    callee,
+                                    receiver_local,
+                                    arg0_local,
+                                    arg1_local,
+                                    pc,
+                                    resume_pc,
+                                    &mut pending_budgets,
+                                    &mut pending_calls,
+                                )?;
+                                Some(enc.jmp_rel32())
+                            } else {
+                                let call_site = enc.jmp_rel32();
+
+                                pending_calls.push(PendingCall {
+                                    site: call_site,
+                                    pc,
+                                    resume_pc,
+                                });
+                                None
+                            };
+                            let store_label = enc.len();
+                            for site in done_jumps {
+                                enc.patch_rel32(site, store_label).map_err(link)?;
+                            }
+                            enc.decq_r(Gpr::R13);
+                            emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                            if let Some(site) = string_done {
+                                enc.patch_rel32(site, enc.len()).map_err(link)?;
+                            }
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
                 if kind == CallSiteKind::Call && block.is_check_method_call(pc) && count_usize >= 2
                 {
                     needs_string_tables = true;
@@ -4896,6 +5117,138 @@ enum DoubleCompareCondition {
     NotEqual,
 }
 
+fn emit_inline_math_intrinsic(
+    enc: &mut X86_64Encoder,
+    intrinsic: MathIntrinsic,
+    end: usize,
+    argc: usize,
+    fallbacks: &mut Vec<BranchSite>,
+) -> Result<(), CompileError> {
+    let link = |e| CompileError::Refused(RefusalReason::Link(e));
+    let arg_reg = |index: usize| VirtualRegister::Local((end - 1 - index) as u32);
+    match intrinsic {
+        MathIntrinsic::Abs
+        | MathIntrinsic::Sqrt
+        | MathIntrinsic::Fround
+        | MathIntrinsic::Floor
+        | MathIntrinsic::Ceil
+        | MathIntrinsic::Trunc
+        | MathIntrinsic::Round
+        | MathIntrinsic::Sign => {
+            emit_load_vreg(enc, arg_reg(0), Gpr::Rsi)?;
+            fallbacks.push(
+                enc.extract_number_to_xmm(Gpr::Rsi, Gpr::Rcx, Xmm::Xmm0, Gpr::R14)
+                    .map_err(link)?,
+            );
+            math::emit_unary_float(
+                enc,
+                intrinsic,
+                Xmm::Xmm0,
+                Xmm::Xmm1,
+                Xmm::Xmm2,
+                Xmm::Xmm3,
+                Gpr::Rcx,
+            )
+            .map_err(link)?;
+            enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, Gpr::Rax, Gpr::Rcx, Gpr::R14)
+                .map_err(link)?;
+        }
+        MathIntrinsic::Clz32 => {
+            emit_load_vreg(enc, arg_reg(0), Gpr::Rsi)?;
+            math::emit_clz32(
+                enc,
+                Gpr::Rsi,
+                Gpr::Rax,
+                Gpr::Rcx,
+                Xmm::Xmm0,
+                Gpr::R14,
+                fallbacks,
+            )
+            .map_err(link)?;
+        }
+        MathIntrinsic::Imul => {
+            emit_load_vreg(enc, arg_reg(0), Gpr::Rsi)?;
+            emit_load_vreg(enc, arg_reg(1), Gpr::Rdi)?;
+            math::emit_imul(
+                enc,
+                Gpr::Rsi,
+                Gpr::Rdi,
+                Gpr::Rax,
+                Gpr::Rdx,
+                Gpr::Rcx,
+                Xmm::Xmm0,
+                Gpr::R14,
+                fallbacks,
+            )
+            .map_err(link)?;
+        }
+        MathIntrinsic::Min | MathIntrinsic::Max => {
+            let is_min = intrinsic == MathIntrinsic::Min;
+            match argc {
+                0 => math::emit_min_max_zero_args(enc, is_min, Gpr::Rax),
+                1 => {
+                    emit_load_vreg(enc, arg_reg(0), Gpr::Rsi)?;
+                    fallbacks.push(
+                        enc.extract_number_to_xmm(Gpr::Rsi, Gpr::Rcx, Xmm::Xmm0, Gpr::R14)
+                            .map_err(link)?,
+                    );
+                    enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, Gpr::Rax, Gpr::Rcx, Gpr::R14)
+                        .map_err(link)?;
+                }
+                2 => {
+                    emit_load_vreg(enc, arg_reg(0), Gpr::Rsi)?;
+                    emit_load_vreg(enc, arg_reg(1), Gpr::Rdx)?;
+                    math::emit_min_max_2_fast(
+                        enc,
+                        is_min,
+                        Gpr::Rsi,
+                        Gpr::Rdx,
+                        Gpr::Rax,
+                        Gpr::Rcx,
+                        Gpr::R14,
+                        fallbacks,
+                    )
+                    .map_err(link)?;
+                }
+                _ => {
+                    emit_load_vreg(enc, arg_reg(0), Gpr::Rsi)?;
+                    fallbacks.push(
+                        enc.extract_number_to_xmm(Gpr::Rsi, Gpr::Rcx, Xmm::Xmm0, Gpr::R14)
+                            .map_err(link)?,
+                    );
+                    for index in 1..argc {
+                        emit_load_vreg(enc, arg_reg(index), Gpr::Rsi)?;
+                        fallbacks.push(
+                            enc.extract_number_to_xmm(Gpr::Rsi, Gpr::Rcx, Xmm::Xmm1, Gpr::R14)
+                                .map_err(link)?,
+                        );
+                        math::emit_min_max_step(enc, is_min, Xmm::Xmm0, Xmm::Xmm1, Gpr::Rcx)
+                            .map_err(link)?;
+                    }
+                    enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, Gpr::Rax, Gpr::Rcx, Gpr::R14)
+                        .map_err(link)?;
+                }
+            }
+        }
+        MathIntrinsic::Pow => {
+            emit_load_vreg(enc, arg_reg(0), Gpr::Rsi)?;
+            emit_load_vreg(enc, arg_reg(1), Gpr::Rdi)?;
+            math::emit_pow(
+                enc,
+                Gpr::Rsi,
+                Gpr::Rdi,
+                Gpr::Rax,
+                Gpr::Rdx,
+                Gpr::Rcx,
+                Gpr::R14,
+                fallbacks,
+            )
+            .map_err(link)?;
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_load_number_to_xmm(
     enc: &mut X86_64Encoder,
@@ -5650,7 +6003,9 @@ mod tests {
             .unwrap();
         let code = emitter.finish().unwrap();
         let view = BlockView::new(&code, constants, 1, parameters, &[]);
-        let compiled = compile_validated_block(Some(0), view, None, false).unwrap();
+        let compiled =
+            compile_validated_block(None, Some(0), view, None, false, CpuFeatures::detect())
+                .unwrap();
         (compiled, branch_pc)
     }
 
@@ -5955,7 +6310,9 @@ mod tests {
 
         let code = emitter.finish().unwrap();
         let view = BlockView::new(&code, &constants, 2, 1, &[]);
-        let compiled = compile_validated_block(Some(0), view, None, false).unwrap();
+        let compiled =
+            compile_validated_block(None, Some(0), view, None, false, CpuFeatures::detect())
+                .unwrap();
         assert_eq!(
             compiled.property_resume_offsets(),
             vec![after_get, after_put]
@@ -6084,7 +6441,9 @@ mod tests {
                 .unwrap();
             let code = emitter.finish().unwrap();
             let view = BlockView::new(&code, &[], 1, 1, &[]);
-            let compiled = compile_validated_block(Some(0), view, None, false).unwrap();
+            let compiled =
+                compile_validated_block(None, Some(0), view, None, false, CpuFeatures::detect())
+                    .unwrap();
 
             assert_eq!(
                 compiled
@@ -6163,10 +6522,12 @@ mod tests {
             .unwrap();
         let strict_code = strict_em.finish().unwrap();
         let strict_compiled = compile_validated_block(
+            None,
             Some(0),
             BlockView::new(&strict_code, &[], 1, 1, &[]),
             None,
             false,
+            CpuFeatures::detect(),
         )
         .unwrap();
         assert_eq!(
@@ -6204,10 +6565,12 @@ mod tests {
             .unwrap();
         let sloppy_code = sloppy_em.finish().unwrap();
         let sloppy_compiled = compile_validated_block(
+            None,
             Some(0),
             BlockView::new(&sloppy_code, &[], 1, 1, &[]),
             None,
             false,
+            CpuFeatures::detect(),
         )
         .unwrap();
         assert_eq!(
@@ -6274,10 +6637,12 @@ mod tests {
                     .unwrap();
                 let code = em.finish().unwrap();
                 let compiled = compile_validated_block(
+                    None,
                     Some(0),
                     BlockView::new(&code, &constants, 1, params, &[]),
                     None,
                     false,
+                    CpuFeatures::detect(),
                 )
                 .unwrap();
 
@@ -6377,5 +6742,456 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn compile_intrinsic_fn(source: &str, index: usize) -> CompiledBaselineBlock {
+        let units: Vec<u16> = source.encode_utf16().collect();
+        let script =
+            crate::compiler::compile_with_shell(&units, false).expect("compile non-shell script");
+        compile_script_function(&script, index).expect("compile intrinsic function")
+    }
+
+    #[test]
+    fn inlined_unary_math_matches_reference_bits_and_never_hands_off() {
+        let source = "
+            function msqrt(x) { return Math.sqrt(x); }
+            function mabs(x) { return Math.abs(x); }
+            function mfround(x) { return Math.fround(x); }
+        ";
+        let scalar = |v: f64| RuntimeValue::Scalar(ValueBits::from_number_purified(v));
+        type Case = (&'static str, usize, fn(f64) -> f64);
+        let cases: [Case; 3] = [
+            ("msqrt", 0, |x| x.sqrt()),
+            ("mabs", 1, |x| x.abs()),
+            ("mfround", 2, |x| f64::from(x as f32)),
+        ];
+        let values = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            0.5,
+            -0.5,
+            3.125,
+            1e300,
+            -1e300,
+            f64::from_bits(1),
+            f64::MAX,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            f64::from(i32::MAX),
+            f64::from(i32::MIN),
+        ];
+        for (name, index, expected) in cases {
+            let compiled = compile_intrinsic_fn(source, index);
+            for &x in &values {
+                let outcome = compiled.execute_entry(&[scalar(x)], 10_000).unwrap();
+                let NativeExecution::Return { value, .. } = outcome else {
+                    panic!("{name}({x}) did not execute natively: {outcome:?}");
+                };
+                assert_eq!(
+                    value.as_scalar().unwrap().raw(),
+                    ValueBits::from_number_purified(expected(x)).raw(),
+                    "{name}({x})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn math_intrinsic_loop_is_native_and_matches_interpreter_budgets() {
+        let source = "
+            function f(x) { return Math.sqrt(x); }
+            let acc = 0;
+            for (var i = 0; i < 40; i++) { acc = acc + f(i); }
+            acc;
+        ";
+        let units: Vec<u16> = source.encode_utf16().collect();
+        let tier_script = crate::compiler::compile_with_shell(&units, false).unwrap();
+        let interp_script = crate::compiler::compile_with_shell(&units, false).unwrap();
+        let mut tier = crate::baseline::BaselineTier::new(&tier_script);
+        let actual = tier.execute_value(500_000).unwrap();
+        let expected = interp_script.execute_value(500_000).unwrap();
+        assert_eq!(actual, expected);
+        let stats = tier.stats();
+        assert!(stats.compiled_blocks >= 1, "{stats:?}");
+        assert!(stats.native_entries >= 1, "{stats:?}");
+        assert_eq!(stats.slow_exits, 0, "unexpected slow exit: {stats:?}");
+
+        let mut low = 0usize;
+        let mut high = 20_000usize;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if interp_script.execute_value(mid).is_ok() {
+                high = mid;
+            } else {
+                low = mid + 1;
+            }
+        }
+        let minimum = low;
+        for budget in minimum.saturating_sub(40)..=minimum + 40 {
+            let interp = crate::compiler::compile_with_shell(&units, false)
+                .unwrap()
+                .execute_value(budget);
+            let jit_script = crate::compiler::compile_with_shell(&units, false).unwrap();
+            let jit = crate::baseline::BaselineTier::new(&jit_script).execute_value(budget);
+            assert_eq!(jit, interp, "budget mismatch at {budget} (min {minimum})");
+        }
+    }
+
+    #[test]
+    fn inlined_unary_binary_and_variadic_math_match_reference_bits() {
+        let source = "
+            function msqrt(x) { return Math.sqrt(x); }
+            function mabs(x) { return Math.abs(x); }
+            function mfround(x) { return Math.fround(x); }
+            function mfloor(x) { return Math.floor(x); }
+            function mceil(x) { return Math.ceil(x); }
+            function mtrunc(x) { return Math.trunc(x); }
+            function mround(x) { return Math.round(x); }
+            function msign(x) { return Math.sign(x); }
+            function mclz32(x) { return Math.clz32(x); }
+            function mimul(a, b) { return Math.imul(a, b); }
+            function mmin0() { return Math.min(); }
+            function mmax0() { return Math.max(); }
+            function mmin1(a) { return Math.min(a); }
+            function mmax1(a) { return Math.max(a); }
+            function mmin2(a, b) { return Math.min(a, b); }
+            function mmax2(a, b) { return Math.max(a, b); }
+            function mmin4(a, b, c, d) { return Math.min(a, b, c, d); }
+            function mmax4(a, b, c, d) { return Math.max(a, b, c, d); }
+            function mpow(a, b) { return Math.pow(a, b); }
+        ";
+        let units: Vec<u16> = source.encode_utf16().collect();
+        let script = crate::compiler::compile_with_shell(&units, false).unwrap();
+        let scalar = |v: f64| RuntimeValue::Scalar(ValueBits::from_number_purified(v));
+        let values = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            0.5,
+            -0.5,
+            0.5_f64.next_down(),
+            (-0.5_f64).next_down(),
+            -1.5,
+            3.125,
+            -3.9,
+            4_294_967_296.0 + 5.0,
+            -4_294_967_297.875,
+            f64::from_bits(1),
+            1e300,
+            -1e300,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            f64::from(i32::MAX),
+            f64::from(i32::MIN),
+        ];
+
+        type UnaryCase = (&'static str, usize, fn(f64) -> f64, bool);
+        let unary_cases: [UnaryCase; 8] = [
+            ("msqrt", 0, |x| x.sqrt(), false),
+            ("mabs", 1, |x| x.abs(), false),
+            ("mfround", 2, |x| f64::from(x as f32), false),
+            ("mfloor", 3, |x| x.floor(), true),
+            ("mceil", 4, |x| x.ceil(), true),
+            ("mtrunc", 5, |x| x.trunc(), true),
+            ("mround", 6, crate::numeric::round, true),
+            ("msign", 7, crate::numeric::sign, false),
+        ];
+        let detected = CpuFeatures::detect();
+        for (name, index, expected, needs_sse41) in unary_cases {
+            let compiled = compile_script_function(&script, index).unwrap();
+            for &x in &values {
+                let outcome = compiled.execute_entry(&[scalar(x)], 10_000).unwrap();
+                if needs_sse41 && !detected.sse4_1 {
+                    assert!(matches!(outcome, NativeExecution::CallHandoff { .. }));
+                    continue;
+                }
+                let NativeExecution::Return { value, .. } = outcome else {
+                    panic!("{name}({x}) did not execute natively: {outcome:?}");
+                };
+                assert_eq!(
+                    value.as_scalar().unwrap().raw(),
+                    ValueBits::from_number_purified(expected(x)).raw(),
+                    "{name}({x})"
+                );
+            }
+        }
+
+        // Clz32: native for finite |x| < 2^63, clean CallHandoff for NaN/Inf/huge.
+        let clz = compile_script_function(&script, 8).unwrap();
+        for &x in &values {
+            let outcome = clz.execute_entry(&[scalar(x)], 10_000).unwrap();
+            if x.is_finite() && x.abs() < (1_u64 << 63) as f64 {
+                let NativeExecution::Return { value, .. } = outcome else {
+                    panic!("clz32({x}) did not execute natively: {outcome:?}");
+                };
+                assert_eq!(
+                    value.as_scalar().unwrap().raw(),
+                    ValueBits::from_number_purified(
+                        crate::numeric::to_uint32(x).leading_zeros() as f64
+                    )
+                    .raw(),
+                    "clz32({x})"
+                );
+            } else {
+                assert!(
+                    matches!(outcome, NativeExecution::CallHandoff { .. }),
+                    "clz32({x}) should hand off: {outcome:?}"
+                );
+            }
+        }
+
+        // Imul: native for Int32 and finite doubles |x| < 2^63; handoff for NaN/Inf/huge.
+        let imul = compile_script_function(&script, 9).unwrap();
+        let imul_vals = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            7.9,
+            -3.7,
+            f64::from(i32::MAX),
+            f64::from(i32::MIN),
+            0xffff_ffff_u32 as f64,
+            -4_294_967_297.875,
+        ];
+        for &a in &imul_vals {
+            for &b in &imul_vals {
+                let outcome = imul.execute_entry(&[scalar(a), scalar(b)], 10_000).unwrap();
+                let NativeExecution::Return { value, .. } = outcome else {
+                    panic!("imul({a}, {b}) did not execute natively: {outcome:?}");
+                };
+                let expected =
+                    crate::numeric::to_int32(a).wrapping_mul(crate::numeric::to_int32(b)) as f64;
+                assert_eq!(
+                    value.as_scalar().unwrap().raw(),
+                    ValueBits::from_number_purified(expected).raw(),
+                    "imul({a}, {b})"
+                );
+            }
+        }
+        assert!(matches!(
+            imul.execute_entry(&[scalar(f64::NAN), scalar(5.0)], 10_000),
+            Ok(NativeExecution::CallHandoff { .. })
+        ));
+
+        // Min / Max: 0, 1, 2, and 4 args across signed zero, NaN, Infinity, Int32, Double.
+        let min0 = compile_script_function(&script, 10).unwrap();
+        let max0 = compile_script_function(&script, 11).unwrap();
+        assert_eq!(
+            match min0.execute_entry(&[], 10_000).unwrap() {
+                NativeExecution::Return { value, .. } => value.as_scalar().unwrap().raw(),
+                other => panic!("min0: {other:?}"),
+            },
+            ValueBits::from_number_purified(f64::INFINITY).raw()
+        );
+        assert_eq!(
+            match max0.execute_entry(&[], 10_000).unwrap() {
+                NativeExecution::Return { value, .. } => value.as_scalar().unwrap().raw(),
+                other => panic!("max0: {other:?}"),
+            },
+            ValueBits::from_number_purified(f64::NEG_INFINITY).raw()
+        );
+        let min1 = compile_script_function(&script, 12).unwrap();
+        let max1 = compile_script_function(&script, 13).unwrap();
+        for &x in &[-0.0, 0.0, f64::NAN, f64::INFINITY, -5.0, 42.0] {
+            for (label, blk) in [("min1", &min1), ("max1", &max1)] {
+                let NativeExecution::Return { value, .. } =
+                    blk.execute_entry(&[scalar(x)], 10_000).unwrap()
+                else {
+                    panic!("{label}({x}) did not execute natively");
+                };
+                assert_eq!(
+                    value.as_scalar().unwrap().raw(),
+                    ValueBits::from_number_purified(x).raw(),
+                    "{label}({x})"
+                );
+            }
+        }
+        let min2 = compile_script_function(&script, 14).unwrap();
+        let max2 = compile_script_function(&script, 15).unwrap();
+        let mm_vals = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            42.0,
+            -42.0,
+            f64::from(i32::MIN),
+            f64::from(i32::MAX),
+            1.5,
+            -1.5,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        for &a in &mm_vals {
+            for &b in &mm_vals {
+                let NativeExecution::Return { value: vmin, .. } =
+                    min2.execute_entry(&[scalar(a), scalar(b)], 10_000).unwrap()
+                else {
+                    panic!("min2({a}, {b}) did not execute natively");
+                };
+                assert_eq!(
+                    vmin.as_scalar().unwrap().raw(),
+                    ValueBits::from_number_purified(crate::numeric::min(a, b)).raw(),
+                    "min2({a}, {b})"
+                );
+                let NativeExecution::Return { value: vmax, .. } =
+                    max2.execute_entry(&[scalar(a), scalar(b)], 10_000).unwrap()
+                else {
+                    panic!("max2({a}, {b}) did not execute natively");
+                };
+                assert_eq!(
+                    vmax.as_scalar().unwrap().raw(),
+                    ValueBits::from_number_purified(crate::numeric::max(a, b)).raw(),
+                    "max2({a}, {b})"
+                );
+            }
+        }
+        let min4 = compile_script_function(&script, 16).unwrap();
+        let max4 = compile_script_function(&script, 17).unwrap();
+        for quad in [
+            [1.0, 2.0, 3.0, 4.0],
+            [0.0, -0.0, 0.0, 5.0],
+            [-0.0, 0.0, -0.0, -5.0],
+            [1.0, f64::NAN, 3.0, -10.0],
+            [f64::INFINITY, 5.0, f64::NEG_INFINITY, 0.0],
+        ] {
+            let args: Vec<_> = quad.iter().map(|&v| scalar(v)).collect();
+            let NativeExecution::Return { value: vmin, .. } =
+                min4.execute_entry(&args, 10_000).unwrap()
+            else {
+                panic!("min4({quad:?}) did not execute natively");
+            };
+            let exp_min = quad
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, crate::numeric::min);
+            assert_eq!(
+                vmin.as_scalar().unwrap().raw(),
+                ValueBits::from_number_purified(exp_min).raw(),
+                "min4({quad:?})"
+            );
+            let NativeExecution::Return { value: vmax, .. } =
+                max4.execute_entry(&args, 10_000).unwrap()
+            else {
+                panic!("max4({quad:?}) did not execute natively");
+            };
+            let exp_max = quad
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, crate::numeric::max);
+            assert_eq!(
+                vmax.as_scalar().unwrap().raw(),
+                ValueBits::from_number_purified(exp_max).raw(),
+                "max4({quad:?})"
+            );
+        }
+
+        // Pow: native for Int32 exponents in -1..=1000 and double -0.0, +0.5, -0.5.
+        let pow = compile_script_function(&script, 18).unwrap();
+        let pow_bases = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            2.0,
+            -2.0,
+            1.1,
+            -0.5,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        let pow_exps = [
+            -1.0, 0.0, -0.0, 0.5, -0.5, 1.0, 2.0, 3.0, 10.0, 37.0, 1000.0,
+        ];
+        for &base in &pow_bases {
+            for &exp in &pow_exps {
+                let NativeExecution::Return { value, .. } = pow
+                    .execute_entry(&[scalar(base), scalar(exp)], 10_000)
+                    .unwrap()
+                else {
+                    panic!("pow({base}, {exp}) did not execute natively");
+                };
+                assert_eq!(
+                    value.as_scalar().unwrap().raw(),
+                    ValueBits::from_number_purified(crate::numeric::pow(base, exp)).raw(),
+                    "pow({base}, {exp})"
+                );
+            }
+        }
+        // Non-specialized exponents cleanly hand off.
+        for exp in [2.5, -2.0, 1001.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                matches!(
+                    pow.execute_entry(&[scalar(2.0), scalar(exp)], 10_000),
+                    Ok(NativeExecution::CallHandoff { .. })
+                ),
+                "pow(2.0, {exp}) should hand off"
+            );
+        }
+
+        // Unsupported CPU fallback: SSE2-only forces floor/ceil/trunc/round to hand off
+        // while abs/sqrt/fround/sign/clz32/imul/min/max/pow remain native.
+        let floor_sse2 =
+            compile_script_function_with_features(&script, 3, CpuFeatures::baseline_sse2_only())
+                .unwrap();
+        assert!(matches!(
+            floor_sse2.execute_entry(&[scalar(3.7)], 10_000),
+            Ok(NativeExecution::CallHandoff { .. })
+        ));
+        let round_sse2 =
+            compile_script_function_with_features(&script, 6, CpuFeatures::baseline_sse2_only())
+                .unwrap();
+        assert!(matches!(
+            round_sse2.execute_entry(&[scalar(3.7)], 10_000),
+            Ok(NativeExecution::CallHandoff { .. })
+        ));
+        let imul_sse2 =
+            compile_script_function_with_features(&script, 9, CpuFeatures::baseline_sse2_only())
+                .unwrap();
+        assert!(matches!(
+            imul_sse2.execute_entry(&[scalar(6.0), scalar(7.0)], 10_000),
+            Ok(NativeExecution::Return { value, .. }) if value == scalar(42.0)
+        ));
+    }
+
+    #[test]
+    fn user_defined_and_non_emittable_calls_keep_the_generic_handoff() {
+        let units: Vec<u16> = "
+            function leaf(x) { return x + 1; }
+            function caller(x) { return leaf(x); }
+            function sinCall(x) { return Math.sin(x); }
+        "
+        .encode_utf16()
+        .collect();
+        let script = crate::compiler::compile_with_shell(&units, false).unwrap();
+        let caller = compile_script_function(&script, 1).expect("compile caller");
+        let outcome = caller.execute_entry(
+            &[RuntimeValue::Scalar(ValueBits::from_number_purified(4.0))],
+            10_000,
+        );
+        assert!(
+            matches!(outcome, Ok(NativeExecution::CallHandoff { .. })),
+            "user call must keep the shared call chain: {outcome:?}"
+        );
+        let sin_call = compile_script_function(&script, 2).expect("compile sinCall");
+        assert!(
+            matches!(
+                sin_call.execute_entry(
+                    &[RuntimeValue::Scalar(ValueBits::from_number_purified(1.0))],
+                    10_000
+                ),
+                Ok(NativeExecution::CallHandoff { .. })
+            ),
+            "libm transcendental Math.sin stays on the generic handoff"
+        );
     }
 }

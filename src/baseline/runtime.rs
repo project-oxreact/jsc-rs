@@ -13,15 +13,16 @@
 mod capacity;
 mod gc;
 pub(crate) use gc::Frame as NativeFrame;
-pub(super) use gc::{FrameScratch, Incoming};
+pub(super) use gc::{CELL_CALLABLE_BIT, CELL_OBJECT_BIT, FrameScratch, Incoming};
 type Body = Result<CompiledBaselineBlock, CompileError>;
 pub(crate) type FrameLease = super::capacity::Lease<Body>;
 use super::VirtualRegister;
 use super::function::PropertySite;
 use super::function::{
     CallSiteKind, CompileError, CompiledBaselineBlock, EntryKind, ExecError, NativeExecution,
-    PropertyAccessKind, ScopeAccessKind, SlowExitReason, compile_baseline_candidate,
+    PropertyAccessKind, ScopeAccessKind, SlowExitReason, compile_baseline_candidate_in,
 };
+use super::numeric::math::CpuFeatures;
 use super::typed_memory::TypedSiteCache;
 use crate::compiler::Script;
 use crate::inline_cache::{AccessKind, PropertyInlineCache};
@@ -261,6 +262,7 @@ struct CallLinkEntry {
 /// Opt-in Baseline compiler/executor session bound to one validated [`Script`].
 pub struct BaselineTier<'a> {
     script: &'a Script,
+    features: CpuFeatures,
     cache: HashMap<Option<usize>, BlockSlot>,
     resident: super::capacity::Cache<Option<usize>, Body>,
     attempts_left: usize,
@@ -289,6 +291,15 @@ impl<'a> BaselineTier<'a> {
         Self::with_limits(script, Default::default())
     }
 
+    /// Create a new opt-in Baseline session with explicit [`CpuFeatures`]
+    /// (e.g. [`CpuFeatures::baseline_sse2_only`] to test CPU fallback paths).
+    #[must_use]
+    pub fn with_features(script: &'a Script, features: CpuFeatures) -> Self {
+        let mut tier = Self::with_limits(script, Default::default());
+        tier.features = features;
+        tier
+    }
+
     /// Limits cover all published versions, including jettisoned frames
     /// still in use. On pressure the interpreter remains the fallback.
     #[must_use]
@@ -297,6 +308,7 @@ impl<'a> BaselineTier<'a> {
         session.set_script_functions(script.function_count());
         Self {
             script,
+            features: CpuFeatures::detect(),
             session,
             cache: HashMap::new(),
             resident: super::capacity::Cache::new(limits),
@@ -334,7 +346,7 @@ impl<'a> BaselineTier<'a> {
         let index = candidate.function_index();
         let profile = self.session.profile();
         let start = profile.enabled().then(Instant::now);
-        let compiled = compile_baseline_candidate(candidate)?;
+        let compiled = compile_baseline_candidate_in(Some(self.script), candidate, self.features)?;
         if let Some(start) = start {
             profile.record_compile(index, start.elapsed().as_nanos() as u64);
         }

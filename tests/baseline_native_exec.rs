@@ -2,7 +2,7 @@
 // Original Rust test suite (see LICENSE).
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-use jsc_rs::baseline::x86_64::{Condition, Gpr, X86_64Encoder};
+use jsc_rs::baseline::x86_64::{Condition, Gpr, X86_64Encoder, Xmm};
 use jsc_rs::baseline::{CompileError, compile_script_function};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use jsc_rs::baseline::{
@@ -2880,4 +2880,68 @@ fn compiled_block_lowers_construct_varargs_and_vm_helpers_with_resumes() {
         spread_ctor_kinds.contains(&CallSiteKind::ConstructVarargs),
         "expected CallSiteKind::ConstructVarargs in makeSpread: {spread_ctor_kinds:?}"
     );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn math_numeric_sse_encodings_match_gnu_as() {
+    let mut enc = X86_64Encoder::new();
+    let mut asm = String::new();
+
+    for (src, dst) in [
+        (Xmm::Xmm1, Xmm::Xmm0),
+        (Xmm::Xmm9, Xmm::Xmm2),
+        (Xmm::Xmm1, Xmm::Xmm10),
+    ] {
+        enc.sqrtsd_rr(src, dst);
+        asm.push_str(&format!("sqrtsd {}, {}\n", dst.name(), src.name()));
+        enc.andpd_rr(src, dst);
+        asm.push_str(&format!("andpd {}, {}\n", dst.name(), src.name()));
+        enc.orpd_rr(src, dst);
+        asm.push_str(&format!("orpd {}, {}\n", dst.name(), src.name()));
+        enc.movsd_rr(src, dst);
+        asm.push_str(&format!("movsd {}, {}\n", dst.name(), src.name()));
+        enc.cvtsd2ss_rr(src, dst);
+        asm.push_str(&format!("cvtsd2ss {}, {}\n", dst.name(), src.name()));
+        enc.cvtss2sd_rr(src, dst);
+        asm.push_str(&format!("cvtss2sd {}, {}\n", dst.name(), src.name()));
+        for mode in [0x09_u8, 0x0a, 0x0b] {
+            enc.roundsd_rri(src, dst, mode);
+            asm.push_str(&format!("roundsd {}, {}, {mode}\n", dst.name(), src.name()));
+        }
+    }
+    for (src, dst) in [
+        (Gpr::Rsi, Xmm::Xmm0),
+        (Gpr::R10, Xmm::Xmm3),
+        (Gpr::Rax, Xmm::Xmm11),
+    ] {
+        enc.cvtsi2sd_rr64(src, dst);
+        asm.push_str(&format!("cvtsi2sd {}, {}\n", dst.name(), src.name()));
+    }
+    for (src, dst) in [(Xmm::Xmm0, Gpr::Rax), (Xmm::Xmm9, Gpr::R11)] {
+        enc.cvttsd2si_rr64(src, dst);
+        asm.push_str(&format!("cvttsd2si {}, {}\n", dst.name(), src.name()));
+    }
+    for ((src, src32), (dst, dst32)) in [
+        ((Gpr::Rax, "eax"), (Gpr::Rax, "eax")),
+        ((Gpr::Rdx, "edx"), (Gpr::Rsi, "esi")),
+        ((Gpr::R10, "r10d"), (Gpr::R11, "r11d")),
+    ] {
+        enc.bsrl_rr(src, dst);
+        asm.push_str(&format!("bsr {dst32}, {src32}\n"));
+        enc.cmovcc32_rr(Condition::Less, src, dst);
+        asm.push_str(&format!("cmovl {dst32}, {src32}\n"));
+        enc.cmovcc32_rr(Condition::Greater, src, dst);
+        asm.push_str(&format!("cmovg {dst32}, {src32}\n"));
+    }
+    for dst in [Gpr::Rax, Gpr::R11] {
+        enc.shrq_i8r(1, dst);
+        asm.push_str(&format!("shr {}, 1\n", dst.name()));
+        enc.shrq_i8r(32, dst);
+        asm.push_str(&format!("shr {}, 32\n", dst.name()));
+    }
+
+    let expected = assemble_x86_64_intel(&asm);
+    assert_eq!(enc.bytes(), expected.as_slice());
+    verify_objdump_decodes_all(enc.bytes());
 }

@@ -41,7 +41,7 @@ use super::{RuntimeValue, Word};
 use crate::numeric;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum MathMethod {
+pub(crate) enum MathMethod {
     Abs,
     Acos,
     Acosh,
@@ -81,7 +81,7 @@ pub(super) enum MathMethod {
 
 impl MathMethod {
     /// The prefix of `args` that this `Math` operation converts to numbers.
-    pub(super) fn consumed_args(self, args: &[RuntimeValue]) -> &[RuntimeValue] {
+    pub(crate) fn consumed_args(self, args: &[RuntimeValue]) -> &[RuntimeValue] {
         match self {
             Self::Hypot | Self::Max | Self::Min => args,
             Self::Atan2 | Self::Imul | Self::Pow => &args[..args.len().min(2)],
@@ -90,7 +90,7 @@ impl MathMethod {
     }
 }
 
-pub(super) fn method(name: &str) -> Option<MathMethod> {
+pub(crate) fn method(name: &str) -> Option<MathMethod> {
     Some(match name {
         "abs" => MathMethod::Abs,
         "acos" => MathMethod::Acos,
@@ -228,7 +228,7 @@ fn f16round(value: f64) -> f64 {
     )))
 }
 
-pub(super) fn apply(method: MathMethod, args: &[RuntimeValue]) -> Word {
+pub(crate) fn apply(method: MathMethod, args: &[RuntimeValue]) -> Word {
     let mut numbers = args.iter().map(RuntimeValue::to_number);
     if matches!(method, MathMethod::Max) {
         return Word::from_number_purified(numbers.fold(f64::NEG_INFINITY, numeric::max));
