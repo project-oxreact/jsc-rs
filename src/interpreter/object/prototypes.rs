@@ -76,6 +76,9 @@ pub(super) struct Prototypes {
     array_pop: Value,
     array_shift: Value,
     array_unshift: Value,
+    array_index_of: Value,
+    array_last_index_of: Value,
+    array_includes: Value,
     array_sort: Value,
     array_to_sorted: Value,
     array_reverse: Value,
@@ -709,7 +712,7 @@ impl Realm {
             &"concat".into(),
             &Descriptor::data(Some(concat), Some(true), Some(false), Some(true)),
         )?;
-        // `push`, `pop`, `shift` and `unshift` the same way.
+        // `push`, `pop`, `shift`, `unshift` and the searches the same way.
         let push = self.dynamic_intrinsic(
             function_prototype,
             "push",
@@ -749,6 +752,36 @@ impl Realm {
             array,
             &"unshift".into(),
             &Descriptor::data(Some(unshift), Some(true), Some(false), Some(true)),
+        )?;
+        let indexof = self.dynamic_intrinsic(
+            function_prototype,
+            "indexOf",
+            HostConstructor::Builtin(BuiltinFrame::Array(ArrayBuiltin::IndexOf)),
+        )?;
+        space.define_own_property(
+            array,
+            &"indexOf".into(),
+            &Descriptor::data(Some(indexof), Some(true), Some(false), Some(true)),
+        )?;
+        let lastindexof = self.dynamic_intrinsic(
+            function_prototype,
+            "lastIndexOf",
+            HostConstructor::Builtin(BuiltinFrame::Array(ArrayBuiltin::LastIndexOf)),
+        )?;
+        space.define_own_property(
+            array,
+            &"lastIndexOf".into(),
+            &Descriptor::data(Some(lastindexof), Some(true), Some(false), Some(true)),
+        )?;
+        let includes = self.dynamic_intrinsic(
+            function_prototype,
+            "includes",
+            HostConstructor::Builtin(BuiltinFrame::Array(ArrayBuiltin::Includes)),
+        )?;
+        space.define_own_property(
+            array,
+            &"includes".into(),
+            &Descriptor::data(Some(includes), Some(true), Some(false), Some(true)),
         )?;
         // `sort` and `toSorted` are builtins of their own, so that they can be borrowed, called
         // and bound like any function, and found missing once deleted.
@@ -1407,6 +1440,9 @@ impl Realm {
             array_pop: pop,
             array_shift: shift,
             array_unshift: unshift,
+            array_index_of: indexof,
+            array_last_index_of: lastindexof,
+            array_includes: includes,
             array_sort: sort,
             array_to_sorted: to_sorted,
             array_reverse: reverse,
@@ -1761,7 +1797,7 @@ impl ObjectRef {
     /// Reject a missing or modified member before sharing the context prototype.
     pub(crate) fn pristine_array_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
-        if keys.len() != 34 {
+        if keys.len() != 37 {
             return Ok(false);
         }
         let function = |key: &PropertyKey, expected: CollectionFunction| {
@@ -1779,7 +1815,19 @@ impl ObjectRef {
             let roots = realm.prototypes()?;
             (roots.array_to_string, roots.array_join)
         };
-        let (at, slice, splice, concat, push, pop, shift, unshift) = {
+        let (
+            at,
+            slice,
+            splice,
+            concat,
+            push,
+            pop,
+            shift,
+            unshift,
+            index_of,
+            last_index_of,
+            includes,
+        ) = {
             let roots = realm.prototypes()?;
             (
                 roots.array_at,
@@ -1790,6 +1838,9 @@ impl ObjectRef {
                 roots.array_pop,
                 roots.array_shift,
                 roots.array_unshift,
+                roots.array_index_of,
+                roots.array_last_index_of,
+                roots.array_includes,
             )
         };
         let (sort, to_sorted, reverse, to_reversed, fill, copy_within, iteration) = {
@@ -1820,6 +1871,9 @@ impl ObjectRef {
                 ("pop", pop),
                 ("shift", shift),
                 ("unshift", unshift),
+                ("indexOf", index_of),
+                ("lastIndexOf", last_index_of),
+                ("includes", includes),
                 ("sort", sort),
                 ("toSorted", to_sorted),
                 ("reverse", reverse),

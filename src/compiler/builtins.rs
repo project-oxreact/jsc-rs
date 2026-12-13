@@ -184,6 +184,12 @@ pub(super) enum Host {
         home: Option<PrototypeKind>,
         optional: bool,
     },
+    /// `HasMethod` of the search methods `indexOf`, `lastIndexOf` and `includes`, which lets an
+    /// ordinary array whose property is the original function keep the inline search of the
+    /// compiler, with the instruction count it always had.
+    HasSearchMethod {
+        optional: bool,
+    },
     CheckMethod,
     CheckVirtualMethod,
     /// Whether a dynamic key reaches one of the virtual string method
@@ -1238,9 +1244,23 @@ impl Builtin {
             }
             return Err(number_receiver_error(first, &runtime, site));
         }
-        if let Host::HasMethod { home, optional } = self.host {
+        if let Some((home, optional, single)) = match self.host {
+            Host::HasMethod { home, optional } => Some((home, optional, false)),
+            Host::HasSearchMethod { optional } => {
+                Some((Some(PrototypeKind::Array), optional, true))
+            }
+            _ => None,
+        } {
             let receiver = argument(args, 1);
-            let concrete = runtime.has_method(receiver, first, home, site)?;
+            let concrete = if single
+                && let RuntimeValue::Object(array) = receiver
+                && array.has_array_storage()
+                && runtime.array_search_stays_host(array, first)?
+            {
+                false
+            } else {
+                runtime.has_method(receiver, first, home, site)?
+            };
             // An optional call must distinguish an absent property from a
             // virtual method, e.g. ({}).map?.() versus [].map?.(fn).
             let lookup = concrete
@@ -2056,6 +2076,7 @@ impl Builtin {
             Host::HasGlobalFlag => return runtime.has_global_flag(first),
             Host::ArrayIteration(_)
             | Host::HasMethod { .. }
+            | Host::HasSearchMethod { .. }
             | Host::CheckMethod
             | Host::RegexStep(_)
             | Host::Replace(_)

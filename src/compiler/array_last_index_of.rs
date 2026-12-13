@@ -76,6 +76,18 @@ impl Compiler<'_> {
         apply: bool,
         call: (usize, usize),
     ) -> Result<i32> {
+        self.last_index_of_with(inputs, apply, None, call)
+    }
+
+    /// `borrowed_last_index_of` where whether `fromIndex` was passed is a register, for a frame
+    /// that is called with any number of arguments.
+    pub(super) fn last_index_of_with(
+        &mut self,
+        inputs: &[i32],
+        apply: bool,
+        passed: Option<i32>,
+        call: (usize, usize),
+    ) -> Result<i32> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let zero = self.constant(Word::from_i32(0))?;
         let one = self.constant(Word::from_i32(1))?;
@@ -100,7 +112,10 @@ impl Compiler<'_> {
             (search, from, present)
         } else {
             let search = inputs.get(1).copied().unwrap_or(undefined);
-            let present = self.constant(Word::from_bool(inputs.get(2).is_some()))?;
+            let present = match passed {
+                Some(register) => register,
+                None => self.constant(Word::from_bool(inputs.get(2).is_some()))?,
+            };
             let from = inputs.get(2).copied().unwrap_or(undefined);
             (search, from, present)
         };

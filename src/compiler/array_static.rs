@@ -17,6 +17,9 @@ impl Compiler<'_> {
             ArrayBuiltin::Pop => (self.pop_frame()?, 0),
             ArrayBuiltin::Shift => (self.shift_frame()?, 0),
             ArrayBuiltin::Unshift => (self.unshift_frame()?, 1),
+            ArrayBuiltin::IndexOf => (self.search_frame(ArrayBuiltin::IndexOf)?, 2),
+            ArrayBuiltin::LastIndexOf => (self.search_frame(ArrayBuiltin::LastIndexOf)?, 2),
+            ArrayBuiltin::Includes => (self.search_frame(ArrayBuiltin::Includes)?, 2),
             ArrayBuiltin::JoinElement => (
                 self.primitive(first - 1, (0, 0), conversion::Hint::Join)?,
                 0,
@@ -165,6 +168,35 @@ impl Compiler<'_> {
         self.out.branch(opcode("op_jmp"), &[], step)?;
         self.out.bind(done)?;
         self.set_array_result_length(result, length)?;
+        Ok(result)
+    }
+}
+
+impl Compiler<'_> {
+    /// The frame of `indexOf`, `lastIndexOf` or `includes`: the algorithm that the borrowed calls
+    /// use, with the receiver and the two arguments in the registers of the frame.
+    fn search_frame(&mut self, method: ArrayBuiltin) -> Result<i32> {
+        let first = FIRST_ARGUMENT as i32;
+        let inputs = [first - 1, first, first + 1];
+        let begin = self.out.position();
+        let (result, name) = match method {
+            ArrayBuiltin::IndexOf => (self.borrowed_index_of(&inputs, false, (0, 0))?, "indexOf"),
+            ArrayBuiltin::LastIndexOf => {
+                // A missing `fromIndex` starts at the last index and an explicit `undefined` at
+                // 0, so the frame counts its arguments.
+                let rest = self.local()?;
+                self.emit("op_create_rest", &[Register(rest), Unsigned(0)])?;
+                let count = self.iterator_member(rest, "length")?;
+                let one = self.constant(Word::from_i32(1))?;
+                let passed = self.binary(BinaryOp::Gt, count, one, 0)?;
+                (
+                    self.last_index_of_with(&inputs, false, Some(passed), (0, 0))?,
+                    "lastIndexOf",
+                )
+            }
+            _ => (self.borrowed_includes(&inputs, false, (0, 0))?, "includes"),
+        };
+        self.native_frames.push((begin..self.out.position(), name));
         Ok(result)
     }
 }

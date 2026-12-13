@@ -17,6 +17,9 @@ pub(crate) enum ArrayBuiltin {
     Pop,
     Shift,
     Unshift,
+    IndexOf,
+    LastIndexOf,
+    Includes,
     At,
     Construct,
     From,
@@ -240,6 +243,52 @@ impl Runtime<'_> {
             cursor = space.get_prototype_of(step).map_err(|_| Error::Property)?;
         }
         Ok(true)
+    }
+
+    /// Whether a call of `indexOf`, `lastIndexOf` or `includes` with one argument on this array
+    /// may stay a host step: the property that the call finds is the original function of a
+    /// realm and the array is an ordinary one, with only data elements and no indexed property on
+    /// its prototypes, so that the search can run no script and reads nothing else.
+    pub(crate) fn array_search_stays_host(
+        &self,
+        array: &ObjectRef,
+        key: &R,
+    ) -> Result<bool, Error> {
+        let key = key.key()?;
+        let builtin = [
+            ("indexOf", ArrayBuiltin::IndexOf),
+            ("lastIndexOf", ArrayBuiltin::LastIndexOf),
+            ("includes", ArrayBuiltin::Includes),
+        ]
+        .into_iter()
+        .find(|(name, _)| key == PropertyKey::from(*name))
+        .map(|(_, builtin)| builtin);
+        let Some(builtin) = builtin else {
+            return Ok(false);
+        };
+        let space = &self.realm.space;
+        let mut cursor = Some(array.identity());
+        while let Some(step) = cursor {
+            if let Some(property) = space
+                .get_own_property(step, &key)
+                .map_err(|_| Error::Property)?
+            {
+                let original = match property.value() {
+                    Some(value) => matches!(
+                        self.realm.load(*value)?,
+                        R::Object(function) if matches!(
+                            function.host_constructor(),
+                            Some(HostConstructor::Builtin(BuiltinFrame::Array(found)))
+                                if found == builtin
+                        )
+                    ),
+                    None => false,
+                };
+                return Ok(original && array.plain_search_array()?);
+            }
+            cursor = space.get_prototype_of(step).map_err(|_| Error::Property)?;
+        }
+        Ok(false)
     }
 
     pub(crate) fn array_species_is_default(

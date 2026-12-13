@@ -344,10 +344,22 @@ impl Compiler<'_> {
         // property or prototype. An intrinsic has no function register to
         // test, but a script shadow (including undefined) takes precedence.
         let dispatch = if let Some(host) = host.filter(|_| !spread) {
+            let searching = matches!(
+                host,
+                Host::StringMethod(
+                    StringMethod::IndexOf | StringMethod::LastIndexOf | StringMethod::Includes
+                )
+            );
             let found = self.emit_call(
-                Callee::Host(Host::HasMethod {
-                    home: host.method_home(),
-                    optional: *optional || grouped,
+                Callee::Host(if searching {
+                    Host::HasSearchMethod {
+                        optional: *optional || grouped,
+                    }
+                } else {
+                    Host::HasMethod {
+                        home: host.method_home(),
+                        optional: *optional || grouped,
+                    }
                 }),
                 &[key, receiver],
                 call,

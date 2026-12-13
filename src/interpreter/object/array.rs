@@ -417,6 +417,17 @@ impl ObjectRef {
         self.has_ordinary_prototypes()
     }
 
+    /// Whether a search of this array with the host method can run no script: array storage with
+    /// only data elements, and prototypes that are ordinary objects without an indexed property.
+    pub(crate) fn plain_search_array(&self) -> Result<bool, Error> {
+        let space = &self.0.realm.space;
+        Ok(self.has_array_storage()
+            && space
+                .array_has_only_data(self.0.id)
+                .map_err(|_| Error::Property)?
+            && self.has_ordinary_prototypes()?)
+    }
+
     /// Every prototype is an ordinary object or an array, with no indexed property of its own.
     fn has_ordinary_prototypes(&self) -> Result<bool, Error> {
         let realm = &self.0.realm;

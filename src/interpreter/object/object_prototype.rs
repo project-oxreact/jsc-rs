@@ -299,6 +299,31 @@ impl Runtime<'_> {
                 };
             }
         }
+        // `indexOf`, `lastIndexOf` and `includes` are functions of the realm too. Strings and the
+        // views and collections that have methods of their own keep their lookups; an array, an
+        // ordinary object and a number read the property like any other call, and an absent one
+        // is the `TypeError` of the call.
+        if home == Some(PrototypeKind::Array)
+            && matches!(
+                key.key()?,
+                k if k == PropertyKey::from("indexOf")
+                    || k == PropertyKey::from("lastIndexOf")
+                    || k == PropertyKey::from("includes")
+            )
+            && match receiver {
+                R::Object(object) => {
+                    object.has_array_storage()
+                        || (!object.is_typed()
+                            && !object.is_proxy()
+                            && receiver.collection_kind().is_none()
+                            && receiver.date_value().is_none())
+                }
+                R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => true,
+                _ => false,
+            }
+        {
+            return Ok(true);
+        }
         // `slice` and `concat` are shared with strings (and `slice` with typed views), whose virtual
         // method stays: only an
         // array finds the function of `Array.prototype` without looking, and a call on `null`
