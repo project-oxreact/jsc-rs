@@ -31,6 +31,12 @@ pub(in crate::embedding::context) struct Prototypes {
 }
 
 impl Prototypes {
+    pub(in crate::embedding::context) fn ids(self) -> impl Iterator<Item = usize> {
+        [self.object, self.array, self.date, self.regexp]
+            .into_iter()
+            .chain(self.errors)
+    }
+
     pub(in crate::embedding::context) fn create(values: &mut Values) -> Option<Self> {
         let mut roots = Self {
             object: fresh_id()?,
@@ -345,6 +351,40 @@ impl<'a> Iterator for Chain<'a> {
 }
 
 impl OpaqueJSContext {
+    pub(in crate::embedding) fn global_object(&self) -> Option<usize> {
+        if let Some(&id) = self.global.get() {
+            return Some(id);
+        }
+        // Serialize initialization with the group's object publication.
+        // A peer has its own cache and its own Object.prototype.
+        let mut values = self.values.lock().ok()?;
+        if let Some(&id) = self.global.get() {
+            return Some(id);
+        }
+        let id = fresh_id()?;
+        let mut props = self.prototypes.properties(false);
+        props.global = true;
+        props.add(
+            &"globalThis".encode_utf16().collect::<Vec<_>>(),
+            Slot::data(id, true, false, true),
+        );
+        for (name, value) in [
+            ("undefined", ValueBits::UNDEFINED),
+            ("NaN", ValueBits::from_number_purified(f64::NAN)),
+            ("Infinity", ValueBits::from_number_purified(f64::INFINITY)),
+        ] {
+            let token = register_immediate(&mut values, value).ok()?;
+            props.add(
+                &name.encode_utf16().collect::<Vec<_>>(),
+                Slot::data(token, false, false, false),
+            );
+        }
+        self.register_objects([id])?;
+        Prototypes::install(&mut values, id, false, props);
+        self.global.set(id).ok()?;
+        Some(id)
+    }
+
     pub(in crate::embedding) fn prototype(&self, owner: usize) -> Option<usize> {
         let mut values = self.values.lock().ok()?;
         match data(values.get(&owner))?.1.prototype {
@@ -387,7 +427,7 @@ impl OpaqueJSContext {
         if parent == props.prototype {
             return Ok(());
         }
-        if props.intrinsic == Some(Intrinsic::Object) || props.frozen {
+        if props.global || props.intrinsic == Some(Intrinsic::Object) || props.frozen {
             return Err(Failure::Unsupported);
         }
         for level in Chain::new(values, parent) {

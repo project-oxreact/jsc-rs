@@ -300,6 +300,7 @@ impl OpaqueJSContext {
             properties.add(LENGTH, Slot::plain(len));
         }
         let id = fresh_id().ok_or(Failure::Execution)?;
+        self.register_objects([id]).ok_or(Failure::Execution)?;
         let object = Object::Data {
             id,
             array: args.is_some(),

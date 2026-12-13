@@ -2,7 +2,7 @@
 // Adapted from WebKit Source/JavaScriptCore/API/JSContextRef.{h,cpp}.
 // See src/embedding/NOTICE for paths and original terms.
 
-use super::{Values, fresh_id};
+use super::{OpaqueJSContext, Values, fresh_id};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::AtomicPtr;
@@ -11,12 +11,24 @@ use std::sync::{Arc, LazyLock, Mutex};
 #[derive(Default)]
 struct Registry {
     groups: HashMap<usize, OpaqueJSContextGroup>,
+    owners: HashMap<usize, usize>,
+    realms: HashMap<usize, Realm>,
     // JSObjectGetPrivate and JSObjectSetPrivate have no context argument.
     // Index only callback objects by their globally unique, never reused IDs.
     // AtomicPtr is a thread-safe pointer container that preserves provenance.
     // The registry lock serializes access and retirement, including null slots.
     // Never dereference a pointer, convert it to an integer, or free its target.
     private: HashMap<usize, AtomicPtr<c_void>>,
+}
+
+// Group storage already keeps every published object until group teardown.
+// Keep its creating realm for exactly that lifetime, without a Membership
+// (which would keep the group alive). Only a reverse lookup issues a
+// borrowed context handle independently of the explicit retain count.
+struct Realm {
+    context: Arc<OpaqueJSContext>,
+    borrowed: bool,
+    objects: Vec<usize>,
 }
 
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(Mutex::default);
@@ -27,7 +39,7 @@ pub struct OpaqueJSContextGroup {
     references: usize,
     members: usize,
     values: Arc<Mutex<Values>>,
-    private_objects: Vec<usize>,
+    realms: Vec<usize>,
 }
 
 /// One membership per registered context, independent of its retain count.
@@ -47,7 +59,7 @@ impl OpaqueJSContextGroup {
             references,
             members: 0,
             values: Arc::default(),
-            private_objects: Vec::new(),
+            realms: Vec::new(),
         }
     }
 
@@ -87,19 +99,17 @@ impl OpaqueJSContextGroup {
         Self::decrement(id, |group| &mut group.references);
     }
 
-    // Called once for fresh IDs after all graph checks. Creation holds the
-    // heap lock here, so no code holding REGISTRY may acquire a heap lock.
-    // An in-flight context can outlive its membership. Recheck the group
-    // under the same lock as final release before publishing any pointer.
-    pub(super) fn register_private(id: usize, slots: &[(usize, *mut c_void)]) -> Option<()> {
+    pub(in crate::embedding) fn owner(object: usize) -> Option<usize> {
         let mut registry = REGISTRY.lock().ok()?;
-        let Registry { groups, private } = &mut *registry;
-        let group = groups.get_mut(&id)?;
-        for &(object, data) in slots {
-            group.private_objects.push(object);
-            private.insert(object, AtomicPtr::new(data));
-        }
-        Some(())
+        let id = *registry.owners.get(&object)?;
+        registry.realms.get_mut(&id)?.borrowed = true;
+        Some(id)
+    }
+
+    pub(super) fn borrowed(id: usize) -> Option<Arc<OpaqueJSContext>> {
+        let registry = REGISTRY.lock().ok()?;
+        let realm = registry.realms.get(&id)?;
+        realm.borrowed.then(|| realm.context.clone())
     }
 
     pub(in crate::embedding) fn get_private(object: usize) -> Option<*mut c_void> {
@@ -127,13 +137,69 @@ impl OpaqueJSContextGroup {
         *count = next;
         if group.references == 0 && group.members == 0 {
             let retired = registry.groups.remove(&id).expect("registered group");
-            for object in &retired.private_objects {
-                registry.private.remove(object);
+            for id in &retired.realms {
+                if let Some(realm) = registry.realms.remove(id) {
+                    for object in realm.objects {
+                        registry.owners.remove(&object);
+                        registry.private.remove(&object);
+                    }
+                }
             }
             // A final release may drop the entire heap. Keep that work
             // outside the registry lock used by unrelated groups.
             drop(registry);
             drop(retired);
         }
+    }
+}
+
+impl OpaqueJSContext {
+    // Called at publication under the heap lock. Register fresh objects
+    // only, never edges to preexisting objects from another context. The
+    // first publication also exposes the realm's preallocated intrinsics.
+    // Lock order is heap, contexts, registry. Never acquire a heap lock
+    // from either registry.
+    pub(super) fn register_objects(&self, objects: impl IntoIterator<Item = usize>) -> Option<()> {
+        self.register(objects, &[])
+    }
+
+    pub(super) fn register_private(&self, slots: &[(usize, *mut c_void)]) -> Option<()> {
+        self.register(slots.iter().map(|&(id, _)| id), slots)
+    }
+
+    fn register(
+        &self,
+        objects: impl IntoIterator<Item = usize>,
+        slots: &[(usize, *mut c_void)],
+    ) -> Option<()> {
+        let context = Self::lookup(self.id)?;
+        let mut registry = REGISTRY.lock().ok()?;
+        let Registry {
+            groups,
+            owners,
+            realms,
+            ..
+        } = &mut *registry;
+        let group = groups.get_mut(&self.group_id)?;
+        let realm = realms.entry(self.id).or_insert_with(|| {
+            group.realms.push(self.id);
+            let objects: Vec<_> = self.prototypes.ids().chain(self.failures).collect();
+            for &token in &objects {
+                owners.insert(token, self.id);
+            }
+            Realm {
+                context,
+                borrowed: false,
+                objects,
+            }
+        });
+        for object in objects {
+            owners.insert(object, self.id);
+            realm.objects.push(object);
+        }
+        for &(object, data) in slots {
+            registry.private.insert(object, AtomicPtr::new(data));
+        }
+        Some(())
     }
 }

@@ -158,6 +158,18 @@
 //! Contexts in one group exchange value handles, including protected values,
 //! mutable graphs and their prototype identities. Each global context has
 //! distinct default prototypes. Sharing values does not share script bindings.
+//! JSContextGetGlobalObject exposes one stable data object per context. Its
+//! fixed prototype is that context's Object.prototype. It initially exposes
+//! globalThis, undefined, NaN and Infinity, with normal C-side data property
+//! edits. The embedding does not export the interpreter's global constructors
+//! or functions. Evaluations still run independently of this object.
+//!
+//! JSObjectGetGlobalContext borrows an object's creating context, including
+//! when the object is accessed through a peer. Keep the object and group
+//! alive while borrowing. JSGlobalContextRetain acquires independent ownership.
+//! Since the group stores published objects until teardown, it also stores
+//! their originating realms. A realm alone never keeps a group alive.
+//!
 //! A null group creates a private group, as does JSGlobalContextCreate.
 //! Each create or retain owns one reference. Both JSContextGetGroup and
 //! JSContextGetGlobalContext return borrowed handles. Keep a context live

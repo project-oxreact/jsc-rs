@@ -457,6 +457,102 @@ fn group_storage_survives_context_turnover_and_retires_with_the_last_owner() {
 }
 
 #[test]
+fn concurrent_global_publication_and_borrowed_owner_retains() {
+    use std::ptr::{without_provenance, without_provenance_mut};
+    use std::sync::Barrier;
+
+    let group = JSContextGroupCreate();
+    let id = OpaqueJSContext::create_in_group(group.addr()).unwrap();
+    let start = Barrier::new(4);
+    let global = std::thread::scope(|scope| {
+        let workers = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    JSContextGetGlobalObject(without_provenance(id)).addr()
+                })
+            })
+            .collect::<Vec<_>>();
+        let results = workers
+            .into_iter()
+            .map(|w| w.join().unwrap())
+            .collect::<Vec<_>>();
+        assert_ne!(results[0], 0);
+        assert!(results.iter().all(|&obj| obj == results[0]));
+        results[0]
+    });
+    let live = OpaqueJSContext::lookup(id).unwrap();
+    assert_eq!(live.protect(global, true), Some(1));
+    let weak = Arc::downgrade(&live);
+    drop(live);
+    OpaqueJSContext::release(id);
+    // No lookup has yet issued a borrowed owner. The group alone keeps
+    // the object's realm and data available for the first reverse lookup.
+    assert!(OpaqueJSContext::lookup(id).is_none());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                start.wait();
+                for _ in 0..16 {
+                    let owner = JSObjectGetGlobalContext(without_provenance_mut(global));
+                    assert_eq!(owner.addr(), id);
+                    assert_eq!(OpaqueJSContext::retain(id), Some(id));
+                    assert_eq!(JSContextGetGlobalObject(owner).addr(), global);
+                    OpaqueJSContext::release(id);
+                }
+            });
+        }
+    });
+    assert_eq!(
+        OpaqueJSContext::lookup(id).unwrap().protect(global, false),
+        Some(0)
+    );
+    JSContextGroupRelease(group);
+    assert!(weak.upgrade().is_none());
+    assert!(JSObjectGetGlobalContext(without_provenance_mut(global)).is_null());
+    assert!(JSContextGetGlobalObject(without_provenance(id)).is_null());
+    assert!(OpaqueJSContext::retain(id).is_none());
+}
+
+#[test]
+fn cross_context_cycles_keep_their_owners_until_group_teardown() {
+    let first = OpaqueJSContext::create().unwrap();
+    let a = OpaqueJSContext::lookup(first).unwrap();
+    let second = OpaqueJSContext::create_in_group(OpaqueJSContext::group(first).unwrap()).unwrap();
+    let b = OpaqueJSContext::lookup(second).unwrap();
+    let ga = a.global_object().unwrap();
+    let gb = b.global_object().unwrap();
+    let key = source("peer");
+    a.set_property(gb, &key, ga, 0).unwrap();
+    b.set_property(ga, &key, gb, 0).unwrap();
+    let proto = b.prototype(ga).unwrap();
+    let marker = a.exception(Failure::Execution);
+    let child = b.make_object(None).unwrap();
+    assert!(a.set_prototype(ga, child).is_err());
+    assert_eq!(a.prototype(ga), Some(proto));
+    let objects = [
+        (ga, first),
+        (proto, first),
+        (marker, first),
+        (gb, second),
+        (child, second),
+    ];
+    OpaqueJSContext::release(first);
+    assert_eq!(b.get_property(gb, &key).unwrap(), ga);
+    for (object, owner) in objects {
+        assert_eq!(OpaqueJSContextGroup::owner(object), Some(owner));
+    }
+    OpaqueJSContext::release(second);
+    // The local Arcs still hold a heap snapshot. All public tokens are dead.
+    for (object, owner) in objects {
+        assert!(OpaqueJSContextGroup::owner(object).is_none());
+        assert!(OpaqueJSContext::lookup(owner).is_none());
+    }
+    assert!(a.make_object(None).is_err());
+    assert!(b.make_object(None).is_err());
+}
+
+#[test]
 fn final_group_release_drops_protected_graphs_without_live_contexts() {
     let group = JSContextGroupCreate();
     let id = OpaqueJSContext::create_in_group(group.addr()).unwrap();
@@ -585,6 +681,19 @@ fn native_class_identity() {
         |reference, actual, tz| {
             assert_eq!(reference.lines().count(), 8);
             assert_eq!(actual, reference, "class identity and private data in {tz}");
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires WEBKIT_RELEASE private headers and libJavaScriptCore, cc and timeout"]
+fn native_globals() {
+    live_clients(
+        "globals",
+        &["src/embedding/globals.c"],
+        |reference, actual, tz| {
+            assert_eq!(reference.lines().count(), 19);
+            assert_eq!(actual, reference, "global object ownership in {tz}");
         },
     );
 }

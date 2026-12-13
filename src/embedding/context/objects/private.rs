@@ -5,7 +5,6 @@
 
 use super::mutation::{Cost, data, edit, link, payload_units};
 use super::{Entry, MAX_OBJECTS, MAX_UNITS, Object, OpaqueJSContext, Value, Values, fresh_id};
-use crate::embedding::OpaqueJSContextGroup;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
@@ -133,7 +132,7 @@ impl OpaqueJSContext {
             .check(&values, vec![cached], None)
             .ok()?;
         }
-        OpaqueJSContextGroup::register_private(self.group_id, &slots)?;
+        self.register_private(&slots)?;
         for (key, prototype) in pending.into_iter().rev() {
             values.class_prototypes.insert(key, prototype);
             self.publish_class_object(&mut values, prototype, None, parent);
@@ -241,7 +240,7 @@ impl OpaqueJSContext {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::embedding::{JSObjectGetPrivate, JSObjectSetPrivate};
+    use crate::embedding::{JSObjectGetPrivate, JSObjectSetPrivate, OpaqueJSContextGroup};
 
     #[test]
     fn retained_class_identity_is_independent_of_prototypes_and_handles() {

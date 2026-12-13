@@ -96,11 +96,12 @@ impl Budget {
         Ok(())
     }
 
-    pub(super) fn commit(self, values: &mut Values) -> Result<(), Failure> {
+    pub(super) fn totals(self, values: &Values) -> Result<(usize, usize), Failure> {
         self.check(values.buffer_bytes, values.typed_objects)?;
-        values.buffer_bytes += self.bytes;
-        values.typed_objects += self.objects;
-        Ok(())
+        Ok((
+            values.buffer_bytes + self.bytes,
+            values.typed_objects + self.objects,
+        ))
     }
 }
 

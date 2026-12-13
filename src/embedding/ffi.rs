@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
-// WebKit Source/JavaScriptCore/API/{JSBase,JSContextRef,JSContextRefPrivate,JSValueRef,APICast}.
+// WebKit Source/JavaScriptCore/API/{JSBase,JSContextRef,JSContextRefPrivate,
+// JSObjectRefPrivate,JSObjectRef.cpp,JSValueRef,APICast}.
 // See NOTICE in this directory for the full paths and original licenses.
 
 pub use super::context::{OpaqueJSContext, OpaqueJSContextGroup};
@@ -84,6 +85,23 @@ pub extern "C" fn JSContextGroupRelease(group: JSContextGroupRef) {
 #[unsafe(no_mangle)]
 pub extern "C" fn JSContextGetGroup(ctx: JSContextRef) -> JSContextGroupRef {
     ptr::without_provenance(OpaqueJSContext::group(ctx.addr()).unwrap_or(0))
+}
+
+/// Return the stable C global object for this context. Invalid tokens
+/// return null. Keep the context live or protect the result for later use.
+// SAFETY: This is the unique JSContextRef.h export with this signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSContextGetGlobalObject(ctx: JSContextRef) -> JSObjectRef {
+    value_ref(OpaqueJSContext::lookup(ctx.addr()).and_then(|ctx| ctx.global_object())).cast_mut()
+}
+
+/// Borrow the object's creating global context. Keep the group and object
+/// live throughout use, or acquire an independent JSGlobalContextRetain.
+/// Null, non-object and retired tokens yield null without dereferencing.
+// SAFETY: This is the unique JSObjectRefPrivate.h export with this signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSObjectGetGlobalContext(object: JSObjectRef) -> JSGlobalContextRef {
+    ptr::without_provenance_mut(OpaqueJSContextGroup::owner(object.addr()).unwrap_or(0))
 }
 
 /// Return the borrowed global context for a live context token. This subset

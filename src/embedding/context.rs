@@ -4,7 +4,7 @@
 use super::{Failure, RuntimeValue, Value, ValueBits};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 mod group;
 mod objects;
@@ -22,7 +22,8 @@ pub(super) fn fresh_id() -> Option<usize> {
 }
 
 struct Retained {
-    group: group::Membership,
+    // Only explicit ownership contributes to the group's member count.
+    _group: group::Membership,
     context: Arc<OpaqueJSContext>,
     references: usize,
 }
@@ -72,7 +73,9 @@ fn register_immediate(values: &mut Values, word: ValueBits) -> Result<usize, Fai
 /// Private storage for an opaque C context. The public token is an ID,
 /// never the address of this allocation.
 pub struct OpaqueJSContext {
+    id: usize,
     group_id: usize,
+    global: OnceLock<usize>,
     values: Arc<Mutex<Values>>,
     name: Mutex<Option<Arc<[u16]>>>,
     failures: [usize; 4],
@@ -108,7 +111,9 @@ impl OpaqueJSContext {
         let prototypes = objects::Prototypes::create(&mut values)?;
         drop(values);
         let context = Arc::new(Self {
+            id,
             group_id: group.0,
+            global: OnceLock::new(),
             prototypes,
             values: storage,
             name: Mutex::default(),
@@ -117,7 +122,7 @@ impl OpaqueJSContext {
         CONTEXTS.lock().ok()?.insert(
             id,
             Retained {
-                group,
+                _group: group,
                 context,
                 references: 1,
             },
@@ -126,19 +131,34 @@ impl OpaqueJSContext {
     }
 
     pub(super) fn group(id: usize) -> Option<usize> {
-        Some(CONTEXTS.lock().ok()?.get(&id)?.group.0)
+        Some(Self::lookup(id)?.group_id)
     }
 
     // An operation takes a temporary strong reference. Never hold the global
     // registry lock across a script execution, conversion or final drop.
     pub(super) fn lookup(id: usize) -> Option<Arc<Self>> {
-        Some(CONTEXTS.lock().ok()?.get(&id)?.context.clone())
+        let active = CONTEXTS.lock().ok()?.get(&id).map(|e| e.context.clone());
+        active.or_else(|| OpaqueJSContextGroup::borrowed(id))
     }
 
     pub(super) fn retain(id: usize) -> Option<usize> {
         let mut contexts = CONTEXTS.lock().ok()?;
-        let entry = contexts.get_mut(&id)?;
-        entry.references = entry.references.checked_add(1)?;
+        if let Some(entry) = contexts.get_mut(&id) {
+            entry.references = entry.references.checked_add(1)?;
+        } else {
+            // A context borrowed through a surviving object can become a
+            // group member again. Joining rechecks liveness against teardown.
+            let context = OpaqueJSContextGroup::borrowed(id)?;
+            let (group, _) = OpaqueJSContextGroup::join(context.group_id)?;
+            contexts.insert(
+                id,
+                Retained {
+                    _group: group,
+                    context,
+                    references: 1,
+                },
+            );
+        }
         Some(id)
     }
 
@@ -167,7 +187,9 @@ impl OpaqueJSContext {
     }
 
     pub(super) fn exception(&self, failure: Failure) -> usize {
-        self.failures[failure as usize]
+        // Opaque exception markers are also issued as C objects.
+        self.register_objects(std::iter::empty())
+            .map_or(0, |()| self.failures[failure as usize])
     }
 
     /// Share immutable strings and BigInts and detach objects from the local realm.
@@ -199,7 +221,11 @@ impl OpaqueJSContext {
 
     pub(super) fn allocate(&self, value: Value) -> Option<usize> {
         let id = fresh_id()?;
-        self.values.lock().ok()?.insert(
+        let mut values = self.values.lock().ok()?;
+        if matches!(value, Value::Object(_)) {
+            self.register_objects([id])?;
+        }
+        values.insert(
             id,
             Entry {
                 value,

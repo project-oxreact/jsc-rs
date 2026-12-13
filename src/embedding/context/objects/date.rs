@@ -207,6 +207,7 @@ impl OpaqueJSContext {
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
         let date = construct(&values, args)?;
         let id = fresh_id().ok_or(Failure::Execution)?;
+        self.register_objects([id]).ok_or(Failure::Execution)?;
         let properties = Properties {
             prototype: Some(self.prototypes.date),
             date: Some(date),

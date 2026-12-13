@@ -34,6 +34,7 @@ const MAX_UNITS: usize = 1 << 20;
 #[derive(Clone, Debug, Default)]
 pub(in crate::embedding) struct Properties {
     prototype: Option<usize>,
+    global: bool,
     intrinsic: Option<prototypes::Intrinsic>,
     date: Option<crate::date_utc::UtcDate>,
     regexp: Option<Arc<regexp::Pattern>>,
@@ -403,7 +404,23 @@ impl OpaqueJSContext {
             }
             .check(&values, shared, None)?;
         }
-        budget.commit(&mut values)?;
+        // Check the budget before registration and charge only once both
+        // checks succeed. A late publication can race group retirement.
+        let (buffer_bytes, typed_objects) = budget.totals(&values)?;
+        // Edges can cross contexts (for example a view over another
+        // context's buffer). Only newly published cells acquire this owner.
+        // An intrinsic returned by itself has no new graph entries.
+        if graph.objects != 0 || self.prototypes.shared(root) {
+            self.register_objects(
+                graph
+                    .entries
+                    .iter()
+                    .filter_map(|(&id, value)| matches!(value, Value::Object(_)).then_some(id)),
+            )
+            .ok_or(Failure::Execution)?;
+        }
+        values.buffer_bytes = buffer_bytes;
+        values.typed_objects = typed_objects;
         for (id, value) in graph.entries {
             values.entry(id).or_insert(Entry {
                 value,
