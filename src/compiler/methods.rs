@@ -6,7 +6,7 @@
 
 use super::builtins::{ArrayMethod, RegExpMethod, StringMethod};
 use super::*;
-use crate::interpreter::{SymbolMethod, WellKnown};
+use crate::interpreter::{ObjectPrototypeMethod, PrototypeKind, SymbolMethod, WellKnown};
 use parser::Property;
 
 /// A virtual array method whose explicit `.call`/`.apply` form is lowered.
@@ -23,6 +23,7 @@ enum Borrowed {
     Some,
     Every,
     RegExpToString,
+    PropertyIsEnumerable,
     ForEach,
     Find,
     FindIndex,
@@ -131,6 +132,10 @@ impl Compiler<'_> {
             ))
         } else if matches!(host, Some(Host::Forward(false))) {
             if let Some((shadow, args)) =
+                self.object_property_is_enumerable_shadow(p, *object, depth, call)?
+            {
+                Some((Borrowed::PropertyIsEnumerable, shadow, args))
+            } else if let Some((shadow, args)) =
                 self.array_method_shadow(p, *object, depth, call, "slice")?
             {
                 Some((Borrowed::Slice, shadow, args))
@@ -524,6 +529,9 @@ impl Compiler<'_> {
                 }
                 Some((Borrowed::RegExpToString, _, _)) => {
                     self.regexp_to_string_generic(&inputs[1..], call)?
+                }
+                Some((Borrowed::PropertyIsEnumerable, _, _)) => {
+                    self.borrowed_property_is_enumerable(&inputs[1..], call)?
                 }
                 Some((Borrowed::ForEach, _, _)) => {
                     self.borrowed_for_each(&inputs[1..], matches!(host, Host::Forward(true)), call)?
@@ -1120,6 +1128,77 @@ impl Compiler<'_> {
         self.throw_error("TypeError", "No default value")?;
         self.out.bind(done)?;
         Ok(result)
+    }
+
+    /// Recognize `Object.prototype.propertyIsEnumerable.call` before its
+    /// arguments run. A concrete replacement falls back to ordinary dispatch.
+    fn object_property_is_enumerable_shadow(
+        &mut self,
+        p: &Program,
+        object: ExprId,
+        depth: u16,
+        call: (usize, usize),
+    ) -> Result<Option<(i32, Label)>> {
+        let ExprKind::Member {
+            object: prototype,
+            property: method,
+            optional: false,
+        } = &p.expr(object).kind
+        else {
+            return Ok(None);
+        };
+        let ExprKind::Member {
+            object: base,
+            property,
+            optional: false,
+        } = &p.expr(*prototype).kind
+        else {
+            return Ok(None);
+        };
+        if self.prototype_kind(p, *base, property) != Some(PrototypeKind::Object)
+            || Self::spelled_key(p, method).as_deref() != Some("propertyIsEnumerable")
+        {
+            return Ok(None);
+        }
+        let (owner, key) = self.member(p, object, depth)?;
+        let shadow = self.emit_call(
+            Callee::Host(Host::HasMethod {
+                home: Some(PrototypeKind::Object),
+                optional: false,
+            }),
+            &[key, owner],
+            call,
+            false,
+        )?;
+        let args = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(shadow)], args)?;
+        Ok(Some((shadow, args)))
+    }
+
+    fn borrowed_property_is_enumerable(
+        &mut self,
+        args: &[i32],
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let target = args.first().copied().unwrap_or(undefined);
+        let key_input = args.get(1).copied().unwrap_or(undefined);
+        let key = self.property_key_with_hooks(key_input, call)?;
+        self.emit_call(
+            Callee::Host(Host::ObjectHasOwnTarget),
+            &[target],
+            call,
+            false,
+        )?;
+        self.emit_call(
+            Callee::Host(Host::ObjectPrototype(
+                ObjectPrototypeMethod::PropertyIsEnumerable,
+            )),
+            &[target, key],
+            call,
+            false,
+        )
     }
 
     // The observable ToString of a Symbol key or description. Primitives use
