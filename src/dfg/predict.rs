@@ -66,6 +66,43 @@ pub struct AddResultPrediction {
     pub operand_speculation: AddOperandSpeculation,
 }
 
+/// Result prediction for one `op_sub` node. Same shape as
+/// [`AddResultPrediction`] — `ValueSub`/`ArithSub` share fixup's integer
+/// decision — with `kind` never `String` (subtraction coerces, it does not
+/// concatenate).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SubResultPrediction {
+    /// The fixup decision (`attemptToMakeIntegerAdd` + `ValueSub` cases).
+    pub kind: ResultKind,
+    /// `Arith::Mode` assigned during fixup (`node->arithMode()`).
+    pub arith_mode: ArithMode,
+    /// Result type of the node (`node->result()`).
+    pub result: SpeculatedType,
+    /// Result-behaviour flags merged by `makeSafe`.
+    pub flags: NodeFlags,
+    /// How the operands may be speculated (`addSpeculationMode`).
+    pub operand_speculation: AddOperandSpeculation,
+}
+
+impl SubResultPrediction {
+    /// Whether the node speculates Int32 (`addShouldSpeculateInt32`).
+    #[must_use]
+    pub fn speculates_int32(&self) -> bool {
+        matches!(
+            self.operand_speculation,
+            AddOperandSpeculation::SpeculateInt32
+                | AddOperandSpeculation::SpeculateInt32AndTruncateConstants
+        )
+    }
+
+    /// Whether the node's arith mode performs the hardware overflow check
+    /// (`shouldCheckOverflow`).
+    #[must_use]
+    pub fn checks_overflow(&self) -> bool {
+        super::arith_mode::should_check_overflow(self.arith_mode)
+    }
+}
+
 impl AddResultPrediction {
     /// Whether the node speculates Int32 (`addShouldSpeculateInt32`).
     #[must_use]
@@ -284,7 +321,7 @@ fn operand_prediction(result_type: ResultType, observed: ObservedType) -> Specul
 /// The profile narrows a number-capable operand: only Int32 ever seen ->
 /// `SpecInt32Only`; a non-Int32 double seen -> `SpecBytecodeDouble`; otherwise
 /// the whole bytecode number domain.
-fn number_operand_prediction(observed: ObservedType) -> SpeculatedType {
+pub(super) fn number_operand_prediction(observed: ObservedType) -> SpeculatedType {
     if observed.saw_int32() && !observed.saw_number() {
         SpeculatedType::from_bits(SpeculatedType::INT32_ONLY)
     } else if observed.saw_number() && !observed.saw_int32() {
@@ -370,11 +407,11 @@ pub fn binary_arith_should_speculate_heap_bigint(preds: OperandPredictions) -> b
 }
 
 /// Observed operand kinds of the profile side, defaulting to empty.
-fn lhs_obs_of(profile: Option<BinaryArithProfile>) -> ObservedType {
+pub(super) fn lhs_obs_of(profile: Option<BinaryArithProfile>) -> ObservedType {
     profile.map_or(ObservedType::EMPTY, |p| p.lhs_observed_type())
 }
 
-fn rhs_obs_of(profile: Option<BinaryArithProfile>) -> ObservedType {
+pub(super) fn rhs_obs_of(profile: Option<BinaryArithProfile>) -> ObservedType {
     profile.map_or(ObservedType::EMPTY, |p| p.rhs_observed_type())
 }
 
@@ -387,7 +424,10 @@ fn operand_number_kind(t: ObservedType) -> bool {
 /// Whether both operands were only ever observed as non-numbers — the
 /// condition under which a `NonNumeric` result means string concatenation
 /// (as opposed to a string appearance on just one side of a mixed site).
-fn operands_all_non_number(preds: OperandPredictions, profile: Option<BinaryArithProfile>) -> bool {
+pub(super) fn operands_all_non_number(
+    preds: OperandPredictions,
+    profile: Option<BinaryArithProfile>,
+) -> bool {
     let (lhs, rhs) = match profile {
         Some(p) => (p.lhs_observed_type(), p.rhs_observed_type()),
         None => (ObservedType::EMPTY, ObservedType::EMPTY),

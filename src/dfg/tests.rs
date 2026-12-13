@@ -168,3 +168,66 @@ fn no_feedback_predicts_generic_value() {
     assert_eq!(prediction.kind, ResultKind::Value);
     assert_eq!(prediction.arith_mode, ArithMode::NotSet);
 }
+
+#[test]
+fn sub_int32_only_profile_predicts_checked_int32_sub() {
+    use crate::dfg::predict_sub;
+    let p = profile(
+        ObservedType::INT32,
+        ObservedType::INT32,
+        ObservedResults::from_bits(0).unwrap(),
+    );
+    let prediction = predict_sub(
+        crate::baseline::OperandTypes::new(
+            ResultType::number_is_int32(),
+            ResultType::number_is_int32(),
+        ),
+        Some(p),
+        NodeFlags::empty(),
+    );
+    assert_eq!(prediction.kind, ResultKind::Int32Checked);
+    assert_eq!(prediction.arith_mode, ArithMode::CheckOverflow);
+    assert!(prediction.speculates_int32());
+    assert_eq!(prediction.result.bits(), SpeculatedType::INT32_ONLY);
+}
+
+#[test]
+fn sub_never_predicts_string_for_non_numeric_result() {
+    use crate::dfg::predict_sub;
+    // 'a' - 'b' coerces to NaN: pure non-number operands with a double result
+    // must predict a double, never SpecString.
+    let results = ObservedResults::from_bits(
+        ObservedResults::NON_NEG_ZERO_DOUBLE | ObservedResults::INT32_OVERFLOW,
+    )
+    .unwrap();
+    let p = profile(ObservedType::NON_NUMBER, ObservedType::NON_NUMBER, results);
+    let types =
+        crate::baseline::OperandTypes::new(ResultType::add_result(), ResultType::add_result());
+    let prediction = predict_sub(types, Some(p), NodeFlags::empty());
+    assert_ne!(prediction.kind, ResultKind::String);
+    assert_ne!(prediction.result.bits(), SpeculatedType::STRING);
+    assert_eq!(prediction.kind, ResultKind::Double);
+}
+
+#[test]
+fn sub_heap_bigint_profile_predicts_bigint_sub() {
+    use crate::dfg::predict_sub;
+    let results = ObservedResults::from_bits(ObservedResults::HEAP_BIGINT).unwrap();
+    let p = profile(ObservedType::NON_NUMBER, ObservedType::NON_NUMBER, results);
+    let types = crate::baseline::OperandTypes::new(ResultType::bigint(), ResultType::bigint());
+    let prediction = predict_sub(types, Some(p), NodeFlags::empty());
+    assert_eq!(prediction.kind, ResultKind::HeapBigInt);
+    assert_eq!(prediction.result.bits(), SpeculatedType::HEAP_BIGINT);
+}
+
+#[test]
+fn sub_no_feedback_predicts_generic_value() {
+    use crate::dfg::predict_sub;
+    let prediction = predict_sub(
+        crate::baseline::OperandTypes::new(ResultType::add_result(), ResultType::add_result()),
+        None,
+        NodeFlags::empty(),
+    );
+    assert_eq!(prediction.kind, ResultKind::Value);
+    assert_eq!(prediction.arith_mode, ArithMode::NotSet);
+}

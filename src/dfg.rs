@@ -8,7 +8,7 @@
 //   Source/JavaScriptCore/parser/ResultType.h
 // See src/dfg/WEBKIT-LICENSES for complete original notices and terms.
 
-//! Data-flow graph arithmetic result prediction for `op_add`.
+//! Data-flow graph arithmetic result prediction for `op_add` and `op_sub`.
 //!
 //! This module ports the part of JavaScriptCore's DFG tier that predicts the
 //! *result* of an addition from the interpreter's real [`BinaryArithProfile`]
@@ -30,7 +30,10 @@
 //!   Int32 with overflow check, Int52, double, string concatenation, heap
 //!   BigInt addition, or a generic JS value, mirroring
 //!   `DFGFixupPhase.cpp`'s `ValueAdd`/`ArithAdd` cases and
-//!   `DFGGraph::addSpeculationMode`.
+//!   `DFGGraph::addSpeculationMode`;
+//! - [`SubResultPrediction`] (`sub` module) is the same decision for
+//!   `op_sub` (`ValueSub`/`ArithSub`): subtraction never concatenates
+//!   strings, so a non-numeric observation coerces to a number instead.
 //!
 //! Like the baseline port, this is a pure prediction boundary: it consumes
 //! profile data produced by `compiler::compile` executions and produces an
@@ -43,6 +46,7 @@ mod arith_mode;
 mod node_flags;
 mod predict;
 mod speculated_type;
+mod sub;
 #[cfg(test)]
 mod tests;
 
@@ -53,9 +57,13 @@ pub use arith_mode::{
 pub use node_flags::{NodeFlags, RareCaseProfilingSource};
 pub use predict::{
     AddOperandSpeculation, AddResultPrediction, DfgAddPlan, DfgAddSite, DfgError, ResultKind,
-    add_should_speculate_int52, add_speculation_mode, binary_arith_should_speculate_heap_bigint,
-    double_is_int52, double_to_int52, int52_overflow_of, lower_add_instruction,
-    lower_function_adds, lower_script_adds, lower_stream_adds, make_safe_flags,
-    operand_predictions, pinned_profiles, predict_add,
+    SubResultPrediction, add_should_speculate_int52, add_speculation_mode,
+    binary_arith_should_speculate_heap_bigint, double_is_int52, double_to_int52, int52_overflow_of,
+    lower_add_instruction, lower_function_adds, lower_script_adds, lower_stream_adds,
+    make_safe_flags, operand_predictions, pinned_profiles, predict_add,
 };
 pub use speculated_type::SpeculatedType;
+pub use sub::{
+    DfgSubPlan, DfgSubSite, OP_SUB, lower_block_subs, lower_function_subs, lower_script_subs,
+    lower_stream_subs, lower_sub_instruction, predict_sub,
+};
