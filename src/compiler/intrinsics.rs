@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Shared bytecode for first-class builtins. Argument expressions finish in
+//! the caller. Conversions run in the callee, using the same budget and
+//! exception handlers as calls made by script.
+
+use super::*;
+use crate::interpreter::{BuiltinFrame, Error as VmError, ScriptHost};
+use conversion::Hint;
+
+impl ScriptHost for Builtin {
+    fn compile_builtin(method: BuiltinFrame) -> std::result::Result<Block<Self>, VmError> {
+        compile_frame(method).map_err(|_| VmError::Unsupported {
+            offset: 0,
+            opcode: "builtin bytecode limit",
+        })
+    }
+}
+
+fn compile_frame(method: BuiltinFrame) -> Result<Block<Builtin>> {
+    let mut scopes = Vec::new();
+    let mut functions = FunctionTable::default();
+    let program = Program::default();
+    let refs = arguments::references(&program);
+    let names = block_functions::block_names(&program);
+    let mut compiler = Compiler::new(&mut scopes, &mut functions, false, &refs, &names);
+    compiler.strict = true;
+    compiler.emit("op_enter", &[])?;
+    let (value, parameters) = compiler.intrinsic(method)?;
+    compiler.emit("op_ret", &[Register(value)])?;
+    compiler.finish(parameters, FunctionKind::Callable)
+}
+
+impl Compiler<'_> {
+    fn intrinsic(&mut self, method: BuiltinFrame) -> Result<(i32, usize)> {
+        use BuiltinFrame::*;
+        let first = FIRST_ARGUMENT as i32;
+        let call = (0, 0);
+        let (host, inputs) = match method {
+            Array(method) => return self.array_frame(method),
+            Collection(kind) => {
+                return Ok((self.collection_from(kind, first - 1, first, call)?, 1));
+            }
+            IsNaN | IsFinite => (
+                if method == IsNaN {
+                    Host::IsNaN
+                } else {
+                    Host::IsFinite
+                },
+                vec![self.numeric_input(first)?],
+            ),
+            ParseInt | ParseFloat => {
+                let input = self.primitive(first, call, Hint::Join)?;
+                let text =
+                    self.emit_call(Callee::Host(Host::FunctionString), &[input], call, false)?;
+                if method == ParseInt {
+                    (Host::ParseInt, vec![text, self.numeric_input(first + 1)?])
+                } else {
+                    (Host::ParseFloat, vec![text])
+                }
+            }
+            Math("random") => (Host::MathRandom, vec![]),
+            Math("sumPrecise") => return Ok((self.sum_precise(&[first], call)?, 1)),
+            Math(name) => {
+                let host = Host::Math(math_builtins::method(name).ok_or(Error::Unsupported {
+                    offset: 0,
+                    feature: "Math method",
+                })?);
+                if matches!(name, "hypot" | "min" | "max") {
+                    return Ok((self.numeric_list(host)?, 0));
+                }
+                let mut inputs = vec![self.numeric_input(first)?];
+                if matches!(name, "pow" | "atan2" | "imul") {
+                    inputs.push(self.numeric_input(first + 1)?);
+                }
+                (host, inputs)
+            }
+        };
+        Ok((
+            self.emit_call(Callee::Host(host), &inputs, call, false)?,
+            inputs.len(),
+        ))
+    }
+
+    // Complete ToNumber before accessing the next argument's conversion hooks.
+    fn numeric_input(&mut self, input: i32) -> Result<i32> {
+        let primitive = self.primitive(input, (0, 0), Hint::Number)?;
+        let result = self.local()?;
+        self.emit(
+            "op_to_number",
+            &[Register(result), Register(primitive), Unsigned(0)],
+        )?;
+        Ok(result)
+    }
+
+    // One bounded bytecode loop and cache entry regardless of actual arity.
+    fn numeric_list(&mut self, host: Host) -> Result<i32> {
+        let args = self.local()?;
+        self.emit("op_create_rest", &[Register(args), Unsigned(0)])?;
+        let length = self.iterator_member(args, "length")?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let index = self.snapshot(zero)?;
+        let step = self.out.new_label();
+        let done = self.out.new_label();
+        self.out.bind(step)?;
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(index), Register(length)],
+            done,
+        )?;
+        let input = self.get_member((args, index))?;
+        let value = self.numeric_input(input)?;
+        self.set_member((args, index), value, false)?;
+        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.out.bind(done)?;
+        let receiver = self.constant(Word::UNDEFINED)?;
+        let builtin = Builtin {
+            host,
+            offset: 0,
+            call: (0, 0),
+            construct: false,
+        };
+        self.emit_varargs(
+            Callee::Host(builtin),
+            receiver,
+            args,
+            (0, 0),
+            CallKind::Call,
+        )
+    }
+}

@@ -105,6 +105,7 @@ impl Runtime<'_> {
                     Some(
                         super::HostConstructor::Eval
                             | super::HostConstructor::CreateGlobalObject
+                            | super::HostConstructor::Builtin(_)
                             | super::HostConstructor::IsView
                             | super::HostConstructor::ObjectMethod(_)
                             | super::HostConstructor::FunctionPrototype

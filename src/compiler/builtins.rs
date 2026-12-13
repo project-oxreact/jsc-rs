@@ -694,6 +694,13 @@ impl Compiler<'_> {
                 }
                 "WebAssembly" => return super::wasm_builtins::resolve(key).map(Host::WebAssembly),
                 "Symbol" => return SymbolMethod::from_name(key).map(Host::Symbol),
+                "Math"
+                    if self.shell
+                        && self.argument_references.dynamic
+                        && !matches!(key, "min" | "max" | "sumPrecise") =>
+                {
+                    return None;
+                }
                 "Math" if key == "random" => return Some(Host::MathRandom),
                 "Math" if key == "sumPrecise" => return Some(Host::SumPrecise),
                 "Math" => {

@@ -36,6 +36,7 @@ impl Realm {
     ) -> Result<(), ObjError> {
         if self.globals.shell.get() {
             self.install_constructors(roots)?;
+            self.install_numeric_functions(roots)?;
             roots.buffers = Some(self.install_buffers(roots)?);
             let name = "createGlobalObject";
             let function = self.dynamic_intrinsic(
@@ -133,11 +134,21 @@ impl Realm {
         {
             if let std::collections::hash_map::Entry::Vacant(entry) = owners.entry(value) {
                 entry.insert(index);
+                // Only named functions should inherit Function.prototype's
+                // empty name and length defaults.
+                let named = value == roots.symbol
+                    || self.host_constructors.borrow().contains_key(&value)
+                    || matches!(
+                        self.collection_functions.borrow().get(&value),
+                        Some((
+                            _,
+                            CollectionFunction::NumberStatic(_)
+                                | CollectionFunction::PrimitivePrototype(_)
+                        ))
+                    );
                 if self.globals.shell.get()
                     && value != roots.function_prototype
-                    // Some virtual methods do not yet implement their own
-                    // name and length. Do not inherit the empty defaults.
-                    && (value == roots.symbol || self.host_constructors.borrow().contains_key(&value))
+                    && named
                     && self
                         .space
                         .get_prototype_of(value)

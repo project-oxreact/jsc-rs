@@ -47,7 +47,7 @@ pub(super) struct Prototypes {
     pub(super) string: Value,
     pub(super) number: Value,
     pub(super) boolean: Value,
-    number_constructor: Value,
+    pub(super) number_constructor: Value,
     boolean_constructor: Value,
     string_constructor: Value,
     bigint_constructor: Value,
@@ -219,6 +219,7 @@ impl Realm {
             .store(R::text(name))
             .map_err(|_| ObjError::NotAnObject)?;
         let length = match kind {
+            HostConstructor::Builtin(frame) => f64::from(frame.length()),
             HostConstructor::TypedArray(Some(_)) => 3.0,
             HostConstructor::TypedArray(None)
             | HostConstructor::FunctionPrototype

@@ -299,7 +299,12 @@ impl Compiler<'_> {
                 }
                 None if matches!(name.as_str(), "Promise" | "AggregateError")
                     || (self.shell
-                        && matches!(name.as_str(), "drainMicrotasks" | "createGlobalObject")) =>
+                        && (matches!(name.as_str(), "drainMicrotasks" | "createGlobalObject")
+                            || (self.argument_references.dynamic
+                                && matches!(
+                                    name.as_str(),
+                                    "parseInt" | "parseFloat" | "isNaN" | "isFinite"
+                                )))) =>
                 {
                     Callee::Register(self.identifier(name, offset)?)
                 }

@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Shell methods whose observable conversions run in interpreter frames.
+//! The cache key contains no heap handles and is shared by every global.
+
+use super::*;
+use crate::property::Descriptor;
+use primitive_objects::NumberStatic;
+use prototypes::Prototypes;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum BuiltinFrame {
+    Array(ArrayBuiltin),
+    Collection(crate::objects::CollectionKind),
+    Math(&'static str),
+    IsFinite,
+    IsNaN,
+    ParseInt,
+    ParseFloat,
+}
+
+impl BuiltinFrame {
+    pub(super) fn length(self) -> u32 {
+        match self {
+            Self::Math("random") => 0,
+            Self::ParseInt | Self::Math("atan2" | "hypot" | "imul" | "min" | "max" | "pow") => 2,
+            _ => 1,
+        }
+    }
+
+    pub(in crate::interpreter) fn for_call(object: &ObjectRef) -> Option<Self> {
+        if let Some(HostConstructor::Builtin(frame)) = object.host_constructor() {
+            return Some(frame);
+        }
+        match object.collection_function()?.1 {
+            CollectionFunction::ArrayBuiltin(method) => Some(Self::Array(method)),
+            CollectionFunction::NumberStatic(NumberStatic::ParseInt) => Some(Self::ParseInt),
+            CollectionFunction::NumberStatic(NumberStatic::ParseFloat) => Some(Self::ParseFloat),
+            _ => None,
+        }
+    }
+}
+
+impl Realm {
+    pub(super) fn install_numeric_functions(
+        self: &Rc<Self>,
+        roots: &Prototypes,
+    ) -> Result<(), ObjError> {
+        let define = |owner, name: &str, value, mutable| {
+            self.space.define_own_property(
+                owner,
+                &name.into(),
+                &Descriptor::data(Some(value), Some(mutable), Some(false), Some(mutable)),
+            )
+        };
+        let method = |owner, name, frame| {
+            let value = self.dynamic_intrinsic(
+                roots.function_prototype,
+                name,
+                HostConstructor::Builtin(frame),
+            )?;
+            define(owner, name, value, true)
+        };
+        // Number.parseInt and Number.parseFloat are the very same functions
+        // as the global properties, even if one is subsequently overwritten.
+        for name in ["parseInt", "parseFloat"] {
+            let number = roots.number_constructor;
+            let value = self.space.get(number, &name.into(), number)?;
+            define(roots.global, name, value, true)?;
+        }
+        method(roots.global, "isNaN", BuiltinFrame::IsNaN)?;
+        method(roots.global, "isFinite", BuiltinFrame::IsFinite)?;
+        let math = self.space.new_object(Some(roots.object))?;
+        self.define_tag(math, "Math")?;
+        for name in [
+            "abs",
+            "acos",
+            "acosh",
+            "asin",
+            "asinh",
+            "atan",
+            "atan2",
+            "atanh",
+            "cbrt",
+            "ceil",
+            "clz32",
+            "cos",
+            "cosh",
+            "exp",
+            "expm1",
+            "floor",
+            "fround",
+            "f16round",
+            "hypot",
+            "imul",
+            "log",
+            "log1p",
+            "log2",
+            "log10",
+            "max",
+            "min",
+            "pow",
+            "random",
+            "round",
+            "sign",
+            "sin",
+            "sinh",
+            "sqrt",
+            "sumPrecise",
+            "tan",
+            "tanh",
+            "trunc",
+        ] {
+            method(math, name, BuiltinFrame::Math(name))?;
+        }
+        use std::f64::consts;
+        for (name, value) in [
+            ("E", consts::E),
+            ("LN2", consts::LN_2),
+            ("LN10", consts::LN_10),
+            ("LOG2E", consts::LOG2_E),
+            ("LOG10E", consts::LOG10_E),
+            ("PI", consts::PI),
+            ("SQRT1_2", consts::FRAC_1_SQRT_2),
+            ("SQRT2", consts::SQRT_2),
+        ] {
+            define(math, name, Value::number(value), false)?;
+        }
+        define(roots.global, "Math", math, true)
+    }
+}

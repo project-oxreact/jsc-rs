@@ -439,7 +439,10 @@ impl Realm {
         )?;
         let is_view = self.dynamic_intrinsic(function, "isView", HostConstructor::IsView)?;
         define(constructor, "isView", is_view, true)?;
-        install(function, "DataView", HostConstructor::DataView, data_view)?;
+        let constructor = install(function, "DataView", HostConstructor::DataView, data_view)?;
+        // JSC exposes the element size on this constructor, but not on
+        // DataView.prototype or its instances.
+        define(constructor, "BYTES_PER_ELEMENT", Value::int32(1), false)?;
         self.define_tag(buffer, "ArrayBuffer")?;
         self.define_tag(data_view, "DataView")?;
         let shared = roots.typed_iterator_prototype;

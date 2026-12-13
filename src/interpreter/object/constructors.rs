@@ -13,6 +13,7 @@ pub(crate) enum HostConstructor {
     Array,
     ArrayBuffer,
     IsView,
+    Builtin(BuiltinFrame),
     DataView,
     TypedArray(Option<crate::buffers::ElementType>),
     CreateGlobalObject,

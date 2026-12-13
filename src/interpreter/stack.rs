@@ -8,8 +8,7 @@ mod microtasks;
 use super::object::GeneratorState;
 
 use super::object::{
-    ArrayBuiltin, CallArguments, ClosureTrace, CollectionFunction, DeferredWasm, HostConstructor,
-    Realm,
+    ArrayBuiltin, BuiltinFrame, CallArguments, ClosureTrace, DeferredWasm, HostConstructor, Realm,
 };
 use super::{CallKind, Error, Exit, FieldSite, Frame, Runtime, RuntimeValue, Site, Word};
 use crate::emitter::Bytecode;
@@ -712,14 +711,8 @@ pub(crate) trait BaselineHook {
 
 /// Generate the immutable implementation on first use in a script. This
 /// keeps host methods out of the user's function table and tiering counters.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub(crate) enum VmBuiltin {
-    Array(ArrayBuiltin),
-    Collection(crate::objects::CollectionKind),
-}
-
 pub(crate) trait ScriptHost: Copy {
-    fn compile_builtin(method: VmBuiltin) -> Result<Block<Self>, Error>;
+    fn compile_builtin(method: BuiltinFrame) -> Result<Block<Self>, Error>;
 }
 
 // JavaScript recursion never recurses through Rust. Bound both the number
@@ -778,7 +771,7 @@ fn execute_script_inner<B: ScriptHost>(
     let script_function_count = functions.len();
     let mut functions: Vec<_> = functions.iter().map(Code::Script).collect();
     let mut dynamic = dynamic::Dynamic::new();
-    let mut builtins = HashMap::new();
+    let mut builtin_frames = HashMap::new();
     #[cfg(feature = "baseline-jit")]
     let entry = {
         let mut entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
@@ -1270,28 +1263,24 @@ fn execute_script_inner<B: ScriptHost>(
                 let object = function.as_ref().and_then(|value| value.object().ok());
                 let host_constructor = object.and_then(|o| o.host_constructor());
                 let builtin = if let Callee::Array(method) = target {
-                    Some(VmBuiltin::Array(method))
+                    Some(BuiltinFrame::Array(method))
                 } else if construct {
                     match host_constructor {
                         Some(HostConstructor::Collection(kind)) => {
-                            Some(VmBuiltin::Collection(kind))
+                            Some(BuiltinFrame::Collection(kind))
                         }
                         Some(HostConstructor::Array)
                             if receiver.object().is_ok_and(|o| o.is_proxy()) =>
                         {
-                            Some(VmBuiltin::Array(ArrayBuiltin::Construct))
+                            Some(BuiltinFrame::Array(ArrayBuiltin::Construct))
                         }
                         _ => None,
                     }
-                } else if let Some((_, CollectionFunction::ArrayBuiltin(method))) =
-                    object.and_then(|o| o.collection_function())
-                {
-                    Some(VmBuiltin::Array(method))
                 } else {
-                    None
+                    object.and_then(BuiltinFrame::for_call)
                 };
                 if let Some(method) = builtin {
-                    let code = match builtins.entry(method) {
+                    let code = match builtin_frames.entry(method) {
                         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                         std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
                             Code::Eval(Rc::new((B::compile_builtin(method)?, Rc::from([])))),
@@ -1473,6 +1462,7 @@ fn execute_script_inner<B: ScriptHost>(
                                 Ok(Word::UNDEFINED.into())
                             }
                             HostConstructor::CreateGlobalObject
+                            | HostConstructor::Builtin(_)
                             | HostConstructor::IsView
                             | HostConstructor::ObjectMethod(_)
                             | HostConstructor::Eval

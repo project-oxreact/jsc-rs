@@ -1811,6 +1811,11 @@ impl Compiler<'_> {
             // resolve and run through that property instead of a compiler
             // intrinsic.
             ExprKind::Identifier(name) if self.dynamic_name(name) => false,
+            ExprKind::Identifier(name)
+                if self.shell && name == "Math" && self.argument_references.dynamic =>
+            {
+                false
+            }
             ExprKind::Identifier(name) if self.shell && name == "Object" => {
                 Self::spelled_key(p, property)
                     .is_some_and(|key| interpreter::ObjectMethod::from_name(&key).is_none())

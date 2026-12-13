@@ -117,6 +117,7 @@ mod from_entries;
 mod generator;
 mod group_by;
 mod hot_blocks;
+mod intrinsics;
 pub use hot_blocks::{BaselineCandidate, LoopLivenessError};
 mod json_builtins;
 mod map_upsert;
@@ -1027,8 +1028,16 @@ impl<'a> Compiler<'a> {
             "Infinity" => self.constant(Word::from_number_purified(f64::INFINITY)),
             _ if name == "Proxy"
                 || self.shell
-                    && (matches!(name, "Object" | "createGlobalObject")
-                        || builtins::is_buffer_constructor(name)) =>
+                    && (matches!(
+                        name,
+                        "Object"
+                            | "createGlobalObject"
+                            | "Math"
+                            | "parseInt"
+                            | "parseFloat"
+                            | "isNaN"
+                            | "isFinite"
+                    ) || builtins::is_buffer_constructor(name)) =>
             {
                 let global = self.global_object()?;
                 let key = self.constant(RuntimeValue::text(name))?;
