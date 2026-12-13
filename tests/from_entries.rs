@@ -199,7 +199,7 @@ fn from_entries_matches_native() {
 
 #[test]
 #[ignore = "needs WEBKIT_SOURCE, NATIVE_JSC and WEBKIT_RELEASE"]
-fn pinned_object_from_entries_script_stops_at_custom_iterator_syntax() {
+fn pinned_object_from_entries_script_stops_at_constructor_reflection() {
     let root = PathBuf::from(
         std::env::var_os("WEBKIT_SOURCE")
             .expect("WEBKIT_SOURCE must name the pinned WebKit checkout"),
@@ -214,8 +214,8 @@ fn pinned_object_from_entries_script_stops_at_custom_iterator_syntax() {
         "object-from-entries.js unexpectedly ran"
     );
     assert!(
-        String::from_utf8_lossy(&actual.stderr).contains("generator methods are unsupported"),
-        "object-from-entries.js should stop at its custom iterator syntax: {:?}",
+        String::from_utf8_lossy(&actual.stderr).contains("Invalid or unsupported binding Object"),
+        "object-from-entries.js should stop at Object constructor reflection: {:?}",
         String::from_utf8_lossy(&actual.stderr)
     );
 }

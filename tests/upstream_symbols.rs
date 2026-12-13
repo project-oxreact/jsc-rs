@@ -242,7 +242,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // Generator methods.
     (
         "megamorphic-ic-symbol.js",
-        Fails("generator methods are unsupported"),
+        Fails("Unsupported generator execution"),
     ),
     // `instanceof`.
     (
