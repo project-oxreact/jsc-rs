@@ -64,6 +64,7 @@ use crate::values::ValueBits;
 
 pub mod aarch64;
 mod add;
+pub mod capacity;
 #[cfg(feature = "baseline-jit")]
 #[path = "ftl/x86.rs"]
 pub(crate) mod ftl_x86;
@@ -75,6 +76,8 @@ mod profile;
 #[cfg(feature = "baseline-jit")]
 mod runtime;
 pub mod safepoint;
+#[cfg(feature = "baseline-jit")]
+pub(crate) use runtime::{FrameLease, NativeFrame};
 #[cfg(feature = "baseline-jit")]
 mod typed_code;
 #[cfg(feature = "baseline-jit")]

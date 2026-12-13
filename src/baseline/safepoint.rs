@@ -31,9 +31,9 @@ pub enum MapError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
-    locals: usize,
-    arguments: usize,
-    saved: usize,
+    locals: u16,
+    arguments: u16,
+    saved: u16,
 }
 
 impl Layout {
@@ -43,38 +43,79 @@ impl Layout {
         {
             return Err(MapError::Limit);
         }
+        const {
+            assert!(MAX_FRAME_SLOTS <= u16::MAX as usize);
+        }
         Ok(Self {
-            locals,
-            arguments,
-            saved,
+            locals: locals as u16,
+            arguments: arguments as u16,
+            saved: saved as u16,
         })
     }
 
     fn len(self) -> usize {
-        self.locals + self.arguments + self.saved
+        usize::from(self.locals) + usize::from(self.arguments) + usize::from(self.saved)
     }
 
     fn index(self, slot: Slot) -> Result<usize, MapError> {
         match slot {
-            Slot::Local(i) if i < self.locals => Ok(i),
-            Slot::Argument(i) if i < self.arguments => Ok(self.locals + i),
-            Slot::Saved(i) if i < self.saved => Ok(self.locals + self.arguments + i),
+            Slot::Local(i) if i < usize::from(self.locals) => Ok(i),
+            Slot::Argument(i) if i < usize::from(self.arguments) => {
+                Ok(usize::from(self.locals) + i)
+            }
+            Slot::Saved(i) if i < usize::from(self.saved) => {
+                Ok(usize::from(self.locals) + usize::from(self.arguments) + i)
+            }
             _ => Err(MapError::InvalidSlot(slot)),
         }
     }
 
     fn check(self, locals: usize, arguments: usize, saved: usize) -> Result<(), MapError> {
-        if (locals, arguments, saved) != (self.locals, self.arguments, self.saved) {
+        if (locals, arguments, saved)
+            != (
+                usize::from(self.locals),
+                usize::from(self.arguments),
+                usize::from(self.saved),
+            )
+        {
             return Err(MapError::WrongShape);
         }
         Ok(())
     }
 }
 
+// Common frames need one word. Keep it inline even in temporary
+// dataflow states. Wide frames use the same checked bit numbering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Bits {
+    Inline(u64),
+    Wide(Box<[u64]>),
+}
+
+impl std::ops::Deref for Bits {
+    type Target = [u64];
+
+    fn deref(&self) -> &[u64] {
+        match self {
+            Self::Inline(word) => std::slice::from_ref(word),
+            Self::Wide(words) => words,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Bits {
+    fn deref_mut(&mut self) -> &mut [u64] {
+        match self {
+            Self::Inline(word) => std::slice::from_mut(word),
+            Self::Wide(words) => words,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RootMap {
     layout: Layout,
-    bits: Box<[u64]>,
+    bits: Bits,
 }
 
 impl RootMap {
@@ -84,7 +125,11 @@ impl RootMap {
         }
         let mut map = Self {
             layout,
-            bits: vec![0; layout.len().div_ceil(64)].into_boxed_slice(),
+            bits: if layout.len() <= 64 {
+                Bits::Inline(0)
+            } else {
+                Bits::Wide(vec![0; layout.len().div_ceil(64)].into_boxed_slice())
+            },
         };
         for &slot in slots {
             map.insert(slot)?;
@@ -94,12 +139,14 @@ impl RootMap {
 
     #[cfg(feature = "baseline-jit")]
     pub(crate) fn fits(&self, locals: usize, arguments: usize) -> bool {
-        self.layout.locals == locals && self.layout.arguments <= arguments && self.layout.saved == 0
+        usize::from(self.layout.locals) == locals
+            && usize::from(self.layout.arguments) <= arguments
+            && usize::from(self.layout.saved) == 0
     }
 
     #[cfg(feature = "baseline-jit")]
-    pub(crate) const fn argument_slots(&self) -> usize {
-        self.layout.arguments
+    pub(crate) fn argument_slots(&self) -> usize {
+        usize::from(self.layout.arguments)
     }
 
     fn insert(&mut self, slot: Slot) -> Result<(), MapError> {
@@ -126,14 +173,19 @@ impl RootMap {
     ) -> Result<(), MapError> {
         self.layout
             .check(locals.len(), arguments.len(), saved.len())?;
-        for (bank, slot) in [
-            (locals, Slot::Local as fn(usize) -> Slot),
-            (arguments, Slot::Argument),
-            (saved, Slot::Saved),
-        ] {
-            for (i, value) in bank.iter().enumerate() {
-                if self.contains(slot(i)) {
-                    visit(slot(i), value);
+        for (word_index, &word) in self.bits.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let index = word_index * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if index < locals.len() {
+                    visit(Slot::Local(index), &locals[index]);
+                } else if index < locals.len() + arguments.len() {
+                    let i = index - locals.len();
+                    visit(Slot::Argument(i), &arguments[i]);
+                } else {
+                    let i = index - locals.len() - arguments.len();
+                    visit(Slot::Saved(i), &saved[i]);
                 }
             }
         }
@@ -149,7 +201,8 @@ impl RootMap {
         arguments: &[RuntimeValue],
         saved: &[RuntimeValue],
     ) -> Result<SavedFrame, MapError> {
-        let mut values = Vec::new();
+        let mut values =
+            Vec::with_capacity(self.bits.iter().map(|w| w.count_ones() as usize).sum());
         self.visit(locals, arguments, saved, |slot, value| {
             values.push((slot, value.clone()))
         })?;

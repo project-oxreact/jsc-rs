@@ -40,10 +40,35 @@ struct Step {
 /// interior of an instruction or a machine address.
 #[derive(Debug)]
 pub struct FramePlan {
-    points: Vec<(usize, RootMap)>,
+    // The same live set may occur at multiple, non-adjacent PCs.
+    points: Box<[(u32, u16)]>,
+    maps: Box<[RootMap]>,
 }
 
 impl FramePlan {
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn allocations(&self) -> usize {
+        2 + self
+            .maps
+            .iter()
+            .filter(|m| matches!(m.bits, super::Bits::Wide(_)))
+            .count()
+    }
+
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn metadata_bytes(&self) -> usize {
+        size_of_val(&*self.points)
+            + size_of_val(&*self.maps)
+            + self
+                .maps
+                .iter()
+                .map(|m| match &m.bits {
+                    super::Bits::Inline(_) => 0,
+                    super::Bits::Wide(words) => size_of_val(&**words),
+                })
+                .sum::<usize>()
+    }
+
     /// Build for a Baseline-validated block with normal successors only.
     /// Header and receiver slots are always retained. Blocks that touch
     /// aliased arguments keep every formal. Extra actuals stay with the VM.
@@ -114,7 +139,7 @@ impl FramePlan {
                 if step.defs.len() > 1 {
                     // op_enter kills locals, never incoming arguments,
                     // even when both banks share a bitmap word.
-                    let words = layout.locals / 64;
+                    let words = usize::from(layout.locals) / 64;
                     scratch.bits[..words].fill(0);
                     scratch.bits[words] &= u64::MAX << (layout.locals % 64);
                 } else if !step.defs.is_empty() {
@@ -131,21 +156,47 @@ impl FramePlan {
                 break;
             }
         }
-        Ok(Self { points })
+        Self::freeze(points)
+    }
+
+    // Intern only after the fixpoint. Group equal bitsets using a bounded
+    // sort rather than cloning masks into a lookup table. All points in
+    // this block have exactly the same layout.
+    fn freeze(mut states: Vec<(usize, RootMap)>) -> Result<Self, PlanError> {
+        const {
+            assert!(MAX_POINTS <= u16::MAX as usize);
+        }
+        states.sort_unstable_by(|a, b| a.1.bits.cmp(&b.1.bits));
+        let mut maps = Vec::new();
+        let mut points = Vec::with_capacity(states.len());
+        for (pc, map) in states {
+            if maps.last() != Some(&map) {
+                maps.push(map);
+            }
+            points.push((
+                u32::try_from(pc).map_err(|_| PlanError::Limit)?,
+                (maps.len() - 1) as u16,
+            ));
+        }
+        points.sort_unstable_by_key(|p| p.0);
+        Ok(Self {
+            points: points.into_boxed_slice(),
+            maps: maps.into_boxed_slice(),
+        })
     }
 
     #[must_use]
     pub fn at(&self, pc: usize) -> Option<&RootMap> {
         self.points
-            .binary_search_by_key(&pc, |p| p.0)
+            .binary_search_by_key(&u32::try_from(pc).ok()?, |p| p.0)
             .ok()
-            .map(|i| &self.points[i].1)
+            .map(|i| &self.maps[usize::from(self.points[i].1)])
     }
 }
 
 impl RootMap {
     fn union(&mut self, other: &Self) {
-        for (word, &bits) in self.bits.iter_mut().zip(&other.bits) {
+        for (word, &bits) in self.bits.iter_mut().zip(other.bits.iter()) {
             *word |= bits;
         }
     }
@@ -206,7 +257,7 @@ fn decode(block: BlockView<'_>, ins: Instruction<'_>, base: &RootMap) -> Result<
             let last = unsigned(3)?
                 .checked_sub(FIRST_ARGUMENT_REGISTER as usize)
                 .ok_or(bad)?;
-            if n == 0 || last >= base.layout.locals || n > last + 1 {
+            if n == 0 || last >= usize::from(base.layout.locals) || n > last + 1 {
                 return Err(bad);
             }
             for i in last + 1 - n..=last {
@@ -291,8 +342,9 @@ mod tests {
         )
         .unwrap();
         let plan = FramePlan::build(block).unwrap();
-        for (pc, map) in &plan.points {
-            let point = reference.at(*pc).unwrap();
+        for &(pc, _) in &plan.points {
+            let map = plan.at(pc as usize).unwrap();
+            let point = reference.at(pc as usize).unwrap();
             for local in 0..count {
                 assert_eq!(
                     map.contains(Slot::Local(local as usize)),
@@ -316,8 +368,23 @@ mod tests {
         let map = plan.at(0).unwrap();
         assert!(map.contains(Slot::Argument(7)));
         assert!(map.contains(Slot::Argument(5)));
-        let last = &plan.points.last().unwrap().1;
+        let last = plan.at(plan.points.last().unwrap().0 as usize).unwrap();
         assert!(!last.contains(Slot::Argument(6)));
+    }
+
+    #[test]
+    fn immutable_sites_share_equal_narrow_and_wide_maps() {
+        for n in [4, 64, 65, 511] {
+            let layout = Layout::new(n, 0, 0).unwrap();
+            let a = RootMap::new(layout, &[Slot::Local(n - 1)]).unwrap();
+            let b = RootMap::new(layout, &[Slot::Local(0)]).unwrap();
+            let plan = FramePlan::freeze(vec![(1, a.clone()), (4, b.clone()), (7, a)]).unwrap();
+            assert_eq!(plan.maps.len(), 2);
+            assert!(std::ptr::eq(plan.at(1).unwrap(), plan.at(7).unwrap()));
+            assert_eq!(plan.at(4), Some(&b));
+            assert!(plan.at(2).is_none());
+            assert!(plan.at(usize::MAX).is_none());
+        }
     }
 
     #[test]

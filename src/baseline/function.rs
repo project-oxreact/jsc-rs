@@ -20,6 +20,7 @@ use super::platform::{
     VerifiedCode,
 };
 use super::profile::BinaryArithProfile;
+use super::runtime::{FrameScratch, Incoming};
 use super::typed_window::{NativeTypedStats, TypedPlan};
 use super::x86_64::{
     BranchSite, Condition, EncodeError, Gpr, LinkError, NUMBER_TAG, X86_64Encoder, Xmm,
@@ -27,8 +28,7 @@ use super::x86_64::{
 };
 use super::{
     DirectSlowReason, FIRST_ARGUMENT_REGISTER, FastOperandLoads, LoweringContext, LoweringError,
-    SlowPathEntry, VirtualRegister, is_valid_js_scalar, lower_op_add_instruction,
-    lower_op_sub_instruction,
+    SlowPathEntry, VirtualRegister, lower_op_add_instruction, lower_op_sub_instruction,
 };
 use crate::bytecode::{DecodeError, Instruction, Opcode, Value, instructions, validate_branches};
 use crate::compiler::{BaselineCandidate, BlockView, LoopLivenessError, Script};
@@ -764,6 +764,17 @@ impl CompiledBaselineBlock {
         budget: usize,
         scratch: &mut FrameScratch,
     ) -> Result<NativeExecution, ExecError> {
+        self.execute_incoming(entry, locals, Incoming::Direct(arguments), budget, scratch)
+    }
+
+    pub(super) fn execute_incoming(
+        &self,
+        entry: EntryKind,
+        locals: &mut [RuntimeValue],
+        arguments: Incoming<'_>,
+        budget: usize,
+        scratch: &mut FrameScratch,
+    ) -> Result<NativeExecution, ExecError> {
         // A sealed thunk cannot reenter the VM. Release all cell handles
         // before the caller processes any handoff, including a failed one.
         let mut words = std::mem::take(scratch);
@@ -777,10 +788,11 @@ impl CompiledBaselineBlock {
         &self,
         entry: EntryKind,
         locals: &mut [RuntimeValue],
-        arguments: &[RuntimeValue],
+        incoming: Incoming<'_>,
         budget: usize,
         scratch: &mut FrameScratch,
     ) -> Result<NativeExecution, ExecError> {
+        let arguments = incoming.values();
         self.verify_frame_layout(locals.len(), arguments.len())?;
         let native_entry =
             match entry {
@@ -807,14 +819,10 @@ impl CompiledBaselineBlock {
                     .ok_or(ExecError::MissingSlowResumeEntry(resume_pc))?,
             };
 
-        // Only synthetic handles enter native code. Finish growing the
-        // allocation before deriving pointers to the three disjoint regions.
-        let FrameScratch { words, non_scalars } = scratch;
-        words.reserve(locals.len() + arguments.len() + self.constants.len());
-        for value in locals.iter().chain(arguments).chain(&self.constants) {
-            words.push(marshal_value(value, non_scalars)?);
-        }
-        let (local_words, rest) = words.split_at_mut(locals.len());
+        // Finish growing the allocation before deriving any bank pointer.
+        scratch.marshal(locals, arguments, &self.constants)?;
+        let arguments = incoming.recover(locals, scratch);
+        let (local_words, rest) = scratch.words.split_at_mut(locals.len());
         let (arg_words, const_words) = rest.split_at(arguments.len());
 
         let mut ctx = NativeFrameContext {
@@ -843,15 +851,18 @@ impl CompiledBaselineBlock {
         }
         let raw_return = called.map_err(ExecError::Platform)?;
 
-        for (slot, &word) in locals.iter_mut().zip(local_words.iter()) {
-            *slot = unmarshal_value(word, non_scalars)?;
-        }
+        let returned = scratch.materialize(
+            locals,
+            arguments,
+            &self.constants,
+            (ctx.exit_kind == EXIT_KIND_RETURN).then_some(raw_return),
+        )?;
 
         let remaining_budget = usize::try_from(ctx.remaining_budget).unwrap_or(0);
         let exit_pc = usize::try_from(ctx.exit_pc).unwrap_or(usize::MAX);
         match ctx.exit_kind {
             EXIT_KIND_RETURN => {
-                let value = unmarshal_value(raw_return, non_scalars)?;
+                let value = returned.expect("materialized return");
                 Ok(NativeExecution::Return {
                     value,
                     remaining_budget,
@@ -939,76 +950,12 @@ impl CompiledBaselineBlock {
     }
 }
 
-/// Reuse storage across entries and resumptions of one Baseline session.
-/// A rare oversized frame must not raise the permanent footprint.
-#[derive(Default)]
-pub(super) struct FrameScratch {
-    words: Vec<u64>,
-    non_scalars: Vec<RuntimeValue>,
-}
-
-impl FrameScratch {
-    fn recycle(&mut self) {
-        fn clear<T>(v: &mut Vec<T>) {
-            const MAX_RETAINED_BYTES: usize = 64 * 1024;
-            if v.capacity() > MAX_RETAINED_BYTES / std::mem::size_of::<T>() {
-                *v = Vec::new();
-            } else {
-                v.clear();
-            }
-        }
-        clear(&mut self.non_scalars);
-        clear(&mut self.words);
-    }
-}
-
 fn build_argument_frame(parameters: usize, args: &[RuntimeValue]) -> Vec<RuntimeValue> {
     let first = FIRST_ARGUMENT_REGISTER as usize;
     let total = first + parameters.max(args.len());
     let mut frame = vec![RuntimeValue::Scalar(ValueBits::UNDEFINED); total];
     frame[first..first + args.len()].clone_from_slice(args);
     frame
-}
-
-fn marshal_value(
-    value: &RuntimeValue,
-    non_scalars: &mut Vec<RuntimeValue>,
-) -> Result<u64, ExecError> {
-    match value {
-        RuntimeValue::Scalar(word) => {
-            if !is_valid_js_scalar(*word) {
-                return Err(ExecError::InvalidScalarBits(word.raw()));
-            }
-            Ok(word.raw())
-        }
-        other => {
-            let handle_idx = non_scalars
-                .len()
-                .checked_add(2)
-                .ok_or(ExecError::NonScalarTableOverflow)?;
-            let bits = (handle_idx as u64)
-                .checked_shl(3)
-                .filter(|&w| (w & NOT_CELL_MASK) == 0 && w >= 16)
-                .ok_or(ExecError::NonScalarTableOverflow)?;
-            non_scalars.push(other.clone());
-            Ok(bits)
-        }
-    }
-}
-
-fn unmarshal_value(word: u64, non_scalars: &[RuntimeValue]) -> Result<RuntimeValue, ExecError> {
-    if word >= 16 && (word & NOT_CELL_MASK) == 0 && (word & 0x7) == 0 {
-        let index = ((word >> 3) as usize).wrapping_sub(2);
-        return non_scalars
-            .get(index)
-            .cloned()
-            .ok_or(ExecError::InvalidScalarBits(word));
-    }
-    let bits = ValueBits::from_raw(word);
-    if !is_valid_js_scalar(bits) {
-        return Err(ExecError::InvalidScalarBits(word));
-    }
-    Ok(RuntimeValue::Scalar(bits))
 }
 
 /// Compile a validated [`Script`]'s top-level entry block to strict-W^X x86-64 machine code.

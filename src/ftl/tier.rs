@@ -163,11 +163,15 @@ impl BaselineHook for FtlTier<'_> {
         &mut self,
         block_id: Option<usize>,
         entry: EntryKind,
-        captured: &[usize],
-        locals: &mut [RuntimeValue],
-        arguments: &mut [RuntimeValue],
+        frame: crate::baseline::NativeFrame<'_>,
         budget: usize,
     ) -> Option<Result<NativeExecution, ExecError>> {
+        let crate::baseline::NativeFrame {
+            locals,
+            arguments,
+            captured,
+            ..
+        } = frame;
         if !captured.is_empty() {
             return None;
         }

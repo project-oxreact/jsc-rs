@@ -528,6 +528,9 @@ struct Activation<'a, B> {
     osr_attempted: Vec<usize>,
     #[cfg(feature = "baseline-jit")]
     baseline_resume: Option<BaselinePendingResume>,
+    // A return PC alone cannot identify a compiled version after jettison.
+    #[cfg(feature = "baseline-jit")]
+    baseline_lease: Option<crate::baseline::FrameLease>,
     #[cfg(feature = "dfg-tier")]
     dfg_entry_attempted: bool,
     global: usize,
@@ -622,6 +625,8 @@ impl<'a, B> Activation<'a, B> {
             osr_attempted: Vec::new(),
             #[cfg(feature = "baseline-jit")]
             baseline_resume: None,
+            #[cfg(feature = "baseline-jit")]
+            baseline_lease: None,
             #[cfg(feature = "dfg-tier")]
             dfg_entry_attempted: false,
             global: 0,
@@ -1260,6 +1265,11 @@ impl<'a, B: Copy> Stack<'a, B> {
         let frame = slot.as_mut().unwrap();
         self.load_depth -= usize::from(frame.block.loaded_entry());
         frame.trap = None;
+        #[cfg(feature = "baseline-jit")]
+        {
+            frame.baseline_lease = None;
+            frame.baseline_resume = None;
+        }
         if let Some(RuntimeValue::Object(iterator)) = frame.generator.take() {
             iterator.set_generator_state(GeneratorState::Completed);
         }
@@ -1750,13 +1760,13 @@ pub(crate) struct CallSiteInfo {
 
 #[cfg(feature = "baseline-jit")]
 pub(crate) trait BaselineHook {
+    fn observe_ineligible(&mut self, _block_id: Option<usize>) {}
+
     fn try_execute(
         &mut self,
         block_id: Option<usize>,
         entry: crate::baseline::EntryKind,
-        captured: &[usize],
-        locals: &mut [RuntimeValue],
-        arguments: &mut [RuntimeValue],
+        frame: crate::baseline::NativeFrame<'_>,
         budget: usize,
     ) -> Option<Result<crate::baseline::NativeExecution, crate::baseline::ExecError>>;
 
@@ -2673,6 +2683,7 @@ fn drive_in_place<B: ScriptHost>(
                     None
                 } else {
                     // Control moved elsewhere (e.g. unwind); discard stale continuation.
+                    active.baseline_lease = None;
                     active.baseline_resume = None;
                     None
                 }
@@ -2698,9 +2709,12 @@ fn drive_in_place<B: ScriptHost>(
                 match hook.try_execute(
                     block_id,
                     entry_kind,
-                    &block.captured,
-                    locals,
-                    arguments,
+                    crate::baseline::NativeFrame {
+                        locals,
+                        arguments,
+                        captured: &block.captured,
+                        pending: &mut active.baseline_lease,
+                    },
                     stack.budget,
                 ) {
                     Some(Ok(crate::baseline::NativeExecution::Return {
@@ -2788,6 +2802,16 @@ fn drive_in_place<B: ScriptHost>(
                     None | Some(Err(_)) => None,
                 }
             } else {
+                if matches!(entry_kind, Some(crate::baseline::EntryKind::FunctionEntry))
+                    && matches!(active.block, Code::Script(_))
+                    && let Some(id) = active.block_id
+                    && let Some(hook) = baseline.as_deref_mut()
+                {
+                    hook.observe_ineligible(id);
+                }
+                if active.baseline_resume.is_none() {
+                    active.baseline_lease = None;
+                }
                 None
             };
             if let Some((block_id, pc, resume_pc, remaining_budget)) = call_handoff
@@ -2989,9 +3013,12 @@ fn drive_in_place<B: ScriptHost>(
                     match hook.try_execute(
                         block_id,
                         crate::baseline::EntryKind::OsrLoop(offset),
-                        &block.captured,
-                        locals,
-                        arguments,
+                        crate::baseline::NativeFrame {
+                            locals,
+                            arguments,
+                            captured: &block.captured,
+                            pending: &mut active.baseline_lease,
+                        },
                         stack.budget,
                     ) {
                         Some(Ok(crate::baseline::NativeExecution::Return {
@@ -4521,6 +4548,7 @@ fn unwind<B: Copy>(
             #[cfg(feature = "baseline-jit")]
             {
                 frame.baseline_resume = None;
+                frame.baseline_lease = None;
             }
             // A throw bypasses loop exits. Drop abandoned key snapshots and
             // other temporary roots before entering the catch block. The

@@ -5,8 +5,13 @@
 //! nested activation or argument conversion. We can release dead guards
 //! without a second stack of strong handles or any machine stack walk.
 
-use super::{EntryKind, NativeExecution, RuntimeValue, Script};
-use crate::baseline::safepoint::{FramePlan, Slot};
+mod bridge;
+#[cfg(test)]
+mod tests;
+pub(in crate::baseline) use bridge::FrameScratch;
+
+use super::{EntryKind, NativeExecution, RuntimeValue};
+use crate::baseline::safepoint::{FramePlan, RootMap, Slot};
 use crate::values::ValueBits;
 use std::collections::HashMap;
 
@@ -14,6 +19,21 @@ const MAX_PLANS: usize = 32;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RootStats {
+    /// Actual allocation or growth events for the native ABI vectors.
+    pub bridge_growths: usize,
+    /// Capacity of those vectors retained after the most recent entry.
+    pub scratch_bytes: usize,
+    /// Synthetic handles backed directly by caller slots.
+    pub borrowed_inputs: usize,
+    /// New owners required by non-scalar native results or moves.
+    pub output_clones: usize,
+    /// Number of materialized values inspected by root recovery alone.
+    pub scanned_slots: usize,
+    /// Number of slots a full pass over the same mapped banks would inspect.
+    pub mapped_slots: usize,
+    /// Live storage and backing allocations for published location maps.
+    pub plan_bytes: usize,
+    pub plan_allocations: usize,
     pub invalidated_blocks: usize,
     pub revoked_entries: usize,
     pub uncached_sites: usize,
@@ -31,115 +51,192 @@ type Id = Option<usize>;
 
 #[derive(Default)]
 pub(super) struct Maps {
-    plans: HashMap<Id, Option<FramePlan>>,
+    plans: HashMap<Id, FramePlan>,
     pub(super) stats: RootStats,
 }
 
-pub(super) struct Frame<'a> {
-    pub(super) locals: &'a mut [RuntimeValue],
-    pub(super) arguments: &'a mut [RuntimeValue],
-    pub(super) captured: &'a [usize],
+pub(crate) struct Frame<'a> {
+    pub(crate) pending: &'a mut Option<super::FrameLease>,
+    pub(crate) locals: &'a mut [RuntimeValue],
+    pub(crate) arguments: &'a mut [RuntimeValue],
+    pub(crate) captured: &'a [usize],
 }
 
 impl Maps {
-    pub(super) fn enter(
-        &mut self,
-        script: &Script,
+    pub(super) fn prepare(&self, block: crate::compiler::BlockView<'_>) -> Option<FramePlan> {
+        (self.plans.len() < MAX_PLANS)
+            .then(|| FramePlan::build(block).ok())
+            .flatten()
+    }
+
+    pub(super) fn install(&mut self, id: Id, plan: Option<FramePlan>) {
+        self.forget(id);
+        if let Some(plan) = plan {
+            self.stats.plan_bytes += plan.metadata_bytes();
+            self.stats.plan_allocations += plan.allocations();
+            self.plans.insert(id, plan);
+        }
+    }
+
+    pub(super) fn forget(&mut self, id: Id) {
+        if let Some(old) = self.plans.remove(&id) {
+            self.stats.plan_bytes -= old.metadata_bytes();
+            self.stats.plan_allocations -= old.allocations();
+        }
+    }
+
+    pub(super) fn enter<'a>(
+        &'a mut self,
         id: Id,
         entry: EntryKind,
-        frame: &mut Frame<'_>,
-    ) {
-        if self.plans.len() < MAX_PLANS {
-            self.plans.entry(id).or_insert_with(|| {
-                let block = match id {
-                    Some(i) => script.function_block(i)?,
-                    None => script.entry_block(),
-                };
-                FramePlan::build(block).ok()
-            });
-        }
-        match entry {
-            EntryKind::FunctionEntry => (), // op_enter initializes every local
-            EntryKind::OsrLoop(pc) => {
-                if self.recover(id, pc, frame) {
-                    self.stats.mapped_osr += 1;
-                }
-            }
+        locals: usize,
+        args: &'a mut [RuntimeValue],
+        captured: &'a [usize],
+    ) -> Incoming<'a> {
+        let (pc, counter) = match entry {
+            EntryKind::FunctionEntry => return Incoming::Direct(args),
+            EntryKind::OsrLoop(pc) => (pc, &mut self.stats.mapped_osr),
             EntryKind::CallResume(pc)
             | EntryKind::ScopeResume(pc)
             | EntryKind::SlowResume(pc)
-            | EntryKind::PropertyResume(pc) => {
-                if self.recover(id, pc, frame) {
-                    self.stats.mapped_resumes += 1;
-                }
-            }
-        }
-    }
-
-    pub(super) fn exit(&mut self, id: Id, exit: &NativeExecution, frame: &mut Frame<'_>) {
-        match *exit {
-            NativeExecution::CallHandoff { pc, .. }
-            | NativeExecution::PropertyHandoff { pc, .. }
-            | NativeExecution::ScopeHandoff { pc, .. } => {
-                if self.recover(id, pc, frame) {
-                    self.stats.mapped_handoffs += 1;
-                }
-            }
-            NativeExecution::SlowExit { pc, .. } => {
-                if self.recover(id, pc, frame) {
-                    self.stats.mapped_guard_exits += 1;
-                }
-            }
-            // A materialized return already owns its result. A budget
-            // failure unwinds directly. Neither resumes the current frame.
-            NativeExecution::Return { .. } | NativeExecution::BudgetExceeded { .. } => (),
-        }
-    }
-
-    fn recover(&mut self, id: Id, pc: usize, frame: &mut Frame<'_>) -> bool {
+            | EntryKind::PropertyResume(pc) => (pc, &mut self.stats.mapped_resumes),
+        };
         let Some(map) = self
             .plans
             .get(&id)
-            .and_then(Option::as_ref)
             .and_then(|plan| plan.at(pc))
-            .filter(|map| map.fits(frame.locals.len(), frame.arguments.len()))
+            .filter(|m| m.fits(locals, args.len()))
         else {
             self.stats.conservative_frames += 1;
-            return false;
+            return Incoming::Direct(args);
         };
-        // Preserve VM-visible lexical cells independently of normal CFG
-        // use. Extra actuals and aliased arguments stay with the VM.
-        for (i, value) in frame.locals.iter_mut().enumerate() {
-            if !matches!(value, RuntimeValue::Object(_) | RuntimeValue::Symbol(_)) {
-                continue;
-            }
-            if map.contains(Slot::Local(i)) || frame.captured.binary_search(&i).is_ok() {
-                self.stats.live_cell_slots += 1;
-            } else {
-                *value = RuntimeValue::Scalar(ValueBits::UNDEFINED);
-                self.stats.cleared_cell_slots += 1;
+        *counter += 1;
+        Incoming::Mapped {
+            args,
+            captured,
+            map,
+            stats: &mut self.stats,
+        }
+    }
+
+    pub(super) fn exit(
+        &mut self,
+        id: Id,
+        exit: &NativeExecution,
+        frame: &mut Frame<'_>,
+        scratch: &FrameScratch,
+    ) {
+        let (pc, counter) = match *exit {
+            NativeExecution::CallHandoff { pc, .. }
+            | NativeExecution::PropertyHandoff { pc, .. }
+            | NativeExecution::ScopeHandoff { pc, .. } => (pc, &mut self.stats.mapped_handoffs),
+            NativeExecution::SlowExit { pc, .. } => (pc, &mut self.stats.mapped_guard_exits),
+            NativeExecution::Return { .. } | NativeExecution::BudgetExceeded { .. } => return,
+        };
+        let Some(map) = self
+            .plans
+            .get(&id)
+            .and_then(|plan| plan.at(pc))
+            .filter(|m| m.fits(frame.locals.len(), frame.arguments.len()))
+        else {
+            self.stats.conservative_frames += 1;
+            return;
+        };
+        *counter += 1;
+        recover(
+            map,
+            frame.locals,
+            frame.arguments,
+            frame.captured,
+            &scratch.cells,
+            None,
+            &mut self.stats,
+        );
+    }
+}
+
+/// Direct ABI clients and unplanned frames keep the complete frame. A VM
+/// resume can prune only after validating all words, before native entry.
+pub(in crate::baseline) enum Incoming<'a> {
+    Direct(&'a [RuntimeValue]),
+    Mapped {
+        args: &'a mut [RuntimeValue],
+        captured: &'a [usize],
+        map: &'a RootMap,
+        stats: &'a mut RootStats,
+    },
+}
+
+impl<'a> Incoming<'a> {
+    pub(in crate::baseline) fn values(&self) -> &[RuntimeValue] {
+        match self {
+            Self::Direct(args) => args,
+            Self::Mapped { args, .. } => args,
+        }
+    }
+
+    pub(in crate::baseline) fn recover(
+        self,
+        locals: &mut [RuntimeValue],
+        scratch: &mut FrameScratch,
+    ) -> &'a [RuntimeValue] {
+        match self {
+            Self::Direct(args) => args,
+            Self::Mapped {
+                args,
+                captured,
+                map,
+                stats,
+            } => {
+                recover(
+                    map,
+                    locals,
+                    args,
+                    captured,
+                    &scratch.cells,
+                    Some(&mut scratch.words),
+                    stats,
+                );
+                args
             }
         }
-        for (i, value) in frame.arguments[..map.argument_slots()]
-            .iter_mut()
-            .enumerate()
-        {
-            if !matches!(value, RuntimeValue::Object(_) | RuntimeValue::Symbol(_)) {
-                continue;
-            }
-            if map.contains(Slot::Argument(i))
-                || frame
-                    .captured
-                    .binary_search(&(frame.locals.len() + i))
-                    .is_ok()
-            {
-                self.stats.live_cell_slots += 1;
-            } else {
-                *value = RuntimeValue::Scalar(ValueBits::UNDEFINED);
-                self.stats.cleared_cell_slots += 1;
-                self.stats.cleared_argument_cells += 1;
-            }
+    }
+}
+
+fn recover(
+    map: &RootMap,
+    locals: &mut [RuntimeValue],
+    args: &mut [RuntimeValue],
+    captured: &[usize],
+    cells: &bridge::Cells,
+    mut words: Option<&mut [u64]>,
+    stats: &mut RootStats,
+) {
+    let n = locals.len();
+    stats.mapped_slots += n + map.argument_slots();
+    for i in cells.indices() {
+        let (slot, value) = if i < n {
+            (Slot::Local(i), &mut locals[i])
+        } else if i - n < map.argument_slots() {
+            (Slot::Argument(i - n), &mut args[i - n])
+        } else {
+            continue;
+        };
+        stats.scanned_slots += 1;
+        // A formal cleared on entry can still be in the exit set. No
+        // mutation occurs during the thunk other than writes to locals.
+        if !matches!(value, RuntimeValue::Object(_) | RuntimeValue::Symbol(_)) {
+            continue;
         }
-        true
+        if map.contains(slot) || captured.binary_search(&i).is_ok() {
+            stats.live_cell_slots += 1;
+        } else {
+            *value = RuntimeValue::Scalar(ValueBits::UNDEFINED);
+            if let Some(bank) = words.as_deref_mut() {
+                bank[i] = ValueBits::UNDEFINED.raw();
+            }
+            stats.cleared_cell_slots += 1;
+            stats.cleared_argument_cells += usize::from(i >= n);
+        }
     }
 }

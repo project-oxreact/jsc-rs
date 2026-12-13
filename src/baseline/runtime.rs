@@ -10,7 +10,12 @@
 //! function entry (`pc == 0`) or hot-loop OSR (`op_loop_hint`), and fall back
 //! to the interpreter when compilation is refused or a guard fails.
 
+mod capacity;
 mod gc;
+pub(crate) use gc::Frame as NativeFrame;
+pub(super) use gc::{FrameScratch, Incoming};
+type Body = Result<CompiledBaselineBlock, CompileError>;
+pub(crate) type FrameLease = super::capacity::Lease<Body>;
 use super::VirtualRegister;
 use super::function::PropertySite;
 use super::function::{
@@ -192,7 +197,6 @@ const AUTO_JETTISON_SCOPE_INVALIDATIONS: usize = 32;
 
 enum BlockSlot {
     Compiled {
-        block: Box<CompiledBaselineBlock>,
         recompilations: usize,
         slow_exits_since_compile: usize,
         call_invalidations_since_compile: usize,
@@ -200,7 +204,7 @@ enum BlockSlot {
         array_invalidations_since_compile: usize,
         scope_invalidations_since_compile: usize,
     },
-    Refused(CompileError),
+    Refused,
     Jettisoned {
         #[allow(dead_code)]
         reason: JettisonReason,
@@ -251,6 +255,8 @@ struct CallLinkEntry {
 pub struct BaselineTier<'a> {
     script: &'a Script,
     cache: HashMap<Option<usize>, BlockSlot>,
+    resident: super::capacity::Cache<Option<usize>, Body>,
+    attempts_left: usize,
     block_counters: BTreeMap<Option<usize>, BlockTransitionCounters>,
     call_links: HashMap<(Option<usize>, usize), CallLinkEntry>,
     call_feedback: BTreeMap<(Option<usize>, usize), CallSiteFeedback>,
@@ -260,7 +266,7 @@ pub struct BaselineTier<'a> {
     small_index_keys: Vec<Option<Arc<[u16]>>>,
     stats: BaselineStats,
     typed_sites: HashMap<(Option<usize>, usize), TypedSiteCache>,
-    scratch: super::function::FrameScratch,
+    scratch: FrameScratch,
     session: Rc<TierSession>,
     roots: gc::Maps,
     weak: super::weak::CodeRoots,
@@ -270,12 +276,21 @@ impl<'a> BaselineTier<'a> {
     /// Create a new opt-in Baseline session for `script` with an empty code cache.
     #[must_use]
     pub fn new(script: &'a Script) -> Self {
+        Self::with_limits(script, Default::default())
+    }
+
+    /// Limits cover all published versions, including jettisoned frames
+    /// still in use. On pressure the interpreter remains the fallback.
+    #[must_use]
+    pub fn with_limits(script: &'a Script, limits: super::capacity::Limits) -> Self {
         let session = Rc::new(TierSession::new());
         session.set_script_functions(script.function_count());
         Self {
             script,
             session,
             cache: HashMap::new(),
+            resident: super::capacity::Cache::new(limits),
+            attempts_left: 0,
             block_counters: BTreeMap::new(),
             call_links: HashMap::new(),
             call_feedback: BTreeMap::new(),
@@ -328,14 +343,20 @@ impl<'a> BaselineTier<'a> {
 
     /// Inspect [`Script::baseline_candidates`] and compile any hot candidate block
     /// not yet cached, returning the number of newly compiled native blocks.
+    /// A batch considers at most MAX_ENTRIES hot blocks in script order.
     pub fn compile_hot_candidates(&mut self) -> usize {
+        self.retire_revoked();
         let mut newly_compiled = 0usize;
-        for candidate in self.script.baseline_candidates() {
+        for candidate in self
+            .script
+            .baseline_candidates()
+            .take(super::capacity::MAX_ENTRIES)
+        {
             let id = candidate.function_index();
             if self.cache.contains_key(&id) {
                 continue;
             }
-            if self.install_candidate(candidate).is_ok() {
+            if matches!(self.admit(candidate, None), Some(Ok(()))) {
                 newly_compiled += 1;
             }
         }
@@ -343,14 +364,15 @@ impl<'a> BaselineTier<'a> {
     }
 
     /// Request compilation without waiting for warm-up. Invalid function
-    /// indices and permanently retired blocks cannot be requested.
+    /// indices, permanently retired blocks and capacity misses return None.
     pub fn compile_requested(
         &mut self,
         function_index: Option<usize>,
     ) -> Option<Result<(), CompileError>> {
+        self.retire_revoked();
         match self.cache.get(&function_index) {
             Some(BlockSlot::Compiled { .. }) => Some(Ok(())),
-            Some(BlockSlot::Refused(error)) => Some(Err(error.clone())),
+            Some(BlockSlot::Refused) => Some(Err(self.refusal(function_index)?.clone())),
             Some(BlockSlot::Retired { .. }) => None,
             Some(BlockSlot::Jettisoned { .. }) => match self.recompile_block(function_index) {
                 Ok(false) => None,
@@ -358,45 +380,12 @@ impl<'a> BaselineTier<'a> {
             },
             None => {
                 let candidate = self.script.baseline_candidate_for(function_index)?;
-                Some(self.install_candidate(candidate))
+                self.admit(candidate, None)
             }
         }
     }
 
-    fn install_candidate(
-        &mut self,
-        candidate: crate::compiler::BaselineCandidate<'_>,
-    ) -> Result<(), CompileError> {
-        let id = candidate.function_index();
-        match self.compile_profiled(candidate) {
-            Ok(compiled) => {
-                self.stats.compiled_blocks += 1;
-                let counters = self.counters_mut(id);
-                counters.generation = counters.generation.saturating_add(1);
-                counters.compilations += 1;
-                self.cache.insert(
-                    id,
-                    BlockSlot::Compiled {
-                        block: Box::new(compiled),
-                        recompilations: 0,
-                        slow_exits_since_compile: 0,
-                        call_invalidations_since_compile: 0,
-                        property_invalidations_since_compile: 0,
-                        array_invalidations_since_compile: 0,
-                        scope_invalidations_since_compile: 0,
-                    },
-                );
-                Ok(())
-            }
-            Err(err) => {
-                self.stats.refused_blocks += 1;
-                self.cache.insert(id, BlockSlot::Refused(err.clone()));
-                Err(err)
-            }
-        }
-    }
-
-    /// Explicitly invalidate and jettison a compiled block, unmapping its native code,
+    /// Explicitly invalidate a block, deferring unmapping until the last lease drops,
     /// clearing its per-site inline/array/scope caches, and returning it to the interpreter.
     ///
     /// Returns `true` if a live compiled block was jettisoned.
@@ -428,8 +417,19 @@ impl<'a> BaselineTier<'a> {
                 recompilations,
             }
         };
-        // Replacing the slot drops the old `CompiledBaselineBlock` and unmaps its W^X buffer.
         self.cache.insert(function_index, next_slot);
+        self.resident.remove(&function_index);
+        self.forget_sites(function_index);
+        self.stats.jettisons += 1;
+        let counters = self.counters_mut(function_index);
+        counters.jettisons += 1;
+        counters.last_jettison = Some(reason);
+        true
+    }
+
+    fn forget_sites(&mut self, function_index: Option<usize>) {
+        self.weak.forget(function_index);
+        self.roots.forget(function_index);
         self.property_caches
             .retain(|(id, _), _| *id != function_index);
         self.typed_sites.retain(|(id, _), _| *id != function_index);
@@ -473,11 +473,6 @@ impl<'a> BaselineTier<'a> {
                 }
             }
         }
-        self.stats.jettisons += 1;
-        let counters = self.counters_mut(function_index);
-        counters.jettisons += 1;
-        counters.last_jettison = Some(reason);
-        true
     }
 
     /// Recompile a previously jettisoned hot candidate block from current [`Script`] profiles.
@@ -490,41 +485,12 @@ impl<'a> BaselineTier<'a> {
             return Ok(false);
         };
         let next_recomp = recompilations + 1;
-        let Some(candidate) = self
-            .script
-            .baseline_candidates()
-            .find(|c| c.function_index() == function_index)
-        else {
+        let Some(candidate) = self.script.hot_baseline_candidate(function_index) else {
             return Ok(false);
         };
-        match self.compile_profiled(candidate) {
-            Ok(compiled) => {
-                self.stats.recompilations += 1;
-                let counters = self.counters_mut(function_index);
-                counters.generation = counters.generation.saturating_add(1);
-                counters.compilations += 1;
-                counters.recompilations += 1;
-                self.cache.insert(
-                    function_index,
-                    BlockSlot::Compiled {
-                        block: Box::new(compiled),
-                        recompilations: next_recomp,
-                        slow_exits_since_compile: 0,
-                        call_invalidations_since_compile: 0,
-                        property_invalidations_since_compile: 0,
-                        array_invalidations_since_compile: 0,
-                        scope_invalidations_since_compile: 0,
-                    },
-                );
-                Ok(true)
-            }
-            Err(err) => {
-                self.stats.refused_blocks += 1;
-                self.cache
-                    .insert(function_index, BlockSlot::Refused(err.clone()));
-                Err(err)
-            }
-        }
+        self.admit(candidate, Some(next_recomp))
+            .transpose()
+            .map(|result| result.is_some())
     }
 
     /// Whether `function_index` is currently jettisoned and awaiting cooldown or recompilation.
@@ -548,19 +514,13 @@ impl<'a> BaselineTier<'a> {
     /// Look up the compiled native block for `function_index` (`None` = script entry).
     #[must_use]
     pub fn compiled_block(&self, function_index: Option<usize>) -> Option<&CompiledBaselineBlock> {
-        match self.cache.get(&function_index) {
-            Some(BlockSlot::Compiled { block, .. }) => Some(block.as_ref()),
-            _ => None,
-        }
+        self.resident.get(&function_index)?.as_ref().ok()
     }
 
     /// Look up why `function_index` was refused compilation, if it was attempted and refused.
     #[must_use]
     pub fn refusal(&self, function_index: Option<usize>) -> Option<&CompileError> {
-        match self.cache.get(&function_index) {
-            Some(BlockSlot::Refused(err)) => Some(err),
-            _ => None,
-        }
+        self.resident.get(&function_index)?.as_ref().err()
     }
 
     /// Per-block transition, cache, invalidation, and recompilation counters for `function_index`.
@@ -652,18 +612,25 @@ impl<'a> BaselineTier<'a> {
         self.call_links.clear();
         self.typed_sites.clear();
         self.weak = Default::default();
+        self.retire_revoked();
+        self.attempts_left = self
+            .resident
+            .limits()
+            .entries
+            .saturating_mul(2)
+            .clamp(32, super::capacity::MAX_ENTRIES);
         let result = self.script.run_with_baseline(budget, print, self);
-        // Revocation is immediate. Keep the backing executable mapped
-        // until no old native continuation can still be requested.
-        self.weak.finish(|id| {
-            self.cache.remove(&id);
-            self.roots.stats.invalidated_blocks += 1;
-        });
+        self.weak = Default::default();
+        self.retire_revoked();
         result
     }
 }
 
 impl BaselineHook for BaselineTier<'_> {
+    fn observe_ineligible(&mut self, id: Option<usize>) {
+        self.record_static_refusal(id);
+    }
+
     fn tier_session(&self) -> Option<Rc<TierSession>> {
         Some(self.session())
     }
@@ -672,21 +639,17 @@ impl BaselineHook for BaselineTier<'_> {
         &mut self,
         block_id: Option<usize>,
         entry: EntryKind,
-        captured: &[usize],
-        locals: &mut [RuntimeValue],
-        arguments: &mut [RuntimeValue],
+        mut frame: NativeFrame<'_>,
         budget: usize,
     ) -> Option<Result<NativeExecution, ExecError>> {
-        if self.weak.revoked(block_id) {
+        let prior = frame.pending.take();
+        if self.resident.contains_key(&block_id) && self.resident.get(&block_id).is_none() {
             self.roots.stats.revoked_entries += 1;
             return None;
         }
-        if !self.cache.contains_key(&block_id) {
-            if self.session.is_requested(block_id) {
-                let _ = self.compile_requested(block_id);
-            } else {
-                self.compile_hot_candidates();
-            }
+        let fresh = matches!(entry, EntryKind::FunctionEntry | EntryKind::OsrLoop(_));
+        if fresh {
+            self.ensure(block_id);
         }
         // Handle jettison cooldown & automatic recompilation on fresh entry/OSR;
         // continuation resumes on a jettisoned/retired block fall back cleanly to the interpreter.
@@ -699,6 +662,12 @@ impl BaselineHook for BaselineTier<'_> {
                     *cooldown_remaining -= 1;
                     return None;
                 }
+                // A pinned retired caller can temporarily prevent admission.
+                // Charge retries to the same bounded work as cold misses.
+                if self.attempts_left == 0 {
+                    return None;
+                }
+                self.attempts_left -= 1;
                 if !matches!(self.recompile_block(block_id), Ok(true)) {
                     return None;
                 }
@@ -706,12 +675,13 @@ impl BaselineHook for BaselineTier<'_> {
                 return None;
             }
         }
-        let BlockSlot::Compiled {
-            block: compiled, ..
-        } = self.cache.get(&block_id)?
-        else {
-            return None;
+        let lease = if fresh {
+            self.compiled_block(block_id)?;
+            self.resident.pin(&block_id)?
+        } else {
+            prior.filter(|pin| self.resident.accepts(&block_id, pin))?
         };
+        let compiled = lease.enter()?.as_ref().ok()?;
         match entry {
             EntryKind::FunctionEntry => {}
             EntryKind::OsrLoop(offset) => {
@@ -740,22 +710,22 @@ impl BaselineHook for BaselineTier<'_> {
                 }
             }
         }
-        let mut frame = gc::Frame {
-            locals,
-            arguments,
-            captured,
-        };
-        self.roots.enter(self.script, block_id, entry, &mut frame);
-        let result = compiled.execute_with_scratch(
+        let incoming = self.roots.enter(
+            block_id,
             entry,
-            frame.locals,
+            frame.locals.len(),
             frame.arguments,
-            budget,
-            &mut self.scratch,
+            frame.captured,
         );
+        let result =
+            compiled.execute_incoming(entry, frame.locals, incoming, budget, &mut self.scratch);
+        self.roots.stats.bridge_growths = self.scratch.growths;
+        self.roots.stats.borrowed_inputs = self.scratch.borrowed_inputs;
+        self.roots.stats.output_clones = self.scratch.output_clones;
+        self.roots.stats.scratch_bytes = self.scratch.retained();
         self.stats.typed_native.absorb(compiled.take_typed_stats());
         if let Ok(exit) = &result {
-            self.roots.exit(block_id, exit, &mut frame);
+            self.roots.exit(block_id, exit, &mut frame, &self.scratch);
         }
         match entry {
             EntryKind::FunctionEntry => {
@@ -835,6 +805,20 @@ impl BaselineHook for BaselineTier<'_> {
                 self.counters_mut(block_id).budget_exits += 1;
             }
             Err(_) => {}
+        }
+        let suspend = match &result {
+            Ok(
+                NativeExecution::CallHandoff { .. }
+                | NativeExecution::PropertyHandoff { .. }
+                | NativeExecution::ScopeHandoff { .. },
+            ) => true,
+            Ok(NativeExecution::SlowExit { pc, .. }) => {
+                self.slow_resume_offset(block_id, *pc).is_some()
+            }
+            _ => false,
+        };
+        if suspend {
+            *frame.pending = Some(lease);
         }
         Some(result)
     }
@@ -1407,7 +1391,10 @@ impl BaselineHook for BaselineTier<'_> {
             }
         };
 
-        let Some(roots) = self.weak.watch(block_id, &realm.baseline_roots) else {
+        let Some(watch) = self.resident.watchpoint(&block_id) else {
+            return Ok(false);
+        };
+        let Some(roots) = self.weak.watch(block_id, &realm.baseline_roots, watch) else {
             self.roots.stats.uncached_sites += 1;
             return Ok(false);
         };

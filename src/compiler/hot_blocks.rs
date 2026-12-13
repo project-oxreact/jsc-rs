@@ -36,6 +36,20 @@ pub enum LoopLivenessError {
 }
 
 impl Script {
+    /// Indexed counterpart for an executing block. A cache miss must not
+    /// rescan unrelated functions. Keep the same hotness check as enumeration.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn hot_baseline_candidate(
+        &self,
+        id: Option<usize>,
+    ) -> Option<BaselineCandidate<'_>> {
+        let block = match id {
+            None => &self.main,
+            Some(i) => self.functions.get(i)?,
+        };
+        BaselineCandidate::new(id, block)
+    }
+
     /// Visit hot blocks in script order, followed by nested function index order.
     /// Cold blocks incur no bytecode analysis or lowering.
     pub fn baseline_candidates(&self) -> impl Iterator<Item = BaselineCandidate<'_>> {
