@@ -28,6 +28,8 @@
 //! A shared object space backs property operations
 //! across calls. The activation stack handles returns and thrown values.
 
+mod arithmetic_profile;
+pub use arithmetic_profile::BinaryArithProfile;
 pub(crate) mod bigint;
 mod date;
 mod object;
@@ -354,11 +356,12 @@ fn bigint_thrown(realm: &Rc<object::Realm>, offset: usize, error: Error) -> Resu
     })
 }
 
-/// Source text and instruction metadata for exception messages.
+/// Source text and per-block metadata for diagnostics and profiling.
 #[derive(Clone, Copy)]
 struct SourceText<'a> {
     text: &'a [u16],
     spread_sites: &'a [usize],
+    arithmetic_profiles: &'a [BinaryArithProfile],
     expression_spans: Option<&'a std::collections::HashMap<usize, (usize, usize)>>,
 }
 
@@ -377,6 +380,7 @@ impl Frame<'_> {
                 text: &[],
                 expression_spans: None,
                 spread_sites: &[],
+                arithmetic_profiles: &[],
             },
         )? {
             Exit::Return(value) => value.try_into(),
@@ -988,21 +992,54 @@ where
                         "is_number" => {
                             Word::from_bool(a.as_scalar().is_some_and(Word::is_number)).into()
                         }
-                        _ => match a.binary(op, &read(2)?) {
-                            Ok(Some(value)) => value,
-                            Ok(None) => return Err(unsupported),
-                            Err(Error::StringOverflow) => {
-                                let value = realm
-                                    .exception("RangeError", RuntimeValue::text("Out of memory"))?;
-                                return Err(Error::Thrown {
-                                    offset: inst.offset(),
-                                    value,
-                                });
+                        _ => {
+                            let b = read(2)?;
+                            // Raw frames have no linked profile table. Observe operands
+                            // before coercion even when the operation subsequently throws.
+                            let profile = if !source.arithmetic_profiles.is_empty()
+                                && inst
+                                    .opcode()
+                                    .operands
+                                    .get(3)
+                                    .is_some_and(|slot| slot.name == "profileIndex")
+                            {
+                                let index = inst
+                                    .operands()
+                                    .nth(3)
+                                    .ok_or_else(|| unsupported.clone())?
+                                    .raw;
+                                let slot = source
+                                    .arithmetic_profiles
+                                    .get(index as usize)
+                                    .ok_or_else(|| unsupported.clone())?;
+                                slot.operands(&a, &b);
+                                Some(slot)
+                            } else {
+                                None
+                            };
+                            match a.binary(op, &b) {
+                                Ok(Some(value)) => {
+                                    if let Some(profile) = profile {
+                                        profile.result(&a, &b, &value);
+                                    }
+                                    value
+                                }
+                                Ok(None) => return Err(unsupported),
+                                Err(Error::StringOverflow) => {
+                                    let value = realm.exception(
+                                        "RangeError",
+                                        RuntimeValue::text("Out of memory"),
+                                    )?;
+                                    return Err(Error::Thrown {
+                                        offset: inst.offset(),
+                                        value,
+                                    });
+                                }
+                                Err(error) => {
+                                    return Err(bigint_thrown(realm, inst.offset(), error)?);
+                                }
                             }
-                            Err(error) => {
-                                return Err(bigint_thrown(realm, inst.offset(), error)?);
-                            }
-                        },
+                        }
                     };
                     self.write(dst, value)?;
                 }

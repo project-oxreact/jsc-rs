@@ -134,6 +134,21 @@ impl Script {
     pub fn bytecode(&self) -> &Bytecode {
         &self.main.code
     }
+    /// Accumulated arithmetic observations for the entry block, in profileIndex order.
+    pub fn arithmetic_profiles(&self) -> &[interpreter::BinaryArithProfile] {
+        &self.main.arithmetic_profiles
+    }
+
+    /// Function bytecode and its own profile table in function index order.
+    /// Each table is shared by every invocation of that function in this script.
+    pub fn function_arithmetic_profiles(
+        &self,
+    ) -> impl Iterator<Item = (&Bytecode, &[interpreter::BinaryArithProfile])> {
+        self.functions
+            .iter()
+            .map(|block| (&block.code, block.arithmetic_profiles.as_slice()))
+    }
+
     /// Scalar compatibility API. String completions return Error::NonScalar.
     pub fn execute(&self, budget: usize) -> std::result::Result<Word, interpreter::Error> {
         self.execute_value(budget)?.try_into()
@@ -247,6 +262,7 @@ struct Compiler<'a> {
     // Source spans for exceptions from calls, constructors, in and instanceof.
     expression_spans: HashMap<usize, (usize, usize)>,
     spread_sites: Vec<usize>,
+    arithmetic_profiles: Vec<interpreter::BinaryArithProfile>,
 }
 
 fn number_constant(name: &str) -> Option<f64> {
@@ -353,6 +369,7 @@ impl<'a> Compiler<'a> {
             instance_fields: None,
             expression_spans: HashMap::new(),
             spread_sites: Vec::new(),
+            arithmetic_profiles: Vec::new(),
         }
     }
 
@@ -371,6 +388,7 @@ impl<'a> Compiler<'a> {
             handlers: self.handlers,
             expression_spans: self.expression_spans,
             spread_sites: self.spread_sites,
+            arithmetic_profiles: self.arithmetic_profiles,
             environments: self.environments,
         })
     }
@@ -597,19 +615,25 @@ impl<'a> Compiler<'a> {
             }
         };
         let dst = self.local()?;
+        let id = opcode(name);
+        let slots = OPCODES[id as usize].operands;
+        let profiled = slots.get(3).is_some_and(|slot| slot.name == "profileIndex");
+        let index = u32::try_from(self.arithmetic_profiles.len()).map_err(|_| Error::Limit)?;
         let args = [
             Register(dst),
             Register(l),
             Register(r),
-            Unsigned(0),
+            Unsigned(index),
             Value::OperandTypes {
                 first: 0x7e,
                 second: 0x7e,
             },
         ];
-        let id = opcode(name);
-        self.out
-            .emit(id, &args[..OPCODES[id as usize].operands.len()])?;
+        let site = self.out.emit(id, &args[..slots.len()])?;
+        if profiled {
+            self.arithmetic_profiles
+                .push(interpreter::BinaryArithProfile::new(site.offset()));
+        }
         if op == UShr {
             self.emit("op_unsigned", &[Register(dst), Register(dst), Unsigned(0)])?
         }

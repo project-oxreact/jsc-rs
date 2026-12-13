@@ -71,6 +71,7 @@ pub(crate) struct Block<B> {
     pub expression_spans: HashMap<usize, (usize, usize)>,
     /// Iterator opens using spread diagnostics, in bytecode order.
     pub spread_sites: Vec<usize>,
+    pub arithmetic_profiles: Vec<super::BinaryArithProfile>,
 }
 
 // A callback points at a particular iteration of its lexical parent.
@@ -344,6 +345,7 @@ pub(crate) fn execute_script<B: Copy>(
                 text: source,
                 expression_spans: Some(&block.expression_spans),
                 spread_sites: &block.spread_sites,
+                arithmetic_profiles: &block.arithmetic_profiles,
             },
         );
         if let Err(Error::Thrown { offset, value }) = result {
