@@ -2089,10 +2089,6 @@ impl Compiler<'_> {
                 Property::Computed(key) => matches!(p.expr(*key).kind, ExprKind::String(_)),
                 _ => true,
             },
-            ExprKind::Construct { callee, .. } => matches!(
-                &p.expr(*callee).kind,
-                ExprKind::Identifier(name) if name == "Date" && self.binding(name).is_none()
-            ),
             // An unshadowed `RegExp` is a real constructor object with real
             // static properties, so a call such as `RegExp.escape(...)` can
             // resolve and run through that property instead of a compiler

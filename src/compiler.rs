@@ -1475,7 +1475,10 @@ impl<'a> Compiler<'a> {
                     )
                 {
                     // Keep unsupported built-in constructors explicit.
-                    return self.construct_date(p, *callee, arguments, call, next);
+                    return Err(Error::Unsupported {
+                        offset,
+                        feature: "constructor",
+                    });
                 }
                 // The same captured function supplies the callee and new.target.
                 // Its current prototype is consulted only after expansion.

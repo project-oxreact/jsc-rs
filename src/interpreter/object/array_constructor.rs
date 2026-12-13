@@ -188,6 +188,7 @@ impl Runtime<'_> {
                     o.host_constructor(),
                     Some(
                         HostConstructor::Error(_)
+                        | HostConstructor::Date
                             | HostConstructor::Object
                             | HostConstructor::RegExp
                             | HostConstructor::Collection(_)

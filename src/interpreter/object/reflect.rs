@@ -145,6 +145,7 @@ impl Runtime<'_> {
                                 | super::HostConstructor::Error(_)
                                 | super::HostConstructor::Collection(_)
                                 | super::HostConstructor::Iterator
+                                | super::HostConstructor::Date
                                 | super::HostConstructor::TypedArray(_)
                                 | super::HostConstructor::Wasm(_)
                         )

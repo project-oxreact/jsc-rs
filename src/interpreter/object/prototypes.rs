@@ -41,6 +41,8 @@ const ARRAY_UNSCOPABLES: [&str; 16] = [
 #[derive(Clone, Copy)]
 pub(super) struct Prototypes {
     pub(super) object: Value,
+    pub(super) date: Value,
+    date_constructor: Value,
     object_constructor: Value,
     // Compare original identities when taking a data-only context snapshot.
     proto_accessors: (Value, Value),
@@ -107,6 +109,8 @@ impl Prototypes {
             self.object_constructor,
             self.define_getter,
             self.define_setter,
+            self.date,
+            self.date_constructor,
             self.lookup_getter,
             self.lookup_setter,
             self.reflect,
@@ -187,6 +191,7 @@ impl Realm {
             PrototypeKind::BigInt => roots.bigint,
             PrototypeKind::Map => roots.map,
             PrototypeKind::Set => roots.set,
+            PrototypeKind::Date => roots.date,
             PrototypeKind::RegExp => roots.regexp,
             PrototypeKind::Error(kind) => roots.errors[kind],
         };
@@ -243,6 +248,7 @@ impl Realm {
             HostConstructor::Builtin(frame) => f64::from(frame.length()),
             HostConstructor::Error(AGGREGATE_ERROR) => 2.0,
             HostConstructor::Error(SUPPRESSED_ERROR) | HostConstructor::TypedArray(Some(_)) => 3.0,
+            HostConstructor::Date => 7.0,
             HostConstructor::TypedArray(None)
             | HostConstructor::FunctionPrototype
             | HostConstructor::Iterator
@@ -992,7 +998,10 @@ impl Realm {
             self.generator_prototypes(async_iterator, function_prototype, true)?;
         let object_constructor = self.install_object(global, object, function_prototype)?;
         let reflect = self.install_reflect(global, object, function_prototype)?;
+        let (date, date_constructor) = self.install_date(global, object, function_prototype)?;
         let mut roots = Prototypes {
+            date,
+            date_constructor,
             proto_accessors: (getter, setter),
             define_getter,
             define_setter,

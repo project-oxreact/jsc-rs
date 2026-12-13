@@ -106,6 +106,7 @@ impl Compiler<'_> {
                         | "Promise"
                         | "Array"
                         | "Object"
+                        | "Date"
                         | "Iterator"
                         | "Map"
                         | "Set"

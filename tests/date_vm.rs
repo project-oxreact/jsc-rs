@@ -13,6 +13,9 @@ use jsc_rs::compiler::{Error as CompileError, RuntimeValue, Script, compile};
 use jsc_rs::interpreter::Error;
 use std::process::Command;
 
+#[path = "date_vm/intrinsics.rs"]
+mod intrinsics;
+
 fn script(source: &str) -> Script {
     compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap()
 }
@@ -204,36 +207,14 @@ fn to_json_and_the_gmt_alias() {
 /// Every one of these must fail loudly, never produce a value.
 #[test]
 fn unsupported_paths_fail_explicitly() {
+    assert!(matches!(
+        compile_error("new Foo()"),
+        CompileError::Unsupported { .. } | CompileError::Binding { .. }
+    ));
     for source in [
-        "Date()",
         "new Date(0).toLocaleDateString()",
         "new Date(0).toLocaleTimeString()",
-        "new Date(0).setUTCYear(1)",
-        "new Date(0).getUTCYear()",
-        "new Date(0).unknown()",
-        "let k = 'getTime'; new Date(0)[k]()",
-        "new Foo()",
-        "new Date(...[1, 2])",
-        "Date.prototype.getTime()",
-        "Date.unknown()",
-    ] {
-        match compile_error(source) {
-            CompileError::Unsupported { .. } | CompileError::Binding { .. } => {}
-            other => panic!("{source}: {other:?}"),
-        }
-    }
-    for source in [
-        // Converting an object needs user code.
-        "new Date({})",
-        "new Date(0, {})",
-        "new Date([1])",
-        "Date.UTC({})",
-        "Date.UTC(2000, [1])",
-        "Date.parse({})",
-        "new Date(0).setUTCHours({})",
-        "new Date(0).setTime({})",
-        // A Date's prototype is not modelled.
-        "Object.getPrototypeOf(new Date(0))",
+        "new Date(0).toTemporalInstant()",
         // Joining converts each element with ToString.
         "[new Date(0)].join()",
         "new Date(0).toLocaleString()",
@@ -334,10 +315,7 @@ fn shadowed_and_dynamic_names_keep_their_old_meaning() {
         lines("var Date = 1; print(Date, typeof Date)"),
         ["1 number"]
     );
-    assert!(matches!(
-        compile_error("var Date;"),
-        CompileError::Binding { .. }
-    ));
+    assert_eq!(lines("var Date;print(Date===globalThis.Date)"), ["true"]);
 }
 
 #[cfg(not(feature = "system-icu"))]
@@ -349,6 +327,7 @@ mod without_a_zone {
     #[test]
     fn local_time_is_unsupported() {
         for source in [
+            "Date()",
             "new Date(2020, 0)",
             "new Date(2020, 0, 1, 2, 3, 4, 5)",
             "new Date(NaN, NaN)",

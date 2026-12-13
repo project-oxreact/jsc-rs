@@ -14,6 +14,7 @@ mod constructors;
 pub(super) use callback::ClosureTrace;
 mod collection_iterators;
 mod collections;
+mod dates;
 mod define_property;
 mod generator;
 mod intrinsics;
@@ -457,6 +458,8 @@ impl ObjectRef {
                 Some(PrototypeKind::Array)
             } else if *id == p.typed_iterator_prototype {
                 Some(PrototypeKind::TypedArray)
+            } else if *id == p.date {
+                Some(PrototypeKind::Date)
             } else if *id == p.regexp {
                 Some(PrototypeKind::RegExp)
             } else {

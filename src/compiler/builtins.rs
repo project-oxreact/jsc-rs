@@ -661,7 +661,7 @@ impl Compiler<'_> {
                 "Uint8Array" if key == "fromHex" => return Some(Host::Uint8FromHex),
                 "Uint8Array" if key == "fromBase64" => return Some(Host::Uint8FromBase64),
                 "Object" | "Reflect" => return None,
-                "Date" => return Some(Host::Date(Date::static_method(key)?)),
+                "Date" => return None,
                 "JSON" => return json_builtins::resolve(key).map(Host::Json),
                 "Number"
                     if self.shell
@@ -922,8 +922,11 @@ fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
     if matches!(receiver,RuntimeValue::Object(o) if o.concrete_view_method(key)) {
         return false;
     }
+    if receiver.date_value().is_some() && date::is_method_key(key) {
+        return false;
+    }
     if matches!(receiver, RuntimeValue::Object(o) if o.is_typed() ||
-        o.date_value().is_some() || o.is_regexp())
+        o.is_regexp())
     {
         return true;
     }
@@ -1203,6 +1206,11 @@ impl Builtin {
             offset: self.offset,
             text: source.get(self.call.0..self.call.1).unwrap_or_default(),
         };
+        if let Host::Date(date) = self.host
+            && !date.takes_receiver()
+        {
+            return date.call(self.offset, args, &runtime, site, zone);
+        }
         if matches!(self.host, Host::String | Host::Number)
             && matches!(first, RuntimeValue::Object(o) if o.is_proxy())
         {
@@ -1260,6 +1268,7 @@ impl Builtin {
             // An optional call must distinguish an absent property from a
             // virtual method, e.g. ({}).map?.() versus [].map?.(fn).
             let lookup = concrete
+                || (receiver.date_value().is_some() && date::is_method_key(first))
                 || matches!(receiver,RuntimeValue::Object(o) if o.concrete_view_method(first))
                 || ((optional || receiver.collection_kind().is_some())
                     && virtual_method(receiver, first).is_none());

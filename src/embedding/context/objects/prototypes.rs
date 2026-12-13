@@ -149,13 +149,6 @@ impl Prototypes {
         time: Option<f64>,
         frozen: bool,
     ) -> Properties {
-        // The interpreter allocates a Date as an ordinary object with a
-        // private time slot. Supply its missing Date.prototype at export.
-        let prototype = if time.is_some() && prototype == Some(self.object) {
-            Some(self.date)
-        } else {
-            prototype
-        };
         Properties {
             prototype,
             date: time.map(crate::date_utc::UtcDate::new),
@@ -232,6 +225,7 @@ impl Snapshot {
             {
                 Ok(self.prototypes.typed_array)
             }
+            PrototypeKind::Date if parent==Some(self.prototypes.object) && object.pristine_date_members(&keys).map_err(|_|Failure::Execution)? => Ok(self.prototypes.date),
             PrototypeKind::RegExp
                 if parent == Some(self.prototypes.object)
                     && pristine_regexp_prototype(object, &keys)? =>

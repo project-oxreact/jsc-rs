@@ -3,42 +3,15 @@
 // points follow WebKit Source/JavaScriptCore/runtime/{DateConstructor,DatePrototype}.cpp.
 // See WEBKIT-LICENSES and the repository's COPYING.LIB.
 
-//! `Date` for compiled scripts: `new Date(...)`, `Date.UTC`, `Date.parse`, `Date.now` and
-//! the instance methods below, resolved by name at compile time like the other builtins.
-//!
-//! A Date is an object cell of the traced heap with an internal time value
-//! ([`crate::interpreter::ObjectRef::date_value`]). Every number crossing this boundary is
-//! the plain f64 of [`crate::date_utc`] or [`crate::date_zone`]; this module converts
-//! arguments, picks the method and stores the result.
-//!
-//! # Supported
-//!
-//! * `new Date()`, `new Date(value)` for a number, a string or another Date, and
-//!   `new Date(year, month, ...)`.
-//! * `Date.UTC`, `Date.parse`, `Date.now`.
-//! * `getTime`, `valueOf`, `setTime`, the UTC getters and setters, `toISOString`,
-//!   `toUTCString` (`toGMTString`) and `toJSON`.
-//! * The local getters and setters, `getTimezoneOffset`, `getYear`, `setYear`, `toString`,
-//!   `toDateString`, `toTimeString`, `print(date)`, a string with no zone of its own, and
-//!   `new Date(year, month, ...)`, in the host zone, only with the `system-icu` feature.
-//!   Without it these calls fail with `Unsupported`. Nothing assumes a zone.
-//!
-//! # Unsupported, always with an `Unsupported` error
-//!
-//! * `Date()` called as a function, and the locale methods, `Symbol.toPrimitive`,
-//!   subclassing and `instanceof Date`. A method that is not listed above fails to compile.
-//! * A receiver that is not a Date. The VM cannot yet throw a TypeError there.
-//! * An argument that is a non-Date object, since converting it would run user code.
-//! * String conversion of a Date by `+`, a template, `String`, `parseInt` or a string method
-//!   argument, and loose equality with anything but null, undefined or an object. A Date
-//!   is fine as a number (`d2 - d1`, `+d`, `Math.floor(d)`) and as a `<` operand.
+//! Date values live in traced object slots. The VM evaluates conversions,
+//! captures setter receivers, and performs new.target lookup. Calendar
+//! operations share the script execution's zone cache.
 
+mod frame;
 mod zone;
-use super::{Compiler, ExprId, Program, Result, builtins::Host};
 use crate::calendar;
 use crate::date_utc::{self, UtcDate};
-use crate::interpreter::{Callee, Error, ObjectRef, Runtime, RuntimeValue, Site};
-use crate::parser::ExprKind;
+use crate::interpreter::{Error, ObjectRef, Runtime, RuntimeValue, Site};
 use crate::values::ValueBits as Word;
 use std::borrow::Cow;
 pub(super) use zone::Zone;
@@ -106,8 +79,12 @@ pub(super) enum Method {
 
 #[derive(Clone, Copy)]
 pub(super) enum Date {
-    /// `new Date(...)`. The first argument is the fresh object to initialize.
     Construct,
+    CopyInput,
+    Create,
+    Call,
+    ReadTime,
+    Invoke(Method),
     Utc,
     Parse,
     Now,
@@ -118,16 +95,6 @@ pub(super) enum Date {
 impl Date {
     pub(super) fn takes_receiver(self) -> bool {
         matches!(self, Self::Method(_))
-    }
-
-    /// `Date.<name>(...)` on the unshadowed global.
-    pub(super) fn static_method(name: &str) -> Option<Self> {
-        Some(match name {
-            "UTC" => Self::Utc,
-            "parse" => Self::Parse,
-            "now" => Self::Now,
-            _ => return None,
-        })
     }
 
     /// `<expression>.<name>(...)` for a Date method. None if the name is not supported.
@@ -206,17 +173,47 @@ impl Date {
         };
         let number = |n: f64| Ok(Word::from_number_purified(n).into());
         match self {
+            Self::Call => to_string_or_value_of(false, now(), offset, zone),
+            Self::ReadTime => number(
+                args[0]
+                    .date_value()
+                    .ok_or_else(|| runtime.throw_type_error("Type error", site))?,
+            ),
+            Self::CopyInput => match args[0].date_value() {
+                Some(time) => number(time),
+                None => Ok(args[0].clone()),
+            },
+            Self::Create => runtime.create_date(&args[0], &args[1], args[2].try_to_number()?),
             Self::Construct => {
-                let Some((RuntimeValue::Object(object), args)) = args.split_first() else {
-                    return Err(unsupported);
+                let time = match args {
+                    [] => now(),
+                    [text] if text.is_string_like() => zone
+                        .parse(&text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?)
+                        .ok_or(unsupported)?,
+                    [value] => value.try_to_number()?,
+                    _ => zone
+                        .components(&numbers(args, 7).ok_or_else(|| unsupported.clone())?)
+                        .ok_or(unsupported)?,
                 };
-                let time = construct(args, zone).ok_or(unsupported)?;
-                object.set_date_value(calendar::time_clip(time));
-                Ok(RuntimeValue::Object(object.clone()))
+                number(calendar::time_clip(time))
+            }
+            Self::Invoke(method) => {
+                let RuntimeValue::Object(object) = &args[0] else {
+                    return Err(Error::Heap);
+                };
+                method.call(
+                    offset,
+                    object,
+                    args[1].try_to_number()?,
+                    &args[2..],
+                    runtime,
+                    site,
+                    zone,
+                )
             }
             Self::Utc => number(date_utc::date_utc(&numbers(args, 7).ok_or(unsupported)?)),
             Self::Parse => {
-                let units = string(args.first()).ok_or_else(|| unsupported.clone())?;
+                let units = args[0].try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
                 let time = zone.parse(&units).ok_or(unsupported)?;
                 number(calendar::time_clip(time))
             }
@@ -342,27 +339,6 @@ fn numbers(args: &[RuntimeValue], limit: usize) -> Option<Vec<f64>> {
     args.iter().take(limit).map(number_of).collect()
 }
 
-/// ToString of the argument of `Date.parse`: a string, or a primitive converted to one.
-fn string(value: Option<&RuntimeValue>) -> Option<std::sync::Arc<[u16]>> {
-    match value {
-        None => Some(RuntimeValue::text("undefined").as_utf16()?.into()),
-        Some(RuntimeValue::String(units)) => Some(units.clone()),
-        Some(RuntimeValue::Object(_)) => None,
-        Some(scalar) => Some(scalar.to_js_string().as_utf16()?.into()),
-    }
-}
-
-/// `constructDate`: the time value for the arguments after the new object, not yet clipped.
-fn construct(args: &[RuntimeValue], zone: &mut Zone) -> Option<f64> {
-    match args {
-        [] => Some(now()),
-        [RuntimeValue::Object(object)] => object.date_value(),
-        [RuntimeValue::String(units)] => zone.parse(units),
-        [value] => number_of(value),
-        _ => zone.components(&numbers(args, 7)?),
-    }
-}
-
 /// `jsCurrentTime`: whole milliseconds since the epoch.
 fn now() -> f64 {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -435,44 +411,11 @@ pub(super) fn printable<'a>(
         .map(Cow::Owned)
 }
 
-impl Compiler<'_> {
-    /// `new Date(...)` on the unshadowed global. The object is allocated here and
-    /// initialized by the call, which has no access to the heap.
-    pub(super) fn construct_date(
-        &mut self,
-        p: &Program,
-        callee: ExprId,
-        arguments: &[ExprId],
-        call: (usize, usize),
-        depth: u16,
-    ) -> Result<i32> {
-        let offset = call.0;
-        let ExprKind::Identifier(name) = &p.expr(callee).kind else {
-            return Err(super::Error::Unsupported {
-                offset,
-                feature: "constructor",
-            });
-        };
-        if name != "Date" || self.binding(name).is_some() {
-            return Err(super::Error::Unsupported {
-                offset,
-                feature: "constructor",
-            });
+pub(super) fn is_method_key(key: &RuntimeValue) -> bool {
+    key.as_utf16().is_some_and(|units| {
+        units.len() <= 24 && {
+            let name = String::from_utf16_lossy(units);
+            matches!(name.as_ref(), "valueOf" | "toString") || Date::method(&name).is_some()
         }
-        let object = self.local()?;
-        self.emit(
-            "op_new_object",
-            &[super::Register(object), super::Unsigned(0)],
-        )?;
-        let mut inputs = vec![object];
-        for &argument in arguments {
-            inputs.push(self.expr(p, argument, depth)?);
-        }
-        self.emit_call(
-            Callee::Host(Host::Date(Date::Construct)),
-            &inputs,
-            call,
-            true,
-        )
-    }
+    })
 }

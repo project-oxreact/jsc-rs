@@ -43,6 +43,9 @@ pub(crate) enum BuiltinFrame {
     ReflectApply,
     Iterator(IteratorBuiltin),
     Array(ArrayBuiltin),
+    DateConstruct(u8),
+    DateCall,
+    DateMethod(&'static str, u8),
     TypedConstruct,
     TypedPrototype(&'static str, u8),
     TypedFrom,
@@ -86,6 +89,7 @@ pub(crate) enum BuiltinFrame {
 impl BuiltinFrame {
     pub(super) fn length(self) -> u32 {
         match self {
+            Self::DateMethod(name, _) => dates::arity(name),
             Self::Iterator(method) => method.length(),
             Self::Object(method) => method.length(),
             Self::FunctionApply | Self::ObjectGroupBy | Self::ReflectConstruct { .. } => 2,
@@ -114,6 +118,19 @@ impl BuiltinFrame {
         let construct = new_target.is_some();
         let input_object = matches!(args.first(), Some(R::Object(_)));
         match object.host_constructor() {
+            Some(HostConstructor::Date) => {
+                return Some(if construct {
+                    Self::DateConstruct(args.len().min(7) as u8)
+                } else {
+                    Self::DateCall
+                });
+            }
+            Some(HostConstructor::Builtin(Self::DateMethod(name, _))) if !construct => {
+                return Some(Self::DateMethod(
+                    name,
+                    args.len().min(dates::arity(name) as usize) as u8,
+                ));
+            }
             Some(HostConstructor::Error(kind)) => {
                 return Some(Self::NativeError { kind, construct });
             }
@@ -485,7 +502,7 @@ impl HostConstructor {
                 });
                 runtime.wasm_function(function, args, construct, target, site)
             }
-            Self::Function | Self::GeneratorFunction | Self::Error(_) => {
+            Self::Date | Self::Function | Self::GeneratorFunction | Self::Error(_) => {
                 Err(runtime.unsupported(site))
             }
             Self::CreateGlobalObject | Self::Eval | Self::Builtin(_) if !construct => {

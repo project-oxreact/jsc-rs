@@ -10,6 +10,7 @@ use crate::property::Descriptor;
 /// A host function exposed as a first-class callable object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HostConstructor {
+    Date,
     Iterator,
     Array,
     ArrayBuffer,
@@ -129,6 +130,7 @@ impl Runtime<'_> {
                                 | HostConstructor::Error(_)
                                 | HostConstructor::Collection(_)
                                 | HostConstructor::Iterator
+                                | HostConstructor::Date
                                 | HostConstructor::TypedArray(_)
                         )
                     )

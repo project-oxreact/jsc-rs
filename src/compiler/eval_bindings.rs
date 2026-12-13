@@ -168,7 +168,7 @@ impl Compiler<'_> {
     pub(super) fn mutable_intrinsic(&self, name: &str) -> bool {
         matches!(
             name,
-            "Array" | "Map" | "Set" | "Iterator" | "Object" | "Reflect"
+            "Array" | "Map" | "Set" | "Iterator" | "Object" | "Reflect" | "Date"
         ) || interpreter::is_error_global(name)
             || (self.shell && name == "Math")
     }

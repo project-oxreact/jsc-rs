@@ -84,6 +84,7 @@ pub(crate) const MAX_ARGUMENTS: usize = 1 << 20;
 /// Prototype roots exposed through their unshadowed global constructors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PrototypeKind {
+    Date,
     Array,
     TypedArray,
     Object,

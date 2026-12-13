@@ -199,6 +199,32 @@ fn date_snapshots_preserve_time_identity_and_own_properties() {
 }
 
 #[test]
+fn script_dates_share_the_context_prototype_only_when_pristine() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let snapshot = |program: &str| {
+        let Completion::Normal(value) = evaluate(&source(program), 5000).unwrap() else {
+            panic!("expected normal completion")
+        };
+        ctx.store_result(value)
+    };
+    let a = snapshot("new Date(4)").unwrap();
+    let proto = snapshot("Date.prototype").unwrap();
+    assert_eq!(ctx.prototype(a), Some(proto));
+    assert_eq!(ctx.prototype(ctx.make_date(&[0]).unwrap()), Some(proto));
+    assert_eq!(
+        snapshot("Date.prototype.tag=1; new Date(0)"),
+        Err(Failure::Unsupported)
+    );
+    assert_eq!(
+        snapshot("Date.prototype.getTime=Date.prototype.setTime;new Date(0)"),
+        Err(Failure::Unsupported)
+    );
+    assert!(!ctx.has_property(proto, &source("tag")));
+    OpaqueJSContext::release(id);
+}
+
+#[test]
 fn date_construction_checks_handles_and_keeps_nan_distinct_from_failure() {
     let id = OpaqueJSContext::create().unwrap();
     let ctx = OpaqueJSContext::lookup(id).unwrap();

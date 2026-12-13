@@ -142,6 +142,9 @@ impl Compiler<'_> {
             Array(method) => return self.array_frame(method),
             TypedFrom | TypedOf => return self.typed_static(method == TypedFrom),
             TypedPrototype(name, argc) => return self.typed_prototype(name, argc),
+            DateConstruct(n) => return self.date_constructor(n),
+            DateCall => return self.date_call(),
+            DateMethod(name, n) => return self.date_method(name, n),
             TypedConstruct => return Ok((self.typed_construct()?, 3)),
             MapGroupBy => {
                 return Ok((
