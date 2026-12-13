@@ -348,6 +348,12 @@ impl Compiler<'_> {
                     return self.constant(Word::UNDEFINED);
                 }
                 None => match self.builtin(name) {
+                    // The RegExp builtin frame chooses pattern and flags
+                    // conversion at run time, in native order. Call the
+                    // constructor value so direct construction uses it too.
+                    Some(Host::RegExpConstructor) => {
+                        Callee::Register(self.identifier(name, offset)?)
+                    }
                     Some(host) => Callee::Host(host),
                     None if optional || name == "Proxy" => {
                         Callee::Register(self.identifier(name, offset)?)

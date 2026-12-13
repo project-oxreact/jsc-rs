@@ -187,9 +187,8 @@ impl BuiltinFrame {
                     !v.is_regexp() && !v.as_scalar().is_some_and(Word::is_undefined)
                 });
                 let flags = matches!(args.get(1), Some(R::Object(_)));
-                return ((input_object && pattern)
-                    || flags && !args.first().is_some_and(R::is_regexp))
-                .then_some(Self::RegExp { pattern, flags });
+                return ((input_object && pattern) || flags)
+                    .then_some(Self::RegExp { pattern, flags });
             }
             Some(HostConstructor::Wasm(WasmFunction::ModuleCustomSections))
                 if !construct && matches!(args.get(1), Some(R::Object(_))) =>

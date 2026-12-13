@@ -17,11 +17,9 @@
 //!
 //! `regexp-all-flags.js` and the DFG regression run exactly as pinned. The
 //! `new-regexp-flags-rope-or-non-string.js` stress is bounded to 128 loop
-//! iterations, and its two cases that call a script-defined `toString` are
-//! removed: this host conversion path cannot enter script code, and the shell
-//! refuses such a conversion explicitly rather than returning a wrong flag
-//! string. The test asserts every replacement marker before running the rest
-//! unchanged. Unicode properties and Unicode Sets remain out of scope.
+//! iterations and otherwise runs unchanged, including script-defined
+//! `toString` and throwing flag conversions. Unicode properties and Unicode
+//! Sets remain out of scope.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -189,16 +187,90 @@ fn accessors_and_flag_conversion_print_what_the_native_shell_printed() {
 }
 
 #[test]
-fn script_defined_to_string_is_refused_not_turned_into_a_wrong_flag_string() {
+fn constructor_arguments_run_script_conversions_in_order() {
     let output = run_script(
         rust_shell(),
         None,
-        r#"new RegExp("a", { toString() { return "gi"; } }).flags"#,
+        r#"
+function show(label, f) {
+    try { print(label + ":" + f()); }
+    catch (e) { print(label + ":" + e.name + "|" + e.message); }
+}
+show("basic", () => new RegExp("a", { toString() { return "gi"; } }).flags);
+show("pattern-order", () => {
+    let log = [];
+    let pattern = { toString() { log.push("p"); return "a"; } };
+    let flags = { toString() { log.push("f"); return "gi"; } };
+    let r = new RegExp(pattern, flags);
+    return [r.source, r.flags, log.join(",")].join("|");
+});
+show("throwing-pattern", () => {
+    let log = [];
+    let pattern = { toString() { log.push("p"); throw new RangeError("pattern"); } };
+    let flags = { toString() { log.push("f"); return "gi"; } };
+    try { new RegExp(pattern, flags); }
+    catch (e) { return [e.name, e.message, log.join(",")].join("|"); }
+    return "no error";
+});
+show("symbol-pattern", () => {
+    let log = [];
+    let flags = { toString() { log.push("f"); return "gi"; } };
+    try { new RegExp(Symbol("p"), flags); }
+    catch (e) { return [e.name, e.message, log.join(",")].join("|"); }
+    return "no error";
+});
+show("undefined-pattern", () => {
+    let log = [];
+    let flags = { toString() { log.push("f"); return "gi"; } };
+    let r = new RegExp(undefined, flags);
+    return [r.source, r.flags, log.join(",")].join("|");
+});
+show("regexp-pattern", () => {
+    let log = [];
+    let flags = { toString() { log.push("f"); return "i"; } };
+    let r = new RegExp(/a/g, flags);
+    return [r.source, r.flags, log.join(",")].join("|");
+});
+show("alias", () => {
+    let log = [];
+    let R = RegExp;
+    let flags = { toString() { log.push("f"); return "gi"; } };
+    return [R("a", flags).flags, log.join(",")].join("|");
+});
+show("primitive-order", () => {
+    let log = [];
+    let flags = { [Symbol.toPrimitive](hint) { log.push("prim:" + hint); return "gi"; } };
+    return [new RegExp("a", flags).flags, log.join(",")].join("|");
+});
+show("tostring-valueof", () => {
+    let log = [];
+    let flags = {
+        toString() { log.push("s"); return {}; },
+        valueOf() { log.push("v"); return "gy"; }
+    };
+    return [new RegExp("a", flags).flags, log.join(",")].join("|");
+});
+show("flags-thrower", () => {
+    try { new RegExp("a", { toString() { throw new RangeError("thrower"); } }); }
+    catch (e) { return e.name + "|" + e.message; }
+    return "no error";
+});
+"#,
     );
-    assert!(!output.status.success(), "{output:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Unsupported"), "{stderr}");
-    assert!(stderr.contains("op_call"), "{stderr}");
+    assert_success("constructor argument conversions", &output);
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "basic:gi\n\
+         pattern-order:a|gi|p,f\n\
+         throwing-pattern:RangeError|pattern|p\n\
+         symbol-pattern:TypeError|Cannot convert a symbol to a string|\n\
+         undefined-pattern:(?:)|gi|f\n\
+         regexp-pattern:a|i|f\n\
+         alias:gi|f\n\
+         primitive-order:gi|prim:string\n\
+         tostring-valueof:gy|s,v\n\
+         flags-thrower:RangeError|thrower\n"
+    );
 }
 
 #[test]
@@ -246,7 +318,7 @@ fn pinned_all_flags_and_dfg_regression_match_native() {
 
 #[test]
 #[ignore = "needs WEBKIT_SOURCE, NATIVE_JSC and WEBKIT_RELEASE"]
-fn pinned_rope_and_non_string_flags_without_script_conversion_match_native() {
+fn pinned_rope_and_non_string_flags_match_native() {
     let path = webkit_stress("new-regexp-flags-rope-or-non-string.js");
     let source = fs::read_to_string(&path).expect("read pinned flags stress");
 
@@ -258,30 +330,8 @@ fn pinned_rope_and_non_string_flags_without_script_conversion_match_native() {
     );
     let source = source.replacen(loop_pinned, loop_bounded, 1);
 
-    let conversion_pinned = r#"    let before = count;
-    shouldBe(create("a", object).flags, "gi");
-    shouldBe(count, before + 1);
-
-"#;
-    assert!(
-        source.contains(conversion_pinned),
-        "pinned stress no longer contains the script conversion block"
-    );
-    let source = source.replacen(conversion_pinned, "", 1);
-
-    let thrower_pinned = "shouldThrow(() => new RegExp(\"a\", thrower), RangeError);\n";
-    assert!(
-        source.contains(thrower_pinned),
-        "pinned stress no longer contains the script thrower case"
-    );
-    let source = source.replacen(thrower_pinned, "", 1);
-
     let (native, lib) = native_shell();
     let expected = run_script(&native, Some(&lib), &source);
     let actual = run_script(rust_shell(), None, &source);
-    assert_same_output(
-        "new-regexp-flags-rope-or-non-string.js without script conversion",
-        &expected,
-        &actual,
-    );
+    assert_same_output("new-regexp-flags-rope-or-non-string.js", &expected, &actual);
 }
