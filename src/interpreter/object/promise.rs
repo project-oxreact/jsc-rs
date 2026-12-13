@@ -456,3 +456,49 @@ impl ObjectRef {
         Ok(Some((item, index, mode == IterationKind::Entries)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_graph_releases_suspended_cycles_and_preserves_external_snapshots() {
+        for cancel in [false, true] {
+            let files = std::collections::HashMap::from([(
+                "main",
+                r#"
+                const cycle={}; cycle.self=cycle;
+                const make=()=>cycle;
+                Promise.reject(cycle);
+                const value=await globalThis.gate;
+                print(make()===value)
+            "#,
+            )]);
+            let vm = crate::modules::link("main", &files)
+                .unwrap()
+                .compile_async()
+                .unwrap()
+                .into_evaluation(100_000, 32)
+                .unwrap();
+            vm.install_promise("gate").unwrap();
+            let tick = vm.resume(2).unwrap();
+            let rejected = tick.rejections[0].promise.object().unwrap();
+            let realm = Rc::downgrade(&rejected.0.realm);
+            vm.collect_garbage().unwrap();
+            vm.resolve("gate", crate::modules::HostValue::Undefined)
+                .unwrap();
+            if cancel {
+                assert!(vm.cancel().unwrap());
+            }
+            drop(vm);
+            assert!(realm.upgrade().is_some());
+            let snapshot = tick.rejections[0].reason.object().unwrap();
+            assert_eq!(
+                snapshot.own_data(&"self".into()).unwrap(),
+                tick.rejections[0].reason
+            );
+            drop(tick);
+            assert!(realm.upgrade().is_none());
+        }
+    }
+}

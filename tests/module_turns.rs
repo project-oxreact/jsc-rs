@@ -588,3 +588,69 @@ fn native_module_turns() {
         );
     }
 }
+
+#[test]
+fn failed_link_and_parse_are_cached_across_host_settlement() {
+    let vm = session(
+        &[
+            (
+                "main",
+                r#"
+            const take=name=>import(name).catch(e=>e);
+            const one=await take("./syntax"), two=await take("./link");
+            await globalThis.ready;
+            if (one!==await take("./syntax") || two!==await take("./link")) throw 1;
+            if (one!==await take("./broken")) throw 2;
+            export const value=one.name+" "+two.name
+        "#,
+            ),
+            ("syntax", "import './broken'"),
+            ("broken", "export const bad = ;"),
+            ("link", "import {absent} from './ok'"),
+            ("ok", "export const x=42"),
+        ],
+        200_000,
+        96,
+    );
+    vm.install_promise("ready").unwrap();
+    assert_eq!(vm.resume(64).unwrap().waiting, Some(modules::Waiting::Host));
+    vm.collect_garbage().unwrap();
+    vm.resolve("ready", HostValue::Null).unwrap();
+    assert_eq!(
+        export(vm.resume(64).unwrap().evaluation, "value").to_string(),
+        "SyntaxError SyntaxError"
+    );
+}
+
+#[test]
+fn quota_partition_does_not_change_timer_order_or_total_cost() {
+    fn cost(limit: usize) -> (Vec<String>, usize, usize) {
+        let vm = session(
+            &[(
+                "main",
+                r#"
+            setTimeout(()=>{print("timer"); Promise.resolve().then(()=>print("reaction"))},0);
+            setTimeout(()=>print("second"),0);
+            print("sync"); await 0; print("async")
+        "#,
+            )],
+            100_000,
+            32,
+        );
+        let mut out = Vec::new();
+        for _ in 0..32 {
+            let t = vm
+                .resume_with_output(limit, |a| out.push(a[0].to_string()))
+                .unwrap();
+            if !t.runnable {
+                assert!(matches!(t.evaluation, Evaluation::Fulfilled(_)));
+                return (out, t.remaining_instructions, t.remaining_jobs);
+            }
+        }
+        panic!("timers did not drain")
+    }
+    let all = cost(32);
+    assert_eq!(all.0, ["sync", "async", "timer", "reaction", "second"]);
+    assert_eq!(cost(1), all);
+    assert_eq!(cost(2), all);
+}
