@@ -144,7 +144,6 @@ fn unimplemented_internal_methods_are_not_ordinary_operations() {
         "new Proxy(p, {})",
         "new Proxy({}, {get get(){return null}}).x",
         "Object.defineProperty(p,'x',{value:1})",
-        "Object.getPrototypeOf(p)",
         "JSON.stringify({p})",
         "({...p})",
         "String(p)",
@@ -292,4 +291,59 @@ fn queries() {
 #[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_queries() {
     differential(QUERIES);
+}
+
+const PROTOTYPE_TRAPS: &[(&str, &str)] = &[
+    (
+        r#"
+        let t={},p=new Proxy(t,{}),o={x:7};
+        print(Reflect.setPrototypeOf(p,o),Object.getPrototypeOf(p)===o,p.x);
+        print(Object.setPrototypeOf(p,null)===p,Reflect.getPrototypeOf(p)===null);
+        print(Object.isExtensible(p),Object.preventExtensions(p)===p,Reflect.isExtensible(p));
+        print(Reflect.setPrototypeOf(p,o),Reflect.preventExtensions(p));
+        try{Object.setPrototypeOf(p,1)}catch(e){print(e.name)}
+"#,
+        "true true 7\ntrue true\ntrue true false\nfalse true\nTypeError",
+    ),
+    (
+        r#"
+        let proto={}, t=Object.create(proto);
+        let h={getPrototypeOf(o){print(this===h,o===t);return null},setPrototypeOf(o,v){return v===proto},
+               isExtensible(o){return Reflect.isExtensible(o)},preventExtensions(o){Object.preventExtensions(o);return 1}};
+        let p=new Proxy(t,h);
+        print(Reflect.getPrototypeOf(p)===null,Reflect.setPrototypeOf(p,null));
+        try{Object.setPrototypeOf(p,null)}catch(e){print(e.name)}
+        print(Reflect.isExtensible(p),Object.preventExtensions(p)===p,Object.isExtensible(p));
+        try{Object.getPrototypeOf(p)}catch(e){print(e.name)}
+        print(Object.setPrototypeOf(p,proto)===p);
+        h.setPrototypeOf=function(){return true};
+        try{Reflect.setPrototypeOf(p,null)}catch(e){print(e.name)}
+"#,
+        "true true\ntrue false\nTypeError\ntrue true false\ntrue true\nTypeError\ntrue\nTypeError",
+    ),
+    (
+        r#"
+        let h={getPrototypeOf(){return 2},preventExtensions(){return true},isExtensible(){return 0}};
+        let p=new Proxy({},h);
+        try{Object.getPrototypeOf(p)}catch(e){print(e.name)}
+        try{Object.isExtensible(p)}catch(e){print(e.name)}
+        try{Reflect.preventExtensions(p)}catch(e){print(e.name)}
+        h.preventExtensions=function(){return false};
+        print(Reflect.preventExtensions(p));
+        try{Object.preventExtensions(p)}catch(e){print(e.name,e.message)}
+        h.getPrototypeOf=function(){throw 8};try{Object.getPrototypeOf(p)}catch(e){print(e)}
+"#,
+        "TypeError\nTypeError\nTypeError\nfalse\nTypeError Unable to prevent extension in Object.preventExtensions\n8",
+    ),
+];
+
+#[test]
+fn prototype_traps() {
+    check(PROTOTYPE_TRAPS);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_prototype_traps() {
+    differential(PROTOTYPE_TRAPS);
 }

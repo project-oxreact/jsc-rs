@@ -3,7 +3,6 @@
 // See ../../WEBKIT-LICENSES.
 
 use super::{Completion, Error, Kind, ObjectRef, PropertyKey, R, Runtime, Trap, unsupported};
-use crate::interpreter::object::ObjectMethod;
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,18 +14,6 @@ pub(super) enum Keys {
 }
 
 impl ObjectRef {
-    pub(in crate::interpreter::object) fn proxy_object_method(
-        &self,
-        method: ObjectMethod,
-    ) -> Result<R, Error> {
-        self.proxy_keys(match method {
-            ObjectMethod::Keys => Keys::Enumerable,
-            ObjectMethod::GetOwnPropertyNames => Keys::Names,
-            ObjectMethod::GetOwnPropertySymbols => Keys::Symbols,
-            _ => return Err(unsupported()),
-        })
-    }
-
     pub(super) fn proxy_keys(&self, keys: Keys) -> Result<R, Error> {
         let target = self.prepare(Kind::OwnKeys(keys), vec![], true)?;
         self.check_filter(keys)?;

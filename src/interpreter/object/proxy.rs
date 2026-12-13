@@ -8,6 +8,7 @@
 //! is checked against the *current* target descriptor on the VM stack.
 
 mod keys;
+mod meta;
 use keys::Keys;
 
 use super::{
@@ -145,13 +146,22 @@ impl ObjectRef {
             .map(drop)
     }
 
-    pub(super) fn reflect_proxy(&self, method: ReflectMethod, args: &[R]) -> Result<R, Error> {
+    pub(super) fn reflect_proxy(
+        &self,
+        method: ReflectMethod,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
         match method {
             ReflectMethod::Has | ReflectMethod::DeleteProperty => {
                 let key = args.get(1).unwrap_or(&R::Scalar(Word::UNDEFINED)).key()?;
                 return self.proxy_query(key, method == ReflectMethod::DeleteProperty, false, true);
             }
             ReflectMethod::OwnKeys => return self.proxy_keys(Keys::All),
+            ReflectMethod::GetPrototypeOf
+            | ReflectMethod::SetPrototypeOf
+            | ReflectMethod::IsExtensible
+            | ReflectMethod::PreventExtensions => return self.proxy_meta(method, args, None, site),
             _ => {}
         }
         let (write, index) = match method {
@@ -308,6 +318,10 @@ enum Kind {
     Has,
     Delete(bool),
     OwnKeys(Keys),
+    GetPrototype,
+    SetPrototype(bool),
+    IsExtensible,
+    PreventExtensions(bool),
 }
 
 impl Kind {
@@ -330,6 +344,10 @@ impl Kind {
             Self::Has => trap!("has"),
             Self::Delete(_) => trap!("deleteProperty"),
             Self::OwnKeys(_) => trap!("ownKeys"),
+            Self::GetPrototype => trap!("getPrototypeOf"),
+            Self::SetPrototype(_) => trap!("setPrototypeOf"),
+            Self::IsExtensible => trap!("isExtensible"),
+            Self::PreventExtensions(_) => trap!("preventExtensions"),
         }
     }
 }
@@ -385,8 +403,13 @@ impl Trap {
         budget: &mut usize,
         offset: usize,
     ) -> Completion {
-        if let Kind::OwnKeys(keys) = self.kind {
-            return self.finish_keys(keys, result, budget, offset);
+        match self.kind {
+            Kind::OwnKeys(keys) => return self.finish_keys(keys, result, budget, offset),
+            Kind::GetPrototype
+            | Kind::SetPrototype(_)
+            | Kind::IsExtensible
+            | Kind::PreventExtensions(_) => return self.finish_meta(result),
+            _ => {}
         }
         let write = matches!(self.kind, Kind::Set(_)).then(|| &self.args[1]);
         let realm = &self.target.0.realm;

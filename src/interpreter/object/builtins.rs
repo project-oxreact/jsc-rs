@@ -401,7 +401,7 @@ impl Runtime<'_> {
             && let R::Object(proxy) = arg(0)
             && proxy.is_proxy()
         {
-            return proxy.proxy_object_method(method);
+            return proxy.proxy_object_method(method, args, site);
         }
         if method != ObjectMethod::Is
             && args

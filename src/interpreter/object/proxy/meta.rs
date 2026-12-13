@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Adapted from WebKit Source/JavaScriptCore/runtime/ProxyObject.cpp.
+// See ../../WEBKIT-LICENSES.
+
+use super::{Completion, Error, Keys, Kind, ObjectRef, R, Runtime, Site, Trap, Word, unsupported};
+use crate::interpreter::object::{ObjectMethod as Object, ReflectMethod as Reflect, reflect_call};
+
+fn prototype(value: &R) -> bool {
+    matches!(value, R::Object(_)) || value.as_scalar().is_some_and(Word::is_null)
+}
+
+impl ObjectRef {
+    pub(in crate::interpreter::object) fn proxy_object_method(
+        &self,
+        method: Object,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let op = match method {
+            Object::Keys => return self.proxy_keys(Keys::Enumerable),
+            Object::GetOwnPropertyNames => return self.proxy_keys(Keys::Names),
+            Object::GetOwnPropertySymbols => return self.proxy_keys(Keys::Symbols),
+            Object::GetPrototypeOf => Reflect::GetPrototypeOf,
+            Object::SetPrototypeOf => Reflect::SetPrototypeOf,
+            Object::IsExtensible => Reflect::IsExtensible,
+            Object::PreventExtensions => Reflect::PreventExtensions,
+            _ => return Err(unsupported()),
+        };
+        self.proxy_meta(op, args, Some(method), site)
+    }
+
+    pub(super) fn proxy_meta(
+        &self,
+        op: Reflect,
+        args: &[R],
+        object: Option<Object>,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let runtime = Runtime::new(&self.0.realm);
+        let mut params = vec![];
+        let kind = match op {
+            Reflect::GetPrototypeOf => Kind::GetPrototype,
+            Reflect::SetPrototypeOf => {
+                let Some(proto) = args.get(1).filter(|v| prototype(v)) else {
+                    return Err(runtime.throw_type_error(if object.is_some(){"Prototype value can only be an object or null"}else{"Reflect.setPrototypeOf requires the second argument be either an object or null"},site));
+                };
+                params.push(proto.clone());
+                Kind::SetPrototype(object.is_some())
+            }
+            Reflect::IsExtensible => Kind::IsExtensible,
+            Reflect::PreventExtensions => Kind::PreventExtensions(object.is_some()),
+            _ => return Err(unsupported()),
+        };
+        let target = self.prepare(kind, params, true)?;
+        let mut forwarded = vec![R::Object(target)];
+        if op == Reflect::SetPrototypeOf {
+            // Installing another proxy on an ordinary prototype chain
+            // needs proxy dispatch inside the ordinary lookup loop.
+            if matches!(&args[1],R::Object(o) if o.is_proxy()) {
+                return Err(unsupported());
+            }
+            forwarded.push(args[1].clone());
+        }
+        if let Some(method) = object {
+            let result = runtime.object_method(method, &forwarded, site)?;
+            if matches!(method, Object::PreventExtensions | Object::SetPrototypeOf) {
+                return Ok(R::Object(self.clone()));
+            }
+            Ok(result)
+        } else {
+            reflect_call(op, &forwarded, &runtime, site)
+        }
+    }
+}
+
+impl Trap {
+    pub(super) fn finish_meta(&self, result: R) -> Completion {
+        let success = result.truthy();
+        let mutator = |object: bool| {
+            Ok(Ok(if object {
+                R::Object(self.proxy.clone())
+            } else {
+                Word::from_bool(success).into()
+            }))
+        };
+        match self.kind {
+            Kind::IsExtensible => {
+                if self.extensible()? != success {
+                    return self.fail(if success {
+                        "Proxy object's 'isExtensible' trap returned true when the target is non-extensible. It should have returned false"
+                    }else{
+                        "Proxy object's 'isExtensible' trap returned false when the target is extensible. It should have returned true"
+                    });
+                }
+                Ok(Ok(Word::from_bool(success).into()))
+            }
+            Kind::PreventExtensions(object) => {
+                if success && self.extensible()? {
+                    return self.fail("Proxy's 'preventExtensions' trap returned true even though its target is extensible. It should have returned false");
+                }
+                if !success && object {
+                    return self.fail("Unable to prevent extension in Object.preventExtensions");
+                }
+                mutator(object)
+            }
+            Kind::GetPrototype => {
+                if !prototype(&result) {
+                    return self.fail("Proxy handler's 'getPrototypeOf' trap should either return an object or null");
+                }
+                if !self.extensible()? && !self.same_prototype(&result)? {
+                    return self.fail("Proxy's 'getPrototypeOf' trap for a non-extensible target should return the same value as the target's prototype");
+                }
+                Ok(Ok(result))
+            }
+            Kind::SetPrototype(object) => {
+                if !success && object {
+                    return self.fail("Proxy 'setPrototypeOf' returned false indicating it could not set the prototype value. The operation was expected to succeed");
+                }
+                if success && !self.extensible()? && !self.same_prototype(&self.args[0])? {
+                    return self.fail("Proxy 'setPrototypeOf' trap returned true when its target is non-extensible and the new prototype value is not the same as the current prototype value. It should have returned false");
+                }
+                mutator(object)
+            }
+            _ => Err(unsupported()),
+        }
+    }
+
+    fn same_prototype(&self, value: &R) -> Result<bool, Error> {
+        let proto = self
+            .target
+            .0
+            .realm
+            .space
+            .get_prototype_of(self.target.identity())
+            .map_err(|_| Error::Heap)?;
+        Ok(proto == value.object().ok().map(ObjectRef::identity))
+    }
+}

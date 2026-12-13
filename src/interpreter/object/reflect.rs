@@ -177,7 +177,7 @@ pub(crate) fn call(
     if let R::Object(proxy) = argument(args, 0)
         && proxy.is_proxy()
     {
-        return proxy.reflect_proxy(method, args);
+        return proxy.reflect_proxy(method, args, site);
     }
     if method == ReflectMethod::DefineProperty {
         return define_property::define_reflect(runtime, args, site);
