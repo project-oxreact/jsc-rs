@@ -440,7 +440,7 @@ pub fn add_sub_reg_word(
     shift: Shift,
     amount: u8,
 ) -> Result<u32, EncodeError> {
-    encode_add_sub_reg(size, op, false, rd, rn, rm, shift, amount)
+    encode_add_sub_reg(size, op, false, rd, rn, rm, (shift, amount))
 }
 
 /// `addSubtractShiftedRegister` with an explicit `S` (set-flags) bit.
@@ -451,8 +451,7 @@ fn encode_add_sub_reg(
     rd: Gpr,
     rn: Gpr,
     rm: Gpr,
-    shift: Shift,
-    amount: u8,
+    (shift, amount): (Shift, u8),
 ) -> Result<u32, EncodeError> {
     let max = size.max_shift();
     if amount > max {
@@ -1284,7 +1283,7 @@ pub fn compare_reg_word(
     shift: Shift,
     amount: u8,
 ) -> Result<u32, EncodeError> {
-    encode_add_sub_reg(size, op, true, Gpr::ZR, rn, rm, shift, amount)
+    encode_add_sub_reg(size, op, true, Gpr::ZR, rn, rm, (shift, amount))
 }
 
 /// Encode `b.cond` (`ARM64Assembler::conditionalBranchImmediate`) with a signed

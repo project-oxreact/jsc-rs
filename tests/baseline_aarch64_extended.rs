@@ -359,11 +359,11 @@ fn extended_fixture_sp_base_and_nop() {
     enc.load_store_unsigned(MemSize::X, MemOp::Store, Gpr::X1, Gpr::SP, 16)
         .unwrap();
     assert_eq!(enc.bytes(), expected);
-    assert_eq!(mov_reg_word(DataSize::X, Gpr::ZR, Gpr::SP), NOP);
 }
 
 #[test]
 fn extended_known_word_encodings() {
+    assert_eq!(mov_reg_word(DataSize::X, Gpr::ZR, Gpr::SP), NOP);
     assert_eq!(
         logical_shifted_reg_word(
             DataSize::X,
@@ -606,8 +606,11 @@ fn extended_materialization_is_exact() {
         let count = enc.materialize_u64(value, Gpr::X9);
         assert_eq!(count, expect_words, "word count for {value:#x}");
         let words: Vec<u32> = enc.bytes()[start * 4..]
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(u32::from_le_bytes)
             .collect();
         assert_eq!(decode(&words, true), value, "materialized {value:#x}");
     }
@@ -619,8 +622,11 @@ fn extended_materialization_is_exact() {
         let count = enc32.materialize_u32(value, Gpr::X10);
         assert_eq!(count, if value >> 16 == 0 { 1 } else { 2 });
         let words: Vec<u32> = enc32.bytes()[start * 4..]
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(u32::from_le_bytes)
             .collect();
         assert_eq!(decode(&words, false), u64::from(value));
     }
