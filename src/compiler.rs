@@ -684,6 +684,34 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// Tests only: the interpreter has fused compare and branch instructions
+    /// that the compiler does not emit. With the flag set, an `if` whose test
+    /// is a comparison takes one, so the real stack runs them with real hooks.
+    #[cfg(test)]
+    fn fused_branch(&mut self, p: &Program, test: ExprId, no: Label, depth: u16) -> Result<bool> {
+        let ExprKind::Binary { op, left, right } = &p.expr(test).kind else {
+            return Ok(false);
+        };
+        if !FUSED_BRANCHES.get() {
+            return Ok(false);
+        }
+        let name = match op {
+            BinaryOp::Lt => "op_jnless",
+            BinaryOp::Le => "op_jnlesseq",
+            BinaryOp::Gt => "op_jngreater",
+            BinaryOp::Ge => "op_jngreatereq",
+            BinaryOp::Eq => "op_jneq",
+            BinaryOp::Ne => "op_jeq",
+            _ => return Ok(false),
+        };
+        let left = self.expr(p, *left, depth)?;
+        let left = self.snapshot(left)?;
+        let right = self.expr(p, *right, depth)?;
+        self.out
+            .branch(opcode(name), &[Register(left), Register(right)], no)?;
+        Ok(true)
+    }
+
     fn finish(mut self, parameters: usize, kind: FunctionKind) -> Result<Block<Builtin>> {
         debug_assert_eq!(self.scopes.len(), self.base + 1);
         self.leave_scope();
@@ -1729,13 +1757,19 @@ impl<'a> Compiler<'a> {
             } => {
                 let no = self.out.new_label();
                 let end = self.out.new_label();
-                let check = self.expr(p, *test, next)?;
-                if self.is_script() {
-                    let undefined = self.constant(Word::UNDEFINED)?;
-                    self.mov(self.completion, undefined)?;
+                #[cfg(test)]
+                let fused = self.fused_branch(p, *test, no, next)?;
+                #[cfg(not(test))]
+                let fused = false;
+                if !fused {
+                    let check = self.expr(p, *test, next)?;
+                    if self.is_script() {
+                        let undefined = self.constant(Word::UNDEFINED)?;
+                        self.mov(self.completion, undefined)?;
+                    }
+                    self.out
+                        .branch(opcode("op_jfalse"), &[Register(check)], no)?;
                 }
-                self.out
-                    .branch(opcode("op_jfalse"), &[Register(check)], no)?;
                 self.statement(p, *consequent, next)?;
                 self.out.branch(opcode("op_jmp"), &[], end)?;
                 self.out.bind(no)?;
@@ -1878,6 +1912,11 @@ impl<'a> Compiler<'a> {
 mod functions;
 
 #[cfg(test)]
+thread_local! {
+    static FUSED_BRANCHES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     fn compile_str(text: &str) -> Result<Script> {
@@ -1997,6 +2036,84 @@ mod tests {
                 compile_str(source).unwrap().execute_value(10_000).unwrap(),
                 RuntimeValue::text(expected)
             );
+        }
+    }
+
+    fn printed(source: &str, fused: bool) -> (Vec<String>, Vec<&'static str>) {
+        FUSED_BRANCHES.set(fused);
+        let code = compile_str(source);
+        FUSED_BRANCHES.set(false);
+        let code = code.unwrap();
+        let jumps = crate::bytecode::instructions(&code.bytecode().bytes)
+            .map(|op| op.unwrap().opcode().name)
+            .filter(|name| name.starts_with("op_j"))
+            .collect();
+        let mut lines = Vec::new();
+        code.execute_value_with_output(100_000, |args| {
+            lines.push(
+                args.iter()
+                    .map(|arg| format!("{arg:?}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .unwrap();
+        (lines, jumps)
+    }
+
+    #[test]
+    fn fused_compare_and_branch_convert_objects_in_frames() {
+        // Each `if` takes one fused jump with the flag, and the same script
+        // prints the same lines as the compare and test pair it replaces.
+        let source = "
+            var log = [];
+            function hook(name, value) { return function () { log.push(name); return value; }; }
+            var one = { valueOf: hook('one', 1) }, two = { valueOf: hook('two', 2) };
+            var text = { toString: hook('text', 'b') }, nan = { valueOf: hook('nan', NaN) };
+            function t(f) { log = []; var r = f(); print(r, log.join()); }
+            t(function () { if (one < two) return 'lt'; return 'ge'; });
+            t(function () { if (one <= two) return 'le'; return 'gt'; });
+            t(function () { if (one > two) return 'gt'; return 'le'; });
+            t(function () { if (one >= two) return 'ge'; return 'lt'; });
+            t(function () { if (one < nan) return 'lt'; return 'nan'; });
+            t(function () { if (one >= nan) return 'ge'; return 'nan'; });
+            t(function () { if (text > 'a') return 'gt'; return 'le'; });
+            t(function () { if (1 == one) return 'eq'; return 'ne'; });
+            t(function () { if (one != 1) return 'ne'; return 'eq'; });
+            t(function () { if (one == null) return 'eq'; return 'ne'; });
+            t(function () { if (one == one) return 'same'; return 'diff'; });
+            t(function () { if (2n > one) return 'gt'; return 'le'; });
+            t(function () {
+                try { if (Symbol() < one) return 'lt'; return 'ge'; } catch (e) { return e.name; }
+            });
+            t(function () {
+                try { if ({ valueOf: function () { throw new RangeError('hook'); } } <= 1) return 'le'; return 'gt'; }
+                catch (e) { return e.name; }
+            });
+            var n = 0;
+            for (var i = 0; i < 50; i++) { if (one < two) n++; if (two >= one) n++; if (one != two) n++;
+                if (one <= two) n++; if (two > one) n++; if (one == two) n++; }
+            print(n);
+        ";
+        let (plain, none) = printed(source, false);
+        let (fused, jumps) = printed(source, true);
+        assert_eq!(fused, plain);
+        assert!(!plain.is_empty());
+        assert!(
+            none.iter().all(|name| !name.contains("less")
+                && !name.contains("greater")
+                && !name.ends_with("eq")),
+            "{none:?}"
+        );
+        for name in [
+            "op_jnless",
+            "op_jnlesseq",
+            "op_jngreater",
+            "op_jngreatereq",
+            "op_jneq",
+            "op_jeq",
+        ] {
+            assert!(jumps.contains(&name), "{name} {jumps:?}");
         }
     }
 

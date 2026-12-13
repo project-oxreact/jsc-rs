@@ -1,0 +1,12 @@
+foreign hook false,true,false,true true,true,false,false false,true,false,true
+foreign and local hooks true,true,false,false
+foreign array true,true,false,false false,true,false,true
+foreign wrappers false,true,false,true true,true,false,false true,true,false,false
+foreign error true,true,false,false
+foreign hook throws true false far
+foreign hook is not callable false true
+foreign toPrimitive returns an object false true
+foreign symbol false true
+shared symbol TypeError: Cannot convert a symbol to a number
+foreign proto hook true,true,false,false
+local error from a foreign hook true false

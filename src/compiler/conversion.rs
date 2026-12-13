@@ -15,6 +15,11 @@ pub(super) enum Hint {
     /// The default hint of `+`: valueOf then toString, except for a Date,
     /// which reads it as the string hint.
     Default,
+    /// The number hint of `<`, `<=`, `>` and `>=`. It calls the hooks in the
+    /// order of the number hint, but an object that has no number of its own
+    /// ends as its text, as the default hint does, since two strings compare
+    /// as strings.
+    Compare,
     // Preserve the primitive for either ToBigInt or ToNumber.
     Element,
     String,
@@ -161,7 +166,10 @@ impl Compiler<'_> {
         let object = self.conversion_test("op_is_object", input)?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(object)], done)?;
-        if matches!(hint, Hint::Number | Hint::Element | Hint::Default) {
+        if matches!(
+            hint,
+            Hint::Number | Hint::Element | Hint::Default | Hint::Compare
+        ) {
             let value = self.emit_call(
                 Callee::Host(Host::BorrowedSlice(array_slice::Step::WasmValue)),
                 &[input],
@@ -175,7 +183,9 @@ impl Compiler<'_> {
         }
         let (label, methods) = match hint {
             Hint::Default => ("default", ["valueOf", "toString"]),
-            Hint::Number | Hint::BigInt | Hint::Element => ("number", ["valueOf", "toString"]),
+            Hint::Number | Hint::BigInt | Hint::Element | Hint::Compare => {
+                ("number", ["valueOf", "toString"])
+            }
             Hint::String | Hint::PropertyKey | Hint::Specifier | Hint::Join => {
                 ("string", ["toString", "valueOf"])
             }
@@ -200,7 +210,10 @@ impl Compiler<'_> {
         }
         let defaults = self.out.new_label();
         let to_string = self.out.new_label();
-        if matches!(hint, Hint::Number | Hint::Element | Hint::Default) {
+        if matches!(
+            hint,
+            Hint::Number | Hint::Element | Hint::Default | Hint::Compare
+        ) {
             let typed = self.emit_call(
                 Callee::Host(Host::BorrowedSlice(array_slice::Step::NativeDefault)),
                 &[input],
@@ -224,7 +237,12 @@ impl Compiler<'_> {
             if name == "toString"
                 && matches!(
                     hint,
-                    Hint::Number | Hint::Element | Hint::Default | Hint::Join | Hint::BigInt
+                    Hint::Number
+                        | Hint::Element
+                        | Hint::Default
+                        | Hint::Compare
+                        | Hint::Join
+                        | Hint::BigInt
                 )
             {
                 let ordinary = self.out.new_label();
@@ -250,7 +268,12 @@ impl Compiler<'_> {
             }
             if matches!(
                 hint,
-                Hint::String | Hint::Join | Hint::Default | Hint::PropertyKey | Hint::Specifier
+                Hint::String
+                    | Hint::Join
+                    | Hint::Default
+                    | Hint::Compare
+                    | Hint::PropertyKey
+                    | Hint::Specifier
             ) && name == "toString"
             {
                 // A virtual default toString takes precedence over valueOf.
@@ -269,7 +292,7 @@ impl Compiler<'_> {
                 self.out
                     .branch(opcode("op_jtrue"), &[Register(concrete)], read)?;
                 match hint {
-                    Hint::Specifier | Hint::Join | Hint::Default => {
+                    Hint::Specifier | Hint::Join | Hint::Default | Hint::Compare => {
                         let text = self.emit_call(
                             Callee::Host(Host::ToStringValue),
                             &[input],
@@ -314,7 +337,7 @@ impl Compiler<'_> {
             self.out.bind(next)?;
         }
         match hint {
-            Hint::Default => {
+            Hint::Default | Hint::Compare => {
                 self.throw_error("TypeError", "No default value")?;
                 // An object that converts natively, such as a typed array,
                 // gives its string form where the number hint gives a number.
@@ -328,7 +351,7 @@ impl Compiler<'_> {
             _ => self.out.bind(defaults)?,
         }
         match hint {
-            Hint::Default => unreachable!("handled above"),
+            Hint::Default | Hint::Compare => unreachable!("handled above"),
             Hint::Element => {
                 let value = self.typed_step(interpreter::TypedOp::ElementDefault, &[input])?;
                 self.mov(result, value)?;

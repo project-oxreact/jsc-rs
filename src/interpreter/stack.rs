@@ -192,6 +192,12 @@ pub(super) struct Link {
 enum Destination {
     Register(i32),
     Discard,
+    /// A fused compare and branch: the frame's truth value decides whether to
+    /// jump, and `resume` is where it falls through.
+    Branch {
+        target: usize,
+        when: bool,
+    },
     ReflectSet(i32),
     ConstructorPrototype,
 }
@@ -347,6 +353,13 @@ impl<'a, B> Activation<'a, B> {
                         value,
                         &self.registers[self.block.locals + NEW_TARGET],
                     )?;
+                self.dst = Destination::Discard;
+                Ok(())
+            }
+            Destination::Branch { target, when } => {
+                if value.truthy() == when {
+                    self.pc = target;
+                }
                 self.dst = Destination::Discard;
                 Ok(())
             }
@@ -1462,10 +1475,14 @@ fn execute_script_inner<B: ScriptHost>(
                 offset,
                 resume,
                 dst,
+                branch,
                 operands,
             } => {
                 active.pc = resume;
-                active.dst = Destination::Register(dst);
+                active.dst = match branch {
+                    Some((target, when)) => Destination::Branch { target, when },
+                    None => Destination::Register(dst),
+                };
                 active.call_site = offset;
                 stack.enter_builtin(
                     frame,

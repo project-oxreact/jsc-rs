@@ -1,0 +1,48 @@
+operands then hooks true eval-b,conv-a,conv-b
+left first for < true [l,r]
+left first for <= true [l,r]
+left first for > false [l,r]
+left first for >= false [l,r]
+object and primitive true,true,false,false [v,v,v,v]
+primitive and object false,false,true,true [v,v,v,v]
+valueOf before toString true [v]
+object result moves on true [v,t]
+toString only true,true,false,false
+both objects convert once each false,true,false,true [a,b,a,b,a,b,a,b]
+same object twice false,true,false,true [a,a,a,a,a,a,a,a]
+number hint true true true true number,number,number,number
+toPrimitive both sides true anumber,bnumber
+toPrimitive returns object TypeError: Symbol.toPrimitive returned an object
+toPrimitive not callable TypeError: Symbol.toPrimitive is not a function, undefined, or null
+toPrimitive null falls back true
+none callable TypeError: No default value
+null prototype TypeError: No default value
+hook runs once true,true,true 3
+string compare of hooks true,true,false,false
+string against number false,false,true,true true,true,false,false
+object text against string false,true,false,true true true
+object against number is NaN false,false,false,false false,false,false,false
+NaN from hook false,false,false,false false,false,false,false false,false,false,false
+undefined from hook false,false,false,false false,false,false,false
+null from hook true,true,false,false false,false,true,true false,true,false,true
+boolean from hook true,true,false,false false,true,false,true true,true,false,false
+negative zero false,true,false,true false,true,false,true
+infinity false,true,false,true false,false,true,true true,true,false,false
+hook throws RangeError: boom
+hook throws on the right RangeError: boom
+left throws first L l
+left runs before right throws R l,r
+exception caught in the caller caught in hook
+getter order true get-a,get-b
+hooks nest true
+recursion true
+in a loop 40 80
+as a branch yes
+negated branch not less
+while condition 5
+conditional ad
+logical operators true false
+parameters true true false
+generator true
+class field true
+switch is strict less

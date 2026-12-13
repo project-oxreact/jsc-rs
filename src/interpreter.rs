@@ -201,12 +201,15 @@ pub(crate) enum ResumeMode {
 enum Exit {
     /// An operand that is an object needs its conversion hooks, which only a
     /// frame of script calls can run. The frame gets the operands and gives
-    /// the value of the whole operation.
+    /// the value of the whole operation. A fused compare and branch has no
+    /// register: it names where to go when the frame gives that truth value,
+    /// and otherwise falls through to `resume`.
     Conversion {
         frame: BuiltinFrame,
         offset: usize,
         resume: usize,
         dst: i32,
+        branch: Option<(usize, bool)>,
         operands: Vec<RuntimeValue>,
     },
     InstanceCheck {
@@ -492,6 +495,10 @@ impl Frame<'_> {
                     BuiltinFrame::Addition => "op_add",
                     BuiltinFrame::Equal => "op_eq",
                     BuiltinFrame::NotEqual => "op_neq",
+                    BuiltinFrame::Less => "op_less",
+                    BuiltinFrame::LessEq => "op_lesseq",
+                    BuiltinFrame::Greater => "op_greater",
+                    BuiltinFrame::GreaterEq => "op_greatereq",
                     _ => "op_to_string",
                 },
             }),
@@ -1305,9 +1312,46 @@ where
                         "jneq_null" | "jnundefined_or_null" => {
                             !read(0)?.as_scalar().is_some_and(Word::is_undefined_or_null)
                         }
-                        _ => read(0)?
-                            .compare(&op[1..], &read(1)?)?
-                            .ok_or_else(|| unsupported.clone())?,
+                        _ => {
+                            let (a, b) = (read(0)?, read(1)?);
+                            // An object converts through its hooks, in a frame
+                            // that gives the truth of the comparison. The
+                            // negated jumps take the branch on false, which
+                            // is also what a NaN gives.
+                            let frame = match op {
+                                "jeq" | "jneq" if a.equality_converts(&b) => {
+                                    Some((BuiltinFrame::Equal, op == "jeq"))
+                                }
+                                "jless" | "jnless" => Some((BuiltinFrame::Less, op == "jless")),
+                                "jlesseq" | "jnlesseq" => {
+                                    Some((BuiltinFrame::LessEq, op == "jlesseq"))
+                                }
+                                "jgreater" | "jngreater" => {
+                                    Some((BuiltinFrame::Greater, op == "jgreater"))
+                                }
+                                "jgreatereq" | "jngreatereq" => {
+                                    Some((BuiltinFrame::GreaterEq, op == "jgreatereq"))
+                                }
+                                _ => None,
+                            };
+                            if let Some((frame, when)) = frame
+                                && (frame == BuiltinFrame::Equal
+                                    || a.is_object_like()
+                                    || b.is_object_like())
+                            {
+                                let target = inst.branch_target(lookup)?.ok_or(unsupported)?;
+                                return Ok(Exit::Conversion {
+                                    frame,
+                                    offset: inst.offset(),
+                                    resume: pc,
+                                    dst: 0,
+                                    branch: Some((target, when)),
+                                    operands: vec![a, b],
+                                });
+                            }
+                            a.compare(&op[1..], &b)?
+                                .ok_or_else(|| unsupported.clone())?
+                        }
                     };
                     if take {
                         pc = inst.branch_target(lookup)?.ok_or(unsupported)?;
@@ -1353,6 +1397,7 @@ where
                                 offset: inst.offset(),
                                 resume: pc,
                                 dst,
+                                branch: None,
                                 operands: vec![a],
                             });
                         }
@@ -1435,12 +1480,32 @@ where
                                 None
                             };
                             // An object converts through its hooks, in a frame.
+                            let relational = match op {
+                                "less" => Some(BuiltinFrame::Less),
+                                "lesseq" => Some(BuiltinFrame::LessEq),
+                                "greater" => Some(BuiltinFrame::Greater),
+                                "greatereq" => Some(BuiltinFrame::GreaterEq),
+                                _ => None,
+                            };
+                            if let Some(frame) = relational
+                                && (a.is_object_like() || b.is_object_like())
+                            {
+                                return Ok(Exit::Conversion {
+                                    frame,
+                                    offset: inst.offset(),
+                                    resume: pc,
+                                    dst,
+                                    branch: None,
+                                    operands: vec![a, b],
+                                });
+                            }
                             if op == "add" && (a.is_object_like() || b.is_object_like()) {
                                 return Ok(Exit::Conversion {
                                     frame: BuiltinFrame::Addition,
                                     offset: inst.offset(),
                                     resume: pc,
                                     dst,
+                                    branch: None,
                                     operands: vec![a, b],
                                 });
                             }
@@ -1454,6 +1519,7 @@ where
                                     offset: inst.offset(),
                                     resume: pc,
                                     dst,
+                                    branch: None,
                                     operands: vec![a, b],
                                 });
                             }

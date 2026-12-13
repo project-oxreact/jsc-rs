@@ -22,6 +22,13 @@ pub(crate) enum BuiltinFrame {
     /// the primitives compare.
     Equal,
     NotEqual,
+    /// `a < b`, `a <= b`, `a > b` and `a >= b` where an operand is an object:
+    /// both convert with the number hint, the left one first, and the
+    /// primitives compare.
+    Less,
+    LessEq,
+    Greater,
+    GreaterEq,
     ObjectValue,
     NativeError {
         kind: usize,

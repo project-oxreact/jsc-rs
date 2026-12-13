@@ -170,15 +170,6 @@ fn a_value_without_text_to_convert_is_refused_by_name() {
     );
 }
 
-#[test]
-fn the_other_comparisons_still_convert_natively() {
-    // Only equality observes the hooks for now.
-    refused(
-        "var o = {}; o[Symbol.toPrimitive] = function () { return 1; }; o < 2",
-        "Symbol.toPrimitive",
-    );
-}
-
 #[cfg(not(feature = "system-icu"))]
 #[test]
 fn a_date_needs_a_time_zone_this_build_does_not_have() {
@@ -193,14 +184,13 @@ fn an_equality_of_parameters_keeps_a_bare_op_eq() {
     let source = "function f(a, b) { return a == b } f(1, 2)";
     let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
     script.execute(1_000).unwrap();
-    let error = jsc_rs::dfg::build_function_graph(&script, 0).err();
-    // The graph has no node for loose equality yet; what it must not report
-    // is a call or a branch, which converting in the function would add.
+    let graph = jsc_rs::dfg::build_function_graph(&script, 0).unwrap();
+    let kinds: Vec<_> = graph.nodes.iter().map(|node| node.kind).collect();
     assert!(
-        error
-            .as_ref()
-            .is_none_or(|e| format!("{e:?}").contains("op_eq")),
-        "{error:?}"
+        kinds
+            .iter()
+            .any(|kind| matches!(kind, jsc_rs::dfg::NodeKind::LooseEqual(_))),
+        "{kinds:?}"
     );
     assert_eq!(
         text("function f(a, b) { return a == b } f({ valueOf() { return 4; } }, 4)"),

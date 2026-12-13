@@ -1,0 +1,53 @@
+function show(label, f) { try { print(label, f()); } catch (e) { print(label, e.name + ": " + e.message); } }
+var log = [];
+function rec(name, v) { return function () { log.push(name); return v; }; }
+function logged(f) { log = []; var r = f(); return r + " [" + log.join(",") + "]"; }
+function all(a, b) { return [a < b, a <= b, a > b, a >= b].join(); }
+show("operands then hooks", function () { log = []; var a = {valueOf: rec("conv-a", 1)}; function g() { log.push("eval-b"); return {valueOf: rec("conv-b", 2)}; } var r = a < g(); return r + " " + log.join(); });
+show("left first for <", function () { return logged(function () { return {valueOf: rec("l", 1)} < {valueOf: rec("r", 2)}; }); });
+show("left first for <=", function () { return logged(function () { return {valueOf: rec("l", 1)} <= {valueOf: rec("r", 2)}; }); });
+show("left first for >", function () { return logged(function () { return {valueOf: rec("l", 1)} > {valueOf: rec("r", 2)}; }); });
+show("left first for >=", function () { return logged(function () { return {valueOf: rec("l", 1)} >= {valueOf: rec("r", 2)}; }); });
+show("object and primitive", function () { return logged(function () { return all({valueOf: rec("v", 5)}, 6); }); });
+show("primitive and object", function () { return logged(function () { return all(6, {valueOf: rec("v", 5)}); }); });
+show("valueOf before toString", function () { return logged(function () { return {valueOf: rec("v", 1), toString: rec("t", "9")} < 2; }); });
+show("object result moves on", function () { return logged(function () { return {valueOf: rec("v", {}), toString: rec("t", "1")} < 2; }); });
+show("toString only", function () { return all({toString: function () { return "7"; }}, 8); });
+show("both objects convert once each", function () { return logged(function () { var a = {valueOf: rec("a", 1)}, b = {valueOf: rec("b", 1)}; return all(a, b); }); });
+show("same object twice", function () { return logged(function () { var a = {valueOf: rec("a", 1)}; return all(a, a); }); });
+show("number hint", function () { var o = {[Symbol.toPrimitive]: function (h) { log.push(h); return 1; }}; log = []; var r = (o < 2) + " " + (o <= 2) + " " + (2 > o) + " " + (2 >= o); return r + " " + log.join(); });
+show("toPrimitive both sides", function () { var h = []; var a = {[Symbol.toPrimitive]: function (x) { h.push("a" + x); return 1; }}, b = {[Symbol.toPrimitive]: function (x) { h.push("b" + x); return 2; }}; var r = a < b; return r + " " + h.join(); });
+show("toPrimitive returns object", function () { return {[Symbol.toPrimitive]: function () { return {}; }} < 1; });
+show("toPrimitive not callable", function () { return {[Symbol.toPrimitive]: 1} < 1; });
+show("toPrimitive null falls back", function () { return {[Symbol.toPrimitive]: null, valueOf: function () { return 3; }} > 2; });
+show("none callable", function () { return {valueOf: 1, toString: 2} < 1; });
+show("null prototype", function () { return Object.create(null) < 1; });
+show("hook runs once", function () { var n = 0, o = {valueOf: function () { n++; return 1; }}; var r = (o < 2) + "," + (o > 0) + "," + (0 <= o); return r + " " + n; });
+show("string compare of hooks", function () { return all({valueOf: function () { return "a"; }}, {valueOf: function () { return "b"; }}); });
+show("string against number", function () { return all({valueOf: function () { return "10"; }}, 9) + " " + all({valueOf: function () { return "10"; }}, "9"); });
+show("object text against string", function () { return all({}, "[object Object]") + " " + ({} < "z") + " " + ({} > "A"); });
+show("object against number is NaN", function () { return all({}, 1) + " " + all(1, {}); });
+show("NaN from hook", function () { var n = {valueOf: function () { return NaN; }}; return all(n, 1) + " " + all(1, n) + " " + all(n, n); });
+show("undefined from hook", function () { var u = {valueOf: function () { return undefined; }}; return all(u, 1) + " " + all(u, "a"); });
+show("null from hook", function () { var u = {valueOf: function () { return null; }}; return all(u, 1) + " " + all(u, -1) + " " + all(u, 0); });
+show("boolean from hook", function () { var t = {valueOf: function () { return true; }}; return all(t, 2) + " " + all(t, 1) + " " + all(false, t); });
+show("negative zero", function () { var z = {valueOf: function () { return -0; }}; return all(z, 0) + " " + all(0, z); });
+show("infinity", function () { var i = {valueOf: function () { return Infinity; }}; return all(i, Infinity) + " " + all(i, 1) + " " + all(-1, i); });
+show("hook throws", function () { return {valueOf: function () { throw new RangeError("boom"); }} < 1; });
+show("hook throws on the right", function () { return 1 > {valueOf: function () { throw new RangeError("boom"); }}; });
+show("left throws first", function () { log = []; try { ({valueOf: function () { log.push("l"); throw new Error("L"); }}) < ({valueOf: function () { log.push("r"); throw new Error("R"); }}); } catch (e) { return e.message + " " + log.join(); } });
+show("left runs before right throws", function () { log = []; try { ({valueOf: rec("l", 1)}) <= ({valueOf: function () { log.push("r"); throw new Error("R"); }}); } catch (e) { return e.message + " " + log.join(); } });
+show("exception caught in the caller", function () { function f(o) { try { return o >= 1; } catch (e) { return "caught " + e.message; } } return f({valueOf: function () { throw new Error("in hook"); }}); });
+show("getter order", function () { log = []; var a = {get valueOf() { log.push("get-a"); return function () { return 1; }; }}, b = {get valueOf() { log.push("get-b"); return function () { return 2; }; }}; var r = a < b; return r + " " + log.join(); });
+show("hooks nest", function () { var inner = {valueOf: function () { return 2; }}; var outer = {valueOf: function () { return inner > 1 ? 1 : 0; }}; return outer >= 1; });
+show("recursion", function () { var depth = 0; var o = {valueOf: function () { return depth++ < 20 ? (o < 2) : 3; }}; return o < 5; });
+show("in a loop", function () { var n = 0, o = {valueOf: function () { n++; return 1; }}, c = 0; for (var i = 0; i < 40; i++) { if (o < 2) c++; if (o > 2) c--; } return c + " " + n; });
+show("as a branch", function () { var o = {valueOf: function () { return 3; }}; if (o > 2) { return "yes"; } return "no"; });
+show("negated branch", function () { var n = {valueOf: function () { return NaN; }}; if (!(n < 1)) { return "not less"; } return "less"; });
+show("while condition", function () { var n = 0, o = {valueOf: function () { return n; }}; while (o < 5) n++; return n; });
+show("conditional", function () { var o = {valueOf: function () { return 3; }}; return (o <= 3 ? "a" : "b") + (o > 3 ? "c" : "d"); });
+show("logical operators", function () { var o = {valueOf: function () { return 3; }}; return (o > 1 && o < 5) + " " + (o < 1 || o > 5); });
+show("parameters", function () { function lt(a, b) { return a < b; } return lt(1, 2) + " " + lt("a", {toString: function () { return "b"; }}) + " " + lt({valueOf: function () { return 1; }}, 0); });
+show("generator", function () { function* g() { var x = yield 1; return x > 4; } var it = g(); it.next(); return it.next({valueOf: function () { return 9; }}).value; });
+show("class field", function () { class A { f = {valueOf: function () { return 6; }} >= 6; } return new A().f; });
+show("switch is strict", function () { var o = {valueOf: function () { return 1; }}; switch (true) { case o < 2: return "less"; default: return "none"; } });

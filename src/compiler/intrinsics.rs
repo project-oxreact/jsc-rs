@@ -97,6 +97,17 @@ impl Compiler<'_> {
                 let right = self.primitive(first + 1, call, Hint::Default)?;
                 return Ok((self.binary(BinaryOp::Add, left, right, 0)?, 2));
             }
+            Less | LessEq | Greater | GreaterEq => {
+                let left = self.primitive(first, call, Hint::Compare)?;
+                let right = self.primitive(first + 1, call, Hint::Compare)?;
+                let op = match method {
+                    Less => BinaryOp::Lt,
+                    LessEq => BinaryOp::Le,
+                    Greater => BinaryOp::Gt,
+                    _ => BinaryOp::Ge,
+                };
+                return Ok((self.binary(op, left, right, 0)?, 2));
+            }
             Equal | NotEqual => {
                 let left = self.primitive(first, call, Hint::Default)?;
                 let right = self.primitive(first + 1, call, Hint::Default)?;

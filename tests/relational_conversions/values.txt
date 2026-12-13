@@ -1,0 +1,38 @@
+number wrappers true,true,false,false false,false,true,true false,true,false,true
+string wrappers true,true,false,false false,false,true,true true,true,false,false
+boolean wrappers false,false,true,true true,true,false,false
+wrapper valueOf replaced false,false,true,true
+wrapper toString replaced true,true,false,false
+prototype valueOf replaced false,false,true,true
+bigint true,true,false,false false,true,false,true true,true,false,false
+bigint and string true,true,false,false true,true,false,false false,false,false,false
+bigint wrapper true,true,false,false false,false,true,true true,true,false,false true,true,false,false
+bigint hook is a number false,false,true,true false,false,false,false
+symbol operand TypeError: Cannot convert a symbol to a number
+symbol operand right TypeError: Cannot convert a symbol to a number
+symbol from hook TypeError: Cannot convert a symbol to a number
+symbol from hook against string TypeError: Cannot convert a symbol to a number
+symbol wrapper TypeError: Cannot convert a symbol to a number
+symbol conversion order TypeError hook
+symbol left hook first TypeError l,r
+bigint mix is not an error false,true,false,true false,false,true,true false,true,false,true false,false,false,false
+array true,true,false,false false,false,true,true true,true,false,false false,true,false,true false,false,true,true
+array element hook true,true,false,false
+array join replaced true,true,false,false
+array of arrays true,true,false,false
+typed array true,true,false,false true,true,false,false false,false,true,true
+plain objects false,true,false,true false,true,false,true
+function false,true,false,true false,false,false,false
+error true,true,false,false false,true,false,true
+map and set false,true,false,true false,true,false,true
+regexp true,true,false,false false,true,false,true
+date true,true,false,false false,true,false,true false,false,true,true
+date and string boolean
+date hook replaced false,false,true,true
+date toPrimitive replaced true,true,false,false
+global boolean
+string pairs are primitive true,true,false,false true,true,false,false false,false,false,false false,true,false,true
+primitive pairs true,true,false,false,true,false,true,true,true,true
+parameters in a hot loop 150 true
+number loop 520
+double compare false,false,true,true false,true,false,true false,true,false,true
