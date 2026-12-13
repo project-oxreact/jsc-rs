@@ -1,0 +1,908 @@
+undefined
+bigint:0:number0:true:3|bigint:1:number1:true:3|bigint:-1:number2:true:3|bigint:4611686018427387904:number3:true:3|bigint:-9223372036854775808:number4:true:3|bigint:9223372036854775807:number5:true:3
+true,true,true,true|true,true,true,true|true,true,true,true|true,true,true,true|true,true,true,true|true,true,true,true
+undefined
+undefined
+2
+undefined
+undefined
+7
+7
+bigint
+bigint
+2
+1,1
+4:0,0
+1,1
+0,0
+1,1,1,1,1,1
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+-1,-1,-1,-1,-1,-1
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,0,0,0,0,0
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+-9223372036854775808,-9223372036854775808,-9223372036854775808,-9223372036854775808,-9223372036854775808,-9223372036854775808
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+9223372036854775807,9223372036854775807,9223372036854775807,9223372036854775807,9223372036854775807,9223372036854775807
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,0,0,0,0,0
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+5,5,5,5,5,5
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+9223372036854775807,9223372036854775807,9223372036854775807,9223372036854775807,9223372036854775807,9223372036854775807
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,0,0,0,0,0
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,0,0,0,0,0
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+5,5,5,5,5,5
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+16,16,16,16,16,16
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+7,7,7,7,7,7
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+-3,-3,-3,-3,-3,-3
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+SyntaxError: Failed to parse String to BigInt
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,0,0,0,0,0
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+SyntaxError: Failed to parse String to BigInt
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+SyntaxError: Failed to parse String to BigInt
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+1,1,1,1,1,1
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,0,0,0,0,0
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+TypeError: Invalid argument type in ToBigInt operation
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+TypeError: Invalid argument type in ToBigInt operation
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+TypeError: Invalid argument type in ToBigInt operation
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+TypeError: Invalid argument type in ToBigInt operation
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+TypeError: Invalid argument type in ToBigInt operation
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+TypeError: Invalid argument type in ToBigInt operation
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+TypeError: Invalid argument type in ToBigInt operation
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+TypeError: Invalid argument type in ToBigInt operation
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,1,-1,4611686018427387904,-9223372036854775808,9223372036854775807
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+1,2,0,4611686018427387905,-9223372036854775807,-9223372036854775808
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,2,-2,-9223372036854775808,0,-2
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,-1,1,-4611686018427387904,-9223372036854775808,-9223372036854775807
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,0,0,0,0,0
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,1,-1,0,0,-1
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,1,255,0,0,255
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,1,1,0,0,1
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,0,0,0,0,0
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,0,-1,2305843009213693952,-4611686018427387904,4611686018427387903
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+SyntaxError: Failed to parse String to BigInt
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,1,0,1,0,1
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,1,-1,4611686018427387904,-9223372036854775808,9223372036854775807
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+0,1,-1,4611686018427387904,-9223372036854775808,9223372036854775807
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,64,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,127
+RangeError: stop 4611686018427387904
+unset
+0,1,-1,4611686018427387904,-9223372036854775808,9223372036854775807
+TypeError: Invalid argument type in ToBigInt operation
+3
+SyntaxError: Failed to parse String to BigInt
+3
+Error: boom
+2
+TypeError: f
+0|32|0|24|11,12,13,14|2,3,4|0,0
+20,30,40,50|32|false
+2,4|0
+1,4611686018427387904,9223372036854775807
+0,1,-1,4611686018427387904,-9223372036854775808,9223372036854775807
+
+0
+1,-1,4611686018427387904,-9223372036854775808,9223372036854775807
+6
+
+6
+0,1,-1,4611686018427387904,-9223372036854775808,9223372036854775807
+6
+0,1,-1,4611686018427387904,-9223372036854775808,9223372036854775807
+6
+
+6
+
+6
+0,1,-1,4611686018427387904,-9223372036854775808,9223372036854775807
+6
+
+6
+
+6
+
+6
+0,1,-1,4611686018427387904,-9223372036854775808,9223372036854775807
+6
+0,1,-1,4611686018427387904,-9223372036854775808,9223372036854775807
+6
+0,1,-1,4611686018427387904,-9223372036854775808,9223372036854775807
+6
+
+6
+
+6
+0
+6
+1,-1,9223372036854775807
+6
+0,1,-1,4611686018427387904,-9223372036854775808,9223372036854775807
+6
+0,1,-1,4611686018427387904,-9223372036854775808,9223372036854775807
+6
+0
+6
+1,4611686018427387904,9223372036854775807
+0,1,-1,4611686018427387904,-9223372036854775808,9223372036854775807
+3,1,2
+3
+undefined
+
+
+0
+0
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+1,10,100,1000
+10000,10,100,1000
+1,2,3,100
+1,2
+0,0,0,0
+1,2,3,4
+0,0,0,0
+7,7,7
+1,9,9,9
+2,3,4,51
+1,2,3,50
+1
+77
+1,1,1
+1,2,3,2,4,6,3,6,9
+6,5,6
+2,3
+2,3
+2
+1,2
+2,4
+2,4
+TypeError: Invalid mix of BigInt and other type in addition.
+4,5
+TypeError: Invalid mix of BigInt and other type in addition.
+TypeError: Invalid argument type in ToBigInt operation
+2,3
+8386560
+12285:3:4096
+2048:6:12282
+28672
+2048
+3,24,1,,,true,false
+1,5,3
+1,2,3
+-9223372036854775808,-1,1,0
+-9223372036854775808,1,-1,0
+0,1,1,0
+
+undefined
+bigint:0:number0:true:3|bigint:1:number1:true:3|bigint:9223372036854775808:number2:true:3|bigint:18446744073709551615:number3:true:3|bigint:12345678901234567:number4:true:3
+true,true,true,true|true,true,true,true|true,true,true,true|true,true,true,true|true,true,true,true
+undefined
+undefined
+2
+undefined
+undefined
+7
+7
+bigint
+bigint
+2
+1,1
+4:0,0
+1,1
+0,0
+1,1,1,1,1
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+18446744073709551615,18446744073709551615,18446744073709551615,18446744073709551615,18446744073709551615
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,0,0,0,0
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+9223372036854775808,9223372036854775808,9223372036854775808,9223372036854775808,9223372036854775808
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+9223372036854775807,9223372036854775807,9223372036854775807,9223372036854775807,9223372036854775807
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,0,0,0,0
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+5,5,5,5,5
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+9223372036854775807,9223372036854775807,9223372036854775807,9223372036854775807,9223372036854775807
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,0,0,0,0
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,0,0,0,0
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+5,5,5,5,5
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+16,16,16,16,16
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+7,7,7,7,7
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+18446744073709551613,18446744073709551613,18446744073709551613,18446744073709551613,18446744073709551613
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+SyntaxError: Failed to parse String to BigInt
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,0,0,0,0
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+SyntaxError: Failed to parse String to BigInt
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+SyntaxError: Failed to parse String to BigInt
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+1,1,1,1,1
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,0,0,0,0
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+TypeError: Invalid argument type in ToBigInt operation
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+TypeError: Invalid argument type in ToBigInt operation
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+TypeError: Invalid argument type in ToBigInt operation
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+TypeError: Invalid argument type in ToBigInt operation
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+TypeError: Invalid argument type in ToBigInt operation
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+TypeError: Invalid argument type in ToBigInt operation
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+TypeError: Invalid argument type in ToBigInt operation
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+TypeError: Invalid argument type in ToBigInt operation
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,1,9223372036854775808,18446744073709551615,12345678901234567
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+1,2,9223372036854775809,0,12345678901234568
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,2,0,18446744073709551614,24691357802469134
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,18446744073709551615,9223372036854775808,1,18434398394808317049
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,0,0,0,0
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,1,0,18446744073709551615,18446744073709551495
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,1,0,255,135
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,1,0,1,4155338597729460529
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,0,0,0,0
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,0,4611686018427387904,9223372036854775807,6172839450617283
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+SyntaxError: Failed to parse String to BigInt
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,1,1,1,1
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,1,9223372036854775808,18446744073709551615,12345678901234567
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+0,1,9223372036854775808,18446744073709551615,12345678901234567
+0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,255,255,255,255,255,255,255,135,75,107,93,84,220,43,0
+RangeError: stop 18446744073709551615
+unset
+0,1,9223372036854775808,18446744073709551615,12345678901234567
+TypeError: Invalid argument type in ToBigInt operation
+3
+SyntaxError: Failed to parse String to BigInt
+3
+Error: boom
+2
+TypeError: f
+0|32|0|24|11,12,13,14|2,3,4|0,0
+20,30,40,50|32|false
+2,4|0
+1,9223372036854775808,18446744073709551615,12345678901234567
+0,1,9223372036854775808,18446744073709551615,12345678901234567
+
+0
+1,9223372036854775808,18446744073709551615,12345678901234567
+5
+
+5
+0,1,9223372036854775808,18446744073709551615,12345678901234567
+5
+0,1,9223372036854775808,18446744073709551615,12345678901234567
+5
+
+5
+
+5
+0,1,9223372036854775808,18446744073709551615,12345678901234567
+5
+
+5
+
+5
+
+5
+0,1,9223372036854775808,18446744073709551615,12345678901234567
+5
+0,1,9223372036854775808,18446744073709551615,12345678901234567
+5
+0,1,9223372036854775808,18446744073709551615,12345678901234567
+5
+
+5
+
+5
+0
+5
+1,18446744073709551615,12345678901234567
+5
+0,1,9223372036854775808,18446744073709551615,12345678901234567
+5
+0,1,9223372036854775808,18446744073709551615,12345678901234567
+5
+0
+5
+1,18446744073709551615
+0,1,9223372036854775808,18446744073709551615,12345678901234567
+3,1,2
+3
+undefined
+
+
+0
+0
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+TypeError: TypedArray.prototype.forEach callback must be a function
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: TypedArray.prototype.filter callback must be a function
+1,10,100,1000
+10000,10,100,1000
+1,2,3,100
+1,2
+0,0,0,0
+1,2,3,4
+0,0,0,0
+7,7,7
+1,9,9,9
+2,3,4,51
+1,2,3,50
+1
+77
+1,1,1
+1,2,3,2,4,6,3,6,9
+6,5,6
+2,3
+2,3
+2
+1,2
+2,4
+2,4
+TypeError: Invalid mix of BigInt and other type in addition.
+4,5
+TypeError: Invalid mix of BigInt and other type in addition.
+TypeError: Invalid argument type in ToBigInt operation
+2,3
+8386560
+12285:3:4096
+2048:6:12282
+28672
+2048
+3,24,1,,,true,false
+1,5,3
+1,2,3
+9223372036854775808,18446744073709551615,1,0
+9223372036854775808,1,18446744073709551615,0
+0,1,1,0
+9223372036854775808,18446744073709551615
+-1,1
+18446744073709551615,1
+-1,-1
+18446744073709551615,18446744073709551615
+9223372036854775808,9223372036854775808
+bigint,bigint,bigint,bigint
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+undefined
+1:8
+undefined
+2:0,undefined:1
+undefined
+0:0:8
+undefined
+1:0,2:1,undefined:2,undefined:3
+undefined
+2:16
+undefined
+2:0,undefined:1
+undefined
+0:0:16
+undefined
+1:0,2:1,3:2,undefined:3
+undefined
+3:24
+undefined
+2:0,3:1
+undefined
+2:8:24
+undefined
+1:0,2:1,3:2,4:3
+undefined
+4:32
+undefined
+2:0,3:1
+undefined
+2:8:32
+undefined
+1:0,2:1,3:2,4:3
+undefined
+6:48
+undefined
+2:0,3:1
+undefined
+2:8:48
+undefined
+1:0,2:1,3:2,4:3
+undefined
+8:64
+undefined
+2:0,3:1
+undefined
+2:8:64
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+undefined
+0:0
+undefined
+2:0,undefined:1
+undefined
+0:0:0
+undefined
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+undefined
+0:true
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+7,7,7,7
+1:8
+undefined
+2:0,undefined:1
+7,7
+0:0:8
+undefined
+1:0,2:1,undefined:2,undefined:3
+7,7,7,7
+2:16
+undefined
+2:0,undefined:1
+7,7
+0:0:16
+undefined
+1:0,2:1,3:2,undefined:3
+7,7,7,7
+3:24
+undefined
+2:0,3:1
+7,7
+2:8:24
+undefined
+1:0,2:1,3:2,4:3
+7,7,7,7
+4:32
+undefined
+2:0,3:1
+7,7
+2:8:32
+undefined
+1:0,2:1,3:2,4:3
+7,7,7,7
+6:48
+undefined
+2:0,3:1
+7,7
+2:8:48
+undefined
+1:0,2:1,3:2,4:3
+7,7,7,7
+8:64
+undefined
+2:0,3:1
+7,7
+2:8:64
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+7,7,7,7
+0:0
+undefined
+2:0,undefined:1
+7,7
+0:0:0
+undefined
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+7,7,7,7
+0:true
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+1,0,0,0
+1:8
+undefined
+2:0,undefined:1
+2,0
+0:0:8
+undefined
+1:0,2:1,undefined:2,undefined:3
+1,2,0,0
+2:16
+undefined
+2:0,undefined:1
+2,0
+0:0:16
+undefined
+1:0,2:1,3:2,undefined:3
+1,2,3,0
+3:24
+undefined
+2:0,3:1
+2,3
+2:8:24
+undefined
+1:0,2:1,3:2,4:3
+1,2,3,4
+4:32
+undefined
+2:0,3:1
+2,3
+2:8:32
+undefined
+1:0,2:1,3:2,4:3
+1,2,3,4
+6:48
+undefined
+2:0,3:1
+2,3
+2:8:48
+undefined
+1:0,2:1,3:2,4:3
+1,2,3,4
+8:64
+undefined
+2:0,3:1
+2,3
+2:8:64
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+1,0,0,0
+0:0
+undefined
+2:0,undefined:1
+2,0
+0:0:0
+undefined
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+1,0,0,0
+0:true
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+2
+0,1,2,3
+8
+0,1,2,3,4,5,6,7
+8
+1,2,0,0
+4
+5
+1
+0
+5,0,0,0
+4
+9,9,9,9
+5,6,undefined,undefined
+0
+TypeError: Invalid argument type in ToBigInt operation
+unset
+0
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+undefined
+1:8
+undefined
+2:0,undefined:1
+undefined
+0:0:8
+undefined
+1:0,2:1,undefined:2,undefined:3
+undefined
+2:16
+undefined
+2:0,undefined:1
+undefined
+0:0:16
+undefined
+1:0,2:1,3:2,undefined:3
+undefined
+3:24
+undefined
+2:0,3:1
+undefined
+2:8:24
+undefined
+1:0,2:1,3:2,4:3
+undefined
+4:32
+undefined
+2:0,3:1
+undefined
+2:8:32
+undefined
+1:0,2:1,3:2,4:3
+undefined
+6:48
+undefined
+2:0,3:1
+undefined
+2:8:48
+undefined
+1:0,2:1,3:2,4:3
+undefined
+8:64
+undefined
+2:0,3:1
+undefined
+2:8:64
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+undefined
+0:0
+undefined
+2:0,undefined:1
+undefined
+0:0:0
+undefined
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+undefined
+0:true
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+7,7,7,7
+1:8
+undefined
+2:0,undefined:1
+7,7
+0:0:8
+undefined
+1:0,2:1,undefined:2,undefined:3
+7,7,7,7
+2:16
+undefined
+2:0,undefined:1
+7,7
+0:0:16
+undefined
+1:0,2:1,3:2,undefined:3
+7,7,7,7
+3:24
+undefined
+2:0,3:1
+7,7
+2:8:24
+undefined
+1:0,2:1,3:2,4:3
+7,7,7,7
+4:32
+undefined
+2:0,3:1
+7,7
+2:8:32
+undefined
+1:0,2:1,3:2,4:3
+7,7,7,7
+6:48
+undefined
+2:0,3:1
+7,7
+2:8:48
+undefined
+1:0,2:1,3:2,4:3
+7,7,7,7
+8:64
+undefined
+2:0,3:1
+7,7
+2:8:64
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+7,7,7,7
+0:0
+undefined
+2:0,undefined:1
+7,7
+0:0:0
+undefined
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+7,7,7,7
+0:true
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+1,0,0,0
+1:8
+undefined
+2:0,undefined:1
+2,0
+0:0:8
+undefined
+1:0,2:1,undefined:2,undefined:3
+1,2,0,0
+2:16
+undefined
+2:0,undefined:1
+2,0
+0:0:16
+undefined
+1:0,2:1,3:2,undefined:3
+1,2,3,0
+3:24
+undefined
+2:0,3:1
+2,3
+2:8:24
+undefined
+1:0,2:1,3:2,4:3
+1,2,3,4
+4:32
+undefined
+2:0,3:1
+2,3
+2:8:32
+undefined
+1:0,2:1,3:2,4:3
+1,2,3,4
+6:48
+undefined
+2:0,3:1
+2,3
+2:8:48
+undefined
+1:0,2:1,3:2,4:3
+1,2,3,4
+8:64
+undefined
+2:0,3:1
+2,3
+2:8:64
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+1,0,0,0
+0:0
+undefined
+2:0,undefined:1
+2,0
+0:0:0
+undefined
+undefined
+1:0,undefined:1,undefined:2,undefined:3
+1,0,0,0
+0:true
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+2
+0,1,2,3
+8
+0,1,2,3,4,5,6,7
+8
+1,2,0,0
+4
+5
+1
+0
+5,0,0,0
+4
+9,9,9,9
+5,6,undefined,undefined
+0
+TypeError: Invalid argument type in ToBigInt operation
+unset
+0

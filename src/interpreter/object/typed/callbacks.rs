@@ -53,7 +53,8 @@
 
 //! The host steps behind `forEach`, `map`, `filter` and the predicate searches (`every`, `some`,
 //! `find`, `findIndex`, `findLast`, `findLastIndex`) and the folds (`reduce`, `reduceRight`) on a
-//! numeric typed array.
+//! typed array. The BigInt views run `forEach`, `map` and `filter` only; the rest are refused for
+//! them until their own tests exist.
 //!
 //! The callbacks are called by ordinary bytecode that `crate::compiler` emits, as for the
 //! array methods, so they share the VM's call stack, exception handlers and instruction
@@ -63,11 +64,14 @@
 //!   first call, in its order: the receiver's view must be in bounds, then the callback must
 //!   be callable.
 //! * [`TypedStep`] are the pieces of the loop: the length snapshot, a result array of the
-//!   receiver's element type, the capture of an element for `filter`, and the final result.
+//!   receiver's element type, the capture of an element for `filter`, and the final result. A
+//!   BigInt element is handed to the callback as a BigInt, and a `map` result is written through
+//!   the ordinary element `Set`, which is `ToBigInt` for these views.
 //!
 //! Unlike the `Array` methods these never skip an index: the length is read once, and an
-//! element that a callback has since removed (a shrunk resizable buffer) reads as
-//! `undefined`, and as the zero or NaN of the element type where `filter` keeps it.
+//! element that a callback has since removed (a shrunk resizable buffer, a detached one) reads as
+//! `undefined`, and as the zero or NaN of the element type where `filter` keeps it (`0n` for a
+//! BigInt view).
 
 use super::*;
 use crate::buffers::TypedArray;
@@ -101,8 +105,8 @@ impl Runtime<'_> {
         let Some(Slot::View(view)) = receiver.typed_slot() else {
             return Err(self.unsupported(site));
         };
-        // The loops and their result arrays hold Numbers; the BigInt views have no callbacks yet.
-        if view.element_type().is_bigint() {
+        // The searches and folds on BigInt views come with their own tests.
+        if view.element_type().is_bigint() && !matches!(name, "forEach" | "map" | "filter") {
             return Err(self.unsupported(site));
         }
         self.validate_view(&view, site)?;
@@ -155,7 +159,7 @@ impl Runtime<'_> {
                 let (index, slot) = (count(1)?, count(3)?);
                 let size = source.element_type().size();
                 // An element that is gone is what `toNativeFromUndefined` gives: zero for an
-                // integer, the pure NaN for a float.
+                // integer and for a BigInt, the pure NaN for a float.
                 let kept = usize::try_from(index)
                     .ok()
                     .and_then(|index| source.raw_bytes(index.checked_mul(size)?, size));
@@ -163,14 +167,14 @@ impl Runtime<'_> {
                     Some(bytes) => scratch
                         .write_raw_bytes(slot as usize * size, &bytes)
                         .map_err(|error| self.buffer_error(error, site))?,
+                    None if source.element_type().is_bigint() => scratch
+                        .write_raw_bytes(slot as usize * size, &[0; 8])
+                        .map_err(|error| self.buffer_error(error, site))?,
                     None => scratch
                         .set_number(slot, f64::NAN)
                         .map_err(|error| self.buffer_error(error, site))?,
                 }
-                Ok(match source.get(index) {
-                    Some(buffers::Value::Number(n)) => Word::from_number_purified(n).into(),
-                    _ => UNDEFINED,
-                })
+                Ok(element_value(&source, index))
             }
             TypedStep::Finish => {
                 let scratch = view(0)?;

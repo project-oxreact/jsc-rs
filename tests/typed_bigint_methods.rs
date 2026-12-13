@@ -262,14 +262,11 @@ fn methods_follow_resizable_buffers() {
 
 /// A method of the BigInt views that is still refused, never answered with Numbers. The ones
 /// of this change are not here.
-const METHODS: [&str; 20] = [
+const METHODS: [&str; 17] = [
     "sort()",
     "sort(function (x, y) { return x < y ? -1 : 1 })",
     "every(function (x) { return x > 0n })",
     "some(function (x) { return x > 2n })",
-    "filter(function (x) { return x > 1n })",
-    "map(function (x) { return x * 2n })",
-    "forEach(function (x) { print(x) })",
     "find(function (x) { return x > 1n })",
     "findIndex(function (x) { return x > 1n })",
     "findLast(function (x) { return x > 1n })",

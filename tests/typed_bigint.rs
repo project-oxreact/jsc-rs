@@ -356,14 +356,11 @@ fn the_storage_limits_are_the_ones_of_the_other_typed_arrays() {
 /// A typed array method that is still refused for a BigInt view, never answered with Numbers.
 /// `entries`, `keys`, `values`, `toString` and `valueOf` are not here because they run, and
 /// neither are the methods that work over any content (`tests/typed_bigint_methods.rs`).
-const METHODS: [&str; 20] = [
+const METHODS: [&str; 17] = [
     "sort()",
     "sort(function (x, y) { return x < y ? -1 : 1 })",
     "every(function (x) { return x > 0n })",
     "some(function (x) { return x > 2n })",
-    "filter(function (x) { return x > 1n })",
-    "map(function (x) { return x * 2n })",
-    "forEach(function (x) { print(x) })",
     "find(function (x) { return x > 1n })",
     "findIndex(function (x) { return x > 1n })",
     "findLast(function (x) { return x > 1n })",
