@@ -27,6 +27,10 @@ fn output(source: &str) -> String {
 
 const ACCESS: &[(&str, &str)] = &[
     (
+        "let p = new Proxy({x:1},{}); print(JSON.stringify({p}))",
+        r#"{"p":{"x":1}}"#,
+    ),
+    (
         r"
         try { Proxy({}, {}) } catch(e) { print(e.name, e.message) }
         try { new Proxy(null, {}) } catch(e) { print(e.name, e.message) }
@@ -140,7 +144,6 @@ fn traps_share_the_instruction_budget() {
 fn unimplemented_internal_methods_are_not_ordinary_operations() {
     for operation in [
         "new Proxy(new Uint8Array(2), {})",
-        "JSON.stringify({p})",
         "String(p)",
         "for(let k in p){}",
         "Object.assign({}, new Proxy({x:1}, {ownKeys(){return new Map()}}))",

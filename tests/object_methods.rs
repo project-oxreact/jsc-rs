@@ -4,6 +4,7 @@ use jsc_rs::{compiler::compile, interpreter::Error};
 use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
+    ("let k='map';print([1][k](x=>x)[0])", "1"),
     (
         "let seen;let p={get x(){'use strict';return this},set x(v){'use strict';seen=this+v}};
          print(Reflect.get(p,'x',17),Reflect.set(p,'x','b','a'),seen);
@@ -261,16 +262,12 @@ fn object_methods_and_accessors_resolve_super() {
 
 #[test]
 fn unsupported_dynamic_targets() {
-    for source in [
-        "let k='map';[1][k](x=>x)",
-        "let k={toString(){return 'm'}};({m(){return 1}})[k]()",
-    ] {
-        let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
-        assert!(
-            matches!(code.execute_value(1000), Err(Error::Unsupported { .. })),
-            "{source}"
-        );
-    }
+    let source = "let k={toString(){return 'm'}};({m(){return 1}})[k]()";
+    let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    assert!(
+        matches!(code.execute_value(1000), Err(Error::Unsupported { .. })),
+        "{source}"
+    );
 }
 
 #[test]
