@@ -97,9 +97,11 @@ impl Compiler<'_> {
             cost,
             in_default: self.hidden_body_names.is_some(),
         };
-        Ok(Box::new(move |source, runtime, offset, budget, base| {
-            context.compile(source, runtime, offset, budget, base)
-        }))
+        Ok(std::rc::Rc::new(
+            move |source, runtime, offset, budget, base| {
+                context.compile(source, runtime, offset, budget, base)
+            },
+        ))
     }
 }
 

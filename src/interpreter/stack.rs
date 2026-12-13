@@ -14,12 +14,14 @@ use std::rc::Rc;
 mod dynamic;
 pub(crate) use dynamic::{DynamicCode, DynamicGoal, DynamicSource, EvalCompiler};
 
+type OwnedBlock<B> = Rc<(Block<B>, Rc<[u16]>)>;
+
 // A suspended eval frame owns its bytecode and source. Cloning the handle
 // keeps both stable while calls push, pop or reclaim frames.
 #[derive(Clone)]
 enum Code<'a, B> {
     Script(&'a Block<B>),
-    Eval(Rc<(Block<B>, Rc<[u16]>)>),
+    Eval(OwnedBlock<B>),
 }
 
 impl<B> std::ops::Deref for Code<'_, B> {

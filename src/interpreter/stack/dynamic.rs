@@ -9,28 +9,39 @@ pub(crate) struct DynamicCode<B> {
     pub cost: usize,
 }
 
-pub(crate) type EvalCompiler<B> = Box<
+pub(crate) type EvalCompiler<B> = Rc<
     dyn Fn(&DynamicSource, Runtime<'_>, usize, &mut usize, usize) -> Result<DynamicCode<B>, Error>,
 >;
 
-pub(super) struct Dynamic {
+// A direct site may have different lexical slots from another site with
+// identical text. Keep the plan alive to avoid pointer reuse. This stores
+// no activation, receiver, function identity or evaluated completion.
+struct Cached<B> {
+    compiler: EvalCompiler<B>,
+    goal: DynamicGoal,
+    block: OwnedBlock<B>,
+}
+
+pub(super) struct Dynamic<B> {
+    recent: std::collections::VecDeque<Cached<B>>,
     remaining_functions: usize,
     remaining_code: usize,
 }
 
 pub(super) const MAX_SOURCE: usize = 16 * 1024;
 
-impl Dynamic {
+impl<B> Dynamic<B> {
     pub(super) fn new() -> Self {
         // Escaping callbacks keep absolute indices until execution ends.
         // Bound both block count and retained source, bytecode and scope plans.
         Self {
+            recent: Default::default(),
             remaining_functions: 8192,
             remaining_code: 4 * 1024 * 1024,
         }
     }
 
-    pub(super) fn compile<'a, B>(
+    pub(super) fn compile<'a>(
         &mut self,
         compiler: Option<&EvalCompiler<B>>,
         input: Input<'_>,
@@ -44,6 +55,13 @@ impl Dynamic {
             opcode: "unplanned global compilation",
         })?;
         let input = input.prepare(&runtime, offset, budget)?;
+        if let Some(hit) = self.recent.iter().find(|entry| {
+            Rc::ptr_eq(compile, &entry.compiler)
+                && entry.goal == input.goal
+                && entry.block.1.as_ref() == input.text
+        }) {
+            return Ok(Code::Eval(hit.block.clone()));
+        }
         let unit = compile(&input, runtime, offset, budget, functions.len())?;
         let len = input.text.len();
         let source: Rc<[u16]> = input.text.into();
@@ -66,7 +84,18 @@ impl Dynamic {
                     .map(|b| Code::Eval(Rc::new((b, source.clone())))),
             );
         }
-        Ok(Code::Eval(Rc::new((unit.main, source))))
+        let block = Rc::new((unit.main, source));
+        if unit.cost + len <= 64 * 1024 {
+            if self.recent.len() == 8 {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(Cached {
+                compiler: compile.clone(),
+                goal: input.goal,
+                block: block.clone(),
+            });
+        }
+        Ok(Code::Eval(block))
     }
 }
 
@@ -75,6 +104,7 @@ pub(crate) struct DynamicSource {
     pub goal: DynamicGoal,
 }
 
+#[derive(PartialEq, Eq)]
 pub(crate) enum DynamicGoal {
     Eval,
     Function(std::ops::Range<usize>),

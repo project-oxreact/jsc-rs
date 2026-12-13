@@ -123,6 +123,15 @@ const CASES: &[(&str, &str)] = &[
           p===Object.getPrototypeOf(f),p.constructor===Function,typeof p,p());
        print(f.constructor('return 8')(),(function(){}) instanceof Function, (()=>0) instanceof Function);
        try{new p()}catch(e){print(e.name)}","true true true true true function undefined\n8 true true\nTypeError"),
+    ("function f(x,s){return eval(s)}
+       function g(x,s){let y=42; return eval(s)}
+       let s='()=>++x',a=f(1,s),b=f(5,s),c=g(9,s);gc();
+       print(a(),b(),c(),f(10,'x*2'),a(),b(),c(),a===b)","2 6 10 20 3 7 11 false"),
+    ("function make(n){eval('var y=n;function next(){return ++y}');return next}
+       let a=make(1),b=make(2);globalThis.saved=a;gc();
+       print(saved(),b(),a===b,Function('return 1')===Function('return 1'))","2 3 false false"),
+    ("let s='let a=1; ()=>++a';let f=eval;let a=f(s),b=f(s);gc();
+      print(a(),a(),b());let x=7;let g=Function('return x');x++;gc();print(g())","2 3 2\n8"),
 ];
 
 fn script(source: &str) -> Script {
@@ -164,6 +173,8 @@ fn direct_eval_limits() {
         "eval('let n=200;while(n-->0){}')",
         "eval(' '.repeat(300))",
         "let s='eval(s)';eval(s)",
+        "let f=eval;let s='f(s)';f(s)",
+        "let f=Function('return f()');f()",
     ] {
         assert!(
             matches!(
