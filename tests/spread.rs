@@ -11,6 +11,10 @@ fn script(source: &str) -> Script {
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let m = new Map; print(m.getOrInsertComputed?.(...[1, () => 2]), m.get(1))",
+        "2 2",
+    ),
+    (
         "print([...new Uint8Array(2)].join(), [...new Int16Array([-2,3])].join())",
         "0,0 -2,3",
     ),
@@ -377,7 +381,6 @@ fn unsupported_spreads() {
         "let k='push'; [][k](...[1])",
         "[].push?.(...[1])",
         "({}).hasOwnProperty(...['x'])",
-        "new Map().getOrInsertComputed?.(...[1,()=>2])",
     ] {
         assert!(
             matches!(

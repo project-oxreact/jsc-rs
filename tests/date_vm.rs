@@ -240,6 +240,8 @@ fn unsupported_paths_fail_explicitly() {
         "String([1, new Date(0)])",
         "[1, 2].join(new Date(0))",
         "[[new Date(0)], 2].toString()",
+        // A Date used as a computed key also requires its string form.
+        "let o = {}; o[new Date(0)] = 1; 'unreachable'",
         // String conversion of a Date needs a zone and a user-visible toString.
         "new Date(0) + 1",
         "1 + new Date(0)",
@@ -262,12 +264,6 @@ fn unsupported_paths_fail_explicitly() {
             "{source}: {result:?}"
         );
     }
-    // A Date cannot be a property key, which is the same failure as for an array key.
-    let result = script("let o = {}; o[new Date(0)] = 1; 'unreachable'").execute_value(1000);
-    let Err(Error::Thrown { value, .. }) = result else {
-        panic!("{result:?}");
-    };
-    assert_eq!(value.to_string(), "TypeError: Invalid property operation");
 }
 
 /// Date methods on other receivers, as the native shell throws them.
