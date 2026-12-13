@@ -346,6 +346,21 @@ impl Realm {
                         }
                         return Ok(source.clone());
                     }
+                    if id == roots.regexp_string_iterator {
+                        if !object.is_regexp_string_iterator() {
+                            break;
+                        }
+                        let next = object.get(&"next".encode_utf16().collect::<Vec<_>>())?;
+                        if !matches!(next, R::Object(ref function) if function.collection_function()
+                            == Some((CollectionKind::Map, CollectionFunction::RegExpStringNext)))
+                        {
+                            return Err(unsupported());
+                        }
+                        if !gate(object.identity(), IDENTITY, false)? {
+                            break;
+                        }
+                        return Ok(source.clone());
+                    }
                     if id == roots.map_iterator || id == roots.set_iterator {
                         let kind = if id == roots.map_iterator {
                             CollectionKind::Map
@@ -463,7 +478,9 @@ impl R {
         match self {
             // The cursor register is not used: the iterator holds its place.
             R::Object(iterator)
-                if iterator.is_collection_iterator() || iterator.is_array_iterator() =>
+                if iterator.is_collection_iterator()
+                    || iterator.is_array_iterator()
+                    || iterator.is_regexp_string_iterator() =>
             {
                 Ok(iterator.iterator_step_at(offset)?.map(|item| (index, item)))
             }

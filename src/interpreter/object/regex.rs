@@ -551,20 +551,24 @@ impl ObjectRef {
             Some(matched) => {
                 self.0.realm.record_legacy_match(input, &matched);
                 let regex = regex_cell.borrow();
-                self.exec_result(&matched, input, offset, regex.named_groups())
+                self.0
+                    .realm
+                    .regex_exec_result(&matched, input, offset, regex.named_groups())
             }
         }
     }
+}
 
-    fn exec_result(
-        &self,
+impl Realm {
+    pub(super) fn regex_exec_result(
+        self: &Rc<Self>,
         matched: &crate::regex_exec::ExecResult,
         input: &[u16],
         offset: usize,
         named_groups: &[NamedGroup],
     ) -> Result<R, Error> {
         let count = u32::try_from(matched.captures.len()).map_err(|_| unsupported(offset))?;
-        let R::Object(array) = self.0.realm.create(Some(count))? else {
+        let R::Object(array) = self.create(Some(count))? else {
             return Err(unsupported(offset));
         };
 
@@ -584,13 +588,13 @@ impl ObjectRef {
         array.put(property(INPUT), R::String(input.into()), true, false)?;
         if let Some(indices) = &matched.indices {
             let count = u32::try_from(indices.len()).map_err(|_| unsupported(offset))?;
-            let R::Object(indices_array) = self.0.realm.create(Some(count))? else {
+            let R::Object(indices_array) = self.create(Some(count))? else {
                 return Err(unsupported(offset));
             };
             for (index, slot) in indices.iter().enumerate() {
                 let value = match slot {
                     Some((start, end)) => {
-                        let R::Object(pair) = self.0.realm.create(Some(2))? else {
+                        let R::Object(pair) = self.create(Some(2))? else {
                             return Err(unsupported(offset));
                         };
                         pair.put(
@@ -612,7 +616,7 @@ impl ObjectRef {
                 indices_array.put(PropertyKey::from(index.to_string()), value, true, false)?;
             }
             if !named_groups.is_empty() {
-                let groups = self.named_groups_object(matched, input, named_groups, true)?;
+                let groups = self.regex_named_groups_object(matched, input, named_groups, true)?;
                 indices_array.put(property(GROUPS), R::Object(groups), true, false)?;
             }
             array.put(property(INDICES), R::Object(indices_array), true, false)?;
@@ -620,26 +624,21 @@ impl ObjectRef {
         if named_groups.is_empty() {
             array.put(property(GROUPS), Word::UNDEFINED.into(), true, false)?;
         } else {
-            let groups = self.named_groups_object(matched, input, named_groups, false)?;
+            let groups = self.regex_named_groups_object(matched, input, named_groups, false)?;
             array.put(property(GROUPS), R::Object(groups), true, false)?;
         }
         Ok(R::Object(array))
     }
 
-    fn named_groups_object(
-        &self,
+    fn regex_named_groups_object(
+        self: &Rc<Self>,
         matched: &crate::regex_exec::ExecResult,
         input: &[u16],
         named_groups: &[NamedGroup],
         indices: bool,
     ) -> Result<ObjectRef, Error> {
-        let id = self
-            .0
-            .realm
-            .space
-            .new_object(None)
-            .map_err(|_| Error::Heap)?;
-        let groups = self.0.realm.root(id)?;
+        let id = self.space.new_object(None).map_err(|_| Error::Heap)?;
+        let groups = self.root(id)?;
         for group in named_groups {
             let span = group.indices.iter().find_map(|&index| {
                 if indices {
@@ -650,7 +649,7 @@ impl ObjectRef {
             });
             let value = match span {
                 Some((start, end)) if indices => {
-                    let R::Object(pair) = self.0.realm.create(Some(2))? else {
+                    let R::Object(pair) = self.create(Some(2))? else {
                         return Err(Error::Property);
                     };
                     pair.put(

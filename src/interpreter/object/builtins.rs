@@ -275,7 +275,60 @@ impl Runtime<'_> {
         regex.regex_match(string, site.offset)
     }
 
+    pub(crate) fn string_match_all(
+        &self,
+        string: &[u16],
+        pattern: Option<&R>,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let realm = self.realm();
+        let missing = Error::Unsupported {
+            offset: site.offset,
+            opcode: "op_call",
+        };
+        let (regex, last_index) = if let Some(R::Object(object)) = pattern
+            && object.is_regexp()
+        {
+            let cell = realm.regexes.get(object.identity()).ok_or(missing)?;
+            let regex = cell.borrow().clone();
+            if !regex.global() {
+                return Err(self.throw_type_error(
+                    "String.prototype.matchAll argument must not be a non-global regular expression",
+                    site,
+                ));
+            }
+            let last_index = object.last_index(site.offset)?;
+            (regex, last_index)
+        } else {
+            let R::Object(object) =
+                self.regexp_argument_with_flags(pattern, Flags::GLOBAL, site)?
+            else {
+                unreachable!("regex construction returns an object")
+            };
+            let cell = realm.regexes.get(object.identity()).ok_or(missing)?;
+            (cell.borrow().clone(), 0)
+        };
+        let named_groups: Arc<[crate::yarr::NamedGroup]> = Arc::from(regex.named_groups());
+        let iterator = realm.create_regex_string_iterator(
+            &regex,
+            last_index,
+            string,
+            named_groups.as_ref(),
+            site.offset,
+        )?;
+        Ok(R::Object(iterator))
+    }
+
     fn regexp_argument(&self, pattern: Option<&R>, site: Site<'_>) -> Result<R, Error> {
+        self.regexp_argument_with_flags(pattern, Flags::EMPTY, site)
+    }
+
+    fn regexp_argument_with_flags(
+        &self,
+        pattern: Option<&R>,
+        flags: Flags,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
         if let Some(R::Object(object)) = pattern
             && object.is_regexp()
         {
@@ -289,7 +342,7 @@ impl Runtime<'_> {
         if source.is_empty() {
             source = "(?:)".encode_utf16().collect();
         }
-        self.realm.create_regex(&source, Flags::EMPTY, site.offset)
+        self.realm.create_regex(&source, flags, site.offset)
     }
 
     fn regexp_string(&self, value: &R, site: Site<'_>) -> Result<R, Error> {

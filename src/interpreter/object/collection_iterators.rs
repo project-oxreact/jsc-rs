@@ -121,6 +121,9 @@ impl ObjectRef {
         if self.is_array_iterator() {
             return self.array_iterator_step(None);
         }
+        if self.is_regexp_string_iterator() {
+            return self.regexp_string_iterator_step_at(0);
+        }
         self.collection_iterator_step()
     }
 
@@ -129,6 +132,9 @@ impl ObjectRef {
     pub(super) fn iterator_step_at(&self, offset: usize) -> Result<Option<R>, Error> {
         if self.is_array_iterator() {
             return self.array_iterator_step(Some(offset));
+        }
+        if self.is_regexp_string_iterator() {
+            return self.regexp_string_iterator_step_at(offset);
         }
         self.collection_iterator_step()
     }
@@ -313,7 +319,10 @@ impl Realm {
         let gate = |expected, absent_ok| -> Result<bool, Error> {
             self.iterates_intrinsically(object.identity(), expected, absent_ok, not_callable)
         };
-        if object.is_collection_iterator() || object.is_array_iterator() {
+        if object.is_collection_iterator()
+            || object.is_array_iterator()
+            || object.is_regexp_string_iterator()
+        {
             return Ok(gate(IDENTITY, false)?.then(|| source.clone()));
         }
         match object.collection_kind() {
@@ -458,6 +467,21 @@ impl Runtime<'_> {
                     )),
                 };
             }
+            CollectionFunction::RegExpStringNext => {
+                return match receiver {
+                    R::Object(object) if object.is_regexp_string_iterator() => {
+                        self.iterator_result(object)
+                    }
+                    R::Object(_) => Err(self.throw_type_error(
+                        "%RegExpStringIteratorPrototype%.next requires |this| to be a RegExp String Iterator instance",
+                        Site { offset, text: &[] },
+                    )),
+                    _ => Err(self.throw_type_error(
+                        "%RegExpStringIteratorPrototype%.next requires |this| to be an Object",
+                        Site { offset, text: &[] },
+                    )),
+                };
+            }
             // Array iterators over other array-likes would be generic reads.
             CollectionFunction::Array(op) => {
                 let iterable = matches!(receiver, R::Object(object)
@@ -501,6 +525,7 @@ impl Runtime<'_> {
             CollectionFunction::Array(_)
             | CollectionFunction::Identity
             | CollectionFunction::ArrayNext
+            | CollectionFunction::RegExpStringNext
             | CollectionFunction::Symbol(_)
             | CollectionFunction::RegExpEscape
             | CollectionFunction::RegExpProtoFlag(_, _)

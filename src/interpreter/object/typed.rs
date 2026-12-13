@@ -1079,6 +1079,7 @@ impl Runtime<'_> {
         if source.collection_kind().is_some()
             || source.is_collection_iterator()
             || source.is_array_iterator()
+            || source.is_regexp_string_iterator()
         {
             return Err(self.unsupported(site));
         }

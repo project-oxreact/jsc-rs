@@ -151,6 +151,7 @@ impl Realm {
                 if object.collection_kind().is_some()
                     || object.is_collection_iterator()
                     || object.is_array_iterator()
+                    || object.is_regexp_string_iterator()
                     || object.is_arguments()
                     || object.inherits_array_iterator()? =>
             {

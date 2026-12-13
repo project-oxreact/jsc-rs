@@ -54,6 +54,7 @@ pub(super) struct Prototypes {
     pub(super) map_iterator: Value,
     pub(super) set_iterator: Value,
     pub(super) array_iterator: Value,
+    pub(super) regexp_string_iterator: Value,
     pub(super) symbol: Value,
     /// `Symbol.prototype`, the prototype of every symbol and wrapper.
     pub(super) symbol_prototype: Value,
@@ -78,6 +79,7 @@ impl Prototypes {
             self.map_iterator,
             self.set_iterator,
             self.array_iterator,
+            self.regexp_string_iterator,
             self.symbol,
             self.symbol_prototype,
         ]
@@ -366,6 +368,23 @@ impl Realm {
             &"next".into(),
             &Descriptor::data(Some(array_next), Some(true), Some(false), Some(true)),
         )?;
+        let regexp_string_iterator = space.new_object(Some(iterator_prototype))?;
+        let regexp_string_next = space.new_object(Some(object))?;
+        self.collection_functions.borrow_mut().insert(
+            regexp_string_next,
+            (CollectionKind::Map, CollectionFunction::RegExpStringNext),
+        );
+        space.define_own_property(
+            regexp_string_iterator,
+            &"next".into(),
+            &Descriptor::data(
+                Some(regexp_string_next),
+                Some(true),
+                Some(false),
+                Some(true),
+            ),
+        )?;
+        self.define_tag(regexp_string_iterator, "RegExp String Iterator")?;
         // The names a `with` statement must not capture from an array.
         let unscopables = space.new_object(None)?;
         for name in ARRAY_UNSCOPABLES {
@@ -645,6 +664,7 @@ impl Realm {
             map_iterator,
             set_iterator,
             array_iterator,
+            regexp_string_iterator,
             errors,
             error_constructors,
             symbol,

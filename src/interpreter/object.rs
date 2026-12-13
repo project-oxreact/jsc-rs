@@ -23,6 +23,7 @@ mod prototypes;
 mod reflect;
 mod regex;
 mod regex_legacy;
+mod regex_match_all;
 mod regex_replace;
 mod regexp_escape;
 mod set_algebra;
@@ -68,6 +69,8 @@ pub(in crate::interpreter) enum CollectionFunction {
     Identity,
     /// `%ArrayIteratorPrototype%.next`.
     ArrayNext,
+    /// `%RegExpStringIteratorPrototype%.next`.
+    RegExpStringNext,
     /// `Symbol`, `Symbol.for` and `Symbol.keyFor` as function values.
     Symbol(SymbolMethod),
     /// `RegExp.escape` as a function value. The receiver and construction
@@ -123,6 +126,7 @@ pub(super) struct Realm {
     // Compiled regular expressions belong to the realm and to the lifetime
     // of the regex object that produced them.
     regexes: regex::RegexStore,
+    regex_match_all: regex_match_all::Store,
     // Host functions exposed as first-class script values.
     host_constructors: RefCell<HashMap<Value, constructors::HostConstructor>>,
     collection_functions: RefCell<HashMap<Value, (CollectionKind, CollectionFunction)>>,
@@ -228,6 +232,7 @@ impl Realm {
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.symbols.retain_live(&self.space);
         self.regexes.retain_live(&self.space);
+        self.regex_match_all.retain_live(&self.space);
         self.dates.retain(|id| vm.is_live(id).unwrap_or(true));
         self.typed.retain_live(&self.space);
         self.wasm.retain_live(self);

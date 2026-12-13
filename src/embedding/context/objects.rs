@@ -163,6 +163,7 @@ impl Snapshot {
             || object.collection_kind().is_some()
             || object.is_collection_iterator()
             || object.is_array_iterator()
+            || object.is_regexp_string_iterator()
             || object.is_symbol_wrapper()
         {
             return Err(Failure::Unsupported);

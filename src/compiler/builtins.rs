@@ -245,6 +245,7 @@ pub(super) enum StringMethod {
     Includes,
     Search,
     Match,
+    MatchAll,
     StartsWith,
     EndsWith,
     Trim,
@@ -269,6 +270,7 @@ impl StringMethod {
     const fn protocol(self) -> Option<WellKnown> {
         match self {
             Self::Match => Some(WellKnown::Match),
+            Self::MatchAll => Some(WellKnown::MatchAll),
             Self::Search => Some(WellKnown::Search),
             Self::Replace | Self::ReplaceAll => Some(WellKnown::Replace),
             Self::Split => Some(WellKnown::Split),
@@ -293,6 +295,7 @@ impl StringMethod {
                 offset,
                 opcode: match kind {
                     WellKnown::Match => "Symbol.match",
+                    WellKnown::MatchAll => "Symbol.matchAll",
                     WellKnown::Search => "Symbol.search",
                     WellKnown::Replace => "Symbol.replace",
                     _ => "Symbol.split",
@@ -586,6 +589,7 @@ impl Compiler<'_> {
             "includes" => StringMethod::Includes,
             "search" => StringMethod::Search,
             "match" => StringMethod::Match,
+            "matchAll" => StringMethod::MatchAll,
             "startsWith" => StringMethod::StartsWith,
             "endsWith" => StringMethod::EndsWith,
             "trim" => StringMethod::Trim,
@@ -2029,6 +2033,7 @@ impl StringMethod {
             Self::Includes => boolean(strings::includes(s, &text(first), position()?)),
             Self::Search => runtime.string_search(s, args.first(), site)?,
             Self::Match => runtime.string_match(s, args.first(), site)?,
+            Self::MatchAll => runtime.string_match_all(s, args.first(), site)?,
             Self::StartsWith => boolean(strings::starts_with(s, &text(first), position()?)),
             Self::EndsWith => boolean(strings::ends_with(s, &text(first), position()?)),
             Self::Trim => string(strings::trim(s)),
