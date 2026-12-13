@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const HELP: &str =
-    "Usage: jsc [-d] [-m] [--print-result] [--max-instructions N] [--baseline-jit] [--baseline-jit-stats] [--baseline-report] [--baseline-request=entry|fnN] [-e SCRIPT | FILE | -]
+    "Usage: jsc [-d] [-m] [--print-result] [--max-instructions N] [--baseline-jit] [--baseline-jit-stats] [--baseline-report] [--baseline-profile] [--baseline-request=entry|fnN] [-e SCRIPT | FILE | -]
   -e SCRIPT       Execute JavaScript source
   -m              Execute the input as an ECMAScript module
   --module-file=FILE  Execute FILE as the entry module
@@ -19,6 +19,7 @@ const HELP: &str =
   --baseline-jit  Execute eligible hot blocks with the Linux x86-64 Baseline JIT
   --baseline-jit-stats  Print Baseline JIT execution stats on stderr (requires --baseline-jit)
   --baseline-report  Print bounded per-function tier diagnostics on stderr (requires --baseline-jit)
+  --baseline-profile  Record optional per-function interpreted/native counters for the report
   --baseline-request=entry|fnN  Request Baseline compilation before execution (repeatable)
   -               Read UTF-8 source from stdin";
 
@@ -26,6 +27,7 @@ fn validate_baseline_options(
     baseline_jit: bool,
     baseline_stats: bool,
     baseline_report: bool,
+    baseline_profile: bool,
     requests: &[String],
 ) -> Result<(), String> {
     if baseline_stats && !baseline_jit {
@@ -33,6 +35,12 @@ fn validate_baseline_options(
     }
     if baseline_report && !baseline_jit {
         return Err("--baseline-report requires --baseline-jit".into());
+    }
+    if baseline_profile && !baseline_jit {
+        return Err("--baseline-profile requires --baseline-jit".into());
+    }
+    if baseline_profile && !baseline_report {
+        return Err("--baseline-profile requires --baseline-report".into());
     }
     if !requests.is_empty() && !baseline_jit {
         return Err("--baseline-request requires --baseline-jit".into());
@@ -153,9 +161,13 @@ fn execute_script_baseline(
     print: impl FnMut(&[compiler::RuntimeValue]) -> Result<(), interpreter::Error>,
     baseline_stats: bool,
     baseline_report: bool,
+    baseline_profile: bool,
     requests: &[Option<usize>],
 ) -> Result<compiler::RuntimeValue, interpreter::Error> {
     let mut tier = jsc_rs::baseline::BaselineTier::new(script);
+    if baseline_profile {
+        tier.enable_profiling();
+    }
     for &request in requests {
         if let Some(Err(error)) = tier.compile_requested(request) {
             eprintln!(
@@ -184,6 +196,7 @@ fn execute_script_baseline(
     _print: impl FnMut(&[compiler::RuntimeValue]) -> Result<(), interpreter::Error>,
     _baseline_stats: bool,
     _baseline_report: bool,
+    _baseline_profile: bool,
     _requests: &[Option<usize>],
 ) -> Result<compiler::RuntimeValue, interpreter::Error> {
     unreachable!("baseline-jit is gated off for this build")
@@ -196,10 +209,11 @@ fn execute_module_baseline(
     print: impl FnMut(&[compiler::RuntimeValue]) -> Result<(), interpreter::Error>,
     baseline_stats: bool,
     baseline_report: bool,
+    baseline_profile: bool,
     requests: &[Option<usize>],
 ) -> Result<modules::Evaluation, interpreter::Error> {
     let (outcome, report) =
-        graph.execute_with_baseline_output_result_and_requests(budget, print, requests);
+        graph.execute_with_baseline_profile(budget, print, requests, baseline_profile);
     if baseline_stats {
         write_baseline_stats(&report.stats);
     }
@@ -229,6 +243,7 @@ fn execute_module_baseline(
     _print: impl FnMut(&[compiler::RuntimeValue]) -> Result<(), interpreter::Error>,
     _baseline_stats: bool,
     _baseline_report: bool,
+    _baseline_profile: bool,
     _requests: &[Option<usize>],
 ) -> Result<modules::Evaluation, interpreter::Error> {
     unreachable!("baseline-jit is gated off for this build")
@@ -305,6 +320,7 @@ fn run() -> Result<(), String> {
     let mut baseline_jit = false;
     let mut baseline_stats = false;
     let mut baseline_report = false;
+    let mut baseline_profile = false;
     let mut baseline_requests = Vec::new();
     let mut budget = 10_000_000usize;
     let mut args = std::env::args().skip(1);
@@ -315,6 +331,7 @@ fn run() -> Result<(), String> {
             Some("--baseline-jit") => baseline_jit = true,
             Some("--baseline-jit-stats") => baseline_stats = true,
             Some("--baseline-report") => baseline_report = true,
+            Some("--baseline-profile") => baseline_profile = true,
             Some(arg) if arg.starts_with("--baseline-request=") => {
                 baseline_requests.push(arg["--baseline-request=".len()..].to_owned());
             }
@@ -362,6 +379,7 @@ fn run() -> Result<(), String> {
                     baseline_jit,
                     baseline_stats,
                     baseline_report,
+                    baseline_profile,
                     &baseline_requests,
                 )?;
                 break args.next().ok_or("missing script after -e")?;
@@ -371,6 +389,7 @@ fn run() -> Result<(), String> {
                     baseline_jit,
                     baseline_stats,
                     baseline_report,
+                    baseline_profile,
                     &baseline_requests,
                 )?;
                 let mut text = String::new();
@@ -384,6 +403,7 @@ fn run() -> Result<(), String> {
                     baseline_jit,
                     baseline_stats,
                     baseline_report,
+                    baseline_profile,
                     &baseline_requests,
                 )?;
                 if module {
@@ -405,6 +425,7 @@ fn run() -> Result<(), String> {
         baseline_jit,
         baseline_stats,
         baseline_report,
+        baseline_profile,
         &baseline_requests,
     )?;
     if args.next().is_some() {
@@ -444,6 +465,7 @@ fn run() -> Result<(), String> {
                 print,
                 baseline_stats,
                 baseline_report,
+                baseline_profile,
                 &requests,
             )
         } else {
@@ -499,6 +521,7 @@ fn run() -> Result<(), String> {
             print,
             baseline_stats,
             baseline_report,
+            baseline_profile,
             &requests,
         )
     } else {

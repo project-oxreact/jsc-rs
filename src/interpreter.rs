@@ -505,6 +505,8 @@ struct SourceText<'a> {
     osr_attempted: &'a [usize],
     #[cfg(feature = "baseline-jit")]
     stop_at: Option<usize>,
+    #[cfg(feature = "baseline-jit")]
+    profile: Option<&'a crate::tier_profile::TierProfile>,
 }
 
 impl Frame<'_> {
@@ -533,6 +535,8 @@ impl Frame<'_> {
                 osr_attempted: &[],
                 #[cfg(feature = "baseline-jit")]
                 stop_at: None,
+                #[cfg(feature = "baseline-jit")]
+                profile: None,
             },
             None,
         )? {
@@ -706,6 +710,11 @@ where
                 return Err(Error::MissingReturn);
             }
             let inst = bytecode::decode_at(stream, pc)?;
+            #[cfg(feature = "baseline-jit")]
+            if let (Some(profile), Some(index)) = (source.profile, source.block_id) {
+                profile.record_interpreted(index);
+            }
+
             *at = pc;
             let opcode = inst.opcode().name;
             let unsupported = Error::Unsupported { offset: pc, opcode };

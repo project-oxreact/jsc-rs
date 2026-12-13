@@ -282,6 +282,67 @@ impl Runtime<'_> {
         Ok(keys.iter().any(|key| !standard(key)))
     }
 
+    /// `optimizeNextInvocation(value)`: request the live Baseline session to
+    /// compile this function before its next entry.
+    pub(crate) fn optimize_next_invocation(&self, value: Option<&R>) -> Result<R, Error> {
+        #[cfg(feature = "baseline-jit")]
+        {
+            let Some(index) = self.tier_function_index(value)? else {
+                return Ok(Word::UNDEFINED.into());
+            };
+            if let Err(error) = self.realm.request_tier(Some(index)) {
+                self.realm.tier_diagnostic(format!(
+                    "optimizeNextInvocation({index}): {}",
+                    error.message()
+                ));
+            }
+        }
+        #[cfg(not(feature = "baseline-jit"))]
+        let _ = value;
+        Ok(Word::UNDEFINED.into())
+    }
+
+    /// `noOSRExitFuzzing(value)`: the Baseline tier has no OSR exit fuzzing.
+    pub(crate) fn no_osr_exit_fuzzing(&self, value: Option<&R>) -> Result<R, Error> {
+        #[cfg(feature = "baseline-jit")]
+        {
+            if let Some(index) = self.tier_function_index(value)? {
+                self.realm.tier_diagnostic(format!(
+                    "noOSRExitFuzzing({index}): no OSR exit fuzzing in this Baseline tier"
+                ));
+            }
+        }
+        #[cfg(not(feature = "baseline-jit"))]
+        let _ = value;
+        Ok(Word::UNDEFINED.into())
+    }
+
+    #[cfg(feature = "baseline-jit")]
+    fn tier_function_index(&self, value: Option<&R>) -> Result<Option<usize>, Error> {
+        let Some(R::Object(object)) = value else {
+            self.realm
+                .tier_diagnostic("tiering request expects a script function");
+            return Ok(None);
+        };
+        if object.is_bound() {
+            self.realm.tier_diagnostic(
+                "tiering request does not unwrap bound functions; pass the target function",
+            );
+            return Ok(None);
+        }
+        let Some(info) = object.callback_info() else {
+            self.realm
+                .tier_diagnostic("tiering request expects a script function");
+            return Ok(None);
+        };
+        if info.global != self.realm.current_global() {
+            self.realm
+                .tier_diagnostic("tiering request function belongs to another realm");
+            return Ok(None);
+        }
+        Ok(Some(info.index))
+    }
+
     /// `gcHeapSize()`: live bytes from the most recent collection.
     pub(crate) fn heap_size(&self) -> Result<usize, Error> {
         self.realm

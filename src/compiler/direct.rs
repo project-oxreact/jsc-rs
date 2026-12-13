@@ -351,12 +351,7 @@ impl Compiler<'_> {
                 None if self.shell
                     && matches!(
                         name.as_str(),
-                        "noInline"
-                            | "neverInlineFunction"
-                            | "noDFG"
-                            | "noFTL"
-                            | "noOSRExitFuzzing"
-                            | "optimizeNextInvocation"
+                        "noInline" | "neverInlineFunction" | "noDFG" | "noFTL"
                     )
                     && let [arg] = arguments.as_slice()
                     && match &p.expr(*arg).kind {

@@ -169,6 +169,10 @@ fn cli_rejects_invalid_and_unavailable_tier_requests() {
             "--baseline-report requires --baseline-jit",
         ),
         (
+            vec!["--baseline-jit", "--baseline-profile", "-e", "1"],
+            "--baseline-profile requires --baseline-report",
+        ),
+        (
             vec!["--baseline-jit", "--baseline-request=dfg", "-e", "1"],
             "DFG tier is not available",
         ),
@@ -353,6 +357,151 @@ fn cli_module_report_covers_the_entry_script() {
         stderr.contains("tier fn0 name=bump status=baseline compiles=1"),
         "{stderr}"
     );
+}
+
+#[test]
+fn cold_function_profile_counts_each_dispatched_instruction() {
+    let script = compile_js("function add(a,b){return a+b} add(2,3)");
+    let block = script.function_block(0).unwrap();
+    // The compiler also emits an implicit return after the explicit one.
+    let expected = 1 + jsc_rs::bytecode::instructions(&block.bytecode().bytes)
+        .position(|inst| inst.unwrap().opcode().name == "op_ret")
+        .unwrap() as u64;
+    assert!(expected > 1);
+    let mut tier = BaselineTier::new(&script);
+    tier.enable_profiling();
+    tier.execute_value(10_000).unwrap();
+    let snapshot = tier.session().profile().snapshot();
+    let profile = &snapshot.functions[&Some(0)];
+    assert_eq!(profile.interpreted_bytecodes, expected);
+    assert_eq!(profile.native_entries, 0);
+}
+
+#[test]
+fn shell_requests_promote_and_profile_a_real_function() {
+    let source = "
+        function step(a, b) { return a + b; }
+        for (var i = 0; i < 5; i++) step(i, 1);
+        optimizeNextInvocation(step);
+        noOSRExitFuzzing(step);
+        let acc = 0;
+        for (var j = 5; j < 20; j++) acc = step(j, 1);
+        print(acc);
+    ";
+    let out = run(&[
+        "--baseline-jit",
+        "--baseline-report",
+        "--baseline-profile",
+        "-e",
+        source,
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "20\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("tier fn0 name=step status=baseline compiles=1"),
+        "{stderr}"
+    );
+    let row = stderr
+        .lines()
+        .find(|line| line.starts_with("tier-profile fn0 "))
+        .unwrap();
+    let count = row
+        .split_once("interpreted=")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    // Five cold invocations, each executing multiple bytecodes.
+    assert!(count > 5, "{row}");
+    assert!(
+        row.contains(" entries=15 returns=15 osr=0 budget_exits=0 exits=- compiles=1"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("tier-diagnostic noOSRExitFuzzing(0): no OSR exit fuzzing"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn shell_requests_keep_budget_exhaustion_in_step_with_the_interpreter() {
+    let source = "
+        function work(n) {
+            let s = 0;
+            let i = 0;
+            while (i < n) { s = s + i; i = i + 1; }
+            return s;
+        }
+        optimizeNextInvocation(work);
+        let total = 0;
+        for (var k = 0; k < 20; k++) total = total + work(40);
+        print(total);
+    ";
+    for budget in ["100", "1500", "4000", "15000"] {
+        let interpreted = run(&["--max-instructions", budget, "-e", source]);
+        let baseline = run(&[
+            "--baseline-jit",
+            "--baseline-request=fn0",
+            "--max-instructions",
+            budget,
+            "-e",
+            source,
+        ]);
+        assert_eq!(
+            interpreted.status.success(),
+            baseline.status.success(),
+            "budget {budget}"
+        );
+        assert_eq!(interpreted.stdout, baseline.stdout, "budget {budget}");
+    }
+}
+
+#[test]
+fn shell_requests_report_unsupported_wrapper_control() {
+    let source = "
+        function step(a, b) { return a + b; }
+        let bound = step.bind(null, 1);
+        optimizeNextInvocation(bound);
+        print(step(1, 2));
+    ";
+    let out = run(&[
+        "--baseline-jit",
+        "--baseline-report",
+        "--baseline-profile",
+        "-e",
+        source,
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "3\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("does not unwrap bound functions"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn shell_requests_profile_exit_sites() {
+    let source = "
+        function mix(a, b) { return a + b; }
+        optimizeNextInvocation(mix);
+        for (var i = 0; i < 10; i++) mix(i, 1);
+        mix('a', 'b');
+    ";
+    let out = run(&[
+        "--baseline-jit",
+        "--baseline-report",
+        "--baseline-profile",
+        "-e",
+        source,
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("exits=lhs-not-int32@"), "{stderr}");
 }
 
 #[test]

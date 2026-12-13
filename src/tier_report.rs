@@ -4,8 +4,9 @@
 //! This module only reads the public Baseline session and its stats. It does
 //! not lower bytecode, enter native code, or change interpreter behavior.
 
-use crate::baseline::{BaselineStats, BaselineTier, JettisonReason};
+use crate::baseline::{BaselineStats, BaselineTier, JettisonReason, SlowExitReason};
 use crate::compiler::Script;
+use crate::tier_profile::FunctionProfile;
 use std::fmt::Write;
 
 /// Maximum number of function rows in one rendered report.
@@ -132,6 +133,7 @@ pub struct FunctionTierReport {
     pub jettisons: usize,
     /// Most recent jettison reason for this block.
     pub last_jettison: Option<JettisonReason>,
+    pub profile: Option<FunctionProfile>,
 }
 
 /// A bounded snapshot of one opt-in Baseline session.
@@ -142,6 +144,10 @@ pub struct TierReport {
     /// Functions omitted from `functions` by [`MAX_REPORT_FUNCTIONS`].
     pub omitted_functions: usize,
     pub stats: BaselineStats,
+    /// Whether the optional per-function profiler was enabled.
+    pub profiling: bool,
+    /// Bounded shell control diagnostics for this session.
+    pub diagnostics: Vec<String>,
 }
 
 impl TierReport {
@@ -150,6 +156,7 @@ impl TierReport {
     pub fn from_tier(script: &Script, tier: &BaselineTier<'_>) -> Self {
         let total = script.function_count() + 1;
         let visible = total.min(MAX_REPORT_FUNCTIONS);
+        let snapshot = tier.session().profile().snapshot();
         let mut functions = Vec::with_capacity(visible);
         for position in 0..visible {
             let index = match position {
@@ -177,6 +184,7 @@ impl TierReport {
                 refusal,
                 jettisons: counters.map_or(0, |c| c.jettisons),
                 last_jettison: counters.and_then(|c| c.last_jettison),
+                profile: snapshot.functions.get(&index).cloned(),
             });
         }
         Self {
@@ -184,6 +192,8 @@ impl TierReport {
             functions,
             omitted_functions: total - visible,
             stats: tier.stats().clone(),
+            profiling: snapshot.enabled,
+            diagnostics: tier.session().diagnostics(),
         }
     }
 
@@ -239,6 +249,26 @@ impl TierReport {
                 let _ = write!(out, " refusal={refusal}");
             }
             out.push('\n');
+            if self.profiling
+                && let Some(profile) = &function.profile
+            {
+                let _ = writeln!(
+                    out,
+                    "tier-profile {} interpreted={} entries={} returns={} osr={} budget_exits={} exits={} compiles={} compile_nanos={}",
+                    function.id.label(),
+                    profile.interpreted_bytecodes,
+                    profile.native_entries,
+                    profile.native_returns,
+                    profile.native_osr_entries,
+                    profile.budget_exits,
+                    render_exits(profile),
+                    profile.compilations,
+                    profile.compile_nanos,
+                );
+            }
+        }
+        for diagnostic in &self.diagnostics {
+            let _ = writeln!(out, "tier-diagnostic {diagnostic}");
         }
         if self.omitted_functions != 0 {
             let _ = writeln!(
@@ -271,6 +301,46 @@ fn jettison_name(reason: JettisonReason) -> &'static str {
         JettisonReason::ExcessivePropertyInvalidations => "excessive-property-invalidations",
         JettisonReason::ExcessiveArrayInvalidations => "excessive-array-invalidations",
         JettisonReason::ExcessiveScopeInvalidations => "excessive-scope-invalidations",
+    }
+}
+
+fn render_exits(profile: &FunctionProfile) -> String {
+    let mut out = String::new();
+    for (index, site) in profile.exits.iter().take(4).enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{}@{}({})",
+            slow_exit_name(site.reason),
+            site.pc,
+            site.count
+        );
+    }
+    if profile.exits.len() > 4 {
+        let _ = write!(out, ",+{}", profile.exits.len() - 4);
+    }
+    if profile.omitted_exit_events > 0 {
+        let _ = write!(out, ",omitted-events={}", profile.omitted_exit_events);
+    }
+    if out.is_empty() {
+        out.push('-');
+    }
+    out
+}
+
+fn slow_exit_name(reason: SlowExitReason) -> &'static str {
+    match reason {
+        SlowExitReason::LhsNotInt32 => "lhs-not-int32",
+        SlowExitReason::RhsNotInt32 => "rhs-not-int32",
+        SlowExitReason::Int32Overflow => "int32-overflow",
+        SlowExitReason::NonInt32OrBooleanCondition => "non-int32-condition",
+        SlowExitReason::DirectSlowCall => "direct-slow-call",
+        SlowExitReason::NonScalarPredicate => "non-scalar-predicate",
+        SlowExitReason::Throw => "throw",
+        SlowExitReason::VmHelper => "vm-helper",
+        SlowExitReason::ThrowStaticError => "throw-static-error",
     }
 }
 

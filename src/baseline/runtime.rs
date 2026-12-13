@@ -29,11 +29,13 @@ use crate::interpreter::{
 };
 use crate::objects::{ArrayReadOutcome, ArrayWritePlan};
 use crate::property::{MAX_ARRAY_INDEX, PropertyKey, parse_array_index};
+use crate::tier_profile::TierSession;
 use crate::values::ValueBits;
 pub use gc::RootStats;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Inline cache state for a compiled Baseline `op_call` site (mirrors `JSC::CallLinkInfo`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -256,6 +258,7 @@ pub struct BaselineTier<'a> {
     stats: BaselineStats,
     typed_sites: HashMap<(Option<usize>, usize), TypedSiteCache>,
     scratch: super::function::FrameScratch,
+    session: Rc<TierSession>,
     roots: gc::Maps,
     weak: super::weak::CodeRoots,
 }
@@ -264,8 +267,11 @@ impl<'a> BaselineTier<'a> {
     /// Create a new opt-in Baseline session for `script` with an empty code cache.
     #[must_use]
     pub fn new(script: &'a Script) -> Self {
+        let session = Rc::new(TierSession::new());
+        session.set_script_functions(script.function_count());
         Self {
             script,
+            session,
             cache: HashMap::new(),
             block_counters: BTreeMap::new(),
             call_links: HashMap::new(),
@@ -280,6 +286,28 @@ impl<'a> BaselineTier<'a> {
             roots: gc::Maps::default(),
             weak: super::weak::CodeRoots::default(),
         }
+    }
+
+    pub fn session(&self) -> Rc<TierSession> {
+        Rc::clone(&self.session)
+    }
+
+    pub fn enable_profiling(&self) {
+        self.session.enable_profiling();
+    }
+
+    fn compile_profiled(
+        &self,
+        candidate: crate::compiler::BaselineCandidate<'_>,
+    ) -> Result<CompiledBaselineBlock, CompileError> {
+        let index = candidate.function_index();
+        let profile = self.session.profile();
+        let start = profile.enabled().then(Instant::now);
+        let compiled = compile_baseline_candidate(candidate)?;
+        if let Some(start) = start {
+            profile.record_compile(index, start.elapsed().as_nanos() as u64);
+        }
+        Ok(compiled)
     }
 
     fn small_index_key(&mut self, index: usize) -> Arc<[u16]> {
@@ -337,7 +365,7 @@ impl<'a> BaselineTier<'a> {
         candidate: crate::compiler::BaselineCandidate<'_>,
     ) -> Result<(), CompileError> {
         let id = candidate.function_index();
-        match compile_baseline_candidate(candidate) {
+        match self.compile_profiled(candidate) {
             Ok(compiled) => {
                 self.stats.compiled_blocks += 1;
                 let counters = self.counters_mut(id);
@@ -466,7 +494,7 @@ impl<'a> BaselineTier<'a> {
         else {
             return Ok(false);
         };
-        match compile_baseline_candidate(candidate) {
+        match self.compile_profiled(candidate) {
             Ok(compiled) => {
                 self.stats.recompilations += 1;
                 let counters = self.counters_mut(function_index);
@@ -633,6 +661,10 @@ impl<'a> BaselineTier<'a> {
 }
 
 impl BaselineHook for BaselineTier<'_> {
+    fn tier_session(&self) -> Option<Rc<TierSession>> {
+        Some(self.session())
+    }
+
     fn try_execute(
         &mut self,
         block_id: Option<usize>,
@@ -647,7 +679,11 @@ impl BaselineHook for BaselineTier<'_> {
             return None;
         }
         if !self.cache.contains_key(&block_id) {
-            self.compile_hot_candidates();
+            if self.session.is_requested(block_id) {
+                let _ = self.compile_requested(block_id);
+            } else {
+                self.compile_hot_candidates();
+            }
         }
         // Handle jettison cooldown & automatic recompilation on fresh entry/OSR;
         // continuation resumes on a jettisoned/retired block fall back cleanly to the interpreter.
@@ -720,10 +756,12 @@ impl BaselineHook for BaselineTier<'_> {
         match entry {
             EntryKind::FunctionEntry => {
                 self.stats.native_entries += 1;
+                self.session.profile().record_entry(block_id, false);
                 self.counters_mut(block_id).entries += 1;
             }
             EntryKind::OsrLoop(_) => {
                 self.stats.native_osr_entries += 1;
+                self.session.profile().record_entry(block_id, true);
                 self.counters_mut(block_id).osr_entries += 1;
             }
             EntryKind::CallResume(_) => {
@@ -746,6 +784,7 @@ impl BaselineHook for BaselineTier<'_> {
         match &result {
             Ok(NativeExecution::Return { .. }) => {
                 self.stats.native_returns += 1;
+                self.session.profile().record_return(block_id);
                 self.counters_mut(block_id).returns += 1;
             }
             Ok(NativeExecution::CallHandoff { .. }) => {
@@ -762,6 +801,7 @@ impl BaselineHook for BaselineTier<'_> {
             }
             Ok(NativeExecution::SlowExit { pc, reason, .. }) => {
                 self.stats.slow_exits += 1;
+                self.session.profile().record_exit(block_id, *pc, *reason);
                 self.stats.last_slow_exit = Some((block_id, *pc, *reason));
                 self.counters_mut(block_id).slow_exits += 1;
                 if !matches!(
@@ -787,6 +827,7 @@ impl BaselineHook for BaselineTier<'_> {
             }
             Ok(NativeExecution::BudgetExceeded { .. }) => {
                 self.stats.budget_exits += 1;
+                self.session.profile().record_budget_exit(block_id);
                 self.counters_mut(block_id).budget_exits += 1;
             }
             Err(_) => {}

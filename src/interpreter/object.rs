@@ -247,6 +247,10 @@ pub(crate) struct Realm {
     pub(in crate::interpreter) sums: sum_precise::SumSlots,
     // The WebAssembly modules, instances and exported functions.
     wasm: wasm::WasmStore,
+    #[cfg(feature = "baseline-jit")]
+    tier_session: RefCell<Option<Rc<crate::tier_profile::TierSession>>>,
+    #[cfg(feature = "baseline-jit")]
+    tier_profile_enabled: std::cell::Cell<bool>,
 }
 
 // Separate storage excludes object references and therefore realm cycles.
@@ -299,6 +303,61 @@ impl Realm {
         Self {
             agent,
             ..Self::default()
+        }
+    }
+
+    /// Attach the active opt-in Baseline session to this realm.
+    #[cfg(feature = "baseline-jit")]
+    pub(in crate::interpreter) fn attach_tier_session(
+        &self,
+        session: Option<Rc<crate::tier_profile::TierSession>>,
+    ) {
+        self.tier_profile_enabled.set(
+            session
+                .as_ref()
+                .is_some_and(|session| session.profile().enabled()),
+        );
+        *self.tier_session.borrow_mut() = session;
+    }
+
+    #[cfg(feature = "baseline-jit")]
+    pub(in crate::interpreter) fn tier_requested(&self, index: Option<usize>) -> bool {
+        self.tier_session
+            .borrow()
+            .as_ref()
+            .is_some_and(|session| session.is_requested(index))
+    }
+
+    #[cfg(feature = "baseline-jit")]
+    pub(in crate::interpreter) fn request_tier(
+        &self,
+        index: Option<usize>,
+    ) -> Result<(), crate::tier_profile::RequestError> {
+        let session = self.tier_session.borrow();
+        let Some(session) = session.as_ref() else {
+            return Err(crate::tier_profile::RequestError::UnsupportedTier);
+        };
+        session.request(index)
+    }
+
+    #[cfg(feature = "baseline-jit")]
+    pub(in crate::interpreter) fn tier_profile(
+        &self,
+    ) -> Option<Rc<crate::tier_profile::TierProfile>> {
+        if !self.tier_profile_enabled.get() {
+            return None;
+        }
+        self.tier_session
+            .borrow()
+            .as_ref()
+            .map(|session| session.profile())
+            .filter(|profile| profile.enabled())
+    }
+
+    #[cfg(feature = "baseline-jit")]
+    pub(in crate::interpreter) fn tier_diagnostic(&self, message: impl Into<String>) {
+        if let Some(session) = self.tier_session.borrow().as_ref() {
+            session.record_diagnostic(message);
         }
     }
 

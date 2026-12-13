@@ -72,6 +72,10 @@ pub(super) enum Host {
     CallerSourceOrigin,
     /// The shell-only `jscStack` stack description.
     JscStack,
+    /// `optimizeNextInvocation(fn)` request for the live Baseline session.
+    OptimizeNextInvocation,
+    /// `noOSRExitFuzzing(fn)` request with no matching Baseline capability.
+    NoOsrExitFuzzing,
     /// The shell-only `createHeapBigInt` conversion hook.
     CreateHeapBigInt,
     IsHeapBigInt,
@@ -638,6 +642,8 @@ impl Compiler<'_> {
             "setRandomSeed" if self.shell => Host::SetRandomSeed,
             "callerSourceOrigin" if self.shell => Host::CallerSourceOrigin,
             "jscStack" if self.shell => Host::JscStack,
+            "optimizeNextInvocation" if self.shell => Host::OptimizeNextInvocation,
+            "noOSRExitFuzzing" if self.shell => Host::NoOsrExitFuzzing,
             "createHeapBigInt" if self.shell => Host::CreateHeapBigInt,
             "isHeapBigInt" if self.shell => Host::IsHeapBigInt,
             "transferArrayBuffer" if self.shell => Host::TransferArrayBuffer,
@@ -2073,6 +2079,10 @@ impl Builtin {
             Host::SetRandomSeed => return runtime.set_random_seed_from_args(args),
             Host::CallerSourceOrigin => return Ok(Word::NULL.into()),
             Host::JscStack => return Ok(Word::UNDEFINED.into()),
+            Host::OptimizeNextInvocation => {
+                return runtime.optimize_next_invocation(args.first());
+            }
+            Host::NoOsrExitFuzzing => return runtime.no_osr_exit_fuzzing(args.first()),
             Host::CreateHeapBigInt => {
                 let undefined: RuntimeValue = Word::UNDEFINED.into();
                 let value = args.first().unwrap_or(&undefined);

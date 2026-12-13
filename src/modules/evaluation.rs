@@ -258,7 +258,22 @@ impl AsyncGraph {
         print: impl FnMut(&[RuntimeValue]) -> Result<(), Error>,
         requests: &[Option<usize>],
     ) -> (Result<Evaluation, Error>, crate::tier_report::TierReport) {
+        self.execute_with_baseline_profile(budget, print, requests, false)
+    }
+
+    /// Execute with explicit Baseline requests and optionally record per-function counters.
+    #[cfg(feature = "baseline-jit")]
+    pub fn execute_with_baseline_profile(
+        &self,
+        budget: usize,
+        print: impl FnMut(&[RuntimeValue]) -> Result<(), Error>,
+        requests: &[Option<usize>],
+        profile: bool,
+    ) -> (Result<Evaluation, Error>, crate::tier_report::TierReport) {
         let mut tier = crate::baseline::BaselineTier::new(&self.0);
+        if profile {
+            tier.enable_profiling();
+        }
         for &request in requests {
             // Refusals remain available on the session report. Embedders
             // own their diagnostics and never write to the shell's stderr.

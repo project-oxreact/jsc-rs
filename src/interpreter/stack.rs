@@ -1734,6 +1734,11 @@ pub(crate) trait BaselineHook {
         observed: ObservedCallCallee,
     ) -> bool;
 
+    /// The control and optional profile shared with the active realm.
+    fn tier_session(&self) -> Option<std::rc::Rc<crate::tier_profile::TierSession>> {
+        None
+    }
+
     fn try_property_fast_path(
         &mut self,
         block_id: Option<usize>,
@@ -2293,6 +2298,10 @@ fn execute_script_inner<B: ScriptHost>(
     let realm = std::rc::Rc::new(Realm::with_agent(agent));
     let agents = realm.agent.guard();
     realm.enable_shell(main.shell_eval.is_some(), loader.is_some());
+    #[cfg(feature = "baseline-jit")]
+    if let Some(hook) = baseline.as_deref() {
+        realm.attach_tier_session(hook.tier_session());
+    }
     let mut machine = Machine::new(
         Code::Script(main),
         functions.iter().map(Code::Script).collect(),
@@ -2551,6 +2560,8 @@ fn drive_in_place<B: ScriptHost>(
         let source = block.source(script_source);
         let field_site = active.field_site;
         let block_id = active.block_id;
+        #[cfg(feature = "baseline-jit")]
+        let tier_profile = realm.tier_profile();
 
         #[cfg(feature = "baseline-jit")]
         let native_result = {
@@ -2581,7 +2592,10 @@ fn drive_in_place<B: ScriptHost>(
                 }
             } else if active.pc == 0
                 && !active.native_entry_attempted
-                && block.warm_up.opportunity().is_some()
+                && (block.warm_up.opportunity().is_some()
+                    || active
+                        .baseline_eligible()
+                        .is_some_and(|id| realm.tier_requested(id)))
             {
                 active.native_entry_attempted = true;
                 Some(crate::baseline::EntryKind::FunctionEntry)
@@ -2766,6 +2780,7 @@ fn drive_in_place<B: ScriptHost>(
                     enable_loop_osr,
                     osr_attempted,
                     stop_at,
+                    profile: tier_profile.as_deref(),
                 },
                 Some(&mut stack.property_cache),
             )
