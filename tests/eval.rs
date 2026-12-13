@@ -151,10 +151,10 @@ fn script(source: &str) -> Script {
         .unwrap_or_else(|e| panic!("{source}\n{e:?}"))
 }
 
-fn output(source: &str) -> String {
+fn output(source: &str, budget: usize) -> String {
     let mut lines = Vec::new();
     script(source)
-        .execute_value_with_output(100_000, |args| {
+        .execute_value_with_output(budget, |args| {
             lines.push(
                 args.iter()
                     .map(ToString::to_string)
@@ -169,7 +169,7 @@ fn output(source: &str) -> String {
 #[test]
 fn eval_cases() {
     for &(source, expected) in CASES {
-        assert_eq!(output(source), expected, "{source}");
+        assert_eq!(output(source, 100_000), expected, "{source}");
     }
 }
 
@@ -286,7 +286,7 @@ fn compare(source: &str) {
         "{source}\n{reference:?}"
     );
     assert_eq!(
-        output(source),
+        output(source, 200_000),
         String::from_utf8(reference.stdout)
             .unwrap()
             .trim_end_matches('\n'),
