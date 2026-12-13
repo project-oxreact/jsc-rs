@@ -68,6 +68,8 @@ pub(super) enum Host {
     HeapSize,
     GetRandomSeed,
     SetRandomSeed,
+    /// The shell-only `callerSourceOrigin` source report.
+    CallerSourceOrigin,
     /// The shell-only `transferArrayBuffer` test hook.
     TransferArrayBuffer,
     /// The shell-only `$.globalObjectFor` method.
@@ -614,6 +616,7 @@ impl Compiler<'_> {
             "gcHeapSize" if self.shell => Host::HeapSize,
             "getRandomSeed" if self.shell => Host::GetRandomSeed,
             "setRandomSeed" if self.shell => Host::SetRandomSeed,
+            "callerSourceOrigin" if self.shell => Host::CallerSourceOrigin,
             "transferArrayBuffer" if self.shell => Host::TransferArrayBuffer,
             "gc" | "fullGC" if self.shell => {
                 Host::CollectGarbage(crate::heap::CollectionScope::Full)
@@ -2031,6 +2034,7 @@ impl Builtin {
                 return Ok(Word::from_number_purified(f64::from(runtime.get_random_seed())).into());
             }
             Host::SetRandomSeed => return runtime.set_random_seed_from_args(args),
+            Host::CallerSourceOrigin => return Ok(Word::NULL.into()),
             Host::Print => {
                 print(&date::printable(self.offset, args, zone)?)?;
                 Word::UNDEFINED

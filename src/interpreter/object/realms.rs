@@ -194,6 +194,7 @@ impl Realm {
                 "gcHeapSize",
                 "getRandomSeed",
                 "setRandomSeed",
+                "callerSourceOrigin",
                 "transferArrayBuffer",
                 "noInline",
                 "neverInlineFunction",

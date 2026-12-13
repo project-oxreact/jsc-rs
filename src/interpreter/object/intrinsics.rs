@@ -275,7 +275,13 @@ impl BuiltinFrame {
             | Self::StringReplace(_) => 2,
             Self::WeakReference(op) => op.length(),
             Self::Global(
-                "gc" | "fullGC" | "edenGC" | "gcHeapSize" | "getRandomSeed" | "hasCustomProperties",
+                "gc"
+                | "fullGC"
+                | "edenGC"
+                | "gcHeapSize"
+                | "getRandomSeed"
+                | "hasCustomProperties"
+                | "callerSourceOrigin",
             ) => 0,
             Self::RegExpStringNext | Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
             Self::DateMethod(name, _) => dates::arity(name),

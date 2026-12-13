@@ -117,6 +117,7 @@ mod tests {
             "gcHeapSize",
             "getRandomSeed",
             "setRandomSeed",
+            "callerSourceOrigin",
             "transferArrayBuffer",
             "$",
             "numberOfDFGCompiles",

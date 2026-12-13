@@ -65,6 +65,13 @@ let eden = edenGC();
 print(gcHeapSize() === eden, eden > 0);
 print(keep.x);
 
+let origin = callerSourceOrigin();
+print(typeof origin, origin.length > 0);
+print(origin === callerSourceOrigin());
+print([0].map(callerSourceOrigin)[0] === origin);
+print(eval("callerSourceOrigin()") === origin);
+print((new Function("return callerSourceOrigin()"))() === origin);
+
 setRandomSeed(153895);
 print(getRandomSeed());
 print(Math.random());
@@ -106,6 +113,11 @@ true true
 true true
 true true
 1
+string true
+true
+true
+true
+true
 153895
 0.00014332513352899312
 0.30483089121446616
@@ -207,4 +219,29 @@ fn shell_observation_matches_native() {
         String::from_utf8_lossy(&ours.stderr)
     );
     assert_eq!(ours.stdout, native.stdout);
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE and NATIVE_JSC or WEBKIT_RELEASE"]
+fn pinned_source_origin_stress_passes() {
+    let source =
+        std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE to the WebKit checkout");
+    let script = std::path::PathBuf::from(source)
+        .join("JSTests")
+        .join("stress")
+        .join("source-origin.js");
+    let native = Command::new(native_shell()).arg(&script).output().unwrap();
+    assert!(
+        native.status.success() && native.stderr.is_empty(),
+        "{native:?}"
+    );
+    let ours = Command::new(env!("CARGO_BIN_EXE_jsc"))
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        ours.status.success() && ours.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&ours.stderr)
+    );
 }

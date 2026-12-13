@@ -1674,6 +1674,8 @@ pub(crate) trait ScriptHost: Copy {
     fn native_frame(self) -> Option<&'static str>;
     /// Whether this is the shell's `print`, whose arguments may need a frame to convert.
     fn prints(self) -> bool;
+    /// Whether this call reports the source URL of its caller.
+    fn caller_source_origin(self) -> bool;
     fn at_call_site(self, call: (usize, usize)) -> Self;
     fn compile_builtin(method: BuiltinFrame) -> Result<Block<Self>, Error>;
 }
@@ -3372,6 +3374,16 @@ fn drive_in_place<B: ScriptHost>(
                     continue;
                 }
                 let hosted = match target {
+                    Callee::Host(builtin) if builtin.caller_source_origin() => {
+                        let (code, _) = active.call_origin(offset);
+                        let origin = code.file();
+                        let url = origin.as_deref().unwrap_or(source_url);
+                        Some(Ok(if url.is_empty() {
+                            RuntimeValue::Scalar(Word::NULL)
+                        } else {
+                            RuntimeValue::text(url)
+                        }))
+                    }
                     Callee::Host(builtin) => {
                         let (builtin, source) = if let Some((caller, pc)) = &active.builtin_origin
                             && let Some(span) = caller.expression_spans.get(pc)

@@ -27,6 +27,10 @@ impl ScriptHost for Builtin {
         matches!(self.host, Host::Print)
     }
 
+    fn caller_source_origin(self) -> bool {
+        matches!(self.host, Host::CallerSourceOrigin)
+    }
+
     fn at_call_site(self, call: (usize, usize)) -> Self {
         Self { call, ..self }
     }

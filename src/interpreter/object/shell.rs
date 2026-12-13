@@ -210,6 +210,9 @@ impl Runtime<'_> {
     /// `hasCustomProperties(value)`: whether an object has script-visible
     /// properties beyond its class's built-in indexed or named storage.
     /// Engine-private symbol slots are not observable and do not count.
+    /// The pinned shell keys this off structure transitions, which this engine
+    /// does not record, so a built-in namespace object such as `Math` reports
+    /// its installed members as custom properties here.
     pub(crate) fn has_custom_properties(&self, value: Option<&R>) -> Result<bool, Error> {
         let Some(R::Object(object)) = value else {
             return Ok(false);
