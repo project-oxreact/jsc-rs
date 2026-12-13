@@ -54,6 +54,30 @@ fn reflect_ordinary_data_operations_share_object_space() {
 }
 
 #[test]
+fn reflect_descriptor_reads_own_data_without_boxing() {
+    let source = r"
+        let proto = {inherited: 1};
+        let o = Object.create(proto);
+        let k = Symbol('k');
+        Object.defineProperty(o, k, {value: proto, writable: true});
+        let d = Reflect.getOwnPropertyDescriptor(o, k);
+        let ok = d.value === proto && d.writable && !d.enumerable && !d.configurable;
+        d.value = 7;
+        let bad = 0;
+        for (let target of ['s', false, 1, 1n, Symbol(), null, undefined]) {
+            try { Reflect.getOwnPropertyDescriptor(target, {toString(){throw 9}}) }
+            catch (e) { if (e.name === 'TypeError') bad++ }
+        }
+        ok && bad === 7 && o[k] === proto &&
+            Reflect.getOwnPropertyDescriptor(o, 'inherited') === undefined &&
+            Reflect.getOwnPropertyDescriptor([,2], 0) === undefined &&
+            Reflect.getOwnPropertyDescriptor([,2], 1).value === 2 &&
+            Reflect.getOwnPropertyDescriptor({undefined: 4}).value === 4
+    ";
+    assert_eq!(script(source).execute(100_000), Ok(Word::TRUE));
+}
+
+#[test]
 fn reflect_own_keys_and_prototype_operations_keep_order() {
     assert_eq!(
         text(
@@ -193,6 +217,14 @@ fn native_reflect() -> String {
         Object.defineProperty(o, 'hidden', {value: 5});
         print(Reflect.get(o, 'x'), Reflect.has(o, 'x'), Reflect.has(o, 'missing'));
         print(Reflect.ownKeys(o).join(','));
+        var d = Reflect.getOwnPropertyDescriptor(o, 'hidden');
+        print(d.value, d.writable, d.configurable, d.enumerable, Object.keys(d).join(','));
+        print(Reflect.getOwnPropertyDescriptor(o, 'missing'));
+        var key = Symbol('name');
+        o[key] = 23;
+        print(Reflect.getOwnPropertyDescriptor(o, key).value);
+        try { Reflect.getOwnPropertyDescriptor('str', {toString(){throw 9}}); }
+        catch (e) { print(e.name, e.message); }
         print(Reflect.set(o, 'x', 6), o.x, Reflect.deleteProperty(o, 'b'), 'b' in o);
         print(Reflect.getPrototypeOf(o) === Object.getPrototypeOf({}));
         print(Reflect.isExtensible(o), Reflect.preventExtensions(o), Reflect.isExtensible(o));

@@ -26,6 +26,7 @@ pub(crate) enum ReflectMethod {
     IsExtensible,
     PreventExtensions,
     OwnKeys,
+    GetOwnPropertyDescriptor,
     DefineProperty,
 }
 
@@ -41,6 +42,7 @@ impl ReflectMethod {
             "isExtensible" => Self::IsExtensible,
             "preventExtensions" => Self::PreventExtensions,
             "ownKeys" => Self::OwnKeys,
+            "getOwnPropertyDescriptor" => Self::GetOwnPropertyDescriptor,
             "defineProperty" => Self::DefineProperty,
             _ => return None,
         })
@@ -57,6 +59,7 @@ impl ReflectMethod {
             Self::IsExtensible => "isExtensible",
             Self::PreventExtensions => "preventExtensions",
             Self::OwnKeys => "ownKeys",
+            Self::GetOwnPropertyDescriptor => "getOwnPropertyDescriptor",
             Self::DefineProperty => "defineProperty",
         }
     }
@@ -106,6 +109,15 @@ pub(crate) fn call(
 ) -> Result<R, Error> {
     if method == ReflectMethod::DefineProperty {
         return define_property::define_reflect(runtime, args, site);
+    }
+    if method == ReflectMethod::GetOwnPropertyDescriptor {
+        // Reflect rejects primitive targets before converting the key. RegExp
+        // values are objects with separate storage handled by get_own.
+        let value = argument(args, 0);
+        if !matches!(value, R::RegExp { .. }) {
+            target(runtime, value, method, site)?;
+        }
+        return define_property::get_own(runtime, args, site);
     }
     if method == ReflectMethod::OwnKeys {
         let object = target(runtime, argument(args, 0), method, site)?;
@@ -197,6 +209,8 @@ pub(crate) fn call(
                 .map_err(|error| define_property::fail(runtime, error, site))?;
             Ok(boolean(result))
         }
-        ReflectMethod::OwnKeys | ReflectMethod::DefineProperty => unreachable!(),
+        ReflectMethod::OwnKeys
+        | ReflectMethod::GetOwnPropertyDescriptor
+        | ReflectMethod::DefineProperty => unreachable!(),
     }
 }
