@@ -9,6 +9,7 @@
 //! `interpreter/object/define_property.rs`.
 
 use super::*;
+use crate::interpreter::ReflectMethod;
 
 impl Compiler<'_> {
     /// Emit the six `ToPropertyDescriptor` field reads and return their values
@@ -94,6 +95,16 @@ impl Compiler<'_> {
         properties: i32,
         call: (usize, usize),
     ) -> Result<()> {
+        let keys = self.local()?;
+        let recheck = self.local()?;
+        // A proxy property list takes its ownKeys snapshot through the trap.
+        // The per-key loop then asks its descriptor trap for enumerability.
+        let property_proxy =
+            self.emit_call(Callee::Host(Host::IsProxy), &[properties], call, false)?;
+        let proxy_plan = self.out.new_label();
+        let plan_done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(property_proxy)], proxy_plan)?;
         let plan = self.emit_call(
             Callee::Host(Host::DefinePropertiesPlan),
             &[properties],
@@ -102,8 +113,23 @@ impl Compiler<'_> {
         )?;
         let zero_key = self.constant(Word::from_i32(0))?;
         let one_key = self.constant(Word::from_i32(1))?;
-        let keys = self.get_member((plan, zero_key))?;
-        let recheck = self.get_member((plan, one_key))?;
+        let plan_keys = self.get_member((plan, zero_key))?;
+        self.mov(keys, plan_keys)?;
+        let plan_recheck = self.get_member((plan, one_key))?;
+        self.mov(recheck, plan_recheck)?;
+        self.out.branch(opcode("op_jmp"), &[], plan_done)?;
+        self.out.bind(proxy_plan)?;
+        let proxy_keys = self.emit_call(
+            Callee::Host(Host::Reflect(ReflectMethod::OwnKeys)),
+            &[properties],
+            call,
+            false,
+        )?;
+        self.mov(keys, proxy_keys)?;
+        let recheck_all = self.constant(Word::TRUE)?;
+        self.mov(recheck, recheck_all)?;
+        self.out.bind(plan_done)?;
+
         let length_key = self.constant(RuntimeValue::text("length"))?;
         let length = self.get_member((keys, length_key))?;
         // The keys are the enumerable own keys at snapshot time; records stay
@@ -141,12 +167,46 @@ impl Compiler<'_> {
         self.emit("op_inc", &[Register(index), Unsigned(0)])?;
         self.out.branch(opcode("op_jmp"), &[], step)?;
         self.out.bind(done)?;
+
+        // A proxy target defines one key per bytecode call so its trap can
+        // suspend and resume with the remaining keys still pending.
+        let target_proxy = self.emit_call(Callee::Host(Host::IsProxy), &[target], call, false)?;
+        let per_key = self.out.new_label();
+        let commit_done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(target_proxy)], per_key)?;
         self.emit_call(
             Callee::Host(Host::DefinePropertiesCommit),
             &[target, keys, records],
             call,
             false,
         )?;
+        self.out.branch(opcode("op_jmp"), &[], commit_done)?;
+        self.out.bind(per_key)?;
+        let commit_index = self.snapshot(zero)?;
+        let commit_step = self.out.new_label();
+        let commit_next = self.out.new_label();
+        self.out.bind(commit_step)?;
+        let more = self.binary(BinaryOp::Lt, commit_index, length, call.0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(more)], commit_done)?;
+        let key = self.get_member((keys, commit_index))?;
+        let record = self.get_member((records, commit_index))?;
+        self.out.branch(
+            opcode("op_jundefined_or_null"),
+            &[Register(record)],
+            commit_next,
+        )?;
+        self.emit_call(
+            Callee::Host(Host::DefinePropertiesCommitAt),
+            &[target, key, record],
+            call,
+            false,
+        )?;
+        self.out.bind(commit_next)?;
+        self.emit("op_inc", &[Register(commit_index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], commit_step)?;
+        self.out.bind(commit_done)?;
         Ok(())
     }
 

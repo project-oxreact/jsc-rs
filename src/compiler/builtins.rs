@@ -360,6 +360,7 @@ pub(super) enum Host {
     DefinePropertiesKeyAllowed,
     DescriptorRecord,
     DefinePropertiesCommit,
+    DefinePropertiesCommitAt,
     /// `Object.create` prototype validation and object creation, followed by
     /// the shared `defineProperties` conversion when a property list is given.
     ObjectCreateTarget,
@@ -2888,6 +2889,14 @@ impl Builtin {
                         site,
                     )
                     .map(|()| Word::UNDEFINED.into());
+            }
+            Host::DefinePropertiesCommitAt => {
+                return runtime.define_properties_commit_at(
+                    argument(args, 0),
+                    argument(args, 1),
+                    argument(args, 2),
+                    site,
+                );
             }
             Host::ObjectCreateTarget => {
                 return runtime.object_create_target(argument(args, 0), argument(args, 1), site);

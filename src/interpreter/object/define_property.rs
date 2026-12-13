@@ -309,10 +309,6 @@ impl Runtime<'_> {
         properties: &R,
         site: Site<'_>,
     ) -> Result<R, Error> {
-        let proxy = |value: &R| matches!(value, R::Object(object) if object.is_proxy());
-        if proxy(target) || proxy(properties) {
-            return Err(super::proxy::unsupported());
-        }
         if [target, properties]
             .iter()
             .any(|value| matches!(value, R::Object(object) if object.is_typed()))
@@ -435,7 +431,11 @@ impl Runtime<'_> {
         let R::Object(object) = properties else {
             return Ok(Word::FALSE.into());
         };
+        let key_value = key.clone();
         let key = key.key().map_err(|_| self.unsupported(site))?;
+        if object.is_proxy() {
+            return object.proxy_enumerable(&[properties.clone(), key_value], site);
+        }
         let enumerable = self
             .realm()
             .space
@@ -519,32 +519,7 @@ impl Runtime<'_> {
             else {
                 continue;
             };
-            let slot = |index: usize| -> Result<Value, Error> {
-                space
-                    .get_own_property(record, &PropertyKey::from(index.to_string()))
-                    .map_err(|_| Error::Heap)?
-                    .and_then(|property| property.value().copied())
-                    .ok_or(Error::Heap)
-            };
-            let flag = |index: usize| -> Result<bool, Error> {
-                slot(index)?
-                    .bits()
-                    .and_then(Word::as_bool)
-                    .ok_or(Error::Heap)
-            };
-            let kind = slot(0)?.bits().and_then(Word::as_u32).ok_or(Error::Heap)?;
-            let value = flag(1)?.then(|| slot(2)).transpose()?;
-            let writable = flag(3)?.then(|| flag(4)).transpose()?;
-            let enumerable = flag(5)?.then(|| flag(6)).transpose()?;
-            let configurable = flag(7)?.then(|| flag(8)).transpose()?;
-            let get = flag(9)?.then(|| slot(10)).transpose()?;
-            let set = flag(11)?.then(|| slot(12)).transpose()?;
-            let descriptor = match kind {
-                0 => Descriptor::generic(enumerable, configurable),
-                1 => Descriptor::data(value, writable, enumerable, configurable),
-                2 => Descriptor::accessor(get, set, enumerable, configurable),
-                _ => return Err(Error::Heap),
-            };
+            let descriptor = descriptor_from_record(space, record)?;
             let property_value = space
                 .get_own_property(keys.0.id, &index_key)
                 .map_err(|_| Error::Heap)?
@@ -555,6 +530,67 @@ impl Runtime<'_> {
         }
         Ok(())
     }
+
+    /// Define one recorded property during the deferred pass. A proxy target
+    /// uses the same forwarding and trap path as `Object.defineProperty`.
+    pub(crate) fn define_properties_commit_at(
+        &self,
+        target: &R,
+        property: &R,
+        record: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let R::Object(object) = target else {
+            return Err(Error::Property);
+        };
+        let property = key(property, site)?;
+        let R::Object(record) = record else {
+            return Err(Error::Heap);
+        };
+        let realm = self.realm();
+        let descriptor = descriptor_from_record(&realm.space, record.0.id)?;
+        let forwarded;
+        let destination = if object.is_proxy() {
+            forwarded = object.proxy_definition_target(property.clone(), &descriptor, false)?;
+            &forwarded
+        } else {
+            object
+        };
+        define_one(self, destination.0.id, &property, &descriptor, site, false)?;
+        Ok(Word::UNDEFINED.into())
+    }
+}
+
+fn descriptor_from_record(
+    space: &crate::objects::ObjectSpace,
+    record: Value,
+) -> Result<Descriptor<Value>, Error> {
+    let slot = |index: usize| -> Result<Value, Error> {
+        space
+            .get_own_property(record, &PropertyKey::from(index.to_string()))
+            .map_err(|_| Error::Heap)?
+            .and_then(|property| property.value().copied())
+            .ok_or(Error::Heap)
+    };
+    let flag = |index: usize| -> Result<bool, Error> {
+        slot(index)?
+            .bits()
+            .and_then(Word::as_bool)
+            .ok_or(Error::Heap)
+    };
+    let kind = slot(0)?.bits().and_then(Word::as_u32).ok_or(Error::Heap)?;
+    let value = flag(1)?.then(|| slot(2)).transpose()?;
+    let writable = flag(3)?.then(|| flag(4)).transpose()?;
+    let enumerable = flag(5)?.then(|| flag(6)).transpose()?;
+    let configurable = flag(7)?.then(|| flag(8)).transpose()?;
+    let get = flag(9)?.then(|| slot(10)).transpose()?;
+    let set = flag(11)?.then(|| slot(12)).transpose()?;
+    Ok(match kind {
+        0 => Descriptor::generic(enumerable, configurable),
+        1 => Descriptor::data(value, writable, enumerable, configurable),
+        2 => Descriptor::accessor(get, set, enumerable, configurable),
+        _ => return Err(Error::Heap),
+    })
 }
 
 fn descriptor_object(
