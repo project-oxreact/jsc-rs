@@ -64,7 +64,7 @@ impl Compiler<'_> {
         Ok(dst)
     }
 
-    fn literal_key(&mut self, p: &Program, key: &ObjectKey, depth: u16) -> Result<i32> {
+    pub(super) fn literal_key(&mut self, p: &Program, key: &ObjectKey, depth: u16) -> Result<i32> {
         match key {
             ObjectKey::Named(name) => self.constant(RuntimeValue::String(name.as_slice().into())),
             ObjectKey::Numeric(id) => self.expr(p, *id, depth),

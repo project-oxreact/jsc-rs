@@ -29,6 +29,25 @@ impl Runtime<'_> {
 }
 
 impl Realm {
+    pub(in crate::interpreter) fn define_data(
+        self: &Rc<Self>,
+        base: &R,
+        key: R,
+        value: R,
+        writable: bool,
+        configurable: Option<bool>,
+        offset: usize,
+    ) -> Result<(), Error> {
+        let owner = base.object()?.identity();
+        let descriptor =
+            Descriptor::data(Some(self.store(value)?), Some(writable), None, configurable);
+        self.space
+            .define_own_property(owner, &key.key()?, &descriptor)
+            .map_err(|error| {
+                define_property::fail(&Runtime::new(self), error, Site { offset, text: &[] })
+            })
+    }
+
     pub(super) fn install_prototype(self: &Rc<Self>, function: Value) -> Result<(), Error> {
         let prototype = self.create(None)?;
         let prototype = prototype.object()?.identity();

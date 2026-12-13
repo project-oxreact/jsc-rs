@@ -94,10 +94,10 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     // A custom set-like object with a user-defined membership test.
     ("set-iteration-reference.js", Fails("opcode: \"op_call\"")),
-    // A user-defined subclass.
+    // Class accessors.
     (
         "array-from-set-length.js",
-        Fails("Unsupported class declaration"),
+        Fails("Unsupported class accessor"),
     ),
     // Generator functions.
     (

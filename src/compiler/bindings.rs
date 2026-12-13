@@ -109,6 +109,9 @@ impl Compiler<'_> {
     pub(super) fn reserve_lexicals(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
         for &id in body {
             match &p.stmt(id).kind {
+                StmtKind::Class(class) => {
+                    self.reserve_class_name(class.name.as_deref().unwrap(), true)?
+                }
                 StmtKind::Declaration(decl) => self.reserve(p, decl)?,
                 StmtKind::PatternDeclaration(pattern) => {
                     self.reserve(p, &destructuring::declarations(pattern))?
@@ -128,7 +131,7 @@ impl Compiler<'_> {
         for b in &decl.bindings {
             // Keep function literals in slots when initialization can be
             // repeated by a loop or bypassed by a case jump.
-            let mut entry = if self.controls.is_empty()
+            let entry = if self.controls.is_empty()
                 && decl.kind == DeclKind::Const
                 && b.init.is_some_and(|id| {
                     match p.expr(id).kind {
@@ -143,35 +146,45 @@ impl Compiler<'_> {
             } else {
                 Entry::local(self.level, self.local()?, decl.kind == DeclKind::Let)
             };
-            let ready = self.local()?;
-            // op_enter clears body slots. Blocks in loops may be re-entered.
-            if b.name == "arguments"
-                && self.scopes.len() == self.base + 1
-                && let Some(Entry {
-                    binding: Binding::Local { slot, .. },
-                    ..
-                }) = self.scopes[self.base].get(&b.name).copied()
-                && let Binding::Local { slot: local, .. } = entry.binding
-            {
-                // In the pinned engine a body-level lexical named arguments
-                // exposes the implicit object until its initializer executes.
-                self.mov(local.reg, slot.reg)?;
-                let initialized = self.constant(Word::TRUE)?;
-                self.mov(ready, initialized)?;
-            } else if self.scopes.len() > self.base + 1 {
-                let clear = self.constant(Word::FALSE)?;
-                self.mov(ready, clear)?;
-            }
-            entry.ready = Some(Slot {
-                level: self.level,
-                reg: ready,
-                argument: None,
-            });
-            self.scopes
-                .last_mut()
-                .unwrap()
-                .insert(b.name.clone(), entry);
+            self.reserve_lexical(&b.name, entry)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn reserve_class_name(&mut self, name: &str, mutable: bool) -> Result<()> {
+        let entry = Entry::local(self.level, self.local()?, mutable);
+        self.reserve_lexical(name, entry)
+    }
+
+    fn reserve_lexical(&mut self, name: &str, mut entry: Entry) -> Result<()> {
+        let ready = self.local()?;
+        // op_enter clears body slots. Blocks in loops may be re-entered.
+        if name == "arguments"
+            && self.scopes.len() == self.base + 1
+            && let Some(Entry {
+                binding: Binding::Local { slot, .. },
+                ..
+            }) = self.scopes[self.base].get(name).copied()
+            && let Binding::Local { slot: local, .. } = entry.binding
+        {
+            // In the pinned engine a body-level lexical named arguments
+            // exposes the implicit object until its initializer executes.
+            self.mov(local.reg, slot.reg)?;
+            let initialized = self.constant(Word::TRUE)?;
+            self.mov(ready, initialized)?;
+        } else if self.scopes.len() > self.base + 1 {
+            let clear = self.constant(Word::FALSE)?;
+            self.mov(ready, clear)?;
+        }
+        entry.ready = Some(Slot {
+            level: self.level,
+            reg: ready,
+            argument: None,
+        });
+        self.scopes
+            .last_mut()
+            .unwrap()
+            .insert(name.to_owned(), entry);
         Ok(())
     }
 

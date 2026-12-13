@@ -1418,7 +1418,7 @@ fn spread_has_an_operand_and_does_not_consume_list_separators() {
 fn extended_syntax_stops_at_the_scalar_compiler_boundary() {
     use crate::compiler::{Error, compile};
     for src in [
-        "class C {}",
+        "class C { static {} }",
         "(class { #x; m(){return this.#x} })",
         "({set m(x){}})",
         "({ ...x })",

@@ -11,6 +11,9 @@ use std::collections::HashSet;
 pub(super) fn block_names(p: &Program) -> HashSet<&str> {
     let mut names = HashSet::new();
     for stmt in &p.statements {
+        if let StmtKind::Class(class) = &stmt.kind {
+            names.extend(class.name.as_deref());
+        }
         if let StmtKind::Block(body) = &stmt.kind {
             for &id in body {
                 if let StmtKind::Function(f) = p.stmt(id).kind {
@@ -116,7 +119,7 @@ impl Compiler<'_> {
         self.scopes.push(HashMap::new());
         if !self.controls.is_empty()
             && body.iter().any(|&id| match &p.stmt(id).kind {
-                StmtKind::Function(_) => true,
+                StmtKind::Function(_) | StmtKind::Class(_) => true,
                 StmtKind::Declaration(d) => d.kind != DeclKind::Var,
                 StmtKind::PatternDeclaration(d) => d.kind != DeclKind::Var,
                 _ => false,

@@ -27,6 +27,9 @@
 //! Script construction snapshots the callee before arguments, then uses
 //! the current prototype for the receiver. Ordinary functions can construct.
 //! Arrows and concise methods remain callable even without that capability.
+//! Base class declarations use strict constructors and public methods.
+//! Their constructor can only be invoked with new. Heritage, super, fields,
+//! private elements, accessors, static blocks and class expressions are unsupported.
 //! Only ordinary instanceof is supported, without custom Symbol.hasInstance.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!
@@ -52,6 +55,7 @@ mod array_iteration;
 mod bindings;
 mod block_functions;
 mod builtins;
+mod classes;
 mod date;
 mod destructuring;
 mod direct;
@@ -77,7 +81,7 @@ use crate::bytecode::{
 };
 use crate::emitter::{Bytecode, EmitError, Emitter, Label};
 pub use crate::interpreter::RuntimeValue;
-use crate::interpreter::{self, Block, Callee, FIRST_ARGUMENT};
+use crate::interpreter::{self, Block, Callee, FIRST_ARGUMENT, FunctionKind};
 use crate::parser::{
     self, AssignOp, BinaryOp, DeclKind, Declaration, ExprId, ExprKind, ForInit, Program, StmtId,
     StmtKind, UnaryOp, UpdateOp,
@@ -275,7 +279,7 @@ pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> 
     script.strict = tree.strict;
     script.emit("op_enter", &[])?;
     script.body(&tree, &tree.body, None, 0)?;
-    let main = script.finish(0, false)?;
+    let main = script.finish(0, FunctionKind::Callable)?;
     Ok(Script {
         main,
         functions: functions
@@ -326,7 +330,7 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn finish(mut self, parameters: usize, constructible: bool) -> Result<Block<Builtin>> {
+    fn finish(mut self, parameters: usize, kind: FunctionKind) -> Result<Block<Builtin>> {
         debug_assert_eq!(self.scopes.len(), self.base + 1);
         self.leave_scope();
         Ok(Block {
@@ -335,7 +339,7 @@ impl<'a> Compiler<'a> {
             constants: self.constants,
             locals: self.locals as usize,
             parameters,
-            constructible,
+            kind,
             calls: self.calls,
             handlers: self.handlers,
             expression_spans: self.expression_spans,
@@ -905,6 +909,7 @@ impl<'a> Compiler<'a> {
                 let call = (offset, e.span.end.offset);
                 if let ExprKind::Identifier(name) = &p.expr(*callee).kind
                     && self.binding(name).is_none()
+                    && !self.is_hidden_name(name)
                     && !matches!(
                         name.as_str(),
                         "undefined" | "NaN" | "Infinity" | "globalThis"
@@ -928,6 +933,14 @@ impl<'a> Compiler<'a> {
                     Some(target),
                 )
             }
+            ExprKind::Class(_) => Err(Error::Unsupported {
+                offset,
+                feature: "class expression",
+            }),
+            ExprKind::Super => Err(Error::Unsupported {
+                offset,
+                feature: "super",
+            }),
             ExprKind::Spread(_) => Err(Error::Unsupported {
                 offset,
                 feature: "spread outside an array literal or script call",
@@ -1027,12 +1040,7 @@ impl<'a> Compiler<'a> {
             // Without an attached debugger a debugger statement has no effect.
             StmtKind::Empty | StmtKind::Debugger => {}
             StmtKind::PatternDeclaration(pattern) => self.pattern_declaration(p, pattern, next)?,
-            StmtKind::Class(_) => {
-                return Err(Error::Unsupported {
-                    offset,
-                    feature: "class declaration",
-                });
-            }
+            StmtKind::Class(class) => self.class_declaration(p, class, offset, next)?,
             StmtKind::ForIn { left, right, body } | StmtKind::ForOf { left, right, body } => {
                 let of = matches!(stmt.kind, StmtKind::ForOf { .. });
                 self.enumeration(p, left, *right, *body, of, next)?;

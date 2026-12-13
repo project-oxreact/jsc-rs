@@ -207,7 +207,7 @@ fn unsupported_constructor_protocols() {
     }
 
     for source in [
-        "class C{}new C()",
+        "class C extends Object{}new C()",
         "function C(){}new C(...[1])",
         "function C(){}Reflect.construct(C,[])",
         "function C(){}C[Symbol.hasInstance]=()=>true;1 instanceof C",

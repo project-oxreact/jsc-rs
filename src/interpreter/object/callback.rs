@@ -2,12 +2,13 @@
 //! A function value identifies a code block and a stable lexical parent
 //! in the current execution's activation table.
 use super::*;
-use crate::interpreter::stack::Link;
+use crate::interpreter::stack::{FunctionKind, Link};
 
 #[derive(Clone, Copy)]
 pub(in crate::interpreter) struct Callback {
     pub index: usize,
     pub parent: Link,
+    pub(super) class_member: bool,
 }
 
 impl Realm {
@@ -15,16 +16,26 @@ impl Realm {
         self: &Rc<Self>,
         index: usize,
         parent: Link,
-        constructible: bool,
+        kind: &FunctionKind,
     ) -> Result<R, Error> {
         let value = self.create(None)?;
         let id = value.object()?.identity();
-        if constructible {
+        // Class declarations define their own read-only prototype in bytecode.
+        if matches!(kind, FunctionKind::Ordinary) {
             self.install_prototype(id)?;
         }
-        self.callbacks
-            .borrow_mut()
-            .insert(id, Callback { index, parent });
+        let class_member = matches!(
+            kind,
+            FunctionKind::ClassConstructor(_) | FunctionKind::ClassMethod
+        );
+        self.callbacks.borrow_mut().insert(
+            id,
+            Callback {
+                index,
+                parent,
+                class_member,
+            },
+        );
         Ok(value)
     }
 }

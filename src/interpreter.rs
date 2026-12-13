@@ -40,7 +40,7 @@ pub(crate) use object::{
 use std::rc::Rc;
 mod stack;
 pub(crate) use stack::{
-    Block, CALLEE, Callee, FIRST_ARGUMENT, Handler, NEW_TARGET, execute_script,
+    Block, CALLEE, Callee, FIRST_ARGUMENT, FunctionKind, Handler, NEW_TARGET, execute_script,
 };
 mod value;
 pub use value::{HOST_STRING_LIMIT, MAX_FLAT_STRING_LENGTH, RuntimeValue};
@@ -49,6 +49,15 @@ use crate::bytecode::{self, DecodeError, FIRST_CONSTANT_REGISTER};
 use crate::number_format::NumberFormatError;
 use crate::numeric::{to_int32, to_uint32};
 use crate::values::ValueBits as Word;
+
+// runtime/DefinePropertyAttributes.h (notice in property.rs). Each flag
+// uses two bits: false = 0, true = 1, absent = 2. Class definitions omit
+// enumerable, which defaults to false on these new properties.
+const HAS_VALUE: u32 = 1 << 6;
+const NO_ENUMERABLE: u32 = 2 << 2;
+pub(crate) const PROTOTYPE_ATTRIBUTES: u32 = HAS_VALUE | NO_ENUMERABLE | 2;
+pub(crate) const FUNCTION_INFO_ATTRIBUTES: u32 = HAS_VALUE | NO_ENUMERABLE | 1;
+pub(crate) const METHOD_ATTRIBUTES: u32 = FUNCTION_INFO_ATTRIBUTES | (1 << 4);
 
 // Pinned JavaScriptCore interpreter/Interpreter.h maxArguments.
 pub(crate) const MAX_ARGUMENTS: usize = 1 << 20;
@@ -697,6 +706,43 @@ where
                         return Err(unsupported);
                     };
                     self.write(reg(0)?, realm.create_regex(&source, flags, inst.offset())?)?;
+                }
+                "define_data_property" | "set_function_name" => {
+                    let (key, value, attributes) = if op == "set_function_name" {
+                        let name = match read(1)? {
+                            RuntimeValue::Symbol(symbol) => match symbol.symbol_description() {
+                                Some(description) => {
+                                    let mut units = vec![u16::from(b'[')];
+                                    units.extend_from_slice(&description);
+                                    units.push(u16::from(b']'));
+                                    RuntimeValue::String(units.into())
+                                }
+                                None => RuntimeValue::text(""),
+                            },
+                            key => key.to_js_string(),
+                        };
+                        (RuntimeValue::text("name"), name, FUNCTION_INFO_ATTRIBUTES)
+                    } else {
+                        let attributes = read(3)?
+                            .as_scalar()
+                            .and_then(Word::get_u32)
+                            .ok_or_else(|| unsupported.clone())?;
+                        (read(1)?, read(2)?, attributes)
+                    };
+                    let (writable, configurable) = match attributes {
+                        PROTOTYPE_ATTRIBUTES => (false, None),
+                        FUNCTION_INFO_ATTRIBUTES => (false, Some(true)),
+                        METHOD_ATTRIBUTES => (true, Some(true)),
+                        _ => return Err(unsupported),
+                    };
+                    realm.define_data(
+                        &read(0)?,
+                        key,
+                        value,
+                        writable,
+                        configurable,
+                        inst.offset(),
+                    )?;
                 }
                 "new_object" => self.write(reg(0)?, realm.create(None)?)?,
                 "new_array_with_size" => {

@@ -359,9 +359,13 @@ impl ObjectRef {
     pub fn get(&self, key: &[u16]) -> Result<R, Error> {
         if self.is_callback()
             && !self.is_wasm_function()
-            && ["arguments", "caller", "name", "length"]
+            && (["arguments", "caller"]
                 .iter()
                 .any(|name| key.iter().copied().eq(name.encode_utf16()))
+                || (!self.callback_info().is_some_and(|info| info.class_member)
+                    && ["name", "length"]
+                        .iter()
+                        .any(|name| key.iter().copied().eq(name.encode_utf16()))))
         {
             return Err(Error::Unsupported {
                 offset: 0,

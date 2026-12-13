@@ -144,30 +144,30 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "to-this-symbol.js",
         Fails("Invalid or unsupported binding Symbol"),
     ),
-    // Class declarations.
+    // Subclasses and private elements.
     (
         "array-symbol-species-lazy-watchpoints.js",
-        Fails("Unsupported class declaration"),
+        Fails("Unsupported class heritage"),
     ),
     (
         "get-private-name-with-different-symbol.js",
-        Fails("Unsupported class declaration"),
+        Fails("Unsupported class field"),
     ),
     (
         "private-method-invalidate-compiled-with-constant-symbol.js",
-        Fails("Unsupported class declaration"),
+        Fails("Unsupported private class method"),
     ),
     (
         "put-private-name-invalidate-compiled-with-constant-symbol.js",
-        Fails("Unsupported class declaration"),
+        Fails("Unsupported class field"),
     ),
     (
         "put-private-name-polymorphic-with-constant-symbol.js",
-        Fails("Unsupported class declaration"),
+        Fails("Unsupported class field"),
     ),
     (
         "put-private-name-with-constant-symbol.js",
-        Fails("Unsupported class declaration"),
+        Fails("Unsupported class field"),
     ),
     // Well-known symbols and constructor values.
     (
@@ -209,7 +209,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "get-private-name-with-constant-symbol.js",
-        Fails("Unsupported class declaration"),
+        Fails("Unsupported class field"),
     ),
     (
         "proxy-get-symbol.js",
@@ -302,7 +302,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "private-method-polymorphic-with-constant-symbol.js",
-        Fails("Unsupported class declaration"),
+        Fails("Unsupported class heritage"),
     ),
     (
         "symbol-instanceof.js",

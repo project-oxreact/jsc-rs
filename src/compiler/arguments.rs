@@ -7,12 +7,12 @@
 use super::*;
 use std::collections::HashSet;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(super) struct References {
     arguments: bool,
     receiver: bool,
     new_target: bool,
-    pub(super) constructible: bool,
+    pub(super) kind: FunctionKind,
 }
 
 // Associate each use with the innermost ordinary function. Arrows do
@@ -48,16 +48,43 @@ pub(super) fn references(p: &Program) -> Vec<References> {
                 }
             }
             ExprKind::Function(id) => {
-                needed[id.0].constructible = true;
+                needed[id.0].kind = FunctionKind::Ordinary;
                 events.push((p.function(*id).span.start.offset, Event::Enter(*id)))
             }
             _ => {}
         }
     }
     for stmt in &p.statements {
-        if let StmtKind::Function(id) = stmt.kind {
-            needed[id.0].constructible = true;
-            events.push((p.function(id).span.start.offset, Event::Enter(id)));
+        match &stmt.kind {
+            StmtKind::Function(id) => {
+                needed[id.0].kind = FunctionKind::Ordinary;
+                events.push((p.function(*id).span.start.offset, Event::Enter(*id)));
+            }
+            StmtKind::Class(class) => {
+                use parser::{ClassElementKind, ClassKey, ObjectKey};
+                for element in &class.elements {
+                    let (id, kind, start) = match &element.kind {
+                        ClassElementKind::Constructor(id) => (
+                            *id,
+                            FunctionKind::ClassConstructor(class.name.clone().unwrap()),
+                            p.function(*id).span.start.offset,
+                        ),
+                        ClassElementKind::Method { function, key, .. } => {
+                            let start = match key {
+                                ClassKey::Public(ObjectKey::Computed(id)) => {
+                                    p.expr(*id).span.end.offset
+                                }
+                                _ => p.function(*function).span.start.offset,
+                            };
+                            (*function, FunctionKind::ClassMethod, start)
+                        }
+                        _ => continue,
+                    };
+                    needed[id.0].kind = kind;
+                    events.push((start, Event::Enter(id)));
+                }
+            }
+            _ => {}
         }
     }
     events.sort_unstable_by_key(|(pos, _)| *pos);
@@ -96,6 +123,7 @@ pub(super) fn body_names<'a>(
     );
     for &stmt in body {
         match &p.stmt(stmt).kind {
+            StmtKind::Class(class) => names.extend(class.name.as_deref()),
             StmtKind::Function(id) => names.extend(p.function(*id).name.as_deref()),
             StmtKind::PatternDeclaration(decl) if decl.kind != DeclKind::Var => {
                 for element in &decl.bindings {
@@ -150,7 +178,7 @@ impl Compiler<'_> {
         // Non-simple lists see an independent snapshot of actuals,
         // including supplied undefined values, before any initializer runs.
         let mut mapped = None;
-        let refs = self.argument_references[id.0];
+        let refs = &self.argument_references[id.0];
         if refs.new_target {
             let target = self.snapshot(interpreter::NEW_TARGET as i32)?;
             self.scopes[self.base]

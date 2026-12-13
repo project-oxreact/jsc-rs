@@ -104,7 +104,7 @@ impl Compiler<'_> {
         let params = p.parameter_patterns.get(&id);
         let hidden =
             params.map(|_| arguments::body_names(p, &function.body, self.hidden_body_names));
-        let constructible = self.argument_references[id.0].constructible;
+        let kind = self.argument_references[id.0].kind.clone();
         let mut child = Compiler::new(
             self.scopes,
             self.functions,
@@ -132,7 +132,7 @@ impl Compiler<'_> {
         if params.is_some() {
             child.leave_scope();
         }
-        self.functions[slot] = Some(child.finish(parameters, constructible)?);
+        self.functions[slot] = Some(child.finish(parameters, kind)?);
         Ok(())
     }
 

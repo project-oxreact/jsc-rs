@@ -36,6 +36,23 @@ pub(crate) struct Handler {
     pub binding: i32,
 }
 
+// Construction and call permissions belong to the code, independently of
+// changes to the function's public properties.
+#[derive(Clone, Default)]
+pub(crate) enum FunctionKind {
+    #[default]
+    Callable,
+    Ordinary,
+    ClassConstructor(String),
+    ClassMethod,
+}
+
+impl FunctionKind {
+    fn constructible(&self) -> bool {
+        matches!(self, Self::Ordinary | Self::ClassConstructor(_))
+    }
+}
+
 /// Immutable after emission. Each block owns its call sites and constants.
 pub(crate) struct Block<B> {
     pub code: Bytecode,
@@ -43,7 +60,7 @@ pub(crate) struct Block<B> {
     pub constants: Vec<RuntimeValue>,
     pub locals: usize,
     pub parameters: usize,
-    pub constructible: bool,
+    pub kind: FunctionKind,
     pub handlers: Vec<Handler>,
     pub environments: Vec<Vec<i32>>,
     pub calls: HashMap<usize, (i32, Callee<B>)>,
@@ -379,7 +396,7 @@ pub(crate) fn execute_script<B: Copy>(
                 {
                     value.clone()
                 } else {
-                    let value = realm.callback(index, parent, functions[index].constructible)?;
+                    let value = realm.callback(index, parent, &functions[index].kind)?;
                     stack.capture(parent);
                     if declaration {
                         stack
@@ -608,7 +625,7 @@ pub(crate) fn execute_script<B: Copy>(
                                         !construct
                                             || functions
                                                 .get(info.index)
-                                                .is_some_and(|block| block.constructible)
+                                                .is_some_and(|block| block.kind.constructible())
                                     })
                                 else {
                                     let value = if construct {
@@ -636,6 +653,19 @@ pub(crate) fn execute_script<B: Copy>(
                             Callee::Host(_) => unreachable!(),
                         };
                         let callee = functions.get(index).ok_or(unsupported)?;
+                        // Reject even indirect calls before parameter initializers
+                        // or any other user code in the constructor can execute.
+                        if !construct && let FunctionKind::ClassConstructor(name) = &callee.kind {
+                            let message =
+                                format!("Cannot call a class constructor {name} without |new|");
+                            let value =
+                                realm.exception("TypeError", RuntimeValue::text(&message))?;
+                            if let Some(value) = unwind(&mut stack, &mut available, offset, value)?
+                            {
+                                return Err(Error::Thrown { offset, value });
+                            }
+                            continue;
+                        }
                         let child = if stack.live.len() > MAX_CALLS {
                             Err(Error::StackOverflow)
                         } else {
