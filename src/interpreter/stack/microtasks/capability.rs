@@ -49,6 +49,7 @@ pub(super) fn script_constructor(value: &R) -> Result<bool, Error> {
             !matches!(
                 kind,
                 HostConstructor::Eval
+                    | HostConstructor::EvalScript
                     | HostConstructor::Load
                     | HostConstructor::CreateGlobalObject
                     | HostConstructor::CreateRealm

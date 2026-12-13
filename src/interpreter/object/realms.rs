@@ -149,6 +149,16 @@ impl Realm {
                 &"detachArrayBuffer".into(),
                 &Descriptor::data(Some(detach), Some(true), Some(true), Some(true)),
             )?;
+            let eval_script = self.dynamic_intrinsic(
+                roots.function_prototype,
+                "evalScript",
+                HostConstructor::Builtin(BuiltinFrame::DollarEvalScript),
+            )?;
+            self.space.define_own_property(
+                dollar,
+                &"evalScript".into(),
+                &Descriptor::data(Some(eval_script), Some(true), Some(true), Some(true)),
+            )?;
             define(roots.global, "testLoopCount", Value::int32(10_000))?;
             for name in [
                 "gc",
@@ -172,8 +182,10 @@ impl Realm {
             roots.buffers = Some(self.install_buffers(roots)?);
             self.install_atomics(roots)?;
             roots.wasm = Some(self.install_wasm_namespace(roots)?);
+            // Script-goal evaluation keeps global lexical declarations even
+            // when the shell has no file loader.
+            roots.script_lexicals = Some(self.space.new_object(None)?);
             if self.globals.loadable.get() {
-                roots.script_lexicals = Some(self.space.new_object(None)?);
                 let load = self.dynamic_intrinsic(
                     roots.function_prototype,
                     "load",
@@ -481,5 +493,21 @@ impl Realm {
             return Err(Error::Heap);
         };
         object.get(&"$".encode_utf16().collect::<Vec<_>>())
+    }
+
+    /// The internal script-goal evaluator for this realm's global named by
+    /// `value`. Scripts may replace the global `eval` property, so evalScript
+    /// uses its own intrinsic. `None` when `value` is not one of the globals.
+    pub(super) fn eval_script_function_for_global(&self, value: &R) -> Option<Value> {
+        let R::Object(object) = value else {
+            return None;
+        };
+        let id = object.identity();
+        self.globals
+            .roots
+            .borrow()
+            .iter()
+            .find(|roots| roots.global == id)
+            .map(|roots| roots.eval_script_function())
     }
 }

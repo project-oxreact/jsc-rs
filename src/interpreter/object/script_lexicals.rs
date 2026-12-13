@@ -7,7 +7,10 @@ use crate::property::Descriptor;
 
 impl Runtime<'_> {
     pub(crate) fn script_loader_enabled(&self) -> bool {
-        self.realm.globals.loadable.get()
+        // The shell always has a global script lexical environment, even
+        // when no file loader is available. File access remains controlled
+        // separately by `loadable`.
+        self.realm.globals.shell.get()
     }
 
     fn environment(&self) -> Result<Value, Error> {

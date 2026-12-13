@@ -131,6 +131,7 @@ impl ObjectRef {
                 | HostConstructor::Boolean
                 | HostConstructor::String
                 | HostConstructor::Eval
+                | HostConstructor::EvalScript
                 | HostConstructor::IsView
                 | HostConstructor::CreateGlobalObject
                 | HostConstructor::CreateRealm

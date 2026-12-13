@@ -16,6 +16,8 @@ pub(crate) enum BuiltinFrame {
     Global(&'static str),
     /// `$.globalObjectFor(value)`.
     DollarGlobalObjectFor,
+    /// `$.evalScript(source)`: evaluate in `this.global`'s realm.
+    DollarEvalScript,
     AsyncIteratorIdentity,
     AsyncDispose,
     AsyncFromSync(crate::interpreter::ResumeMode, bool),
@@ -613,6 +615,7 @@ impl HostConstructor {
             Self::Builtin(BuiltinFrame::RawJson) => "rawJSON",
             Self::Builtin(BuiltinFrame::IsRawJson) => "isRawJSON",
             Self::Eval => "eval",
+            Self::EvalScript => "evalScript",
             Self::Function => "Function",
             Self::GeneratorFunction => "GeneratorFunction",
             Self::AsyncFunction => "AsyncFunction",
@@ -765,6 +768,7 @@ impl HostConstructor {
             | Self::CreateGlobalObject
             | Self::CreateRealm
             | Self::Eval
+            | Self::EvalScript
             | Self::Builtin(_)
                 if !construct =>
             {
@@ -776,6 +780,7 @@ impl HostConstructor {
             | Self::Builtin(_)
             | Self::IsView
             | Self::Eval
+            | Self::EvalScript
             | Self::Load
             | Self::FunctionPrototype => Err(Error::Thrown {
                 offset,

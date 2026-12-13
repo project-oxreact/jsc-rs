@@ -170,6 +170,21 @@ impl<'a> Runtime<'a> {
     pub(crate) fn global_object_for(&self, value: &R) -> Result<R, Error> {
         self.realm.global_object_for(value)
     }
+
+    pub(crate) fn eval_script_function_for_global(
+        &self,
+        value: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let Some(eval) = self.realm.eval_script_function_for_global(value) else {
+            return Err(self.throw_error(
+                "Error",
+                "Expected global to point to a global object",
+                site,
+            ));
+        };
+        self.realm.load(eval)
+    }
 }
 
 /// The receiver of an operation after `ToObject`.

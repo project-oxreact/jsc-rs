@@ -62,6 +62,11 @@ pub(super) enum Host {
     TransferArrayBuffer,
     /// The shell-only `$.globalObjectFor` method.
     DollarGlobalObjectFor,
+    /// Resolve the original global `eval` intrinsic for `$.evalScript`.
+    DollarEvalFunction,
+    /// Reject a null or undefined `$.evalScript` receiver before reading
+    /// its `global` property.
+    DollarEvalScriptReceiver,
     Shell(super::shell::Intrinsic),
     String,
     StringFromCharCode,
@@ -1611,6 +1616,23 @@ impl Builtin {
                     return Err(runtime.throw_error("Error", "Not enough arguments", site));
                 };
                 return runtime.global_object_for(first);
+            }
+            Host::DollarEvalFunction => {
+                return runtime.eval_script_function_for_global(first, site);
+            }
+            Host::DollarEvalScriptReceiver => {
+                let name = match first.as_scalar() {
+                    Some(word) if word.is_null() => Some("null"),
+                    Some(word) if word.is_undefined() => Some("undefined"),
+                    _ => None,
+                };
+                if let Some(name) = name {
+                    return Err(runtime.throw_type_error(
+                        &format!("{name} is not an object (evaluating '{}')", call_text(site)),
+                        site,
+                    ));
+                }
+                return Ok(first.clone());
             }
             Host::Print => {
                 print(&date::printable(self.offset, args, zone)?)?;

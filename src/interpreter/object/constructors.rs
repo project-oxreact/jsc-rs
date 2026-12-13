@@ -28,6 +28,8 @@ pub(crate) enum HostConstructor {
     Error(usize),
     Collection(CollectionConstructor),
     Eval,
+    /// The internal script evaluation used by `$.evalScript`.
+    EvalScript,
     Function,
     GeneratorFunction,
     AsyncFunction,
@@ -571,6 +573,7 @@ impl Realm {
                         | HostConstructor::AsyncFunction
                         | HostConstructor::AsyncGeneratorFunction
                         | HostConstructor::Eval
+                        | HostConstructor::EvalScript
                         | HostConstructor::Load
                         | HostConstructor::FunctionPrototype
                 )

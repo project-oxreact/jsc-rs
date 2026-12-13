@@ -212,6 +212,9 @@ pub(crate) enum DynamicGoal {
 pub(super) enum Input<'a> {
     Load(Rc<str>, Vec<u16>),
     Eval(&'a RuntimeValue),
+    /// A source string already converted by `$.evalScript`, evaluated with
+    /// script rather than eval goal.
+    Script(&'a RuntimeValue),
     Function {
         args: &'a [RuntimeValue],
         prefix: &'static str,
@@ -269,6 +272,10 @@ impl Input<'_> {
             Self::Eval(value) => {
                 append(value, &mut text)?;
                 DynamicGoal::Eval
+            }
+            Self::Script(value) => {
+                append(value, &mut text)?;
+                DynamicGoal::Load
             }
             Self::Function { args, prefix } => {
                 if args.len() > MAX_SOURCE {

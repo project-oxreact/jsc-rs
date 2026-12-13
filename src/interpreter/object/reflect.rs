@@ -119,6 +119,7 @@ impl Runtime<'_> {
                     object.host_constructor(),
                     Some(
                         super::HostConstructor::Eval
+                            | super::HostConstructor::EvalScript
                             | super::HostConstructor::Load
                             | super::HostConstructor::CreateGlobalObject
                             | super::HostConstructor::CreateRealm

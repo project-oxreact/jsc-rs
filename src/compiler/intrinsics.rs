@@ -433,6 +433,33 @@ impl Compiler<'_> {
         Ok((result, 2))
     }
 
+    /// `$.evalScript(source)`: convert the source first, then read the
+    /// receiver's `global` property and call that global's original `eval`
+    /// intrinsic. The indirect call runs global code in the target realm.
+    fn dollar_eval_script_frame(&mut self) -> Result<(i32, usize)> {
+        let receiver = FIRST_ARGUMENT as i32 - 1;
+        let source = FIRST_ARGUMENT as i32;
+        let primitive = self.primitive(source, (0, 0), Hint::Join)?;
+        let text = self.local()?;
+        self.emit("op_to_string", &[Register(text), Register(primitive)])?;
+        let receiver = self.emit_call(
+            Callee::Host(Host::DollarEvalScriptReceiver),
+            &[receiver],
+            (0, 0),
+            false,
+        )?;
+        let key = self.constant(RuntimeValue::text("global"))?;
+        let global = self.get_member((receiver, key))?;
+        let eval = self.emit_call(
+            Callee::Host(Host::DollarEvalFunction),
+            &[global],
+            (0, 0),
+            false,
+        )?;
+        let result = self.emit_call(Callee::Register(eval), &[text], (0, 0), false)?;
+        Ok((result, 1))
+    }
+
     /// Slow typed element store: receiver is the base, then key, original
     /// value and the caller's strictness. The frame converts the object value,
     /// repeats the store, and returns the original right-hand side.
@@ -961,6 +988,7 @@ impl Compiler<'_> {
             IsRawJson => (Host::Json(interpreter::JsonMethod::IsRaw), vec![first]),
             JsonStringify => return Ok((self.json_stringify_frame(first)?, 3)),
             JsonParse => return Ok((self.json_parse_frame(first)?, 2)),
+            DollarEvalScript => return self.dollar_eval_script_frame(),
             Global("noInline" | "neverInlineFunction" | "noDFG" | "noFTL") => {
                 return Ok((self.constant(Word::UNDEFINED)?, 1));
             }

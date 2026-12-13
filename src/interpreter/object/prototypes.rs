@@ -102,6 +102,8 @@ pub(super) struct Prototypes {
     regexp_constructor: Value,
     pub(super) regexp_flags_getter: Value,
     eval: Value,
+    /// Internal script-goal evaluator used by `$.evalScript`.
+    eval_script: Value,
     function: Value,
     pub(super) async_from_sync: Value,
     pub(super) async_iterator: Value,
@@ -136,6 +138,11 @@ pub(super) struct Prototypes {
 }
 
 impl Prototypes {
+    /// The internal script-goal evaluator of this global.
+    pub(super) fn eval_script_function(self) -> Value {
+        self.eval_script
+    }
+
     pub(super) fn roots(self) -> impl Iterator<Item = Value> {
         [
             self.object,
@@ -169,6 +176,7 @@ impl Prototypes {
             self.regexp_constructor,
             self.regexp_flags_getter,
             self.eval,
+            self.eval_script,
             self.function,
             self.async_from_sync,
             self.async_iterator,
@@ -1104,6 +1112,11 @@ impl Realm {
         let function =
             self.dynamic_intrinsic(function_prototype, "Function", HostConstructor::Function)?;
         let eval = self.dynamic_intrinsic(function_prototype, "eval", HostConstructor::Eval)?;
+        let eval_script = self.dynamic_intrinsic(
+            function_prototype,
+            "evalScript",
+            HostConstructor::EvalScript,
+        )?;
         for (owner, name, value) in [
             (global, "Function", function),
             (global, "eval", eval),
@@ -1245,6 +1258,7 @@ impl Realm {
             function,
             function_prototype,
             eval,
+            eval_script,
             iterator_prototype,
             map_iterator,
             set_iterator,

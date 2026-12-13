@@ -2310,6 +2310,13 @@ fn execute_script_inner<B: ScriptHost>(
                         };
                         Some((dynamic::Input::Eval(input), direct))
                     }
+                    Some(HostConstructor::EvalScript) if !construct => {
+                        let Some(input) = args.first() else {
+                            active.frame().0.write(dst, Word::UNDEFINED.into())?;
+                            continue;
+                        };
+                        Some((dynamic::Input::Script(input), None))
+                    }
                     Some(kind) if let Some(prefix) = kind.dynamic_function_prefix() => {
                         if args
                             .iter()
@@ -2352,7 +2359,12 @@ fn execute_script_inner<B: ScriptHost>(
                     _ => None,
                 };
                 if let Some((input, direct)) = request {
-                    let compiler = direct.or(if realm.current_global() == 0 {
+                    // Script-goal evaluation shares the global lexical
+                    // environment, never the caller's frame scopes.
+                    let script = matches!(&input, dynamic::Input::Script(_));
+                    let compiler = direct.or(if script {
+                        main.shell_eval.as_ref()
+                    } else if realm.current_global() == 0 {
                         main.global_eval.as_ref()
                     } else {
                         main.shell_eval.as_ref()
