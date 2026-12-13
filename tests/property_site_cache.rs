@@ -450,11 +450,13 @@ fn prototype_mutation_delete_redefine_and_attributes_refresh_guards() {
 fn cross_realm_and_gc_keep_guards_safe() {
     let source = "
         function readX(o) { return o.x; }
+        function writeX(o, v) { o.x = v; return o.x; }
         let g = createGlobalObject();
         let foreign = g.eval('({ x: 11 })');
         let local = { x: 12 };
         let sum = 0;
         for (let i = 0; i < 8; i++) sum += readX(foreign) + readX(local);
+        sum += writeX(foreign, 21) + writeX(local, 22);
         gc();
         fullGC();
         sum += readX(foreign) + readX(local);

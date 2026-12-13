@@ -916,6 +916,30 @@ mod tests {
     }
 
     #[test]
+    fn symbol_keys_use_their_stable_identity() {
+        let mut graph = ShapeGraph::new();
+        let symbol = crate::property::SymbolId::new(77);
+        let key = PropertyKey::symbol(symbol);
+        let root = graph.root(None);
+        let transition = graph.add_property(root, key.clone(), writable()).unwrap();
+        let chain =
+            ChainSnapshot::new(ShapeGuard::snapshot(&graph, transition.shape).unwrap(), &[]);
+        let mut cache = PropertyInlineCache::new(AccessKind::Get, key.clone());
+        assert_eq!(
+            cache.decide(&graph, &chain),
+            Decision::Hit {
+                holder: Holder::Receiver,
+                offset: transition.offset,
+            }
+        );
+        assert_eq!(cache.key(), &key);
+        assert_eq!(
+            PropertyInlineCache::new(AccessKind::Get, PropertyKey::symbol(symbol)).key(),
+            &key
+        );
+    }
+
+    #[test]
     fn negative_lookup_is_invalidated_by_prototype_mutation() {
         let mut fixture = Fixture::new();
         let mut cache = PropertyInlineCache::new(AccessKind::Get, "later");
