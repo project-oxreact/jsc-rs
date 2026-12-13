@@ -51,7 +51,10 @@
 //! in it so the per-key check can decide after earlier getters have run. The
 //! value reads and result writes are emitted as ordinary bytecode by
 //! `compiler/object_enumerable.rs`, which is what lets a script getter resume
-//! in its own VM frame on the shared instruction budget.
+//! in its own VM frame on the shared instruction budget. A live proxy supplies
+//! the string keys of its `ownKeys` trap, rechecks each with
+//! `getOwnPropertyDescriptor`, and reads values through `get`; a revoked proxy
+//! throws from the next trap. Symbols are dropped before the per-key loop.
 //!
 //! # Limits
 //!
