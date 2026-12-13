@@ -713,8 +713,7 @@ impl<'a, B> Activation<'a, B> {
         if !matches!(self.block, Code::Script(_)) {
             return None;
         }
-        if !self.block.handlers.is_empty()
-            || !self.block.eval_sites.is_empty()
+        if !self.block.eval_sites.is_empty()
             || self.block.module_plan.is_some()
             || matches!(
                 self.block.kind,
@@ -754,6 +753,8 @@ struct Stack<'a, B> {
     free: Vec<usize>,
     #[cfg(feature = "baseline-jit")]
     next_activation_id: u64,
+    #[cfg(feature = "baseline-jit")]
+    abrupt_events: Vec<(Option<usize>, usize, bool)>,
     retired_words: usize,
     tasks: microtasks::Tasks,
     completion: Option<Result<RuntimeValue, Error>>,
@@ -1547,6 +1548,8 @@ pub(crate) trait BaselineHook {
     ) -> bool;
 
     fn slow_resume_offset(&self, block_id: Option<usize>, slow_pc: usize) -> Option<usize>;
+
+    fn on_abrupt_completion(&mut self, block_id: Option<usize>, site: usize, caught: bool);
 }
 
 /// Generate the immutable implementation on first use in a script. This
@@ -1709,6 +1712,8 @@ impl<'a, B: ScriptHost> Machine<'a, B> {
             free: Vec::new(),
             #[cfg(feature = "baseline-jit")]
             next_activation_id: 1,
+            #[cfg(feature = "baseline-jit")]
+            abrupt_events: Vec::new(),
             retired_words: 0,
             tasks: microtasks::Tasks::default(),
             completion: None,
@@ -1750,6 +1755,15 @@ fn drive<'a, B: ScriptHost>(
         script_function_count,
     } = machine;
     let idle = loop {
+        #[cfg(feature = "baseline-jit")]
+        if !stack.abrupt_events.is_empty() {
+            // An interpreter-only run must also discard the previous unwind.
+            for (block_id, site, caught) in stack.abrupt_events.drain(..) {
+                if let Some(hook) = baseline.as_deref_mut() {
+                    hook.on_abrupt_completion(block_id, site, caught);
+                }
+            }
+        }
         // `quit` ends the run where it was called: no instruction, job or
         // timer runs after it, and dropping the stack cancels what was queued.
         if stack.tasks.quit {
@@ -3332,6 +3346,8 @@ fn unwind<B: Copy>(
             caller.receive(promise, &realm)?;
             return Ok(None);
         }
+        #[cfg(feature = "baseline-jit")]
+        let baseline_block = frame.baseline_eligible();
         if let Some(handler) = frame
             .block
             .handlers
@@ -3352,22 +3368,38 @@ fn unwind<B: Copy>(
             }
             let binding = handler.binding;
             frame.frame().0.write(binding, value)?;
+            #[cfg(feature = "baseline-jit")]
+            if let Some(block_id) = baseline_block {
+                stack.abrupt_events.push((block_id, site, true));
+            }
             return Ok(None);
         }
         if frame.block.kind.is_async_generator()
             && let Some(iterator) = frame.generator.clone()
         {
             stack.pop(available);
+            #[cfg(feature = "baseline-jit")]
+            if let Some(block_id) = baseline_block {
+                stack.abrupt_events.push((block_id, site, false));
+            }
             stack.tasks.reject_request(iterator, value);
             return Ok(None);
         }
         if frame.job_callback {
             let promise = frame.async_promise.take();
             stack.pop(available);
+            #[cfg(feature = "baseline-jit")]
+            if let Some(block_id) = baseline_block {
+                stack.abrupt_events.push((block_id, site, false));
+            }
             stack.tasks.finish_callback(promise, Err(value));
             return Ok(None);
         }
         stack.pop(available);
+        #[cfg(feature = "baseline-jit")]
+        if let Some(block_id) = baseline_block {
+            stack.abrupt_events.push((block_id, site, false));
+        }
         if let Some(caller) = stack.last_mut() {
             site = caller.call_site;
         }

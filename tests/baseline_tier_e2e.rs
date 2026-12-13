@@ -160,8 +160,9 @@ fn refused_blocks_gc_closures_and_mixed_call_stacks_match_interpreter() {
             if (flag) return a;
             return b;
         }
-        function refusedTry(x) {
-            try { return x + 1; } catch (e) { return 0; }
+        function refusedDelete(o) {
+            delete o.x;
+            return 1;
         }
         function makeCounter(seed) {
             let v = seed;
@@ -175,7 +176,7 @@ fn refused_blocks_gc_closures_and_mixed_call_stacks_match_interpreter() {
         for (var i = 0; i < 60; i++) {
             let c = makeCounter(i);
             let n = c(2);
-            let chosen = hotPick(i % 2, { val: n }, { val: refusedTry(n) });
+            let chosen = hotPick(i % 2, { val: n }, { val: n + refusedDelete({ x: n }) });
             total = hotAdd(total, chosen.val);
             lastObj = chosen;
         }
@@ -189,13 +190,15 @@ fn refused_blocks_gc_closures_and_mixed_call_stacks_match_interpreter() {
     let actual = tier.execute_value(1_000_000).unwrap();
     assert_eq!(actual, expected);
 
-    // hotAdd and hotPick compile and run natively; refusedTry is refused with HasExceptionHandlers.
+    // hotAdd and hotPick compile and run natively; refusedDelete is refused with UnsupportedOpcode.
     assert!(tier.compiled_block(Some(0)).is_some());
     assert!(tier.compiled_block(Some(1)).is_some());
-    assert_eq!(
+    assert!(matches!(
         tier.refusal(Some(2)),
-        Some(&CompileError::Refused(RefusalReason::HasExceptionHandlers))
-    );
+        Some(CompileError::Refused(
+            RefusalReason::UnsupportedOpcode { .. }
+        ))
+    ));
     assert!(tier.stats().native_entries >= 40);
     assert!(tier.stats().refused_blocks >= 1);
 }
@@ -2043,6 +2046,213 @@ fn multi_loop_osr_and_slow_exit_reentry_never_replay_side_effects_and_match_budg
         assert_eq!(
             jit_res, interp_res,
             "exact slow-resume budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn try_catch_finally_abrupt_completion_through_calls_getters_and_throws_match_interpreter() {
+    let source = "
+        'use strict';
+        let finRuns = 0;
+        let getterRuns = 0;
+        let setterRuns = 0;
+        let calleeRuns = 0;
+
+        function maybeThrowCallee(x) {
+            calleeRuns++;
+            if (x < 0) throw x * -10;
+            return x + 5;
+        }
+
+        function guardCallAndProp(obj, arr, x) {
+            let out = 0;
+            try {
+                let a = maybeThrowCallee(x);
+                let b = obj.val;
+                arr[0] = a + b;
+                if (x === 7) throw 777;
+                out = a + b + arr[0];
+            } catch (e) {
+                out = typeof e === 'number' ? e : 900;
+            } finally {
+                finRuns++;
+            }
+            return out;
+        }
+
+        function unwindMiddle(obj, arr, x) {
+            let v = maybeThrowCallee(x);
+            let p = obj.val;
+            arr[0] = v + p;
+            return v + p;
+        }
+
+        function outerCatch(obj, arr, x) {
+            try {
+                return unwindMiddle(obj, arr, x);
+            } catch (e) {
+                return typeof e === 'number' ? e + 1 : 500;
+            } finally {
+                finRuns += 2;
+            }
+        }
+
+        let plain = { val: 3 };
+        let buf = [0];
+        let acc = 0;
+        // Warm all functions into Baseline native code.
+        for (let i = 0; i < 65; i++) {
+            acc += guardCallAndProp(plain, buf, i % 5);
+            acc += outerCatch(plain, buf, i % 4);
+        }
+
+        // 1. Direct `op_throw` inside compiled try/catch/finally.
+        acc += guardCallAndProp(plain, buf, 7);
+
+        // 2. Callee throws inside compiled try/catch/finally (must not replay callee).
+        acc += guardCallAndProp(plain, buf, -3);
+
+        // 3. Throwing getter inside compiled try/catch/finally (must run getter strictly once).
+        let throwGet = {
+            get val() {
+                getterRuns++;
+                throw 42;
+            }
+        };
+        acc += guardCallAndProp(throwGet, buf, 2);
+        acc += outerCatch(throwGet, buf, 2);
+
+        // 4. Throwing setter on property write inside compiled try/catch/finally.
+        let throwSet = {
+            set x(v) {
+                setterRuns++;
+                throw v + 1;
+            }
+        };
+        function setGuard(o, v) {
+            let r = 0;
+            try {
+                o.x = v;
+                r = v;
+            } catch (e) {
+                r = e;
+            } finally {
+                finRuns += 3;
+            }
+            return r;
+        }
+        let normalBox = { x: 0 };
+        for (let i = 0; i < 60; i++) {
+            acc += setGuard(normalBox, i);
+        }
+        acc += setGuard(throwSet, 19);
+
+        // 5. Strict frozen array write throws inside compiled try/catch/finally.
+        let frozen = Object.freeze([1]);
+        acc += guardCallAndProp(plain, frozen, 1);
+        acc += outerCatch(plain, frozen, 1);
+
+        // 6. Hot loop OSR inside try/finally.
+        function osrTryFinally(n) {
+            let s = 0;
+            try {
+                for (let i = 0; i < n; i++) {
+                    s += i;
+                }
+                return s;
+            } finally {
+                finRuns += 5;
+            }
+        }
+        acc += osrTryFinally(620);
+
+        '' + acc + '|' + finRuns + '|' + getterRuns + '|' + setterRuns + '|' + calleeRuns;
+    ";
+    let interp_script = compile_js(source);
+    let interp = interp_script
+        .execute_value(2_000_000)
+        .expect("interpreter ok");
+    let jit_script = compile_js(source);
+    let mut tier = BaselineTier::new(&jit_script);
+    let jit_val = tier.execute_value(2_000_000).expect("baseline ok");
+
+    assert_eq!(jit_val, interp);
+    // guardCallAndProp (1), outerCatch (3), setGuard (6), osrTryFinally (7) have handlers and compile!
+    assert!(
+        tier.compiled_block(Some(1))
+            .is_some_and(|b| b.has_exception_handlers()),
+        "guardCallAndProp should compile with handlers: {:?}",
+        tier.refusal(Some(1))
+    );
+    assert!(
+        tier.compiled_block(Some(3))
+            .is_some_and(|b| b.has_exception_handlers()),
+        "outerCatch should compile with handlers: {:?}",
+        tier.refusal(Some(3))
+    );
+    let stats = tier.stats();
+    assert!(
+        stats.abrupt_completions >= 6,
+        "expected tracked abrupt completions across throws/calls/getters/setters/frozen: {stats:?}"
+    );
+    assert!(
+        stats.native_osr_entries >= 1,
+        "expected OSR inside try/finally loop: {stats:?}"
+    );
+
+    // Exact instruction budget sweep across compiled try/catch/finally + throwing call/getter.
+    let budget_source = "
+        function boom(x) {
+            if (x === 3) throw 99;
+            return x + 1;
+        }
+        function run(x) {
+            let r = 0;
+            try {
+                r = boom(x);
+            } catch (e) {
+                r = e;
+            } finally {
+                r = r + 10;
+            }
+            return r;
+        }
+        let sum = 0;
+        for (let i = 0; i < 45; i++) {
+            sum += run(i % 5);
+        }
+        sum;
+    ";
+    let probe_script = compile_js(budget_source);
+    let mut low = 0usize;
+    let mut high = 120_000usize;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if probe_script.execute_value(mid).is_ok() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 500 && min_budget < 120_000);
+
+    let mut budgets: Vec<usize> = (0..=40).collect();
+    let tail = min_budget.saturating_sub(140);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (40..tail).step_by(101) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let i_script = compile_js(budget_source);
+        let j_script = compile_js(budget_source);
+        let interp_res = i_script.execute_value(budget);
+        let jit_res = execute_script_with_baseline(&j_script, budget).map(|r| r.value);
+        assert_eq!(
+            jit_res, interp_res,
+            "exact try/catch/finally budget mismatch at budget={budget} (min_budget={min_budget})"
         );
     }
 }

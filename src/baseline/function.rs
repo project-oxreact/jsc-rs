@@ -163,6 +163,7 @@ pub enum SlowExitReason {
     DirectSlowCall = 5,
     ThrowStaticError = 6,
     NonScalarPredicate = 7,
+    Throw = 8,
 }
 
 impl SlowExitReason {
@@ -175,6 +176,7 @@ impl SlowExitReason {
             5 => Some(Self::DirectSlowCall),
             6 => Some(Self::ThrowStaticError),
             7 => Some(Self::NonScalarPredicate),
+            8 => Some(Self::Throw),
             _ => None,
         }
     }
@@ -380,6 +382,7 @@ pub struct CompiledBaselineBlock {
     function_index: Option<usize>,
     locals: usize,
     parameters: usize,
+    has_exception_handlers: bool,
     constants: Vec<RuntimeValue>,
     primary_osr_offset: Option<usize>,
     osr_entries: BTreeMap<usize, usize>,
@@ -439,6 +442,12 @@ impl CompiledBaselineBlock {
     #[must_use]
     pub const fn parameters(&self) -> usize {
         self.parameters
+    }
+
+    /// Whether this compiled block contains `try`/`catch`/`finally` exception handlers.
+    #[must_use]
+    pub const fn has_exception_handlers(&self) -> bool {
+        self.has_exception_handlers
     }
 
     /// Bytecode offset of the primary compiled OSR `op_loop_hint` entry, if present.
@@ -893,9 +902,6 @@ fn unmarshal_value(word: u64, non_scalars: &[RuntimeValue]) -> Result<RuntimeVal
 
 /// Compile a validated [`Script`]'s top-level entry block to strict-W^X x86-64 machine code.
 pub fn compile_script_entry(script: &Script) -> Result<CompiledBaselineBlock, CompileError> {
-    if script.block_has_handlers(None) {
-        return Err(CompileError::Refused(RefusalReason::HasExceptionHandlers));
-    }
     if script.block_has_eval_sites(None) {
         return Err(CompileError::Refused(RefusalReason::HasEvalSites));
     }
@@ -904,7 +910,12 @@ pub fn compile_script_entry(script: &Script) -> Result<CompiledBaselineBlock, Co
             RefusalReason::UnsupportedFunctionKind(kind),
         ));
     }
-    compile_validated_block(None, script.entry_block(), None)
+    compile_validated_block(
+        None,
+        script.entry_block(),
+        None,
+        script.block_has_handlers(None),
+    )
 }
 
 /// Compile one nested function block of a validated [`Script`] to strict-W^X x86-64 machine code.
@@ -918,9 +929,6 @@ pub fn compile_script_function(
             len: script.function_count(),
         }));
     };
-    if script.block_has_handlers(Some(function_index)) {
-        return Err(CompileError::Refused(RefusalReason::HasExceptionHandlers));
-    }
     if script.block_has_eval_sites(Some(function_index)) {
         return Err(CompileError::Refused(RefusalReason::HasEvalSites));
     }
@@ -929,20 +937,22 @@ pub fn compile_script_function(
             RefusalReason::UnsupportedFunctionKind(kind),
         ));
     }
-    compile_validated_block(Some(function_index), block, None)
+    compile_validated_block(
+        Some(function_index),
+        block,
+        None,
+        script.block_has_handlers(Some(function_index)),
+    )
 }
 
 /// Compile a hot block discovered by [`Script::baseline_candidates`].
 ///
 /// When the candidate's opportunity is [`Event::Loop`], this validates
-/// [`BaselineCandidate::loop_live_in`] and emits an OSR loop entry stub targeting
-/// `opportunity.offset` in addition to the standard function entry point at offset `0`.
+/// [`BaselineCandidate::loop_live_in`] and emits OSR loop entry stubs targeting
+/// every `op_loop_hint` in addition to the standard function entry point at offset `0`.
 pub fn compile_baseline_candidate(
     candidate: BaselineCandidate<'_>,
 ) -> Result<CompiledBaselineBlock, CompileError> {
-    if candidate.has_handlers() {
-        return Err(CompileError::Refused(RefusalReason::HasExceptionHandlers));
-    }
     if candidate.has_eval_sites() {
         return Err(CompileError::Refused(RefusalReason::HasEvalSites));
     }
@@ -951,15 +961,18 @@ pub fn compile_baseline_candidate(
             RefusalReason::UnsupportedFunctionKind(kind),
         ));
     }
+    let has_handlers = candidate.has_handlers();
     let osr_target = match candidate.opportunity().event {
         Event::Loop => {
             match candidate.loop_live_in() {
                 Ok(_) => {}
                 // Baseline preserves the entire local frame across OSR without dead-local
-                // pruning, so blocks whose loop liveness only declines opcodes handled via
-                // Baseline handoff (`op_call` and property accesses) remain valid OSR
+                // pruning, and every throwing instruction exits to the VM at exact pre-op PC
+                // where `unwind` handles `block.handlers`. Blocks whose loop liveness only
+                // declines exception handlers or Baseline-handoff opcodes remain valid OSR
                 // candidates once `compile_validated_block` verifies every opcode and confirms
                 // `opportunity.offset` is a real `op_loop_hint`.
+                Err(LoopLivenessError::ExceptionHandlers) => {}
                 Err(LoopLivenessError::Analysis(crate::liveness::Error::Unsupported {
                     opcode,
                     ..
@@ -982,6 +995,7 @@ pub fn compile_baseline_candidate(
                         | "op_get_from_arguments"
                         | "op_put_to_arguments"
                         | "op_throw_static_error"
+                        | "op_throw"
                 ) => {}
                 Err(err) => return Err(CompileError::Refused(RefusalReason::LoopLiveness(err))),
             }
@@ -989,7 +1003,12 @@ pub fn compile_baseline_candidate(
         }
         Event::Entry | Event::Return => None,
     };
-    compile_validated_block(candidate.function_index(), candidate.block(), osr_target)
+    compile_validated_block(
+        candidate.function_index(),
+        candidate.block(),
+        osr_target,
+        has_handlers,
+    )
 }
 
 struct PendingJump {
@@ -1030,6 +1049,7 @@ fn compile_validated_block(
     function_index: Option<usize>,
     block: BlockView<'_>,
     osr_bc_target: Option<usize>,
+    has_exception_handlers: bool,
 ) -> Result<CompiledBaselineBlock, CompileError> {
     let bytecode = block.bytecode();
     let bytes = &bytecode.bytes;
@@ -3403,6 +3423,17 @@ fn compile_validated_block(
                     reason: SlowExitReason::ThrowStaticError,
                 });
             }
+            "op_throw" => {
+                // Unconditionally exit at exact `pc` without decrementing budget so the
+                // interpreter enforces `budget == 0` and unwinds through `block.handlers`.
+                let _value = expect_source(inst, 0, locals, arg_limit, block.constants().len())?;
+                let site = enc.jmp_rel32();
+                pending_slows.push(PendingSlow {
+                    site,
+                    pc,
+                    reason: SlowExitReason::Throw,
+                });
+            }
             "op_call" => {
                 // Validate destination, callee, and reversed argument window bounds matching
                 // `interpreter.rs`, then hand off to the VM call dispatcher at exact `pc`
@@ -3794,6 +3825,7 @@ fn compile_validated_block(
         function_index,
         locals,
         parameters,
+        has_exception_handlers,
         constants: block.constants().to_vec(),
         primary_osr_offset,
         osr_entries,
@@ -4523,7 +4555,7 @@ mod tests {
             .unwrap();
         let code = emitter.finish().unwrap();
         let view = BlockView::new(&code, constants, 1, parameters, &[]);
-        let compiled = compile_validated_block(Some(0), view, None).unwrap();
+        let compiled = compile_validated_block(Some(0), view, None, false).unwrap();
         (compiled, branch_pc)
     }
 
@@ -4781,7 +4813,7 @@ mod tests {
 
         let code = emitter.finish().unwrap();
         let view = BlockView::new(&code, &constants, 2, 1, &[]);
-        let compiled = compile_validated_block(Some(0), view, None).unwrap();
+        let compiled = compile_validated_block(Some(0), view, None, false).unwrap();
         assert_eq!(
             compiled.property_resume_offsets(),
             vec![after_get, after_put]
@@ -4910,7 +4942,7 @@ mod tests {
                 .unwrap();
             let code = emitter.finish().unwrap();
             let view = BlockView::new(&code, &[], 1, 1, &[]);
-            let compiled = compile_validated_block(Some(0), view, None).unwrap();
+            let compiled = compile_validated_block(Some(0), view, None, false).unwrap();
 
             assert_eq!(
                 compiled
@@ -4988,9 +5020,13 @@ mod tests {
             .emit(opcode_id("op_ret").unwrap(), &[Value::Register(arg0)])
             .unwrap();
         let strict_code = strict_em.finish().unwrap();
-        let strict_compiled =
-            compile_validated_block(Some(0), BlockView::new(&strict_code, &[], 1, 1, &[]), None)
-                .unwrap();
+        let strict_compiled = compile_validated_block(
+            Some(0),
+            BlockView::new(&strict_code, &[], 1, 1, &[]),
+            None,
+            false,
+        )
+        .unwrap();
         assert_eq!(
             strict_compiled
                 .execute_entry(&[RuntimeValue::Scalar(ValueBits::from_i32(42))], 1)
@@ -5025,9 +5061,13 @@ mod tests {
             .emit(opcode_id("op_ret").unwrap(), &[Value::Register(arg0)])
             .unwrap();
         let sloppy_code = sloppy_em.finish().unwrap();
-        let sloppy_compiled =
-            compile_validated_block(Some(0), BlockView::new(&sloppy_code, &[], 1, 1, &[]), None)
-                .unwrap();
+        let sloppy_compiled = compile_validated_block(
+            Some(0),
+            BlockView::new(&sloppy_code, &[], 1, 1, &[]),
+            None,
+            false,
+        )
+        .unwrap();
         assert_eq!(
             sloppy_compiled
                 .execute_entry(&[RuntimeValue::Scalar(ValueBits::UNDEFINED)], 10)
@@ -5095,6 +5135,7 @@ mod tests {
                     Some(0),
                     BlockView::new(&code, &constants, 1, params, &[]),
                     None,
+                    false,
                 )
                 .unwrap();
 

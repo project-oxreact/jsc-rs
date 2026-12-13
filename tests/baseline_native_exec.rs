@@ -668,12 +668,29 @@ fn baseline_candidate_osr_loop_entry_and_refusals() {
     };
     assert_eq!(value, i32_val(179_700));
 
-    // Refusals: exception handlers, eval sites, async/constructor kinds, unsupported opcodes, out-of-range.
-    let with_try = compile_js("function f(x) { try { return x + 1; } catch (e) { return 0; } }");
-    assert_eq!(
-        compile_script_function(&with_try, 0).unwrap_err(),
-        CompileError::Refused(RefusalReason::HasExceptionHandlers)
+    // Exception handlers now compile natively and slow-exit cleanly on `op_throw`.
+    let with_try = compile_js(
+        "function f(x) { try { if (x < 0) throw x; return x + 1; } catch (e) { return -e; } }",
     );
+    let compiled_try = compile_script_function(&with_try, 0).expect("try/catch compiles");
+    assert!(compiled_try.has_exception_handlers());
+    let NativeExecution::Return {
+        value,
+        remaining_budget,
+    } = compiled_try.execute_entry(&[i32_val(5)], 50).unwrap()
+    else {
+        panic!("expected Return on non-throwing try path");
+    };
+    assert_eq!(value, i32_val(6));
+    assert!(remaining_budget > 0 && remaining_budget < 50);
+    let NativeExecution::SlowExit { reason, .. } =
+        compiled_try.execute_entry(&[i32_val(-3)], 50).unwrap()
+    else {
+        panic!("expected SlowExit::Throw on negative input");
+    };
+    assert_eq!(reason, SlowExitReason::Throw);
+
+    // Refusals: eval sites, async/constructor kinds, unsupported opcodes, out-of-range.
 
     let with_eval = compile_js("function e(s) { return eval(s); }");
     assert_eq!(

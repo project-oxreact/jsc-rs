@@ -49,6 +49,7 @@ pub struct BaselineStats {
     pub native_returns: usize,
     pub slow_exits: usize,
     pub native_slow_resumes: usize,
+    pub abrupt_completions: usize,
     pub budget_exits: usize,
     pub last_slow_exit: Option<(Option<usize>, usize, SlowExitReason)>,
 }
@@ -635,6 +636,12 @@ impl BaselineHook for BaselineTier<'_> {
     fn slow_resume_offset(&self, block_id: Option<usize>, slow_pc: usize) -> Option<usize> {
         let compiled = self.cache.get(&block_id)?.as_ref().ok()?;
         compiled.slow_resume_offset(slow_pc)
+    }
+
+    fn on_abrupt_completion(&mut self, block_id: Option<usize>, _site: usize, _caught: bool) {
+        if self.compiled_block(block_id).is_some() {
+            self.stats.abrupt_completions += 1;
+        }
     }
 }
 

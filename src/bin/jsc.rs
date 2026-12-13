@@ -51,7 +51,7 @@ fn ensure_baseline_supported() -> Result<(), String> {
 #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
 fn write_baseline_stats(stats: &jsc_rs::baseline::BaselineStats) {
     eprintln!(
-        "baseline-jit: compiled={} refused={} entries={} osr={} returns={} call_handoffs={} call_resumes={} property_handoffs={} property_resumes={} ic_hits={} ic_misses={} ic_invalidations={} array_hits={} array_misses={} array_invalidations={} scope_handoffs={} scope_resumes={} scope_hits={} scope_misses={} scope_invalidations={} slow_exits={} slow_resumes={} budget_exits={}",
+        "baseline-jit: compiled={} refused={} entries={} osr={} returns={} call_handoffs={} call_resumes={} property_handoffs={} property_resumes={} ic_hits={} ic_misses={} ic_invalidations={} array_hits={} array_misses={} array_invalidations={} scope_handoffs={} scope_resumes={} scope_hits={} scope_misses={} scope_invalidations={} slow_exits={} slow_resumes={} abrupt={} budget_exits={}",
         stats.compiled_blocks,
         stats.refused_blocks,
         stats.native_entries,
@@ -74,6 +74,7 @@ fn write_baseline_stats(stats: &jsc_rs::baseline::BaselineStats) {
         stats.scope_cache_invalidations,
         stats.slow_exits,
         stats.native_slow_resumes,
+        stats.abrupt_completions,
         stats.budget_exits,
     );
 }
