@@ -25,6 +25,29 @@ impl ObjectRef {
 }
 
 impl Runtime<'_> {
+    pub(crate) fn error_constructor(
+        &self,
+        kind: usize,
+        args: &[R],
+        _site: Site<'_>,
+    ) -> Result<R, Error> {
+        let message = args.first().and_then(|value| {
+            (!value.as_scalar().is_some_and(Word::is_undefined)).then(|| value.to_js_string())
+        });
+        let cause = match args.get(1) {
+            Some(R::Object(options)) if options.has("cause".into())? => {
+                Some(options.get(&"cause".encode_utf16().collect::<Vec<_>>())?)
+            }
+            _ => None,
+        };
+        self.realm().error_object(kind, message, cause)
+    }
+
+    pub(crate) fn error_constructor_value(&self, kind: usize) -> Result<R, Error> {
+        let id = self.realm().prototypes()?.error_constructors[kind];
+        self.realm().load(id)
+    }
+
     pub(crate) fn constructor_member(&self, base: &R, key: &R, site: Site<'_>) -> Result<R, Error> {
         let value = self.realm.read_property(base, key)?;
         if value.as_scalar().is_some_and(Word::is_undefined)

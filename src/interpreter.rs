@@ -74,6 +74,7 @@ pub(crate) enum PrototypeKind {
     Map,
     Set,
     RegExp,
+    Error(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

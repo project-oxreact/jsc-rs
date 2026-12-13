@@ -343,48 +343,26 @@ fn upstream_map_upsert_scripts_match_native() {
     let lib = std::path::PathBuf::from(release).join("lib");
     let native =
         std::env::var_os("NATIVE_JSC").expect("NATIVE_JSC must name the bounded jsc shell");
-    let name = "map-getOrInsert.js";
-    let path = root.join("JSTests/stress").join(name);
-    assert!(path.is_file(), "missing {}", path.display());
-    let run = |shell: &std::ffi::OsStr, bounded: bool| {
-        let mut command = Command::new("timeout");
-        command.args(["30s"]).arg(shell).arg(&path);
-        if bounded {
-            command.env("LD_LIBRARY_PATH", &lib);
-        }
-        let output = command.output().expect("run map upsert test");
-        assert!(
-            output.status.success() && output.stderr.is_empty(),
-            "{shell:?} {name}: {:?} {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        );
-        output.stdout
-    };
-    let expected = run(&native, true);
-    let actual = run(env!("CARGO_BIN_EXE_jsc").as_ref(), false);
-    assert_eq!(actual, expected, "{name}");
-}
-
-#[test]
-#[ignore = "needs WEBKIT_SOURCE, NATIVE_JSC (bounded) and WEBKIT_RELEASE"]
-fn upstream_computed_script_is_blocked_by_unsupported_instanceof() {
-    let root = std::path::PathBuf::from(
-        std::env::var_os("WEBKIT_SOURCE").expect("WEBKIT_SOURCE must name the pinned checkout"),
-    );
-    let path = root.join("JSTests/stress/map-getOrInsertComputed.js");
-    assert!(path.is_file(), "missing {}", path.display());
-    let result = Command::new("timeout")
-        .arg("30s")
-        .arg(env!("CARGO_BIN_EXE_jsc"))
-        .arg(&path)
-        .output()
-        .expect("run Rust shell");
-    assert!(!result.status.success());
-    assert!(
-        String::from_utf8_lossy(&result.stderr)
-            .contains("Invalid or unsupported binding TypeError"),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    for name in ["map-getOrInsert.js", "map-getOrInsertComputed.js"] {
+        let path = root.join("JSTests/stress").join(name);
+        assert!(path.is_file(), "missing {}", path.display());
+        let run = |shell: &std::ffi::OsStr, bounded: bool| {
+            let mut command = Command::new("timeout");
+            command.args(["30s"]).arg(shell).arg(&path);
+            if bounded {
+                command.env("LD_LIBRARY_PATH", &lib);
+            }
+            let output = command.output().expect("run map upsert test");
+            assert!(
+                output.status.success() && output.stderr.is_empty(),
+                "{shell:?} {name}: {:?} {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            output.stdout
+        };
+        let expected = run(&native, true);
+        let actual = run(env!("CARGO_BIN_EXE_jsc").as_ref(), false);
+        assert_eq!(actual, expected, "{name}");
+    }
 }

@@ -106,6 +106,8 @@ pub(super) enum Host {
     CollectionAdder(CollectionKind),
     RequireMapEntry,
     CollectionMethod(CollectionMethod),
+    ErrorConstructor(usize),
+    ErrorConstructorValue(usize),
     MapGetOrInsertComputed,
     MapGetOrInsertComputedKey,
     /// The static `Object.groupBy` and `Map.groupBy` marker, lowered to a
@@ -258,6 +260,13 @@ impl Compiler<'_> {
             "decodeURIComponent" => Host::Uri(UriBuiltin::DecodeComponent),
             "escape" => Host::Uri(UriBuiltin::Escape),
             "unescape" => Host::Uri(UriBuiltin::Unescape),
+            "Error" => Host::ErrorConstructor(0),
+            "EvalError" => Host::ErrorConstructor(1),
+            "RangeError" => Host::ErrorConstructor(2),
+            "ReferenceError" => Host::ErrorConstructor(3),
+            "SyntaxError" => Host::ErrorConstructor(4),
+            "TypeError" => Host::ErrorConstructor(5),
+            "URIError" => Host::ErrorConstructor(6),
             _ => return None,
         })
     }
@@ -296,6 +305,13 @@ impl Compiler<'_> {
             "Map" => PrototypeKind::Map,
             "Set" => PrototypeKind::Set,
             "RegExp" => PrototypeKind::RegExp,
+            "Error" => PrototypeKind::Error(0),
+            "EvalError" => PrototypeKind::Error(1),
+            "RangeError" => PrototypeKind::Error(2),
+            "ReferenceError" => PrototypeKind::Error(3),
+            "SyntaxError" => PrototypeKind::Error(4),
+            "TypeError" => PrototypeKind::Error(5),
+            "URIError" => PrototypeKind::Error(6),
             _ => return None,
         })
     }
@@ -1164,6 +1180,12 @@ impl Builtin {
                     return Err(runtime.throw_type_error("Type error", site));
                 }
                 return Ok(first.clone());
+            }
+            Host::ErrorConstructor(kind) => {
+                return runtime.error_constructor(kind, args, site);
+            }
+            Host::ErrorConstructorValue(kind) => {
+                return runtime.error_constructor_value(kind);
             }
             Host::CollectionConstructor(kind) => {
                 return runtime.construct_collection(kind, args, self.construct, site);

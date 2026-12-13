@@ -254,6 +254,17 @@ impl Realm {
         self.root(id).map(R::Object)
     }
 
+    /// A string cell created while the realm prototypes are being built.
+    /// `init_prototypes` reports `ObjError`, before the general store path.
+    pub(super) fn prototype_string(self: &Rc<Self>, text: &str) -> Result<Value, ObjError> {
+        let id = self.space.new_object(None)?;
+        self.strings.borrow_mut().insert(
+            id,
+            StoredString::Flat(text.encode_utf16().collect::<Vec<_>>().into()),
+        );
+        Ok(id)
+    }
+
     fn store(self: &Rc<Self>, value: R) -> Result<Value, Error> {
         self.store_with(value, true)
     }
@@ -372,6 +383,7 @@ impl ObjectRef {
                 .any(|name| key.iter().copied().eq(name.encode_utf16()))
                 || (!self.callback_info().is_some_and(|info| info.class_member)
                     && self.host_constructor().is_none()
+                    && self.error_constructor_kind().is_none()
                     && ["name", "length"]
                         .iter()
                         .any(|name| key.iter().copied().eq(name.encode_utf16()))))
@@ -620,17 +632,31 @@ pub(crate) const ERROR_NAMES: [&str; 7] = [
     "TypeError",
     "URIError",
 ];
+pub(crate) const ERROR_KIND_COUNT: usize = ERROR_NAMES.len();
 
 impl Realm {
     pub(super) fn exception(self: &Rc<Self>, name: &'static str, message: R) -> Result<R, Error> {
-        let value = self.create(None)?;
-        let object = value.object()?;
+        let kind = ERROR_NAMES.iter().position(|n| *n == name).unwrap_or(0);
         let message = match message {
             R::Object(_) => return Err(Error::Property),
-            R::Scalar(w) if w.is_undefined() => R::text(""),
-            other => other.to_js_string(),
+            R::Scalar(w) if w.is_undefined() => None,
+            other => Some(other.to_js_string()),
         };
-        for (key, item) in [("name", R::text(name)), ("message", message)] {
+        self.error_object(kind, message, None)
+    }
+
+    /// Creates an Error instance with the shared prototype for `kind`.
+    pub(super) fn error_object(
+        self: &Rc<Self>,
+        kind: usize,
+        message: Option<R>,
+        cause: Option<R>,
+    ) -> Result<R, Error> {
+        let prototype = self.prototypes()?.errors[kind.min(ERROR_KIND_COUNT - 1)];
+        let value = self.create_with_prototype(prototype)?;
+        let object = value.object()?;
+        for (key, item) in [("message", message), ("cause", cause)] {
+            let Some(item) = item else { continue };
             let cell = self.store(item)?;
             let descriptor =
                 crate::property::Descriptor::data(Some(cell), Some(true), Some(false), Some(true));
@@ -641,9 +667,29 @@ impl Realm {
         self.errors.borrow_mut().insert(object.0.id);
         Ok(value)
     }
+
+    pub(super) fn create_with_prototype(self: &Rc<Self>, prototype: Value) -> Result<R, Error> {
+        self.collect()?;
+        let id = self
+            .space
+            .new_object(Some(prototype))
+            .map_err(|_| Error::Heap)?;
+        Ok(R::Object(self.root(id)?))
+    }
+
+    /// The shared constructor object for an error kind, if prototypes exist.
+    pub(super) fn error_constructor_kind(&self, id: Value) -> Option<usize> {
+        self.prototypes
+            .get()
+            .and_then(|roots| roots.error_constructors.iter().position(|&item| item == id))
+    }
 }
 
 impl ObjectRef {
+    pub(crate) fn error_constructor_kind(&self) -> Option<usize> {
+        self.0.realm.error_constructor_kind(self.0.id)
+    }
+
     // Preserve code units in Error.prototype.toString. Rendering through
     // Display would replace unpaired surrogates before script comparison.
     pub(super) fn error_string(&self) -> Result<Option<R>, Error> {

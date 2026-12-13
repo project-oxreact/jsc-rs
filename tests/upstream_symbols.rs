@@ -184,7 +184,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "megamorphic-get-private-field-different-symbols.js",
-        Fails("Invalid or unsupported binding TypeError"),
+        Fails("Unsupported class declaration"),
     ),
     (
         "set-iterator-fast-watchpoint-invalidate-symbol-iterator.js",
@@ -192,7 +192,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "validate-assert-uid-is-not-index-or-it-is-symbol.js",
-        Fails("Invalid or unsupported binding ReferenceError"),
+        Fails("Invalid or unsupported binding v51"),
     ),
     // Accessors, private names and user-defined coercion.
     (

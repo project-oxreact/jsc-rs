@@ -22,10 +22,14 @@ pub(super) struct Prototypes {
     pub(super) map_iterator: Value,
     pub(super) set_iterator: Value,
     pub(super) array_iterator: Value,
+    pub(super) errors: [Value; super::ERROR_KIND_COUNT],
+    pub(super) error_constructors: [Value; super::ERROR_KIND_COUNT],
 }
 
+const _: () = assert!(super::ERROR_KIND_COUNT == 7);
+
 impl Prototypes {
-    pub(super) fn roots(self) -> [Value; 14] {
+    pub(super) fn roots(self) -> impl Iterator<Item = Value> {
         [
             self.object,
             self.global,
@@ -42,6 +46,9 @@ impl Prototypes {
             self.set_iterator,
             self.array_iterator,
         ]
+        .into_iter()
+        .chain(self.errors)
+        .chain(self.error_constructors)
     }
 }
 
@@ -68,6 +75,7 @@ impl Realm {
             PrototypeKind::Map => roots.map,
             PrototypeKind::Set => roots.set,
             PrototypeKind::RegExp => roots.regexp,
+            PrototypeKind::Error(kind) => roots.errors[kind],
         };
         self.load(id)
     }
@@ -95,6 +103,50 @@ impl Realm {
         let number = space.new_object(Some(object))?;
         let boolean = space.new_object(Some(object))?;
         let bigint = space.new_object(Some(object))?;
+        let mut errors = [Value::NULL; super::ERROR_KIND_COUNT];
+        let mut error_constructors = [Value::NULL; super::ERROR_KIND_COUNT];
+        for (kind, name) in super::ERROR_NAMES.iter().enumerate() {
+            let prototype = if kind == 0 {
+                space.new_object(Some(object))?
+            } else {
+                space.new_object(Some(errors[0]))?
+            };
+            for (key, value) in [
+                ("name", self.prototype_string(name)?),
+                ("message", self.prototype_string("")?),
+            ] {
+                space.define_own_property(
+                    prototype,
+                    &key.into(),
+                    &Descriptor::data(Some(value), Some(true), Some(false), Some(true)),
+                )?;
+            }
+            let constructor = space.new_object(Some(object))?;
+            space.define_own_property(
+                constructor,
+                &"prototype".into(),
+                &Descriptor::data(Some(prototype), Some(false), Some(false), Some(false)),
+            )?;
+            for (key, text) in [("name", *name), ("length", "")] {
+                let value = if key == "length" {
+                    Value::Scalar(Word::from_u32(1))
+                } else {
+                    self.prototype_string(text)?
+                };
+                space.define_own_property(
+                    constructor,
+                    &key.into(),
+                    &Descriptor::data(Some(value), Some(false), Some(false), Some(true)),
+                )?;
+            }
+            space.define_own_property(
+                prototype,
+                &"constructor".into(),
+                &Descriptor::data(Some(constructor), Some(true), Some(false), Some(true)),
+            )?;
+            errors[kind] = prototype;
+            error_constructors[kind] = constructor;
+        }
         let getter = space.new_function(
             Rc::new(|space, call| Ok(space.get_prototype_of(call.this)?.unwrap_or(Value::NULL))),
             vec![],
@@ -272,6 +324,8 @@ impl Realm {
             map_iterator,
             set_iterator,
             array_iterator,
+            errors,
+            error_constructors,
         };
         for id in roots.roots() {
             space.vm().protect(id)?;

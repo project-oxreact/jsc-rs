@@ -641,6 +641,28 @@ pub(crate) fn execute_script<B: Copy>(
                                     }
                                     continue;
                                 }
+                                if let Some(kind) = value
+                                    .object()
+                                    .ok()
+                                    .and_then(|obj| obj.error_constructor_kind())
+                                {
+                                    match Runtime::new(&realm).error_constructor(
+                                        kind,
+                                        &args,
+                                        Site { offset, text: &[] },
+                                    ) {
+                                        Ok(result) => active.frame().0.write(dst, result)?,
+                                        Err(Error::Thrown { value, .. }) => {
+                                            if let Some(value) =
+                                                unwind(&mut stack, &mut available, offset, value)?
+                                            {
+                                                return Err(Error::Thrown { offset, value });
+                                            }
+                                        }
+                                        Err(error) => return Err(error),
+                                    }
+                                    continue;
+                                }
                                 let Some(info) = value
                                     .object()
                                     .ok()

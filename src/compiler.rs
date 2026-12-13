@@ -631,6 +631,19 @@ impl<'a> Compiler<'a> {
                 (offset, offset),
                 false,
             ),
+            "Error" | "EvalError" | "RangeError" | "ReferenceError" | "SyntaxError"
+            | "TypeError" | "URIError" => {
+                let kind = interpreter::ERROR_NAMES
+                    .iter()
+                    .position(|n| *n == name)
+                    .expect("error name");
+                self.emit_call(
+                    Callee::Host(builtins::Host::ErrorConstructorValue(kind)),
+                    &[],
+                    (offset, offset),
+                    false,
+                )
+            }
             _ if self.is_hidden_name(name) && self.builtin(name).is_none() => {
                 self.missing_in_default(name)
             }
@@ -877,7 +890,9 @@ impl<'a> Compiler<'a> {
             // direct construction of unshadowed globals.
             ExprKind::Construct { callee, .. }
                 if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name)
-                    if (matches!(name.as_str(), "Array" | "Object" | "RegExp" | "Map" | "Set" | "BigInt" | "Symbol")
+                    if (matches!(name.as_str(), "Array" | "Object" | "RegExp" | "Map" | "Set" | "BigInt" | "Symbol"
+                        | "Error" | "EvalError" | "RangeError" | "ReferenceError" | "SyntaxError"
+                        | "TypeError" | "URIError")
                         || builtins::is_buffer_constructor(name))
                         && self.binding(name).is_none()) =>
             {
