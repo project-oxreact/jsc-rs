@@ -166,6 +166,16 @@ fn in_negative_and_inherited_presence_plans_refuse_hooks_and_exotics() {
         }
         let typed = new Uint8Array(2);
         for (let i = 0; i < 8; i++) sum += (0 in typed ? 1 : 0) + (9 in typed ? 1 : 0);
+        let buffer = new ArrayBuffer(8);
+        let view = new DataView(buffer);
+        let iter = [][Symbol.iterator]();
+        let mapIter = new Map().entries();
+        for (let i = 0; i < 8; i++) {
+            sum += ('resize' in buffer) ? 1 : 0;
+            sum += ('getInt8' in view) ? 1 : 0;
+            sum += ('next' in iter) ? 1 : 0;
+            sum += ('next' in mapIter) ? 1 : 0;
+        }
         print(sum, getterCalls, proxyHits, 0 in arr, 9 in arr);
         sum + getterCalls + proxyHits;
     ";
@@ -542,6 +552,8 @@ fn budget_consumption_is_identical_with_cached_and_uncached_sites() {
         for (let i = 0; i < 24; i++) {
             total += step(i % 7 === 0 ? acc : plain, 2);
             total += plain.n;
+            total += ('n' in plain) ? 1 : 0;
+            total += ('n' in acc) ? 1 : 0;
         }
         total;
     ";
@@ -611,7 +623,7 @@ const NATIVE_SCRIPT: &str = "
     sum += String(readX(child)).length;
     let err = '';
     try { readX(null); } catch (e) { err = e.name + '|' + e.message; }
-    print(sum, o.x, log.join(','), traps, err);
+    print(sum, o.x, log.join(','), traps, err, ('x' in child), ('missing' in child), ('x' in o));
     sum;
 ";
 
