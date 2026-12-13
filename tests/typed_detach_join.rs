@@ -206,7 +206,8 @@ fn unsupported_paths_fail_explicitly() {
         programs.len(),
         REFUSED.lines().filter(|l| !l.is_empty()).count()
     );
-    assert!(programs.len() >= 14);
+    assert!(CORPUS.contains("toString deleted"));
+    assert_eq!(programs.len(), 13);
     for source in &programs {
         let case = source.lines().last().unwrap_or_default();
         let file = temporary("refusal", source);

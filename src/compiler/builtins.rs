@@ -1603,6 +1603,11 @@ impl Builtin {
         if let Some(error) = symbol_conversion_error(self.host, args) {
             return Err(error);
         }
+        if matches!(self.host, Host::Print) {
+            // A custom string conversion can ignore the backing buffer entirely.
+            // The host sink cannot invoke it, even when the view is detached.
+            RuntimeValue::reject_typed_print_hooks(args)?;
+        }
         if converts_to_long_text(self.host, args) {
             return Err(Error::StringLimit);
         }
@@ -1671,7 +1676,6 @@ impl Builtin {
                 return Ok(first.clone());
             }
             Host::Print => {
-                RuntimeValue::reject_typed_print_hooks(args)?;
                 print(&date::printable(self.offset, args, zone)?)?;
                 Word::UNDEFINED
             }

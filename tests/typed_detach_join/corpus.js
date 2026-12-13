@@ -196,3 +196,4 @@ t('locale subclass',()=>{class A extends Uint8Array{toLocaleString(){return 'S'}
 t('uri detached',()=>[encodeURI,encodeURIComponent,decodeURI,decodeURIComponent,escape,unescape].map(f=>{try{return f(det(Uint8Array))}catch(e){return e.name}}));
 t('uri ok',()=>[encodeURIComponent(new Uint8Array([1,2])),escape(new Uint8Array([65,66]))]);
 t('proto join replaced', ()=>{ var b = new ArrayBuffer(4); var a = new Uint8Array(b); var old = Array.prototype.join; Array.prototype.join = function(){ return 'AJ' }; var r; try { b.transfer(); r = [String(a), a.join === undefined] } finally { Array.prototype.join = old } return r });
+t('toString deleted', ()=>{ var T = Object.getPrototypeOf(Uint8Array.prototype); var old = T.toString; delete T.toString; var a = new Uint8Array([1, 2]); var r = [String(a), a + '']; T.toString = old; return r });
