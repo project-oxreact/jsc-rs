@@ -2,6 +2,7 @@
 //! Shared VM frames for array builtins. A separate frame keeps the
 //! conversion and copy loops out of each caller's register window.
 
+use super::conversion::Hint;
 use super::*;
 use crate::interpreter::ArrayBuiltin;
 
@@ -70,6 +71,35 @@ impl Compiler<'_> {
         })
     }
 
+    /// Define one Array.from/of result index. A typed array destination uses
+    /// the integer-indexed exotic, so an out-of-bounds index or a BigInt
+    /// element conversion throws as it does natively.
+    pub(super) fn array_static_store(
+        &mut self,
+        result: i32,
+        index: i32,
+        value: i32,
+        call: (usize, usize),
+    ) -> Result<()> {
+        let typed = self.emit_call(
+            Callee::Host(Host::ArrayFromTypedIndex),
+            &[result, index],
+            call,
+            false,
+        )?;
+        let ordinary = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(typed)], ordinary)?;
+        let converted = self.primitive(value, call, Hint::Element)?;
+        self.set_member((result, index), converted, false)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(ordinary)?;
+        self.set_member((result, index), value, true)?;
+        self.out.bind(done)?;
+        Ok(())
+    }
+
     // Iterable Array.from calls the constructor without arguments after
     // GetMethod and before invoking the iterator. Array-likes and Array.of
     // instead pass their known length.
@@ -124,7 +154,7 @@ impl Compiler<'_> {
             done,
         )?;
         let value = self.get_member((items, index))?;
-        self.set_member((result, index), value, true)?;
+        self.array_static_store(result, index, value, (0, 0))?;
         self.emit("op_inc", &[Register(index), Unsigned(0)])?;
         self.out.branch(opcode("op_jmp"), &[], step)?;
         self.out.bind(done)?;

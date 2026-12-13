@@ -97,7 +97,7 @@ impl Trap {
                     self.args[0].clone(),
                     (**value).clone(),
                     prop.map(|p| p.writable() == Some(true)),
-                    strict,
+                    Define::Write(strict),
                 )?
             }
             Kind::Define(mode, _) => {

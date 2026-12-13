@@ -29,7 +29,7 @@ impl ObjectRef {
             .get_own_property(target.identity(), &key)
             .map_err(|_| Error::Heap)?
             .map(|p| p.writable() == Some(true));
-        self.define_write(name, value, writable, strict)
+        self.define_write(name, value, writable, Define::Write(strict))
     }
 
     pub(super) fn define_write(
@@ -37,11 +37,11 @@ impl ObjectRef {
         name: R,
         value: R,
         writable: Option<bool>,
-        strict: bool,
+        mode: Define,
     ) -> Result<R, Error> {
         let realm = &self.0.realm;
         let refused = || {
-            if !strict {
+            if mode == Define::Write(false) {
                 return Ok(Word::FALSE.into());
             }
             realm.refuse("TypeError", "Attempted to assign to readonly property.");
@@ -55,11 +55,7 @@ impl ObjectRef {
         let flag = writable.is_none().then_some(true);
         let desc = Snapshot(Descriptor::data(Some(value.clone()), flag, flag, flag));
         let args = vec![name.clone(), desc.object(realm)?];
-        let target = self.prepare(
-            Kind::Define(Define::Write(strict), Box::new(desc)),
-            args,
-            true,
-        )?;
+        let target = self.prepare(Kind::Define(mode, Box::new(desc)), args, true)?;
         let stored = Descriptor::data(Some(realm.store(value)?), flag, flag, flag);
         match realm
             .space
@@ -87,7 +83,7 @@ impl Trap {
             self.args[0].clone(),
             value.clone(),
             writable,
-            strict,
+            Define::Write(strict),
         )?))
     }
 }

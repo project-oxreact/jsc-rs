@@ -107,24 +107,7 @@ impl Compiler<'_> {
         )?;
         self.await_into(element, mapped)?;
         self.out.bind(store)?;
-        // An integer-indexed exotic destination converts in a script
-        // frame and writes the backing view, never an ordinary own slot.
-        let typed = self.emit_call(
-            Callee::Host(Host::ArrayFromTypedIndex),
-            &[result, index],
-            call,
-            false,
-        )?;
-        let ordinary = self.out.new_label();
-        let advance = self.out.new_label();
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(typed)], ordinary)?;
-        let converted = self.primitive(element, call, Hint::Element)?;
-        self.set_member((result, index), converted, false)?;
-        self.out.branch(opcode("op_jmp"), &[], advance)?;
-        self.out.bind(ordinary)?;
-        self.set_member((result, index), element, true)?;
-        self.out.bind(advance)?;
+        self.array_static_store(result, index, element, call)?;
         self.emit("op_inc", &[Register(index), Unsigned(0)])?;
         self.finish_iterator(guard, &iter, step)?;
         self.out.bind(done)?;
@@ -212,7 +195,7 @@ impl Compiler<'_> {
         )?;
         self.mov(element, mapped)?;
         self.out.bind(store)?;
-        self.set_member((result, index), element, true)?;
+        self.array_static_store(result, index, element, call)?;
         self.emit("op_inc", &[Register(index), Unsigned(0)])?;
         self.finish_iterator(guard, &iterator, step)?;
 

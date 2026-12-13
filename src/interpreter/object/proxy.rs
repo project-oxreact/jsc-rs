@@ -15,6 +15,7 @@ mod keys;
 mod lookup;
 mod meta;
 mod receiver;
+use descriptor::Define;
 use keys::Keys;
 
 use super::{
@@ -135,7 +136,7 @@ impl ObjectRef {
         key: PropertyKey,
         value: R,
     ) -> Result<(), Error> {
-        self.define_write(self.key_value(key)?, value, None, true)
+        self.define_write(self.key_value(key)?, value, None, Define::Object)
             .map(drop)
     }
 
