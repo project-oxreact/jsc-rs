@@ -169,6 +169,7 @@ impl Realm {
             FUNCTION_INFO_ATTRIBUTES => (false, None, Some(true)),
             METHOD_ATTRIBUTES => (true, None, Some(true)),
             FIELD_ATTRIBUTES => (true, Some(true), Some(true)),
+            crate::interpreter::GLOBAL_VAR_ATTRIBUTES => (true, Some(true), Some(false)),
             _ => {
                 return Err(Error::Unsupported {
                     offset,

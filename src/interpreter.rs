@@ -63,6 +63,7 @@ pub(crate) const PROTOTYPE_ATTRIBUTES: u32 = HAS_VALUE | NO_ENUMERABLE | 2;
 pub(crate) const FUNCTION_INFO_ATTRIBUTES: u32 = HAS_VALUE | NO_ENUMERABLE | 1;
 pub(crate) const METHOD_ATTRIBUTES: u32 = FUNCTION_INFO_ATTRIBUTES | (1 << 4);
 pub(crate) const FIELD_ATTRIBUTES: u32 = HAS_VALUE | (1 << 4) | (1 << 2) | 1;
+pub(crate) const GLOBAL_VAR_ATTRIBUTES: u32 = HAS_VALUE | (1 << 4) | (1 << 2) | 2;
 
 // runtime/PrivateFieldPutKind.h at the pinned revision.
 pub(crate) const PRIVATE_SET: u32 = 1;

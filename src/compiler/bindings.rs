@@ -31,6 +31,7 @@ pub(super) struct Entry {
     ready: Option<Slot>,
     captured: bool,
     captured_ready: Option<i32>,
+    pub(super) lexical: bool,
     private_function: bool,
     pub(super) private_member: Option<private::PrivateMember>,
     parameter: bool,
@@ -61,6 +62,7 @@ impl Entry {
             ready: None,
             captured: false,
             captured_ready: None,
+            lexical: false,
             private_function: false,
             private_member: None,
             parameter: false,
@@ -91,6 +93,7 @@ impl Entry {
             ready: None,
             captured: false,
             captured_ready: None,
+            lexical: false,
             private_function: false,
             private_member: None,
             parameter: false,
@@ -111,6 +114,7 @@ impl Entry {
             ready: None,
             captured: false,
             captured_ready: None,
+            lexical: false,
             private_function: false,
             private_member: None,
             parameter: false,
@@ -145,7 +149,9 @@ impl Compiler<'_> {
         for b in &decl.bindings {
             // Keep function literals in slots when initialization can be
             // repeated by a loop or bypassed by a case jump.
-            let entry = if self.controls.is_empty()
+            let entry = if !self.argument_references.direct_eval
+                && self.functions.base.is_none()
+                && self.controls.is_empty()
                 && decl.kind == DeclKind::Const
                 && b.init.is_some_and(|id| {
                     match p.expr(id).kind {
@@ -171,6 +177,7 @@ impl Compiler<'_> {
     }
 
     fn reserve_lexical(&mut self, name: &str, mut entry: Entry) -> Result<()> {
+        entry.lexical = true;
         let ready = self.local()?;
         // op_enter clears body slots. Blocks in loops may be re-entered.
         if name == "arguments"
@@ -262,6 +269,10 @@ impl Compiler<'_> {
             name: name.to_owned(),
         };
         if kind == DeclKind::Var {
+            if self.dynamic_name(name) {
+                let object = self.resolve_object(name)?;
+                return self.write_object_name(name, object, value);
+            }
             let Some(Binding::Local {
                 slot,
                 mutable: true,
@@ -586,6 +597,7 @@ impl Compiler<'_> {
 #[derive(Clone, Copy)]
 enum Target<'a> {
     Name(&'a str, usize),
+    Dynamic(&'a str, usize, i32),
     Member((i32, i32)),
     Private(&'a str, (i32, i32), (usize, usize)),
     Super(classes::SuperReference),
@@ -596,6 +608,9 @@ impl Compiler<'_> {
         let e = p.expr(id);
         let offset = e.span.start.offset;
         match &e.kind {
+            ExprKind::Identifier(name) if self.dynamic_name(name) => {
+                Ok(Target::Dynamic(name, offset, self.resolve_object(name)?))
+            }
             ExprKind::Identifier(name) => Ok(Target::Name(name, offset)),
             ExprKind::Member {
                 object, property, ..
@@ -638,7 +653,11 @@ impl Compiler<'_> {
                 if decl.kind != DeclKind::Var {
                     return self.initialize_name(decl.kind, &b.name, b.span.start.offset, item);
                 }
-                Target::Name(&b.name, b.span.start.offset)
+                if self.dynamic_name(&b.name) {
+                    Target::Dynamic(&b.name, b.span.start.offset, self.resolve_object(&b.name)?)
+                } else {
+                    Target::Name(&b.name, b.span.start.offset)
+                }
             }
             ForInit::Expression(id) => self.target(p, *id, depth)?,
         };
@@ -662,6 +681,9 @@ impl Compiler<'_> {
 
     fn read_target(&mut self, target: Target<'_>) -> Result<i32> {
         match target {
+            Target::Dynamic(name, offset, object) => {
+                self.read_object_name(name, offset, object, false)
+            }
             Target::Name(name, offset) => self.identifier(name, offset),
             Target::Member(pair) => self.get_member(pair),
             Target::Private(name, pair, span) => self.get_private(name, pair, span),
@@ -674,6 +696,7 @@ impl Compiler<'_> {
             Target::Member(pair) => self.set_member(pair, value, false),
             Target::Private(name, pair, span) => self.set_private(name, pair, span, value),
             Target::Super(reference) => self.write_super(reference, value),
+            Target::Dynamic(name, _, object) => self.write_object_name(name, object, value),
             Target::Name(name, offset) => match self.binding(name) {
                 Some(Binding::Local {
                     slot,
@@ -794,7 +817,7 @@ impl Compiler<'_> {
                 let done = self.out.new_label();
                 self.out.branch(opcode(skip), &[Register(left)], done)?;
                 let rhs = match target {
-                    Target::Name(name, _) => {
+                    Target::Name(name, _) | Target::Dynamic(name, _, _) => {
                         self.expr_with_name(p, value, depth, InferredName::Binding(name))?
                     }
                     Target::Member(_) | Target::Private(..) | Target::Super(_) => {

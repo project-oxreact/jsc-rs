@@ -11,6 +11,7 @@ struct Context {
     strict: bool,
     shell: bool,
     cost: usize,
+    in_default: bool,
 }
 
 impl Compiler<'_> {
@@ -62,6 +63,7 @@ impl Compiler<'_> {
             strict: self.strict,
             shell: self.shell,
             cost,
+            in_default: self.hidden_body_names.is_some(),
         };
         self.eval_sites.insert(
             site.offset(),
@@ -105,18 +107,40 @@ impl Context {
                 },
             )
         })?;
-        if !tree.strict
-            && (!Compiler::var_bindings(&tree, &tree.body).is_empty()
-                || tree
-                    .body
-                    .iter()
-                    .any(|&id| matches!(tree.stmt(id).kind, StmtKind::Function(_)))
-                || tree.sloppy_hoists.contains_key(&None))
-        {
-            return Err(VmError::Unsupported {
+        if !tree.strict {
+            if tree.sloppy_hoists.contains_key(&None) {
+                return Err(VmError::Unsupported {
+                    offset,
+                    opcode: "sloppy eval block function",
+                });
+            }
+            let scope = eval_bindings::var_scope(&self.scopes).ok_or(VmError::Unsupported {
                 offset,
-                opcode: "sloppy eval declaration",
-            });
+                opcode: "eval variable environment",
+            })?;
+            for name in eval_bindings::declarations(&tree, &tree.body) {
+                if self.in_default {
+                    return Err(VmError::Unsupported {
+                        offset,
+                        opcode: "eval declaration in parameter scope",
+                    });
+                }
+                if self.scopes[scope..]
+                    .iter()
+                    .any(|s| s.get(name).is_some_and(|entry| entry.lexical))
+                {
+                    return Err(runtime.throw_error("SyntaxError",&format!("Cannot declare a var variable that shadows a let/const/class variable: '{name}'."),Site{offset,text:source}));
+                }
+                if self.scopes[scope + 1..]
+                    .iter()
+                    .any(|s| s.contains_key(name))
+                {
+                    return Err(VmError::Unsupported {
+                        offset,
+                        opcode: "eval intervening binding",
+                    });
+                }
+            }
         }
         let unit = self
             .lower(&tree, base)

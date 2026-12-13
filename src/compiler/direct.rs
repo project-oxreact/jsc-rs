@@ -236,6 +236,9 @@ impl Compiler<'_> {
             ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } => {
                 Callee::Function(self.direct_function(p, *id, None, next)?)
             }
+            ExprKind::Identifier(name) if self.dynamic_name(name) => {
+                Callee::Register(self.identifier(name, offset)?)
+            }
             ExprKind::Identifier(name) => match self.resolve(name)? {
                 Some(Binding::Function(index)) => Callee::Function(index),
                 Some(Binding::Local { slot, .. }) => {

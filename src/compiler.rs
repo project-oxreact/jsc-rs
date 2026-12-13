@@ -69,6 +69,7 @@ mod destructuring;
 mod direct;
 mod enumeration;
 mod eval;
+mod eval_bindings;
 mod finally;
 mod from_entries;
 mod group_by;
@@ -559,9 +560,10 @@ impl<'a> Compiler<'a> {
         owner: Option<parser::FunctionId>,
         depth: u16,
     ) -> Result<()> {
-        self.hoist_vars(p, body)?;
+        self.prepare_vars(p, body)?;
         self.reserve_lexicals(p, body)?;
-        let aliases = self.reserve_hoists(p, owner)?;
+        let mut aliases = self.reserve_hoists(p, owner)?;
+        self.mutable_functions(p, body, &mut aliases)?;
         self.compile_declarations(p, body, &aliases, depth)?;
         // A function has no statement completion value. Its string directives
         // have already been handled by the parser and need no runtime value.
@@ -807,6 +809,14 @@ impl<'a> Compiler<'a> {
     }
 
     fn identifier(&mut self, name: &str, offset: usize) -> Result<i32> {
+        if self.dynamic_name(name) {
+            let object = self.resolve_object(name)?;
+            return self.read_object_name(name, offset, object, false);
+        }
+        self.static_identifier(name, offset)
+    }
+
+    fn static_identifier(&mut self, name: &str, offset: usize) -> Result<i32> {
         match self.resolve(name)? {
             Some(Binding::Local { slot, .. }) => return self.load(slot),
             Some(Binding::Function(index)) => return self.function_value(index, true),
@@ -977,6 +987,9 @@ impl<'a> Compiler<'a> {
             } => match p.expr(*argument).kind {
                 ExprKind::OptionalChain(inner) => self.optional_chain(p, inner, next, true),
                 ExprKind::Member { .. } => self.delete_member(p, *argument, next),
+                ExprKind::Identifier(ref name) if !self.strict && self.dynamic_name(name) => {
+                    self.delete_object_name(name)
+                }
                 _ => Err(Error::Unsupported {
                     offset,
                     feature: "unary operator",
@@ -1000,6 +1013,13 @@ impl<'a> Compiler<'a> {
                 if *op == UnaryOp::Typeof
                     && let ExprKind::Identifier(name) = &p.expr(*argument).kind
                 {
+                    if self.dynamic_name(name) {
+                        let object = self.resolve_object(name)?;
+                        let value = self.read_object_name(name, offset, object, true)?;
+                        let dst = self.local()?;
+                        self.emit("op_typeof", &[Register(dst), Register(value)])?;
+                        return Ok(dst);
+                    }
                     let known = match self.binding(name) {
                         Some(Binding::Function(_)) => {
                             self.resolve(name)?;
@@ -1149,6 +1169,7 @@ impl<'a> Compiler<'a> {
                 if let ExprKind::Identifier(name) = &p.expr(*callee).kind
                     && self.binding(name).is_none()
                     && !self.is_hidden_name(name)
+                    && !self.dynamic_name(name)
                     && !matches!(
                         name.as_str(),
                         "undefined" | "NaN" | "Infinity" | "globalThis"

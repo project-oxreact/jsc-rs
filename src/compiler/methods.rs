@@ -256,6 +256,7 @@ impl Compiler<'_> {
             // static properties, so a call such as `RegExp.escape(...)` can
             // resolve and run through that property instead of a compiler
             // intrinsic.
+            ExprKind::Identifier(name) if self.dynamic_name(name) => false,
             ExprKind::Identifier(name) if self.binding(name).is_none() => !matches!(
                 name.as_str(),
                 "undefined" | "globalThis" | "NaN" | "Infinity" | "RegExp"

@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Sloppy eval may introduce a name after a function and all its children
+//! have been compiled. A private, null-prototype object in a captured local
+//! holds those names. At script level the object is the realm's global.
+//! Ordinary lexical slots always take precedence in their own environment.
+
+use super::*;
+use bindings::Slot;
+use std::collections::HashSet;
+
+// Not a possible identifier in source text.
+const VAR_OBJECT: &str = "eval.vars";
+
+pub(super) fn var_scope(scopes: &[Scope]) -> Option<usize> {
+    scopes.iter().rposition(|s| s.contains_key(VAR_OBJECT))
+}
+
+pub(super) fn declarations<'p>(p: &'p Program, body: &[StmtId]) -> Vec<&'p str> {
+    let mut names: Vec<_> = Compiler::var_bindings(p, body)
+        .into_iter()
+        .map(|(name, _, _)| name)
+        .collect();
+    names.extend(body.iter().filter_map(|&id| match p.stmt(id).kind {
+        StmtKind::Function(id) => p.function(id).name.as_deref(),
+        _ => None,
+    }));
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+impl Compiler<'_> {
+    // Only code containing possible direct eval needs extensible function
+    // scopes. Global property resolution is also needed for indirect calls.
+    pub(super) fn prepare_vars(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
+        if !self.eval && self.argument_references.direct_eval && (self.base == 0 || !self.strict) {
+            let object = if self.base == 0 {
+                self.static_identifier("globalThis", 0)?
+            } else {
+                let dst = self.local()?;
+                self.emit("op_new_object", &[Register(dst), Unsigned(0)])?;
+                let null = self.constant(Word::NULL)?;
+                self.emit_call(
+                    Callee::Host(Host::LiteralPrototype),
+                    &[dst, null],
+                    (0, 0),
+                    false,
+                )?;
+                dst
+            };
+            self.scopes
+                .last_mut()
+                .unwrap()
+                .insert(VAR_OBJECT.into(), Entry::local(self.level, object, false));
+        }
+        if !self.object_vars() {
+            return self.hoist_vars(p, body);
+        }
+        let scope = var_scope(self.scopes).ok_or(Error::Unsupported {
+            offset: 0,
+            feature: "eval variable environment",
+        })?;
+        let Binding::Local { slot, .. } = self.scopes[scope][VAR_OBJECT].binding else {
+            unreachable!()
+        };
+        let object = self.load(slot)?;
+        for name in declarations(p, body) {
+            if self.scopes[scope].contains_key(name) {
+                continue;
+            }
+            if self.host_global(name) {
+                return Err(Error::Unsupported {
+                    offset: 0,
+                    feature: "eval replacing a host global",
+                });
+            }
+            let key = self.constant(RuntimeValue::text(name))?;
+            let value = self.constant(Word::UNDEFINED)?;
+            if self.eval {
+                // Repeated var statements do not overwrite existing values.
+                let present = self.emit_call(
+                    Callee::Host(Host::Object(interpreter::ObjectMethod::HasOwn)),
+                    &[object, key],
+                    (0, 0),
+                    false,
+                )?;
+                let skip = self.out.new_label();
+                self.out
+                    .branch(opcode("op_jtrue"), &[Register(present)], skip)?;
+                self.define_data(object, key, value, interpreter::FIELD_ATTRIBUTES)?;
+                self.out.bind(skip)?;
+            } else {
+                self.define_data(object, key, value, interpreter::GLOBAL_VAR_ATTRIBUTES)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn object_vars(&self) -> bool {
+        (self.eval && !self.strict) || (self.base == 0 && self.argument_references.direct_eval)
+    }
+
+    pub(super) fn mutable_functions<'p>(
+        &mut self,
+        p: &'p Program,
+        body: &[StmtId],
+        aliases: &mut HashSet<&'p str>,
+    ) -> Result<()> {
+        if self.functions.base.is_none() && !self.argument_references.direct_eval {
+            return Ok(());
+        }
+        for &id in body {
+            if let StmtKind::Function(id) = p.stmt(id).kind {
+                let name = p.function(id).name.as_deref().unwrap();
+                if !self.object_vars() && !self.scopes.last().unwrap().contains_key(name) {
+                    let entry = Entry::local(self.level, self.local()?, true);
+                    self.scopes.last_mut().unwrap().insert(name.into(), entry);
+                }
+                aliases.insert(name);
+            }
+        }
+        Ok(())
+    }
+
+    fn var_objects<'a>(&'a self, name: &'a str) -> impl Iterator<Item = Slot> + 'a {
+        self.scopes
+            .iter()
+            .rev()
+            .take_while(move |scope| !scope.contains_key(name))
+            .filter_map(|scope| match scope.get(VAR_OBJECT)?.binding {
+                Binding::Local { slot, .. } => Some(slot),
+                _ => None,
+            })
+    }
+
+    pub(super) fn dynamic_name(&self, name: &str) -> bool {
+        name != "this"
+            && !name.contains('.')
+            && self.var_objects(name).next().is_some()
+            && !self.host_global(name)
+    }
+
+    // Resolve before the RHS. A call on the RHS may itself add a closer
+    // binding. An undefined register means continue with static resolution.
+    pub(super) fn resolve_object(&mut self, name: &str) -> Result<i32> {
+        let result = self.local()?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        self.mov(result, undefined)?;
+        let key = self.constant(RuntimeValue::text(name))?;
+        let done = self.out.new_label();
+        let slots: Vec<_> = self.var_objects(name).collect();
+        for slot in slots {
+            let object = self.load(slot)?;
+            let has = self.local()?;
+            self.emit(
+                "op_in_by_val",
+                &[Register(has), Register(object), Register(key)],
+            )?;
+            let next = self.out.new_label();
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(has)], next)?;
+            self.mov(result, object)?;
+            self.out.branch(opcode("op_jmp"), &[], done)?;
+            self.out.bind(next)?;
+        }
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    pub(super) fn delete_object_name(&mut self, name: &str) -> Result<i32> {
+        let object = self.resolve_object(name)?;
+        let fallback = self.constant(Word::from_bool(self.binding(name).is_none()))?;
+        let result = self.snapshot(fallback)?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], done)?;
+        let key = self.constant(RuntimeValue::text(name))?;
+        self.emit(
+            "op_del_by_val",
+            &[
+                Register(result),
+                Register(object),
+                Register(key),
+                Unsigned(1),
+            ],
+        )?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    pub(super) fn read_object_name(
+        &mut self,
+        name: &str,
+        offset: usize,
+        object: i32,
+        typeof_: bool,
+    ) -> Result<i32> {
+        let fallback = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], fallback)?;
+        let key = self.constant(RuntimeValue::text(name))?;
+        let result = self.get_member((object, key))?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(fallback)?;
+        let value = match self.binding(name) {
+            Some(Binding::Local { .. } | Binding::Function(_)) => {
+                self.static_identifier(name, offset)?
+            }
+            _ if typeof_ => self.constant(Word::UNDEFINED)?,
+            _ => self.missing_in_default(name)?,
+        };
+        self.mov(result, value)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    pub(super) fn write_object_name(&mut self, name: &str, object: i32, value: i32) -> Result<()> {
+        let fallback = self.out.new_label();
+        let done = self.out.new_label();
+        let key = self.constant(RuntimeValue::text(name))?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], fallback)?;
+        self.set_member((object, key), value, false)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(fallback)?;
+        match self.resolve(name)? {
+            Some(Binding::Local {
+                slot,
+                mutable: true,
+            }) => self.store(slot, value)?,
+            Some(Binding::Local { .. } | Binding::Function(_)) => {
+                self.throw_error("TypeError", "Attempted to assign to readonly property.")?
+            }
+            _ if self.strict => {
+                self.missing_in_default(name)?;
+            }
+            _ => {
+                let Binding::Local { slot, .. } = self.scopes[0][VAR_OBJECT].binding else {
+                    unreachable!()
+                };
+                let global = self.load(slot)?;
+                self.set_member((global, key), value, false)?;
+            }
+        }
+        self.out.bind(done)?;
+        Ok(())
+    }
+}

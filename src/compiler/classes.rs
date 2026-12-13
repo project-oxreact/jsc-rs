@@ -345,7 +345,13 @@ impl Compiler<'_> {
         Ok(function)
     }
 
-    fn define_data(&mut self, base: i32, key: i32, value: i32, attributes: u32) -> Result<()> {
+    pub(super) fn define_data(
+        &mut self,
+        base: i32,
+        key: i32,
+        value: i32,
+        attributes: u32,
+    ) -> Result<()> {
         let attributes = self.constant(Word::from_u32(attributes))?;
         self.emit(
             "op_define_data_property",
