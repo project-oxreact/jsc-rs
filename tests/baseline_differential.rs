@@ -1603,6 +1603,158 @@ const CASES: &[DifferentialCase] = &[
         expect_slow_exit: true,
         expect_refusal: false,
     },
+    DifferentialCase {
+        name: "call_ic_monomorphic_direct_method_closure_args_slow_exit_and_gc",
+        source: "
+            'use strict';
+            let side = 0;
+            let fin = 0;
+            let getHits = 0;
+            function directCallee(a, b) {
+                side++;
+                let y = b === undefined ? 11 : b;
+                let res = a + y;
+                return b === 5 ? res.length : res;
+            }
+            function methodCallee(x, y) {
+                side++;
+                return this.base + x + (y === undefined ? 3 : y);
+            }
+            function makeClosure(seed) {
+                let acc = seed;
+                return function step(d) {
+                    acc += d;
+                    return acc;
+                };
+            }
+            function* excludedGen(x) {
+                yield x + 10;
+            }
+            function fib(n) {
+                if (n <= 1) return n;
+                return fib(n - 1) + fib(n - 2);
+            }
+            function monoDriver(obj, fn, x, mode) {
+                let out = 0;
+                let a = directCallee(x);
+                let b = directCallee(x, 2, 99);
+                let m = obj.run(x);
+                let c = fn(x);
+                try {
+                    if (mode === 1) {
+                        out = directCallee('str', 5);
+                    } else if (mode === 2) {
+                        throw 41;
+                    } else {
+                        out = a + b + m + c;
+                    }
+                } catch (e) {
+                    out = e + a;
+                } finally {
+                    fin++;
+                }
+                return out;
+            }
+            let recv = { base: 17, run: methodCallee };
+            let c1 = makeClosure(10);
+            let c2 = makeClosure(200);
+            let sum = 0;
+            for (let i = 0; i < 90; i++) {
+                let ephemeral = makeClosure(i % 7);
+                sum += monoDriver(recv, (i % 2 === 0) ? c1 : c2, i % 6, 0);
+                sum += ephemeral(1);
+            }
+            let slowRes = monoDriver(recv, c1, 4, 1);
+            let catchRes = monoDriver(recv, c2, 3, 2);
+            let getterObj = {
+                get base() { getHits++; return 29; },
+                run: methodCallee
+            };
+            let getterRes = monoDriver(getterObj, c1, 2, 0);
+            let genVal = excludedGen(5).next().value;
+            let fibVal = fib(11);
+            __emit('mono_ic', sum, slowRes, catchRes, getterRes, genVal, fibVal, side, fin, getHits);
+            sum + slowRes + catchRes + getterRes + genVal + fibVal;
+        ",
+        budget: 4_500_000,
+        expect_osr: false,
+        expect_slow_exit: true,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "call_ic_polymorphic_megamorphic_excluded_invalidation_and_gc",
+        source: "
+            'use strict';
+            let calls = 0;
+            function f1(x, y) { calls++; return x + (y === undefined ? 1 : y); }
+            function f2(x) { calls++; return x * 2 + 2; }
+            function f3(x, y) { calls++; return this.bias + x + y; }
+            function makeF4(k) {
+                let captured = k * 3;
+                return function f4(x) { calls++; return captured + x; };
+            }
+            function f5(x) { calls++; return x + 50; }
+            function f6(x) { calls++; return x + 60; }
+            function* excludedGen(x) { yield x + 100; }
+
+            function poly4(obj, x) { return obj.invoke(x, 2); }
+            function polyDispatch(fn, x) { return fn(x); }
+            function megaDispatch(fn, x) { return fn(x); }
+            function guardedSite(fn, x) {
+                let res = 0;
+                try {
+                    let v = fn(x);
+                    res = (v >= 0 || v < 0) ? v : 7;
+                } catch (e) {
+                    res = 900;
+                } finally {
+                    res += 1;
+                }
+                return res;
+            }
+
+            let f4a = makeF4(4);
+            let objs = [
+                { bias: 10, invoke: f1 },
+                { bias: 20, invoke: f2 },
+                { bias: 30, invoke: f3 },
+                { bias: 40, invoke: f4a }
+            ];
+            let fns3 = [f1, f2, f4a];
+            let fns5 = [f1, f2, f4a, f5, f6];
+
+            let total = 0;
+            for (let i = 0; i < 140; i++) {
+                let ephemeral = makeF4(i % 5);
+                total += poly4(objs[i % 4], i % 7);
+                total += polyDispatch(fns3[i % 3], i % 9);
+                total += polyDispatch(ephemeral, i % 5);
+                total += megaDispatch(fns5[i % 5], i % 6);
+                total += guardedSite((i % 2 === 0) ? f2 : f5, i % 8);
+            }
+            let proxyCalls = 0;
+            let proxyFn = new Proxy(f2, {
+                apply(target, thisArg, argList) {
+                    proxyCalls++;
+                    return target.apply(thisArg, argList);
+                }
+            });
+            let boundFn = f2.bind(null, 10);
+            total += guardedSite(excludedGen, 5);
+            total += guardedSite(proxyFn, 6);
+            total += guardedSite(boundFn, 7);
+            total += guardedSite(123, 8);
+            for (let i = 0; i < 16; i++) {
+                total += guardedSite((i % 2 === 0) ? f2 : f5, i);
+            }
+            __emit('poly_ic', total, calls, proxyCalls);
+            total + calls + proxyCalls;
+        ",
+        budget: 5_000_000,
+        expect_osr: false,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
 ];
 
 fn full_source(case: &DifferentialCase) -> String {
@@ -1800,6 +1952,27 @@ fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, Bas
             assert!(
                 stats.jettisons >= 3 && stats.recompilations >= 2,
                 "expected auto-jettison and bounded recompilation in case {}: {:?}",
+                case.name,
+                stats
+            );
+        }
+        if case.name == "call_ic_monomorphic_direct_method_closure_args_slow_exit_and_gc" {
+            assert!(
+                stats.call_ic_hits >= 200
+                    && stats.native_call_handoffs >= 200
+                    && stats.native_call_resumes >= 200
+                    && stats.abrupt_completions >= 1,
+                "expected monomorphic call IC hits and abrupt completion in case {}: {:?}",
+                case.name,
+                stats
+            );
+        }
+        if case.name == "call_ic_polymorphic_megamorphic_excluded_invalidation_and_gc" {
+            assert!(
+                stats.call_ic_polymorphic_hits >= 100
+                    && stats.call_ic_invalidations >= 2
+                    && stats.call_ic_misses >= 10,
+                "expected polymorphic call IC hits and invalidations in case {}: {:?}",
                 case.name,
                 stats
             );
@@ -2348,6 +2521,135 @@ fn differential_exact_budget_sweeps_across_arrays_slow_resumes_and_try_catch() {
                         stats.compiled_blocks >= 1,
                         "{name}: expected compiled block: {stats:?}"
                     );
+                }
+                (e, a) => panic!("{name}: mismatch at budget={budget}: interp={e:?}, jit={a:?}"),
+            }
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn differential_exact_budget_sweeps_across_monomorphic_and_polymorphic_call_ic() {
+    use jsc_rs::interpreter;
+
+    let scripts = [
+        (
+            "monomorphic_recursive_and_try_catch_call_ic",
+            "
+            function addBias(x) { return this.bias + x; }
+            function makeStep(seed) {
+                let s = seed;
+                return function(d) { s += d; return s; };
+            }
+            function fib(n) {
+                if (n <= 1) return n;
+                return fib(n - 1) + fib(n - 2);
+            }
+            function driver(o, fn, x) {
+                let res = 0;
+                try {
+                    res = o.add(x) + fn(x);
+                    if (x === 4) throw 13;
+                } catch (e) {
+                    res += e;
+                } finally {
+                    res += 1;
+                }
+                return res;
+            }
+            let obj = { bias: 5, add: addBias };
+            let st = makeStep(2);
+            let total = 0;
+            for (let i = 0; i < 60; i++) total += driver(obj, st, i % 5);
+            total + fib(9);
+            ",
+            false,
+        ),
+        (
+            "polymorphic_four_way_call_ic_and_catch",
+            "
+            function f1(x) { return x + 1; }
+            function f2(x) { return x * 2; }
+            function f3(x) { if (x === 3) throw 17; return x + 5; }
+            function f4(x) { return x + 9; }
+            function dispatch(fns, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    try {
+                        s += fns[i % 4](i % 5);
+                    } catch (e) {
+                        s += e;
+                    }
+                }
+                return s;
+            }
+            let fns = [f1, f2, f3, f4];
+            let acc = 0;
+            for (let r = 0; r < 30; r++) acc += dispatch(fns, 12);
+            acc;
+            ",
+            true,
+        ),
+    ];
+
+    for (name, source, expect_poly) in scripts {
+        let utf16: Vec<u16> = source.encode_utf16().collect();
+        let probe = compile(&utf16).unwrap();
+        let mut low = 0usize;
+        let mut high = 500_000usize;
+        let expected = probe.execute_value(high).unwrap();
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            match probe.execute_value(mid) {
+                Ok(_) => high = mid,
+                Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
+                Err(err) => panic!("{name}: unexpected error {err:?}"),
+            }
+        }
+        let min_budget = high;
+        let mut checkpoints: Vec<usize> = (0..=25).collect();
+        for frac in [4usize, 2, 12] {
+            let center = if frac == 12 {
+                (min_budget * 3) / 4
+            } else {
+                min_budget / frac
+            };
+            checkpoints.extend(center.saturating_sub(10)..=center.saturating_add(10));
+        }
+        checkpoints.extend(min_budget.saturating_sub(30)..=min_budget);
+        checkpoints.sort_unstable();
+        checkpoints.dedup();
+
+        for budget in checkpoints {
+            let interp = compile(&utf16).unwrap().execute_value(budget);
+            let jit_script = compile(&utf16).unwrap();
+            let mut tier = BaselineTier::new(&jit_script);
+            let jit = tier.execute_value(budget);
+            match (interp, jit) {
+                (
+                    Err(interpreter::Error::BudgetExceeded(epc)),
+                    Err(interpreter::Error::BudgetExceeded(apc)),
+                ) => {
+                    assert_eq!(
+                        apc, epc,
+                        "{name}: budget exhaustion pc diverged at budget={budget} (min={min_budget})"
+                    );
+                }
+                (Ok(ev), Ok(av)) => {
+                    assert_values_bit_identical(name, &ev, &av);
+                    assert_values_bit_identical(name, &expected, &av);
+                    let stats = tier.stats();
+                    assert!(
+                        stats.call_ic_hits >= 40,
+                        "{name}: expected call IC hits: {stats:?}"
+                    );
+                    if expect_poly {
+                        assert!(
+                            stats.call_ic_polymorphic_hits >= 40,
+                            "{name}: expected polymorphic call IC hits: {stats:?}"
+                        );
+                    }
                 }
                 (e, a) => panic!("{name}: mismatch at budget={budget}: interp={e:?}, jit={a:?}"),
             }

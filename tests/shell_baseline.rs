@@ -668,6 +668,62 @@ mod linux_x86_64 {
                 print('try_slow', acc, rObj, rStr, vof, rThrow, rGet, fin);
                 ",
             ),
+            (
+                "call_ic_monomorphic_polymorphic_and_excluded",
+                "
+                'use strict';
+                let calls = 0;
+                let fin = 0;
+                function f1(x, y) { calls++; return x + (y === undefined ? 1 : y); }
+                function f2(x) { calls++; return x * 2 + 2; }
+                function f3(x, y) { calls++; return this.bias + x + y; }
+                function makeF4(k) {
+                    let cap = k * 3;
+                    return function f4(x) { calls++; return cap + x; };
+                }
+                function f5(x) { calls++; return x + 50; }
+                function f6(x) { calls++; return x + 60; }
+                function* excludedGen(x) { yield x + 100; }
+                function poly4(obj, x) { return obj.invoke(x, 2); }
+                function mega5(fn, x) { return fn(x); }
+                function guarded(fn, x) {
+                    let res = 0;
+                    try {
+                        let v = fn(x);
+                        res = (v >= 0 || v < 0) ? v : 7;
+                    } catch (e) {
+                        res = 900;
+                    } finally {
+                        fin++;
+                    }
+                    return res;
+                }
+                let f4a = makeF4(4);
+                let objs = [
+                    { bias: 10, invoke: f1 },
+                    { bias: 20, invoke: f2 },
+                    { bias: 30, invoke: f3 },
+                    { bias: 40, invoke: f4a }
+                ];
+                let fns5 = [f1, f2, f4a, f5, f6];
+                let total = 0;
+                for (let i = 0; i < 120; i++) {
+                    total += poly4(objs[i % 4], i % 7);
+                    total += mega5(fns5[i % 5], i % 6);
+                    total += guarded((i % 2 === 0) ? f2 : f5, i % 8);
+                }
+                let proxyFn = new Proxy(f2, {
+                    apply(target, thisArg, args) { return target.apply(thisArg, args) + 3; }
+                });
+                let boundFn = f2.bind(null, 9);
+                total += guarded(excludedGen, 5);
+                total += guarded(proxyFn, 6);
+                total += guarded(boundFn, 7);
+                total += guarded(123, 8);
+                for (let i = 0; i < 12; i++) total += guarded((i % 2 === 0) ? f2 : f5, i);
+                print('call_ic', total, calls, fin);
+                ",
+            ),
         ];
 
         for (name, source) in cases {
@@ -970,6 +1026,142 @@ mod linux_x86_64 {
             let acc = 0;
             for (let r = 0; r < 14; r++) acc += work(arr);
             print(acc);
+        ";
+        let run_budget = |jit: bool, budget: usize| -> Output {
+            let b = budget.to_string();
+            if jit {
+                run_cli(&[
+                    "--baseline-jit",
+                    "--max-instructions",
+                    &b,
+                    "-e",
+                    budget_script,
+                ])
+            } else {
+                run_cli(&["--max-instructions", &b, "-e", budget_script])
+            }
+        };
+        let mut low = 1usize;
+        let mut high = 300_000usize;
+        assert!(run_budget(false, high).status.success());
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            if run_budget(false, mid).status.success() {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        let min_budget = high;
+        let mut checkpoints = vec![1, 10, 50, min_budget / 2, (min_budget * 3) / 4];
+        checkpoints.extend(min_budget.saturating_sub(5)..=min_budget + 1);
+        checkpoints.sort_unstable();
+        checkpoints.dedup();
+        for budget in checkpoints {
+            let i_out = run_budget(false, budget);
+            let j_out = run_budget(true, budget);
+            assert_eq!(
+                j_out.status.success(),
+                i_out.status.success(),
+                "budget={budget}"
+            );
+            assert_eq!(j_out.stdout, i_out.stdout, "budget={budget}");
+            assert_eq!(j_out.stderr, i_out.stderr, "budget={budget}");
+        }
+    }
+
+    #[test]
+    fn cli_call_ic_monomorphic_polymorphic_stats_and_exact_budget_parity() {
+        let script = "
+            'use strict';
+            let calls = 0;
+            function f1(x, y) { calls++; return x + (y === undefined ? 1 : y); }
+            function f2(x) { calls++; return x * 2 + 2; }
+            function f3(x, y) { calls++; return this.bias + x + y; }
+            function makeF4(k) {
+                let cap = k * 3;
+                return function f4(x) { calls++; return cap + x; };
+            }
+            function f5(x) { calls++; return x + 50; }
+            function f6(x) { calls++; return x + 60; }
+            function* excludedGen(x) { yield x + 100; }
+            function mono(x) { return f2(x) + f1(x); }
+            function poly4(obj, x) { return obj.invoke(x, 2); }
+            function mega5(fn, x) { return fn(x); }
+            function guarded(fn, x) {
+                let res = 0;
+                try {
+                    let v = fn(x);
+                    res = (v >= 0 || v < 0) ? v : 7;
+                } catch (e) {
+                    res = 900;
+                } finally {
+                    res += 1;
+                }
+                return res;
+            }
+            let f4a = makeF4(4);
+            let objs = [
+                { bias: 10, invoke: f1 },
+                { bias: 20, invoke: f2 },
+                { bias: 30, invoke: f3 },
+                { bias: 40, invoke: f4a }
+            ];
+            let fns5 = [f1, f2, f4a, f5, f6];
+            let total = 0;
+            for (let i = 0; i < 120; i++) {
+                total += mono(i % 7);
+                total += poly4(objs[i % 4], i % 7);
+                total += mega5(fns5[i % 5], i % 6);
+                total += guarded((i % 2 === 0) ? f2 : f5, i % 8);
+            }
+            let proxyFn = new Proxy(f2, {
+                apply(target, thisArg, args) { return target.apply(thisArg, args) + 3; }
+            });
+            total += guarded(excludedGen, 5);
+            total += guarded(proxyFn, 6);
+            total += guarded(f2.bind(null, 9), 7);
+            total += guarded(123, 8);
+            print('cli_call_ic', total, calls);
+        ";
+
+        let interp = run_cli(&["-e", script]);
+        assert!(
+            interp.status.success() && interp.stderr.is_empty(),
+            "{interp:?}"
+        );
+
+        let jit = run_cli(&["--baseline-jit", "-e", script]);
+        assert!(jit.status.success() && jit.stderr.is_empty(), "{jit:?}");
+        assert_eq!(jit.stdout, interp.stdout);
+
+        let jit_stats = run_cli(&["--baseline-jit", "--baseline-jit-stats", "-e", script]);
+        assert!(jit_stats.status.success(), "{jit_stats:?}");
+        assert_eq!(jit_stats.stdout, interp.stdout);
+        let stats = parse_baseline_stats(&jit_stats.stderr);
+        assert!(stat(&stats, "call_ic_hits") >= 200, "{stats:?}");
+        assert!(stat(&stats, "call_ic_poly_hits") >= 100, "{stats:?}");
+        assert!(stat(&stats, "call_ic_misses") >= 10, "{stats:?}");
+        assert!(stat(&stats, "call_ic_invalidations") >= 2, "{stats:?}");
+
+        // Exact CLI `--max-instructions` sweep on polymorphic + recursive + try/catch calls.
+        let budget_script = "
+            function a(x) { return x + 1; }
+            function b(x) { return x * 2; }
+            function c(x) { if (x === 3) throw 19; return x + 5; }
+            function d(x) { return x + 7; }
+            function fib(n) { return n <= 1 ? n : fib(n - 1) + fib(n - 2); }
+            function run(fns, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    try { s += fns[i % 4](i % 5); } catch (e) { s += e; }
+                }
+                return s;
+            }
+            let fns = [a, b, c, d];
+            let acc = 0;
+            for (let r = 0; r < 30; r++) acc += run(fns, 10);
+            print(acc + fib(8));
         ";
         let run_budget = |jit: bool, budget: usize| -> Output {
             let b = budget.to_string();
