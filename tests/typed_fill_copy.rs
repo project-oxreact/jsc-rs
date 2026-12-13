@@ -17,8 +17,8 @@
 //! Not covered: the sign and payload of a NaN that a script computes (`0 / 0`, `-NaN`). The
 //! native shell keeps them when it stores them in a float array, and this engine's numbers
 //! hold one NaN, so the bits of such a NaN read back differently through another view. A NaN
-//! that is written as `NaN` reads back the same. Also not covered: a detached buffer, which
-//! a script can only make with `transfer`.
+//! that is written as `NaN` reads back the same. A detached buffer is covered by
+//! `typed_detach`.
 
 use jsc_rs::compiler::{Error as CompileError, Script, compile};
 use jsc_rs::interpreter::Error;

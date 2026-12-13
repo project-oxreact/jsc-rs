@@ -144,6 +144,10 @@ pub(super) enum Host {
     ArrayBuffer,
     IsView,
     BufferResize,
+    /// `ArrayBuffer.prototype.transfer` and, when `fixed`, `transferToFixedLength`.
+    BufferTransfer {
+        fixed: bool,
+    },
     TypedArray(ElementType),
     /// `new Map` and `new Set`.
     CollectionConstructor(CollectionKind),
@@ -241,6 +245,7 @@ impl Host {
             | Self::RegExpMethod(_) => true,
             Self::ObjectPrototype(_) => true,
             Self::BufferResize
+            | Self::BufferTransfer { .. }
             | Self::DataViewAccess { .. }
             | Self::TypedSubarray
             | Self::TypedToHex
@@ -596,6 +601,11 @@ impl Compiler<'_> {
         if key == "resize" {
             return Some(Host::BufferResize);
         }
+        if key == "transfer" || key == "transferToFixedLength" {
+            return Some(Host::BufferTransfer {
+                fixed: key == "transferToFixedLength",
+            });
+        }
         if key == "grow" {
             return Some(Host::WasmGrow);
         }
@@ -744,7 +754,9 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
         Host::Date(_) => object.is_some_and(|o| o.date_value().is_some()),
         Host::RegExpMethod(_) => object.is_some_and(|o| o.is_regexp()),
         Host::WasmGrow => object.is_some_and(|o| o.is_wasm_memory() || o.is_wasm_table()),
-        Host::BufferResize => object.is_some_and(|o| o.is_array_buffer()),
+        Host::BufferResize | Host::BufferTransfer { .. } => {
+            object.is_some_and(|o| o.is_array_buffer())
+        }
         Host::TypedSubarray => typed,
         // Only a Uint8Array has the hex methods; elsewhere they are undefined.
         Host::TypedToHex | Host::TypedSetFromHex => object.is_some_and(|o| o.is_uint8_array()),
@@ -1189,6 +1201,9 @@ impl Builtin {
         if converts_to_long_text(self.host, args) {
             return Err(Error::StringLimit);
         }
+        if let Some(error) = out_of_bounds_view_conversion(self.host, args) {
+            return Err(error);
+        }
         if converts_dates_to_strings(self.host, args) {
             return Err(Error::Unsupported {
                 offset: self.offset,
@@ -1622,6 +1637,16 @@ impl Builtin {
                     return Err(number_receiver_error(first, &runtime, site));
                 }
                 return runtime.resize_array_buffer(buffer, &args[1..], site);
+            }
+            Host::BufferTransfer { fixed } => {
+                // Only an ArrayBuffer has the method; elsewhere it is not a function.
+                let RuntimeValue::Object(buffer) = first else {
+                    return Err(number_receiver_error(first, &runtime, site));
+                };
+                if !buffer.is_array_buffer() {
+                    return Err(number_receiver_error(first, &runtime, site));
+                }
+                return runtime.transfer_array_buffer(buffer, &args[1..], fixed, site);
             }
             Host::IsView => Word::from_bool(
                 matches!(first, RuntimeValue::Object(object) if object.is_typed_view()),
@@ -2146,8 +2171,37 @@ fn symbol_conversion_error(host: Host, args: &[RuntimeValue]) -> Option<Error> {
     }
 }
 
+/// The error of a call that converts a typed array whose buffer was detached or shrunk below it:
+/// the view has no string form and no number form, so the conversion throws.
+fn out_of_bounds_view_conversion(host: Host, args: &[RuntimeValue]) -> Option<Error> {
+    if !stringifies_arguments(host)
+        && !matches!(
+            host,
+            Host::Number | Host::IsNaN | Host::IsFinite | Host::Math(_)
+        )
+    {
+        return None;
+    }
+    // The string methods the arrays share compare or ignore their arguments.
+    if matches!(host, Host::StringMethod(_)) && args.first().is_some_and(RuntimeValue::is_array) {
+        return None;
+    }
+    args.iter().find_map(|arg| match arg {
+        RuntimeValue::Object(object) => object.out_of_bounds_view_error(),
+        _ => None,
+    })
+}
+
 /// Whether the call would stringify a typed array too long to join.
 fn converts_to_long_text(host: Host, args: &[RuntimeValue]) -> bool {
+    stringifies_arguments(host)
+        && args
+            .iter()
+            .any(|arg| matches!(arg, RuntimeValue::Object(o) if o.typed_text_too_long()))
+}
+
+/// Whether the call converts its arguments, and its receiver, to strings.
+fn stringifies_arguments(host: Host) -> bool {
     matches!(
         host,
         Host::Print
@@ -2182,11 +2236,10 @@ fn converts_to_long_text(host: Host, args: &[RuntimeValue]) -> bool {
                     | StringMethod::Concat
                     | StringMethod::Replace
                     | StringMethod::ReplaceAll
+                    | StringMethod::Split
             )
             | Host::ArrayMethod(ArrayMethod::Join)
-    ) && args
-        .iter()
-        .any(|arg| matches!(arg, RuntimeValue::Object(o) if o.typed_text_too_long()))
+    )
 }
 
 /// Whether the call would convert a Date argument with ToString, which needs a time zone.

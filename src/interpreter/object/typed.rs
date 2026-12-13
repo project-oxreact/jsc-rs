@@ -371,6 +371,20 @@ fn to_index(rt: &Runtime<'_>, name: &str, value: &R, site: Site<'_>) -> Result<u
     Ok(integer as u64)
 }
 
+/// Copies the first `count` bytes of `from`, or all of it if it is shorter, to the start of `to`.
+fn copy_bytes(from: &ArrayBuffer, to: &ArrayBuffer, count: usize) -> Result<(), buffers::Error> {
+    let count = count.min(from.byte_length());
+    if count == 0 {
+        return Ok(());
+    }
+    let source = TypedArray::new(from, ElementType::Uint8, 0, Some(count))?;
+    let target = TypedArray::new(to, ElementType::Uint8, 0, Some(count))?;
+    let bytes = source
+        .raw_bytes(0, count)
+        .ok_or(buffers::TypeError::Detached)?;
+    target.write_raw_bytes(0, &bytes)
+}
+
 impl Realm {
     fn edge_key(&self) -> PropertyKey {
         let symbol = self.typed.edge.get().unwrap_or_else(|| {
@@ -397,6 +411,15 @@ impl Realm {
         }
         self.typed.reserved.set(used + bytes);
         Ok(true)
+    }
+
+    /// Gives back the storage a detached buffer held, which its slot no longer reserves.
+    fn release_buffer(&self, id: Value) {
+        let freed = match self.typed.slots.borrow_mut().get_mut(&id) {
+            Some(Slot::Buffer { reserved, .. }) => std::mem::take(reserved),
+            _ => 0,
+        };
+        self.unreserve(freed);
     }
 
     pub(super) fn unreserve(&self, bytes: usize) {
@@ -581,8 +604,20 @@ impl ObjectRef {
         })
     }
 
+    /// The error of converting a view to a string or a number when its buffer was detached or
+    /// shrunk below it: `join` validates the view first, so such a view has no string form. It
+    /// is a conversion error like a symbol's, which every operator and builtin already reports
+    /// as a TypeError.
+    pub(crate) fn out_of_bounds_view_error(&self) -> Option<Error> {
+        matches!(self.typed_slot(), Some(Slot::View(view)) if view.is_out_of_bounds())
+            .then_some(Error::SymbolType(OUT_OF_BOUNDS_VIEW))
+    }
+
     /// [`Self::typed_join`], failing where the result would be too long to be a string.
     pub(in crate::interpreter) fn typed_text(&self) -> Result<Option<String>, Error> {
+        if let Some(error) = self.out_of_bounds_view_error() {
+            return Err(error);
+        }
         if self.typed_text_too_long() {
             return Err(Error::StringLimit);
         }
@@ -868,6 +903,63 @@ impl Runtime<'_> {
             .resize(length)
             .map_err(|error| self.buffer_error(error, site))?;
         Ok(UNDEFINED)
+    }
+
+    /// `ArrayBuffer.prototype.transfer(newLength)` and `transferToFixedLength(newLength)`:
+    /// a new buffer with the first bytes of this one, zeros after them, and this one detached.
+    /// `newLength` is converted before the buffer is checked, and nothing is detached unless
+    /// the new buffer was made, so a failed call leaves the buffer as it was.
+    pub(crate) fn transfer_array_buffer(
+        &self,
+        object: &ObjectRef,
+        args: &[R],
+        fixed: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let Some(Slot::Buffer { buffer, .. }) = object.typed_slot() else {
+            return Err(self.unsupported(site));
+        };
+        // A WebAssembly.Memory buffer is refused before the length is looked at.
+        if buffer.is_memory() {
+            return Err(self.throw_type_error(
+                "Receiver cannot be detached because it is WebAssembly.Memory",
+                site,
+            ));
+        }
+        let new_length = match args.first() {
+            Some(wanted) if !wanted.as_scalar().is_some_and(Word::is_undefined) => {
+                to_index(self, "newLength", wanted, site)?
+            }
+            _ => buffer.byte_length() as u64,
+        };
+        if buffer.is_detached() {
+            let error = buffers::TypeError::ReceiverDetached;
+            return Err(self.throw_type_error(&error.to_string(), site));
+        }
+        // A resizable buffer stays resizable with its maximum, unless the caller asks for a
+        // fixed one.
+        let max = buffer.max_byte_length().filter(|_| !fixed);
+        if max.is_some_and(|max| new_length > max as u64) {
+            return Err(self.throw_range_error(
+                &format!("ArrayBuffer transfer failed with new byte length {new_length}"),
+                site,
+            ));
+        }
+        let reserved = self.allocate(max.map_or(new_length, |max| max as u64), site)?;
+        let made = match max {
+            None => Ok(ArrayBuffer::new(reserved)),
+            Some(_) => ArrayBuffer::new_resizable(new_length as usize, reserved),
+        };
+        let moved = made
+            .and_then(|made| copy_bytes(&buffer, &made, new_length as usize).map(|()| made))
+            .map_err(|error| {
+                self.realm().unreserve(reserved);
+                self.buffer_error(error, site)
+            })?;
+        let fresh = self.realm().new_buffer_object(moved, reserved)?;
+        buffer.detach();
+        self.realm().release_buffer(object.0.id);
+        Ok(R::Object(fresh))
     }
 
     /// `new ArrayBuffer(length, { maxByteLength })`.

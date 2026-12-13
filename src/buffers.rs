@@ -822,6 +822,9 @@ struct BufferInner {
     data: Storage,
     max_byte_length: Option<usize>,
     detached: bool,
+    /// Whether the buffer was made as the view of a WebAssembly memory. A detached one stays
+    /// one: its bytes are gone but a script still cannot transfer it.
+    of_memory: bool,
 }
 
 /// The shared state of a buffer and of the views over it. Every borrow first
@@ -884,6 +887,7 @@ impl ArrayBuffer {
                 data: Storage::Owned(vec![0; byte_length]),
                 max_byte_length: None,
                 detached: false,
+                of_memory: false,
             }),
         }
     }
@@ -899,6 +903,7 @@ impl ArrayBuffer {
                 data: Storage::Owned(vec![0; byte_length]),
                 max_byte_length: Some(max_byte_length),
                 detached: false,
+                of_memory: false,
             }),
         })
     }
@@ -916,6 +921,7 @@ impl ArrayBuffer {
                 },
                 max_byte_length: None,
                 detached: false,
+                of_memory: true,
             }),
         }
     }
@@ -924,7 +930,7 @@ impl ArrayBuffer {
     /// engine does not let a script resize, transfer or copy by reference.
     #[must_use]
     pub fn is_memory(&self) -> bool {
-        matches!(self.inner.borrow().data, Storage::Memory { .. })
+        self.inner.borrow().of_memory
     }
 
     /// The current byte length, or zero when detached.

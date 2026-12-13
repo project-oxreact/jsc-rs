@@ -246,7 +246,6 @@ const REFUSED: &[&str] = &[
     r#"t('as value',()=>{var f=WebAssembly.Module.imports;return f(R).length});"#,
     r#"t('name prop',()=>WebAssembly.Module.imports.name);"#,
     r#"t('cs slice',()=>WebAssembly.Module.customSections(Z,'a')[2].slice(1).byteLength);"#,
-    r#"t('cs transfer',()=>{var b=WebAssembly.Module.customSections(Z,'a')[2];var c=b.transfer();return [b.byteLength,c.byteLength,b.detached]});"#,
     r#"t('obj name',()=>WebAssembly.Module.customSections(Z,{}).length);"#,
     r#"t('date name',()=>WebAssembly.Module.customSections(Z,new Date(0)).length);"#,
     // A name whose conversion would run the script's own method.

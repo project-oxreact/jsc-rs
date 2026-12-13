@@ -184,12 +184,52 @@ const REFUSED: &[&str] = &[
     "var m = new WebAssembly.Memory({ initial: 1 }); print(typeof m.grow)",
     "var m = new WebAssembly.Memory({ initial: 1 }); var g = m.grow; g(1)",
     "var m = new WebAssembly.Memory({ initial: 1 }); print(typeof m.toFixedLengthBuffer)",
-    "var m = new WebAssembly.Memory({ initial: 1 }); m.buffer.transfer()",
     "var m = new WebAssembly.Memory({ initial: 1 }); Object.getPrototypeOf(m)",
     "print(typeof WebAssembly.Memory)",
     "print(new WebAssembly.Memory({ initial: 1 }) instanceof WebAssembly.Memory)",
     "var m = new WebAssembly.Memory({ initial: 1 }); print(m.buffer.slice(0, 1).byteLength)",
 ];
+
+/// A memory's buffer is refused by `transfer` before the length is converted, and it stays one
+/// after `grow` detached it.
+const TRANSFER: &str = r#"function attempt(f) { try { print(f()) } catch (e) { print(e.name + ": " + e.message) } }
+var m = new WebAssembly.Memory({ initial: 1, maximum: 4 });
+var b = m.buffer;
+attempt(function () { return b.transfer() });
+attempt(function () { return b.transferToFixedLength(8) });
+attempt(function () { return b.transfer(Symbol()) });
+attempt(function () { return b.transfer(-1) });
+print(b.detached, b.byteLength, m.buffer === b);
+var v = new Uint8Array(b); v[0] = 3;
+print(v.length, v[0], new Uint8Array(m.buffer)[0]);
+var m2 = new WebAssembly.Memory({ initial: 1, maximum: 4 });
+var old = m2.buffer;
+m2.grow(1);
+print(old.detached, old.byteLength, m2.buffer.byteLength);
+attempt(function () { return old.transfer() });
+attempt(function () { return old.transfer(Symbol()) });
+attempt(function () { return old.transferToFixedLength(1) });
+attempt(function () { return m2.buffer.transfer(2) });
+attempt(function () { return old.resize(1) });"#;
+const TRANSFER_OUT: [&str; 12] = [
+    r#"TypeError: Receiver cannot be detached because it is WebAssembly.Memory"#,
+    r#"TypeError: Receiver cannot be detached because it is WebAssembly.Memory"#,
+    r#"TypeError: Receiver cannot be detached because it is WebAssembly.Memory"#,
+    r#"TypeError: Receiver cannot be detached because it is WebAssembly.Memory"#,
+    r#"false 65536 true"#,
+    r#"65536 3 3"#,
+    r#"true 0 131072"#,
+    r#"TypeError: Receiver cannot be detached because it is WebAssembly.Memory"#,
+    r#"TypeError: Receiver cannot be detached because it is WebAssembly.Memory"#,
+    r#"TypeError: Receiver cannot be detached because it is WebAssembly.Memory"#,
+    r#"TypeError: Receiver cannot be detached because it is WebAssembly.Memory"#,
+    r#"TypeError: ArrayBuffer is not resizable"#,
+];
+
+#[test]
+fn a_memory_buffer_is_never_transferred() {
+    assert_eq!(lines(TRANSFER), TRANSFER_OUT);
+}
 
 #[test]
 fn unsupported_paths_fail_explicitly() {
@@ -281,6 +321,8 @@ fn native_corpus() {
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_programs() {
+    let output = compare_with_native(TRANSFER);
+    assert_eq!(output.lines().collect::<Vec<_>>(), TRANSFER_OUT);
     for body in [
         "var m = new WebAssembly.Memory({ initial: 1, maximum: 3 });
          var a = m.buffer, b = m.buffer;

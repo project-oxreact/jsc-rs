@@ -398,6 +398,9 @@ impl ObjectRef {
                 R::Object(object) if object.typed_text_too_long() => {
                     return Err(Error::StringLimit);
                 }
+                R::Object(object) if let Some(error) = object.out_of_bounds_view_error() => {
+                    return Err(error);
+                }
                 R::Symbol(_) => return Err(super::symbol_string_error()),
                 R::Object(object) if object.wrapper_primitive()?.is_some() => {
                     return Err(super::symbol_string_error());

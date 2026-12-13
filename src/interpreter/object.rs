@@ -704,6 +704,7 @@ impl R {
             }
             R::Object(o) if let Some(primitive) = o.boxed_primitive()? => primitive.key(),
             R::Object(o) if o.typed_text_too_long() => Err(Error::StringLimit),
+            R::Object(o) if let Some(error) = o.out_of_bounds_view_error() => Err(error),
             R::Object(o)
                 if o.date_value().is_none()
                     && o.0

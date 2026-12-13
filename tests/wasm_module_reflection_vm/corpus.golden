@@ -122,3 +122,4 @@ cust latin !! CompileError: WebAssembly.Module doesn't parse at byte 11: nameLen
 imp latin !! CompileError: WebAssembly.Module doesn't parse at byte 18: can't get 0th Import's module name of length 1 (evaluating 'new WebAssembly.Module(impm(BAD[k]))')
 exp latin !! CompileError: WebAssembly.Module doesn't parse at byte 22: can't get 0th Export's field name of length 1 (evaluating 'new WebAssembly.Module(expm(BAD[k]))')
 replacement char => [1,0,0,1,1]
+cs transfer => [0,3,true,false,3]

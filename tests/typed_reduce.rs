@@ -319,6 +319,24 @@ fn callbacks_may_call_the_methods_again() {
 }
 
 /// The length is read once and what a shrinking buffer has taken away reads as `undefined`. A
+// A buffer that was transferred detaches its views, and the folds refuse them before the callback
+// is looked at.
+const DETACHED: &str = r#"var b = new ArrayBuffer(8); var a = new Uint8Array(b); b.transfer();
+try { a.reduce(function () {}, 0) } catch (e) { print(e.name, e.message) }
+var c = new ArrayBuffer(8); var d = new Uint8Array(c); c.transferToFixedLength();
+try { d.reduceRight(function () {}) } catch (e) { print(e.name, e.message) }
+try { d.reduce(1) } catch (e) { print(e.name, e.message) }"#;
+const DETACHED_OUT: [&str; 3] = [
+    r#"TypeError Underlying ArrayBuffer has been detached from the view or out-of-bounds"#,
+    r#"TypeError Underlying ArrayBuffer has been detached from the view or out-of-bounds"#,
+    r#"TypeError Underlying ArrayBuffer has been detached from the view or out-of-bounds"#,
+];
+
+#[test]
+fn detached_views_are_refused_before_the_callback_is_looked_at() {
+    assert_eq!(lines(DETACHED), DETACHED_OUT);
+}
+
 /// seed is read before the first callback, so a resize in a later callback cannot change it. A
 /// view that is out of bounds is refused before the callback is looked at.
 #[test]
@@ -382,12 +400,9 @@ fn the_folds_reserve_no_storage() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 11] = [
+const REFUSED: [&str; 9] = [
     "print(typeof new Uint8Array(2).reduce)",
     "print(typeof new Uint8Array(2).reduceRight)",
-    // Scripts cannot detach a buffer here: `transfer` is refused, so a detached view is unreachable.
-    "var b = new ArrayBuffer(8); var a = new Uint8Array(b); b.transfer(); try { a.reduce(function () {}, 0) } catch (e) { print(e.name) }",
-    "var b = new ArrayBuffer(8); var a = new Uint8Array(b); b.transferToFixedLength(); try { a.reduceRight(function () {}) } catch (e) { print(e.name, e.message) }",
     // A method of Object.prototype is not on the typed array's own prototype chain natively.
     "Object.prototype.reduce = function () { return 'polluted' }; print(new Uint8Array(3).reduce(function () { return 1 }, 0))",
     "Object.prototype.reduceRight = function () { return 'polluted' }; print(new Uint8Array(3).reduceRight(function () { return 1 }, 0))",
@@ -494,6 +509,7 @@ fn native_programs() {
         (MUTATION, &MUTATION_OUT[..]),
         (REENTRANT, &REENTRANT_OUT[..]),
         (INVALID, &INVALID_OUT[..]),
+        (DETACHED, &DETACHED_OUT[..]),
         (RECEIVERS, &RECEIVERS_OUT[..]),
     ] {
         let output = compare_with_native(program);
