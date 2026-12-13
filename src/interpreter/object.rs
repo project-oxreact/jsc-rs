@@ -334,58 +334,67 @@ impl Realm {
 
     /// Drops the side-table entries of cells that a collection has freed.
     fn prune(&self) {
+        self.prune_after_collection(None);
+    }
+
+    // None means full collection or a large Eden sweep. A complete death
+    // list is valid only for the current collection, before slot reuse.
+    fn prune_table<T>(
+        &self,
+        table: &RefCell<HashMap<Value, T>>,
+        deaths: Option<&[crate::heap::Handle]>,
+    ) {
+        let mut table = table.borrow_mut();
+        if let Some(deaths) = deaths
+            && deaths.len() < table.capacity()
+        {
+            for &id in deaths {
+                table.remove(&Value::Cell(id));
+            }
+        } else {
+            let vm = self.space.vm();
+            table.retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        }
+    }
+
+    fn prune_after_collection(&self, deaths: Option<&[crate::heap::Handle]>) {
+        // Wasm extern handles can go away when a live table changes.
+        // The other weak indexes only lose keys when heap cells die.
+        if deaths == Some(&[]) {
+            self.wasm.retain_live(self);
+            return;
+        }
         self.finalizers.borrow_mut().prune(&self.space);
-        self.prune_owners();
+        self.prune_owners(deaths);
         let vm = self.space.vm();
-        self.arguments
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-        self.collection_functions
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-        self.raw_json
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-        self.native_names
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-        self.computed_names
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-        self.host_constructors
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        self.prune_table(&self.arguments, deaths);
+        self.prune_table(&self.collection_functions, deaths);
+        self.prune_table(&self.raw_json, deaths);
+        self.prune_table(&self.native_names, deaths);
+        self.prune_table(&self.computed_names, deaths);
+        self.prune_table(&self.host_constructors, deaths);
         self.sums.retain(|id| vm.is_live(id).unwrap_or(true));
-        self.generators
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-        self.generator_methods
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-        self.callbacks
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-        self.errors
-            .borrow_mut()
-            .retain(|id| vm.is_live(*id).unwrap_or(true));
-        self.bound_functions
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-        self.disposable_slots
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-        self.iterator_slots
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-        self.string_cursors
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-        self.strings
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-        self.bigints
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        self.prune_table(&self.generators, deaths);
+        self.prune_table(&self.generator_methods, deaths);
+        self.prune_table(&self.callbacks, deaths);
+        if let Some(deaths) = deaths {
+            let mut errors = self.errors.borrow_mut();
+            for &id in deaths {
+                errors.remove(&Value::Cell(id));
+            }
+        } else {
+            self.errors
+                .borrow_mut()
+                .retain(|id| vm.is_live(*id).unwrap_or(true));
+        }
+        self.prune_table(&self.bound_functions, deaths);
+        self.prune_table(&self.disposable_slots, deaths);
+        self.prune_table(&self.iterator_slots, deaths);
+        self.prune_table(&self.string_cursors, deaths);
+        self.prune_table(&self.strings, deaths);
+        self.prune_table(&self.bigints, deaths);
+        // Specialized stores have auxiliary indexes, reservations or
+        // independent ownership rules. Keep their liveness checks.
         self.symbols.retain_live(&self.space);
         self.regexes.retain_live(&self.space);
         self.regex_match_all.retain_live(&self.space);
@@ -1641,5 +1650,39 @@ mod date_tests {
             .unwrap()
             .get(&"d".encode_utf16().collect::<Vec<_>>());
         assert_eq!(inner.unwrap().date_value(), Some(7.0));
+    }
+}
+
+#[cfg(test)]
+mod eden_tests {
+    use super::*;
+    use crate::heap::CollectionScope;
+
+    #[test]
+    fn minor_collections_prune_dead_metadata_without_discarding_survivors() {
+        for count in [1, 129] {
+            let realm = Rc::new(Realm::default());
+            let runtime = Runtime::new(&realm);
+            let kept = realm.create(None).unwrap();
+            let id = kept.object().unwrap().identity();
+            realm.errors.borrow_mut().insert(id);
+            runtime.collect_garbage(CollectionScope::Full).unwrap();
+            for _ in 0..count {
+                let dead = realm.create(None).unwrap();
+                let dead_id = dead.object().unwrap().identity();
+                realm.errors.borrow_mut().insert(dead_id);
+                realm.raw_json.borrow_mut().insert(dead_id, Arc::from([42]));
+            }
+            runtime.collect_garbage(CollectionScope::Eden).unwrap();
+            assert!(realm.raw_json.borrow().is_empty());
+            assert_eq!(realm.errors.borrow().len(), 1);
+            assert!(realm.errors.borrow().contains(&id));
+            drop(kept);
+            runtime.collect_garbage(CollectionScope::Eden).unwrap();
+            assert!(realm.errors.borrow().contains(&id));
+            runtime.collect_garbage(CollectionScope::Full).unwrap();
+            assert!(realm.errors.borrow().is_empty());
+            realm.space.vm().verify().unwrap();
+        }
     }
 }

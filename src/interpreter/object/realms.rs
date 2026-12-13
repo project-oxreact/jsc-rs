@@ -355,16 +355,9 @@ impl Realm {
         self.globals.owners.borrow_mut().insert(id, global);
     }
 
-    pub(super) fn prune_owners(&self) {
-        let vm = self.space.vm();
-        self.globals
-            .owners
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-        self.globals
-            .object_globals
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+    pub(super) fn prune_owners(&self, deaths: Option<&[crate::heap::Handle]>) {
+        self.prune_table(&self.globals.owners, deaths);
+        self.prune_table(&self.globals.object_globals, deaths);
     }
 
     /// Records the shell global that an object first appeared in. Only the

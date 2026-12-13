@@ -551,6 +551,10 @@ impl<T: Trace> Vm<T> {
         Ok(self.st()?.heap.collect_scope(scope))
     }
 
+    pub(crate) fn eden_deaths(&self) -> Result<(Collection, Option<Vec<Handle>>), VmError> {
+        Ok(self.st()?.heap.eden_deaths())
+    }
+
     /// Collects only if the allocation budget is spent.
     pub fn collect_if_needed(&self) -> Result<Option<Collection>, VmError> {
         Ok(self.st()?.heap.collect_if_needed())

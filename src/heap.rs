@@ -709,6 +709,22 @@ impl<T: Trace> Heap<T> {
     }
 
     pub(crate) fn collect_scope(&mut self, scope: CollectionScope) -> Collection {
+        self.collect_recording(scope, &mut None)
+    }
+
+    /// A small exact death list lets the interpreter remove weak metadata
+    /// by key. Larger batches fall back to the ordinary liveness scan.
+    pub(crate) fn eden_deaths(&mut self) -> (Collection, Option<Vec<Handle>>) {
+        let mut deaths = Some(Vec::new());
+        let report = self.collect_recording(CollectionScope::Eden, &mut deaths);
+        (report, deaths)
+    }
+
+    fn collect_recording(
+        &mut self,
+        scope: CollectionScope,
+        deaths: &mut Option<Vec<Handle>>,
+    ) -> Collection {
         let before = self.cells.len;
         self.finish_write();
         if !T::TRACKED_COST {
@@ -858,6 +874,17 @@ impl<T: Trace> Heap<T> {
                 }
                 for &index in &self.young {
                     if marks[index as usize] == 0 {
+                        if let Some(batch) = deaths {
+                            if batch.len() == 128 {
+                                *deaths = None;
+                            } else {
+                                batch.push(Handle(Key {
+                                    heap: self.id,
+                                    index,
+                                    generation: self.cells.entries[index as usize].generation,
+                                }));
+                            }
+                        }
                         freed += self.cells.take(index).unwrap().cost as u128;
                     }
                 }

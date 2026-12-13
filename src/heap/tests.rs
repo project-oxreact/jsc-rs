@@ -978,3 +978,24 @@ fn eden_visits_only_young_roots_and_weak_tickets_even_after_reuse() {
     assert_eq!(heap.weak_get(old_weak), Ok(None));
     heap.verify().unwrap();
 }
+
+#[test]
+fn eden_death_batches_are_exact_or_explicitly_unavailable() {
+    let mut heap = TestHeap::new();
+    let a = node(&mut heap, 1);
+    let (_, deaths) = heap.eden_deaths();
+    assert_eq!(deaths.unwrap(), [a]);
+    let b = node(&mut heap, 2);
+    assert_eq!(a.index(), b.index());
+    assert_ne!(a, b);
+    heap.add_root(b).unwrap();
+    let (_, deaths) = heap.eden_deaths();
+    assert!(deaths.unwrap().is_empty());
+    for tag in 0..129 {
+        node(&mut heap, tag);
+    }
+    let (r, deaths) = heap.eden_deaths();
+    assert_eq!(r.freed_cells, 129);
+    assert!(deaths.is_none());
+    heap.verify().unwrap();
+}

@@ -153,13 +153,12 @@ impl<'a> Runtime<'a> {
         &self,
         scope: crate::heap::CollectionScope,
     ) -> Result<usize, Error> {
-        let collection = self
-            .realm
-            .space
-            .vm()
-            .collect_scope(scope)
-            .map_err(|_| Error::Heap)?;
-        self.realm.prune();
+        let vm = self.realm.space.vm();
+        let (collection, deaths) = match scope {
+            crate::heap::CollectionScope::Eden => vm.eden_deaths().map_err(|_| Error::Heap)?,
+            crate::heap::CollectionScope::Full => (vm.collect().map_err(|_| Error::Heap)?, None),
+        };
+        self.realm.prune_after_collection(deaths.as_deref());
         Ok(collection.live_bytes)
     }
 
