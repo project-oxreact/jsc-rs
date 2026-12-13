@@ -11,6 +11,7 @@
 //   Source/JavaScriptCore/b3/B3Procedure.h / B3ProcedureInlines.h / B3SparseCollection.h
 //       (Copyright (C) 2015-2023 / 2015 / 2016-2021 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3BasicBlock.{h,cpp}  (Copyright (C) 2015-2023 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3BasicBlockUtils.h    (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3ArgumentRegValue.h (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3CheckValue.{h,cpp} (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3Effects.h          (Copyright (C) 2015-2017 Apple Inc.)

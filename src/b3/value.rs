@@ -147,6 +147,8 @@ pub enum Opcode {
     SExt16,
     SExt8To64,
     SExt16To64,
+    Jump,
+    Branch,
     Return,
     Oops,
 }
@@ -362,9 +364,12 @@ impl Value {
     /// Whether this value is a terminal (`Effects::terminal`): control never
     /// falls through past it. In the pinned `constantEffectsForOpcode` the
     /// terminal set in this scalar subset is Jump/Branch/Switch/Return/Oops/
-    /// EntrySwitch; this port supports Return and Oops.
+    /// EntrySwitch; this port supports Jump, Branch, Return and Oops.
     pub const fn is_terminal(&self) -> bool {
-        matches!(self.kind.opcode(), Opcode::Return | Opcode::Oops)
+        matches!(
+            self.kind.opcode(),
+            Opcode::Jump | Opcode::Branch | Opcode::Return | Opcode::Oops
+        )
     }
 
     /// `Value::returnsBool()`: comparison opcodes always return bool
@@ -531,8 +536,9 @@ pub enum ValueError {
     NotInBlock { value: ValueId, block: BlockId },
     /// A handle is out of bounds for this procedure: the block id is past
     /// `block_len()` or the value id is past `len()`. Bounds-only check —
-    /// a same-index id minted in another arena cannot be distinguished
-    /// (in C++ both are just a `BasicBlock*`/`Value*`).
+    /// a same-index numeric id minted in another arena cannot be
+    /// distinguished (the C++ `BasicBlock*`/`Value*` pointers are compared
+    /// by identity, not by index).
     OutOfRange { id: HandleId },
     /// Terminal placement rule from B3Validate: a block's last value must
     /// have the terminal effect, and no earlier value may.
@@ -540,12 +546,21 @@ pub enum ValueError {
         block: BlockId,
         detail: &'static str,
     },
+    /// A control-flow edge names a block that is not in this procedure, or
+    /// the terminal that should carry the edge is missing/misplaced
+    /// (B3Validate: every successor must be in the procedure, and the
+    /// terminal value's successors are the block's successors).
+    BadEdge {
+        block: BlockId,
+        detail: &'static str,
+    },
 }
 
 /// Which handle was out of bounds for a [`Procedure`](super::procedure::Procedure),
-/// so an out-of-range id is reported instead of dereferenced (bounds-only:
-/// same-index ids from other arenas cannot be distinguished, just as C++
-/// cannot tell two `Value*` apart by pointer value alone).
+/// so an out-of-range id is reported instead of dereferenced. Bounds-only:
+/// a same-index numeric id minted in another arena cannot be distinguished
+/// here; the C++ `Value*`/`BasicBlock*` handles do not have that limitation
+/// because they are compared by pointer identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandleId {
     Value(ValueId),
@@ -576,6 +591,9 @@ impl core::fmt::Display for ValueError {
             },
             ValueError::BadTerminalPlacement { block, detail } => {
                 write!(f, "bad terminal placement in block {block:?}: {detail}")
+            }
+            ValueError::BadEdge { block, detail } => {
+                write!(f, "bad control-flow edge in block {block:?}: {detail}")
             }
         }
     }
@@ -661,6 +679,11 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::SExt8
         | Opcode::SExt16 => num_args == 1,
         Opcode::Return => num_args <= 1,
+        // Jump is childless and Branch takes exactly its predicate child
+        // (pinned numChildrenForKind: `case Jump: ... Zero`,
+        // `case Branch: ... One`).
+        Opcode::Jump => num_args == 0,
+        Opcode::Branch => num_args == 1,
         // Oops is childless (pinned numChildrenForKind `case Oops: ... Zero`).
         Opcode::Oops => num_args == 0,
     };
@@ -1075,7 +1098,7 @@ pub(crate) fn type_for(
         // pointer; no host address is ever materialized.
         Opcode::FramePointer => Type::pointer_type(),
         // Nop: no children, result Void (pinned typeFor / B3Validate).
-        Opcode::Nop | Opcode::Return | Opcode::Oops => Type::Void,
+        Opcode::Nop | Opcode::Jump | Opcode::Branch | Opcode::Return | Opcode::Oops => Type::Void,
     };
     Ok(ty)
 }

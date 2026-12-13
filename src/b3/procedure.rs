@@ -6,6 +6,7 @@
 //   Source/JavaScriptCore/b3/B3ProcedureInlines.h  (Copyright (C) 2015 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3SparseCollection.h  (Copyright (C) 2016-2021 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3BasicBlock.{h,cpp}  (Copyright (C) 2015-2023 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3BasicBlockUtils.h   (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3Validate.cpp        (Copyright (C) 2015-2017 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3Value.h             (Copyright (C) 2015-2023 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3Const32Value.h      (Copyright (C) 2015-2016 Apple Inc.)
@@ -49,6 +50,15 @@ pub struct Procedure {
     /// Owning block of each value (`BasicBlock::append` sets
     /// `value->owner`); `None` while the value is only in the arena.
     owner: Vec<Option<BlockId>>,
+    /// Outgoing edges of each block in explicit successor order
+    /// (`BasicBlock::m_successors` as `FrequentedBlock`s without the
+    /// frequency: Jump has one, Branch has taken then not-taken).
+    successors: Vec<Vec<BlockId>>,
+    /// Incoming edges of each block, maintained incrementally by the edge
+    /// setters (`BasicBlock::addPredecessor`); `recompute_predecessors`
+    /// derives the same lists from the successors, like the pinned
+    /// `recomputePredecessors`.
+    predecessors: Vec<Vec<BlockId>>,
 }
 
 impl Procedure {
@@ -57,6 +67,8 @@ impl Procedure {
             values: Vec::new(),
             blocks: Vec::new(),
             owner: Vec::new(),
+            successors: Vec::new(),
+            predecessors: Vec::new(),
         }
     }
 
@@ -75,8 +87,9 @@ impl Procedure {
     }
 
     /// Look a value up by its stable id. Returns `None` when the id is
-    /// out of bounds for this arena (bounds-only: a same-index id from
-    /// another arena is indistinguishable, like a C++ `Value*`).
+    /// out of bounds for this arena (bounds-only: a same-index numeric id
+    /// from another arena cannot be distinguished here, unlike the C++
+    /// `Value*` which is compared by pointer identity).
     pub fn get_value(&self, id: ValueId) -> Option<&Value> {
         self.values.get(id.index() as usize)
     }
@@ -104,8 +117,8 @@ impl Procedure {
         num_children_for_kind(kind, num_args)?;
         // Bounds-only handle check: a child id past the end of this arena
         // is rejected here, before any indexing or mutation. A same-index
-        // id minted in another arena is indistinguishable from a local one
-        // (in C++ both are just `Value*`).
+        // numeric id minted in another arena is indistinguishable here;
+        // the C++ `Value*` handles do not share that limitation.
         let child_refs: Vec<Value> = children
             .iter()
             .map(|&id| {
@@ -128,6 +141,8 @@ impl Procedure {
     pub fn append_block(&mut self) -> BlockId {
         let id = BlockId::new(self.blocks.len() as u32);
         self.blocks.push(Vec::new());
+        self.successors.push(Vec::new());
+        self.predecessors.push(Vec::new());
         id
     }
 
@@ -143,7 +158,7 @@ impl Procedure {
 
     /// The values of a block in append order, like `BasicBlock::values()`.
     /// Returns `None` when the block id is out of bounds for this
-    /// procedure (bounds-only, same-index ids included).
+    /// procedure (bounds-only check; see [`Procedure::get_value`]).
     pub fn get_block_values(&self, block: BlockId) -> Option<&[ValueId]> {
         self.blocks.get(block.index() as usize).map(Vec::as_slice)
     }
@@ -195,11 +210,149 @@ impl Procedure {
         Ok(())
     }
 
+    /// The outgoing edges of a block in explicit successor order, like
+    /// `BasicBlock::successors()`: one entry for a `Jump`, taken then
+    /// not-taken for a `Branch`. Returns `None` for an out-of-bounds id.
+    pub fn successors_of(&self, block: BlockId) -> Option<&[BlockId]> {
+        self.successors
+            .get(block.index() as usize)
+            .map(Vec::as_slice)
+    }
+
+    /// The incoming edges of a block, like `BasicBlock::predecessors()`.
+    /// Returns `None` for an out-of-bounds id.
+    pub fn predecessors_of(&self, block: BlockId) -> Option<&[BlockId]> {
+        self.predecessors
+            .get(block.index() as usize)
+            .map(Vec::as_slice)
+    }
+
+    /// Check a block id is in range (bounds-only, like the other handle
+    /// checks). Shared prelude of the edge setters.
+    fn check_block(&self, block: BlockId) -> Result<(), ValueError> {
+        if self.successors.get(block.index() as usize).is_some() {
+            Ok(())
+        } else {
+            Err(ValueError::OutOfRange {
+                id: HandleId::Block(block),
+            })
+        }
+    }
+
+    /// `BasicBlock::setSuccessors(FrequentedBlock)`: the block's terminal
+    /// is a `Jump` to `target`. Replaces any existing edges, updates the
+    /// predecessor lists, and rejects an out-of-range target without
+    /// mutating state.
+    pub fn set_jump(&mut self, block: BlockId, target: BlockId) -> Result<(), ValueError> {
+        self.set_successors(block, &[target])
+    }
+
+    /// `BasicBlock::setSuccessors(FrequentedBlock, FrequentedBlock)`: the
+    /// block's terminal is a `Branch` with `taken` as successor 0 and
+    /// `not_taken` as successor 1 (the pinned `m_successors` order).
+    pub fn set_branch(
+        &mut self,
+        block: BlockId,
+        taken: BlockId,
+        not_taken: BlockId,
+    ) -> Result<(), ValueError> {
+        self.set_successors(block, &[taken, not_taken])
+    }
+
+    /// Shared edge setter: validates both ids first so a bad target never
+    /// mutates state, then swaps the successor list and maintains the
+    /// predecessor lists (`addPredecessor`/`removePredecessor` are folded
+    /// into a recompute, keeping the derived lists exact).
+    pub fn set_successors(
+        &mut self,
+        block: BlockId,
+        targets: &[BlockId],
+    ) -> Result<(), ValueError> {
+        self.check_block(block)?;
+        for &target in targets {
+            if self.successors.get(target.index() as usize).is_none() {
+                return Err(ValueError::BadEdge {
+                    block,
+                    detail: "successor target is not a block in this procedure",
+                });
+            }
+        }
+        let old = std::mem::take(&mut self.successors[block.index() as usize]);
+        self.successors[block.index() as usize].extend_from_slice(targets);
+        for &target in &old {
+            if !targets.contains(&target) {
+                self.remove_predecessor(target, block);
+            }
+        }
+        for &target in targets {
+            self.add_predecessor(target, block);
+        }
+        Ok(())
+    }
+
+    /// `B3::addPredecessor`: append if not already present. No-op for
+    /// out-of-bounds ids.
+    fn add_predecessor(&mut self, block: BlockId, predecessor: BlockId) {
+        if let Some(list) = self.predecessors.get_mut(block.index() as usize)
+            && !list.contains(&predecessor)
+        {
+            list.push(predecessor);
+        }
+    }
+
+    /// `B3::removePredecessor`: remove if present. No-op for out-of-bounds
+    /// ids.
+    fn remove_predecessor(&mut self, block: BlockId, predecessor: BlockId) {
+        if let Some(list) = self.predecessors.get_mut(block.index() as usize) {
+            list.retain(|&p| p != predecessor);
+        }
+    }
+
+    /// `recomputePredecessors(m_blocks)`: derive every predecessor list
+    /// from the successor lists, starting at block 0 (the pinned roots
+    /// default). Returns the derived lists; also stored back so
+    /// `predecessors_of` matches.
+    pub fn recompute_predecessors(&mut self) -> Vec<Vec<BlockId>> {
+        let mut derived: Vec<Vec<BlockId>> = self.blocks.iter().map(|_| Vec::new()).collect();
+        // Worklist over blocks in stable id order; visiting each reachable
+        // block once and comparing with the last entry dedups repeated
+        // edges, like the pinned GraphNodeWorklist + last() trick.
+        let mut visited = vec![false; self.blocks.len()];
+        let mut stack: Vec<BlockId> = Vec::new();
+        if !self.blocks.is_empty() {
+            stack.push(BlockId::new(0));
+        }
+        while let Some(block) = stack.pop() {
+            let idx = block.index() as usize;
+            if idx >= self.blocks.len() || visited[idx] {
+                continue;
+            }
+            visited[idx] = true;
+            for &succ in &self.successors[idx] {
+                let sidx = succ.index() as usize;
+                if sidx < derived.len() {
+                    let preds = &mut derived[sidx];
+                    if preds.last() != Some(&block) {
+                        preds.push(block);
+                    }
+                    if !visited[sidx] {
+                        stack.push(succ);
+                    }
+                }
+            }
+        }
+        self.predecessors.clone_from(&derived);
+        derived
+    }
+
     /// B3Validate block rules for straight-line blocks: a block must be
     /// non-empty, only its last value may have the terminal effect
-    /// (`Return`/`Oops` in this port), and no earlier value may. Returns
-    /// the first violation found, or `ValueError::OutOfRange` for a block
-    /// id that is not in this procedure.
+    /// (`Jump`/`Branch`/`Return`/`Oops` in this port), and no earlier value
+    /// may. Edges are checked too: every successor must be a block of this
+    /// procedure and the successor count must match the terminal (one for
+    /// `Jump`/`Return`/`Oops`, two for `Branch`). Returns the first
+    /// violation found, or `ValueError::OutOfRange` for a block id that is
+    /// not in this procedure.
     pub fn validate_block(&self, block: BlockId) -> Result<(), ValueError> {
         let Some(values) = self.get_block_values(block) else {
             return Err(ValueError::OutOfRange {
@@ -212,6 +365,7 @@ impl Procedure {
                 detail: "block must be non-empty",
             });
         }
+        let mut last_opcode = None;
         for (i, &v) in values.iter().enumerate() {
             // Values in a block always belong to this arena, but stay
             // panic-free even if that invariant is ever broken.
@@ -225,15 +379,64 @@ impl Procedure {
                 if !terminal {
                     return Err(ValueError::BadTerminalPlacement {
                         block,
-                        detail: "last value must be terminal (Return/Oops)",
+                        detail: "last value must be terminal (Jump/Branch/Return/Oops)",
                     });
                 }
+                last_opcode = Some(value.opcode());
             } else if terminal {
                 return Err(ValueError::BadTerminalPlacement {
                     block,
                     detail: "non-last value must not be terminal",
                 });
             }
+        }
+        // Edge checks (B3Validate: `blocks.contains(successor)` and
+        // predecessor consistency): every successor must be a block of this
+        // procedure, and the successor count must match the terminal's
+        // arity (one edge for Jump, two for Branch, none for Return/Oops).
+        let Some(succs) = self.successors_of(block) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Block(block),
+            });
+        };
+        for &succ in succs {
+            if self.successors.get(succ.index() as usize).is_none() {
+                return Err(ValueError::BadEdge {
+                    block,
+                    detail: "successor target is not a block in this procedure",
+                });
+            }
+        }
+        let expected = match last_opcode {
+            Some(Opcode::Branch) => 2,
+            Some(Opcode::Jump) => 1,
+            Some(Opcode::Return) | Some(Opcode::Oops) => 0,
+            _ => 0,
+        };
+        if succs.len() != expected {
+            return Err(ValueError::BadEdge {
+                block,
+                detail: "successor count does not match the terminal (Jump=1, Branch=2)",
+            });
+        }
+        // Predecessor derivation check (B3Validate: predecessors == the set
+        // of blocks whose successors point here), bounded to this block.
+        let derived: Vec<BlockId> = self
+            .blocks()
+            .filter(|&b| {
+                self.successors_of(b)
+                    .is_some_and(|s| s.contains(&block) && b.index() < self.blocks.len() as u32)
+            })
+            .collect();
+        let mut stored = self.predecessors_of(block).unwrap_or(&[]).to_vec();
+        stored.sort();
+        let mut derived_sorted = derived;
+        derived_sorted.sort();
+        if stored != derived_sorted {
+            return Err(ValueError::BadEdge {
+                block,
+                detail: "predecessors do not match the blocks linking here",
+            });
         }
         Ok(())
     }
@@ -940,6 +1143,34 @@ impl Procedure {
             Kind::new(Opcode::Depend),
             origin,
             vec![phantom],
+            Payload::None,
+        )
+    }
+
+    /// `root->appendNew<Value>(proc, Jump, origin)`: the unconditional
+    /// control-flow terminal. Childless, Void (pinned numChildrenForKind /
+    /// typeFor), terminal effect (`constantEffectsForOpcode` sets
+    /// `terminal = true`). Its target block is linked separately with
+    /// [`Procedure::set_jump`]. Never folds.
+    pub fn add_jump(&mut self, origin: Origin) -> ValueId {
+        self.add(Kind::new(Opcode::Jump), origin, Vec::new(), Payload::None)
+            .expect("Jump construction is always valid")
+    }
+
+    /// `root->appendNew<Value>(proc, Branch, origin, condition)`: the
+    /// polymorphic conditional terminal "branch if not equal to zero".
+    /// One Int child, Void result (pinned numChildrenForKind / typeFor),
+    /// terminal effect. Its taken/not-taken targets are linked separately
+    /// with [`Procedure::set_branch`]. Never folds.
+    pub fn add_branch(
+        &mut self,
+        origin: Origin,
+        condition: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add(
+            Kind::new(Opcode::Branch),
+            origin,
+            vec![condition],
             Payload::None,
         )
     }
