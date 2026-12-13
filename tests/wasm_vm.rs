@@ -256,6 +256,18 @@ const EXPORTED_CALLS: &[(&str, &str)] = &[
         "var f = inst(INT64).exports.id; print(f(0xffffffffffffffffn), typeof f(4n), f(-9223372036854775808n))",
         "-1 bigint -9223372036854775808",
     ),
+    (
+        "WebAssembly.instantiate(EMPTY).then(function () { print(1) })",
+        "1",
+    ),
+    (
+        "WebAssembly.compile(MATH).then(function (m) { print(typeof m, WebAssembly.Module.exports(m).length) })",
+        "object 12",
+    ),
+    (
+        "WebAssembly.instantiate(MATH).then(function (r) { print(r.instance.exports.add(1, 2)) })",
+        "3",
+    ),
 ];
 
 #[test]
@@ -274,7 +286,6 @@ const REFUSED: &[&str] = &[
     "print(String(new WebAssembly.Module(EMPTY, { importedStringConstants: 's' })))",
     "print(typeof WebAssembly.Memory)",
     "print(typeof WebAssembly.compile)",
-    "WebAssembly.instantiate(EMPTY).then(function () { print(1) })",
     "print(typeof WebAssembly.Module.exports)",
     "print(Object.keys(WebAssembly))",
     "var i = inst(MEMEXPORT); print(typeof i.exports.mem.grow)",
@@ -298,6 +309,8 @@ fn unsupported_paths_fail_explicitly() {
     for source in [
         "new WebAssembly.Module(...[new Uint8Array(8)])",
         "WebAssembly.validate",
+        "WebAssembly.compile",
+        "var f = WebAssembly.instantiate",
         "var f = WebAssembly",
     ] {
         match compile(&source.encode_utf16().collect::<Vec<_>>()) {

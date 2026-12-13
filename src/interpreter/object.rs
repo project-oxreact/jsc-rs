@@ -44,6 +44,7 @@ mod symbol_objects;
 mod symbols;
 mod typed;
 mod wasm;
+pub(super) use wasm::DeferredWasm;
 mod weak_random;
 use super::{Error, HOST_STRING_LIMIT, PrototypeKind, RuntimeValue as R, Word, date::DateSlots};
 use crate::{

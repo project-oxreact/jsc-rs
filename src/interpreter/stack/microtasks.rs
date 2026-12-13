@@ -93,6 +93,9 @@ pub(super) struct Tasks {
     pub(super) installing: Option<(String, R)>,
     queue: VecDeque<Job>,
     imports: VecDeque<Job>,
+    /// The calls of `WebAssembly.compile` and `instantiate` whose tasks have
+    /// yet to run, each a turn of the event loop of its own.
+    wasm: VecDeque<Box<DeferredWasm>>,
     next: Option<Step>,
     after: Vec<After>,
 }
@@ -118,7 +121,7 @@ impl Tasks {
         self.next.is_some() || self.loading.is_some()
     }
     pub(super) fn idle(&self) -> bool {
-        !self.busy() && self.queue.is_empty() && self.imports.is_empty()
+        !self.busy() && self.queue.is_empty() && self.imports.is_empty() && self.wasm.is_empty()
     }
 
     pub(super) fn trace(&self, trace: &mut ClosureTrace<'_>, frames: &mut Vec<usize>) {
@@ -129,6 +132,7 @@ impl Tasks {
         for (_, target) in self.loading.iter().chain(&self.installing) {
             mark(target);
         }
+        self.wasm.iter().for_each(|task| task.trace(&mut mark));
         for job in self.queue.iter().chain(&self.imports) {
             match job {
                 Job::Import(_, target) => mark(target),
@@ -220,6 +224,10 @@ impl Tasks {
             Some(Step::Complete(Ok(value) | Err(value))) => mark(value),
             _ => {}
         }
+    }
+
+    pub(super) fn defer_wasm(&mut self, task: Box<DeferredWasm>) {
+        self.wasm.push_back(task);
     }
 
     pub(super) fn start(&mut self, function: R, receiver: R, args: Vec<R>, construct: bool) {
@@ -867,8 +875,15 @@ impl<'a, B: Copy> Stack<'a, B> {
             if self.tasks.queue.is_empty() {
                 std::mem::swap(&mut self.tasks.queue, &mut self.tasks.imports);
             }
-            let job = self.tasks.queue.pop_front().ok_or(Error::Heap)?;
             self.tasks.after.push(After::Job);
+            let Some(job) = self.tasks.queue.pop_front() else {
+                // A task of the event loop starts once the microtasks and the
+                // requests of modules have drained, and drains them in turn
+                // before the next one.
+                let task = self.tasks.wasm.pop_front().ok_or(Error::Heap)?;
+                let (promise, outcome) = task.run()?;
+                return self.tasks.complete(realm, After::Handler(promise), outcome);
+            };
             return self.tasks.run_job(realm, job);
         };
         match step {

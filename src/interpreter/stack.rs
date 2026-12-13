@@ -8,7 +8,8 @@ mod microtasks;
 use super::object::GeneratorState;
 
 use super::object::{
-    ArrayBuiltin, CallArguments, ClosureTrace, CollectionFunction, HostConstructor, Realm,
+    ArrayBuiltin, CallArguments, ClosureTrace, CollectionFunction, DeferredWasm, HostConstructor,
+    Realm,
 };
 use super::{CallKind, Error, Exit, FieldSite, Frame, Runtime, RuntimeValue, Site, Word};
 use crate::emitter::Bytecode;
@@ -1489,10 +1490,22 @@ fn execute_script_inner<B: ScriptHost>(
                         }
                         _ => None,
                     };
+                // A call of `WebAssembly.compile` or `instantiate` leaves its
+                // task for the event loop. Take it before anything else can
+                // fail, so that a failure drops it.
+                let deferred = match target {
+                    Callee::Host(_) => realm.wasm_take_deferred(),
+                    _ => None,
+                };
                 match (hosted, target) {
                     (Some(result), _) => {
                         match result {
-                            Ok(value) => active.frame().0.write(dst, value)?,
+                            Ok(value) => {
+                                active.frame().0.write(dst, value)?;
+                                if let Some(task) = deferred {
+                                    stack.tasks.defer_wasm(task);
+                                }
+                            }
                             Err(Error::Accessor(call)) if call.reflect => {
                                 active.call_site = offset;
                                 active.dst = if call.argument.is_some() && call.proxy.is_none() {

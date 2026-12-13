@@ -77,3 +77,27 @@ fn such_instances_are_freed_when_the_script_lets_go_of_them() {
     assert_eq!(printed, "done");
     assert_eq!(LIVE_INSTANCES.with(Cell::get), before);
 }
+
+/// The same pair made by promises, the owner from bytes and the caller from a
+/// module that is linked to the owner's function in the call: the instances
+/// are as freed as when they are made at once.
+#[test]
+fn instances_made_by_promises_are_freed() {
+    let before = LIVE_INSTANCES.with(Cell::get);
+    let printed = run(
+        "function pairAsync() {
+           return WebAssembly.instantiate(OWNER).then(function (r) {
+             var o = r.instance.exports;
+             return WebAssembly.instantiate(new WebAssembly.Module(CALLER), { env: { back: o.double } }).then(function (c) {
+               o.tab.set(1, c.exports.g);
+               return o.call1(1, 2);
+             });
+           });
+         }
+         var n = 0, p = Promise.resolve();
+         for (var i = 0; i < 6; i++) p = p.then(pairAsync).then(function (v) { n += v });
+         p.then(function () { print(n) })",
+    );
+    assert_eq!(printed, "30");
+    assert_eq!(LIVE_INSTANCES.with(Cell::get), before);
+}

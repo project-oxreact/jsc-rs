@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The calls of the synchronous `WebAssembly` interface that are resolved at
-//! compile time: `WebAssembly.validate(...)`, `new WebAssembly.Module(...)`
+//! The calls of the `WebAssembly` interface that are resolved at
+//! compile time: `WebAssembly.validate(...)`, `WebAssembly.compile(...)`,
+//! `WebAssembly.instantiate(...)` (which return promises), `new WebAssembly.Module(...)`
 //! `new WebAssembly.Instance(...)`, `new WebAssembly.Memory(...)`, `new WebAssembly.Table(...)`, `new WebAssembly.Global(...)` and
 //! `WebAssembly.Module.imports/exports/customSections(...)` when `WebAssembly` is the unshadowed
 //! global. Exported functions participate in ordinary member lookup and
@@ -11,6 +12,8 @@ use crate::interpreter::{Error, Runtime, RuntimeValue, Site};
 #[derive(Clone, Copy)]
 pub(super) enum WasmHost {
     Validate,
+    Compile,
+    Instantiate,
     Module,
     Instance,
     Memory,
@@ -25,6 +28,8 @@ pub(super) enum WasmHost {
 pub(super) fn resolve(key: &str) -> Option<WasmHost> {
     Some(match key {
         "validate" => WasmHost::Validate,
+        "compile" => WasmHost::Compile,
+        "instantiate" => WasmHost::Instantiate,
         "Module" => WasmHost::Module,
         "Instance" => WasmHost::Instance,
         "Memory" => WasmHost::Memory,
@@ -54,6 +59,8 @@ pub(super) fn call(
 ) -> Result<RuntimeValue, Error> {
     match host {
         WasmHost::Validate => runtime.wasm_validate(args, construct, site),
+        WasmHost::Compile => runtime.wasm_compile(args, construct, site),
+        WasmHost::Instantiate => runtime.wasm_instantiate_call(args, construct, site),
         WasmHost::Module => runtime.construct_wasm_module(args, construct, site),
         WasmHost::Instance => runtime.construct_wasm_instance(args, construct, site),
         WasmHost::Memory => runtime.construct_wasm_memory(args, construct, site),

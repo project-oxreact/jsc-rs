@@ -139,6 +139,23 @@
 //!   reads and of what it makes, from the same [`FUEL`] as running wasm code,
 //!   and every copied payload reserves its bytes from the buffer budget.
 //!
+//! # Promises
+//!
+//! `WebAssembly.compile` and `WebAssembly.instantiate` return intrinsic
+//! promises and do their work as tasks of the script's event loop (see
+//! [`deferred`]). What the engine does in the call is done in the call: the
+//! checks of the arguments reject the promise at once, the bytes are copied
+//! (later writes to the buffer change nothing), and a module that is given to
+//! `instantiate` is linked, so its link errors reject at once, with the
+//! call quoted as the engine quotes it. Validating bytes, linking the imports
+//! of a module that was made from them, applying the segments and running the
+//! start function happen in the task, with no call to quote, and resolve or
+//! reject the promise there. Each task runs after the microtasks that are
+//! queued have drained, and the microtasks it queues drain before the next
+//! task; tasks run in the order they were made, where the engine's compile
+//! threads finish in any order. The values and messages are those of the
+//! synchronous interface, which shares the code.
+//!
 //! # Bounds
 //!
 //! A module is at most [`MAX_MODULE_BYTES`]. Module and instance cells
@@ -213,18 +230,24 @@
 //!   reading, `call`ing or spreading arguments into them is refused.
 //! * Arguments whose conversion would run script code (an object with a
 //!   `valueOf`).
-//! * Anything of the interface not named above: `compile`, `instantiate` and
-//!   the promises they return, `Tag`, `Exception`,
-//!   the error constructors.
+//! * Anything of the interface not named above: `Tag`, `Exception`, the error
+//!   constructors, `compileStreaming` and `instantiateStreaming`. `compile` and
+//!   `instantiate` are called by name only, like the rest of the namespace
+//!   (`typeof WebAssembly.compile` and `WebAssembly.compile.call` are refused),
+//!   and refuse a buffer that is detached or out of bounds, which the engine
+//!   rejects with a `TypeError`, more than [`MAX_MODULE_BYTES`] of bytes, and
+//!   more requests waiting at once than the realm bounds.
 //!
 //! Errors carry the engine's names: `CompileError`, `LinkError` and
 //! `RuntimeError`, with its messages, including the call's source quoted the
 //! way it does where it does.
 
+mod deferred;
 mod table;
 #[cfg(test)]
 mod tests;
 
+pub(in crate::interpreter) use deferred::DeferredWasm;
 
 use super::typed::{MAX_BUFFER_BYTES, SHARED_NAMES, Slot as TypedSlot};
 use super::*;
@@ -375,6 +398,11 @@ pub(super) struct WasmStore {
     externs: ExternPool,
     /// The fuel the realm's wasm code has left, once any has run.
     fuel: Cell<Option<u64>>,
+    /// The request of `compile` or `instantiate` that the call being made
+    /// leaves for the event loop, which takes it when the call returns.
+    deferred: RefCell<Option<Box<DeferredWasm>>>,
+    /// The requests that have been made and have yet to run.
+    deferred_count: Cell<usize>,
 }
 
 impl Drop for WasmStore {
