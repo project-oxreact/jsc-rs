@@ -941,6 +941,19 @@ fn exact_decimal(value: f64) -> ExactDecimal {
     }
 }
 
+/// Returns the exact decimal digits and exponent of a finite, positive value.
+///
+/// This is the narrow bridge used by the pure Intl number-format core, which
+/// needs the exact mathematical value before applying its own digit rounding.
+/// Returns `None` for zero, negative, or non-finite input.
+pub(crate) fn exact_decimal_parts(value: f64) -> Option<(String, i32)> {
+    if !(value > 0.0) || !value.is_finite() {
+        return None;
+    }
+    let decimal = exact_decimal(value);
+    Some((decimal.digits, decimal.exponent))
+}
+
 /// Decomposes a finite value into `significand * 2^exponent`.
 ///
 /// The significand keeps the implicit bit for normals; subnormals use the
