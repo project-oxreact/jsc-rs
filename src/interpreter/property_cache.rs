@@ -281,12 +281,17 @@ impl PropertyCacheSession {
     }
 }
 
-/// A `get_by_id` or `put_by_id` constant that is already a property key.
-/// Anything else must use the ordinary conversion, which may run hooks.
+/// A `get_by_id` or `put_by_id` constant that names a property without a
+/// hook. Strings and symbols are already keys; number, boolean, null,
+/// undefined and BigInt constants use their side-effect-free string form.
+/// Objects, regexp metadata and symbol wrappers stay on the ordinary
+/// conversion path because they may run `@@toPrimitive` or `toString`.
 pub(crate) fn constant_key(value: &R) -> Option<PropertyKey> {
     match value {
         R::Symbol(symbol) => symbol.symbol_id().ok().map(PropertyKey::symbol),
-        _ => value.as_utf16().map(PropertyKey::string),
+        R::String(_) | R::Rope(_) => value.as_utf16().map(PropertyKey::string),
+        R::Scalar(_) | R::BigInt(_) => value.to_js_string().as_utf16().map(PropertyKey::string),
+        R::Object(_) | R::RegExp { .. } => None,
     }
 }
 
