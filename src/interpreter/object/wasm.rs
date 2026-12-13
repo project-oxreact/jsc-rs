@@ -225,13 +225,14 @@ mod table;
 #[cfg(test)]
 mod tests;
 
+
 use super::typed::{MAX_BUFFER_BYTES, SHARED_NAMES, Slot as TypedSlot};
 use super::*;
 use crate::buffers::{self, ArrayBuffer, ElementType};
 use crate::property::{Descriptor, SymbolId};
 use crate::wasm_exec::{
     self, CallError, HostError, HostFunction, Imports, InstantiateError, Limits, LinkErrorKind,
-    Trap,
+    Prepared, Trap,
 };
 use crate::wasm_module::{self, ExternalKind, ImportDesc, RefType, ValueType};
 use crate::wasm_validate::{self, ValidateError};
@@ -445,6 +446,11 @@ fn units(text: &str) -> Vec<u16> {
 /// The text of a message and the call it came from, as the engine's default
 /// source appender writes them.
 fn with_source(message: &str, site: Site<'_>) -> String {
+    // A call that no script expression made, such as the work of a promise,
+    // has no source to quote.
+    if site.text.is_empty() {
+        return message.to_owned();
+    }
     format!(
         "{message} (evaluating '{}')",
         String::from_utf16_lossy(site.text)
@@ -963,6 +969,15 @@ struct Offered {
     tables: Vec<ObjectRef>,
 }
 
+/// An instance whose imports are linked and whose segments and start
+/// function are still to come.
+struct Linking {
+    prepared: Prepared,
+    offered: Offered,
+    /// What the instance reserves, which it keeps once it is made.
+    reserved: usize,
+}
+
 impl Runtime<'_> {
     fn wasm_error(&self, name: &'static str, message: &str, site: Site<'_>) -> Error {
         self.throw(name, &with_source(message, site), site)
@@ -1016,7 +1031,20 @@ impl Runtime<'_> {
     /// The optional second argument of `validate` and `Module`: `undefined` or
     /// an object that names none of the options this engine cannot run.
     fn wasm_options(&self, args: &[R], what: &str, site: Site<'_>) -> Result<(), Error> {
-        let Some(options) = args.get(1) else {
+        self.wasm_options_at(args, 1, "second", what, site)
+    }
+
+    /// The options at position `index`, which the engine's message calls
+    /// `ordinal`.
+    fn wasm_options_at(
+        &self,
+        args: &[R],
+        index: usize,
+        ordinal: &str,
+        what: &str,
+        site: Site<'_>,
+    ) -> Result<(), Error> {
+        let Some(options) = args.get(index) else {
             return Ok(());
         };
         if options.as_scalar().is_some_and(Word::is_undefined) {
@@ -1025,7 +1053,7 @@ impl Runtime<'_> {
         let R::Object(object) = options else {
             return Err(self.wasm_error(
                 "TypeError",
-                &format!("second argument to WebAssembly.{what} must be undefined or an Object"),
+                &format!("{ordinal} argument to WebAssembly.{what} must be undefined or an Object"),
                 site,
             ));
         };
@@ -1096,6 +1124,11 @@ impl Runtime<'_> {
         if let Some(message) = self.wasm_check(&bytes, site)? {
             return Err(self.wasm_error("CompileError", &message, site));
         }
+        Ok(R::Object(self.wasm_new_module(bytes, site)?))
+    }
+
+    /// The cell of a module of valid `bytes`, which it reserves.
+    fn wasm_new_module(&self, bytes: Vec<u8>, site: Site<'_>) -> Result<ObjectRef, Error> {
         if bytes.len() > MAX_MODULE_BYTES {
             return Err(self.wasm_refuse(site));
         }
@@ -1106,10 +1139,9 @@ impl Runtime<'_> {
         let reserved = bytes.len();
         let slot = Slot::Module(Rc::new(ModuleData { bytes, reserved }));
         let roots = realm.prototypes()?;
-        let cell = realm
+        realm
             .new_wasm_cell(Some(slot), Some(roots.object))
-            .inspect_err(|_| realm.unreserve(reserved))?;
-        Ok(R::Object(cell))
+            .inspect_err(|_| realm.unreserve(reserved))
     }
 
     /// Takes `units` from the realm's wasm fuel for work that is not wasm code,
@@ -1710,6 +1742,19 @@ impl Runtime<'_> {
                 ));
             }
         };
+        let linking = self.wasm_link(&module, import_object, site)?;
+        self.wasm_complete(&module, linking, site)
+    }
+
+    /// Links the imports of `module` to what `import_object` offers and makes
+    /// what the instance will have: the half of instantiation that an error
+    /// of is reported at once.
+    fn wasm_link(
+        &self,
+        module: &ModuleData,
+        import_object: Option<&ObjectRef>,
+        site: Site<'_>,
+    ) -> Result<Linking, Error> {
         let parsed = wasm_module::parse(&module.bytes).map_err(|_| self.wasm_refuse(site))?;
         if !parsed.imports.is_empty() && import_object.is_none() {
             return Err(self.throw_type_error(
@@ -1749,8 +1794,34 @@ impl Runtime<'_> {
             }
             reserved += bytes;
         }
-        let outcome = self.wasm_instantiate(&module, imports, &offered, site);
-        let instance = match outcome {
+        match self.wasm_prepare(module, imports, &offered, site) {
+            Ok(prepared) => Ok(Linking {
+                prepared,
+                offered,
+                reserved,
+            }),
+            Err(error) => {
+                realm.unreserve(reserved);
+                Err(error)
+            }
+        }
+    }
+
+    /// Applies the segments of a linked instance, runs its start function and
+    /// makes its cells.
+    fn wasm_complete(
+        &self,
+        module: &ModuleData,
+        linking: Linking,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let Linking {
+            prepared,
+            offered,
+            reserved,
+        } = linking;
+        let realm = self.realm();
+        let instance = match self.wasm_start(module, prepared, &offered, site) {
             Ok(instance) => instance,
             Err(error) => {
                 realm.unreserve(reserved);
@@ -1764,13 +1835,13 @@ impl Runtime<'_> {
         result
     }
 
-    fn wasm_instantiate(
+    fn wasm_prepare(
         &self,
         module: &ModuleData,
         imports: Imports,
         offered: &Offered,
         site: Site<'_>,
-    ) -> Result<wasm_exec::Instance, Error> {
+    ) -> Result<Prepared, Error> {
         let realm = self.realm();
         let limits = Limits {
             max_memory_pages: MAX_PAGES,
@@ -1778,13 +1849,22 @@ impl Runtime<'_> {
             fuel: realm.wasm.fuel(),
             ..Limits::default()
         };
-        let instance =
-            match wasm_exec::Instance::with_imports_and_limits(&module.bytes, imports, limits) {
-                Ok(instance) => instance,
-                Err(error) => {
-                    return Err(self.wasm_instantiate_error(error, offered, site));
-                }
-            };
+        wasm_exec::Instance::prepare(&module.bytes, imports, limits)
+            .map_err(|error| self.wasm_instantiate_error(error, offered, site))
+    }
+
+    /// The rest of instantiation, on what fuel the realm has left.
+    fn wasm_start(
+        &self,
+        module: &ModuleData,
+        prepared: Prepared,
+        offered: &Offered,
+        site: Site<'_>,
+    ) -> Result<wasm_exec::Instance, Error> {
+        let realm = self.realm();
+        let instance = prepared
+            .finish(&module.bytes, realm.wasm.fuel())
+            .map_err(|error| self.wasm_instantiate_error(error, offered, site))?;
         realm.wasm.fuel.set(Some(instance.fuel_left()));
         Ok(instance)
     }
