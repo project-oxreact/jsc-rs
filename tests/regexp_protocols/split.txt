@@ -1,0 +1,14 @@
+[Symbol.split] 2 false true true
+split 2 false true true
+4 a|,||b true 5 ,
+😀|x 1
+a|b split,receiver,limit,sep
+true
+😀 true input:constructor:species:flags:flags-text:true:uy:true:limit:set:0:exec:0:4:set:2:exec:2:4:get:end:length:one:b
+0 constructor:species:flags:flags-text:true:uy:true:zero
+TypeError
+TypeError
+sticky true 0
+sticky true 1
+sticky true 2
+a|b

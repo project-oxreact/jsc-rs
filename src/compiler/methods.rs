@@ -531,16 +531,6 @@ impl Compiler<'_> {
         if let Host::StringMethod(StringMethod::MatchAll) = host {
             return self.match_all_protocol_call(function, &inputs, found, call);
         }
-        if let Host::StringMethod(StringMethod::Split) = host {
-            return self.symbol_protocol_call(
-                WellKnown::Split,
-                Host::StringMethod(StringMethod::Split),
-                function,
-                &inputs,
-                found,
-                call,
-            );
-        }
         let script = self.out.new_label();
         let done = self.out.new_label();
         let intrinsic = if let Some((_, shadow, _)) = borrowed {
@@ -977,140 +967,6 @@ impl Compiler<'_> {
         )?;
         self.out.bind(done)?;
         Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn symbol_protocol_call(
-        &mut self,
-        protocol: WellKnown,
-        internal: Host,
-        function: i32,
-        inputs: &[i32],
-        found: i32,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        let pattern = match inputs.get(1).copied() {
-            Some(pattern) => pattern,
-            None => self.constant(Word::UNDEFINED)?,
-        };
-        let is_split = protocol == WellKnown::Split;
-        let limit = match inputs.get(2).copied() {
-            Some(limit) => limit,
-            None => self.constant(Word::UNDEFINED)?,
-        };
-        let result = self.local()?;
-        let script = self.out.new_label();
-        let default = self.out.new_label();
-        let done = self.out.new_label();
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(found)], script)?;
-        let object = self.symbol_test("op_is_object", pattern)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(object)], default)?;
-        let key = self.emit_call(
-            Callee::Host(Host::WellKnownSymbol(protocol)),
-            &[],
-            call,
-            false,
-        )?;
-        let method = self.get_member((pattern, key))?;
-        self.out.branch(
-            opcode("op_jundefined_or_null"),
-            &[Register(method)],
-            default,
-        )?;
-        let check = if is_split {
-            Host::CheckSplitMethod
-        } else {
-            Host::CheckSymbolMethod
-        };
-        self.emit_call(Callee::Host(check), &[method], call, false)?;
-        let mut custom_inputs = Vec::with_capacity(if is_split { 2 } else { 1 });
-        custom_inputs.push(inputs[0]);
-        if is_split {
-            custom_inputs.push(limit);
-        }
-        let value = self.emit_call_with_receiver(
-            Callee::Register(method),
-            &custom_inputs,
-            call,
-            false,
-            Some(pattern),
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-        self.out.bind(default)?;
-        let needs = self.emit_call(
-            Callee::Host(Host::SymbolNeedsStringConversion),
-            &[pattern],
-            call,
-            false,
-        )?;
-        let converted = self.local()?;
-        self.mov(converted, pattern)?;
-        let after_conversion = self.out.new_label();
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(needs)], after_conversion)?;
-        let text = self.symbol_to_string(pattern, call)?;
-        self.mov(converted, text)?;
-        self.out.bind(after_conversion)?;
-        if is_split {
-            let value = self.emit_call(
-                Callee::Host(internal),
-                &[inputs[0], converted, limit],
-                call,
-                false,
-            )?;
-            self.mov(result, value)?;
-            self.out.branch(opcode("op_jmp"), &[], done)?;
-        } else {
-            let regex = self.emit_call(
-                Callee::Host(Host::SymbolCreateRegExp),
-                &[converted],
-                call,
-                false,
-            )?;
-            let has_method = self.emit_call(
-                Callee::Host(Host::SymbolHasMethod(protocol)),
-                &[regex],
-                call,
-                false,
-            )?;
-            let intrinsic = self.out.new_label();
-            self.out
-                .branch(opcode("op_jfalse"), &[Register(has_method)], intrinsic)?;
-            let key = self.emit_call(
-                Callee::Host(Host::WellKnownSymbol(protocol)),
-                &[],
-                call,
-                false,
-            )?;
-            let method = self.get_member((regex, key))?;
-            self.emit_call(
-                Callee::Host(Host::CheckSymbolMethod),
-                &[method],
-                call,
-                false,
-            )?;
-            let value = self.emit_call_with_receiver(
-                Callee::Register(method),
-                &[inputs[0]],
-                call,
-                false,
-                Some(regex),
-            )?;
-            self.mov(result, value)?;
-            self.out.branch(opcode("op_jmp"), &[], done)?;
-            self.out.bind(intrinsic)?;
-            let value = self.emit_call(Callee::Host(internal), &[inputs[0], regex], call, false)?;
-            self.mov(result, value)?;
-            self.out.branch(opcode("op_jmp"), &[], done)?;
-        }
-        self.out.bind(script)?;
-        let value = self.script_method(function, inputs, None, call)?;
-        self.mov(result, value)?;
-        self.out.bind(done)?;
-        Ok(result)
     }
 
     fn symbol_test(&mut self, op: &str, value: i32) -> Result<i32> {
@@ -1962,7 +1818,7 @@ impl Compiler<'_> {
             ExprKind::String(_)
                 if matches!(
                     Self::spelled_key(p, property).as_deref(),
-                    Some("replace" | "replaceAll" | "search" | "match")
+                    Some("replace" | "replaceAll" | "search" | "match" | "split")
                 ) =>
             {
                 false

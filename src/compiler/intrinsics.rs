@@ -831,6 +831,13 @@ impl Compiler<'_> {
             RegExpFlagsGetter => {
                 return Ok((self.regexp_flags_getter(&[first - 1], call)?, 0));
             }
+            RegExpSplit => return Ok((self.regexp_split_frame(first)?, 2)),
+            StringSplit => {
+                return Ok((
+                    self.string_pattern_frame(first, interpreter::WellKnown::Split)?,
+                    2,
+                ));
+            }
             RegExpMatch => return Ok((self.regexp_match_frame(first)?, 1)),
             StringMatch => {
                 return Ok((

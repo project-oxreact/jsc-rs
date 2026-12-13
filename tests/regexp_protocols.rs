@@ -4,6 +4,10 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        include_str!("regexp_protocols/split.js"),
+        include_str!("regexp_protocols/split.txt"),
+    ),
+    (
         include_str!("regexp_protocols/match.js"),
         include_str!("regexp_protocols/match.txt"),
     ),
@@ -61,4 +65,18 @@ fn repeated_exec_uses_the_callers_budget() {
     let source = "let n=0,r={flags:'g',exec(){return ++n < 32 ? ['x'] : null}};print(RegExp.prototype[Symbol.match].call(r,'a').length)";
     assert!(matches!(run(source, 450), Err(Error::BudgetExceeded(_))));
     assert_eq!(run(source, 500_000).unwrap(), "31\n");
+}
+
+#[test]
+fn capture_iteration_uses_the_callers_budget() {
+    let source = r#"
+        function Species() {
+            return { exec() { this.lastIndex = 1; return { length: 128 }; } };
+        }
+        let r = /a/;
+        r.constructor = { [Symbol.species]: Species };
+        print('a'.split(r).length);
+    "#;
+    assert!(matches!(run(source, 900), Err(Error::BudgetExceeded(_))));
+    assert_eq!(run(source, 500_000).unwrap(), "129\n");
 }

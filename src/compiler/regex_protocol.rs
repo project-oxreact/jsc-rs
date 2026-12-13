@@ -57,7 +57,9 @@ impl Compiler<'_> {
         )?;
         self.throw_error(
             "TypeError",
-            if kind == WellKnown::Match {
+            if kind == WellKnown::Split {
+                "String.prototype.split requires that |this| not be null or undefined"
+            } else if kind == WellKnown::Match {
                 "String.prototype.match requires that |this| not be null or undefined"
             } else {
                 "String.prototype.search requires that |this| not be null or undefined"
@@ -75,10 +77,44 @@ impl Compiler<'_> {
             &[Register(method)],
             default,
         )?;
-        let result = self.call_pattern(first, method, &[receiver])?;
+        let result = if kind == WellKnown::Split {
+            self.emit_call(
+                Callee::Host(Host::CheckSplitMethod),
+                &[method],
+                (0, 0),
+                false,
+            )?;
+            self.emit_call_with_receiver(
+                Callee::Register(method),
+                &[receiver, first + 1],
+                (0, 0),
+                false,
+                Some(first),
+            )?
+        } else {
+            self.call_pattern(first, method, &[receiver])?
+        };
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(default)?;
         let input = self.protocol_text(receiver)?;
+        if kind == WellKnown::Split {
+            let limit = self.split_limit(first + 1)?;
+            let sep = self.snapshot(first)?;
+            let ready = self.out.new_label();
+            let missing = self.constant(Word::UNDEFINED)?;
+            self.out.branch(
+                opcode("op_jstricteq"),
+                &[Register(sep), Register(missing)],
+                ready,
+            )?;
+            let text = self.protocol_text(first)?;
+            self.mov(sep, text)?;
+            self.out.bind(ready)?;
+            let parts = self.regex_step(RegexStep::Split, &[input, sep, limit])?;
+            self.mov(result, parts)?;
+            self.out.bind(done)?;
+            return Ok(result);
+        }
         let pattern = self.snapshot(first)?;
         let create = self.out.new_label();
         let branded =
@@ -249,5 +285,220 @@ impl Compiler<'_> {
         self.mov(answer, array)?;
         self.out.bind(done)?;
         Ok(answer)
+    }
+
+    fn split_limit(&mut self, value: i32) -> Result<i32> {
+        let max = self.constant(Word::from_u32(u32::MAX))?;
+        let limit = self.snapshot(max)?;
+        let missing = self.constant(Word::UNDEFINED)?;
+        let done = self.out.new_label();
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(value), Register(missing)],
+            done,
+        )?;
+        let number = self.numeric_input(value)?;
+        let converted = self.regex_step(RegexStep::Limit, &[number])?;
+        self.mov(limit, converted)?;
+        self.out.bind(done)?;
+        Ok(limit)
+    }
+
+    fn split_species(&mut self, rx: i32, intrinsic: i32) -> Result<i32> {
+        let species = self.snapshot(intrinsic)?;
+        let ready = self.out.new_label();
+        let ctor = self.iterator_member(rx, "constructor")?;
+        let missing = self.constant(Word::UNDEFINED)?;
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(ctor), Register(missing)],
+            ready,
+        )?;
+        let object = self.conversion_test("op_is_object", ctor)?;
+        let valid = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(object)], valid)?;
+        self.throw_error(
+            "TypeError",
+            "|this|.constructor is not an Object or undefined",
+        )?;
+        self.out.bind(valid)?;
+        let value = self.protocol_member(ctor, WellKnown::Species)?;
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(value)], ready)?;
+        self.regex_step(RegexStep::CheckSpecies, &[value])?;
+        self.mov(species, value)?;
+        self.out.bind(ready)?;
+        Ok(species)
+    }
+
+    // The intrinsic RegExp constructor runs IsRegExp even on branded
+    // patterns, then uses the internal pattern or reads a custom source.
+    fn split_construct(
+        &mut self,
+        species: i32,
+        intrinsic: i32,
+        rx: i32,
+        flags: i32,
+    ) -> Result<i32> {
+        let custom = self.out.new_label();
+        let done = self.out.new_label();
+        self.out.branch(
+            opcode("op_jnstricteq"),
+            &[Register(species), Register(intrinsic)],
+            custom,
+        )?;
+        let pattern = self.snapshot(rx)?;
+        let matcher = self.protocol_member(rx, WellKnown::Match)?;
+        let branded = self.emit_call(Callee::Host(Host::IsBuiltInRegExp), &[rx], (0, 0), false)?;
+        let create = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(branded)], create)?;
+        let convert = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(matcher)], convert)?;
+        let source = self.iterator_member(rx, "source")?;
+        self.mov(pattern, source)?;
+        let missing = self.constant(Word::UNDEFINED)?;
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(source), Register(missing)],
+            create,
+        )?;
+        self.out.bind(convert)?;
+        let text = self.protocol_text(pattern)?;
+        self.mov(pattern, text)?;
+        self.out.bind(create)?;
+        let result = self.emit_call(
+            Callee::Host(Host::RegExpConstructor),
+            &[pattern, flags],
+            (0, 0),
+            true,
+        )?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(custom)?;
+        let splitter = self.emit_call_with_receiver(
+            Callee::Register(species),
+            &[rx, flags],
+            (0, 0),
+            true,
+            Some(species),
+        )?;
+        self.mov(result, splitter)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    pub(super) fn regexp_split_frame(&mut self, first: i32) -> Result<i32> {
+        let rx = first - 1;
+        let input = self.protocol_input(
+            first,
+            "RegExp.prototype.@@split requires that |this| be an Object",
+        )?;
+        let intrinsic = self.emit_call(Callee::Host(Host::RegExpValue), &[], (0, 0), false)?;
+        let species = self.split_species(rx, intrinsic)?;
+        let flags = self.protocol_flags(rx)?;
+        let unicode = self.regex_step(RegexStep::Unicode, &[flags])?;
+        let sticky = self.regex_step(RegexStep::Sticky, &[flags])?;
+        let splitter = self.split_construct(species, intrinsic, rx, sticky)?;
+        let limit = self.split_limit(first + 1)?;
+
+        // Only a fresh, unexposed clone can elide lastIndex writes.
+        // Even a limit conversion may have changed RegExp.prototype.exec.
+        let slow = self.out.new_label();
+        let done = self.out.new_label();
+        self.out.branch(
+            opcode("op_jnstricteq"),
+            &[Register(species), Register(intrinsic)],
+            slow,
+        )?;
+        let fast = self.regex_step(RegexStep::FastSplit, &[splitter])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(fast)], slow)?;
+        let array = self.regex_step(RegexStep::Split, &[input, splitter, limit])?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(slow)?;
+        let zero = self.constant(Word::from_i32(0))?;
+        self.emit("op_new_array_with_size", &[Register(array), Register(zero)])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(limit)], done)?;
+        let size = self.iterator_member(input, "length")?;
+        let nonempty = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(size)], nonempty)?;
+        let (_, found) = self.protocol_exec(splitter, input)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(found)], done)?;
+        self.set_member((array, zero), input, true)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(nonempty)?;
+        let key = self.constant(RuntimeValue::text("lastIndex"))?;
+        let count = self.snapshot(zero)?;
+        let start = self.snapshot(zero)?;
+        let search = self.snapshot(zero)?;
+        let next = self.out.new_label();
+        let advance = self.out.new_label();
+        let tail = self.out.new_label();
+        self.out.bind(next)?;
+        let more = self.binary(BinaryOp::Lt, search, size, 0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(more)], tail)?;
+        self.set_member((splitter, key), search, false)?;
+        let (result, found) = self.protocol_exec(splitter, input)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(found)], advance)?;
+        let index = self.get_member((splitter, key))?;
+        let index = self.numeric_input(index)?;
+        let end = self.regex_step(RegexStep::Length, &[index, size])?;
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(end), Register(start)],
+            advance,
+        )?;
+        let prefix = self.regex_step(RegexStep::Slice, &[input, start, search])?;
+        self.set_member((array, count), prefix, true)?;
+        self.emit("op_inc", &[Register(count), Unsigned(0)])?;
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(count), Register(limit)],
+            done,
+        )?;
+        self.mov(start, end)?;
+
+        // Read captures lazily. A limit hit must not touch the next getter.
+        let length = self.iterator_member(result, "length")?;
+        let length = self.numeric_input(length)?;
+        let length = self.regex_step(RegexStep::Length, &[length])?;
+        let one = self.constant(Word::from_i32(1))?;
+        let i = self.snapshot(one)?;
+        let capture = self.out.new_label();
+        let resume = self.out.new_label();
+        self.out.bind(capture)?;
+        let more = self.binary(BinaryOp::Lt, i, length, 0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(more)], resume)?;
+        let value = self.get_member((result, i))?;
+        self.set_member((array, count), value, true)?;
+        self.emit("op_inc", &[Register(count), Unsigned(0)])?;
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(count), Register(limit)],
+            done,
+        )?;
+        self.emit("op_inc", &[Register(i), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], capture)?;
+        self.out.bind(resume)?;
+        self.mov(search, start)?;
+        self.out.branch(opcode("op_jmp"), &[], next)?;
+        self.out.bind(advance)?;
+        let advanced = self.regex_step(RegexStep::Advance, &[input, search, unicode])?;
+        self.mov(search, advanced)?;
+        self.out.branch(opcode("op_jmp"), &[], next)?;
+        self.out.bind(tail)?;
+        let suffix = self.regex_step(RegexStep::Slice, &[input, start, size])?;
+        self.set_member((array, count), suffix, true)?;
+        self.out.bind(done)?;
+        Ok(array)
     }
 }

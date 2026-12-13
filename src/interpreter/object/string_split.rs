@@ -159,7 +159,12 @@ impl Runtime<'_> {
             return Err(unsupported(site));
         };
         let regex = regex.borrow();
-        let parts = regex_replace::split(string, &regex, limit);
+        let mut shared: Option<Arc<[u16]>> = None;
+        let parts = regex_replace::split_observing(string, &regex, limit, |matched| {
+            let input = shared.get_or_insert_with(|| string.into());
+            self.realm()
+                .record_shared_legacy_match(input.clone(), matched);
+        });
         drop(regex);
 
         match parts {

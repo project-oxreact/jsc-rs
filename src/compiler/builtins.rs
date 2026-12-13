@@ -162,8 +162,6 @@ pub(super) enum Host {
     HasGlobalFlag,
     /// Whether the default protocol path must ToString an object pattern.
     SymbolNeedsStringConversion,
-    /// Create the RegExp used by the default protocol path.
-    SymbolCreateRegExp,
     /// Whether the created RegExp exposes the protocol symbol at all.
     SymbolHasMethod(WellKnown),
     IsArray,
@@ -530,7 +528,6 @@ pub(super) enum StringMethod {
     IsWellFormed,
     ToWellFormed,
     Concat,
-    Split,
 }
 
 impl StringMethod {
@@ -539,7 +536,6 @@ impl StringMethod {
     const fn protocol(self) -> Option<WellKnown> {
         match self {
             Self::MatchAll => Some(WellKnown::MatchAll),
-            Self::Split => Some(WellKnown::Split),
             Self::Includes | Self::StartsWith | Self::EndsWith => Some(WellKnown::Match),
             _ => None,
         }
@@ -555,7 +551,7 @@ impl StringMethod {
     ) -> Result<(), Error> {
         // These methods perform their own observable protocol lookup in the
         // compiler lowering before this default path is reached.
-        if matches!(self, Self::Split | Self::MatchAll) {
+        if matches!(self, Self::MatchAll) {
             return Ok(());
         }
         let (Some(kind), Some(RuntimeValue::Object(object))) = (self.protocol(), argument) else {
@@ -881,7 +877,6 @@ impl Compiler<'_> {
             "isWellFormed" => StringMethod::IsWellFormed,
             "toWellFormed" => StringMethod::ToWellFormed,
             "concat" => StringMethod::Concat,
-            "split" => StringMethod::Split,
             _ => return None,
         }))
     }
@@ -1978,7 +1973,6 @@ impl Builtin {
                 };
                 return Ok(Word::from_bool(needs_conversion).into());
             }
-            Host::SymbolCreateRegExp => return runtime.symbol_create_regexp(first, site),
             Host::SymbolHasMethod(kind) => return runtime.symbol_has_method(first, kind),
             Host::ArrayIteration(_)
             | Host::HasMethod { .. }
@@ -3216,25 +3210,6 @@ impl Builtin {
                         };
                     }
                 }
-                if matches!(method, StringMethod::Split) {
-                    let flattened;
-                    let receiver: &[u16] = match first {
-                        RuntimeValue::String(receiver) => receiver,
-                        RuntimeValue::Rope(rope) => {
-                            flattened = rope
-                                .flatten(crate::interpreter::HOST_STRING_LIMIT)
-                                .map_err(|_| Error::StringLimit)?;
-                            &flattened
-                        }
-                        _ => {
-                            return Err(Error::Unsupported {
-                                offset: self.offset,
-                                opcode: "op_call",
-                            });
-                        }
-                    };
-                    return runtime.string_split(receiver, args.get(1), args.get(2), site);
-                }
                 let RuntimeValue::String(receiver) = first else {
                     return Err(Error::Unsupported {
                         offset: self.offset,
@@ -3400,8 +3375,7 @@ fn symbol_conversion_error(host: Host, args: &[RuntimeValue]) -> Option<Error> {
             | StringMethod::Includes
             | StringMethod::StartsWith
             | StringMethod::EndsWith
-            | StringMethod::Concat
-            | StringMethod::Split,
+            | StringMethod::Concat,
         ) if text_receiver && symbol(1) => string(),
         _ => None,
     }
@@ -3471,7 +3445,6 @@ fn stringifies_arguments(host: Host) -> bool {
                     | StringMethod::IsWellFormed
                     | StringMethod::ToWellFormed
                     | StringMethod::Concat
-                    | StringMethod::Split
             )
             | Host::ArrayMethod(ArrayMethod::Join)
     )
@@ -3768,7 +3741,6 @@ impl StringMethod {
                 }
                 string(result)
             }
-            Self::Split => unreachable!("split is dispatched before StringMethod::call"),
         })
     }
 }

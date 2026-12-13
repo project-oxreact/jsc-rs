@@ -449,10 +449,6 @@ impl Runtime<'_> {
         Ok(R::Object(iterator))
     }
 
-    pub(crate) fn symbol_create_regexp(&self, pattern: &R, site: Site<'_>) -> Result<R, Error> {
-        self.regexp_argument(Some(pattern), site)
-    }
-
     pub(crate) fn symbol_has_method(&self, value: &R, kind: super::WellKnown) -> Result<R, Error> {
         let has = match value {
             R::Object(object) => object.has_well_known(kind).map_err(|_| Error::Heap)?,
@@ -492,10 +488,6 @@ impl Runtime<'_> {
             _ => value.to_string(),
         };
         Err(self.throw_type_error(&format!("{description} is not a function"), site))
-    }
-
-    fn regexp_argument(&self, pattern: Option<&R>, site: Site<'_>) -> Result<R, Error> {
-        self.regexp_argument_with_flags(pattern, Flags::EMPTY, site)
     }
 
     fn regexp_argument_with_flags(

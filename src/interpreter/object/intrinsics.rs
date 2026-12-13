@@ -165,6 +165,8 @@ pub(crate) enum BuiltinFrame {
     SymbolFor,
     FromCharCode,
     FromCodePoint,
+    RegExpSplit,
+    StringSplit,
     RegExpMatch,
     StringMatch,
     RegExpSearch,
@@ -222,7 +224,11 @@ impl BuiltinFrame {
     pub(super) fn length(self) -> u32 {
         match self {
             Self::JsonStringify => 3,
-            Self::JsonParse | Self::RegExpReplace | Self::StringReplace(_) => 2,
+            Self::RegExpSplit
+            | Self::StringSplit
+            | Self::JsonParse
+            | Self::RegExpReplace
+            | Self::StringReplace(_) => 2,
             Self::WeakReference(op) => op.length(),
             Self::Global("gc" | "fullGC" | "edenGC") => 0,
             Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
@@ -570,6 +576,7 @@ impl Realm {
             BuiltinFrame::StringReplace(true),
         )?;
         method(roots.regexp, "exec", BuiltinFrame::RegExpExec)?;
+        method(roots.string, "split", BuiltinFrame::StringSplit)?;
         method(roots.string, "match", BuiltinFrame::StringMatch)?;
         method(roots.string, "search", BuiltinFrame::StringSearch)?;
         let protocol = |key, name, frame| {
@@ -584,6 +591,11 @@ impl Realm {
                 &Descriptor::data(Some(value), Some(true), Some(false), Some(true)),
             )
         };
+        protocol(
+            WellKnown::Split,
+            "[Symbol.split]",
+            BuiltinFrame::RegExpSplit,
+        )?;
         protocol(
             WellKnown::Match,
             "[Symbol.match]",
@@ -693,6 +705,8 @@ impl HostConstructor {
             Self::Builtin(BuiltinFrame::Atomic(method)) => method.name(),
             Self::Builtin(BuiltinFrame::Agent(method)) => method.name(),
             Self::Builtin(BuiltinFrame::Buffer(method)) => method.name(),
+            Self::Builtin(BuiltinFrame::StringSplit) => "split",
+            Self::Builtin(BuiltinFrame::RegExpSplit) => "[Symbol.split]",
             Self::Builtin(BuiltinFrame::StringMatch) => "match",
             Self::Builtin(BuiltinFrame::RegExpMatch) => "[Symbol.match]",
             Self::Builtin(BuiltinFrame::StringSearch) => "search",
@@ -752,6 +766,8 @@ impl HostConstructor {
                         | Disposable(..)
                         | IsError
                         | CaptureStackTrace
+                        | RegExpSplit
+                        | StringSplit
                         | RegExpMatch
                         | StringMatch
                         | RegExpSearch

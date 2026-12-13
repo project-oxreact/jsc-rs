@@ -449,6 +449,17 @@ pub fn split<L: SplitLimit>(
     regex: &RegExp,
     limit: L,
 ) -> Result<Vec<SplitPart>, RegexReplaceError<Infallible>> {
+    split_observing(input, regex, limit, |_| {})
+}
+
+// The VM also needs the last successful match for legacy RegExp statics.
+// No script can run while the private sticky matcher is active.
+pub(crate) fn split_observing<L: SplitLimit>(
+    input: &[u16],
+    regex: &RegExp,
+    limit: L,
+    mut observe: impl FnMut(&ExecResult),
+) -> Result<Vec<SplitPart>, RegexReplaceError<Infallible>> {
     let limit = limit.into_limit().unwrap_or(u32::MAX);
     if limit == 0 {
         return Ok(Vec::new());
@@ -459,7 +470,8 @@ pub fn split<L: SplitLimit>(
     let size = input.len();
 
     if size == 0 {
-        return if splitter.exec(input)?.is_some() {
+        return if let Some(matched) = splitter.exec(input)? {
+            observe(&matched);
             Ok(Vec::new())
         } else {
             Ok(vec![Some(Vec::new())])
@@ -478,6 +490,7 @@ pub fn split<L: SplitLimit>(
             continue;
         };
 
+        observe(&matched);
         let match_end = splitter.last_index.min(size);
         if match_end == last_match_end {
             search_index = advance_string_index(input, search_index, full_unicode);
