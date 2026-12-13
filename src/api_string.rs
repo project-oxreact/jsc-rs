@@ -114,7 +114,11 @@ impl OpaqueJSString {
     }
 
     pub(crate) fn units(&self) -> &[JSChar] {
-        self.units.as_deref().unwrap_or_default()
+        self.nullable_units().unwrap_or_default()
+    }
+
+    pub(crate) fn nullable_units(&self) -> Option<&[JSChar]> {
+        self.units.as_deref()
     }
 
     fn len(&self) -> usize {

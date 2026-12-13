@@ -94,6 +94,12 @@
 //! JSContextGetGlobalContext return borrowed handles. Keep a context live
 //! while using it and synchronize multi-call operations across threads.
 //!
+//! Each global context owns its optional UTF-16 name. JSGlobalContextSetName
+//! borrows its input and distinguishes an empty string from a null string,
+//! which clears the name. JSGlobalContextCopyName returns an owned copy or
+//! null when unnamed. Remote inspection is disabled in the pinned Linux
+//! build. Both inspectability getters return false and both setters do nothing.
+//!
 //! A group lives while explicitly retained or while any member context
 //! lives. The group tracks allocated cells and immediate words until its
 //! final release. Protections are counted group-wide. There is no tracing

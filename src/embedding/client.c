@@ -95,6 +95,7 @@ void compare_mutation(void);
 void compare_names(void);
 void compare_prototypes(void);
 void compare_groups(void);
+void compare_contexts(void);
 void compare_dates(void);
 void compare_regexps(void);
 void compare_typed(void);
@@ -163,6 +164,7 @@ int main(void)
     compare_names();
     compare_prototypes();
     compare_groups();
+    compare_contexts();
     compare_dates();
     compare_regexps();
     compare_typed();

@@ -71,6 +71,7 @@ fn register_immediate(values: &mut Values, word: ValueBits) -> Result<usize, Fai
 /// never the address of this allocation.
 pub struct OpaqueJSContext {
     values: Arc<Mutex<Values>>,
+    name: Mutex<Option<Arc<[u16]>>>,
     failures: [usize; 4],
     prototypes: objects::Prototypes,
 }
@@ -106,6 +107,7 @@ impl OpaqueJSContext {
         let context = Arc::new(Self {
             prototypes,
             values: storage,
+            name: Mutex::default(),
             failures,
         });
         CONTEXTS.lock().ok()?.insert(
@@ -147,6 +149,16 @@ impl OpaqueJSContext {
                 drop(contexts);
                 drop(retired);
             }
+        }
+    }
+
+    pub(super) fn name(&self) -> Option<Arc<[u16]>> {
+        self.name.lock().ok()?.clone()
+    }
+
+    pub(super) fn set_name(&self, name: Option<Arc<[u16]>>) {
+        if let Ok(mut current) = self.name.lock() {
+            *current = name;
         }
     }
 

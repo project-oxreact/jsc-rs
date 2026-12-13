@@ -381,6 +381,39 @@ fn roots_are_counted_and_context_release_reclaims_storage() {
 }
 
 #[test]
+fn context_names_retire_on_replacement_and_final_context_release() {
+    let group = JSContextGroupCreate();
+    let ctx = JSGlobalContextCreateInGroup(group, std::ptr::null_mut());
+    let live = OpaqueJSContext::lookup(ctx.addr()).unwrap();
+    assert!(JSGlobalContextCopyName(ctx).is_null());
+    live.set_name(Some(source("first").into()));
+    let first = Arc::downgrade(&live.name().unwrap());
+    live.set_name(Some(source("second").into()));
+    assert!(first.upgrade().is_none());
+    let second = Arc::downgrade(&live.name().unwrap());
+    drop(live);
+    assert_eq!(OpaqueJSContext::retain(ctx.addr()), Some(ctx.addr()));
+    OpaqueJSContext::release(ctx.addr());
+    assert_eq!(&*second.upgrade().unwrap(), source("second"));
+    OpaqueJSContext::release(ctx.addr());
+    assert!(second.upgrade().is_none());
+    assert!(JSGlobalContextCopyName(ctx).is_null());
+    JSContextGroupRelease(group);
+}
+
+#[test]
+fn inspection_stays_disabled_on_the_linux_build() {
+    let ctx = JSGlobalContextCreate(std::ptr::null_mut());
+    assert!(!ctx.is_null());
+    assert!(!JSGlobalContextIsInspectable(ctx));
+    JSGlobalContextSetInspectable(ctx, true);
+    assert!(!JSGlobalContextIsInspectable(ctx));
+    JSGlobalContextSetRemoteInspectionEnabled(ctx, true);
+    assert!(!JSGlobalContextGetRemoteInspectionEnabled(ctx));
+    OpaqueJSContext::release(ctx.addr());
+}
+
+#[test]
 fn group_storage_survives_context_turnover_and_retires_with_the_last_owner() {
     let id = OpaqueJSContext::create().unwrap();
     let a = OpaqueJSContext::lookup(id).unwrap();
@@ -539,8 +572,11 @@ fn native_client() {
         let compiled = cc
             .arg("-I")
             .arg(native.join("JavaScriptCore/Headers"))
+            .arg("-I")
+            .arg(native.join("JavaScriptCore/PrivateHeaders"))
             .args([
                 "src/embedding/client.c",
+                "src/embedding/contexts.c",
                 "src/embedding/values.c",
                 "src/embedding/objects.c",
                 "src/embedding/dates.c",
@@ -593,6 +629,7 @@ fn compare_client(reference: &str, actual: &str, tz: &str) {
     const SCRIPTS: usize = 332 + 2 * 2048; // Return and throw every surrogate.
     const OBJECT_CASES: usize = 6;
     const GROUP_CASES: usize = 1;
+    const CONTEXT_CASES: usize = 10;
     // Numeric, primitive, string, wrapper, component and snapshot cases.
     const DATE_CASES: usize =
         10 + 4 + 8 + 1 + 5 + 4 + if cfg!(feature = "system-icu") { 2 } else { 0 };
@@ -664,6 +701,13 @@ fn compare_client(reference: &str, actual: &str, tz: &str) {
         GROUP_CASES
     );
     assert_eq!(
+        reference
+            .lines()
+            .filter(|s| s.starts_with("context "))
+            .count(),
+        CONTEXT_CASES
+    );
+    assert_eq!(
         reference.lines().filter(|s| s.starts_with("date ")).count(),
         DATE_CASES
     );
@@ -690,6 +734,7 @@ fn compare_client(reference: &str, actual: &str, tz: &str) {
             + REGEXP_CASES
             + TYPED_CASES
             + GROUP_CASES
+            + CONTEXT_CASES
             + WRITE_CASES
             + NAME_CASES
             + JSON_CASES

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
-// WebKit Source/JavaScriptCore/API/{JSBase,JSContextRef,JSValueRef,APICast}.
+// WebKit Source/JavaScriptCore/API/{JSBase,JSContextRef,JSContextRefPrivate,JSValueRef,APICast}.
 // See NOTICE in this directory for the full paths and original licenses.
 
 pub use super::context::{OpaqueJSContext, OpaqueJSContextGroup};
@@ -140,6 +140,60 @@ pub unsafe extern "C" fn JSGlobalContextRetain(ctx: JSGlobalContextRef) -> JSGlo
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn JSGlobalContextRelease(ctx: JSGlobalContextRef) {
     OpaqueJSContext::release(ctx.addr());
+}
+
+/// Return a new owned string, or null for an unnamed or unknown context.
+/// Release each non-null result with JSStringRelease.
+// SAFETY: This is the unique JSContextRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSGlobalContextCopyName(ctx: JSGlobalContextRef) -> JSStringRef {
+    OpaqueJSContext::lookup(ctx.addr())
+        .and_then(|ctx| ctx.name())
+        .map_or(ptr::null_mut(), |name| values::copy_units(&name))
+}
+
+/// Copy the name into this context. A null handle or null string clears it.
+///
+/// # Safety
+/// A non-null name must be a live JSStringRef from this library for the call.
+// SAFETY: This is the unique JSContextRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSGlobalContextSetName(ctx: JSGlobalContextRef, name: JSStringRef) {
+    let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
+        return;
+    };
+    // SAFETY: The caller keeps the immutable string alive while we copy its units.
+    let units = unsafe { name.as_ref() }.and_then(|name| name.nullable_units());
+    ctx.set_name(units.map(Into::into));
+}
+
+/// The pinned Linux JSCOnly build has ENABLE_REMOTE_INSPECTOR disabled.
+// SAFETY: This is the unique JSContextRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSGlobalContextIsInspectable(_ctx: JSGlobalContextRef) -> bool {
+    false
+}
+
+/// As in the pinned build, requests to change inspectability have no effect.
+// SAFETY: This is the unique JSContextRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSGlobalContextSetInspectable(_ctx: JSGlobalContextRef, _inspectable: bool) {}
+
+/// Legacy alias for JSGlobalContextIsInspectable.
+// SAFETY: This is the unique JSContextRefPrivate.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSGlobalContextGetRemoteInspectionEnabled(ctx: JSGlobalContextRef) -> bool {
+    JSGlobalContextIsInspectable(ctx)
+}
+
+/// Legacy alias for JSGlobalContextSetInspectable.
+// SAFETY: This is the unique JSContextRefPrivate.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSGlobalContextSetRemoteInspectionEnabled(
+    ctx: JSGlobalContextRef,
+    enabled: bool,
+) {
+    JSGlobalContextSetInspectable(ctx, enabled);
 }
 
 /// # Safety
