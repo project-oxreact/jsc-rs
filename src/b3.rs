@@ -59,6 +59,7 @@ mod const64;
 mod const_double;
 mod const_float;
 pub mod dominators;
+pub mod eval;
 mod float_common;
 pub mod natural_loops;
 pub mod optimize;
@@ -76,6 +77,9 @@ pub use const_float::ConstFloat;
 pub use const32::Const32;
 pub use const64::Const64;
 pub use dominators::{Dominators, MAX_NODES_FOR_SEMI_NCA, naive_dominator_sets};
+pub use eval::{
+    EvalOutcome, EvalTermination, EvalValue, PatchpointEvent, TrapKind, eval_procedure,
+};
 pub use float_common::{P_NAN, P_NAN_BITS, f_max, f_min, purify_nan, purify_nan_f32};
 pub use natural_loops::{CfgEdge, NaturalLoop, NaturalLoops};
 pub use optimize::{
