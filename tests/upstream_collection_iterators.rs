@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Original `JSTests/stress` Map and Set iterator scripts, run unmodified in
-//! both shells. The table records, for each script, whether this engine runs
-//! it and, when it does not, the reason. A script that changes state, or that
-//! fails for any other reason, fails the test, so the table cannot go stale.
+//! both shells. Each script must complete without producing output.
 //!
 //! ```text
 //! WEBKIT_SOURCE=/path/to/WebKit NATIVE_JSC=/path/to/jsc WEBKIT_RELEASE=/path/to/release \
@@ -21,11 +19,8 @@ enum Outcome {
     /// about a million iterator steps and the default budget is ten million
     /// instructions.
     PassesWithBudget(&'static str),
-    /// Fails with a message containing the text, for a reason that is not
-    /// about map or set iterators.
-    Fails(&'static str),
 }
-use Outcome::{Fails, Passes, PassesWithBudget};
+use Outcome::{Passes, PassesWithBudget};
 
 const UPSTREAM: &[(&str, Outcome)] = &[
     (
@@ -63,14 +58,8 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         PassesWithBudget("4000000000"),
     ),
     ("map-iterator-result-should-have-expected-shape.js", Passes),
-    (
-        "map-iterators-next-2.js",
-        Fails("Invalid or unsupported binding element"),
-    ),
-    (
-        "set-iterators-next-2.js",
-        Fails("Invalid or unsupported binding element"),
-    ),
+    ("map-iterators-next-2.js", Passes),
+    ("set-iterators-next-2.js", Passes),
     ("map-set-iterator-speculated-types.js", Passes),
     ("modify-set-during-iteration.js", Passes),
     ("set-iterator-result-should-have-expected-shape.js", Passes),
@@ -173,17 +162,10 @@ fn upstream_map_and_set_iterator_scripts_in_both_shells() {
             _ => &[],
         };
         let result = run(&ours, None, &dir, (file, args), 180);
-        match outcome {
-            Passes | PassesWithBudget(_) => assert!(
-                result.success && result.output.is_empty(),
-                "{file}: {}",
-                result.output
-            ),
-            Fails(reason) => assert!(
-                !result.success && result.output.contains(reason),
-                "{file} should fail with {reason:?}: {}",
-                result.output
-            ),
-        }
+        assert!(
+            result.success && result.output.is_empty(),
+            "{file}: {}",
+            result.output
+        );
     }
 }

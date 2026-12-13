@@ -97,10 +97,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("symbol-description.js", Passes),
     ("symbol-get-own-property.js", Passes),
     ("symbol-hasinstance-error.js", Passes),
-    (
-        "symbol-object-ordinary-toprimitive.js",
-        Fails("opcode: \"Symbol.toPrimitive\""),
-    ),
+    ("symbol-object-ordinary-toprimitive.js", Passes),
     ("symbol-registry.js", Passes),
     ("symbol-seal-and-freeze.js", Passes),
     ("symbol-species.js", Passes),
@@ -161,10 +158,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("symbol-tostringtag.js", Passes),
     // Constructors and prototype lookups in scripts with symbol keys.
     ("get-by-val-with-symbol-constructor.js", Passes),
-    (
-        "out-of-memory-while-describing-symbol-for-error.js",
-        Fails("StringLimit"),
-    ),
+    ("out-of-memory-while-describing-symbol-for-error.js", Passes),
     ("proxy-with-private-symbols.js", Passes),
     // The script replaces `String.prototype[Symbol.toPrimitive]`.
     ("ropes-symbol-toprimitive.js", Passes),
@@ -172,10 +166,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "spread-set-cross-realm-symbol-iterator-side-effects.js",
         Passes,
     ),
-    (
-        "symbol-enumeration-order.js",
-        Fails("Execution error: Unsupported { offset: 0, opcode: \"Proxy operation\" }"),
-    ),
+    ("symbol-enumeration-order.js", Passes),
     ("symbol-hasInstance.js", Passes),
     ("symbol-tostringtag-watchpoints.js", Passes),
     ("spread-set-own-symbol-iterator-side-effects.js", Passes),
@@ -263,7 +254,11 @@ fn upstream_symbol_scripts_in_both_shells() {
             reference.output
         );
         // Include the bytecode that checks for custom indexOf methods.
-        let args: &[&str] = if *file == "array-indexof-symbol.js" {
+        let args: &[&str] = if *file == "symbol-enumeration-order.js" {
+            // Each of 10,000 iterations performs two runs of all proxy
+            // definition traps and checks every key and its type.
+            &["--max-instructions", "4000000000"]
+        } else if *file == "array-indexof-symbol.js" {
             &["--max-instructions", "60000000"]
         } else if *file == "megamorphic-ic-symbol.js" {
             &["--max-instructions", "30000000"]
