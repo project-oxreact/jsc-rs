@@ -307,11 +307,10 @@ fn the_largest_arrays_are_searched_and_reversed_within_budget() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 8] = [
+const REFUSED: [&str; 7] = [
     // An object converts through its own methods, which are user code, as an index or offset.
     "print(new Uint8Array([1, 2]).at({ valueOf() { return 1 } }))",
     "print(new Uint8Array([1, 2]).indexOf(2, { valueOf() { return 1 } }))",
-    "print(new Float64Array([1, 2]).includes(2, { valueOf() { return 1 } }))",
     "print(new Int16Array([1, 2]).lastIndexOf(1, { valueOf() { return 1 } }))",
     "print(new Uint8Array([1, 2]).indexOf(2, { toString() { return '1' } }))",
     // The method is no value, so it cannot be called later or through the prototype.

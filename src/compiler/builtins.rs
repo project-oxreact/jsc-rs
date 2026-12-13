@@ -181,6 +181,9 @@ pub(super) enum Host {
     ArrayIncludesReceiver,
     ArrayIncludesLength,
     ArrayIncludesFromIndex,
+    /// Whether a direct typed-array `includes` must use the generic loop
+    /// because its object `fromIndex` needs script conversion.
+    TypedIncludesNeedsScript,
     ArrayIndexOfReceiver,
     ArrayLastIndexFrom,
     SameValueZero,
@@ -1450,6 +1453,7 @@ impl Builtin {
                     | Host::ArrayIncludesReceiver
                     | Host::ArrayIncludesLength
                     | Host::ArrayIncludesFromIndex
+                    | Host::TypedIncludesNeedsScript
                     | Host::ArrayIndexOfReceiver
                     | Host::ArrayLastIndexFrom
                     | Host::SameValueZero
@@ -1986,6 +1990,14 @@ impl Builtin {
                     index.min(length)
                 };
                 Word::from_number_purified(start)
+            }
+            Host::TypedIncludesNeedsScript => {
+                let needs = matches!(
+                    first,
+                    RuntimeValue::Object(object)
+                        if object.is_typed_array() && object.typed_array_is_valid()
+                ) && matches!(argument(args, 2), RuntimeValue::Object(_));
+                Word::from_bool(needs)
             }
             Host::ArrayLastIndexFrom => {
                 let length = argument(args, 1).try_to_number()?;

@@ -92,6 +92,47 @@ shadow-binding:"fake:x"
 override:["custom:1:0","custom:a:0"]
 "#;
 
+const RESIZE_SCRIPT: &str = r#"
+function show(name, f) { try { print(name + ':' + f()); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+show('borrowed-shrink-zero', function () { var b = new ArrayBuffer(4,{maxByteLength:20}); var a = new Int8Array(b); var f = {valueOf:function(){b.resize(0);return 10;}}; return [Array.prototype.includes.call(a,undefined,f),a.length].join(','); });
+show('borrowed-shrink-oob', function () { var b = new ArrayBuffer(4,{maxByteLength:20}); var a = new Int8Array(b,1); var f = {valueOf:function(){b.resize(0);return 10;}}; return [Array.prototype.includes.call(a,undefined,f),a.length].join(','); });
+show('borrowed-shrink-value', function () { var b = new ArrayBuffer(2,{maxByteLength:20}); var a = new Int8Array(b); a[0]=21;a[1]=31; b.resize(1); return [Array.prototype.includes.call(a,21),Array.prototype.includes.call(a,31)].join(','); });
+show('borrowed-shrink-undefined', function () { var b = new ArrayBuffer(8,{maxByteLength:20}); var a = new Int8Array(b); var f = {valueOf:function(){b.resize(0);return 0;}}; return Array.prototype.includes.call(a,undefined,f); });
+show('borrowed-grow-undefined', function () { var b = new ArrayBuffer(8,{maxByteLength:20}); var a = new Int8Array(b); var f = {valueOf:function(){b.resize(16);return 0;}}; return Array.prototype.includes.call(a,undefined,f); });
+show('borrowed-detach-undefined', function () { var b = new ArrayBuffer(8); var a = new Int8Array(b); var f = {valueOf:function(){b.transfer();return 0;}}; return Array.prototype.includes.call(a,undefined,f); });
+show('borrowed-detach-value', function () { var b = new ArrayBuffer(8); var a = new Int8Array(b); a[0]=1; var f = {valueOf:function(){b.transfer();return 0;}}; return Array.prototype.includes.call(a,1,f); });
+show('borrowed-nan', function () { var a = new Float32Array([NaN,-0,1.5]); return [Array.prototype.includes.call(a,NaN),Array.prototype.includes.call(a,0),Array.prototype.includes.call(a,1.5)].join(','); });
+show('borrowed-bigint', function () { var a = new BigInt64Array([1n,2n]); return [Array.prototype.includes.call(a,2n),Array.prototype.includes.call(a,2)].join(','); });
+show('direct-shrink-zero', function () { var b = new ArrayBuffer(4,{maxByteLength:20}); var a = new Int8Array(b); var f = {valueOf:function(){b.resize(0);return 10;}}; return [a.includes(undefined,f),a.length].join(','); });
+show('direct-shrink-oob', function () { var b = new ArrayBuffer(4,{maxByteLength:20}); var a = new Int8Array(b,1); var f = {valueOf:function(){b.resize(0);return 10;}}; return [a.includes(undefined,f),a.length].join(','); });
+show('direct-shrink-undefined', function () { var b = new ArrayBuffer(8,{maxByteLength:20}); var a = new Int8Array(b); var f = {valueOf:function(){b.resize(0);return 0;}}; return a.includes(undefined,f); });
+show('direct-grow-undefined', function () { var b = new ArrayBuffer(8,{maxByteLength:20}); var a = new Int8Array(b); var f = {valueOf:function(){b.resize(16);return 0;}}; return a.includes(undefined,f); });
+show('direct-object-from', function () { var a = new Int32Array([1,2,3]); return a.includes(2,{valueOf:function(){return 1;}}); });
+show('direct-null-proto', function () { var a = new Int32Array([1,2,3]); return a.includes(2,Object.create(null)); });
+show('direct-detached', function () { var b = new ArrayBuffer(8); var a = new Int32Array(b); b.transfer(); return a.includes(1,{valueOf:function(){return 0;}}); });
+show('generic-hole-svz', function () { var o = {0:NaN,2:-0,length:3}; return [Array.prototype.includes.call(o,NaN),Array.prototype.includes.call(o,0),Array.prototype.includes.call(o,undefined)].join(','); });
+"#;
+
+const RESIZE_EXPECTED: &[&str] = &[
+    "borrowed-shrink-zero:false,0",
+    "borrowed-shrink-oob:false,0",
+    "borrowed-shrink-value:true,false",
+    "borrowed-shrink-undefined:true",
+    "borrowed-grow-undefined:false",
+    "borrowed-detach-undefined:true",
+    "borrowed-detach-value:false",
+    "borrowed-nan:true,true,true",
+    "borrowed-bigint:true,false",
+    "direct-shrink-zero:false,0",
+    "direct-shrink-oob:false,0",
+    "direct-shrink-undefined:true",
+    "direct-grow-undefined:false",
+    "direct-object-from:true",
+    "direct-null-proto:TypeError|No default value",
+    "direct-detached:TypeError|Underlying ArrayBuffer has been detached from the view or out-of-bounds",
+    "generic-hole-svz:true,true,true",
+];
+
 fn run_script(shell: &OsStr, native_lib: Option<&Path>, script: &str) -> Output {
     let mut command = Command::new("timeout");
     command.arg(TIMEOUT).arg(shell);
@@ -141,6 +182,23 @@ fn includes_call_prints_what_the_native_shell_printed() {
     let output = run_script(rust_shell(), None, SCRIPT);
     assert_success("fixed includes", &output);
     assert_eq!(String::from_utf8(output.stdout).unwrap(), EXPECTED);
+}
+
+#[test]
+fn borrowed_includes_covers_resizable_typed_arrays_and_effectful_from_index() {
+    let output = run_script(rust_shell(), None, RESIZE_SCRIPT);
+    assert_success("resizable includes", &output);
+    let actual = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(actual.lines().collect::<Vec<_>>(), RESIZE_EXPECTED);
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn resizable_typed_includes_match_native() {
+    let (native, lib) = native_shell();
+    let expected = run_script(&native, Some(&lib), RESIZE_SCRIPT);
+    let actual = run_script(rust_shell(), None, RESIZE_SCRIPT);
+    assert_same_output("resizable typed includes", &expected, &actual);
 }
 
 #[test]
@@ -248,6 +306,22 @@ fn pinned_includes_programs_match_native() {
         let actual = run_script(rust_shell(), None, &script);
         assert_same_output(name, &expected, &actual);
     }
+}
+
+#[test]
+#[ignore = "needs WEBKIT_SOURCE, NATIVE_JSC and WEBKIT_RELEASE"]
+fn pinned_typed_includes_resize_matches_native() {
+    let path = PathBuf::from(
+        std::env::var_os("WEBKIT_SOURCE")
+            .expect("WEBKIT_SOURCE must name the pinned WebKit checkout"),
+    )
+    .join("JSTests/stress/typedarray-resize-includes.js");
+    let script = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read pinned includes test {}: {error}", path.display()));
+    let (native, lib) = native_shell();
+    let expected = run_script(&native, Some(&lib), &script);
+    let actual = run_script(rust_shell(), None, &script);
+    assert_same_output("typedarray-resize-includes.js", &expected, &actual);
 }
 
 #[test]

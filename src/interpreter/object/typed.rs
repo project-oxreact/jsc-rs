@@ -753,6 +753,15 @@ impl ObjectRef {
         }
     }
 
+    /// Whether this is a numeric typed array whose buffer is attached and in
+    /// bounds, so its prototype methods can run without a validation throw.
+    pub(crate) fn typed_array_is_valid(&self) -> bool {
+        matches!(
+            self.typed_slot(),
+            Some(Slot::View(view)) if !view.is_detached() && !view.is_out_of_bounds()
+        )
+    }
+
     /// The live element count of a numeric typed array, or `None` for any other
     /// object. A detached or out-of-bounds view has no enumerable indices.
     pub(super) fn typed_array_length(&self) -> Option<u64> {

@@ -591,6 +591,20 @@ impl Compiler<'_> {
                 let generic = self.out.new_label();
                 let done = self.out.new_label();
                 let value = self.local()?;
+                if matches!(method, StringMethod::Includes) {
+                    // A typed view's host method cannot convert an object
+                    // fromIndex, which may resize or detach the buffer. Use
+                    // the generic loop when the view is valid and the
+                    // argument needs script conversion.
+                    let typed = self.emit_call(
+                        Callee::Host(Host::TypedIncludesNeedsScript),
+                        &inputs[..inputs.len().min(3)],
+                        call,
+                        false,
+                    )?;
+                    self.out
+                        .branch(opcode("op_jtrue"), &[Register(typed)], generic)?;
+                }
                 self.out
                     .branch(opcode("op_jtrue"), &[Register(needs_script)], generic)?;
                 let intrinsic = self.emit_call(Callee::Host(host), &inputs, call, false)?;
