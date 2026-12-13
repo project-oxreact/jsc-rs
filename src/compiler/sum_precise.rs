@@ -25,7 +25,7 @@ impl Compiler<'_> {
         // Validate the argument and choose the accumulator form before
         // opening the iterator, as the native builtin does.
         let sum = self.emit_call(Callee::Host(Host::SumPrecisePrepare), &[items], call, false)?;
-        let iterator = self.open_iterator(items, true)?;
+        let iterator = self.open_sync_iterator(items, true, enumeration::Consumer::SumPrecise)?;
         let done = self.out.new_label();
         let step = self.out.new_label();
         self.out.bind(step)?;

@@ -95,7 +95,7 @@ pub(super) enum Host {
     IteratorCursorMode,
     ArrayFromIteratorError,
     GroupByIteratorError(GroupByKind),
-    FromEntriesIteratorError,
+    NotIterable,
     IteratorKeyHooks,
     ArrayFromLength,
     IteratorError(&'static str),
@@ -2315,8 +2315,8 @@ impl Builtin {
             Host::GroupByIteratorError(kind) => {
                 return Err(runtime.group_by_iterator_error(kind, site));
             }
-            Host::FromEntriesIteratorError => {
-                return Err(runtime.invalid_entries_iterator(first, site));
+            Host::NotIterable => {
+                return Err(runtime.not_iterable(first, site));
             }
             Host::IteratorKeyHooks => Word::from_bool(runtime.iterator_key_hooks(first)?),
             Host::GroupByPrepare(kind) => {

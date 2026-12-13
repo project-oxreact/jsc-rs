@@ -52,6 +52,11 @@ fn check(cases: &[(&str, &str)], live: bool) {
 
 const PROTOCOL: &[(&str, &str)] = &[
     (
+        "for(let v of [{},true,false,42,3n,Symbol(),{[Symbol.iterator]:0}]){
+         try{for(let x of v){}}catch(e){print(e.message)}}",
+        "{} is not iterable\ntrue is not iterable\nfalse is not iterable\nnumber is not iterable\nvalue is not iterable\nvalue is not iterable\n{} is not iterable",
+    ),
+    (
         "let n=0;let it={get next(){print('get next');return function(){print('next',this===it,arguments.length);n++;return {get done(){print('done');return n>2},get value(){print('value');return n}}}},get return(){print('bad')}};
          let src={get [Symbol.iterator](){print('method');src=null;return function(){print('open',this===orig,arguments.length);return it}}};let orig=src;
          for(let x of src){print(x);Object.defineProperty(it,'next',{value:0,configurable:true});continue}",

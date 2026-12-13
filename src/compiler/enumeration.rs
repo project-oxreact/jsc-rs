@@ -21,6 +21,7 @@ pub(super) enum Consumer {
     GroupBy(GroupByKind),
     FromEntries,
     Collection,
+    SumPrecise,
 }
 
 pub(super) struct IteratorRegs {
@@ -107,12 +108,11 @@ impl Compiler<'_> {
         let failure = match consumer {
             Consumer::ArrayFrom(_) => Host::ArrayFromIteratorError,
             Consumer::GroupBy(kind) => Host::GroupByIteratorError(kind),
-            Consumer::FromEntries => Host::FromEntriesIteratorError,
-            Consumer::Collection => Host::IteratorError("Type error"),
+            Consumer::Collection | Consumer::SumPrecise => Host::IteratorError("Type error"),
             Consumer::Ordinary if spread => Host::IteratorError(
                 "Spread syntax requires ...iterable[Symbol.iterator] to be a function",
             ),
-            Consumer::Ordinary => Host::IteratorError("Value is not iterable"),
+            Consumer::Ordinary | Consumer::FromEntries => Host::NotIterable,
         };
         self.emit_call(Callee::Host(failure), &[source], (0, 0), false)?;
         self.out.bind(valid)?;

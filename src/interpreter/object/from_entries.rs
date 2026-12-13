@@ -57,26 +57,7 @@
 
 use super::*;
 
-fn not_iterable_message(items: &R) -> &'static str {
-    match items {
-        R::Scalar(word) if word.is_boolean() => {
-            if word.as_bool() == Some(true) {
-                "true is not iterable"
-            } else {
-                "false is not iterable"
-            }
-        }
-        R::Scalar(word) if word.as_number().is_some() => "number is not iterable",
-        R::BigInt(_) | R::Symbol(_) => "value is not iterable",
-        _ => "{} is not iterable",
-    }
-}
-
 impl Runtime<'_> {
-    pub(crate) fn invalid_entries_iterator(&self, items: &R, site: Site<'_>) -> Error {
-        self.throw_type_error(not_iterable_message(items), site)
-    }
-
     /// Validate the source and make the fresh ordinary result object.
     pub(crate) fn object_from_entries_prepare(
         &self,

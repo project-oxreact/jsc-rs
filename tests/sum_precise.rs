@@ -135,11 +135,11 @@ fn sum_precise_errors_match_the_pinned_messages() {
     );
     assert_eq!(
         text("var r; try{Math.sumPrecise(5)}catch(e){r=e.name+'|'+e.message} r"),
-        "TypeError|Value is not iterable"
+        "TypeError|Type error"
     );
     assert_eq!(
         text("var r; try{Math.sumPrecise({})}catch(e){r=e.name+'|'+e.message} r"),
-        "TypeError|Value is not iterable"
+        "TypeError|Type error"
     );
     // The too-many-items RangeError is not reachable under the instruction
     // budget, so check the bound constant through a small shim instead: the
@@ -286,6 +286,8 @@ fn sum_precise_differential_matches_native() {
         let errs=[];
         function attempt(f){try{f();errs.push('none')}catch(e){errs.push(e.name+'|'+(e.message||''))}}
         attempt(()=>Math.sumPrecise(null));
+        attempt(()=>Math.sumPrecise(5));
+        attempt(()=>Math.sumPrecise({}));
         attempt(()=>Math.sumPrecise([1,'x']));
         print('errs|'+errs.join(';'));
         "#,

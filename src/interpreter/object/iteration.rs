@@ -119,7 +119,26 @@ impl Realm {
     }
 }
 
+fn not_iterable_message(items: &R) -> &'static str {
+    match items {
+        R::Scalar(word) if word.is_boolean() => {
+            if word.as_bool() == Some(true) {
+                "true is not iterable"
+            } else {
+                "false is not iterable"
+            }
+        }
+        R::Scalar(word) if word.as_number().is_some() => "number is not iterable",
+        R::BigInt(_) | R::Symbol(_) => "value is not iterable",
+        _ => "{} is not iterable",
+    }
+}
+
 impl super::Runtime<'_> {
+    pub(crate) fn not_iterable(&self, items: &R, site: super::Site<'_>) -> Error {
+        self.throw_type_error(not_iterable_message(items), site)
+    }
+
     // A missing mode means call the cached next method. A boolean mode
     // steps the real heap cursor directly, wrapping an indexed read in an
     // entry pair only after any suspended getter has returned.
