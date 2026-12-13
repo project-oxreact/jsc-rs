@@ -942,7 +942,7 @@ impl Compiler<'_> {
                     offset: 0,
                     feature: "global intrinsic",
                 })?;
-                if matches!(host, Host::Shell(_)) {
+                if matches!(host, Host::Shell(_) | Host::TransferArrayBuffer) {
                     let args = self.local()?;
                     self.emit("op_create_rest", &[Register(args), Unsigned(0)])?;
                     return Ok((self.call_host_list(host, args)?, 0));

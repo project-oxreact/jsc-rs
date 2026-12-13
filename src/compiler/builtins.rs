@@ -54,6 +54,8 @@ pub(super) enum Host {
     },
     Print,
     CollectGarbage(crate::heap::CollectionScope),
+    /// The shell-only `transferArrayBuffer` test hook.
+    TransferArrayBuffer,
     Shell(super::shell::Intrinsic),
     String,
     StringFromCharCode,
@@ -564,6 +566,7 @@ impl Compiler<'_> {
                 Host::Shell(op)
             }
             "print" if self.shell => Host::Print,
+            "transferArrayBuffer" if self.shell => Host::TransferArrayBuffer,
             "gc" | "fullGC" if self.shell => {
                 Host::CollectGarbage(crate::heap::CollectionScope::Full)
             }
@@ -1567,6 +1570,18 @@ impl Builtin {
             Host::Shell(_) => unreachable!("shell intrinsics handled before coercion"),
             Host::CollectGarbage(scope) => {
                 Word::from_number_purified(runtime.collect_garbage(scope)? as f64)
+            }
+            Host::TransferArrayBuffer => {
+                if self.construct {
+                    return Err(runtime.throw_type_error(
+                        &format!(
+                            "function is not a constructor (evaluating '{}')",
+                            call_text(site)
+                        ),
+                        site,
+                    ));
+                }
+                return runtime.shell_transfer_array_buffer(args, site);
             }
             Host::Print => {
                 print(&date::printable(self.offset, args, zone)?)?;

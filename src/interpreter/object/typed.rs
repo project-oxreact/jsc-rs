@@ -1423,6 +1423,31 @@ impl Runtime<'_> {
         Ok(R::Object(fresh))
     }
 
+    /// The shell-only `transferArrayBuffer(buffer)` hook. It detaches the
+    /// buffer and discards its contents, returning `undefined`. A SharedArrayBuffer,
+    /// a WebAssembly.Memory buffer or an already detached buffer is a no-op.
+    pub(crate) fn shell_transfer_array_buffer(
+        &self,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let Some(first) = args.first() else {
+            return Err(self.throw_error("Error", "Not enough arguments", site));
+        };
+        let R::Object(object) = first else {
+            return Err(self.throw_error("Error", "Expected an array buffer", site));
+        };
+        let Some(Slot::Buffer { buffer, .. }) = object.typed_slot() else {
+            return Err(self.throw_error("Error", "Expected an array buffer", site));
+        };
+        if buffer.is_shared() || buffer.is_memory() || buffer.is_detached() {
+            return Ok(UNDEFINED);
+        }
+        buffer.detach();
+        self.realm().release_buffer(object.0.id);
+        Ok(UNDEFINED)
+    }
+
     /// `new ArrayBuffer(length, { maxByteLength })`.
     pub(crate) fn construct_array_buffer(
         &self,
