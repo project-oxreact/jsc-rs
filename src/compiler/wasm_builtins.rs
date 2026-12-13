@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The calls of the synchronous `WebAssembly` interface that are resolved at
 //! compile time: `WebAssembly.validate(...)`, `new WebAssembly.Module(...)`
-//! `new WebAssembly.Instance(...)` and `new WebAssembly.Memory(...)` when `WebAssembly` is the unshadowed
+//! `new WebAssembly.Instance(...)`, `new WebAssembly.Memory(...)`, `new WebAssembly.Global(...)` and
+//! `WebAssembly.Module.imports/exports/customSections(...)` when `WebAssembly` is the unshadowed
 //! global. Exported functions participate in ordinary member lookup and
 //! register calls, so they can be borrowed, aliased or used as callbacks.
 
@@ -14,6 +15,9 @@ pub(super) enum WasmHost {
     Instance,
     Memory,
     Global,
+    ModuleImports,
+    ModuleExports,
+    ModuleCustomSections,
 }
 
 /// The function of the namespace a call names, if this engine implements it.
@@ -24,6 +28,16 @@ pub(super) fn resolve(key: &str) -> Option<WasmHost> {
         "Instance" => WasmHost::Instance,
         "Memory" => WasmHost::Memory,
         "Global" => WasmHost::Global,
+        _ => return None,
+    })
+}
+
+/// The function of `WebAssembly.Module` a call names, if this engine implements it.
+pub(super) fn resolve_module(key: &str) -> Option<WasmHost> {
+    Some(match key {
+        "imports" => WasmHost::ModuleImports,
+        "exports" => WasmHost::ModuleExports,
+        "customSections" => WasmHost::ModuleCustomSections,
         _ => return None,
     })
 }
@@ -42,5 +56,10 @@ pub(super) fn call(
         WasmHost::Instance => runtime.construct_wasm_instance(args, construct, site),
         WasmHost::Memory => runtime.construct_wasm_memory(args, construct, site),
         WasmHost::Global => runtime.construct_wasm_global(args, construct, site),
+        WasmHost::ModuleImports => runtime.wasm_module_imports(args, construct, site),
+        WasmHost::ModuleExports => runtime.wasm_module_exports(args, construct, site),
+        WasmHost::ModuleCustomSections => {
+            runtime.wasm_module_custom_sections(args, construct, site)
+        }
     }
 }

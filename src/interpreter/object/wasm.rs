@@ -53,8 +53,9 @@
 
 //! The synchronous part of the `WebAssembly` namespace: `validate`,
 //! `new WebAssembly.Module`, `new WebAssembly.Instance`, `new WebAssembly.Memory`,
-//! `new WebAssembly.Global` and the exported functions, memories and globals of
-//! an instance, over [`crate::wasm_exec`].
+//! `new WebAssembly.Global`, `WebAssembly.Module.imports`, `exports` and `customSections`,
+//! and the exported functions, memories and globals of an instance, over
+//! [`crate::wasm_exec`].
 //!
 //! Like a typed array, each of these is an ordinary object cell with its
 //! internal slot in a side table keyed by the cell's handle, pruned when a
@@ -98,6 +99,20 @@
 //!   immutable one given as an object), one object for a mutable global however many
 //!   names export it, and one object per name for an immutable global that was
 //!   defined or copied from a number, as in the engine.
+//! * **`Module.imports`, `exports` and `customSections`** read the module's
+//!   bytes again, with the decoder the executor uses. `imports` and `exports`
+//!   return a new array of new objects, `{ module, name, kind }` and
+//!   `{ name, kind }` in the order of the module, with the kinds `function`,
+//!   `table`, `memory` and `global`; the shell the engine is checked against
+//!   has no type reflection, so there is no `type` member. `customSections`
+//!   returns a new array with one new `ArrayBuffer` holding a copy of the
+//!   payload of every custom section, in any position of the module, whose
+//!   name is the argument's string. The names are UTF-8, so a string with a
+//!   lone surrogate matches none. The checks come in the engine's order: too
+//!   few arguments, an argument that is no `WebAssembly.Module`, then the
+//!   conversion of the name. Each call costs fuel by the size of the module it
+//!   reads and of what it makes, from the same [`FUEL`] as running wasm code,
+//!   and every copied payload reserves its bytes from the buffer budget.
 //!
 //! # Bounds
 //!
@@ -145,11 +160,17 @@
 //!   since `WebAssembly` is not a value). The errors for the other argument
 //!   checks are the engine's.
 //! * Compile options that name `builtins` or `importedStringConstants`.
+//! * `WebAssembly.Module.customSections` with a name whose conversion to a string
+//!   would run the script's own `toString`, `valueOf` or `Symbol.toPrimitive`, or
+//!   that is a plain object or a `Date`, which the engine cannot convert on its
+//!   own. The three functions are called by name only (`WebAssembly.Module.imports(m)`
+//!   or the same with string-literal keys), as nothing here is a function value:
+//!   reading, `call`ing or spreading arguments into them is refused.
 //! * Arguments whose conversion would run script code (an object with a
 //!   `valueOf`).
 //! * Anything of the interface not named above: `compile`, `instantiate` and
 //!   the promises they return, `Table`, `Tag`, `Exception`,
-//!   the error constructors, `Module.exports` and `Module.imports`.
+//!   the error constructors.
 //!
 //! Errors carry the engine's names: `CompileError`, `LinkError` and
 //! `RuntimeError`, with its messages, including the call's source quoted the
@@ -785,6 +806,198 @@ impl Runtime<'_> {
             .new_wasm_cell(Some(slot), Some(roots.object))
             .inspect_err(|_| realm.unreserve(reserved))?;
         Ok(R::Object(cell))
+    }
+
+    /// Takes `units` from the realm's wasm fuel for work that is not wasm code,
+    /// and ends the script like running out of it there does.
+    fn wasm_charge(&self, units: u64, site: Site<'_>) -> Result<(), Error> {
+        let store = &self.realm().wasm;
+        let left = store.fuel();
+        if units > left {
+            store.fuel.set(Some(0));
+            return Err(Error::BudgetExceeded(site.offset));
+        }
+        store.fuel.set(Some(left - units));
+        Ok(())
+    }
+
+    /// The module of `WebAssembly.Module.<what>(module)`'s argument, or the
+    /// engine's `TypeError`. Reading it is charged by size, since each call
+    /// parses it again.
+    fn wasm_reflect(
+        &self,
+        argument: Option<&R>,
+        what: &str,
+        site: Site<'_>,
+    ) -> Result<Rc<ModuleData>, Error> {
+        let found = match argument {
+            Some(R::Object(object)) => match object.wasm_slot() {
+                Some(Slot::Module(found)) => Some(found),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(found) = found else {
+            return Err(self.throw_type_error(
+                &format!("WebAssembly.Module.{what} called with non WebAssembly.Module argument"),
+                site,
+            ));
+        };
+        self.wasm_charge(1024 + found.bytes.len() as u64 / 8, site)?;
+        Ok(found)
+    }
+
+    /// The parse of a module's bytes, which validated when it was made.
+    fn wasm_parsed<'m>(
+        &self,
+        module: &'m ModuleData,
+        site: Site<'_>,
+    ) -> Result<wasm_module::Module<'m>, Error> {
+        wasm_module::parse(&module.bytes).map_err(|_| self.wasm_refuse(site))
+    }
+
+    /// An object whose own properties are the given strings, in order.
+    fn wasm_descriptor(&self, fields: &[(&str, &str)], site: Site<'_>) -> Result<R, Error> {
+        let realm = self.realm();
+        let object = realm.create(None)?;
+        let id = object.object()?.0.id;
+        for (name, text) in fields {
+            self.wasm_charge(4 + text.len() as u64, site)?;
+            let value = realm.store(R::text(text))?;
+            if !matches!(
+                realm
+                    .space
+                    .create_data_property(id, &PropertyKey::from(*name), value),
+                Ok(true)
+            ) {
+                return Err(Error::Heap);
+            }
+        }
+        Ok(object)
+    }
+
+    /// `WebAssembly.Module.imports(module)`.
+    pub(crate) fn wasm_module_imports(
+        &self,
+        args: &[R],
+        construct: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.wasm_not_constructor(construct, site)?;
+        let module = self.wasm_reflect(args.first(), "imports", site)?;
+        let parsed = self.wasm_parsed(&module, site)?;
+        let mut items = Vec::with_capacity(parsed.imports.len());
+        for import in &parsed.imports {
+            let kind = match import.desc {
+                ImportDesc::Func(_) => "function",
+                ImportDesc::Table(_) => "table",
+                ImportDesc::Memory(_) => "memory",
+                ImportDesc::Global(_) => "global",
+            };
+            items.push(self.wasm_descriptor(
+                &[
+                    ("module", import.module),
+                    ("name", import.name),
+                    ("kind", kind),
+                ],
+                site,
+            )?);
+        }
+        self.array(items)
+    }
+
+    /// `WebAssembly.Module.exports(module)`.
+    pub(crate) fn wasm_module_exports(
+        &self,
+        args: &[R],
+        construct: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.wasm_not_constructor(construct, site)?;
+        let module = self.wasm_reflect(args.first(), "exports", site)?;
+        let parsed = self.wasm_parsed(&module, site)?;
+        let mut items = Vec::with_capacity(parsed.exports.len());
+        for export in &parsed.exports {
+            let kind = match export.kind {
+                ExternalKind::Func => "function",
+                ExternalKind::Table => "table",
+                ExternalKind::Memory => "memory",
+                ExternalKind::Global => "global",
+            };
+            items.push(self.wasm_descriptor(&[("name", export.name), ("kind", kind)], site)?);
+        }
+        self.array(items)
+    }
+
+    /// `WebAssembly.Module.customSections(module, name)`: a fresh `ArrayBuffer`
+    /// with a copy of the payload of each custom section of that name.
+    pub(crate) fn wasm_module_custom_sections(
+        &self,
+        args: &[R],
+        construct: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.wasm_not_constructor(construct, site)?;
+        if args.len() < 2 {
+            return Err(self.throw_type_error("Not enough arguments", site));
+        }
+        let module = self.wasm_reflect(args.first(), "customSections", site)?;
+        let parsed = self.wasm_parsed(&module, site)?;
+        // `ToString` of the name, where it needs no script code.
+        let text = match &args[1] {
+            // The tag of a WebAssembly object, as long as the script gave it
+            // no conversion of its own.
+            R::Object(object) if object.wasm_display().is_some() => {
+                let given = object.own_keys()?.iter().any(|key| {
+                    key.as_string().is_some_and(|name| {
+                        name == units("valueOf").as_slice() || name == units("toString").as_slice()
+                    })
+                });
+                if given || object.has_to_primitive()? {
+                    return Err(self.wasm_refuse(site));
+                }
+                R::text(&object.wasm_display().unwrap_or_default())
+            }
+            other => other
+                .intrinsic_string()?
+                .ok_or_else(|| self.wasm_refuse(site))?,
+        };
+        let units = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+        // The names are UTF-8: a name with a lone surrogate is none of them.
+        let wanted = String::from_utf16(&units).ok();
+        let realm = self.realm();
+        let mut items = Vec::new();
+        for section in &parsed.custom_sections {
+            if wanted.as_deref() != Some(section.name) {
+                continue;
+            }
+            let payload = &module.bytes[section.payload.clone()];
+            self.wasm_charge(16 + payload.len() as u64, site)?;
+            if !realm.reserve(payload.len())? {
+                return Err(self.wasm_refuse(site));
+            }
+            let reserved = payload.len();
+            let buffer = ArrayBuffer::new(reserved);
+            let bytes = buffers::TypedArray::new(&buffer, ElementType::Uint8, 0, Some(reserved))
+                .map_err(|_| {
+                    realm.unreserve(reserved);
+                    self.wasm_refuse(site)
+                })?;
+            bytes.write_raw_bytes(0, payload).map_err(|_| {
+                realm.unreserve(reserved);
+                self.wasm_refuse(site)
+            })?;
+            items.push(R::Object(realm.new_buffer_object(buffer, reserved)?));
+        }
+        self.array(items)
+    }
+
+    /// The calls of `WebAssembly.Module`'s functions are not constructors.
+    fn wasm_not_constructor(&self, construct: bool, site: Site<'_>) -> Result<(), Error> {
+        if construct {
+            return Err(self.wasm_error("TypeError", "function is not a constructor", site));
+        }
+        Ok(())
     }
 
     /// `toNonWrappingUint32`: a page count or a delta.

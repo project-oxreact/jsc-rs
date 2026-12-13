@@ -1,0 +1,124 @@
+imports => [{"module":"env","name":"f","kind":"function"},{"module":"env","name":"g","kind":"global"},{"module":"envé","name":"m","kind":"memory"},{"module":"x","name":"t","kind":"table"},{"module":"x","name":"mm","kind":"global"}]
+exports => [{"name":"run","kind":"function"},{"name":"mem","kind":"memory"},{"name":"tab","kind":"table"},{"name":"glob","kind":"global"}]
+cs a => [[1,2,3],[9]]
+cs b => [0]
+cs none => []
+cs copy => [1,2,3]
+cs distinct => false
+cs 1arg !! TypeError: Not enough arguments
+cs 0arg !! TypeError: Not enough arguments
+cs undef name => []
+cs num name => []
+cs sym !! TypeError: Cannot convert a symbol to a string
+cs bad mod !! TypeError: WebAssembly.Module.customSections called with non WebAssembly.Module argument
+cs bad mod2 !! TypeError: WebAssembly.Module.customSections called with non WebAssembly.Module argument
+im none !! TypeError: WebAssembly.Module.imports called with non WebAssembly.Module argument
+im obj !! TypeError: WebAssembly.Module.imports called with non WebAssembly.Module argument
+im inst !! TypeError: WebAssembly.Module.imports called with non WebAssembly.Module argument
+im bytes !! TypeError: WebAssembly.Module.imports called with non WebAssembly.Module argument
+ex none !! TypeError: WebAssembly.Module.exports called with non WebAssembly.Module argument
+ex obj !! TypeError: WebAssembly.Module.exports called with non WebAssembly.Module argument
+ex mem !! TypeError: WebAssembly.Module.exports called with non WebAssembly.Module argument
+empty => [[],[],[]]
+new !! TypeError: function is not a constructor (evaluating 'new WebAssembly.Module.imports(M)')
+extra args => 5
+keys => ["module","name","kind"]
+keys ex => ["name","kind"]
+isArray => true
+proto => true
+props => {"value":"function","writable":true,"enumerable":true,"configurable":true}
+frozen => false
+e utf16 => [[1]]
+e latin1 view => []
+euro => [[2]]
+euro latin1 view => []
+emoji => [[3]]
+emoji lone => []
+emoji latin => []
+empty => [[4]]
+nul => [[5]]
+nul2 => [[7]]
+case => "7|6"
+name => [[]]
+smu => [[0]]
+bh => [[1,2]]
+bad mod then name => ["TypeError"]
+one arg obj => ["Not enough arguments"]
+null => []
+arr => [[7]]
+bigint => []
+imports invalid utf8 !! CompileError: WebAssembly.Module doesn't parse at byte 10: Custom section of size 5 would overflow Module's size (evaluating 'new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,0,5,2,0xc3,0x28,1]))')
+imports 2 invalid !! CompileError: WebAssembly.Module doesn't parse at byte 11: nameLen get 1th custom section's name of length 1 (evaluating 'new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,0,4,1,0xff,1,2]))')
+export names => [{"name":"é€😀","kind":"function"},{"name":"","kind":"function"},{"name":"b","kind":"function"}]
+import names => [{"module":"","name":"","kind":"function"},{"module":"é","name":"😀","kind":"function"},{"module":"a","name":"a","kind":"function"},{"module":"a","name":"a","kind":"function"}]
+rich imports => [{"module":"a","name":"tf","kind":"table"},{"module":"a","name":"te","kind":"table"},{"module":"a","name":"gr","kind":"global"},{"module":"a","name":"ge","kind":"global"},{"module":"a","name":"mm","kind":"memory"},{"module":"a","name":"fn","kind":"function"}]
+rich exports => [{"name":"f1","kind":"function"},{"name":"f2","kind":"function"},{"name":"t","kind":"table"},{"name":"mem","kind":"memory"},{"name":"g0","kind":"global"},{"name":"g2","kind":"global"},{"name":"g3","kind":"global"},{"name":"imp","kind":"function"},{"name":"tfi","kind":"table"}]
+rich cs => [1,0]
+rich cs name => [3]
+order => [[1],[3],[4,5]]
+no new on instance => 1
+computed key => 6
+computed module => 6
+computed both => 9
+optional call => 6
+paren => 6
+shadow => "mine"
+shadow param => "p"
+inst arg !! TypeError: WebAssembly.Module.exports called with non WebAssembly.Module argument
+two modules same => false
+mutate result => ["f1",9]
+descr write => ["name","extra"]
+JSON => "[]"
+sorted keys => ["module","name","kind"]
+cs buffer props => [1,false,1,false,"[object ArrayBuffer]"]
+cs buffer view => [2,[4,5]]
+cs resize !! TypeError: ArrayBuffer is not resizable
+fn name arg => []
+mem name arg => []
+global name arg => []
+module name arg => []
+arr name => 0
+true name => 0
+big name => 0
+4 args => 3
+call w/o new => 1
+new cs !! TypeError: function is not a constructor (evaluating 'new WebAssembly.Module.customSections(Z,'end')')
+new ex !! TypeError: function is not a constructor (evaluating 'new WebAssembly.Module.exports(Z)')
+empty bytes module => 0
+cust overlong !! CompileError: WebAssembly.Module doesn't parse at byte 11: nameLen get 1th custom section's name of length 2 (evaluating 'new WebAssembly.Module(cust(BAD[k]))')
+imp overlong !! CompileError: WebAssembly.Module doesn't parse at byte 18: can't get 0th Import's module name of length 2 (evaluating 'new WebAssembly.Module(impm(BAD[k]))')
+exp overlong !! CompileError: WebAssembly.Module doesn't parse at byte 22: can't get 0th Export's field name of length 2 (evaluating 'new WebAssembly.Module(expm(BAD[k]))')
+cust surr !! CompileError: WebAssembly.Module doesn't parse at byte 11: nameLen get 1th custom section's name of length 3 (evaluating 'new WebAssembly.Module(cust(BAD[k]))')
+imp surr !! CompileError: WebAssembly.Module doesn't parse at byte 18: can't get 0th Import's module name of length 3 (evaluating 'new WebAssembly.Module(impm(BAD[k]))')
+exp surr !! CompileError: WebAssembly.Module doesn't parse at byte 22: can't get 0th Export's field name of length 3 (evaluating 'new WebAssembly.Module(expm(BAD[k]))')
+cust big !! CompileError: WebAssembly.Module doesn't parse at byte 11: nameLen get 1th custom section's name of length 4 (evaluating 'new WebAssembly.Module(cust(BAD[k]))')
+imp big !! CompileError: WebAssembly.Module doesn't parse at byte 18: can't get 0th Import's module name of length 4 (evaluating 'new WebAssembly.Module(impm(BAD[k]))')
+exp big !! CompileError: WebAssembly.Module doesn't parse at byte 22: can't get 0th Export's field name of length 4 (evaluating 'new WebAssembly.Module(expm(BAD[k]))')
+cust trunc !! CompileError: WebAssembly.Module doesn't parse at byte 11: nameLen get 1th custom section's name of length 2 (evaluating 'new WebAssembly.Module(cust(BAD[k]))')
+imp trunc !! CompileError: WebAssembly.Module doesn't parse at byte 18: can't get 0th Import's module name of length 2 (evaluating 'new WebAssembly.Module(impm(BAD[k]))')
+exp trunc !! CompileError: WebAssembly.Module doesn't parse at byte 22: can't get 0th Export's field name of length 2 (evaluating 'new WebAssembly.Module(expm(BAD[k]))')
+cust cont !! CompileError: WebAssembly.Module doesn't parse at byte 11: nameLen get 1th custom section's name of length 1 (evaluating 'new WebAssembly.Module(cust(BAD[k]))')
+imp cont !! CompileError: WebAssembly.Module doesn't parse at byte 18: can't get 0th Import's module name of length 1 (evaluating 'new WebAssembly.Module(impm(BAD[k]))')
+exp cont !! CompileError: WebAssembly.Module doesn't parse at byte 22: can't get 0th Export's field name of length 1 (evaluating 'new WebAssembly.Module(expm(BAD[k]))')
+cust ff !! CompileError: WebAssembly.Module doesn't parse at byte 11: nameLen get 1th custom section's name of length 1 (evaluating 'new WebAssembly.Module(cust(BAD[k]))')
+imp ff !! CompileError: WebAssembly.Module doesn't parse at byte 18: can't get 0th Import's module name of length 1 (evaluating 'new WebAssembly.Module(impm(BAD[k]))')
+exp ff !! CompileError: WebAssembly.Module doesn't parse at byte 22: can't get 0th Export's field name of length 1 (evaluating 'new WebAssembly.Module(expm(BAD[k]))')
+cust ok2 => "1/0/0"
+imp ok2 => [{"module":"©","name":"f","kind":"function"}]
+exp ok2 => [{"name":"©","kind":"function"}]
+cust ok4 => "0/1/0"
+imp ok4 => [{"module":"😀","name":"f","kind":"function"}]
+exp ok4 => [{"name":"😀","kind":"function"}]
+cust maxcp => "0/0/0"
+imp maxcp => [{"module":"􏿿","name":"f","kind":"function"}]
+exp maxcp => [{"name":"􏿿","kind":"function"}]
+cust nonchar => "0/0/0"
+imp nonchar => [{"module":"￾","name":"f","kind":"function"}]
+exp nonchar => [{"name":"￾","kind":"function"}]
+cust bom => "0/0/0"
+imp bom => [{"module":"﻿","name":"f","kind":"function"}]
+exp bom => [{"name":"﻿","kind":"function"}]
+cust latin !! CompileError: WebAssembly.Module doesn't parse at byte 11: nameLen get 1th custom section's name of length 1 (evaluating 'new WebAssembly.Module(cust(BAD[k]))')
+imp latin !! CompileError: WebAssembly.Module doesn't parse at byte 18: can't get 0th Import's module name of length 1 (evaluating 'new WebAssembly.Module(impm(BAD[k]))')
+exp latin !! CompileError: WebAssembly.Module doesn't parse at byte 22: can't get 0th Export's field name of length 1 (evaluating 'new WebAssembly.Module(expm(BAD[k]))')
+replacement char => [1,0,0,1,1]

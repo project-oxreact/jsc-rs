@@ -260,7 +260,7 @@ const REFUSED: &[&str] = &[
     "print(typeof WebAssembly.Memory)",
     "print(typeof WebAssembly.compile)",
     "WebAssembly.instantiate(EMPTY).then(function () { print(1) })",
-    "print(WebAssembly.Module.exports(new WebAssembly.Module(MATH)).length)",
+    "print(typeof WebAssembly.Module.exports)",
     "print(Object.keys(WebAssembly))",
     "var i = inst(MEMEXPORT); print(typeof i.exports.mem.grow)",
     "print(inst(MATH).exports.add instanceof Function)",
