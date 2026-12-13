@@ -139,7 +139,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "get-private-name-with-different-symbol.js",
-        Fails("Unsupported class field"),
+        Fails("Unsupported private class field"),
     ),
     (
         "private-method-invalidate-compiled-with-constant-symbol.js",
@@ -147,15 +147,15 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "put-private-name-invalidate-compiled-with-constant-symbol.js",
-        Fails("Unsupported class field"),
+        Fails("Unsupported private class field"),
     ),
     (
         "put-private-name-polymorphic-with-constant-symbol.js",
-        Fails("Unsupported class field"),
+        Fails("Unsupported private class field"),
     ),
     (
         "put-private-name-with-constant-symbol.js",
-        Fails("Unsupported class field"),
+        Fails("Unsupported private class field"),
     ),
     // Further well-known symbol scripts, with the same reasons.
     (
@@ -199,7 +199,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "get-private-name-with-constant-symbol.js",
-        Fails("Unsupported class field"),
+        Fails("Unsupported private class field"),
     ),
     ("proxy-get-symbol.js", Fails("Unsupported constructor")),
     (

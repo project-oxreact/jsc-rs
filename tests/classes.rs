@@ -266,6 +266,141 @@ fn derived_classes() {
     }
 }
 
+const FIELDS: &[(&str, &str)] = &[
+    (
+        "class C { x; y=3; static z; static n=7; list=[]; static shared={} }
+         let a=new C,b=new C; a.list.push(1);
+         print(a.x,a.y,b.list.length,C.z,C.n,Object.keys(a).join(),Object.keys(C).join());
+         print('x' in a,'x' in C.prototype,'z' in a,Object.hasOwn(C,'z'));
+         function show(o,k){let d=Object.getOwnPropertyDescriptor(o,k);
+            print(d.value,d.writable,d.enumerable,d.configurable)}
+         show(a,'x');show(C,'n');print(delete a.y,delete C.z)",
+        "undefined 3 0 undefined 7 x,y,list z,n,shared\ntrue false false true\nundefined true true true\n7 true true true\ntrue true",
+    ),
+    (
+        "let log='';function t(x){log+=x;return x}
+         class A { [t('a')]=t('f');static [t('b')]=t('s');[t('m')](){}static [t('c')]=t('u');
+           constructor(x=t('p')){t('A')} who=new.target }
+         class B extends A {y=t('g');constructor(v=t('d')){t('1');super();t('B')}}
+         print(log);let b=new B;print(log,b.who,B.b);new B;print(log)",
+        "abmcsu\nabmcsud1fpAgB undefined s\nabmcsud1fpAgBd1fpAgB",
+    ),
+    (
+        "let key='early',i=0,s=Symbol('id');
+         class K { [key]=++i; [s]=this.early; static [s]=()=>this; [1+1]='two';
+           ['constructor']=4; __proto__=9; static ['__proto__']=10 }
+         key='late';let a=new K,b=new K;
+         print(a.early,b.early,b.late,a[s],K[s]()===K,K[s].name,a[2],a.constructor);
+         print(a.__proto__,K.__proto__,Object.getPrototypeOf(a)===K.prototype,a instanceof K)",
+        "1 2 undefined 1 true [id] two 4\n9 10 true true",
+    ),
+    (
+        "class A { x=1; y=this.x+2; static v=4; static f(){return this.v+2}
+           read(){return this.x+this.y} }
+         class B extends A { x=super.read(); fromBase=super.read(); fn=()=>super.read();
+           static v=super.v+3; static fromBase=super.f();static fn=()=>super.f() }
+         class C extends B { z=this.fromBase }
+         let c=new C,f=c.fn,g=C.fn;
+         print(c.x,c.fromBase,c.z,f.call({}),C.v,C.fromBase,g.call({}),Object.hasOwn(C,'v'))",
+        "4 7 7 7 7 9 9 false",
+    ),
+    (
+        "function make(k,v){
+           class C { [arguments[0]]=v; [this.key]=()=>this; value=()=>v; owner=C;
+             static self=this; static read=()=>this; target=()=>new.target;
+             constructor(v){this.arg=v} }
+           let saved=C;C=0;return saved
+         }
+         let C=make.call({key:'me'},'x',4), a=new C(9), b=new C(1), f=a.me;
+         print(a.x,a.arg,a.value(),f.call(b)===a,a.owner===C,C.self===C,C.read.call(b)===C,a.target());
+         print(a.me!==b.me,a.me.name,a.value.name,C.read.name)",
+        "4 9 4 true true true true undefined\ntrue me value read",
+    ),
+    (
+        "class C { static early = new C; x=this.calc(); static mid=this.later;
+            calc(){return 4} static later=C.early.x+1; static getValue=()=>this.later }
+         print(C.early instanceof C,C.early.x,C.mid,C.later,C.getValue());
+         class D extends C { static other=new this; z=7 }
+         print(D.early===C.early,D.other instanceof D,D.other.z,D.getValue===C.getValue)",
+        "true 4 undefined 5 5\ntrue true 7 true",
+    ),
+    (
+        "let log='';function mark(x){log+=x;return x}
+         class A { a=mark('a');constructor(){mark('b');return {x:5}} }
+         class B extends A { y=mark('y'); z=this.x+1;
+            constructor(skip){if(skip)return {};let init=()=>super();let obj=init();print(obj===this,obj.z);mark('c')} }
+         let b=new B(false);new B(true);print(log,b.a,b.y,b.z,b instanceof B);
+         class D extends A { field=this.x+2 } print(new D().field,log)",
+        "true 6\nabyc undefined y 6 false\n7 abycab",
+    ),
+    (
+        "let count=0;class A{constructor(){count++}}
+         class B extends A{n=++count;constructor(x=super()){print(x===this,x.n);try{super()}catch(e){print(e.name)}}}
+         let b=new B;print(count,b.n)",
+        "true 2\nReferenceError\n3 2",
+    ),
+    (
+        "let log='';function fail(){log+='x';throw 7}
+         class A{} class B extends A{a=1; b=fail();c=2;constructor(){
+            try{super()}catch(e){print(e,this.a,'b' in this,'c' in this)}
+            try{super()}catch(e){print(e.name)}
+         }}
+         let b=new B;print(log,b.a);
+         try{class C {static a=fail();static b=fail()}}catch(e){print(e,log)}
+         try{class D {static x=fail();[fail()]=1}}catch(e){print(e,log)}",
+        "7 1 false false\nReferenceError\nx 1\n7 xx\n7 xxx",
+    ),
+    (
+        "let log='';try{class X{static ['prototype']=(log+='i');[(log+='k')]=1}}catch(e){print(e.name,e.message,log.length)}
+         try{class Y{[Y]=1}}catch(e){print(e.name)}
+         try{class Z{static [Z]=1}}catch(e){print(e.name)}
+         class P{constructor(){return Object.freeze({x:7})}}
+         class Q extends P{x=3}class R extends P{y=5}
+         for(let f of [Q,R])try{new f}catch(e){print(e.name,e.message)}",
+        "TypeError Cannot declare a static field named 'prototype' 0\nReferenceError\nReferenceError\nTypeError Attempting to change configurable attribute of unconfigurable property.\nTypeError Attempting to define property on object that is not extensible.",
+    ),
+    (
+        "class Base{} Object.defineProperty(Base.prototype,'x',{value:3});
+         class Sub extends Base {x=4;static name='field'; static length=8; static f(){return 1} static f=9}
+         let s=new Sub, d=Object.getOwnPropertyDescriptor(s,'x');
+         print(s.x,Base.prototype.x,d.writable,d.enumerable,d.configurable);
+         print(Sub.name,Sub.length,Sub.f,Object.keys(Sub).join())",
+        "4 3 true true true\nfield 8 9 length,name,f",
+    ),
+    (
+        "class Base {static caller=4;static ['arguments']=6; a=1; x=3}
+         class Sub extends Base {a; ['x']=this.x+1; x=this.x+1; static caller=super.caller+1}
+         let sub=new Sub;
+         print(Sub.caller,Sub.arguments,Base.caller,sub.a,sub.x,Object.keys(sub).join())",
+        "5 6 4 undefined 5 a,x",
+    ),
+    (
+        "let cs=[];for(let i=0;i<3;i++){class C {x=i; [i]=i+1; static [i]=this} cs.push(C)}
+         let a=new cs[0],b=new cs[2];print(a.x,a[0],a[2],b.x,b[2],cs[0][0]===cs[0],cs[2][2]===cs[2])",
+        "0 1 undefined 2 3 true true",
+    ),
+    (
+        "class C {f=function(x){return this.v+arguments[0]}; g=function named(){return this};
+           static ['h']=function(a,b=3){return this}; static target=new.target; v=2 }
+         let c=new C,g=c.g;
+         print(c.f(5),c.f.name,c.f.length,c.g.name,g()===undefined,C.h()===C,C.h.name,C.h.length,C.target)",
+        "7 f 1 named true true h 1 undefined",
+    ),
+    (
+        "function build(k){class A{n=2;read(){return this.n}static n=5;static read(){return this.n}}
+           class B extends A{[k]=()=>super.read();static r=()=>super.read()}return B}
+         let B=build('read'),x=new B;print(x.read(),B.r());x.n=6;B.n=8;print(x.read(),B.r())",
+        "2 5\n6 8",
+    ),
+];
+
+#[test]
+fn public_fields() {
+    for &(source, expected) in FIELDS {
+        assert_eq!(output(source), expected, "{source}");
+    }
+}
+
 fn script(source: &str) -> compiler::Script {
     compile(&source.encode_utf16().collect::<Vec<_>>())
         .unwrap_or_else(|e| panic!("{source}\n{e:?}"))
@@ -306,6 +441,14 @@ fn declarations_emit_definitions_and_preserve_completion() {
 
 #[test]
 fn unsupported_class_features() {
+    let object_key = script("let k={toString(){return 'field'}}; class C { [k]=1 }");
+    assert!(matches!(
+        object_key.execute_value(1_000),
+        Err(Error::Unsupported {
+            opcode: "op_to_property_key",
+            ..
+        })
+    ));
     for (source, expected) in [
         (
             "class C extends Array {}",
@@ -324,9 +467,8 @@ fn unsupported_class_features() {
             "class heritage from a native constructor",
         ),
         ("let C=class {}", "class expression"),
-        ("class C { x=1 }", "class field"),
-        ("class C { static x }", "class field"),
-        ("class C { #x }", "class field"),
+        ("class C { #x }", "private class field"),
+        ("class C { static #x=1 }", "private class field"),
         ("class C { #f(){} }", "private class method"),
         ("class C { static {} }", "class static block"),
         ("class C { get x(){} }", "class accessor"),
@@ -348,6 +490,9 @@ fn unsupported_class_features() {
         "class C{} let C",
         "class C{*g(){}}",
         "class C{async f(){}}",
+        "class C{static prototype=1}",
+        "class C{constructor=1}",
+        "class C{x=()=>arguments}",
         "class C{constructor(){super()}}",
         "class C extends A{m(){super()}}",
     ] {
@@ -379,11 +524,12 @@ fn native_classes() {
         let expected = String::from_utf8(reference.stdout).unwrap();
         assert_eq!(output(source), expected.trim_end_matches('\n'), "{source}");
     };
-    for &(source, _) in CASES.iter().chain(DERIVED) {
+    for &(source, _) in CASES.iter().chain(DERIVED).chain(FIELDS) {
         compare(source);
     }
     let root = PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"));
     for file in [
+        "array-literal-lexing-for-class-public-fields.js",
         "class-syntax-block-scoping.js",
         "super-dot-call-and-apply.js",
     ] {

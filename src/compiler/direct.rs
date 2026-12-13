@@ -114,6 +114,7 @@ impl Compiler<'_> {
         );
         child.level = self.level + 1;
         child.strict = function.strict;
+        child.instance_fields = self.instance_fields;
         child.emit("op_enter", &[])?;
         if let Some(name) = private_name {
             let callee = child.snapshot(interpreter::CALLEE as i32)?;

@@ -52,13 +52,14 @@ use crate::numeric::{to_int32, to_uint32};
 use crate::values::ValueBits as Word;
 
 // runtime/DefinePropertyAttributes.h (notice in property.rs). Each flag
-// uses two bits: false = 0, true = 1, absent = 2. Class definitions omit
-// enumerable, which defaults to false on these new properties.
+// uses two bits: false = 0, true = 1, absent = 2. Public fields specify
+// enumerable explicitly, including when redefining an existing property.
 const HAS_VALUE: u32 = 1 << 6;
 const NO_ENUMERABLE: u32 = 2 << 2;
 pub(crate) const PROTOTYPE_ATTRIBUTES: u32 = HAS_VALUE | NO_ENUMERABLE | 2;
 pub(crate) const FUNCTION_INFO_ATTRIBUTES: u32 = HAS_VALUE | NO_ENUMERABLE | 1;
 pub(crate) const METHOD_ATTRIBUTES: u32 = FUNCTION_INFO_ATTRIBUTES | (1 << 4);
+pub(crate) const FIELD_ATTRIBUTES: u32 = HAS_VALUE | (1 << 4) | (1 << 2) | 1;
 
 pub(crate) const UNINITIALIZED_THIS: &str = "'super()' must be called in derived constructor before accessing |this| or returning non-object.";
 
@@ -757,20 +758,7 @@ where
                             .ok_or_else(|| unsupported.clone())?;
                         (read(1)?, read(2)?, attributes)
                     };
-                    let (writable, configurable) = match attributes {
-                        PROTOTYPE_ATTRIBUTES => (false, None),
-                        FUNCTION_INFO_ATTRIBUTES => (false, Some(true)),
-                        METHOD_ATTRIBUTES => (true, Some(true)),
-                        _ => return Err(unsupported),
-                    };
-                    realm.define_data(
-                        &read(0)?,
-                        key,
-                        value,
-                        writable,
-                        configurable,
-                        inst.offset(),
-                    )?;
+                    realm.define_data(&read(0)?, key, value, attributes, inst.offset())?;
                 }
                 "new_object" => self.write(reg(0)?, realm.create(None)?)?,
                 "new_array_with_size" => {

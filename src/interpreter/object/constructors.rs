@@ -153,13 +153,31 @@ impl Realm {
         base: &R,
         key: R,
         value: R,
-        writable: bool,
-        configurable: Option<bool>,
+        attributes: u32,
         offset: usize,
     ) -> Result<(), Error> {
+        use crate::interpreter::{
+            FIELD_ATTRIBUTES, FUNCTION_INFO_ATTRIBUTES, METHOD_ATTRIBUTES, PROTOTYPE_ATTRIBUTES,
+        };
+        let (writable, enumerable, configurable) = match attributes {
+            PROTOTYPE_ATTRIBUTES => (false, None, None),
+            FUNCTION_INFO_ATTRIBUTES => (false, None, Some(true)),
+            METHOD_ATTRIBUTES => (true, None, Some(true)),
+            FIELD_ATTRIBUTES => (true, Some(true), Some(true)),
+            _ => {
+                return Err(Error::Unsupported {
+                    offset,
+                    opcode: "op_define_data_property",
+                });
+            }
+        };
         let owner = base.object()?.identity();
-        let descriptor =
-            Descriptor::data(Some(self.store(value)?), Some(writable), None, configurable);
+        let descriptor = Descriptor::data(
+            Some(self.store(value)?),
+            Some(writable),
+            enumerable,
+            configurable,
+        );
         self.space
             .define_own_property(owner, &key.key()?, &descriptor)
             .map_err(|error| {

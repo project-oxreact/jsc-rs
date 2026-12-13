@@ -343,7 +343,9 @@ impl Compiler<'_> {
     // the bindings to preserve before those registers are reused. Capture
     // information is complete only after compiling the entire scope.
     pub(super) fn fresh_environment(&mut self) -> Result<()> {
-        if self.argument_references.is_empty() {
+        // A class with just fields still creates closures, even when the
+        // parser's function arena is empty. block_names includes class names.
+        if self.argument_references.is_empty() && self.block_names.is_empty() {
             return Ok(());
         }
         let index = self.environments.len();

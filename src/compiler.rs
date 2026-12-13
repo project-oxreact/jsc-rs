@@ -31,9 +31,10 @@
 //! Arrows and concise methods remain callable even without that capability.
 //! Class declarations use strict constructors and public methods. Derived
 //! constructors forward new.target and initialize this on a successful super
-//! call. Super property reads and calls use the method's home object. Native
-//! subclassing, super writes, fields, private elements, accessors, static
-//! blocks and class expressions are unsupported.
+//! call. Public field keys are evaluated during class definition. Strict
+//! initializers run once for the class or once per instance. Super reads
+//! and calls use the defining home object. Native subclassing, super writes,
+//! private elements, accessors, static blocks and class expressions are unsupported.
 //! Only ordinary instanceof is supported, without custom Symbol.hasInstance.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!
@@ -241,6 +242,8 @@ struct Compiler<'a> {
     handlers: Vec<interpreter::Handler>,
     completion: i32,
     derived_this: Option<i32>,
+    // Also inherited by arrows that may invoke super() for this constructor.
+    instance_fields: Option<usize>,
     // Source spans for exceptions from calls, constructors, in and instanceof.
     expression_spans: HashMap<usize, (usize, usize)>,
     spread_sites: Vec<usize>,
@@ -347,6 +350,7 @@ impl<'a> Compiler<'a> {
             handlers: vec![],
             completion: -1,
             derived_this: None,
+            instance_fields: None,
             expression_spans: HashMap::new(),
             spread_sites: Vec::new(),
         }

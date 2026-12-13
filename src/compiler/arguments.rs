@@ -25,6 +25,7 @@ pub(super) fn references(p: &Program) -> Vec<References> {
     let mut needed = vec![References::default(); p.functions.len()];
     enum Event {
         Enter(parser::FunctionId),
+        Field(usize),
         Arguments,
         Receiver,
         NewTarget,
@@ -83,6 +84,16 @@ pub(super) fn references(p: &Program) -> Vec<References> {
                             };
                             (*function, FunctionKind::ClassMethod, start)
                         }
+                        ClassElementKind::Field {
+                            initializer: Some(id),
+                            ..
+                        } => {
+                            // A field initializer has its own this, super and
+                            // new.target. Its computed key stays in the outer scope.
+                            let span = p.expr(*id).span;
+                            events.push((span.start.offset, Event::Field(span.end.offset)));
+                            continue;
+                        }
                         _ => continue,
                     };
                     needed[id.0].derived = class.extends.is_some()
@@ -95,17 +106,16 @@ pub(super) fn references(p: &Program) -> Vec<References> {
             _ => {}
         }
     }
-    events.sort_unstable_by_key(|(pos, _)| *pos);
+    // An initializer can start at the exact offset of a reference or function.
+    events.sort_unstable_by_key(|(pos, event)| (*pos, !matches!(event, Event::Field(_))));
     let mut enclosing = Vec::new();
     for (pos, event) in events {
-        while enclosing
-            .last()
-            .is_some_and(|&id| p.function(id).span.end.offset <= pos)
-        {
+        while enclosing.last().is_some_and(|&(end, _)| end <= pos) {
             enclosing.pop();
         }
-        match (event, enclosing.last()) {
-            (Event::Enter(id), _) => enclosing.push(id),
+        match (event, enclosing.last().and_then(|&(_, id)| id)) {
+            (Event::Enter(id), _) => enclosing.push((p.function(id).span.end.offset, Some(id))),
+            (Event::Field(end), _) => enclosing.push((end, None)),
             (Event::Super, Some(id)) => {
                 needed[id.0].uses_super = true;
                 needed[id.0].receiver = true;
@@ -191,6 +201,11 @@ impl Compiler<'_> {
         // including supplied undefined values, before any initializer runs.
         let mut mapped = None;
         let refs = &self.argument_references[id.0];
+        // Base fields precede even the first parameter default. A derived
+        // constructor initializes fields only after binding its super result.
+        if matches!(refs.kind, FunctionKind::ClassConstructor(_)) && !refs.derived {
+            self.initialize_instance_fields(FIRST_ARGUMENT as i32 - 1)?;
+        }
         if refs.uses_super {
             if !matches!(
                 refs.kind,

@@ -4,7 +4,12 @@
 //! reassigned after the declaration.
 
 use super::*;
-use parser::{Class, ClassElementKind, ClassKey, FunctionId, MethodKind};
+use parser::{Class, ClassElementKind, ClassKey, FunctionId, MethodKind, ObjectKey};
+
+struct Field<'a> {
+    key: &'a ObjectKey,
+    initializer: Option<ExprId>,
+}
 
 impl Compiler<'_> {
     pub(super) fn class_declaration(
@@ -46,6 +51,22 @@ impl Compiler<'_> {
             "class.prototype".into(),
             Entry::local(self.level, prototype, false),
         );
+        // Reserve the initializer before compiling super calls. Its body
+        // needs the complete list of computed keys, available only later.
+        let instance_fields = class
+            .elements
+            .iter()
+            .any(|e| {
+                !e.is_static
+                    && matches!(
+                        e.kind,
+                        ClassElementKind::Field {
+                            key: ClassKey::Public(_),
+                            ..
+                        }
+                    )
+            })
+            .then(|| self.reserve_function());
         let constructor = class
             .elements
             .iter()
@@ -53,10 +74,13 @@ impl Compiler<'_> {
                 ClassElementKind::Constructor(id) => Some(id),
                 _ => None,
             });
+        let enclosing_fields = self.instance_fields;
+        self.instance_fields = instance_fields;
         let index = match constructor {
             Some(id) => self.direct_function(p, id, None, depth)?,
             None => self.default_constructor(name, heritage.is_some())?,
         };
+        self.instance_fields = enclosing_fields;
         let class_name = self.constant(RuntimeValue::text(name))?;
         let function = self.class_function(p, constructor, index, class_name)?;
         self.scopes.last_mut().unwrap().insert(
@@ -79,6 +103,8 @@ impl Compiler<'_> {
 
         // Compute keys in source order with both class bindings still in
         // their TDZ. A computed "constructor" is an ordinary method.
+        let mut instance = Vec::new();
+        let mut statics = Vec::new();
         for element in &class.elements {
             let unsupported = |feature| Error::Unsupported {
                 offset: element.span.start.offset,
@@ -96,7 +122,32 @@ impl Compiler<'_> {
                     ..
                 } => return Err(unsupported("private class method")),
                 ClassElementKind::Method { .. } => return Err(unsupported("class accessor")),
-                ClassElementKind::Field { .. } => return Err(unsupported("class field")),
+                ClassElementKind::Field {
+                    key: ClassKey::Public(key),
+                    initializer,
+                } => {
+                    if let ObjectKey::Computed(id) = key {
+                        let reg = self.literal_key(p, key, depth)?;
+                        if element.is_static {
+                            self.check_static_field_key(reg)?;
+                        }
+                        self.scopes
+                            .last_mut()
+                            .unwrap()
+                            .insert(field_key_name(*id), Entry::local(self.level, reg, false));
+                    }
+                    let fields = if element.is_static {
+                        &mut statics
+                    } else {
+                        &mut instance
+                    };
+                    fields.push(Field {
+                        key,
+                        initializer: *initializer,
+                    });
+                    continue;
+                }
+                ClassElementKind::Field { .. } => return Err(unsupported("private class field")),
                 ClassElementKind::StaticBlock(_) => return Err(unsupported("class static block")),
             };
             let key = self.literal_key(p, key, depth)?;
@@ -110,6 +161,22 @@ impl Compiler<'_> {
             self.define_data(owner, key, method, interpreter::METHOD_ATTRIBUTES)?;
         }
         self.initialize_name(DeclKind::Const, name, offset, function)?;
+        // A static initializer can instantiate its own class. All methods
+        // and the instance initializer must already be available at that point.
+        if let Some(index) = instance_fields {
+            self.compile_fields(p, index, &instance, "class.prototype", depth)?;
+        }
+        if !statics.is_empty() {
+            let index = self.reserve_function();
+            self.compile_fields(p, index, &statics, "class.constructor", depth)?;
+            self.emit_call_with_receiver(
+                Callee::Function(index),
+                &[],
+                (offset, offset),
+                false,
+                Some(function),
+            )?;
+        }
         self.leave_scope();
         self.strict = outer_strict;
         self.initialize_name(DeclKind::Let, name, offset, function)
@@ -128,6 +195,7 @@ impl Compiler<'_> {
         );
         child.level = self.level + 1;
         child.strict = true;
+        child.instance_fields = self.instance_fields;
         child.emit("op_enter", &[])?;
         let result = if derived {
             let parent = child.get_parent(interpreter::CALLEE as i32)?;
@@ -141,8 +209,10 @@ impl Compiler<'_> {
                 CallKind::SuperConstruct,
             )?;
             child.derived_this = Some(receiver);
+            child.initialize_instance_fields(receiver)?;
             receiver
         } else {
+            child.initialize_instance_fields(FIRST_ARGUMENT as i32 - 1)?;
             child.constant(Word::UNDEFINED)?
         };
         child.emit("op_ret", &[Register(result)])?;
@@ -259,6 +329,7 @@ impl Compiler<'_> {
         )?;
         self.out.bind(initialize)?;
         self.store(slot, result)?;
+        self.initialize_instance_fields(result)?;
         Ok(result)
     }
 
@@ -299,5 +370,108 @@ impl Compiler<'_> {
             ],
         )?;
         Ok((receiver, value, key))
+    }
+}
+
+// The expression arena gives each computed field a distinct private slot,
+// including when two expressions evaluate to the same property key.
+fn field_key_name(id: ExprId) -> String {
+    format!("class.key.{}", id.0)
+}
+
+impl Compiler<'_> {
+    fn check_static_field_key(&mut self, key: i32) -> Result<()> {
+        let allowed = self.out.new_label();
+        let prototype = self.constant(RuntimeValue::text("prototype"))?;
+        self.out.branch(
+            opcode("op_jnstricteq"),
+            &[Register(key), Register(prototype)],
+            allowed,
+        )?;
+        self.throw_error(
+            "TypeError",
+            "Cannot declare a static field named 'prototype'",
+        )?;
+        self.out.bind(allowed)?;
+        Ok(())
+    }
+
+    pub(super) fn initialize_instance_fields(&mut self, receiver: i32) -> Result<()> {
+        if let Some(index) = self.instance_fields {
+            self.emit_call_with_receiver(
+                Callee::Function(index),
+                &[],
+                (0, 0),
+                false,
+                Some(receiver),
+            )?;
+        }
+        Ok(())
+    }
+
+    // Both blocks are lexical children of the class definition, independent
+    // of constructor parameters and locals. Each invocation gives escaping
+    // arrows a stable receiver and the right home object for super.
+    fn compile_fields(
+        &mut self,
+        p: &Program,
+        index: usize,
+        fields: &[Field<'_>],
+        home: &str,
+        depth: u16,
+    ) -> Result<()> {
+        let mut child = Compiler::new(
+            self.scopes,
+            self.functions,
+            self.shell,
+            self.argument_references,
+            self.block_names,
+        );
+        child.level = self.level + 1;
+        child.strict = true;
+        child.hidden_body_names = self.hidden_body_names;
+        child.emit("op_enter", &[])?;
+        let receiver = child.snapshot(FIRST_ARGUMENT as i32 - 1)?;
+        let home = child.identifier(home, 0)?;
+        let target = child.snapshot(interpreter::NEW_TARGET as i32)?;
+        for (name, reg) in [
+            ("this", receiver),
+            ("super.home", home),
+            ("new.target", target),
+        ] {
+            child.scopes[child.base].insert(name.into(), Entry::local(child.level, reg, false));
+        }
+        let undefined = child.constant(Word::UNDEFINED)?;
+        for field in fields {
+            let key = match field.key {
+                ObjectKey::Computed(id) => {
+                    child.identifier(&field_key_name(*id), p.expr(*id).span.start.offset)?
+                }
+                key => child.literal_key(p, key, depth)?,
+            };
+            let value = match field.initializer {
+                Some(id) => child.field_value(p, id, key, depth)?,
+                None => undefined,
+            };
+            child.define_data(receiver, key, value, interpreter::FIELD_ATTRIBUTES)?;
+        }
+        child.emit("op_ret", &[Register(undefined)])?;
+        self.functions[index] = Some(child.finish(0, FunctionKind::Callable)?);
+        Ok(())
+    }
+
+    fn field_value(&mut self, p: &Program, id: ExprId, key: i32, depth: u16) -> Result<i32> {
+        // Only a function literal receives the field name. Never rename an
+        // existing function obtained by evaluating an arbitrary expression.
+        let (ExprKind::Function(function) | ExprKind::Arrow { function, .. }) = p.expr(id).kind
+        else {
+            return self.expr(p, id, depth);
+        };
+        let index = self.direct_function(p, function, None, depth + 1)?;
+        let name = match &p.function(function).name {
+            Some(name) => self.constant(RuntimeValue::text(name))?,
+            None => key,
+        };
+        self.class_function(p, Some(function), index, name)
     }
 }
