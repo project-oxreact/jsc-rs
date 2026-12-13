@@ -198,7 +198,7 @@ impl Runtime<'_> {
         {
             return Ok(o.identity() == self.realm.prototypes()?.array_constructor);
         }
-        if self.custom_array_constructor(species)? {
+        if matches!(species, R::Object(o) if o.is_constructor()) {
             return Ok(false);
         }
         Err(self.throw_type_error("Species construction did not get a valid constructor", site))

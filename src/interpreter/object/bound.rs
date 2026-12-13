@@ -100,7 +100,7 @@ impl Runtime<'_> {
             receiver: realm.store_with(receiver.clone(), false)?,
             tail: tail.object()?.identity(),
             count,
-            constructible: target.object()?.can_construct_bound(),
+            constructible: target.object()?.is_constructor(),
         };
         let id = realm
             .space
@@ -159,7 +159,8 @@ impl ObjectRef {
         Ok(false)
     }
 
-    fn can_construct_bound(&self) -> bool {
+    /// `IsConstructor` for a function object.
+    pub(crate) fn is_constructor(&self) -> bool {
         self.bound_constructor()
             || self.callback_info().is_some_and(|c| c.constructible)
             || self.proxy_callable(true)
@@ -176,6 +177,7 @@ impl ObjectRef {
                         | HostConstructor::Disposable(_)
                         | HostConstructor::Array
                         | HostConstructor::ArrayBuffer
+                        | HostConstructor::Date
                         | HostConstructor::SharedArrayBuffer
                         | HostConstructor::DataView
                         | HostConstructor::TypedArray(_)

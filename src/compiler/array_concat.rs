@@ -81,7 +81,7 @@ impl Compiler<'_> {
         self.out.bind(single)?;
         let one = self.constant(Word::from_i32(1))?;
         self.check_concat_size(out, one, call.0)?;
-        self.set_member((result, out), item, true)?;
+        self.concat_store(result, out, item, call)?;
         self.emit("op_inc", &[Register(out), Unsigned(0)])?;
         self.out.branch(opcode("op_jmp"), &[], next)?;
 
@@ -105,7 +105,7 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jfalse"), &[Register(present)], advance)?;
         let value = self.get_member((item, index))?;
-        self.set_member((result, out), value, true)?;
+        self.concat_store(result, out, value, call)?;
         self.out.bind(advance)?;
         self.emit("op_inc", &[Register(index), Unsigned(0)])?;
         self.emit("op_inc", &[Register(out), Unsigned(0)])?;
@@ -124,6 +124,35 @@ impl Compiler<'_> {
         self.out.bind(done)?;
         self.set_array_result_length(result, out)?;
         Ok(result)
+    }
+
+    // A typed array species result stores through the integer-indexed exotic:
+    // an out-of-bounds index throws even though an ordinary assignment would
+    // ignore it.
+    fn concat_store(
+        &mut self,
+        result: i32,
+        out: i32,
+        value: i32,
+        call: (usize, usize),
+    ) -> Result<()> {
+        let typed = self.emit_call(
+            Callee::Host(Host::ArrayFromTypedIndex),
+            &[result, out],
+            call,
+            false,
+        )?;
+        let ordinary = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(typed)], ordinary)?;
+        let converted = self.primitive(value, call, conversion::Hint::Element)?;
+        self.set_member((result, out), converted, false)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(ordinary)?;
+        self.set_member((result, out), value, true)?;
+        self.out.bind(done)?;
+        Ok(())
     }
 
     fn check_concat_size(&mut self, out: i32, length: i32, offset: usize) -> Result<()> {
