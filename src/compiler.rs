@@ -83,6 +83,7 @@ mod array_last_index_of;
 mod array_locale;
 mod array_predicate;
 mod array_slice;
+mod array_splice;
 mod bindings;
 mod block_functions;
 mod builtins;

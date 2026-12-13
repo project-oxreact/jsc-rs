@@ -4,6 +4,31 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "class A extends Array{}let a=new A(1,2,3,4,5);delete a[2];
+         let b=a.splice(1,2,7,8,9);print(b instanceof A,b.join(),1 in b,a.join());
+         let c=a.splice(-4,3);print(c instanceof A,c.join(),a.join());
+         print(a.splice() instanceof A,Array.prototype.splice.call(a,1).join(),a.join())",
+        "true 2, false 1,7,8,9,4,5\ntrue 8,9,4 1,7,5\ntrue 7,5 1",
+    ),
+    (
+        "let a=[1,2,3];class C{constructor(n){print('new',n);gc()}set length(n){print('set',n,a.join());throw 'stop'}}
+         a.constructor={get [Symbol.species](){print('species');return C}};
+         try{a.splice({valueOf(){print('start');return 1}},{valueOf(){print('count');return 2}},8)}catch(e){print(e,a.join())}",
+        "start\ncount\nspecies\nnew 2\nset 2 1,2,3\nstop 1,2,3",
+    ),
+    (
+        "class A extends Array{static get [Symbol.species](){return class Removed{constructor(n){this.n=n}}}}
+         let a=new A(1,2,3,4);delete a[2];let r=a.splice(0,1);print(r.n,r.length,r[0],a.join(),1 in a);
+         let s=a.splice(0,0,7);print(s.n,s.length,a.join(),2 in a);
+         Object.defineProperty(a,3,{configurable:false});try{a.splice(2)}catch(e){print(e.name,a.length)}",
+        "1 1 1 2,,4 false\n0 0 7,2,,4 false\nTypeError 4",
+    ),
+    (
+        "let a=[0,2,3];Object.defineProperty(a,1,{configurable:true,get(){print('read');return 8},set(x){print('write',x)}});
+         let r=a.splice(1,1);print(r.join(),a.length)",
+        "read\nwrite 3\n8 2",
+    ),
+    (
         "class A extends Array{}let a=new A(4);a[1]=5;a[3]=8;
          let m=a.map((x,i,s)=>{gc();return s===a?x+i:0}),f=a.filter(x=>x>5),b=a.slice(1);
          print(m instanceof A,f instanceof A,b instanceof A,m.join(),f.join(),b.join(),0 in m,1 in b);

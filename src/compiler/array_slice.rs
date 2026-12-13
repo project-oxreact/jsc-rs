@@ -19,7 +19,9 @@ pub(super) enum Step {
     Start,
     End,
     Species,
-    GenericSlice,
+    GenericRange,
+    BoxReceiver,
+    DeleteCount,
     Count,
 }
 
@@ -52,6 +54,15 @@ impl Step {
                     _ => Ok(first.clone()),
                 };
             }
+            Self::BoxReceiver => {
+                if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                    return Err(runtime.throw_type_error("Array method requires an object", site));
+                }
+                return runtime.construct_object(Some(first), site.offset);
+            }
+            Self::DeleteCount => builtins::to_integer_or_infinity(first.try_to_number()?)
+                .max(0.0)
+                .min(args[1].try_to_number()?),
             Self::DefaultNumber => {
                 // A missing virtual Object.prototype.toString gives NaN.
                 // An explicit, unusable override has exhausted both methods.
@@ -76,7 +87,7 @@ impl Step {
             Self::Species => {
                 return Ok(Word::from_bool(runtime.array_species_is_default(first, site)?).into());
             }
-            Self::GenericSlice => {
+            Self::GenericRange => {
                 let generic = if let RuntimeValue::Object(object) = first
                     && object.is_array()?
                 {
@@ -119,13 +130,13 @@ impl Step {
 }
 
 impl Compiler<'_> {
-    pub(super) fn direct_slice(
+    pub(super) fn direct_range(
         &mut self,
         host: Host,
         inputs: &[i32],
         call: (usize, usize),
     ) -> Result<i32> {
-        let generic = self.slice_step(Step::GenericSlice, inputs, call)?;
+        let generic = self.slice_step(Step::GenericRange, inputs, call)?;
         let slow = self.out.new_label();
         let done = self.out.new_label();
         self.out
@@ -133,7 +144,12 @@ impl Compiler<'_> {
         let result = self.emit_call(Callee::Host(host), inputs, call, false)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(slow)?;
-        let copy = self.borrowed_slice(inputs, call)?;
+        let copy = match host {
+            Host::ArrayMethod(builtins::ArrayMethod::Splice) => {
+                self.borrowed_splice(inputs, call)?
+            }
+            _ => self.borrowed_slice(inputs, call)?,
+        };
         self.mov(result, copy)?;
         self.out.bind(done)?;
         Ok(result)
@@ -143,10 +159,7 @@ impl Compiler<'_> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let receiver = inputs.first().copied().unwrap_or(undefined);
         let source = self.slice_step(Step::Receiver, &[receiver], call)?;
-        let key = self.constant(RuntimeValue::text("length"))?;
-        let raw = self.get_member((source, key))?;
-        let raw = self.primitive(raw, call, Hint::Number)?;
-        let length = self.slice_step(Step::Length, &[raw], call)?;
+        let length = self.array_like_length(source, call)?;
         let zero = self.constant(Word::from_i32(0))?;
         let start = if let Some(&arg) = inputs.get(1) {
             let value = self.primitive(arg, call, Hint::Number)?;
@@ -163,6 +176,24 @@ impl Compiler<'_> {
             length
         };
         let count = self.slice_step(Step::Count, &[start, end], call)?;
+        self.copy_array_range(source, start, count, call)
+    }
+
+    pub(super) fn array_like_length(&mut self, source: i32, call: (usize, usize)) -> Result<i32> {
+        let key = self.constant(RuntimeValue::text("length"))?;
+        let raw = self.get_member((source, key))?;
+        let raw = self.primitive(raw, call, Hint::Number)?;
+        self.slice_step(Step::Length, &[raw], call)
+    }
+
+    pub(super) fn copy_array_range(
+        &mut self,
+        source: i32,
+        start: i32,
+        count: i32,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let zero = self.constant(Word::from_i32(0))?;
         let result = self.local()?;
         self.array_species_create(source, count, result, call)?;
 
@@ -203,6 +234,10 @@ impl Compiler<'_> {
 
     pub(super) fn set_array_result_length(&mut self, result: i32, count: i32) -> Result<()> {
         let key = self.constant(RuntimeValue::text("length"))?;
+        self.set_array_property(result, key, count)
+    }
+
+    pub(super) fn set_array_property(&mut self, result: i32, key: i32, count: i32) -> Result<()> {
         // Set with Throw=true even when the calling script is sloppy.
         self.emit(
             "op_put_by_val",
@@ -215,7 +250,12 @@ impl Compiler<'_> {
         )
     }
 
-    fn slice_step(&mut self, step: Step, args: &[i32], call: (usize, usize)) -> Result<i32> {
+    pub(super) fn slice_step(
+        &mut self,
+        step: Step,
+        args: &[i32],
+        call: (usize, usize),
+    ) -> Result<i32> {
         self.emit_call(Callee::Host(Host::BorrowedSlice(step)), args, call, false)
     }
 
