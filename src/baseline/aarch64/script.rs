@@ -4,6 +4,7 @@
 //   Source/JavaScriptCore/bytecode/{PreciseJumpTargetsInlines.h,CodeBlock.cpp}
 //   Source/JavaScriptCore/jit/{JIT.cpp,JITCall.cpp,JITArithmetic.cpp,JITOpcodes.cpp,AssemblyHelpers.h}
 //   Source/JavaScriptCore/llint/LowLevelInterpreter64.asm
+//   Source/JavaScriptCore/dfg/DFGOSRExit.cpp
 // See src/baseline/WEBKIT-LICENSES for complete original notices and terms.
 
 //! End-to-end analysis and compilation of real frontend script blocks.
@@ -22,14 +23,19 @@
 //! # Emission contract
 //!
 //! [`compile_block`] lowers the analyzed subset into a leaf-frame [`LinkedBlock`].
-//! Arguments arrive in `x0..x7`, the result leaves in `x0`, and `x27` must hold
-//! `JSValue::NumberTag` on entry; the block never writes it. Integer operations
+//! Arguments arrive in `x0..x7`, the result leaves in `x0`, `x27` must hold
+//! `JSValue::NumberTag`, and `x28` holds the remaining backedge budget on
+//! entry; the block never writes either control register. Integer operations
 //! use checked `adds`/`subs`/`smull` with overflow slow exits; unknown operands
 //! use a guarded Int32 fast path with tag-check slow exits. Double operations
 //! decode and re-encode the `JSVALUE64` double offset (`1 << 49`) around scalar
 //! FP arithmetic. Virtual registers are assigned to `x9..x15` by liveness with
 //! spill slots for the remainder; independent move runs use parallel-move
-//! scheduling. Every slow exit records a stack map, a resume edge and a source
+//! scheduling. Values live on both sides of a call are placed in saved
+//! callee-saved registers or slots, and parameters that leave their argument
+//! register do so in entry-edge moves after the prologue. Allocation runs over
+//! the whole CFG, so joins and loop backedges share the same interference
+//! graph and slot pool. Every slow exit records a stack map, a resume edge and a source
 //! PC. The linked block is data only and is never mapped executable.
 //!
 //! # Numeric mixtures
@@ -58,6 +64,15 @@
 //! `live_out` is the union of its successors' `live_in`, the same proof covers
 //! branch edges. [`CompiledScriptBlock::slot_reuse_is_sound`] re-checks the
 //! invariant, and typed stack maps name the exact slot of every live value.
+//!
+//! # Loops and OSR
+//!
+//! Each natural loop backedge decrements `x28` and side-exits with
+//! [`ScriptSlowExitKind::BudgetExceeded`] when it reaches zero; the resume PC is
+//! the loop header. [`CompiledScriptBlock::osr_entries`] records each header's
+//! compiled entry and precise live state, and
+//! [`CompiledScriptBlock::side_exit_state`] returns the exact live homes, kinds,
+//! resume PC and reason for any slow or budget exit.
 //!
 //! # Calls and recovery
 //!
@@ -228,6 +243,27 @@ pub struct UnsupportedOp {
     pub reason: &'static str,
 }
 
+/// One basic block of the decoded bytecode stream, in instruction indices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BasicBlockInfo {
+    pub start: usize,
+    pub end: usize,
+    pub successors: Vec<usize>,
+}
+
+/// A natural loop backedge discovered from the CFG.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopInfo {
+    /// Instruction index of the loop header (branch target).
+    pub header: usize,
+    pub header_offset: usize,
+    /// Instruction index of the backedge branch.
+    pub backedge: usize,
+    pub backedge_offset: usize,
+    /// Values live at the header and therefore carried across the backedge.
+    pub live: BTreeSet<i32>,
+}
+
 /// Result of decoding and analyzing one block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScriptAnalysis {
@@ -239,6 +275,12 @@ pub struct ScriptAnalysis {
     pub defs: Vec<BTreeSet<i32>>,
     /// Branch edges as `(source instruction index, target instruction index)`.
     pub branch_edges: Vec<(usize, usize)>,
+    /// Basic blocks in instruction-index ranges.
+    pub blocks: Vec<BasicBlockInfo>,
+    /// Natural loop backedges with the header live set.
+    pub loops: Vec<LoopInfo>,
+    /// Values live on both sides of a call, which must survive the VM call.
+    pub call_live: BTreeSet<i32>,
     pub arithmetic_feedback: Vec<(usize, u32)>,
     pub unsupported: Vec<UnsupportedOp>,
 }
@@ -825,6 +867,81 @@ pub fn analyze_block(
         }
     }
 
+    let mut blocks = Vec::new();
+    let mut leaders = BTreeSet::new();
+    leaders.insert(0usize);
+    for (index, op) in ops.iter().enumerate() {
+        if let Some(target) = op.branch_target
+            && let Some(&target_index) = index_of.get(&target)
+        {
+            leaders.insert(target_index);
+        }
+        if is_terminator(op.opcode) && index + 1 < ops.len() {
+            leaders.insert(index + 1);
+        }
+    }
+    let leaders: Vec<usize> = leaders.into_iter().collect();
+    for (position, &start) in leaders.iter().enumerate() {
+        let end = leaders.get(position + 1).copied().unwrap_or(ops.len());
+        let last = end.saturating_sub(1);
+        let mut successors = Vec::new();
+        if let Some(op) = ops.get(last) {
+            let fallthrough = (end < ops.len()).then_some(end);
+            match op.opcode {
+                OP_JMP => {
+                    if let Some(target) = op.branch_target
+                        && let Some(&target_index) = index_of.get(&target)
+                    {
+                        successors.push(target_index);
+                    }
+                }
+                OP_JTRUE | OP_JFALSE | OP_JEQ | OP_JNEQ | OP_JSTRICTEQ | OP_JNSTRICTEQ => {
+                    if let Some(target) = op.branch_target
+                        && let Some(&target_index) = index_of.get(&target)
+                    {
+                        successors.push(target_index);
+                    }
+                    if let Some(next) = fallthrough {
+                        successors.push(next);
+                    }
+                }
+                OP_RET => {}
+                _ => {
+                    if let Some(next) = fallthrough {
+                        successors.push(next);
+                    }
+                }
+            }
+        }
+        blocks.push(BasicBlockInfo {
+            start,
+            end,
+            successors,
+        });
+    }
+
+    let mut loops = Vec::new();
+    for &(source, target) in &branch_edges {
+        if target <= source {
+            loops.push(LoopInfo {
+                header: target,
+                header_offset: ops[target].offset,
+                backedge: source,
+                backedge_offset: ops[source].offset,
+                live: live_in[target].clone(),
+            });
+        }
+    }
+    loops.sort_by_key(|loop_info| (loop_info.header, loop_info.backedge));
+    loops.dedup_by_key(|loop_info| (loop_info.header, loop_info.backedge));
+
+    let mut call_live = BTreeSet::new();
+    for (index, op) in ops.iter().enumerate() {
+        if matches!(op.opcode, OP_CALL | OP_CALL_IGNORE_RESULT) {
+            call_live.extend(live_in[index].intersection(&live_out[index]).copied());
+        }
+    }
+
     Ok(ScriptAnalysis {
         info,
         kinds,
@@ -832,6 +949,9 @@ pub fn analyze_block(
         live_out,
         defs,
         branch_edges,
+        blocks,
+        loops,
+        call_live,
         arithmetic_feedback,
         unsupported,
     })
@@ -1103,6 +1223,8 @@ const SCRATCH_A: Gpr = Gpr::X16;
 const SCRATCH_B: Gpr = Gpr::X17;
 const SCRATCH_C: Gpr = Gpr::X8;
 const MOVE_SCRATCH: Gpr = Gpr::X8;
+/// Caller-provided remaining backedge budget, decremented at loop backedges.
+const BACKEDGE_BUDGET: Gpr = Gpr::X28;
 const NUMBER_TAG: Gpr = Gpr::X27;
 const HOME_REGS: [Gpr; 7] = [
     Gpr::X9,
@@ -1112,6 +1234,17 @@ const HOME_REGS: [Gpr; 7] = [
     Gpr::X13,
     Gpr::X14,
     Gpr::X15,
+];
+/// Callee-saved home registers for values live across a VM call. The prologue
+/// and epilogue save and restore exactly the ones that are used.
+const CALLEE_HOME_REGS: [Gpr; 7] = [
+    Gpr::X19,
+    Gpr::X20,
+    Gpr::X21,
+    Gpr::X22,
+    Gpr::X23,
+    Gpr::X24,
+    Gpr::X25,
 ];
 const DOUBLE_OFFSET: u64 = 1 << 49;
 
@@ -1124,6 +1257,7 @@ pub enum ScriptSlowExitKind {
     UnsupportedTruthiness,
     UnsupportedEquality,
     NonNumberOperand,
+    BudgetExceeded,
 }
 
 impl fmt::Display for ScriptSlowExitKind {
@@ -1135,6 +1269,7 @@ impl fmt::Display for ScriptSlowExitKind {
             Self::UnsupportedTruthiness => "unsupported-truthiness",
             Self::UnsupportedEquality => "unsupported-equality",
             Self::NonNumberOperand => "non-number-operand",
+            Self::BudgetExceeded => "budget-exceeded",
         })
     }
 }
@@ -1144,8 +1279,12 @@ impl fmt::Display for ScriptSlowExitKind {
 pub struct ScriptSlowExit {
     pub site: SiteId,
     pub kind: ScriptSlowExitKind,
+    /// Source bytecode instruction that produced the exit.
     pub bytecode_offset: usize,
+    /// Byte offset of the emitted exit branch.
     pub byte_offset: usize,
+    /// Bytecode PC at which the interpreter resumes.
+    pub resume_pc: usize,
     pub target_offset: usize,
 }
 
@@ -1188,6 +1327,47 @@ pub struct CallResume {
     pub dst_kind: ValueKind,
     /// Values live after the call, with the destination typed as unknown.
     pub live: Vec<TypedStackValue>,
+}
+
+/// A move required at the compiled entry edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryMove {
+    pub source: Gpr,
+    pub destination: ScriptHome,
+}
+
+/// An on-stack replacement entry for a loop header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OsrEntry {
+    pub bytecode_offset: usize,
+    pub code_offset: usize,
+    /// Bytecode PC to resume at when the budget side exit fires.
+    pub backedge_pc: usize,
+    pub live: Vec<TypedStackValue>,
+}
+
+/// The precise interpreter state at a slow exit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SideExitState {
+    pub resume_pc: usize,
+    pub reason: ScriptSlowExitKind,
+    pub live: Vec<TypedStackValue>,
+}
+
+/// Measured allocation and emission totals for one compiled block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AllocationMetrics {
+    pub instructions: usize,
+    pub frame_size: u32,
+    pub spill_slots: u32,
+    pub spilled_registers: usize,
+    pub unique_slot_baseline: usize,
+    pub spill_reduction: usize,
+    pub saved_gprs: usize,
+    pub call_live: usize,
+    pub entry_moves: usize,
+    pub blocks: usize,
+    pub loops: usize,
 }
 
 /// One typed live value in a script stack map.
@@ -1241,6 +1421,12 @@ pub struct CompiledScriptBlock {
     pub typed_stack_maps: Vec<TypedStackMap>,
     /// Physical home of every virtual register, including reused spill slots.
     pub homes: BTreeMap<i32, ScriptHome>,
+    /// Moves performed after the prologue to place call-live parameters.
+    pub entry_moves: Vec<EntryMove>,
+    /// Callee-saved registers saved by the prologue for call-live values.
+    pub saved_gprs: Vec<Gpr>,
+    /// Loop-header OSR entries with their precise live state.
+    pub osr_entries: Vec<OsrEntry>,
 }
 
 impl CompiledScriptBlock {
@@ -1257,10 +1443,14 @@ impl CompiledScriptBlock {
         exit: &ScriptSlowExit,
         remaining_budget: usize,
     ) -> ScriptExecution {
-        ScriptExecution::SlowExit {
-            pc: exit.bytecode_offset,
-            reason: exit.kind,
-            remaining_budget,
+        if exit.kind == ScriptSlowExitKind::BudgetExceeded {
+            ScriptExecution::BudgetExceeded { pc: exit.resume_pc }
+        } else {
+            ScriptExecution::SlowExit {
+                pc: exit.resume_pc,
+                reason: exit.kind,
+                remaining_budget,
+            }
         }
     }
 
@@ -1320,6 +1510,49 @@ impl CompiledScriptBlock {
             dst_kind,
             live,
         })
+    }
+
+    /// Precise live state at a slow exit, including the resume PC and reason.
+    #[must_use]
+    pub fn side_exit_state(&self, exit: &ScriptSlowExit) -> Option<SideExitState> {
+        let map = self.typed_stack_map_at(exit.byte_offset)?;
+        Some(SideExitState {
+            resume_pc: exit.resume_pc,
+            reason: exit.kind,
+            live: map.values.clone(),
+        })
+    }
+
+    /// The backedge budget side exit, if the block has a loop.
+    #[must_use]
+    pub fn budget_exit(&self) -> Option<&ScriptSlowExit> {
+        self.slow_exits
+            .iter()
+            .find(|exit| exit.kind == ScriptSlowExitKind::BudgetExceeded)
+    }
+
+    /// Measured instruction count, frame and spill totals for this block.
+    #[must_use]
+    pub fn allocation_metrics(&self) -> AllocationMetrics {
+        let spill_slots = self.spill_slot_count();
+        let spilled_registers = self
+            .homes
+            .values()
+            .filter(|home| matches!(home, ScriptHome::Slot(_)))
+            .count();
+        AllocationMetrics {
+            instructions: self.linked.code_size / 4,
+            frame_size: self.linked.frame.frame_size,
+            spill_slots,
+            spilled_registers,
+            unique_slot_baseline: spilled_registers,
+            spill_reduction: spilled_registers.saturating_sub(spill_slots as usize),
+            saved_gprs: self.saved_gprs.len(),
+            call_live: self.analysis.call_live.len(),
+            entry_moves: self.entry_moves.len(),
+            blocks: self.analysis.blocks.len(),
+            loops: self.analysis.loops.len(),
+        }
     }
 
     /// Number of distinct spill slots after liveness-based reuse.
@@ -1412,7 +1645,8 @@ impl From<ScriptExecution> for super::super::function::NativeExecution {
                     ScriptSlowExitKind::Int32Overflow => SlowExitReason::Int32Overflow,
                     ScriptSlowExitKind::UnsupportedTruthiness
                     | ScriptSlowExitKind::UnsupportedEquality
-                    | ScriptSlowExitKind::NonNumberOperand => {
+                    | ScriptSlowExitKind::NonNumberOperand
+                    | ScriptSlowExitKind::BudgetExceeded => {
                         SlowExitReason::NonInt32OrBooleanCondition
                     }
                 },
@@ -1442,6 +1676,8 @@ enum Home {
 struct Allocation {
     homes: BTreeMap<i32, Home>,
     frame: FrameLayout,
+    entry_moves: Vec<(Gpr, Home)>,
+    saved_gprs: Vec<Gpr>,
 }
 
 fn allocate(block: BlockView<'_>, analysis: &ScriptAnalysis) -> Result<Allocation, ScriptError> {
@@ -1460,14 +1696,7 @@ fn allocate(block: BlockView<'_>, analysis: &ScriptAnalysis) -> Result<Allocatio
         );
     }
 
-    let mut candidates: Vec<(i32, usize)> = Vec::new();
-    for &register in analysis.kinds.keys() {
-        if register >= FIRST_CONSTANT_REGISTER || register == 5 {
-            continue;
-        }
-        if homes.contains_key(&register) {
-            continue;
-        }
+    let live_range = |register: i32| {
         let first = analysis
             .live_in
             .iter()
@@ -1476,29 +1705,87 @@ fn allocate(block: BlockView<'_>, analysis: &ScriptAnalysis) -> Result<Allocatio
             .live_out
             .iter()
             .rposition(|set| set.contains(&register));
-        if let (Some(first), Some(last)) = (first, last) {
-            candidates.push((register, last.saturating_sub(first)));
-        } else {
-            candidates.push((register, 0));
+        match (first, last) {
+            (Some(first), Some(last)) => last.saturating_sub(first),
+            _ => 0,
         }
+    };
+
+    let mut candidates: Vec<(i32, usize)> = Vec::new();
+    for &register in analysis.kinds.keys() {
+        if register >= FIRST_CONSTANT_REGISTER || register == 5 {
+            continue;
+        }
+        if homes.contains_key(&register) {
+            continue;
+        }
+        let range = live_range(register);
+        candidates.push((register, range));
     }
     candidates.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
 
-    // The longest-lived candidates stay in registers; the rest are spilled.
-    let mut spill_candidates: BTreeSet<i32> = BTreeSet::new();
-    for (index, (register, _)) in candidates.iter().enumerate() {
+    // Liveness-aware call preservation: values live on both sides of a call
+    // cannot stay in caller-saved home registers. Give them a callee-saved
+    // register (saved by the prologue) or a spill slot. Parameters that need
+    // this move out of their argument register at the entry edge.
+    let mut call_parameters: Vec<(i32, usize)> = (0..parameters)
+        .map(|index| 6 + index as i32)
+        .filter(|register| analysis.call_live.contains(register))
+        .map(|register| (register, live_range(register)))
+        .collect();
+    call_parameters.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
+    for (register, _) in &call_parameters {
+        homes.remove(register);
+    }
+
+    let mut call_candidates: Vec<(i32, usize)> = candidates
+        .iter()
+        .copied()
+        .filter(|(register, _)| analysis.call_live.contains(register))
+        .collect();
+    call_candidates.extend(call_parameters.iter().copied());
+    call_candidates.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
+
+    let mut spilled_candidates: BTreeSet<i32> = BTreeSet::new();
+    let mut saved_gprs: Vec<Gpr> = Vec::new();
+    for (index, (register, _)) in call_candidates.iter().enumerate() {
+        if index < CALLEE_HOME_REGS.len() {
+            let home = CALLEE_HOME_REGS[index];
+            homes.insert(*register, Home::Reg(home));
+            saved_gprs.push(home);
+        } else {
+            spilled_candidates.insert(*register);
+        }
+    }
+    for (index, (register, _)) in candidates
+        .iter()
+        .filter(|(register, _)| !analysis.call_live.contains(register))
+        .enumerate()
+    {
         if index < HOME_REGS.len() {
             homes.insert(*register, Home::Reg(HOME_REGS[index]));
         } else {
-            spill_candidates.insert(*register);
+            spilled_candidates.insert(*register);
         }
     }
 
+    // Entry-edge moves for parameter values that left their argument register.
+    let mut entry_moves = Vec::new();
+    for &(register, _) in &call_parameters {
+        let argument = argument_register((register - 6) as u8);
+        let home = homes[&register];
+        if home != Home::ArgReg(argument) {
+            entry_moves.push((argument, home));
+        }
+    }
+    saved_gprs.sort_by_key(|register| register.code());
+    saved_gprs.dedup();
+
     // Interference: two spilled values may share a slot only when they are
-    // never simultaneously live at an instruction. Checking `live_in` and
-    // `live_out` also reconciles branch edges, because `live_out` is the union
-    // of the successors' `live_in`.
-    let mut conflicts: BTreeMap<i32, BTreeSet<i32>> = spill_candidates
+    // never simultaneously live at an instruction. Definitions also conflict
+    // because they write their home even when dead. `live_out` is the union of
+    // successors' `live_in`, so joins and loop backedges are covered.
+    let mut conflicts: BTreeMap<i32, BTreeSet<i32>> = spilled_candidates
         .iter()
         .map(|register| (*register, BTreeSet::new()))
         .collect();
@@ -1509,7 +1796,7 @@ fn allocate(block: BlockView<'_>, analysis: &ScriptAnalysis) -> Result<Allocatio
             .chain(analysis.live_out[point].iter())
             .chain(analysis.defs[point].iter())
         {
-            if spill_candidates.contains(register) && !live.contains(register) {
+            if spilled_candidates.contains(register) && !live.contains(register) {
                 live.push(*register);
             }
         }
@@ -1528,7 +1815,7 @@ fn allocate(block: BlockView<'_>, analysis: &ScriptAnalysis) -> Result<Allocatio
             .position(|set| set.contains(&register))
             .unwrap_or(usize::MAX)
     };
-    let mut order: Vec<i32> = spill_candidates.iter().copied().collect();
+    let mut order: Vec<i32> = spilled_candidates.iter().copied().collect();
     order.sort_by_key(|register| (first_live(*register), *register));
 
     let mut slots: BTreeMap<i32, u32> = BTreeMap::new();
@@ -1555,10 +1842,15 @@ fn allocate(block: BlockView<'_>, analysis: &ScriptAnalysis) -> Result<Allocatio
         homes.insert(register, Home::Slot(slot));
     }
 
-    let frame = FrameLayout::new(FrameKind::Leaf, &[], &[], 0, slot_count * 8)
+    let frame = FrameLayout::new(FrameKind::Leaf, &saved_gprs, &[], 0, slot_count * 8)
         .map_err(ScriptError::Frame)?;
     let _ = block;
-    Ok(Allocation { homes, frame })
+    Ok(Allocation {
+        homes,
+        frame,
+        entry_moves,
+        saved_gprs,
+    })
 }
 
 fn argument_register(index: u8) -> Gpr {
@@ -1591,6 +1883,8 @@ struct ScriptCompiler<'a> {
     call_stub: LabelId,
     call_stub_offset: usize,
     typed_stack_maps: Vec<TypedStackMap>,
+    entry_moves: Vec<(Gpr, Home)>,
+    backedges: BTreeSet<usize>,
 }
 
 impl<'a> ScriptCompiler<'a> {
@@ -1601,6 +1895,12 @@ impl<'a> ScriptCompiler<'a> {
         allocation: Allocation,
     ) -> Result<Self, ScriptError> {
         let frame = allocation.frame.clone();
+        let entry_moves = allocation.entry_moves.clone();
+        let backedges = analysis
+            .loops
+            .iter()
+            .map(|loop_info| loop_info.backedge_offset)
+            .collect();
         let mut builder = BlockBuilder::new(frame.clone());
         let slow_label = builder.new_label().map_err(ScriptError::Block)?;
         let call_stub = builder.new_label().map_err(ScriptError::Block)?;
@@ -1630,6 +1930,8 @@ impl<'a> ScriptCompiler<'a> {
             call_stub,
             call_stub_offset: 0,
             typed_stack_maps: Vec::new(),
+            entry_moves,
+            backedges,
         })
     }
 
@@ -1674,6 +1976,19 @@ impl<'a> ScriptCompiler<'a> {
             .ok_or(ScriptError::InvalidRegister {
                 offset: 0,
                 register,
+            })
+    }
+
+    /// Absolute byte offset from `sp` of a spill-slot index. Saved callee
+    /// registers occupy the front of the frame, so the spill area can start
+    /// above zero; the frame layout checks the slot is inside the spill area.
+    fn slot_offset(&self, slot: u32) -> Result<i64, ScriptError> {
+        self.frame
+            .spill_address(slot * 8)
+            .map(i64::from)
+            .ok_or(ScriptError::UnsupportedValue {
+                offset: 0,
+                reason: "spill slot outside the frame",
             })
     }
 
@@ -1742,7 +2057,7 @@ impl<'a> ScriptCompiler<'a> {
                     MemOp::Load,
                     dst,
                     Gpr::SP,
-                    i64::from(slot) * 8,
+                    self.slot_offset(slot)?,
                 )
                 .map_err(ScriptError::Encode)?;
                 self.builder.encoder_mut().emit_instruction_word(word);
@@ -1766,7 +2081,7 @@ impl<'a> ScriptCompiler<'a> {
                     MemOp::Store,
                     src,
                     Gpr::SP,
-                    i64::from(slot) * 8,
+                    self.slot_offset(slot)?,
                 )
                 .map_err(ScriptError::Encode)?;
                 self.builder.encoder_mut().emit_instruction_word(word);
@@ -1775,11 +2090,43 @@ impl<'a> ScriptCompiler<'a> {
         }
     }
 
+    /// Decrement the caller-provided backedge budget and side-exit at zero.
+    fn emit_backedge_check(&mut self, index: usize, resume_pc: usize) -> Result<(), ScriptError> {
+        let word = add_sub_imm_flags_word(
+            DataSize::X,
+            AddOp::Sub,
+            true,
+            BACKEDGE_BUDGET,
+            BACKEDGE_BUDGET,
+            1,
+            0,
+        )
+        .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        self.emit_slow_branch_to(
+            index,
+            Condition::Eq,
+            ScriptSlowExitKind::BudgetExceeded,
+            resume_pc,
+        )
+    }
+
     fn emit_slow_branch(
         &mut self,
         index: usize,
         condition: Condition,
         kind: ScriptSlowExitKind,
+    ) -> Result<(), ScriptError> {
+        let resume_pc = self.ops[index].offset;
+        self.emit_slow_branch_to(index, condition, kind, resume_pc)
+    }
+
+    fn emit_slow_branch_to(
+        &mut self,
+        index: usize,
+        condition: Condition,
+        kind: ScriptSlowExitKind,
+        resume_pc: usize,
     ) -> Result<(), ScriptError> {
         let exit_site = SiteId(self.next_exit_site);
         self.next_exit_site = self.next_exit_site.saturating_add(1);
@@ -1807,7 +2154,7 @@ impl<'a> ScriptCompiler<'a> {
             if let Some(home) = self.allocation.homes.get(register).copied() {
                 match home {
                     Home::ArgReg(reg) | Home::Reg(reg) => gprs.push(reg),
-                    Home::Slot(slot) => slots.push(slot * 8),
+                    Home::Slot(slot) => slots.push(self.slot_offset(slot)? as u32),
                 }
             }
         }
@@ -1846,6 +2193,7 @@ impl<'a> ScriptCompiler<'a> {
             kind,
             bytecode_offset,
             byte_offset: branch_offset,
+            resume_pc,
             target_offset: 0,
         });
         Ok(())
@@ -2959,6 +3307,10 @@ impl<'a> ScriptCompiler<'a> {
 
     fn run(mut self) -> Result<Self, ScriptError> {
         self.builder.emit_prologue().map_err(ScriptError::Block)?;
+        let entry_moves = self.entry_moves.clone();
+        for (source, destination) in entry_moves {
+            self.store_home(destination, source)?;
+        }
         let mut index = 0usize;
         while index < self.ops.len() {
             let offset = self.ops[index].offset;
@@ -3030,7 +3382,7 @@ impl<'a> ScriptCompiler<'a> {
                         if let Some(home) = self.allocation.homes.get(register).copied() {
                             match home {
                                 Home::ArgReg(reg) | Home::Reg(reg) => gprs.push(reg),
-                                Home::Slot(slot) => slots.push(slot * 8),
+                                Home::Slot(slot) => slots.push(self.slot_offset(slot)? as u32),
                             }
                         }
                     }
@@ -3221,6 +3573,9 @@ impl<'a> ScriptCompiler<'a> {
                             let target = self.ops[index]
                                 .branch_target
                                 .ok_or(ScriptError::UnsupportedBranch { offset })?;
+                            if self.backedges.contains(&offset) {
+                                self.emit_backedge_check(index, target)?;
+                            }
                             let label = self.label_for_offset(target)?;
                             self.builder
                                 .branch(site, label)
@@ -3234,6 +3589,9 @@ impl<'a> ScriptCompiler<'a> {
                             let target = self.ops[index]
                                 .branch_target
                                 .ok_or(ScriptError::UnsupportedBranch { offset })?;
+                            if self.backedges.contains(&offset) {
+                                self.emit_backedge_check(index, target)?;
+                            }
                             let label = self.label_for_offset(target)?;
                             self.emit_truthiness_branch(index, value, label, opcode == OP_JTRUE)?;
                         }
@@ -3249,6 +3607,9 @@ impl<'a> ScriptCompiler<'a> {
                             let target = self.ops[index]
                                 .branch_target
                                 .ok_or(ScriptError::UnsupportedBranch { offset })?;
+                            if self.backedges.contains(&offset) {
+                                self.emit_backedge_check(index, target)?;
+                            }
                             let label = self.label_for_offset(target)?;
                             self.emit_equality_branch(index, lhs, rhs, label, opcode == OP_JEQ)?;
                         }
@@ -3406,14 +3767,57 @@ impl<'a> ScriptCompiler<'a> {
             resume_entries,
             call_stub_offset,
             typed_stack_maps,
+            entry_moves,
             ..
         } = self;
         let linked = builder.finish().map_err(ScriptError::Block)?;
-        let homes = allocation
+        let homes: BTreeMap<i32, ScriptHome> = allocation
             .homes
             .iter()
             .map(|(register, home)| (*register, public_home(*home)))
             .collect();
+        let entry_moves = entry_moves
+            .into_iter()
+            .map(|(source, destination)| EntryMove {
+                source,
+                destination: public_home(destination),
+            })
+            .collect();
+        let saved_gprs = allocation.saved_gprs.clone();
+        let mut osr_entries: Vec<OsrEntry> = Vec::new();
+        for loop_info in &analysis.loops {
+            let Some(&code_offset) = resume_entries.get(&loop_info.header_offset) else {
+                continue;
+            };
+            if osr_entries
+                .iter()
+                .any(|entry| entry.bytecode_offset == loop_info.header_offset)
+            {
+                continue;
+            }
+            let live = analysis.live_in[loop_info.header]
+                .iter()
+                .filter_map(|register| {
+                    let home = homes.get(register).copied()?;
+                    let kind = analysis
+                        .kinds
+                        .get(register)
+                        .copied()
+                        .unwrap_or(ValueKind::Unknown);
+                    Some(TypedStackValue {
+                        register: *register,
+                        home,
+                        kind,
+                    })
+                })
+                .collect();
+            osr_entries.push(OsrEntry {
+                bytecode_offset: loop_info.header_offset,
+                code_offset,
+                backedge_pc: loop_info.header_offset,
+                live,
+            });
+        }
         Ok(CompiledScriptBlock {
             linked,
             info: analysis.info.clone(),
@@ -3424,6 +3828,9 @@ impl<'a> ScriptCompiler<'a> {
             call_stub_offset,
             typed_stack_maps,
             homes,
+            entry_moves,
+            saved_gprs,
+            osr_entries,
         })
     }
 }

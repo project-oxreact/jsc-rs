@@ -7,7 +7,7 @@
 use jsc_rs::baseline::aarch64::script::{
     BlockClass, ScriptError, UnsupportedEffect, ValueKind, analyze_block, classify_block,
 };
-use jsc_rs::bytecode::{METADATA_COUNT, WIDE16, WIDE32};
+use jsc_rs::bytecode::{METADATA_COUNT, WIDE16, WIDE32, instructions};
 use jsc_rs::compiler::{BlockView, Script, compile};
 use jsc_rs::emitter::Bytecode;
 use jsc_rs::interpreter::RuntimeValue;
@@ -196,8 +196,8 @@ use jsc_rs::baseline::aarch64::script::{
 use jsc_rs::baseline::aarch64::{AddOp, DataSize, Gpr};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use jsc_rs::baseline::aarch64::{
-    Condition, MoveWideOp, Shift, add_sub_reg_flags_word, compare_reg_word, cset_word,
-    move_wide_word,
+    Condition, MoveWideOp, Shift, add_sub_imm_flags_word, add_sub_reg_flags_word, compare_reg_word,
+    cset_word, move_wide_word,
 };
 use jsc_rs::values::ValueBits;
 
@@ -351,6 +351,7 @@ fn run_script_block(
 }
 
 fn initial_machine(
+    block: &CompiledScriptBlock,
     arguments: &[(Gpr, u64)],
     sp: u64,
     presets: &[(ScriptHome, u64)],
@@ -358,11 +359,20 @@ fn initial_machine(
     let mut x = [0u64; 32];
     let mut memory = BTreeMap::new();
     x[27] = ValueBits::from_i32(0).raw();
+    // The backedge budget register; a huge default never side-exits.
+    x[28] = 1 << 40;
     for &(reg, value) in arguments {
         x[reg.code() as usize] = value;
     }
     for &(home, value) in presets {
-        apply_home(&mut x, &mut memory, sp, home, value);
+        apply_home(
+            &mut x,
+            &mut memory,
+            sp,
+            block.linked.frame.spill_offset,
+            home,
+            value,
+        );
     }
     MachineState {
         x,
@@ -377,15 +387,28 @@ fn apply_home(
     x: &mut [u64; 32],
     memory: &mut BTreeMap<u64, u64>,
     sp: u64,
+    spill_offset: u32,
     home: ScriptHome,
     value: u64,
 ) {
     match home {
         ScriptHome::ArgReg(reg) | ScriptHome::Reg(reg) => x[reg.code() as usize] = value,
         ScriptHome::Slot(slot) => {
-            memory.insert(sp + u64::from(slot) * 8, value);
+            memory.insert(sp + u64::from(spill_offset) + u64::from(slot) * 8, value);
         }
     }
+}
+
+/// Run from the function entry with a specific remaining backedge budget.
+fn run_script_block_with_backedge_budget(
+    block: &CompiledScriptBlock,
+    arguments: &[(Gpr, u64)],
+    sp: u64,
+    budget: u64,
+) -> ModelOutcome {
+    let mut state = initial_machine(block, arguments, sp, &[]);
+    state.x[28] = budget;
+    run_script_block_state(block, 0, state, usize::MAX)
 }
 
 fn run_script_block_from(
@@ -395,7 +418,7 @@ fn run_script_block_from(
     sp: u64,
     presets: &[(ScriptHome, u64)],
 ) -> ModelOutcome {
-    let state = initial_machine(arguments, sp, presets);
+    let state = initial_machine(block, arguments, sp, presets);
     run_script_block_state(block, start_pc, state, usize::MAX)
 }
 
@@ -522,6 +545,24 @@ fn run_script_block_state(
                 2 => x[rd] = imm16 << shift,
                 3 => x[rd] = (x[rd] & !mask) | (imm16 << shift),
                 _ => panic!("unexpected move-wide opc {opc}"),
+            }
+            pc += 4;
+            continue;
+        }
+        if word & 0xFFC0_0000 == 0xA900_0000 || word & 0xFFC0_0000 == 0xA940_0000 {
+            let load = word & 0xFFC0_0000 == 0xA940_0000;
+            let offset = sign_extend((word >> 15) & 0x7f, 7) * 8;
+            let rn = (word >> 5) & 0x1f;
+            let rt = (word & 0x1f) as usize;
+            let rt2 = ((word >> 10) & 0x1f) as usize;
+            assert_eq!(rn, 31, "only stack-relative pairs are modelled");
+            let address = (sp as i64 + offset) as u64;
+            if load {
+                x[rt] = *memory.get(&address).unwrap_or(&0);
+                x[rt2] = *memory.get(&(address + 8)).unwrap_or(&0);
+            } else {
+                memory.insert(address, x[rt]);
+                memory.insert(address + 8, x[rt2]);
             }
             pc += 4;
             continue;
@@ -794,7 +835,7 @@ fn run_script_with_calls(
     sp: u64,
     mut callee: impl FnMut(&CallHandoffSite) -> u64,
 ) -> (ModelOutcome, usize) {
-    let mut state = initial_machine(arguments, sp, &[]);
+    let mut state = initial_machine(block, arguments, sp, &[]);
     let mut start = 0usize;
     let mut total_steps = 0usize;
     let mut total_trace = Vec::new();
@@ -823,9 +864,22 @@ fn run_script_with_calls(
         let value = callee(site);
         let home = resume.dst_home.expect("call destination home");
         state = out.state;
+        // A real VM call may clobber every caller-saved register. Values that
+        // are live on both sides of the call must already be in a callee-saved
+        // register or a spill slot.
+        for register in 0..=15 {
+            state.x[register] = 0xDEAD_BEEF_0000_0000 | register as u64;
+        }
         // The prologue moved SP, so the call result belongs at the current
         // frame-relative slot address, not the function-entry SP.
-        apply_home(&mut state.x, &mut state.memory, state.sp, home, value);
+        apply_home(
+            &mut state.x,
+            &mut state.memory,
+            state.sp,
+            block.linked.frame.spill_offset,
+            home,
+            value,
+        );
         start = resume.resume_entry;
         calls += 1;
     }
@@ -1100,7 +1154,14 @@ fn script_call_handoff_and_resume() {
     assert_eq!(stub_word, ret_word(Gpr::LR));
     let home = site.dst_home.expect("call destination home");
     let mut state = first.state;
-    apply_home(&mut state.x, &mut state.memory, state.sp, home, int(3));
+    apply_home(
+        &mut state.x,
+        &mut state.memory,
+        state.sp,
+        block.linked.frame.spill_offset,
+        home,
+        int(3),
+    );
     let resumed = run_script_block_state(&block, entry, state, 4096 - first.steps);
     assert!(resumed.steps > 0);
     assert!(resumed.call.is_none());
@@ -1184,6 +1245,15 @@ fn script_outcomes_map_to_native_execution_seam() {
             reason: SlowExitReason::NonInt32OrBooleanCondition,
             remaining_budget: 9
         }
+    );
+
+    let script = compile_source("function f(){ var i=0; while(i<2){ i=i+1; } return i; } f();");
+    let block = compile_function(&script, 0).unwrap();
+    let exit = block.budget_exit().expect("budget exit");
+    let mapped: NativeExecution = block.slow_exit_outcome(exit, 3).into();
+    assert_eq!(
+        mapped,
+        NativeExecution::BudgetExceeded { pc: exit.resume_pc }
     );
 }
 
@@ -1437,6 +1507,12 @@ fn script_reuses_spill_slots_for_disjoint_liveness() {
         "expected reuse: {} slots for {spilled} spilled values",
         block.spill_slot_count()
     );
+    let metrics = block.allocation_metrics();
+    assert_eq!(metrics.spilled_registers, spilled);
+    assert_eq!(metrics.unique_slot_baseline, spilled);
+    assert!(metrics.spill_reduction > 0);
+    assert_eq!(metrics.spill_slots, block.spill_slot_count());
+    assert_eq!(metrics.instructions, block.linked.code_size / 4);
 }
 
 #[test]
@@ -1512,6 +1588,13 @@ fn script_call_in_loop_resumes_and_guards_result() {
     assert_eq!(outcome.x0, int(expected));
     assert_eq!(outcome.sp, 0x1000);
 
+    let metrics = block.allocation_metrics();
+    assert!(metrics.saved_gprs > 0);
+    assert_eq!(metrics.call_live, block.analysis.call_live.len());
+    assert!(metrics.loops >= 1);
+    assert!(metrics.blocks >= 2);
+    assert_eq!(metrics.instructions, block.linked.code_size / 4);
+
     // Each handoff resumes at the instruction after the call and types the
     // destination as unknown so the following add re-guards it.
     let site = block.call_handoffs[0];
@@ -1570,8 +1653,12 @@ fn script_model_budget_stops_at_exact_instruction() {
     assert_eq!(full.x0, int(3));
 
     let last = *full.trace.last().expect("at least one instruction");
-    let budgeted =
-        run_script_block_state(&block, 0, initial_machine(&[], 0x1000, &[]), full.steps - 1);
+    let budgeted = run_script_block_state(
+        &block,
+        0,
+        initial_machine(&block, &[], 0x1000, &[]),
+        full.steps - 1,
+    );
     assert_eq!(budgeted.steps, full.steps - 1);
     assert_eq!(budgeted.budget_exceeded, Some(last));
 
@@ -1709,4 +1796,601 @@ fn script_dead_temporaries_do_not_clobber_live_slots() {
     let outcome = run_script_block(&block, &[], 0x1000);
     assert!(!outcome.exited);
     assert_eq!(outcome.x0, int(55));
+}
+
+#[test]
+fn script_entry_edge_moves_call_live_parameter() {
+    // Hand-encoded `function f(a){ call(); return a; }` with the parameter
+    // live across the call. It must leave x0 at the entry edge.
+    let code = Bytecode {
+        bytes: vec![
+            135, // op_enter
+            27, 0xff, 0xfe, 0, 0, 0, 0, // op_call dst=-1 callee=-2 argc=0 argv=0
+            107, 6, // op_ret a
+        ],
+        out_of_line: BTreeMap::new(),
+        metadata_counts: [0; METADATA_COUNT],
+    };
+    let block = compile_block(
+        BlockView::new(&code, &[], 2, 1, &[]),
+        BlockClass::Function(0),
+    )
+    .unwrap();
+    assert!(block.analysis.call_live.contains(&6));
+    assert_eq!(block.saved_gprs, vec![Gpr::X19]);
+    assert_eq!(
+        block.entry_moves,
+        vec![jsc_rs::baseline::aarch64::script::EntryMove {
+            source: Gpr::X0,
+            destination: ScriptHome::Reg(Gpr::X19),
+        }]
+    );
+
+    let (outcome, calls) =
+        run_script_with_calls(&block, &[(Gpr::X0, int(5))], 0x1000, |_site| int(0));
+    assert_eq!(calls, 1);
+    assert!(!outcome.exited);
+    assert_eq!(outcome.x0, int(5));
+}
+
+#[test]
+fn script_join_allocation_is_sound_and_call_live_values_are_preserved() {
+    let script = compile_source(
+        "function f(a){ var x=1,y=2; if (a) { x=3; } else { y=4; } return x+y; } f(1);",
+    );
+    let block = compile_function(&script, 0).unwrap();
+    assert!(block.analysis.blocks.len() >= 3);
+    assert!(block.analysis.loops.is_empty());
+    assert!(block.slot_reuse_is_sound());
+    let outcome = run_script_block(&block, &[(Gpr::X0, int(0))], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(outcome.x0, int(5));
+
+    let script = compile_source(
+        "function h(){return 1;} function f(a){ var s=0,i=0; while(i<4){ s=s+h()+a; i=i+1; } return s; } f(2);",
+    );
+    let block = compile_function(&script, 1).unwrap();
+    assert!(!block.analysis.loops.is_empty());
+    for register in &block.analysis.call_live {
+        let Some(home) = block.homes.get(register).copied() else {
+            continue;
+        };
+        match home {
+            ScriptHome::Reg(reg) => {
+                assert!(
+                    (19..=28).contains(&reg.code()),
+                    "call-live value in caller-saved {reg:?}"
+                );
+            }
+            ScriptHome::Slot(_) => {}
+            ScriptHome::ArgReg(_) => panic!("call-live value left in an argument register"),
+        }
+    }
+}
+
+#[test]
+fn script_refuses_parameter_and_instruction_limits() {
+    let code = Bytecode {
+        bytes: vec![135, 107, 6],
+        out_of_line: BTreeMap::new(),
+        metadata_counts: [0; METADATA_COUNT],
+    };
+    assert!(matches!(
+        compile_block(
+            BlockView::new(&code, &[], 0, 9, &[]),
+            BlockClass::Function(0)
+        ),
+        Err(ScriptError::UnsupportedValue {
+            reason: "more than 8 parameters",
+            ..
+        })
+    ));
+
+    let code = Bytecode {
+        bytes: vec![135; 4097],
+        out_of_line: BTreeMap::new(),
+        metadata_counts: [0; METADATA_COUNT],
+    };
+    assert!(matches!(
+        compile_block(BlockView::new(&code, &[], 0, 0, &[]), BlockClass::Entry),
+        Err(ScriptError::TooLarge { limit: 4096 })
+    ));
+}
+
+#[test]
+fn script_loop_osr_and_backedge_budget() {
+    let script =
+        compile_source("function f(){ var s=0,i=0; while(i<3){ s=s+i; i=i+1; } return s; } f();");
+    let block = compile_function(&script, 0).unwrap();
+    assert!(!block.analysis.loops.is_empty());
+    assert!(!block.osr_entries.is_empty());
+    let osr = &block.osr_entries[0];
+    assert_eq!(
+        block.resume_entry(osr.bytecode_offset),
+        Some(osr.code_offset)
+    );
+    assert!(
+        !block
+            .homes
+            .values()
+            .any(|home| matches!(home, ScriptHome::Reg(reg) if reg.code() == 28))
+    );
+    assert!(!block.saved_gprs.iter().any(|reg| reg.code() == 28));
+    let exit = *block.budget_exit().expect("budget exit");
+    assert_eq!(exit.resume_pc, osr.bytecode_offset);
+    assert!(!exit.bytecode_offset > osr.bytecode_offset);
+    let state = block
+        .side_exit_state(&exit)
+        .expect("precise budget side-exit state");
+    assert_eq!(state.resume_pc, osr.bytecode_offset);
+    assert_eq!(state.reason, ScriptSlowExitKind::BudgetExceeded);
+    assert!(!state.live.is_empty());
+
+    let full = run_script_block(&block, &[], 0x1000);
+    assert!(!full.exited);
+    assert_eq!(full.x0, int(3));
+
+    for budget in 1..=3 {
+        let outcome = run_script_block_with_backedge_budget(&block, &[], 0x1000, budget);
+        assert!(outcome.exited);
+        assert_eq!(outcome.slow, Some(ScriptSlowExitKind::BudgetExceeded));
+        let hits = outcome
+            .trace
+            .iter()
+            .filter(|&&pc| pc == exit.byte_offset)
+            .count();
+        assert_eq!(hits as u64, budget, "exact budget limit at the backedge");
+
+        let mut resumed_state = outcome.state.clone();
+        resumed_state.x[28] = 64;
+        let resumed = run_script_block_state(&block, osr.code_offset, resumed_state, usize::MAX);
+        assert!(!resumed.exited);
+        assert_eq!(resumed.x0, int(3));
+        assert_eq!(resumed.state.x[..28], full.state.x[..28]);
+        assert_eq!(resumed.state.x[29..], full.state.x[29..]);
+        assert_eq!(resumed.state.memory, full.state.memory);
+    }
+
+    // One more than the loop's three backedges never exits.
+    let unlimited = run_script_block_with_backedge_budget(&block, &[], 0x1000, 4);
+    assert!(!unlimited.exited);
+    assert_eq!(unlimited.x0, int(3));
+    assert_eq!(
+        unlimited
+            .trace
+            .iter()
+            .filter(|&&pc| pc == exit.byte_offset)
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn script_budget_side_exit_maps_to_execution_outcome() {
+    use jsc_rs::baseline::aarch64::script::ScriptExecution;
+
+    let script =
+        compile_source("function f(){ var s=0,i=0; while(i<2){ s=s+i; i=i+1; } return s; } f();");
+    let block = compile_function(&script, 0).unwrap();
+    let exit = block.budget_exit().expect("budget exit");
+    assert_eq!(
+        block.slow_exit_outcome(exit, 5),
+        ScriptExecution::BudgetExceeded { pc: exit.resume_pc }
+    );
+    for value in &block.side_exit_state(exit).unwrap().live {
+        assert_eq!(block.homes.get(&value.register), Some(&value.home));
+    }
+}
+
+#[test]
+fn script_guarded_arithmetic_side_exit_state_is_precise() {
+    let script = compile_source("function f(a,b){ return a+b; } f(1,2);");
+    let block = compile_function(&script, 0).unwrap();
+    let outcome = run_script_block(
+        &block,
+        &[(Gpr::X0, ValueBits::TRUE.raw()), (Gpr::X1, int(2))],
+        0x1000,
+    );
+    assert!(outcome.exited);
+    assert_eq!(outcome.slow, Some(ScriptSlowExitKind::NonNumberOperand));
+    let branch = outcome.slow_branch.expect("slow branch");
+    let exit = block
+        .slow_exits
+        .iter()
+        .find(|exit| exit.byte_offset == branch)
+        .expect("slow exit at the branch");
+    let state = block.side_exit_state(exit).expect("side exit state");
+    assert_eq!(state.resume_pc, exit.bytecode_offset);
+    assert!(!state.live.is_empty());
+    for value in &state.live {
+        assert_eq!(block.homes.get(&value.register), Some(&value.home));
+        assert_ne!(value.kind, ValueKind::NonNumber);
+    }
+
+    // A double on the checked Int32 bitwise path reports LhsNotInt32 with the
+    // live operand state intact.
+    let script = compile_source("function f(a,b){ return a&b; } f(1,2);");
+    let block = compile_function(&script, 0).unwrap();
+    let outcome = run_script_block(&block, &[(Gpr::X0, double(1.5)), (Gpr::X1, int(2))], 0x1000);
+    assert_eq!(outcome.slow, Some(ScriptSlowExitKind::LhsNotInt32));
+    let branch = outcome.slow_branch.expect("slow branch");
+    let exit = block
+        .slow_exits
+        .iter()
+        .find(|exit| exit.byte_offset == branch)
+        .unwrap();
+    let state = block
+        .side_exit_state(exit)
+        .expect("bitwise side exit state");
+    assert_eq!(state.reason, ScriptSlowExitKind::LhsNotInt32);
+    assert!(!state.live.is_empty());
+    assert!(
+        state
+            .live
+            .iter()
+            .all(|value| block.homes.get(&value.register) == Some(&value.home))
+    );
+
+    // Integer overflow is also a precise guarded-arithmetic side exit.
+    let script = compile_source("function f(a,b){ return a+b; } f(1,2);");
+    let block = compile_function(&script, 0).unwrap();
+    let outcome = run_script_block(
+        &block,
+        &[(Gpr::X0, int(i32::MAX)), (Gpr::X1, int(1))],
+        0x1000,
+    );
+    assert_eq!(outcome.slow, Some(ScriptSlowExitKind::Int32Overflow));
+    let branch = outcome.slow_branch.expect("slow branch");
+    let exit = block
+        .slow_exits
+        .iter()
+        .find(|exit| exit.byte_offset == branch)
+        .unwrap();
+    let state = block
+        .side_exit_state(exit)
+        .expect("overflow side exit state");
+    assert_eq!(state.reason, ScriptSlowExitKind::Int32Overflow);
+    assert!(!state.live.is_empty());
+}
+
+/// Small reference interpreter for the bytecode subset used by the model
+/// comparison. It reads actual decoded bytecode, not the emitted words, and
+/// treats a call as returning `call_value`.
+fn reference_execute(block: &BlockView<'_>, arguments: &[u64], call_value: u64) -> u64 {
+    use jsc_rs::bytecode::Value;
+
+    const OP_ENTER: u8 = 135;
+    const OP_MOV: u8 = 147;
+    const OP_GET_ARGUMENT: u8 = 52;
+    const OP_ADD: u8 = 161;
+    const OP_SUB: u8 = 164;
+    const OP_MUL: u8 = 162;
+    const OP_DIV: u8 = 163;
+    const OP_LESS: u8 = 152;
+    const OP_LESSEQ: u8 = 153;
+    const OP_GREATER: u8 = 154;
+    const OP_GREATEREQ: u8 = 155;
+    const OP_EQ: u8 = 148;
+    const OP_NEQ: u8 = 149;
+    const OP_STRICTEQ: u8 = 150;
+    const OP_NSTRICTEQ: u8 = 151;
+    const OP_JMP: u8 = 72;
+    const OP_JTRUE: u8 = 73;
+    const OP_JFALSE: u8 = 74;
+    const OP_JEQ: u8 = 80;
+    const OP_JNEQ: u8 = 82;
+    const OP_JSTRICTEQ: u8 = 81;
+    const OP_JNSTRICTEQ: u8 = 83;
+    const OP_RET: u8 = 107;
+    const OP_LOOP_HINT: u8 = 94;
+    const OP_CALL: u8 = 27;
+    const OP_CALL_IGNORE_RESULT: u8 = 28;
+    const FIRST_CONSTANT: i32 = 0x4000_0000;
+
+    let decoded: Vec<_> = instructions(&block.bytecode().bytes)
+        .collect::<Result<_, _>>()
+        .expect("reference decode");
+    let mut index_of = BTreeMap::new();
+    for (index, instruction) in decoded.iter().enumerate() {
+        index_of.insert(instruction.offset(), index);
+    }
+    let mut registers: BTreeMap<i32, u64> = BTreeMap::new();
+    for (index, &value) in arguments.iter().enumerate() {
+        registers.insert(6 + index as i32, value);
+    }
+
+    let raw = |value: Value, registers: &BTreeMap<i32, u64>| -> u64 {
+        match value {
+            Value::Register(register) if register >= FIRST_CONSTANT => {
+                match block.constants()[(register - FIRST_CONSTANT) as usize] {
+                    RuntimeValue::Scalar(bits) => bits.raw(),
+                    _ => panic!("non-scalar constant"),
+                }
+            }
+            Value::Register(register) => *registers.get(&register).unwrap_or(&0),
+            Value::Int(value) => ValueBits::from_i32(value).raw(),
+            _ => panic!("unsupported operand"),
+        }
+    };
+    let int = |bits: u64| ValueBits::from_raw(bits).as_i32();
+    let to_double = |bits: u64| {
+        if let Some(value) = int(bits) {
+            f64::from(value)
+        } else {
+            ValueBits::from_raw(bits)
+                .as_double()
+                .unwrap_or_else(|| panic!("not a number: {bits:#x}"))
+        }
+    };
+    let number = |value: f64| ValueBits::encode_double(value).unwrap().raw();
+    let truthy = |bits: u64| {
+        if bits == ValueBits::TRUE.raw() {
+            return true;
+        }
+        if bits == ValueBits::FALSE.raw()
+            || bits == ValueBits::NULL.raw()
+            || bits == ValueBits::UNDEFINED.raw()
+        {
+            return false;
+        }
+        if let Some(value) = int(bits) {
+            value != 0
+        } else {
+            let value = to_double(bits);
+            !value.is_nan() && value != 0.0
+        }
+    };
+    let compare = |opcode: u8, left: u64, right: u64| -> bool {
+        if let (Some(left_int), Some(right_int)) = (int(left), int(right)) {
+            return match opcode {
+                OP_LESS => left_int < right_int,
+                OP_LESSEQ => left_int <= right_int,
+                OP_GREATER => left_int > right_int,
+                OP_GREATEREQ => left_int >= right_int,
+                OP_EQ | OP_STRICTEQ => left_int == right_int,
+                _ => left_int != right_int,
+            };
+        }
+        let left = to_double(left);
+        let right = to_double(right);
+        match opcode {
+            OP_LESS => left < right,
+            OP_LESSEQ => left <= right,
+            OP_GREATER => left > right,
+            OP_GREATEREQ => left >= right,
+            OP_EQ | OP_STRICTEQ => left == right,
+            _ => left != right,
+        }
+    };
+    let binary = |opcode: u8, left: u64, right: u64| -> u64 {
+        if opcode == OP_DIV {
+            return number(to_double(left) / to_double(right));
+        }
+        if let (Some(left_int), Some(right_int)) = (int(left), int(right)) {
+            let result = match opcode {
+                OP_ADD => left_int.checked_add(right_int),
+                OP_SUB => left_int.checked_sub(right_int),
+                OP_MUL => left_int.checked_mul(right_int),
+                _ => unreachable!(),
+            };
+            if let Some(result) = result {
+                return ValueBits::from_i32(result).raw();
+            }
+        }
+        let value = match opcode {
+            OP_ADD => to_double(left) + to_double(right),
+            OP_SUB => to_double(left) - to_double(right),
+            OP_MUL => to_double(left) * to_double(right),
+            _ => unreachable!(),
+        };
+        number(value)
+    };
+
+    let mut pc = 0usize;
+    let mut steps = 0usize;
+    while pc < decoded.len() {
+        steps += 1;
+        assert!(steps < 100_000, "reference interpreter step limit");
+        let instruction = decoded[pc];
+        let opcode = instruction.opcode().id;
+        let operands: Vec<Value> = instruction
+            .operands()
+            .map(|operand| operand.value)
+            .collect();
+        let register = |index: usize| match operands.get(index) {
+            Some(Value::Register(value)) => *value,
+            _ => panic!("expected register operand"),
+        };
+        match opcode {
+            OP_ENTER | OP_LOOP_HINT => pc += 1,
+            OP_MOV => {
+                registers.insert(register(0), raw(operands[1], &registers));
+                pc += 1;
+            }
+            OP_GET_ARGUMENT => {
+                let argument = match operands.get(1) {
+                    Some(Value::Int(value)) => *value as usize,
+                    _ => panic!("argument index"),
+                };
+                registers.insert(register(0), arguments[argument]);
+                pc += 1;
+            }
+            OP_ADD | OP_SUB | OP_MUL | OP_DIV => {
+                let value = binary(
+                    opcode,
+                    raw(operands[1], &registers),
+                    raw(operands[2], &registers),
+                );
+                registers.insert(register(0), value);
+                pc += 1;
+            }
+            OP_LESS | OP_LESSEQ | OP_GREATER | OP_GREATEREQ | OP_EQ | OP_NEQ | OP_STRICTEQ
+            | OP_NSTRICTEQ => {
+                let value = compare(
+                    opcode,
+                    raw(operands[1], &registers),
+                    raw(operands[2], &registers),
+                );
+                registers.insert(
+                    register(0),
+                    if value {
+                        ValueBits::TRUE.raw()
+                    } else {
+                        ValueBits::FALSE.raw()
+                    },
+                );
+                pc += 1;
+            }
+            OP_JMP => {
+                let target = instruction.branch_target(|_| None).unwrap().unwrap();
+                pc = index_of[&target];
+            }
+            OP_JTRUE | OP_JFALSE => {
+                let take = truthy(raw(operands[0], &registers)) == (opcode == OP_JTRUE);
+                if take {
+                    let target = instruction.branch_target(|_| None).unwrap().unwrap();
+                    pc = index_of[&target];
+                } else {
+                    pc += 1;
+                }
+            }
+            OP_JEQ | OP_JNEQ | OP_JSTRICTEQ | OP_JNSTRICTEQ => {
+                let equal = compare(
+                    OP_EQ,
+                    raw(operands[0], &registers),
+                    raw(operands[1], &registers),
+                );
+                let take = equal == (opcode == OP_JEQ || opcode == OP_JSTRICTEQ);
+                if take {
+                    let target = instruction.branch_target(|_| None).unwrap().unwrap();
+                    pc = index_of[&target];
+                } else {
+                    pc += 1;
+                }
+            }
+            OP_CALL => {
+                registers.insert(register(0), call_value);
+                pc += 1;
+            }
+            OP_CALL_IGNORE_RESULT => {
+                pc += 1;
+            }
+            OP_RET => return raw(operands[0], &registers),
+            other => panic!("reference interpreter does not support opcode {other}"),
+        }
+    }
+    panic!("reference interpreter fell off the end")
+}
+
+#[test]
+fn script_model_matches_reference_interpreter_on_real_bytecode() {
+    let script = compile_source(
+        "function h(x){ return x; } function f(a,b){ var s=0,i=0; while(i<b){ s = s + a + h(i); i=i+1; } return s; } f(2,4);",
+    );
+    let block = compile_function(&script, 1).unwrap();
+    let reference_block = script.function_block(1).unwrap();
+    let args = [(Gpr::X0, int(2)), (Gpr::X1, int(4))];
+
+    let (model, calls) = run_script_with_calls(&block, &args, 0x1000, |_site| int(3));
+    let reference = reference_execute(&reference_block, &[int(2), int(4)], int(3));
+    assert_eq!(calls, 4);
+    assert!(!model.exited);
+    assert_eq!(model.x0, reference);
+
+    let (model, calls) = run_script_with_calls(&block, &args, 0x1000, |_site| double(1.5));
+    let reference = reference_execute(&reference_block, &[int(2), int(4)], double(1.5));
+    assert_eq!(calls, 4);
+    assert!(!model.exited);
+    assert_eq!(model.x0, reference);
+    assert_eq!(decode_double_bits(model.x0), 14.0);
+
+    // A join and a loop without calls compare directly too.
+    let script = compile_source(
+        "function f(a){ var x=0; if (a) { x=1; } else { x=2; } var i=0; while(i<3){ x=x+2; i=i+1; } return x; } f(1);",
+    );
+    let block = compile_function(&script, 0).unwrap();
+    let reference_block = script.function_block(0).unwrap();
+    let model = run_script_block(&block, &[(Gpr::X0, int(1))], 0x1000);
+    let reference = reference_execute(&reference_block, &[int(1)], int(0));
+    assert!(!model.exited);
+    assert_eq!(model.x0, reference);
+}
+
+#[test]
+fn script_emission_metrics_are_measured() {
+    let script = compile_source("function f(a,b){ return a+b; } f(1,2);");
+    let block = compile_function(&script, 0).unwrap();
+    let metrics = block.allocation_metrics();
+    assert_eq!(metrics.instructions, 50);
+    assert_eq!(metrics.instructions, block.linked.code_size / 4);
+    assert_eq!(metrics.frame_size, 0);
+    assert_eq!(metrics.blocks, 2);
+    assert_eq!(metrics.loops, 0);
+
+    let script =
+        compile_source("function f(){ var s=0,i=0; while(i<3){ s=s+i; i=i+1; } return s; } f();");
+    let block = compile_function(&script, 0).unwrap();
+    let metrics = block.allocation_metrics();
+    assert_eq!(metrics.instructions, 54);
+    assert_eq!(metrics.frame_size, 16);
+    assert_eq!(metrics.spilled_registers, 3);
+    assert_eq!(metrics.spill_slots, 2);
+    assert_eq!(metrics.unique_slot_baseline, 3);
+    assert_eq!(metrics.spill_reduction, 1);
+    assert_eq!(metrics.blocks, 5);
+    assert_eq!(metrics.loops, 1);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn script_backedge_budget_matches_clang() {
+    let script =
+        compile_source("function f(){ var s=0,i=0; while(i<3){ s=s+i; i=i+1; } return s; } f();");
+    let block = compile_function(&script, 0).unwrap();
+    let exit = block.budget_exit().expect("budget exit");
+    let stub = block.slow_exits[0].target_offset;
+    let displacement = (stub - exit.byte_offset) / 4;
+    assert!(exit.byte_offset >= 4);
+    let mut assembly = String::from(".text\n.globl _f\n_f:\n");
+    for _ in 0..(exit.byte_offset / 4 - 1) {
+        assembly.push_str("  nop\n");
+    }
+    assembly.push_str("  subs x28, x28, #1\n  b.eq Lstub\n");
+    for _ in 0..displacement.saturating_sub(1) {
+        assembly.push_str("  nop\n");
+    }
+    assembly.push_str("Lstub:\n  ret\n");
+    let words = assemble_arm64("backedge_budget", &assembly);
+    let position = exit.byte_offset / 4;
+    assert_eq!(
+        words[position - 1],
+        add_sub_imm_flags_word(DataSize::X, AddOp::Sub, true, Gpr::X28, Gpr::X28, 1, 0).unwrap()
+    );
+    assert_eq!(
+        words[position],
+        u32::from_le_bytes(
+            block.linked.bytes[exit.byte_offset..exit.byte_offset + 4]
+                .try_into()
+                .unwrap()
+        )
+    );
+}
+
+#[test]
+fn script_loop_edge_moves_match_reference() {
+    // Three swaps across the backedge exercise the frontend's explicit moves
+    // and the fixed-home edge reconciliation.
+    let script = compile_source(
+        "function f(n){ var a=1,b=2,i=0,t=0; while(i<n){ t=a; a=b; b=t; i=i+1; } return a-b; } f(3);",
+    );
+    let block = compile_function(&script, 0).unwrap();
+    let reference_block = script.function_block(0).unwrap();
+    assert!(!block.analysis.loops.is_empty());
+    assert!(block.analysis.blocks.len() >= 3);
+    assert!(block.slot_reuse_is_sound());
+    let model = run_script_block(&block, &[(Gpr::X0, int(3))], 0x1000);
+    let reference = reference_execute(&reference_block, &[int(3)], int(0));
+    assert!(!model.exited);
+    assert_eq!(model.x0, reference);
+    assert_eq!(model.x0, int(1));
 }
