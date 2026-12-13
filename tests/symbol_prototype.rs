@@ -233,17 +233,17 @@ fn a_replaced_primitive_hook_runs_for_number_conversions() {
 }
 
 #[test]
-fn what_has_no_value_here_is_refused_by_name() {
-    for source in [
-        // The methods have no script-visible form yet; the description
-        // accessor is covered by the symbol-description getter tests.
-        "Symbol.prototype.toString.name",
-        // `Object.prototype.toString` is not a value either.
-        "delete Symbol.prototype.toString; Symbol().toString()",
-    ] {
-        let error = eval(source).unwrap_err();
-        assert!(error.contains("Unsupported"), "{source}\n{error}");
-    }
+fn symbol_to_string_metadata_is_still_unsupported() {
+    let error = eval("Symbol.prototype.toString.name").unwrap_err();
+    assert!(error.contains("Unsupported"), "{error}");
+}
+
+#[test]
+fn deleting_symbol_to_string_exposes_the_object_tag() {
+    assert_eq!(
+        text("delete Symbol.prototype.toString; Symbol().toString()"),
+        "[object Symbol]"
+    );
 }
 
 #[test]

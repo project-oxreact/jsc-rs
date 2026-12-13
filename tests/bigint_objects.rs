@@ -251,11 +251,10 @@ fn stringify_runs_the_bigint_hook_before_refusing_the_value() {
 }
 
 #[test]
-fn what_needs_script_inside_a_conversion_is_refused_by_name() {
-    // Object.prototype's toString and valueOf are reached only without BigInt's.
-    refused(
-        "delete BigInt.prototype.toString; (1n).toString()",
-        "op_call",
+fn deleting_bigint_to_string_exposes_the_object_tag() {
+    assert_eq!(
+        text("delete BigInt.prototype.toString; (1n).toString()"),
+        "[object BigInt]"
     );
 }
 
