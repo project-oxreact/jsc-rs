@@ -12,7 +12,7 @@
 //! graph for `op_add`/`op_sub`.
 //!
 //! This module ports the part of JavaScriptCore's DFG tier that predicts the
-//! *result* of an addition from the interpreter's real [`BinaryArithProfile`]
+//! *result* of an addition from the interpreter's real [`BinaryArithProfile`](crate::baseline::BinaryArithProfile)
 //! observations (and, where the original has them, the static operand types):
 //!
 //! - [`ArithMode`] (`dfg/DFGArithMode.h`) classifies the integer mode of an
