@@ -91,6 +91,29 @@ impl Drop for CallFrame {
     }
 }
 
+/// Reentry must leave the outer callback's private handle span intact.
+/// Most calls fit on the stack. The owning frame pins the referenced values.
+#[derive(Default)]
+struct CallbackArguments {
+    inline: [JSValueRef; 4],
+    spill: Vec<JSValueRef>,
+}
+
+impl CallbackArguments {
+    fn copy(&mut self, input: &[JSValueRef]) -> Result<&mut [JSValueRef], Failure> {
+        if let Some(out) = self.inline.get_mut(..input.len()) {
+            out.copy_from_slice(input);
+            return Ok(out);
+        }
+        self.spill.clear();
+        self.spill
+            .try_reserve_exact(input.len())
+            .map_err(|_| Failure::Execution)?;
+        self.spill.extend_from_slice(input);
+        Ok(&mut self.spill)
+    }
+}
+
 /// Dispatch a C callback. Non-callable and unknown receivers return null
 /// without touching the exception slot. Missing this selects the calling
 /// context's global, even when the function belongs to a peer context.
@@ -121,15 +144,15 @@ pub unsafe extern "C" fn JSObjectCallAsFunction(
         if count > MAX_PROPERTIES || (count != 0 && arguments.is_null()) {
             return Err(Failure::Unsupported);
         }
-        let mut args = Vec::new();
-        args.try_reserve_exact(count)
-            .map_err(|_| Failure::Execution)?;
-        if count != 0 {
+        let mut storage = CallbackArguments::default();
+        let args = if count == 0 {
+            storage.copy(&[])?
+        } else {
             // SAFETY: The validated count bounds the slice. The caller
             // supplies a readable range. End this borrow before re-entry.
-            args.extend_from_slice(unsafe { std::slice::from_raw_parts(arguments, count) });
-        }
-        ctx.prepare_call(this_object.addr(), &mut args)?;
+            storage.copy(unsafe { std::slice::from_raw_parts(arguments, count) })?
+        };
+        ctx.prepare_call(this_object.addr(), args)?;
         let this_object = if this_object.is_null() {
             ptr::without_provenance_mut(ctx.global_object().ok_or(Failure::Execution)?)
         } else {
@@ -328,4 +351,20 @@ mod tests {
         assert!(result.is_null());
         OpaqueJSContext::release(fresh);
     }
+}
+
+#[test]
+fn callback_arguments_are_private_across_nested_calls() {
+    let mut outer = CallbackArguments::default();
+    let mut inner = CallbackArguments::default();
+    let mut input = [ptr::without_provenance(1); 5];
+    assert!(outer.copy(&[]).unwrap().is_empty());
+    let args = outer.copy(&input[..4]).unwrap();
+    input[0] = ptr::null();
+    let nested = inner.copy(&input).unwrap();
+    nested[1] = ptr::null();
+    assert_eq!(args, &[ptr::without_provenance(1); 4]);
+    assert!(!input[1].is_null());
+    assert_eq!(outer.spill.capacity(), 0);
+    assert_eq!(inner.spill.len(), 5);
 }
