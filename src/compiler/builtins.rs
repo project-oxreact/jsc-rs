@@ -289,10 +289,13 @@ pub(super) enum Host {
     SetInternalIteratorNext,
     SetSupersetReal,
     SetSubsetReal,
+    SetUnionReal,
     SetDisjointReal,
     SetLikeObject,
     SetLikeSize,
     SetHasValue,
+    SetCloneReceiver,
+    SetAddValue,
     AllocateError(usize),
     SuppressError,
     IsError,
@@ -2777,10 +2780,17 @@ impl Builtin {
             Host::SetSubsetReal => {
                 return runtime.set_subset_real(first, argument(args, 1), site);
             }
+            Host::SetUnionReal => {
+                return runtime.set_union_real(first, argument(args, 1), site);
+            }
             Host::SetLikeObject => return runtime.set_like_object(first, site),
             Host::SetLikeSize => return runtime.set_like_size(first, site),
             Host::SetHasValue => {
                 return runtime.set_has_value(first, argument(args, 1), site);
+            }
+            Host::SetCloneReceiver => return runtime.set_clone_receiver(first, site),
+            Host::SetAddValue => {
+                return runtime.set_add_value(first, argument(args, 1), site);
             }
             Host::CollectionMethod(method) => {
                 // A method of the other collection, or of anything else, is

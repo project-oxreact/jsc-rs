@@ -173,6 +173,54 @@ impl Runtime<'_> {
         )
     }
 
+    /// The real-Set/Map fast path for `union`, or `undefined` when the
+    /// argument needs the generic set-like protocol.
+    pub(crate) fn set_union_real(
+        &self,
+        receiver: &R,
+        other: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        if receiver.collection_kind() != Some(CollectionKind::Set) {
+            return Err(self.throw_type_error("Set operation called on non-Set object", site));
+        }
+        if !matches!(
+            other.collection_kind(),
+            Some(CollectionKind::Set | CollectionKind::Map)
+        ) || !self.set_superset_storage_safe(other)?
+        {
+            return Ok(UNDEFINED);
+        }
+        self.set_algebra(
+            CollectionMethod::Union,
+            &[receiver.clone(), other.clone()],
+            site,
+        )
+    }
+
+    /// Copy the receiver after the argument's `keys().next` has been read.
+    pub(crate) fn set_clone_receiver(&self, receiver: &R, site: Site<'_>) -> Result<R, Error> {
+        let R::Object(object) = receiver else {
+            return Err(self.throw_type_error("Set operation called on non-Set object", site));
+        };
+        if object.collection_kind() != Some(CollectionKind::Set) {
+            return Err(self.throw_type_error("Set operation called on non-Set object", site));
+        }
+        let result = self.algebra_result()?;
+        for key in self.algebra_keys(object)? {
+            self.algebra_add(&result, &key, site)?;
+        }
+        Ok(R::Object(result))
+    }
+
+    pub(crate) fn set_add_value(&self, target: &R, key: &R, site: Site<'_>) -> Result<R, Error> {
+        let R::Object(result) = target else {
+            return Err(Error::Property);
+        };
+        self.algebra_add(result, key, site)?;
+        Ok(UNDEFINED)
+    }
+
     /// The real-Set/Map fast path for `isSubsetOf`, or `undefined` when the
     /// argument needs the generic set-like protocol.
     pub(crate) fn set_subset_real(

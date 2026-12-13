@@ -210,6 +210,61 @@ impl Compiler<'_> {
         Ok((result, 1))
     }
 
+    pub(super) fn set_union(&mut self, call: (usize, usize)) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        let receiver = first - 1;
+        let fast = self.emit_call(
+            Callee::Host(Host::SetUnionReal),
+            &[receiver, first],
+            call,
+            false,
+        )?;
+        let generic = self.out.new_label();
+        let done = self.out.new_label();
+        let result = self.local()?;
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(fast)], generic)?;
+        self.mov(result, fast)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(generic)?;
+
+        let (_other_size, _has, keys) = self.set_like_record(call, "Set.prototype.union")?;
+        let keys_result =
+            self.emit_call_with_receiver(Callee::Register(keys), &[], call, false, Some(first))?;
+        let object = self.conversion_test("op_is_object", keys_result)?;
+        let valid = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(object)], valid)?;
+        self.throw_error("TypeError", "Type error")?;
+        self.out.bind(valid)?;
+        let next = self.iterator_member(keys_result, "next")?;
+        self.require_callable(next, "Type error")?;
+        let iter = self.direct_iterator(keys_result, next)?;
+        // Copy the receiver after keys().next is read but before iteration.
+        let result_set = self.emit_call(
+            Callee::Host(Host::SetCloneReceiver),
+            &[receiver],
+            call,
+            false,
+        )?;
+        self.mov(result, result_set)?;
+        let step = self.out.new_label();
+        self.out.bind(step)?;
+        self.iterator_next(&iter)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(iter.done)], done)?;
+        let guard = self.protect_iterator(None)?;
+        self.emit_call(
+            Callee::Host(Host::SetAddValue),
+            &[result_set, iter.item],
+            call,
+            false,
+        )?;
+        self.finish_iterator(guard, &iter, step)?;
+        self.out.bind(done)?;
+        Ok((result, 1))
+    }
+
     pub(super) fn set_is_subset_of(&mut self, call: (usize, usize)) -> Result<(i32, usize)> {
         let first = FIRST_ARGUMENT as i32;
         let receiver = first - 1;

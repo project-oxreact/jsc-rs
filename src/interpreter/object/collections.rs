@@ -189,6 +189,7 @@ impl Realm {
                     F::BuiltinFrame(BuiltinFrame::MapGetOrInsertComputed),
                 )?),
                 "getOrInsertComputed" => continue,
+                "union" if !map => data(method(name, 1, F::BuiltinFrame(BuiltinFrame::SetUnion))?),
                 "isSubsetOf" if !map => data(method(
                     name,
                     1,

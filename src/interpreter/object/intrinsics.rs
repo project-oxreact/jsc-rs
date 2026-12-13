@@ -102,6 +102,7 @@ pub(crate) enum BuiltinFrame {
     TypedOf,
     Collection(crate::objects::CollectionKind),
     CollectionForEach(crate::objects::CollectionKind),
+    SetUnion,
     SetIsSubsetOf,
     SetIsSupersetOf,
     SetIsDisjointFrom,

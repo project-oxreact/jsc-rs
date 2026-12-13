@@ -163,7 +163,6 @@ fn set_algebra_distinguishes_bigints_from_other_primitive_keys() {
 #[test]
 fn set_algebra_guards_unsupported_set_like_protocols() {
     for source in [
-        "new Set([1]).union({})",
         "new Set([1]).intersection({ size: 0, has: function () {}, keys: function () {} })",
         "new Set([1]).difference([1])",
     ] {
