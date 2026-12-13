@@ -43,8 +43,8 @@ pub(crate) use object::{
 use std::rc::Rc;
 mod stack;
 pub(crate) use stack::{
-    Block, CALLEE, Callee, DynamicCode, DynamicSource, EvalCompiler, FIRST_ARGUMENT, FunctionKind,
-    Handler, NEW_TARGET, execute_script,
+    Block, CALLEE, Callee, DynamicCode, DynamicGoal, DynamicSource, EvalCompiler, FIRST_ARGUMENT,
+    FunctionKind, Handler, NEW_TARGET, execute_script,
 };
 mod value;
 pub use value::{HOST_STRING_LIMIT, MAX_FLAT_STRING_LENGTH, RuntimeValue};

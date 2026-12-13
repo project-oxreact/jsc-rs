@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 mod dynamic;
-pub(crate) use dynamic::{DynamicCode, DynamicSource, EvalCompiler};
+pub(crate) use dynamic::{DynamicCode, DynamicGoal, DynamicSource, EvalCompiler};
 
 // A suspended eval frame owns its bytecode and source. Cloning the handle
 // keeps both stable while calls push, pop or reclaim frames.
@@ -873,12 +873,20 @@ pub(crate) fn execute_script<B: Copy>(
                         };
                         Some((dynamic::Input::Eval(input), block.eval_sites.get(&offset)))
                     }
+                    Some(HostConstructor::Function)
+                        if args
+                            .iter()
+                            .any(|arg| matches!(arg, RuntimeValue::Object(_))) =>
+                    {
+                        Some((dynamic::Input::Convert, None))
+                    }
                     Some(HostConstructor::Function) => {
                         Some((dynamic::Input::Function(&args), None))
                     }
                     _ => None,
                 };
                 if let Some((input, direct)) = request {
+                    let conversion = matches!(input, dynamic::Input::Convert);
                     let compiler = direct.or(main.global_eval.as_ref());
                     let code = match dynamic.compile(
                         compiler,
@@ -900,11 +908,20 @@ pub(crate) fn execute_script<B: Copy>(
                     };
                     active.call_site = offset;
                     active.dst = Destination::Register(dst);
+                    let callee_value = if conversion {
+                        Some(active.frame().0.read(callee)?)
+                    } else {
+                        None
+                    };
                     let hops = if direct.is_some() { 0 } else { block.level };
                     let parent = stack.ancestor(hops).ok_or(Error::Heap)?;
-                    if let Some(child) =
-                        stack.activate(code, &[], parent, None, &realm, &mut available)?
+                    let actuals = if conversion { args.as_slice() } else { &[] };
+                    if let Some(mut child) =
+                        stack.activate(code, actuals, parent, None, &realm, &mut available)?
                     {
+                        if let Some(value) = callee_value {
+                            child.registers[child.block.locals + CALLEE] = value;
+                        }
                         stack.push(child);
                     }
                     continue;

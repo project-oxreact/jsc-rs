@@ -106,6 +106,7 @@ pub(super) enum Host {
     IsArray,
     ArrayIteration(Iteration),
     BorrowedSlice(super::array_slice::Step),
+    FunctionString,
     HasMethod {
         home: Option<PrototypeKind>,
         optional: bool,
@@ -949,6 +950,17 @@ impl Builtin {
         if let Host::Shell(op) = self.host {
             return Ok(op.call(args));
         }
+        if let Host::FunctionString = self.host {
+            // Implicit ToString throws for Symbol. Avoid flattening ropes
+            // before the dynamic source size and budget checks.
+            if matches!(first, RuntimeValue::Object(_)) {
+                return Err(Error::Unsupported {
+                    offset: self.offset,
+                    opcode: "Function intrinsic object conversion",
+                });
+            }
+            return first.intrinsic_string()?.ok_or(Error::Heap);
+        }
         if let Host::BorrowedSlice(step) = self.host {
             return step.run(args, &runtime, site);
         }
@@ -1338,6 +1350,7 @@ impl Builtin {
             | Host::MapGetOrInsertComputed
             | Host::HasMethod { .. }
             | Host::CheckMethod
+            | Host::FunctionString
             | Host::BorrowedSlice(_)
             | Host::ClassHeritage
             | Host::CheckVirtualMethod

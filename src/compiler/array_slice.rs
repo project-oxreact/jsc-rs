@@ -7,6 +7,7 @@
 //! Array.prototype.slice.call reads through the VM so property getters and
 //! conversion hooks use the caller's exception handlers and execution budget.
 
+use super::conversion::Hint;
 use super::*;
 use crate::interpreter::{Error as VmError, PrototypeKind, Runtime, Site, WellKnown};
 
@@ -165,11 +166,11 @@ impl Compiler<'_> {
         let source = self.slice_step(Step::Receiver, &[receiver], call)?;
         let key = self.constant(RuntimeValue::text("length"))?;
         let raw = self.get_member((source, key))?;
-        let raw = self.slice_primitive(raw, call)?;
+        let raw = self.primitive(raw, call, Hint::Number)?;
         let length = self.slice_step(Step::Length, &[raw], call)?;
         let zero = self.constant(Word::from_i32(0))?;
         let start = if let Some(&arg) = inputs.get(1) {
-            let value = self.slice_primitive(arg, call)?;
+            let value = self.primitive(arg, call, Hint::Number)?;
             self.slice_step(Step::Start, &[value, length], call)?
         } else {
             self.snapshot(zero)?
@@ -177,7 +178,7 @@ impl Compiler<'_> {
         let end = if let Some(&arg) = inputs.get(2) {
             // Only the original undefined selects the default end. An
             // object converting to undefined instead gives NaN, hence zero.
-            let value = self.slice_primitive(arg, call)?;
+            let value = self.primitive(arg, call, Hint::Number)?;
             self.slice_step(Step::End, &[value, length, arg], call)?
         } else {
             length
@@ -192,7 +193,7 @@ impl Compiler<'_> {
 
         // Check presence afresh at each index. Earlier getters may have
         // deleted a property, exposed an inherited one or added a new one.
-        let object = self.slice_test("op_is_object", source)?;
+        let object = self.conversion_test("op_is_object", source)?;
         let out = self.snapshot(zero)?;
         let step = self.out.new_label();
         let read = self.out.new_label();
@@ -228,85 +229,6 @@ impl Compiler<'_> {
         self.emit_call(Callee::Host(Host::BorrowedSlice(step)), args, call, false)
     }
 
-    fn slice_test(&mut self, op: &str, value: i32) -> Result<i32> {
-        let dst = self.local()?;
-        self.emit(op, &[Register(dst), Register(value)])?;
-        Ok(dst)
-    }
-
-    // ToPrimitive with the number hint. Invoke each method in a VM frame.
-    fn slice_primitive(&mut self, input: i32, call: (usize, usize)) -> Result<i32> {
-        if input >= FIRST_CONSTANT_REGISTER {
-            return Ok(input);
-        }
-        let result = self.snapshot(input)?;
-        let done = self.out.new_label();
-        let object = self.slice_test("op_is_object", input)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(object)], done)?;
-        let key = self.emit_call(
-            Callee::Host(Host::WellKnownSymbol(WellKnown::ToPrimitive)),
-            &[],
-            call,
-            false,
-        )?;
-        let method = self.get_member((input, key))?;
-        let ordinary = self.out.new_label();
-        self.out.branch(
-            opcode("op_jundefined_or_null"),
-            &[Register(method)],
-            ordinary,
-        )?;
-        let callable = self.slice_test("op_is_callable", method)?;
-        let invoke = self.out.new_label();
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(callable)], invoke)?;
-        self.throw_error(
-            "TypeError",
-            "Symbol.toPrimitive is not a function, undefined, or null",
-        )?;
-        self.out.bind(invoke)?;
-        let hint = self.constant(RuntimeValue::text("number"))?;
-        let value = self.emit_call_with_receiver(
-            Callee::Register(method),
-            &[hint],
-            call,
-            false,
-            Some(input),
-        )?;
-        self.mov(result, value)?;
-        let object = self.slice_test("op_is_object", result)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(object)], done)?;
-        self.throw_error("TypeError", "Symbol.toPrimitive returned an object")?;
-
-        self.out.bind(ordinary)?;
-        for name in ["valueOf", "toString"] {
-            let key = self.constant(RuntimeValue::text(name))?;
-            let method = self.get_member((input, key))?;
-            let next = self.out.new_label();
-            let callable = self.slice_test("op_is_callable", method)?;
-            self.out
-                .branch(opcode("op_jfalse"), &[Register(callable)], next)?;
-            let value = self.emit_call_with_receiver(
-                Callee::Register(method),
-                &[],
-                call,
-                false,
-                Some(input),
-            )?;
-            self.mov(result, value)?;
-            let object = self.slice_test("op_is_object", result)?;
-            self.out
-                .branch(opcode("op_jfalse"), &[Register(object)], done)?;
-            self.out.bind(next)?;
-        }
-        let value = self.slice_step(Step::DefaultNumber, &[input], call)?;
-        self.mov(result, value)?;
-        self.out.bind(done)?;
-        Ok(result)
-    }
-
     // Only arrays consult constructor and @@species. Run both getters
     // before allocating even an empty result. Custom construction is not
     // available on this path, so reject it instead of substituting Array.
@@ -323,7 +245,7 @@ impl Compiler<'_> {
             &[Register(ctor), Register(undefined)],
             done,
         )?;
-        let object = self.slice_test("op_is_object", ctor)?;
+        let object = self.conversion_test("op_is_object", ctor)?;
         let lookup = self.out.new_label();
         self.out
             .branch(opcode("op_jtrue"), &[Register(object)], lookup)?;

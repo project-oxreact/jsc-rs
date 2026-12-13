@@ -72,10 +72,17 @@ impl Dynamic {
 
 pub(crate) struct DynamicSource {
     pub text: Vec<u16>,
-    pub parameters: Option<std::ops::Range<usize>>,
+    pub goal: DynamicGoal,
+}
+
+pub(crate) enum DynamicGoal {
+    Eval,
+    Function(std::ops::Range<usize>),
+    Convert,
 }
 
 pub(super) enum Input<'a> {
+    Convert,
     Eval(&'a RuntimeValue),
     Function(&'a [RuntimeValue]),
 }
@@ -119,10 +126,11 @@ impl Input<'_> {
             text.extend_from_slice(&string.try_string_units(MAX_SOURCE)?);
             Ok(())
         };
-        let parameters = match self {
+        let goal = match self {
+            Self::Convert => DynamicGoal::Convert,
             Self::Eval(value) => {
                 append(value, &mut text)?;
-                None
+                DynamicGoal::Eval
             }
             Self::Function(args) => {
                 if args.len() > MAX_SOURCE {
@@ -153,9 +161,9 @@ impl Input<'_> {
                 *budget = budget
                     .checked_sub(end)
                     .ok_or(Error::BudgetExceeded(offset))?;
-                Some(start..end)
+                DynamicGoal::Function(start..end)
             }
         };
-        Ok(DynamicSource { text, parameters })
+        Ok(DynamicSource { text, goal })
     }
 }

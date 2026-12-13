@@ -3,7 +3,13 @@
 //! from the calling activation through the same links as closure variables.
 
 use super::*;
-use interpreter::{DynamicCode, Error as VmError, Runtime, Site};
+use interpreter::{DynamicCode, DynamicGoal, Error as VmError, Runtime, Site};
+
+enum Goal {
+    Eval,
+    Function(parser::FunctionId),
+    Convert,
+}
 
 struct Context {
     scopes: Vec<Scope>,
@@ -111,11 +117,13 @@ impl Context {
             .ok_or(VmError::BudgetExceeded(offset))?;
         let new_target = self.scopes.iter().any(|s| s.contains_key("new.target"));
         let source = &input.text;
-        let (tree, constructor) = match input.parameters.clone() {
-            Some(range) => {
-                parser::parse_dynamic_function(source, range).map(|(tree, id)| (tree, Some(id)))
+        let (tree, goal) = match &input.goal {
+            DynamicGoal::Function(range) => parser::parse_dynamic_function(source, range.clone())
+                .map(|(tree, id)| (tree, Goal::Function(id))),
+            DynamicGoal::Convert => Ok((Program::default(), Goal::Convert)),
+            DynamicGoal::Eval => {
+                parser::parse_script(source, self.strict, new_target).map(|tree| (tree, Goal::Eval))
             }
-            None => parser::parse_script(source, self.strict, new_target).map(|tree| (tree, None)),
         }
         .map_err(|err| {
             if err.message.contains("limit exceeded")
@@ -136,7 +144,7 @@ impl Context {
                 },
             )
         })?;
-        if !tree.strict && constructor.is_none() {
+        if !tree.strict && matches!(goal, Goal::Eval) {
             if tree.sloppy_hoists.contains_key(&None) {
                 return Err(VmError::Unsupported {
                     offset,
@@ -172,7 +180,7 @@ impl Context {
             }
         }
         let unit = self
-            .lower(&tree, base, constructor)
+            .lower(&tree, base, goal)
             .map_err(|error| VmError::Unsupported {
                 offset,
                 opcode: match error {
@@ -187,12 +195,7 @@ impl Context {
         Ok(unit)
     }
 
-    fn lower(
-        &self,
-        tree: &Program,
-        base: usize,
-        constructor: Option<parser::FunctionId>,
-    ) -> Result<DynamicCode<Builtin>> {
+    fn lower(&self, tree: &Program, base: usize, goal: Goal) -> Result<DynamicCode<Builtin>> {
         let mut scopes = self.scopes.clone();
         let mut functions = FunctionTable {
             base: Some(base),
@@ -205,14 +208,16 @@ impl Context {
         eval.strict = tree.strict;
         eval.eval = true;
         eval.emit("op_enter", &[])?;
-        if let Some(id) = constructor {
-            // The public name does not create an "anonymous" binding.
-            let slot = eval.direct_function(tree, id, None, 0)?;
-            let name = eval.constant(RuntimeValue::text("anonymous"))?;
-            let function = eval.named_function(tree, Some(id), slot, name)?;
-            eval.emit("op_ret", &[Register(function)])?;
-        } else {
-            eval.body(tree, &tree.body, None, 0)?;
+        match goal {
+            Goal::Convert => eval.function_arguments()?,
+            Goal::Function(id) => {
+                // The public name does not create an "anonymous" binding.
+                let slot = eval.direct_function(tree, id, None, 0)?;
+                let name = eval.constant(RuntimeValue::text("anonymous"))?;
+                let function = eval.named_function(tree, Some(id), slot, name)?;
+                eval.emit("op_ret", &[Register(function)])?;
+            }
+            Goal::Eval => eval.body(tree, &tree.body, None, 0)?,
         }
         let main = eval.finish(0, FunctionKind::Callable)?;
         let scope_cost = functions.scope_cost;

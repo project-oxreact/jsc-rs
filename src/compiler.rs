@@ -68,6 +68,7 @@ mod bindings;
 mod block_functions;
 mod builtins;
 mod classes;
+mod conversion;
 mod date;
 mod destructuring;
 mod direct;

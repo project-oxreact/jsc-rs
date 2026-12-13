@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
+// Original Rust code is BSD-3-Clause. Ordering, bounds and conversion
+// diagnostics follow WebKit Source/JavaScriptCore/runtime/ArrayPrototype.cpp
+// (arrayProtoFuncSlice) and JSObject.cpp. See ../interpreter/object/array.rs,
+// WEBKIT-LICENSES and the repository's COPYING.LIB for upstream terms.
+
+//! Conversion hooks use ordinary getter and call bytecode. Function
+//! constructor coercion runs after all argument expressions have completed.
+use super::*;
+use interpreter::{PrototypeKind, WellKnown};
+
+pub(super) enum Hint {
+    Number,
+    String,
+}
+
+impl Compiler<'_> {
+    // The original intrinsic stays in CALLEE even if a getter replaces the
+    // global. Forward only strings so this call never needs another converter.
+    pub(super) fn function_arguments(&mut self) -> Result<()> {
+        let args = self.local()?;
+        self.emit("op_create_cloned_arguments", &[Register(args)])?;
+        let key = self.constant(RuntimeValue::text("length"))?;
+        let length = self.get_member((args, key))?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let index = self.snapshot(zero)?;
+        let step = self.out.new_label();
+        let done = self.out.new_label();
+        self.out.bind(step)?;
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(index), Register(length)],
+            done,
+        )?;
+        let input = self.get_member((args, index))?;
+        let value = self.primitive(input, (0, 0), Hint::String)?;
+        let text = self.emit_call(Callee::Host(Host::FunctionString), &[value], (0, 0), false)?;
+        self.set_member((args, index), text, false)?;
+        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.out.bind(done)?;
+        let target = self.snapshot(interpreter::CALLEE as i32)?;
+        let receiver = self.constant(Word::UNDEFINED)?;
+        let result = self.emit_varargs(
+            Callee::Register(target),
+            receiver,
+            args,
+            (0, 0),
+            CallKind::Call,
+        )?;
+        self.emit("op_ret", &[Register(result)])
+    }
+
+    pub(super) fn conversion_test(&mut self, op: &str, value: i32) -> Result<i32> {
+        let dst = self.local()?;
+        self.emit(op, &[Register(dst), Register(value)])?;
+        Ok(dst)
+    }
+
+    // ToPrimitive invokes each method in a VM frame.
+    pub(super) fn primitive(
+        &mut self,
+        input: i32,
+        call: (usize, usize),
+        hint: Hint,
+    ) -> Result<i32> {
+        if input >= FIRST_CONSTANT_REGISTER {
+            return Ok(input);
+        }
+        let result = self.snapshot(input)?;
+        let done = self.out.new_label();
+        let object = self.conversion_test("op_is_object", input)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], done)?;
+        let key = self.emit_call(
+            Callee::Host(Host::WellKnownSymbol(WellKnown::ToPrimitive)),
+            &[],
+            call,
+            false,
+        )?;
+        let method = self.get_member((input, key))?;
+        let ordinary = self.out.new_label();
+        self.out.branch(
+            opcode("op_jundefined_or_null"),
+            &[Register(method)],
+            ordinary,
+        )?;
+        let callable = self.conversion_test("op_is_callable", method)?;
+        let invoke = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(callable)], invoke)?;
+        self.throw_error(
+            "TypeError",
+            "Symbol.toPrimitive is not a function, undefined, or null",
+        )?;
+        self.out.bind(invoke)?;
+        let (label, methods) = match hint {
+            Hint::Number => ("number", ["valueOf", "toString"]),
+            Hint::String => ("string", ["toString", "valueOf"]),
+        };
+        let hint_value = self.constant(RuntimeValue::text(label))?;
+        let value = self.emit_call_with_receiver(
+            Callee::Register(method),
+            &[hint_value],
+            call,
+            false,
+            Some(input),
+        )?;
+        self.mov(result, value)?;
+        let object = self.conversion_test("op_is_object", result)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], done)?;
+        self.throw_error("TypeError", "Symbol.toPrimitive returned an object")?;
+
+        self.out.bind(ordinary)?;
+        for name in methods {
+            let key = self.constant(RuntimeValue::text(name))?;
+            if matches!(hint, Hint::String) && name == "toString" {
+                // A virtual default toString takes precedence over valueOf.
+                // Reject it explicitly until its specialized receiver
+                // conversions can use the same bounded VM calls.
+                let concrete = self.emit_call(
+                    Callee::Host(Host::HasMethod {
+                        home: Some(PrototypeKind::Object),
+                        optional: false,
+                    }),
+                    &[key, input],
+                    call,
+                    false,
+                )?;
+                let read = self.out.new_label();
+                self.out
+                    .branch(opcode("op_jtrue"), &[Register(concrete)], read)?;
+                self.emit_call(Callee::Host(Host::FunctionString), &[input], call, false)?;
+                self.out.bind(read)?;
+            }
+            let method = self.get_member((input, key))?;
+            let next = self.out.new_label();
+            let callable = self.conversion_test("op_is_callable", method)?;
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(callable)], next)?;
+            let value = self.emit_call_with_receiver(
+                Callee::Register(method),
+                &[],
+                call,
+                false,
+                Some(input),
+            )?;
+            self.mov(result, value)?;
+            let object = self.conversion_test("op_is_object", result)?;
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(object)], done)?;
+            self.out.bind(next)?;
+        }
+        match hint {
+            Hint::Number => {
+                let value = self.emit_call(
+                    Callee::Host(Host::BorrowedSlice(array_slice::Step::DefaultNumber)),
+                    &[input],
+                    call,
+                    false,
+                )?;
+                self.mov(result, value)?;
+            }
+            Hint::String => self.throw_error("TypeError", "No default value")?,
+        }
+        self.out.bind(done)?;
+        Ok(result)
+    }
+}

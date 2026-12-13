@@ -105,6 +105,17 @@ const CASES: &[(&str, &str)] = &[
        try{Function('throw 8')()}catch(e){print(e)}",
        "12 5\n8"),
     ("let f=Function('a// end','return a // end');print(f(4),Function(3)(),Function(null)(),Function('return this.x').call({x:2}))","4 undefined undefined 2"),
+    ("let log='';function arg(n,v){log+=n;return v}
+      let a={get toString(){log+='g';return function(){log+='t';return this}},valueOf(){log+='v';return 'x'}};
+      let b={[Symbol.toPrimitive](hint){log+=hint;return 'return x+1'}};
+      let f=new Function(arg(1,a),arg(2,b));print(log,f(2))","12gtvstring 3"),
+    ("let log='';let x={get toString(){log+='a';throw 6}},y={toString(){log+='b';return 'return 2'}};
+       try{Function(x,y)}catch(e){print(e,log)}
+       try{Function(Symbol(),y)}catch(e){print(e.name,log)}
+       try{Function({toString(){return {}},valueOf(){return this}})}catch(e){print(e.name)}",
+       "6 a\nTypeError a\nTypeError"),
+    ("let F=Function;let o={toString(){globalThis.Function=()=>0;return 'return 5'}};
+       print(F(o)(),Function(),F===Function)","5 0 false"),
 ];
 
 fn script(source: &str) -> Script {
@@ -166,6 +177,10 @@ fn direct_eval_limits() {
         ("eval(' '.repeat(17000))", "eval source limit"),
         ("Function(' '.repeat(17000))", "eval source limit"),
         ("eval('var Math=1')", "eval replacing a host global"),
+        (
+            "Function(['return 2'])",
+            "Function intrinsic object conversion",
+        ),
         (
             "function f(x=eval('var y')){}f()",
             "eval declaration in parameter scope",
