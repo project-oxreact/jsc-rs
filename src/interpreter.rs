@@ -913,6 +913,15 @@ where
                 _ => {
                     let dst = reg(0)?;
                     let a = read(1)?;
+                    // These convert their operand to a number or a BigInt first.
+                    let a = if matches!(
+                        op,
+                        "negate" | "bitnot" | "to_number" | "to_numeric" | "unsigned"
+                    ) {
+                        a.wasm_operand()?
+                    } else {
+                        a
+                    };
                     let value = match op {
                         "mov" => a,
                         "typeof" => a.type_name(),

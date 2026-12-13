@@ -1016,6 +1016,10 @@ impl Builtin {
                 opcode: "op_call",
             });
         }
+        // A WebAssembly.Global argument converts to the value its valueOf returns.
+        let unwrapped = unwrap_globals(self.host, args)?;
+        let args = unwrapped.as_deref().unwrap_or(args);
+        let first = argument(args, 0);
         // Unlike the globals, Number predicates never coerce the argument.
         let number_value = || first.as_scalar().and_then(Word::as_number);
         let result = match self.host {
@@ -1427,6 +1431,12 @@ impl Builtin {
                         zone,
                     );
                 }
+                // A WebAssembly.Global's valueOf is its value.
+                if let (RuntimeValue::Object(global), StringMethod::ValueOf) = (first, method)
+                    && let Some(value) = global.wasm_primitive()?
+                {
+                    return Ok(value);
+                }
                 if matches!(method, StringMethod::ToString)
                     && matches!(first, RuntimeValue::Object(_))
                 {
@@ -1578,6 +1588,52 @@ fn typed_method(host: Host) -> Option<TypedMethod> {
 
 /// The TypeError for a call that converts a symbol argument to a number or a
 /// string. A symbol converts only through `String(symbol)` and `toString`.
+/// The arguments of a builtin that converts them to numbers, with each
+/// `WebAssembly.Global` replaced by its value, so a BigInt reaches the checks
+/// a BigInt gets. Builtins that convert a number in a way that has no
+/// BigInt form here refuse an `i64` global instead of reading it as NaN.
+fn unwrap_globals(host: Host, args: &[RuntimeValue]) -> Result<Option<Vec<RuntimeValue>>, Error> {
+    let numeric = matches!(
+        host,
+        Host::Number | Host::IsNaN | Host::IsFinite | Host::Math(_)
+    );
+    let converts = matches!(
+        host,
+        Host::StringFromCharCode
+            | Host::StringFromCodePoint
+            | Host::ParseInt
+            | Host::BigIntAsIntN
+            | Host::BigIntAsUintN
+            | Host::Date(_)
+            | Host::NumberMethod(_)
+            | Host::StringMethod(_)
+            | Host::TypedSubarray
+            | Host::Uri(_)
+    );
+    if !numeric && !converts {
+        return Ok(None);
+    }
+    let skip = usize::from(host.takes_receiver());
+    let mut changed = None;
+    for (index, value) in args.iter().enumerate() {
+        let RuntimeValue::Object(object) = value else {
+            continue;
+        };
+        let Some(primitive) = object.wasm_primitive()? else {
+            continue;
+        };
+        if numeric {
+            changed.get_or_insert_with(|| args.to_vec())[index] = primitive;
+        } else if index >= skip && primitive.is_bigint() {
+            return Err(Error::Unsupported {
+                offset: 0,
+                opcode: "op_call",
+            });
+        }
+    }
+    Ok(changed)
+}
+
 fn symbol_conversion_error(host: Host, args: &[RuntimeValue]) -> Option<Error> {
     let symbol = |index: usize| matches!(args.get(index), Some(RuntimeValue::Symbol(_)));
     let number = || Some(crate::interpreter::symbol_number_error());

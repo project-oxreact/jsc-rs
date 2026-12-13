@@ -317,6 +317,12 @@ fn string_to_bigint_result(value: &R) -> Result<BigInt, Error> {
 
 /// Only the global BigInt function accepts integral numbers.
 pub(crate) fn convert(value: &R) -> Result<BigInt, Error> {
+    // A WebAssembly.Global converts as the value its valueOf returns.
+    if let R::Object(object) = value
+        && let Some(primitive) = object.wasm_primitive()?
+    {
+        return convert(&primitive);
+    }
     if let R::Scalar(word) = value
         && word.is_number()
     {
@@ -334,7 +340,10 @@ pub(crate) fn to_bigint(value: &R) -> Result<BigInt, Error> {
             Ok(BigInt::from_u64(u64::from(word.as_bool() == Some(true))))
         }
         R::Scalar(_) | R::Symbol(_) => Err(Error::BigIntType(TO_BIGINT_MESSAGE)),
-        R::Object(_) => {
+        R::Object(object) => {
+            if let Some(primitive) = object.wasm_primitive()? {
+                return to_bigint(&primitive);
+            }
             let text = value
                 .intrinsic_string()?
                 .unwrap_or_else(|| value.to_js_string());

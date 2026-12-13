@@ -203,7 +203,8 @@ impl Realm {
             return Ok(Word::UNDEFINED.into());
         };
         // Element names of a typed array are not own properties of its cell.
-        if object.is_typed() {
+        // So are the members that a WebAssembly object's prototype defines.
+        if object.is_typed() || object.wasm_enumerates_prototype() {
             return Err(Error::Unsupported {
                 offset,
                 opcode: "op_get_property_enumerator",

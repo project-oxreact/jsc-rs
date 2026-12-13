@@ -303,6 +303,9 @@ pub(crate) fn element_number(value: &R) -> Result<f64, Error> {
     let R::Object(object) = value else {
         return value.try_to_number();
     };
+    if object.is_wasm_global() {
+        return value.try_to_number();
+    }
     if let Some(time) = object.date_value() {
         return Ok(time);
     }

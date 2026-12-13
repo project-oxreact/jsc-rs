@@ -201,15 +201,19 @@ impl RuntimeValue {
         match self {
             // ToNumber of a Date reads valueOf, the time value. A typed array
             // converts through its string form.
-            Self::Object(o) => match o.typed_text()? {
-                Some(text) => Ok(number::to_number(&text.encode_utf16().collect::<Vec<_>>())),
-                // A `Symbol.toPrimitive` method takes over the conversion, and
-                // calling it needs a script call.
-                None if o.has_to_primitive()? => Err(Error::Unsupported {
-                    offset: 0,
-                    opcode: "Symbol.toPrimitive",
-                }),
-                None => Ok(o.date_value().unwrap_or(f64::NAN)),
+            Self::Object(o) => match o.wasm_primitive()? {
+                // A WebAssembly.Global converts as the value its valueOf returns.
+                Some(primitive) => primitive.try_to_number(),
+                None => match o.typed_text()? {
+                    Some(text) => Ok(number::to_number(&text.encode_utf16().collect::<Vec<_>>())),
+                    // A `Symbol.toPrimitive` method takes over the conversion, and
+                    // calling it needs a script call.
+                    None if o.has_to_primitive()? => Err(Error::Unsupported {
+                        offset: 0,
+                        opcode: "Symbol.toPrimitive",
+                    }),
+                    None => Ok(o.date_value().unwrap_or(f64::NAN)),
+                },
             },
             Self::RegExp { .. } => Ok(f64::NAN),
             Self::BigInt(_) => Err(super::bigint::to_number_error()),
@@ -264,6 +268,9 @@ impl RuntimeValue {
                 // Typed arrays have the prototype's own toString and valueOf.
                 if let Some(text) = object.typed_text()? {
                     return Ok(Some(Self::text(&text)));
+                }
+                if let Some(text) = object.wasm_global_text()? {
+                    return Ok(Some(text));
                 }
                 if object.has_to_primitive()? {
                     return Err(Error::Unsupported {
@@ -452,6 +459,41 @@ impl RuntimeValue {
         }
     }
 
+    /// The operands of `op` with a `WebAssembly.Global` replaced by its value,
+    /// which is what `ToPrimitive` reaches through its `valueOf`. Strict
+    /// equality never converts, and loose equality of two objects compares
+    /// their identity.
+    fn wasm_operands(&self, op: &str, other: &Self) -> Result<Option<(Self, Self)>, Error> {
+        if matches!(op, "stricteq" | "nstricteq") {
+            return Ok(None);
+        }
+        let objects = matches!((self, other), (Self::Object(_), Self::Object(_)));
+        if objects && matches!(op, "eq" | "neq") {
+            return Ok(None);
+        }
+        let primitive = |value: &Self| match value {
+            Self::Object(object) => object.wasm_primitive(),
+            _ => Ok(None),
+        };
+        let (left, right) = (primitive(self)?, primitive(other)?);
+        if left.is_none() && right.is_none() {
+            return Ok(None);
+        }
+        Ok(Some((
+            left.unwrap_or_else(|| self.clone()),
+            right.unwrap_or_else(|| other.clone()),
+        )))
+    }
+
+    /// The operand of a unary operator that converts it to a number, with a
+    /// `WebAssembly.Global` replaced by its value.
+    pub(super) fn wasm_operand(self) -> Result<Self, Error> {
+        match &self {
+            Self::Object(object) => Ok(object.wasm_primitive()?.unwrap_or(self)),
+            _ => Ok(self),
+        }
+    }
+
     pub(super) fn compare(&self, op: &str, other: &Self) -> Result<Option<bool>, Error> {
         // A symbol equals only itself, and has no order.
         if self.is_symbol() || other.is_symbol() {
@@ -538,6 +580,9 @@ impl RuntimeValue {
     pub(super) fn binary(&self, op: &str, other: &Self) -> Result<Option<Self>, Error> {
         if let (Self::Scalar(a), Self::Scalar(b)) = (self, other) {
             return Ok(super::binary(op, *a, *b).map(Self::Scalar));
+        }
+        if let Some((left, right)) = self.wasm_operands(op, other)? {
+            return left.binary(op, &right);
         }
         if self.is_symbol() || other.is_symbol() {
             if matches!(

@@ -13,6 +13,7 @@ pub(super) enum WasmHost {
     Module,
     Instance,
     Memory,
+    Global,
 }
 
 /// The function of the namespace a call names, if this engine implements it.
@@ -22,6 +23,7 @@ pub(super) fn resolve(key: &str) -> Option<WasmHost> {
         "Module" => WasmHost::Module,
         "Instance" => WasmHost::Instance,
         "Memory" => WasmHost::Memory,
+        "Global" => WasmHost::Global,
         _ => return None,
     })
 }
@@ -39,5 +41,6 @@ pub(super) fn call(
         WasmHost::Module => runtime.construct_wasm_module(args, construct, site),
         WasmHost::Instance => runtime.construct_wasm_instance(args, construct, site),
         WasmHost::Memory => runtime.construct_wasm_memory(args, construct, site),
+        WasmHost::Global => runtime.construct_wasm_global(args, construct, site),
     }
 }

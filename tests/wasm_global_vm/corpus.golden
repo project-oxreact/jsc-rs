@@ -1,0 +1,265 @@
+no new !! TypeError: calling WebAssembly.Global constructor without new is invalid
+no args !! TypeError: WebAssembly.Global expects its first argument to be an object
+undefined !! TypeError: WebAssembly.Global expects its first argument to be an object
+null !! TypeError: WebAssembly.Global expects its first argument to be an object
+number !! TypeError: WebAssembly.Global expects its first argument to be an object
+string !! TypeError: WebAssembly.Global expects its first argument to be an object
+empty !! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+str tag => [object WebAssembly.Global]
+bad type !! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+bad type num !! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+bad type null !! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+bad type obj !! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+bad type case !! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+bad type v128 !! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+bad type f16 !! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+i32 default => 0
+i64 default => 0
+f32 default => 0
+f64 default => 0
+i32 undefined => 0
+i32 5 => 5
+i32 frac => 5
+i32 neg frac => -5
+i32 wrap => 3
+i32 big => -2147483648
+i32 nan => 0
+i32 inf => 0
+i32 str => 12
+i32 str bad => 0
+i32 true => 1
+i32 null => 0
+i32 bigint !! TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+i32 symbol !! TypeError: Cannot convert a symbol to a number
+i32 obj => 0
+i32 arr => 7
+i32 -0 => -Infinity
+i64 5n => 5
+i64 neg => -5
+i64 wrap => 3
+i64 wrap2 => -9223372036854775808
+i64 max => 9223372036854775807
+i64 number !! TypeError: Invalid argument type in ToBigInt operation
+i64 true => 1
+i64 null !! TypeError: Invalid argument type in ToBigInt operation
+i64 str => 12
+i64 str bad !! SyntaxError: Failed to parse String to BigInt
+i64 undefined => 0
+i64 typeof => bigint
+f32 1.1 => 1.100000023841858
+f32 big => Infinity
+f32 small => 0
+f32 nan => NaN
+f32 str => 2.5
+f32 bigint !! TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+f32 -0 => -Infinity
+f64 pi => 3.141592653589793
+f64 str => 16
+f64 null => 0
+f64 bigint !! TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+f64 inf => -Infinity
+mutable truthy => 2
+mutable zero !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+mutable undefined !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+mutable obj => 2
+typeof => object
+set mutable => 7
+set return => 7.9
+set imm !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+set imm same !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+set imm strict !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+set i32 frac => -7
+set i32 wrap => -2147483648
+set i32 str => 32
+set i32 undefined => 0
+set i32 bigint !! TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+set i32 symbol !! TypeError: Cannot convert a symbol to a number
+set i32 bigint keeps => 5
+set i64 => -9
+set i64 number !! TypeError: Invalid argument type in ToBigInt operation
+set i64 wrap => 5
+set i64 str => 77
+set i64 bool => 0
+set i64 undefined !! TypeError: Invalid argument type in ToBigInt operation
+set f32 => 0.10000000149011612
+set f32 str => 3.5
+set f32 bigint !! TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+set f32 undefined => NaN
+set f64 => 0.1
+set f64 nan => NaN
+set f64 undefined => NaN
+set f64 null => 0
+set f64 obj => NaN
+set f64 arr => 4
+set imm bigint order !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+valueOf i32 => 3
+valueOf i64 => 3
+valueOf f32 => 0.10000000149011612
+valueOf typeof => bigint
+plus num => 4
+plus left => 4
+plus str => 3x
+plus str left => x2.5
+plus empty => 0.5
+plus i64 => 4
+plus i64 mix !! TypeError: Invalid mix of BigInt and other type in addition.
+plus i64 str => 3x
+plus two => 7.5
+minus => 2
+times => 5
+times i64 => 6
+unary plus => 3
+unary plus i64 !! TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+unary minus => -3
+unary minus i64 => -3
+bitnot => -4
+lt => true
+gt left => true
+lt two => true
+lt i64 => true
+lt i64 num => true
+eq num => true
+eq str => true
+eq i64 => true
+eq i64 num => true
+eq self => true
+eq other => false
+stricteq => false
+neq => false
+eq null => false
+eq bool => true
+template => [object WebAssembly.Global]
+String() => [object WebAssembly.Global]
+Number() => 3
+Number i64 => 3
+BigInt() => 3
+BigInt i32 => 3
+parseInt => NaN
+Math.max => 3
+Math.max i64 !! TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+isNaN => false
+boolean => true
+toFixed => 2.50
+json => {}
+json value => {"a":3}
+in value => true
+in valueOf => true
+in other => false
+hasOwn value => false
+keys => 0
+own prop => 5 extra
+own value shadows => 99
+own value assign => 3
+extensible => true
+frozen set => 4
+sealed => 4
+prevent ext => 4 undefined
+delete value => true
+value order => 3
+self import => 1
+set from global => 9
+init from global => 9
+init f64 from i64 !! TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+toString fn => [object WebAssembly.Global]
+type fn => undefined
+array elem => 7
+as key => [object WebAssembly.Global]
+i32 mutable chain => 12
+i64 incr => 2
+i32 incr => 2
+i32 incr imm !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+keys => ci,mi,mi2,ci2,m64,mf32,mf64,c64,cf32,cf64,get_mi,set_mi,get_m64,set_m64,get_mf32,set_mf32,get_mf64,set_mf64,get_ci
+export typeof => object
+export string => [object WebAssembly.Global]
+export values => 7,5,9,1.5,2.5,11,0.5,0.25
+export frozen => false true false
+export imm assign => object
+export mut ident => true
+export imm ident => false
+export imm same read => true
+export imm set !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+export mut set seen by wasm => 42
+export wasm set seen => -3
+export i64 set => -7
+export i64 wasm set => 1099511627776
+export f32 => 0.10000000149011612
+export f32 wasm => 0.10000000149011612
+export f64 => 1e+300
+export alias => 6 6
+export two instances => 5 false
+export valueOf => 12
+export arith => 12
+export i64 arith => 20
+export immutable stays => 7 7
+import mut => 5
+import mut set js => 8
+import mut set wasm => 11
+import mut shared two => 77 77
+import mut ident => true
+import mut ident2 => true
+import imm number => 7
+import imm frac => 7
+import imm wrap => 3
+import imm nan => 0
+import imm str !! LinkError: imported global env:c must be a number (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import imm null !! LinkError: imported global env:c must be a number (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import imm undefined !! LinkError: imported global env:c must be a number (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import imm bool !! LinkError: imported global env:c must be a number (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import imm bigint !! LinkError: imported global env:c must be a number (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import imm obj !! LinkError: imported global env:c must be a number (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import imm global => 13 true true
+import imm number export => 7 false 7
+import imm number export set !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+import imm mutable global !! LinkError: imported global env:c must be a same mutability (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import imm wrong type !! LinkError: imported global env:c must be a same type (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import imm i64 global !! LinkError: imported global env:c must be a same type (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import imm global snapshot => 13
+import mut number !! LinkError: imported global env:m must be a WebAssembly.Global object since it is mutable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import mut undefined !! LinkError: imported global env:m must be a WebAssembly.Global object since it is mutable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import mut imm global !! LinkError: imported global env:m must be a same mutability (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import mut wrong type !! LinkError: imported global env:m must be a same type (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import mut wrong type i64 !! LinkError: imported global env:m must be a same type (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import mut obj !! LinkError: imported global env:m must be a WebAssembly.Global object since it is mutable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import mut wrong both !! LinkError: imported global env:m must be a same type (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import order imm first !! LinkError: imported global env:c must be a number (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import missing module !! TypeError: import env:c must be an object (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import missing module2 !! TypeError: can't make WebAssembly.Instance because there is no imports Object and the WebAssembly.Module requires imports
+import module not obj !! TypeError: import env:c must be an object (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import i64 ok => 5 6
+import i64 wrap => 5
+import i64 number !! LinkError: imported global env:c must be a BigInt (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import i64 str !! LinkError: imported global env:c must be a BigInt (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import i64 global => 9 true
+import i64 set => -1
+import i64 js set => 4611686018427387904
+import f32 => 0.10000000149011612 2.5
+import f32 big => Infinity
+import f32 set => 0.10000000149011612
+import f32 bigint !! LinkError: imported global env:c must be a number (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+import f64 => 0.1 2.5
+import f64 nan => NaN
+import f64 global => 0.5 true
+imp only imm => 3
+imp only mut => 4
+imp only mut ident => true
+imp chain => 33 33 true
+imp chain wasm to wasm => 21
+imp chain imm => 7
+imp chain imm mut !! LinkError: imported global env:c must be a same mutability (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+imp chain mut imm !! LinkError: imported global env:m must be a same mutability (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+imp chain i64 type !! LinkError: imported global env:m must be a same type (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+imp chain f32 !! LinkError: imported global env:m must be a same type (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b), i)')
+imp init => 6
+imp init global => 41
+imp init exported => 100 100
+imp two => 55 55
+imp two diff => 2 55 2
+export order alias => 2 2
+many globals => 1225
+gc globals => 3000
+gc instances => 299
+held globals => 124750
+held instances => 3 5
+export survives instance => 5 3
+export alive after gc => 6
+exports obj dropped => ok
