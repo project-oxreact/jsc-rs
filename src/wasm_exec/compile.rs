@@ -112,6 +112,16 @@ pub(super) enum Op {
     },
     ElemDrop(u32),
     RefIsNull,
+    RefNonNull,
+    FunctionCheck {
+        ty: u32,
+        nullable: bool,
+        cast: bool,
+    },
+    BrOnNull {
+        branch: Branch,
+        non_null: bool,
+    },
     Const(u64),
     Numeric(u8),
     TruncSat(u8),
@@ -470,7 +480,9 @@ impl Compiler<'_> {
                         .target = target as usize
                 }
                 Fixup::Op(index) => match self.code.get_mut(index) {
-                    Some(Op::Br(branch) | Op::BrIf(branch)) => branch.target = target,
+                    Some(Op::Br(branch) | Op::BrIf(branch) | Op::BrOnNull { branch, .. }) => {
+                        branch.target = target
+                    }
                     Some(Op::Jump(destination)) => *destination = target,
                     _ => return Err(inconsistent("fix-up of a non-branch")),
                 },
@@ -813,6 +825,41 @@ impl Compiler<'_> {
             0xd2 => {
                 let function = self.var_u32()?;
                 self.emit(Op::Const(super::function_reference(function)), 0, 1)?;
+            }
+            0xd4 => self.emit(Op::RefNonNull, 1, 1)?,
+            0xd5 | 0xd6 => {
+                let depth = self.var_u32()?;
+                if self.live {
+                    let non_null = op == 0xd6;
+                    let branch = self.branch(depth, Fixup::Op(self.code.len()))?;
+                    self.emit(Op::BrOnNull { branch, non_null }, 1, u32::from(!non_null))?;
+                }
+            }
+            0xfb => {
+                let sub = self.var_u32()?;
+                if !(20..=23).contains(&sub) {
+                    return Err(unsupported("GC instruction"));
+                }
+                let heap = self
+                    .reader
+                    .parse_var_int64()
+                    .ok_or_else(|| inconsistent("cast heap type"))?;
+                let index =
+                    usize::try_from(heap).map_err(|_| unsupported("non-function heap type"))?;
+                let ty = *self
+                    .env
+                    .canonical
+                    .get(index)
+                    .ok_or_else(|| inconsistent("cast function index"))?;
+                self.emit(
+                    Op::FunctionCheck {
+                        ty,
+                        nullable: sub & 1 != 0,
+                        cast: sub >= 22,
+                    },
+                    1,
+                    1,
+                )?;
             }
             0xfc => self.extended()?,
             _ => match numeric::operands(op) {

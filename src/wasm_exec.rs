@@ -534,6 +534,12 @@ pub enum Trap {
     NullException,
     /// A typed call targeted a null function reference.
     NullFunction,
+    /// A null reference failed a non-null assertion.
+    NullAssertion,
+    /// A cast to a non-null heap type received null.
+    NullCast,
+    /// A function did not match the target heap type.
+    CastFailure,
     /// An integer division or remainder by zero.
     DivisionByZero,
     /// `i32.div_s` or `i64.div_s` of the minimum value by -1.
@@ -563,6 +569,9 @@ impl Trap {
     /// The text of the engine's error for this trap.
     pub fn message(self) -> &'static str {
         match self {
+            Trap::NullAssertion => "ref.as_non_null to a null reference",
+            Trap::NullCast => "access to a null reference",
+            Trap::CastFailure => "ref.cast failed to cast reference to target heap type",
             Trap::NullFunction => "call_ref to a null reference",
             Trap::NullException => "throw_ref on a null reference",
             Trap::Unreachable => "Unreachable code should not be executed",

@@ -733,6 +733,29 @@ pub(super) fn run(
     drive(funcs, linked, state)
 }
 
+// Function references are indices in this activation's own function space.
+// Foreign targets carry the canonical signature assigned on insertion.
+fn signature(funcs: &[Func], linked: &Linked, callee: usize) -> Result<u32, Trap> {
+    let Some(index) = callee.checked_sub(linked.slots.len()) else {
+        return linked
+            .type_ids
+            .get(callee)
+            .copied()
+            .ok_or(Trap::Inconsistent);
+    };
+    if let Some(func) = funcs.get(index) {
+        return Ok(func.type_id);
+    }
+    linked
+        .foreign
+        .try_borrow()
+        .map_err(|_| Trap::Inconsistent)?
+        .entries
+        .get(index - funcs.len())
+        .map(|(_, id)| *id)
+        .ok_or(Trap::Inconsistent)
+}
+
 pub(super) fn drive(
     funcs: &[Func],
     linked: &Linked,
@@ -925,18 +948,15 @@ pub(super) fn drive(
                     None => operand,
                 };
                 let callee = entry.checked_sub(1).ok_or(Trap::BadSignature)? as usize;
+                if signature(funcs, linked, callee)? != ty {
+                    return Err(Trap::BadSignature.into());
+                }
                 if tail {
                     state.slide(base, params as usize)?;
                 }
                 if callee < imported {
-                    if linked.type_ids.get(callee) != Some(&ty) {
-                        return Err(Trap::BadSignature.into());
-                    }
                     host!(state.call_host(linked, callee), tail);
                 } else if callee - imported < funcs.len() {
-                    if funcs.get(callee - imported).map(|f| f.type_id) != Some(ty) {
-                        return Err(Trap::BadSignature.into());
-                    }
                     call!(callee - imported, tail);
                 } else {
                     // A function of another instance that a table holds. The
@@ -946,11 +966,12 @@ pub(super) fn drive(
                             .foreign
                             .try_borrow()
                             .map_err(|_| Trap::Inconsistent)?;
-                        match foreign.entries.get(callee - imported - funcs.len()) {
-                            Some((host, id)) if *id == ty => host.clone(),
-                            Some(_) => return Err(Trap::BadSignature.into()),
-                            None => return Err(Trap::Inconsistent.into()),
-                        }
+                        foreign
+                            .entries
+                            .get(callee - imported - funcs.len())
+                            .ok_or(Trap::Inconsistent)?
+                            .0
+                            .clone()
                     };
                     let mut request = state.call_function(&held)?;
                     if let Some(call) = &mut request {
@@ -1093,6 +1114,37 @@ pub(super) fn drive(
                 *segments
                     .get_mut(element as usize)
                     .ok_or(Trap::Inconsistent)? = Vec::new();
+            }
+            Op::BrOnNull { branch, non_null } => {
+                let value = state.pop()?;
+                let present = value != super::NULL_REF;
+                if present {
+                    state.push(value);
+                }
+                if present == non_null {
+                    branch!(branch);
+                }
+            }
+            Op::RefNonNull => {
+                if *state.stack.last().ok_or(Trap::Inconsistent)? == super::NULL_REF {
+                    return Err(Trap::NullAssertion.into());
+                }
+            }
+            Op::FunctionCheck { ty, nullable, cast } => {
+                let value = state.pop()?;
+                let matches = match value.checked_sub(1) {
+                    None => nullable,
+                    Some(index) => signature(funcs, linked, index as usize)? == ty,
+                };
+                if !cast {
+                    state.push(u64::from(matches));
+                } else if matches {
+                    state.push(value);
+                } else if value == super::NULL_REF {
+                    return Err(Trap::NullCast.into());
+                } else {
+                    return Err(Trap::CastFailure.into());
+                }
             }
             Op::RefIsNull => {
                 let value = state.pop()?;

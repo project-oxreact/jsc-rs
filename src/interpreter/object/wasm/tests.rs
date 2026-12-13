@@ -248,10 +248,9 @@ fn a_cancelled_callback_releases_the_suspended_operand_and_instance() {
 // fixture on JSC, and in the VM replace only the stub body after linking.
 fn fixture_script(loader: &str, body: &str) -> String {
     let helpers = include_str!("../../../../tests/wasm_function_import_vm/corpus.js")
-        .lines()
-        .take(36)
-        .collect::<Vec<_>>()
-        .join("\n");
+        .split_once("\nt('")
+        .expect("corpus prelude")
+        .0;
     format!("{helpers}\n{loader}\n{body}")
 }
 
@@ -452,4 +451,35 @@ fn cancelled_exception_references_release_vm_roots() {
     assert!(matches!(result, Err(Error::BudgetExceeded(_))));
     assert_eq!(PINNED.with(Cell::get), pins);
     assert_eq!(LIVE_INSTANCES.with(Cell::get), live);
+}
+
+const TYPED_TABLE_TARGETS: &str = r#"function fixture(op){
+ return mod(typesec([[[I32],[I32]],[[I32],[I32]]]),sec(2,vec([imp('e','t',[1,FUN,0,1])])),funcs([0]),exports([exp('x',0,0)]),code([body(op)]))
+}
+var tb=new WebAssembly.Table({element:'anyfunc',initial:1});
+function make(op){return loadFixture(fixture,op,{e:{t:tb}}).x}
+var test=make([65,0,37,0,251,20,1]),cast=make([32,0,65,0,37,0,251,22,1,21,0]),nullable=make([32,0,65,0,37,0,251,23,1,212,20,1]);
+function run(x){try{return x(6)}catch(e){return e.message.split(' (evaluating')[0]}}
+function visit(v){tb.set(0,v);gc();print(test(0),run(cast),run(nullable))}
+visit(null);visit(p().seven);visit(p().neg);visit(c(CNEG,function(x){gc();return x+1}).re);visit(null);
+var bnull=make([2,64,65,0,37,0,213,0,26,65,1,15,11,65,0]);
+var bnonnull=make([2,100,FUN,65,0,37,0,214,0,65,0,15,11,26,65,1]);
+print(bnull(0),bnonnull(0));tb.set(0,p().neg);print(bnull(0),bnonnull(0));"#;
+const TYPED_TABLE_TARGETS_RESULT:&str="0 access to a null reference ref.as_non_null to a null reference
+0 ref.cast failed to cast reference to target heap type ref.cast failed to cast reference to target heap type
+1 -6 -6
+1 7 7
+0 access to a null reference ref.as_non_null to a null reference
+0 0
+1 1";
+
+#[test]
+fn typed_table_targets() {
+    translated_fixture(TYPED_TABLE_TARGETS, TYPED_TABLE_TARGETS_RESULT);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_typed_table_targets() {
+    native_fixture(TYPED_TABLE_TARGETS, TYPED_TABLE_TARGETS_RESULT);
 }
