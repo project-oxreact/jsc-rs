@@ -1236,6 +1236,10 @@ pub(crate) struct Suspension {
 }
 
 impl Suspension {
+    pub(crate) fn usage(&self) -> (usize, usize) {
+        (self.depth(), self.state.stack.len())
+    }
+
     pub(crate) fn depth(&self) -> usize {
         self.state.depth()
     }
@@ -1411,6 +1415,18 @@ impl Instance {
     }
 
     pub(crate) fn begin(&self, index: u32, args: &[Value], fuel: u64) -> Result<Turn, CallError> {
+        self.begin_bounded(index, args, fuel, (0, 0))
+    }
+
+    /// A JS callback or another instance can already have Wasm frames
+    /// suspended below this activation. They still occupy stack space.
+    pub(crate) fn begin_bounded(
+        &self,
+        index: u32,
+        args: &[Value],
+        fuel: u64,
+        occupied: (usize, usize),
+    ) -> Result<Turn, CallError> {
         self.left.set(fuel);
         let ty = self
             .function_type_at(index)
@@ -1441,6 +1457,11 @@ impl Instance {
         let result_types = ty.results.clone();
         let slots: Vec<u64> = args.iter().map(|arg| arg.bits()).collect();
         let mut state = self.state.activation(fuel);
+        state.max_depth = state.max_depth.saturating_sub(occupied.0);
+        state.max_slots = state.max_slots.saturating_sub(occupied.1);
+        if state.max_depth == 0 || slots.len() > state.max_slots {
+            return Err(CallError::Trap(Trap::StackOverflow));
+        }
         let outcome = interp::run(&self.funcs, &self.linked, &mut state, index, &slots);
         self.turn(state, result_types, outcome)
     }

@@ -182,3 +182,37 @@ fn a_request_refused_for_the_bound_lets_go_of_what_it_pinned() {
     );
     assert_eq!(PINNED.with(Cell::get), before);
 }
+
+#[test]
+fn reentry_releases_frames_after_the_host_depth_limit() {
+    let before = LIVE_INSTANCES.with(Cell::get);
+    let out=run("
+        var count=0;
+        var q=new WebAssembly.Instance(new WebAssembly.Module(CALLER),{env:{back:function(x){count++;return x?q.g(x-1):4}}}).exports;
+        try{q.g(40)}catch(e){print(e.name,count)}
+        print(q.g(0),count)");
+    let depth = crate::wasm_exec::MAX_HOST_DEPTH;
+    assert_eq!(out, format!("RangeError {depth}\n5 {}", depth + 1));
+    assert_eq!(LIVE_INSTANCES.with(Cell::get), before);
+}
+
+#[test]
+fn interruption_in_a_getter_releases_earlier_externrefs() {
+    let before = PINNED.with(Cell::get);
+    let source=format!("{MODULES}{REFERENCES}
+        var taker=new WebAssembly.Module(TAKER);
+        new WebAssembly.Instance(taker,{{e:{{x:{{}},get m(){{print('entered');for(var j=0;j<10000;j++){{}}}}}}}});");
+    let mut observed = false;
+    let result = compile(&source.encode_utf16().collect::<Vec<_>>())
+        .unwrap()
+        .execute_value_with_output(30000, |_| {
+            observed = true;
+            assert_eq!(PINNED.with(Cell::get), before + 1);
+        });
+    assert!(observed);
+    assert!(matches!(
+        result,
+        Err(crate::interpreter::Error::BudgetExceeded(_))
+    ));
+    assert_eq!(PINNED.with(Cell::get), before);
+}

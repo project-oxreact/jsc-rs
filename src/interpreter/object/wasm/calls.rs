@@ -28,6 +28,7 @@ struct Caller {
 
 pub(in crate::interpreter) struct Invocation {
     callers: Vec<Caller>,
+    reserved: (usize, usize),
     pub(super) start_result: Option<R>,
     realm: Rc<Realm>,
     instance: ObjectRef,
@@ -44,6 +45,7 @@ pub(in crate::interpreter) struct Invocation {
 
 impl Drop for Invocation {
     fn drop(&mut self) {
+        self.release_stack();
         self.realm.extern_unpin(&self.pins);
         let depth = &self.realm.wasm.active;
         depth.set(depth.get() - 1 - self.callers.len());
@@ -105,6 +107,7 @@ impl Invocation {
         Ok(Box::new(Self {
             realm: Rc::clone(realm),
             callers: vec![],
+            reserved: (0, 0),
             start_result: None,
             instance,
             function,
@@ -138,6 +141,36 @@ impl Invocation {
         }
     }
 
+    // Include the saved stack of every instance exactly once while the
+    // VM owns control, including calls that are cancelled or throw.
+    fn release_stack(&mut self) {
+        let used = &self.realm.wasm.suspended;
+        let (frames, slots) = used.get();
+        used.set((frames - self.reserved.0, slots - self.reserved.1));
+        self.reserved = (0, 0);
+    }
+
+    fn caller_usage(&self) -> (usize, usize) {
+        self.callers
+            .iter()
+            .map(|c| c.call.usage())
+            .fold((0, 0), |(a, b), (c, d)| (a + c, b + d))
+    }
+
+    fn pin_call(&mut self, call: &Suspension) -> Result<(), Error> {
+        let realm = &self.realm;
+        realm.extern_unpin(&self.pins);
+        self.pins.clear();
+        self.roots.clear();
+        realm.pin_operands(
+            call.possible_handles()
+                .chain(self.callers.iter().flat_map(|c| c.call.possible_handles())),
+            &mut self.pins,
+            &mut self.roots,
+        )?;
+        Ok(())
+    }
+
     fn types(&self) -> &[ValueType] {
         match &self.call {
             Some(call) => &call.request.results,
@@ -150,13 +183,23 @@ impl Invocation {
         value: R,
         site: Site<'_>,
     ) -> Result<WasmStep, Error> {
+        self.release_stack();
         let result = self.step(value, site);
+        let (mut frames, mut slots) = self.caller_usage();
+        if let Some(call) = &self.call {
+            frames += call.usage().0;
+            slots += call.usage().1;
+        }
+        self.reserved = (frames, slots);
+        let used = &self.realm.wasm.suspended;
+        used.set((used.get().0 + frames, used.get().1 + slots));
         self.realm.extern_settle();
         result
     }
 
     fn step(&mut self, value: R, site: Site<'_>) -> Result<WasmStep, Error> {
-        let realm = &self.realm;
+        let owner = Rc::clone(&self.realm);
+        let realm = &owner;
         let runtime = Runtime::new(realm);
         match self.phase {
             Phase::Caught => {}
@@ -250,7 +293,16 @@ impl Invocation {
                 let fuel = realm.wasm.fuel();
                 let result = match self.call.take() {
                     Some(call) => instance.resume(*call, &args, fuel),
-                    None => instance.begin(self.function.index, &args, fuel),
+                    None => {
+                        let (frames, slots) = realm.wasm.suspended.get();
+                        let (parents, operands) = self.caller_usage();
+                        instance.begin_bounded(
+                            self.function.index,
+                            &args,
+                            fuel,
+                            (frames + parents, slots + operands),
+                        )
+                    }
                 };
                 realm.wasm.fuel.set(Some(instance.fuel_left()));
                 result.map_err(|error| match error {
@@ -289,6 +341,8 @@ impl Invocation {
                 }
                 Turn::Import(mut call) => {
                     if let Some(raise) = call.request.raise.take() {
+                        // Exception delivery can allocate before resuming.
+                        self.pin_call(&call)?;
                         let value = match raise {
                             wasm_exec::Raise::Tag(index, bits) => {
                                 let tag = self
@@ -351,15 +405,7 @@ impl Invocation {
                         .copied()
                         .map(decode)
                         .collect::<Result<Vec<_>, _>>()?;
-                    realm.extern_unpin(&self.pins);
-                    self.pins.clear();
-                    self.roots.clear();
-                    realm.pin_operands(
-                        call.possible_handles()
-                            .chain(self.callers.iter().flat_map(|c| c.call.possible_handles())),
-                        &mut self.pins,
-                        &mut self.roots,
-                    )?;
+                    self.pin_call(&call)?;
                     self.call = Some(call);
                     self.phase = Phase::Returned;
                     return self.invoke(index, args);

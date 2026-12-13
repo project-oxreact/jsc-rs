@@ -1114,3 +1114,63 @@ fn suspended_import_preserves_frames_operands_and_charges_each_call_once() {
     };
     assert_eq!(result, [Value::I32(1)]);
 }
+
+#[test]
+fn suspended_stack_and_fuel_are_shared_and_cancellation_drops_only_one_call() {
+    let mut m = Module::new();
+    let ty = m.ty(&[I32], &[I32]);
+    let imported = m.import_func("env", "f", ty);
+    let entry = m.func(ty, &[], Code::new().get(0).call(imported));
+    let bytes = m.build();
+    let make = || {
+        let mut imports = Imports::new();
+        imports.function(
+            "env",
+            "f",
+            HostFunction::suspending(&[ValueType::I32], &[ValueType::I32], 0),
+        );
+        Instance::with_imports_and_limits(
+            &bytes,
+            imports,
+            Limits {
+                max_call_depth: 2,
+                max_stack_slots: 3,
+                ..Limits::default()
+            },
+        )
+        .unwrap()
+    };
+    let (first, second) = (make(), make());
+    let args = [Value::I32(1)];
+    let Turn::Import(saved) = first.begin(entry, &args, 4).unwrap() else {
+        panic!()
+    };
+    assert_eq!(saved.usage(), (1, 1));
+    let Turn::Import(nested) = second
+        .begin_bounded(entry, &args, first.fuel_left(), saved.usage())
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(second.fuel_left(), 0);
+    for used in [(2, 1), (1, 2)] {
+        assert!(matches!(
+            first.begin_bounded(entry, &args, 2, used),
+            Err(CallError::Trap(Trap::StackOverflow))
+        ));
+    }
+    assert!(matches!(
+        first.begin_bounded(entry, &args, 1, (1, 1)),
+        Err(CallError::Trap(Trap::OutOfFuel))
+    ));
+    assert!(matches!(
+        first.resume(*nested, &args, 0),
+        Err(CallError::Trap(Trap::Inconsistent))
+    ));
+    drop(second.begin(entry, &args, 2).unwrap());
+    let Turn::Returned(values) = first.resume(*saved, &args, 0).unwrap() else {
+        panic!()
+    };
+    assert_eq!(values, args);
+    assert_eq!(first.fuel_left(), 0);
+}

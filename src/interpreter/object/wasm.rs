@@ -451,6 +451,7 @@ pub(super) struct WasmStore {
     /// The fuel the realm's wasm code has left, once any has run.
     fuel: Cell<Option<u64>>,
     active: Cell<usize>,
+    suspended: Cell<(usize, usize)>,
     pending: RefCell<Option<WasmWork>>,
     /// The request of `compile` or `instantiate` that the call being made
     /// leaves for the event loop, which takes it when the call returns.

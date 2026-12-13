@@ -186,6 +186,22 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "var b=mod(typesec([[[],[]],[[],[111]]]),sec(2,vec([imp('env','f',[0,0]),imp('env','g',[3,111,1])])),funcs([1]),exports([exp('x',0,1)]),code([body([35,0,16,0])]));var g=new WebAssembly.Global({value:'externref',mutable:true});g.value=(function(x){return function(){return x}})(42);var q=inst(b,{env:{g:g,f:function(){g.value=null;gc()}}}).exports;print(q.x()(),q.x()===null)",
+        &["42 true"],
+    ),
+    (
+        "var b=mod(typesec([[[I32],[I32]]]),funcs([0]),tabs([[FUN,1]]),exports([exp('x',0,0),exp('tab',1,0)]),code([body([32,0,65,0,17,0,0,65,0,17,0,0])]));var q=inst(b).exports;var first=c(CNEG,function(x){q.tab.set(0,p().neg);gc();return x+2});q.tab.set(0,first.re);print(q.x(3),q.x(4));q.tab.set(0,p().seven);try{q.x(1)}catch(e){print(e.name)}q.tab.set(0,null);try{q.x(2)}catch(e){print(e.name)}",
+        &["-5 4", "RuntimeError", "RuntimeError"],
+    ),
+    (
+        "var b=mod(typesec([[[],[]],[[],[I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([1]),sec(5,vec([lim(1,2)])),exports([exp('x',0,1),exp('m',2,0)]),code([body([16,0,65,0,40,2,0])]));var q=c(b,function(){q.m.grow(1);gc();new Int32Array(q.m.buffer)[0]=17});var old=new Uint8Array(q.m.buffer);print(q.x(),old.byteLength,q.m.buffer.byteLength)",
+        &["17 0 131072"],
+    ),
+    (
+        "var b=mod(typesec([[[],[]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0]),sec(8,[1]),code([body([6,64,16,0,25,9,0,11])]));var o={};var i={env:{f:function(){gc();throw o}}};var m=new WebAssembly.Module(b);try{new WebAssembly.Instance(m,i)}catch(e){print(e===o)}WebAssembly.instantiate(m,i).catch(function(e){print(e===o)});print('sync')",
+        &["true", "sync", "true"],
+    ),
+    (
         "function bad(desc){var b=mod(typesec([[[],[]]]),sec(2,vec([imp('a','x',desc),imp('a','next',[0,0])])));var n=0;try{inst(b,{a:{get x(){n++;return {}},get next(){n+=10;throw 9}}})}catch(e){print(e.name,n)}}bad([3,I32,0]);bad([2,0,1]);bad([1,111,0,1])",
         &["LinkError 1", "LinkError 1", "LinkError 1"],
     ),
@@ -467,4 +483,16 @@ fn compare_with_native(program: &str) -> String {
 fn native_corpus() {
     let expected = compare_with_native(CORPUS);
     assert_eq!(expected, GOLDEN, "the recorded output is stale");
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn javascript_imports_on_opt_in_baseline() {
+    let source = program(
+        "function next(x){return x+1} var q=c(CNEG,next); var n=0; for(var j=0;j<80;j++)n=q.call(n); n",
+    );
+    let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    let actual = jsc_rs::baseline::execute_script_with_baseline(&script, 2_000_000).unwrap();
+    assert_eq!(actual.value.as_scalar().unwrap().as_number(), Some(80.0));
+    assert!(actual.stats.native_entries > 0);
 }
