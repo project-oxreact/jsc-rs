@@ -104,3 +104,75 @@ fn module_early_errors() {
     }
     assert!(parser::parse(&"function f(await){};010".encode_utf16().collect::<Vec<_>>()).is_ok());
 }
+
+use jsc_rs::modules::{self, Error};
+use std::collections::HashMap;
+
+#[test]
+fn graph_identity_and_order() {
+    let files = HashMap::from([
+        (
+            "app/main",
+            "import './a';import '../lib';import './dir/../a'; export * from './a';",
+        ),
+        (
+            "app/a",
+            "import './main';import '../lib';export {v as x} from 'lib';export * from 'lib'",
+        ),
+        ("lib", "export const v=1; export default 3"),
+        ("unreachable", "this is invalid"),
+    ]);
+    let graph = modules::link("./app/main", &files).unwrap();
+    assert_eq!(
+        graph.evaluation_order().collect::<Vec<_>>(),
+        ["lib", "app/a", "app/main"]
+    );
+    assert_eq!(graph.export_names().collect::<Vec<_>>(), ["v", "x"]);
+}
+
+#[test]
+fn ambiguity_and_reexport_cycles() {
+    let mut files = HashMap::from([
+        ("a", "export let x=1,y=2;export default 3"),
+        ("b", "import {x} from 'a'; export {x};export const y=0"),
+        (
+            "both",
+            "export * from 'a'; export * from 'b';export * from 'cycle'",
+        ),
+        ("cycle", "export * from 'both'; export {x as a} from 'both'"),
+        ("main", "import {y} from 'both'"),
+    ]);
+    let names = |id: &str| {
+        modules::link(id, &files)
+            .unwrap()
+            .export_names()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names("both"), ["a", "x"]);
+    assert!(matches!(
+        modules::link("main", &files),
+        Err(Error::AmbiguousExport { .. })
+    ));
+    files.insert(
+        "both",
+        "export * from 'a';export * from 'b';export {y} from 'a'",
+    );
+    modules::link("main", &files).unwrap();
+    files.insert("both", "export {a as y} from 'cycle'");
+    files.insert("cycle", "export {y as a} from 'both'");
+    assert!(matches!(
+        modules::link("main", &files),
+        Err(Error::MissingExport { .. })
+    ));
+    files.insert("main", "import '../escape'");
+    assert!(matches!(
+        modules::link("main", &files),
+        Err(Error::InvalidSpecifier(_))
+    ));
+    files.insert("main", "import './missing'");
+    assert!(matches!(
+        modules::link("main", &files),
+        Err(Error::MissingModule { .. })
+    ));
+}

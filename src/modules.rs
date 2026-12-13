@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Linking for synchronous ECMAScript modules in a virtual source map.
+//! Neither resolution nor evaluation opens a file or makes a network request.
+
+use crate::parser::{self, ExportSource, ImportName};
+use std::borrow::Borrow;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::Hash;
+
+#[derive(Debug)]
+pub enum Error {
+    MissingModule {
+        specifier: String,
+        referrer: Option<String>,
+    },
+    InvalidSpecifier(String),
+    Parse {
+        module: String,
+        error: parser::ParseError,
+    },
+    MissingExport {
+        module: String,
+        name: String,
+    },
+    AmbiguousExport {
+        module: String,
+        name: String,
+    },
+    Limit,
+}
+
+/// A fully resolved graph. Its entry point has index zero.
+#[derive(Debug)]
+pub struct Graph {
+    pub(crate) units: Vec<Unit>,
+    pub(crate) order: Vec<usize>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Unit {
+    pub id: String,
+    pub source: Vec<u16>,
+    pub syntax: parser::Module,
+    dependencies: Vec<usize>,
+    pub imports: HashMap<String, Target>,
+    pub exports: Vec<(String, Target)>,
+}
+
+/// Re-exports name the original binding, including through import aliases.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    Local(usize, String),
+    Namespace(usize),
+}
+
+impl Graph {
+    /// Module identifiers in synchronous dependency-first evaluation order.
+    pub fn evaluation_order(&self) -> impl Iterator<Item = &str> {
+        self.order.iter().map(|&i| self.units[i].id.as_str())
+    }
+
+    /// Unambiguous exported names in UTF-16 code unit order.
+    pub fn export_names(&self) -> impl Iterator<Item = &str> {
+        self.units[0].exports.iter().map(|(name, _)| name.as_str())
+    }
+
+    /// Decoded source in evaluation order, for diagnostics and tooling.
+    pub fn sources(&self) -> impl Iterator<Item = (&str, &[u16])> {
+        self.order.iter().map(|&i| {
+            let unit = &self.units[i];
+            (unit.id.as_str(), unit.source.as_slice())
+        })
+    }
+}
+
+// Virtual IDs use slash-separated components. Only dot-relative requests
+// depend on the referrer. Bare keys have no extension or package probing.
+fn resolve(referrer: Option<&str>, specifier: &str) -> Result<String, Error> {
+    let relative = specifier.starts_with("./") || specifier.starts_with("../");
+    let base = if relative {
+        referrer
+            .and_then(|s| s.rsplit_once('/'))
+            .map(|(dir, _)| dir)
+    } else {
+        None
+    };
+    let absolute = base.is_some_and(|dir| dir.starts_with('/') || dir.is_empty())
+        || specifier.starts_with('/');
+    let mut parts = Vec::new();
+    for part in base
+        .into_iter()
+        .chain([specifier])
+        .flat_map(|s| s.split('/'))
+    {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return Err(Error::InvalidSpecifier(specifier.into()));
+                }
+            }
+            _ => parts.push(part),
+        }
+    }
+    if parts.is_empty() || specifier.ends_with('/') {
+        return Err(Error::InvalidSpecifier(specifier.into()));
+    }
+    let mut id = parts.join("/");
+    if absolute {
+        id.insert(0, '/')
+    }
+    Ok(id)
+}
+
+/// Parse and link only modules reachable from `entry`. Source map keys are
+/// normalized virtual IDs. For example `dir/main.js` can request `./dep.js`
+/// or `../shared.js`. Bare names address the map directly.
+pub fn link<K, V>(entry: &str, sources: &HashMap<K, V>) -> Result<Graph, Error>
+where
+    K: Eq + Hash + Borrow<str>,
+    V: AsRef<str>,
+{
+    let mut units = Vec::new();
+    let mut ids = HashMap::new();
+    let mut pending = vec![(resolve(None, entry)?, None)];
+    ids.insert(pending[0].0.clone(), 0);
+    let mut remaining_source = 4 * 1024 * 1024usize;
+    let mut remaining_requests = 16384usize;
+    while units.len() < pending.len() {
+        let (id, referrer) = &pending[units.len()];
+        let text = sources
+            .get(id.as_str())
+            .ok_or_else(|| Error::MissingModule {
+                specifier: id.clone(),
+                referrer: referrer.clone(),
+            })?
+            .as_ref();
+        remaining_source = remaining_source
+            .checked_sub(text.len())
+            .ok_or(Error::Limit)?;
+        let source: Vec<_> = text.encode_utf16().collect();
+        let syntax = parser::parse_module(&source).map_err(|error| Error::Parse {
+            module: id.clone(),
+            error,
+        })?;
+        let id = id.clone();
+        remaining_requests = remaining_requests
+            .checked_sub(syntax.requests.len())
+            .ok_or(Error::Limit)?;
+        let mut dependencies = Vec::with_capacity(syntax.requests.len());
+        for request in &syntax.requests {
+            let key = resolve(Some(&id), request)?;
+            if key.len() > 4096 || (pending.len() >= 1024 && !ids.contains_key(&key)) {
+                return Err(Error::Limit);
+            }
+            let target = ids.entry(key.clone()).or_insert_with(|| {
+                let index = pending.len();
+                pending.push((key, Some(id.clone())));
+                index
+            });
+            dependencies.push(*target);
+        }
+        units.push(Unit {
+            id,
+            source,
+            syntax,
+            dependencies,
+            imports: HashMap::new(),
+            exports: Vec::new(),
+        });
+    }
+    let order = postorder(&units);
+    resolve_bindings(&mut units)?;
+    Ok(Graph { units, order })
+}
+
+// Mark on entry, append on exit. Back edges never recurse through Rust.
+fn postorder(units: &[Unit]) -> Vec<usize> {
+    let mut seen = vec![false; units.len()];
+    seen[0] = true;
+    let mut stack = vec![(0, 0)];
+    let mut order = Vec::with_capacity(units.len());
+    while let Some((module, next)) = stack.last_mut() {
+        if let Some(&dependency) = units[*module].dependencies.get(*next) {
+            *next += 1;
+            if !std::mem::replace(&mut seen[dependency], true) {
+                stack.push((dependency, 0))
+            }
+        } else {
+            order.push(*module);
+            stack.pop();
+        }
+    }
+    order
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resolution<'a> {
+    Local(usize, &'a str),
+    Namespace(usize),
+    Ambiguous,
+}
+
+type Exports<'a> = HashMap<&'a str, Resolution<'a>>;
+
+// Propagate terminal bindings backwards along named and star re-exports.
+// Each name progresses at most twice, from absent to unique to ambiguous.
+// A path that loops without reaching a terminal never creates a binding.
+fn propagate(units: &[Unit]) -> Result<Vec<Exports<'_>>, Error> {
+    let mut explicit = vec![HashSet::new(); units.len()];
+    let mut aliases: HashMap<(usize, &str), Vec<(usize, &str)>> = HashMap::new();
+    let mut stars = vec![Vec::new(); units.len()];
+    let mut queue = VecDeque::new();
+    let mut tables = vec![Exports::new(); units.len()];
+    for (index, unit) in units.iter().enumerate() {
+        let imports: HashMap<_, _> = unit
+            .syntax
+            .imports
+            .iter()
+            .map(|i| (i.local.as_str(), i))
+            .collect();
+        for &request in &unit.syntax.star_exports {
+            stars[unit.dependencies[request]].push(index);
+        }
+        for export in &unit.syntax.exports {
+            let name = export.name.as_str();
+            explicit[index].insert(name);
+            let (request, imported) = match &export.source {
+                ExportSource::Local(local) => {
+                    let Some(i) = imports.get(local.as_str()) else {
+                        queue.push_back((index, name, Resolution::Local(index, local)));
+                        continue;
+                    };
+                    (i.request, &i.imported)
+                }
+                ExportSource::ReExport { request, imported } => (*request, imported),
+            };
+            let dep = unit.dependencies[request];
+            match imported {
+                ImportName::Namespace => queue.push_back((index, name, Resolution::Namespace(dep))),
+                ImportName::Name(key) => aliases.entry((dep, key)).or_default().push((index, name)),
+            }
+        }
+    }
+    let mut work = 1usize << 20;
+    while let Some((index, name, value)) = queue.pop_front() {
+        let resolution = match tables[index].get(name) {
+            Some(old) if *old == value || *old == Resolution::Ambiguous => continue,
+            Some(_) => Resolution::Ambiguous,
+            None => value,
+        };
+        tables[index].insert(name, resolution);
+        let named = aliases.get(&(index, name)).map_or(&[][..], Vec::as_slice);
+        work = work
+            .checked_sub(stars[index].len() + named.len() + 1)
+            .ok_or(Error::Limit)?;
+        for &(to, alias) in named {
+            queue.push_back((to, alias, resolution));
+        }
+        if name != "default" {
+            for &to in &stars[index] {
+                if !explicit[to].contains(name) {
+                    queue.push_back((to, name, resolution));
+                }
+            }
+        }
+    }
+    Ok(tables)
+}
+
+fn resolve_bindings(units: &mut [Unit]) -> Result<(), Error> {
+    let tables = propagate(units)?;
+    let mut remaining = 8 * 1024 * 1024usize;
+    let mut linked = Vec::new();
+    for (index, unit) in units.iter().enumerate() {
+        let require = |module: usize, name: &str| match tables[module].get(name) {
+            Some(Resolution::Ambiguous) => Err(Error::AmbiguousExport {
+                module: units[module].id.clone(),
+                name: name.into(),
+            }),
+            Some(target) => Ok(*target),
+            None => Err(Error::MissingExport {
+                module: units[module].id.clone(),
+                name: name.into(),
+            }),
+        };
+        let mut materialize = |name: &str, target: Resolution<'_>| {
+            let len = match target {
+                Resolution::Local(_, local) => local.len(),
+                _ => 0,
+            };
+            remaining = remaining
+                .checked_sub(32 + name.len() + len)
+                .ok_or(Error::Limit)?;
+            let target = match target {
+                Resolution::Local(id, local) => Target::Local(id, local.into()),
+                Resolution::Namespace(id) => Target::Namespace(id),
+                Resolution::Ambiguous => unreachable!(),
+            };
+            Ok((name.to_owned(), target))
+        };
+        let mut imports = HashMap::new();
+        for import in &unit.syntax.imports {
+            let dep = unit.dependencies[import.request];
+            let target = match &import.imported {
+                ImportName::Namespace => Resolution::Namespace(dep),
+                ImportName::Name(name) => require(dep, name)?,
+            };
+            let (name, target) = materialize(&import.local, target)?;
+            imports.insert(name, target);
+        }
+        for export in &unit.syntax.exports {
+            require(index, &export.name)?;
+        }
+        let mut exports = Vec::new();
+        for (&name, &resolution) in &tables[index] {
+            if resolution != Resolution::Ambiguous {
+                exports.push(materialize(name, resolution)?);
+            }
+        }
+        exports.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
+        linked.push((imports, exports));
+    }
+    for (unit, (imports, exports)) in units.iter_mut().zip(linked) {
+        unit.imports = imports;
+        unit.exports = exports;
+    }
+    Ok(())
+}
