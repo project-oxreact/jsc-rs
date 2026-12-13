@@ -1444,7 +1444,7 @@ impl Runtime<'_> {
             return Ok(UNDEFINED);
         }
         buffer.detach();
-        self.realm().release_buffer(object.0.id);
+        object.0.realm.release_buffer(object.0.id);
         Ok(UNDEFINED)
     }
 

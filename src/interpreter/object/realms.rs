@@ -97,6 +97,17 @@ impl Realm {
                 HostConstructor::Builtin(BuiltinFrame::Global("gc")),
             )?;
             define(dollar, "gc", gc)?;
+            let detach = self.dynamic_intrinsic(
+                roots.function_prototype,
+                "detachArrayBuffer",
+                HostConstructor::Builtin(BuiltinFrame::Global("transferArrayBuffer")),
+            )?;
+            // Pinned jsc.cpp adds this method with PropertyAttribute::None.
+            self.space.define_own_property(
+                dollar,
+                &"detachArrayBuffer".into(),
+                &Descriptor::data(Some(detach), Some(true), Some(true), Some(true)),
+            )?;
             define(roots.global, "testLoopCount", Value::int32(10_000))?;
             for name in [
                 "gc",

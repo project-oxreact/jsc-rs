@@ -111,6 +111,7 @@ mod tests {
             "fullGC",
             "edenGC",
             "transferArrayBuffer",
+            "$",
             "numberOfDFGCompiles",
             "OSRExit",
             "predictInt32",
