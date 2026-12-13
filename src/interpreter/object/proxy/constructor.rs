@@ -116,7 +116,8 @@ impl Runtime<'_> {
         let exotic_target = target.date_value().is_some()
             || target.is_regexp()
             || target.is_arguments()
-            || target.is_symbol_wrapper();
+            || target.is_symbol_wrapper()
+            || target.is_typed_array();
         // A Map, Set or array iterator's state is an internal slot, not a
         // forwarded property. Ordinary properties still forward, and the
         // iterator methods keep their brand check, so a proxy receiver is

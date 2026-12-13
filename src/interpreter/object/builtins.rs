@@ -514,6 +514,8 @@ impl Runtime<'_> {
             ObjectMethod::GetPrototypeOf => self.realm.prototypes()?.buffers.is_none(),
             ObjectMethod::Is
             | ObjectMethod::Assign
+            | ObjectMethod::IsExtensible
+            | ObjectMethod::PreventExtensions
             | ObjectMethod::GetOwnPropertyDescriptor
             | ObjectMethod::GetOwnPropertyDescriptors => false,
             // The integrity levels and the existence of own elements are answered below for the

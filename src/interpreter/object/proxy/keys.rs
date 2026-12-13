@@ -30,7 +30,14 @@ impl ObjectRef {
     }
 
     pub(super) fn visible_keys(&self) -> Result<Vec<PropertyKey>, Error> {
-        Ok(self.0.realm.script_keys(self.own_keys()?))
+        let mut keys = self.own_keys()?;
+        if let Some(length) = self.typed_array_length() {
+            let length = usize::try_from(length).unwrap_or(usize::MAX);
+            for index in (0..length).rev() {
+                keys.insert(0, PropertyKey::from(index.to_string()));
+            }
+        }
+        Ok(self.0.realm.script_keys(keys))
     }
 }
 

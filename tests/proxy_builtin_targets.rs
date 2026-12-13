@@ -44,6 +44,8 @@ show('realm-array', function(){ var g=createGlobalObject(); var p=new Proxy(g.Ar
 show('realm-function-call', function(){ var g=createGlobalObject(); var f=g.eval('(function(x){return x+1})'); var p=new Proxy(f,{}); return p(4); });
 show('realm-function-new', function(){ var g=createGlobalObject(); var F=g.eval('(function(x){this.x=x})'); var p=new Proxy(F,{}); var r=new p(5); return r.x+','+(r instanceof F); });
 show('realm-trap', function(){ var g=createGlobalObject(); var h=g.eval('({get:function(t,k,r){return 7}})'); var p=new Proxy({x:1},h); return p.x; });
+show('revocable-not-constructor', function(){ try { new Proxy.revocable({},{}); return false; } catch(e) { return e instanceof TypeError; } });
+show('revocable-proxy-not-constructor', function(){ var p=new Proxy(Proxy.revocable,{}); try { new p({},{}); return false; } catch(e) { return e instanceof TypeError; } });
 "#;
 
 const EXPECTED: &str = "\
@@ -78,6 +80,8 @@ realm-array:true,true,1,2
 realm-function-call:5
 realm-function-new:5,true
 realm-trap:7
+revocable-not-constructor:true
+revocable-proxy-not-constructor:true
 ";
 
 fn native_shell() -> (std::ffi::OsString, PathBuf) {

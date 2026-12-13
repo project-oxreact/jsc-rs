@@ -304,6 +304,33 @@ impl ObjectRef {
         let this = realm.store(receiver)?;
         if let Some(input) = write {
             let value = realm.store_with(input, false)?;
+            if self.is_typed_array() {
+                let mut final_receiver = this;
+                let mut trapped = false;
+                loop {
+                    let Some(slots) = space.proxy_slots(final_receiver).map_err(error)? else {
+                        break;
+                    };
+                    if slots.handler == Value::NULL
+                        || space
+                            .has_property(slots.handler, &"defineProperty".into())
+                            .unwrap_or(true)
+                        || space
+                            .has_property(slots.handler, &"getOwnPropertyDescriptor".into())
+                            .unwrap_or(true)
+                    {
+                        trapped = true;
+                        break;
+                    }
+                    final_receiver = slots.target;
+                }
+                if !trapped
+                    && final_receiver == target
+                    && self.typed_put(&key, &realm.load(value)?, strict)?
+                {
+                    return Ok(Word::TRUE.into());
+                }
+            }
             let outcome = if strict {
                 space
                     .set_or_throw_with_receiver(target, &key, value, this, primitive_receiver)
@@ -319,6 +346,13 @@ impl ObjectRef {
                 }
                 other => Ok(Word::from_bool(other.map_err(error)?).into()),
             };
+        }
+        if let Some(units) = key.as_string()
+            && self.is_typed_array()
+            && super::typed::canonical_numeric(units).is_some()
+            && let Some(value) = self.typed_get(units)?
+        {
+            return Ok(value);
         }
         realm.load(space.get(target, &key, this).map_err(error)?)
     }
