@@ -37,6 +37,8 @@ pub use object::ObjectRef;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use object::Realm;
 pub(crate) use object::templates::TemplateSite;
+#[cfg(feature = "baseline-jit")]
+pub(crate) use object::typed_access;
 pub(crate) use object::{
     AGGREGATE_ERROR, Agent, AgentMethod, ArrayBuiltin, AtomicMethod, AtomicOp, BufferMethod,
     BufferOp, BuiltinFrame, CollectionConstructor, CollectionMethod, Creator, DataViewStep,

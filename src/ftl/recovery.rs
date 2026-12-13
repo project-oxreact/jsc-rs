@@ -14,9 +14,16 @@ pub enum Execution {
 pub struct Snapshot {
     pub(super) site: Site,
     pub(super) arguments: Vec<i32>,
+    pub(super) signature: Vec<Rep>,
     pub(super) saved: Vec<Option<(ValueId, Scalar)>>,
 }
 impl Snapshot {
+    pub fn argument(&self, index: usize) -> Option<Scalar> {
+        self.signature
+            .get(index)?
+            .decode(*self.arguments.get(index)?)
+            .ok()
+    }
     pub fn site(&self) -> Site {
         self.site
     }
@@ -96,12 +103,7 @@ impl Snapshot {
         }
         let input = |source, computed: &[Scalar]| match source {
             Input::Constant(v) => Ok(v),
-            Input::Argument(i) => self
-                .arguments
-                .get(i)
-                .copied()
-                .map(Scalar::Int32)
-                .ok_or(InvalidInput),
+            Input::Argument(i) => self.argument(i).ok_or(InvalidInput),
             Input::Local(i) => self
                 .saved
                 .get(i)

@@ -65,6 +65,9 @@ use crate::values::ValueBits;
 pub mod aarch64;
 mod add;
 #[cfg(feature = "baseline-jit")]
+#[path = "ftl/x86.rs"]
+pub(crate) mod ftl_x86;
+#[cfg(feature = "baseline-jit")]
 mod function;
 #[cfg(feature = "baseline-jit")]
 mod platform;
@@ -72,6 +75,8 @@ mod profile;
 #[cfg(feature = "baseline-jit")]
 mod runtime;
 pub mod safepoint;
+#[cfg(feature = "baseline-jit")]
+mod typed_memory;
 #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
 #[path = "wasm_compiler/x86.rs"]
 pub(crate) mod wasm_native;

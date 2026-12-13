@@ -1,0 +1,345 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! SysV leaf code. RDI is always the sealed context, RSI points to
+//! compiler-sized scratch, R9 holds remaining bytecodes, R10 the tag.
+//! RAX, RCX and RDX are temporaries. There are no calls, stack changes,
+//! computed addresses or stores through pointers supplied by JavaScript.
+use super::{
+    platform::*,
+    x86_64::{BranchSite, Condition as C, Gpr::*, X86_64Encoder as Asm},
+};
+use crate::{
+    b3::{self, Opcode as O, ValueId},
+    ftl::{Completion, Lowered, NativeError as ErrKind, NativeRun, Rep, Scalar, native::Checked},
+    interpreter::RuntimeValue,
+    values::{NUMBER_TAG, VALUE_FALSE, ValueBits},
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[path = "edges.rs"]
+mod edges;
+const GUARD: u64 = 6;
+const BACKEDGE: u64 = 7;
+type Result<T> = std::result::Result<T, ErrKind>;
+fn slot(index: usize) -> Result<i32> {
+    index
+        .checked_mul(8)
+        .and_then(|n| i32::try_from(n).ok())
+        .ok_or(ErrKind::CodeSize)
+}
+fn disp(id: ValueId) -> Result<i32> {
+    slot(id.index() as usize)
+}
+fn link(a: &mut Asm, branch: BranchSite, target: usize) -> Result<()> {
+    a.patch_rel32(branch, target)
+        .map_err(|_| ErrKind::InvalidPlan)?;
+    Ok(())
+}
+fn here(a: &mut Asm, b: BranchSite) -> Result<()> {
+    let target = a.len();
+    link(a, b, target)
+}
+fn finish(a: &mut Asm, kind: u64, detail: i32) {
+    a.movq_rm(R9, CTX_BUDGET_OFFSET, Rdi);
+    a.movq_i32m(kind as i32, CTX_EXIT_KIND_OFFSET, Rdi);
+    a.movq_i32m(detail, CTX_EXIT_PC_OFFSET, Rdi);
+    a.ret();
+}
+fn prologue(a: &mut Asm) {
+    a.movq_mr(CTX_LOCALS_PTR_OFFSET, Rdi, Rsi);
+    a.movq_mr(CTX_BUDGET_OFFSET, Rdi, R9);
+    a.movq_i64r(NUMBER_TAG, R10);
+}
+fn guards(a: &mut Asm, code: &Lowered) -> Result<()> {
+    a.movq_mr(CTX_ARGS_PTR_OFFSET, Rdi, Rdx);
+    for (i, rep) in code.signature().iter().enumerate() {
+        a.movq_mr(slot(i)?, Rdx, Rcx);
+        a.movl_rr(Rcx, Rax);
+        // Rebuild the entire word to reject malformed payloads as well as
+        // other tags. No raw word can become an address.
+        match rep {
+            Rep::Int32 => a.box_int32(Rax, Rax, R10),
+            Rep::Boolean => {
+                a.andl_ir(1, Rax);
+                a.addl_ir(VALUE_FALSE as i32, Rax)
+            }
+            Rep::Void => return Err(ErrKind::InvalidPlan),
+        }
+        a.cmpq_rr(Rcx, Rax);
+        let ok = a.je_rel32();
+        finish(a, GUARD, i as i32);
+        here(a, ok)?;
+        if *rep == Rep::Boolean {
+            a.andl_ir(1, Rax)
+        } else {
+            a.movl_rr(Rax, Rax)
+        }
+        a.movq_rm(Rax, slot(code.procedure().len() + i)?, Rsi);
+    }
+    Ok(())
+}
+fn charge(a: &mut Asm, step: crate::ftl::native::Step) -> Result<()> {
+    a.testq_rr(R9, R9);
+    let ok = a.jne_rel32();
+    finish(a, EXIT_KIND_BUDGET_EXCEEDED, step.pc as i32);
+    here(a, ok)?;
+    if step.consumes {
+        a.decq_r(R9);
+    }
+    Ok(())
+}
+
+/// B3 chill division defines both hardware traps. For -1 use a
+/// wrapping negation (including MIN) and a zero remainder.
+fn division(a: &mut Asm, modulo: bool) -> Result<()> {
+    a.testl_rr(Rcx, Rcx);
+    let nonzero = a.jne_rel32();
+    a.xorl_rr(Rax, Rax);
+    let zero_done = a.jmp_rel32();
+    here(a, nonzero)?;
+    a.cmpl_ir(-1, Rcx);
+    let ordinary = a.jne_rel32();
+    if modulo {
+        a.xorl_rr(Rax, Rax)
+    } else {
+        a.negl_r(Rax)
+    }
+    let neg_done = a.jmp_rel32();
+    here(a, ordinary)?;
+    a.cdq();
+    a.idivl_r(Rcx);
+    if modulo {
+        a.movl_rr(Rdx, Rax)
+    }
+    here(a, zero_done)?;
+    here(a, neg_done)
+}
+
+fn emit_value(
+    a: &mut Asm,
+    code: &Lowered,
+    id: ValueId,
+    exits: &mut Vec<(BranchSite, ValueId)>,
+) -> Result<()> {
+    let p = code.procedure();
+    let v = p.value(id);
+    let op = v.opcode();
+    if let Some(&x) = v.children().first() {
+        a.movq_mr(disp(x)?, Rsi, Rax)
+    }
+    if let Some(&y) = v.children().get(1) {
+        a.movq_mr(disp(y)?, Rsi, Rcx)
+    }
+    match op {
+        O::ArgumentReg => {
+            let i = v.as_argument_reg().ok_or(ErrKind::InvalidPlan)?.index() as usize;
+            a.movq_mr(slot(p.len() + i)?, Rsi, Rax);
+        }
+        O::Const32 => a.movl_i32r(v.as_const32().ok_or(ErrKind::InvalidPlan)?, Rax),
+        O::Trunc | O::Identity => a.movl_rr(Rax, Rax),
+        O::CheckAdd | O::CheckSub | O::CheckMul => {
+            match op {
+                O::CheckAdd => a.addl_rr(Rcx, Rax),
+                O::CheckSub => a.subl_rr(Rcx, Rax),
+                _ => a.imull_rr(Rcx, Rax),
+            }
+            exits.push((a.jo_rel32(), id));
+        }
+        O::Check => {
+            a.testl_rr(Rax, Rax);
+            exits.push((a.jne_rel32(), id));
+            return Ok(());
+        }
+        O::Div | O::Mod if v.kind().is_chill() => division(a, op == O::Mod)?,
+        O::BitAnd => a.andl_rr(Rcx, Rax),
+        O::BitOr => a.orl_rr(Rcx, Rax),
+        O::BitXor => a.xorl_rr(Rcx, Rax),
+        O::Shl => a.shll_cl_r(Rax),
+        O::SShr => a.sarl_cl_r(Rax),
+        O::ZShr => a.shrl_cl_r(Rax),
+        O::Equal | O::NotEqual | O::LessThan | O::LessEqual | O::GreaterThan | O::GreaterEqual => {
+            let cond = match op {
+                O::Equal => C::Equal,
+                O::NotEqual => C::NotEqual,
+                O::LessThan => C::Less,
+                O::LessEqual => C::LessOrEqual,
+                O::GreaterThan => C::Greater,
+                _ => C::GreaterOrEqual,
+            };
+            a.cmpl_rr(Rcx, Rax);
+            a.setcc_r(cond, Rax);
+            a.movzbl_rr(Rax, Rax);
+        }
+        O::Return => {
+            let (owner, _) = code.origin(v.child(0)).ok_or(ErrKind::InvalidPlan)?;
+            let (_, rep) = code.result(owner).ok_or(ErrKind::InvalidPlan)?;
+            match rep {
+                Rep::Int32 => {
+                    a.movl_rr(Rax, Rax);
+                    a.box_int32(Rax, Rax, R10)
+                }
+                Rep::Boolean => a.addl_ir(VALUE_FALSE as i32, Rax),
+                Rep::Void => return Err(ErrKind::InvalidPlan),
+            }
+            finish(a, EXIT_KIND_RETURN, 0);
+            return Ok(());
+        }
+        _ => return Err(ErrKind::UnsupportedControl),
+    }
+    a.movq_rm(Rax, disp(id)?, Rsi);
+    Ok(())
+}
+
+pub(crate) struct Image {
+    buffer: ExecutableBuffer,
+    resumes: Vec<Option<usize>>,
+    code: Lowered,
+    size: usize,
+}
+impl Image {
+    pub(crate) fn size(&self) -> usize {
+        self.size
+    }
+    pub(crate) fn program(&self) -> &Lowered {
+        &self.code
+    }
+    pub(crate) fn compile(plan: Checked, stop: &AtomicBool) -> Result<Self> {
+        let code = plan.program();
+        let p = code.procedure();
+        let mut a = Asm::new();
+        prologue(&mut a);
+        guards(&mut a, code)?;
+        let mut exits = Vec::new();
+        let mut edges = edges::Edges::default();
+        for block in p.blocks() {
+            edges.label(&a, block)?;
+            for &id in p.block_values(block) {
+                if stop.load(Ordering::Acquire) {
+                    return Err(ErrKind::Lowering(crate::ftl::Error::Cancelled));
+                }
+                for &step in plan.charges(id) {
+                    charge(&mut a, step)?
+                }
+                if matches!(p.value(id).opcode(), O::Jump | O::Branch) {
+                    edges.branch(&mut a, code, block, id)?;
+                } else {
+                    emit_value(&mut a, code, id, &mut exits)?;
+                }
+                if a.len() > MAX_CODE_BYTES {
+                    return Err(ErrKind::CodeSize);
+                }
+            }
+        }
+        let resumes = edges.resolve(&mut a)?;
+        if exits.len() != code.exits().len() {
+            return Err(ErrKind::InvalidPlan);
+        }
+        for ((branch, id), site) in exits.into_iter().zip(code.exits()) {
+            if id != site.value {
+                return Err(ErrKind::InvalidPlan);
+            }
+            here(&mut a, branch)?;
+            // Re-execution in the interpreter charges this operation exactly once.
+            a.addq_ir(1, R9);
+            finish(&mut a, EXIT_KIND_SLOW_EXIT, id.index() as i32);
+        }
+        if a.len() > MAX_CODE_BYTES {
+            return Err(ErrKind::CodeSize);
+        }
+        let size = a.len();
+        let mut entries = vec![0];
+        entries.extend(resumes.iter().flatten().copied());
+        let verified = VerifiedCode::from_compiler(a.into_bytes(), entries);
+        let buffer = ExecutableBuffer::map(&verified)?;
+        Ok(Self {
+            buffer,
+            resumes,
+            code: plan.into_program(),
+            size,
+        })
+    }
+
+    pub(crate) fn run(
+        &self,
+        args: &[RuntimeValue],
+        fuel: usize,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<NativeRun> {
+        if args.len() != self.code.signature().len() {
+            return Err(ErrKind::Arity);
+        }
+        let mut slots = vec![0u64; self.code.procedure().len() + b3::GPR_COUNT as usize];
+        let words: Vec<_> = args
+            .iter()
+            .map(|arg| arg.as_scalar().unwrap_or(ValueBits::UNDEFINED).raw())
+            .collect();
+        let mut ctx = NativeFrameContext {
+            locals_ptr: slots.as_mut_ptr(),
+            locals_len: slots.len(),
+            args_ptr: words.as_ptr(),
+            args_len: words.len(),
+            constants_ptr: std::ptr::null(),
+            constants_len: 0,
+            remaining_budget: fuel as u64,
+            exit_kind: u64::MAX,
+            exit_pc: 0,
+            exit_reason: 0,
+        };
+        let mut entry = 0;
+        let mut entries = 0usize;
+        let mut backedges = 0usize;
+        let completion = loop {
+            if cancelled() {
+                break Completion::Cancelled;
+            }
+            let before = ctx.remaining_budget;
+            ctx.exit_kind = u64::MAX;
+            let raw = self.buffer.call(entry, &mut ctx)?;
+            entries = entries.saturating_add(1);
+            let detail = ctx.exit_pc as usize;
+            if ctx.remaining_budget > before {
+                return Err(ErrKind::InvalidExit);
+            }
+            if ctx.exit_kind == BACKEDGE {
+                // Every block pays at least one bytecode before any edge.
+                // Refuse non-progress even if a future lowering violates that contract.
+                if ctx.remaining_budget == before {
+                    return Err(ErrKind::InvalidExit);
+                }
+                entry = self
+                    .resumes
+                    .get(detail)
+                    .copied()
+                    .flatten()
+                    .ok_or(ErrKind::InvalidExit)?;
+                backedges += 1;
+                continue;
+            }
+            break match ctx.exit_kind {
+                EXIT_KIND_RETURN => {
+                    let bits = ValueBits::from_raw(raw);
+                    Completion::Return(
+                        bits.as_i32()
+                            .map(Scalar::Int32)
+                            .or_else(|| bits.as_bool().map(Scalar::Boolean))
+                            .ok_or(ErrKind::InvalidExit)?,
+                    )
+                }
+                GUARD if detail < args.len() => Completion::Guard(detail),
+                EXIT_KIND_SLOW_EXIT => Completion::Exit(
+                    self.code
+                        .recover_native(self.code.procedure().value_id(detail as u32), &slots)?,
+                ),
+                EXIT_KIND_BUDGET_EXCEEDED => Completion::Budget { pc: detail },
+                _ => return Err(ErrKind::InvalidExit),
+            };
+        };
+        let remaining = ctx.remaining_budget as usize;
+        Ok(NativeRun {
+            completion,
+            entries,
+            backedges,
+            steps: fuel.checked_sub(remaining).ok_or(ErrKind::InvalidExit)?,
+            remaining,
+        })
+    }
+}

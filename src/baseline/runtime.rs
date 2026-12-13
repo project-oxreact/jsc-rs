@@ -12,18 +12,22 @@
 
 mod gc;
 use super::VirtualRegister;
+use super::function::PropertySite;
 use super::function::{
     CallSiteKind, CompileError, CompiledBaselineBlock, EntryKind, ExecError, NativeExecution,
     PropertyAccessKind, ScopeAccessKind, SlowExitReason, compile_baseline_candidate,
 };
+use super::typed_memory::TypedSiteCache;
 use crate::compiler::Script;
 use crate::inline_cache::{AccessKind, PropertyInlineCache};
+use crate::interpreter::typed_access::{Typed, TypedMiss, element_load, element_store};
 use crate::interpreter::{
     self, BaselineHook, CallSiteInfo, ObservedCallCallee, Realm, RuntimeValue, ScopeAccess,
     ScopeIdentity,
 };
 use crate::objects::{ArrayReadOutcome, ArrayWritePlan};
 use crate::property::{MAX_ARRAY_INDEX, PropertyKey, parse_array_index};
+use crate::values::ValueBits;
 pub use gc::RootStats;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -134,6 +138,18 @@ pub struct BaselineStats {
     pub array_index_hits: usize,
     pub array_index_misses: usize,
     pub array_index_invalidations: usize,
+    /// `op_to_property_key` conversions the host did without leaving the compiled block.
+    pub property_key_conversions: usize,
+    /// Typed array element loads and stores the host answered at `op_get_by_val` and
+    /// `op_put_by_val` sites.
+    pub typed_load_hits: usize,
+    pub typed_store_hits: usize,
+    /// Typed array accesses left to the interpreter, and the sites whose guard stopped holding
+    /// after they had answered (a detach, a shrink, a different view kind, a non-index key).
+    pub typed_misses: usize,
+    pub typed_invalidations: usize,
+    /// Sites that met more view kinds than they hold and stopped specializing.
+    pub typed_megamorphic_sites: usize,
     pub native_scope_handoffs: usize,
     pub native_scope_resumes: usize,
     pub scope_cache_hits: usize,
@@ -234,6 +250,7 @@ pub struct BaselineTier<'a> {
     scope_caches: HashMap<(Option<usize>, usize), ScopeInlineCache>,
     small_index_keys: Vec<Option<Arc<[u16]>>>,
     stats: BaselineStats,
+    typed_sites: HashMap<(Option<usize>, usize), TypedSiteCache>,
     roots: gc::Maps,
     weak: super::weak::CodeRoots,
 }
@@ -253,6 +270,7 @@ impl<'a> BaselineTier<'a> {
             scope_caches: HashMap::new(),
             small_index_keys: vec![None; SMALL_INDEX_KEY_CACHE_LEN],
             stats: BaselineStats::default(),
+            typed_sites: HashMap::new(),
             roots: gc::Maps::default(),
             weak: super::weak::CodeRoots::default(),
         }
@@ -377,6 +395,7 @@ impl<'a> BaselineTier<'a> {
         self.cache.insert(function_index, next_slot);
         self.property_caches
             .retain(|(id, _), _| *id != function_index);
+        self.typed_sites.retain(|(id, _), _| *id != function_index);
         self.array_profiles
             .retain(|(id, _), _| *id != function_index);
         self.scope_caches.retain(|(id, _), _| *id != function_index);
@@ -594,6 +613,7 @@ impl<'a> BaselineTier<'a> {
                 .scope_cache_invalidations += count;
         }
         self.call_links.clear();
+        self.typed_sites.clear();
         self.weak = Default::default();
         let result = self.script.run_with_baseline(budget, print, self);
         // Revocation is immediate. Keep the backing executable mapped
@@ -613,7 +633,7 @@ impl BaselineHook for BaselineTier<'_> {
         entry: EntryKind,
         captured: &[usize],
         locals: &mut [RuntimeValue],
-        arguments: &[RuntimeValue],
+        arguments: &mut [RuntimeValue],
         budget: usize,
     ) -> Option<Result<NativeExecution, ExecError>> {
         if self.weak.revoked(block_id) {
@@ -681,7 +701,8 @@ impl BaselineHook for BaselineTier<'_> {
             captured,
         };
         self.roots.enter(self.script, block_id, entry, &mut frame);
-        let result = compiled.execute_activation_frame(entry, frame.locals, arguments, budget);
+        let result =
+            compiled.execute_activation_frame(entry, frame.locals, frame.arguments, budget);
         if let Ok(exit) = &result {
             self.roots.exit(block_id, exit, &mut frame);
         }
@@ -1108,6 +1129,13 @@ impl BaselineHook for BaselineTier<'_> {
         let Some(&site) = compiled.property_site(pc) else {
             return Ok(false);
         };
+        if matches!(
+            site.kind,
+            PropertyAccessKind::GetByVal | PropertyAccessKind::PutByVal
+        ) && self.try_typed_site(block_id, pc, site, locals, arguments, constants)
+        {
+            return Ok(true);
+        }
         if site.kind == PropertyAccessKind::ToPropertyKey {
             let Some(dst) = site.dst_local else {
                 return Ok(false);
@@ -1132,6 +1160,7 @@ impl BaselineHook for BaselineTier<'_> {
             };
             if let Some(slot) = locals.get_mut(dst as usize) {
                 *slot = converted;
+                self.stats.property_key_conversions += 1;
                 return Ok(true);
             }
             return Ok(false);
@@ -1593,4 +1622,76 @@ pub fn execute_script_with_baseline_and_output(
         value,
         stats: tier.stats,
     })
+}
+
+impl BaselineTier<'_> {
+    /// A typed array element load or store, answered here when the base is a view whose element
+    /// is a Number and the key and value are the plain numbers or index strings the guards
+    /// accept. `false` leaves the instruction to the generic site paths and the interpreter.
+    fn try_typed_site(
+        &mut self,
+        block_id: Option<usize>,
+        pc: usize,
+        site: PropertySite,
+        locals: &mut [RuntimeValue],
+        arguments: &[RuntimeValue],
+        constants: &[RuntimeValue],
+    ) -> bool {
+        let (Some(base), Some(key)) = (
+            read_vreg(site.base, locals, arguments, constants),
+            site.key_vreg
+                .and_then(|key| read_vreg(key, locals, arguments, constants)),
+        ) else {
+            return false;
+        };
+        let cache = self.typed_sites.entry((block_id, pc)).or_default();
+        if cache.is_megamorphic() {
+            return false;
+        }
+        let (recorded, touched, answer) = if site.kind == PropertyAccessKind::GetByVal {
+            let answer = element_load(base, key);
+            let touched = !matches!(answer, Typed::Miss(TypedMiss::NotView));
+            let recorded = cache.record(&answer);
+            let value = match answer {
+                Typed::Hit(value, _) => Some(value),
+                Typed::Miss(..) => None,
+            };
+            (recorded, touched, value)
+        } else {
+            let Some(value) = site
+                .value_vreg
+                .and_then(|value| read_vreg(value, locals, arguments, constants))
+            else {
+                return false;
+            };
+            let answer = element_store(base, key, value);
+            let touched = !matches!(answer, Typed::Miss(TypedMiss::NotView));
+            let recorded = cache.record(&answer);
+            let value = matches!(answer, Typed::Hit(..))
+                .then_some(RuntimeValue::Scalar(ValueBits::UNDEFINED));
+            (recorded, touched, value)
+        };
+        if recorded.invalidated {
+            self.stats.typed_invalidations += 1;
+        }
+        if recorded.went_megamorphic {
+            self.stats.typed_megamorphic_sites += 1;
+        }
+        let Some(value) = answer else {
+            if touched {
+                self.stats.typed_misses += 1;
+            }
+            return false;
+        };
+        if site.kind == PropertyAccessKind::GetByVal {
+            let Some(slot) = site.dst_local.and_then(|dst| locals.get_mut(dst as usize)) else {
+                return false;
+            };
+            *slot = value;
+            self.stats.typed_load_hits += 1;
+        } else {
+            self.stats.typed_store_hits += 1;
+        }
+        true
+    }
 }

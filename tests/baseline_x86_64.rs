@@ -1588,6 +1588,8 @@ fn sse2_number_extraction_and_purified_boxing_encodings_match_gnu_as() {
         asm.push_str(&format!("mulsd {}, {}\n", dst.name(), src.name()));
         enc.divsd_rr(src, dst);
         asm.push_str(&format!("divsd {}, {}\n", dst.name(), src.name()));
+        enc.sqrtsd_rr(src, dst);
+        asm.push_str(&format!("sqrtsd {}, {}\n", dst.name(), src.name()));
         enc.ucomisd_rr(src, dst);
         asm.push_str(&format!("ucomisd {}, {}\n", dst.name(), src.name()));
         enc.xorpd_rr(src, dst);

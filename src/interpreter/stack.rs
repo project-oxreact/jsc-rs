@@ -1721,7 +1721,7 @@ pub(crate) trait BaselineHook {
         entry: crate::baseline::EntryKind,
         captured: &[usize],
         locals: &mut [RuntimeValue],
-        arguments: &[RuntimeValue],
+        arguments: &mut [RuntimeValue],
         budget: usize,
     ) -> Option<Result<crate::baseline::NativeExecution, crate::baseline::ExecError>>;
 

@@ -100,6 +100,7 @@ const OP2_CVTSI2SD_VSD_ED: u8 = 0x2a;
 const OP2_CVTTSD2SI_GD_WSD: u8 = 0x2c;
 const OP2_UCOMISD_VSD_WSD: u8 = 0x2e;
 const OP2_XORPD_VPD_WPD: u8 = 0x57;
+const OP2_SQRTSD_VSD_WSD: u8 = 0x51;
 const OP2_ADDSD_VSD_WSD: u8 = 0x58;
 const OP2_MULSD_VSD_WSD: u8 = 0x59;
 const OP2_SUBSD_VSD_WSD: u8 = 0x5c;
@@ -1227,6 +1228,17 @@ impl X86_64Encoder {
     /// Emit `subsd dst, src` (`F2 0F 5C /r`, `dst = dst - src`, `X86Assembler::subsd_rr`).
     pub fn subsd_rr(&mut self, src: Xmm, dst: Xmm) {
         self.sse_two_byte_rr(PRE_SSE_F2, false, OP2_SUBSD_VSD_WSD, dst.code(), src.code());
+    }
+
+    /// Emit `sqrtsd dst, src` (`F2 0F 51 /r`, `dst = sqrt(src)`, `X86Assembler::sqrtsd_rr`).
+    pub fn sqrtsd_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(
+            PRE_SSE_F2,
+            false,
+            OP2_SQRTSD_VSD_WSD,
+            dst.code(),
+            src.code(),
+        );
     }
 
     /// Emit `mulsd dst, src` (`F2 0F 59 /r`, `dst = dst * src`, `X86Assembler::mulsd_rr`).

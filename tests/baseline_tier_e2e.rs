@@ -362,6 +362,95 @@ fn unsupported_platform_falls_back_transparently_to_interpreter() {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
+fn hot_pow_loops_osr_natively_with_exact_budgets_and_delegated_fractional_exponents() {
+    let source = "
+        function sumSquares(n) {
+            let s = 0;
+            for (let i = 0; i < n; i = i + 1) {
+                s = s + i ** 2;
+            }
+            return s;
+        }
+        function sumPower(a, e, n) {
+            let s = 0;
+            for (let i = 0; i < n; i = i + 1) {
+                s = s + a ** e;
+            }
+            return s;
+        }
+        let total = 0;
+        for (var k = 0; k < 60; k = k + 1) {
+            total = total + sumSquares(30);
+            total = total + sumPower(2, 3, 30);
+        }
+        total;
+    ";
+    let interp_script = compile_js(source);
+    let expected = interp_script.execute_value(400_000).unwrap();
+
+    let jit_script = compile_js(source);
+    let run = execute_script_with_baseline(&jit_script, 400_000).unwrap();
+    assert_eq!(run.value, expected);
+    assert_eq!(run.stats.refused_blocks, 0, "{:?}", run.stats);
+    assert!(run.stats.compiled_blocks >= 2, "{:?}", run.stats);
+    assert!(run.stats.native_osr_entries >= 1, "{:?}", run.stats);
+    assert_eq!(
+        run.stats.slow_exits, 0,
+        "integer exponents must stay native: {:?}",
+        run.stats
+    );
+    assert!(run.stats.native_returns > 0);
+
+    // Fractional constant exponents are delegated per instruction but must never cause the
+    // surrounding numeric block to be jettisoned.
+    let fractional_source = "
+        function sumRoots(n) {
+            let s = 0;
+            for (let i = 0; i < n; i = i + 1) {
+                s = s + (i + 1) ** 1.5;
+            }
+            return s;
+        }
+        let total = 0;
+        for (var k = 0; k < 40; k = k + 1) {
+            total = total + sumRoots(25);
+        }
+        total;
+    ";
+    let interp_fractional = compile_js(fractional_source);
+    let expected_fractional = interp_fractional.execute_value(400_000).unwrap();
+    let jit_fractional = compile_js(fractional_source);
+    let fractional = execute_script_with_baseline(&jit_fractional, 400_000).unwrap();
+    assert_eq!(fractional.value, expected_fractional);
+    assert_eq!(fractional.stats.refused_blocks, 0, "{:?}", fractional.stats);
+    assert!(fractional.stats.slow_exits >= 500, "{:?}", fractional.stats);
+    assert_eq!(
+        fractional.stats.jettisons, 0,
+        "delegated pow must not jettison the block: {:?}",
+        fractional.stats
+    );
+    assert!(fractional.stats.native_returns > 0);
+
+    for budget in [250usize, 2_000, 9_000, 24_000] {
+        for (body, label) in [(source, "integer"), (fractional_source, "fractional")] {
+            let interp = compile_js(body).execute_value(budget);
+            let actual = execute_script_with_baseline(&compile_js(body), budget).map(|r| r.value);
+            match (interp, actual) {
+                (
+                    Err(interpreter::Error::BudgetExceeded(epc)),
+                    Err(interpreter::Error::BudgetExceeded(apc)),
+                ) => assert_eq!(apc, epc, "{label} budget pc at {budget}"),
+                (Ok(ev), Ok(av)) => assert_eq!(av, ev, "{label} value at budget {budget}"),
+                (e, a) => {
+                    panic!("{label} mismatch at budget={budget}: interp={e:?} baseline={a:?}")
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
 fn a_cached_native_exit_charges_the_same_instructions_as_a_cold_call() {
     // Reuse the compiled function after each interruption. A slow exit must
     // return control at the arithmetic opcode before charging it a second time.

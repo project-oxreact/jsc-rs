@@ -60,6 +60,8 @@ mod symbol_objects;
 mod symbols;
 pub(super) mod templates;
 mod typed;
+#[cfg(feature = "baseline-jit")]
+pub(crate) use typed::baseline as typed_access;
 mod wasm;
 pub(super) use wasm::{DeferredWasm, WasmStep, WasmWork};
 mod weak_random;

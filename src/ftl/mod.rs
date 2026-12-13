@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Checked integer lowering from DFG into B3. No executable memory.
+//! Checked integer lowering from DFG into B3. Executable Script functions require the opt-in baseline-jit feature.
 //!
-//! Entry ABI: one sign-extended Int32 per formal parameter, excluding
+//! Entry ABI: one Int32 or Boolean per formal parameter, excluding
 //! `this`. Predictions are hints, never proof of an operand's type.
 //! Every intermediate must have a known representation. In particular a
 //! boolean is transported in an Int32 but is not a Number at an exit.
@@ -13,6 +13,10 @@ use crate::{
 };
 use std::collections::HashMap;
 mod abi;
+#[cfg(feature = "baseline-jit")]
+pub(crate) mod native;
+#[cfg(feature = "baseline-jit")]
+pub use native::{Completion, NativeError, NativeFunction, NativeRun, compile_function};
 mod cfg;
 mod contract;
 use contract::{ACTIVE, poll};
@@ -21,13 +25,17 @@ use std::sync::atomic::AtomicBool;
 mod eval;
 mod lower;
 mod recovery;
+#[cfg(feature = "baseline-jit")]
+mod tier;
 use cfg::{Block, Flow, Incoming};
-pub use cfg::{Upsilon, lower_block, prepare_block};
+pub use cfg::{Upsilon, lower_block, prepare_block, prepare_typed_block};
 pub use eval::{Fault, Frame, Outcome};
 pub use recovery::{
     Arena, Execution, Input, Materialization, Plan, Recipe, Recovered, Recovery, RecoveryError,
     Snapshot,
 };
+#[cfg(feature = "baseline-jit")]
+pub use tier::{FtlTier, Stats};
 
 const MAX_NODES: usize = 4096;
 const MAX_LOCALS: usize = 256;
@@ -77,6 +85,7 @@ pub enum Error {
     Cancelled,
     Limit,
     InvalidGraph,
+    Signature,
     Cfg(crate::dfg::CfgError),
     Bytecode(usize, &'static str),
     InvalidNode(usize),
@@ -103,7 +112,7 @@ pub struct Lowered {
 }
 impl Lowered {
     pub fn frame_size(&self) -> (usize, usize) {
-        (self.source.parameters, self.source.locals)
+        (self.source.signature.len(), self.source.locals)
     }
     pub fn procedure(&self) -> &Procedure {
         &self.procedure
@@ -129,7 +138,7 @@ struct Source {
     nodes: Vec<Node>,
     reps: Vec<Rep>,
     literals: Vec<Option<Scalar>>,
-    parameters: usize,
+    signature: Vec<Rep>,
     locals: usize,
 }
 fn literal(value: &RuntimeValue) -> Option<Scalar> {
@@ -269,7 +278,7 @@ pub fn prepare(
         phis: HashMap::new(),
         reps,
         literals,
-        parameters: graph.num_parameters,
+        signature: vec![Rep::Int32; graph.num_parameters],
         locals: graph.num_locals,
     }))
 }

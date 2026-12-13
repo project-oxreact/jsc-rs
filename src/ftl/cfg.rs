@@ -215,7 +215,7 @@ impl Source {
         mut tail: Vec<Option<usize>>,
     ) -> Result<Vec<Option<usize>>, Error> {
         let mut remap = Vec::new();
-        let import = FIRST + self.parameters as u32;
+        let import = FIRST + self.signature.len() as u32;
         for mut node in frag.graph.nodes {
             let Some(&offset) = frag.origins.get(&node.origin.offset) else {
                 // Every prefix move imports the reaching definition of this local.
@@ -241,7 +241,7 @@ impl Source {
                     value.rep()
                 }
                 (K::GetArgument, Some(Vr::Argument(r))) if (FIRST..import).contains(&r) => {
-                    Rep::Int32
+                    self.signature[(r - FIRST) as usize]
                 }
                 (K::Return, None) if matches!(frag.flow, Flow::Jump(_)) => {
                     node.children.clear();
@@ -276,6 +276,22 @@ pub fn lower_block(view: BlockView<'_>) -> Result<Lowered, Error> {
 /// emitting any B3 values. Reject unsupported effects and joins.
 pub fn prepare_block(view: BlockView<'_>, stop: &AtomicBool) -> Result<Eligible, Error> {
     poll(stop)?;
+    if view.parameters() > b3::GPR_COUNT as usize {
+        return Err(Error::Limit);
+    }
+    prepare_typed_block(
+        view,
+        &[Rep::Int32; b3::GPR_COUNT as usize][..view.parameters()],
+        stop,
+    )
+}
+/// Specialize a frame without treating booleans as arithmetic operands.
+pub fn prepare_typed_block(
+    view: BlockView<'_>,
+    signature: &[Rep],
+    stop: &AtomicBool,
+) -> Result<Eligible, Error> {
+    poll(stop)?;
     let locals = view.locals();
     let parameters = view.parameters();
     if locals > MAX_LOCALS
@@ -284,6 +300,9 @@ pub fn prepare_block(view: BlockView<'_>, stop: &AtomicBool) -> Result<Eligible,
         || view.arithmetic_profiles().len() > MAX_NODES
     {
         return Err(Error::Limit);
+    }
+    if signature.len() != parameters || signature.contains(&Rep::Void) {
+        return Err(Error::Signature);
     }
     // Bound CFG construction itself. The DFG liveness pass may need
     // a live set per block before the final block count is known.
@@ -322,7 +341,7 @@ pub fn prepare_block(view: BlockView<'_>, stop: &AtomicBool) -> Result<Eligible,
         nodes: Vec::new(),
         reps: Vec::new(),
         literals: Vec::new(),
-        parameters,
+        signature: signature.to_vec(),
         locals,
         blocks: Vec::new(),
         incoming: Vec::new(),

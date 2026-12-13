@@ -97,6 +97,11 @@ impl RootMap {
         self.layout.locals == locals && self.layout.arguments <= arguments && self.layout.saved == 0
     }
 
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) const fn argument_slots(&self) -> usize {
+        self.layout.arguments
+    }
+
     fn insert(&mut self, slot: Slot) -> Result<(), MapError> {
         let index = self.layout.index(slot)?;
         self.bits[index / 64] |= 1 << (index % 64);

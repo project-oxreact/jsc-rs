@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Native compilation is opt-in. Only an immutable Script function can
+//! provide the frame layout, bytecode charge points and typed B3 input.
+//! The compiled object owns all metadata required to retry a guard.
+use super::*;
+use crate::{
+    baseline::{PlatformError, ftl_x86::Image},
+    bytecode::decode_at,
+    compiler::{BlockView, Script},
+};
+
+#[derive(Debug)]
+pub enum NativeError {
+    MissingFunction,
+    Handlers,
+    Eval,
+    FunctionKind(&'static str),
+    UnsupportedControl,
+    Lowering(Error),
+    Platform(PlatformError),
+    CodeSize,
+    InvalidPlan,
+    InvalidExit,
+    Arity,
+}
+impl From<Error> for NativeError {
+    fn from(error: Error) -> Self {
+        Self::Lowering(error)
+    }
+}
+impl From<PlatformError> for NativeError {
+    fn from(error: PlatformError) -> Self {
+        Self::Platform(error)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Completion {
+    Return(Scalar),
+    Exit(Snapshot),
+    Guard(usize),
+    Budget { pc: usize },
+    Cancelled,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct NativeRun {
+    pub completion: Completion,
+    /// Actual calls into sealed code, including any backedge resumptions.
+    pub entries: usize,
+    pub backedges: usize,
+    /// Bytecode instructions committed, excluding the instruction to retry.
+    pub steps: usize,
+    pub remaining: usize,
+}
+
+/// The VM tests for exhaustion before every opcode, including a
+/// profiling hint whose cost is refunded before its successor.
+#[derive(Clone, Copy)]
+pub(crate) struct Step {
+    pub(crate) pc: u32,
+    pub(crate) consumes: bool,
+}
+
+/// Private proof of provenance. An arbitrary Procedure or BlockView
+/// cannot be used to construct a native entry point.
+pub(crate) struct Checked {
+    code: Lowered,
+    charges: Vec<Vec<Step>>,
+}
+impl Checked {
+    pub(crate) fn into_program(self) -> Lowered {
+        self.code
+    }
+    pub(crate) fn program(&self) -> &Lowered {
+        &self.code
+    }
+    pub(crate) fn charges(&self, id: ValueId) -> &[Step] {
+        &self.charges[id.index() as usize]
+    }
+    fn new(view: BlockView<'_>, code: Lowered) -> Result<Self, NativeError> {
+        let p = code.procedure();
+        let mut charges = vec![Vec::new(); p.len()];
+        for (body, block) in code.source.blocks.iter().zip(p.blocks()) {
+            let mut next = body.origin.offset;
+            let mut count = 0;
+            for &id in p.block_values(block) {
+                let (n, origin) = code.origin(id).ok_or(NativeError::InvalidPlan)?;
+                // Header arguments are parallel copies, not bytecode operations.
+                if code.source.phis.contains_key(&n) {
+                    continue;
+                }
+                while next <= origin.offset {
+                    let ins = decode_at(&view.bytecode().bytes, next)
+                        .map_err(|_| NativeError::InvalidPlan)?;
+                    charges[id.index() as usize].push(Step {
+                        pc: next as u32,
+                        consumes: ins.opcode().name != "op_loop_hint",
+                    });
+                    count += 1;
+                    next = ins.next_offset();
+                }
+            }
+            if count == 0 {
+                return Err(NativeError::InvalidPlan);
+            }
+        }
+        Ok(Self { code, charges })
+    }
+}
+
+pub struct NativeFunction {
+    index: usize,
+    image: Image,
+}
+/// Compile a function with exact parameter guards. Reject the entire
+/// function before mapping if any reachable operation is unsupported.
+pub fn compile_function(
+    script: &Script,
+    index: usize,
+    signature: &[Rep],
+    stop: &AtomicBool,
+) -> Result<NativeFunction, NativeError> {
+    poll(stop)?;
+    let view = script
+        .function_block(index)
+        .ok_or(NativeError::MissingFunction)?;
+    if script.block_has_handlers(Some(index)) {
+        return Err(NativeError::Handlers);
+    }
+    if script.block_has_eval_sites(Some(index)) {
+        return Err(NativeError::Eval);
+    }
+    if let Some(kind) = script.block_unsupported_kind(Some(index)) {
+        return Err(NativeError::FunctionKind(kind));
+    }
+    let code = prepare_typed_block(view, signature, stop)?.emit(stop)?;
+    let plan = Checked::new(view, code)?;
+    let image = Image::compile(plan, stop)?;
+    poll(stop)?;
+    Ok(NativeFunction { index, image })
+}
+impl NativeFunction {
+    pub fn index(&self) -> usize {
+        self.index
+    }
+    pub fn lowered(&self) -> &Lowered {
+        self.image.program()
+    }
+    pub fn code_size(&self) -> usize {
+        self.image.size()
+    }
+    /// Execute with a bytecode budget. No partial local state is exposed on
+    /// argument rejection or cancellation. Runtime references stay in Rust.
+    pub fn run(
+        &self,
+        args: &[RuntimeValue],
+        fuel: usize,
+        stop: &AtomicBool,
+    ) -> Result<NativeRun, NativeError> {
+        self.run_with_poll(args, fuel, || {
+            stop.load(std::sync::atomic::Ordering::Acquire)
+        })
+    }
+    /// Poll only in Rust, before the first entry and after each backward
+    /// edge. The callback has no access to the native scratch frame.
+    pub fn run_with_poll(
+        &self,
+        args: &[RuntimeValue],
+        fuel: usize,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<NativeRun, NativeError> {
+        self.image.run(args, fuel, cancelled)
+    }
+}
+
+impl Lowered {
+    pub(crate) fn recover_native(
+        &self,
+        id: ValueId,
+        slots: &[u64],
+    ) -> Result<Snapshot, NativeError> {
+        let (values, regs) = slots.split_at(self.procedure.len());
+        let args = regs[..self.signature().len()]
+            .iter()
+            .map(|&x| x as i32)
+            .collect::<Vec<_>>();
+        let values = values.iter().map(|&x| x as i32).collect::<Vec<_>>();
+        let Execution::Exit(snapshot) = self
+            .exit(id, &args, &values)
+            .map_err(|_| NativeError::InvalidExit)?
+        else {
+            return Err(NativeError::InvalidExit);
+        };
+        Ok(snapshot)
+    }
+}

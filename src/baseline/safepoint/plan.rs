@@ -45,8 +45,8 @@ pub struct FramePlan {
 
 impl FramePlan {
     /// Build for a Baseline-validated block with normal successors only.
-    /// The argument area is retained in full (including frame metadata,
-    /// mapped formals and any extra actuals held by the VM).
+    /// Header and receiver slots are always retained. Blocks that touch
+    /// aliased arguments keep every formal. Extra actuals stay with the VM.
     pub fn build(block: BlockView<'_>) -> Result<Self, PlanError> {
         let args = block
             .parameters()
@@ -54,18 +54,23 @@ impl FramePlan {
             .ok_or(PlanError::Limit)?;
         let layout = Layout::new(block.locals(), args, 0)?;
         let mut base = RootMap::new(layout, &[])?;
-        for i in 0..args {
+        for i in 0..FIRST_ARGUMENT_REGISTER as usize {
             base.insert(Slot::Argument(i))?;
         }
         let mut points = Vec::new();
         let mut steps = Vec::new();
         let mut next_pc = 0;
+        let mut aliased = false;
         for item in instructions(&block.bytecode().bytes) {
             if points.len() >= MAX_POINTS || (points.len() + 1) * base.bits.len() > MAX_WORDS {
                 return Err(PlanError::Limit);
             }
             let ins = item.map_err(|_| PlanError::Invalid(next_pc))?;
             next_pc = ins.next_offset();
+            aliased |= matches!(
+                ins.opcode().name,
+                "op_get_from_arguments" | "op_put_to_arguments" | "op_get_argument"
+            );
             steps.push(decode(block, ins, &base)?);
             points.push((ins.offset(), base.clone()));
         }
@@ -73,6 +78,11 @@ impl FramePlan {
             return Err(PlanError::Invalid(0));
         }
         for (i, step) in steps.iter_mut().enumerate() {
+            if aliased {
+                for i in FIRST_ARGUMENT_REGISTER as usize..args {
+                    step.uses.insert(Slot::Argument(i))?;
+                }
+            }
             if step.falls_through && i + 1 == points.len() {
                 return Err(PlanError::Invalid(points[i].0));
             }
@@ -102,8 +112,11 @@ impl FramePlan {
                     scratch.union(&points[succ].1);
                 }
                 if step.defs.len() > 1 {
-                    // Only op_enter defines more than one local.
-                    scratch.bits.fill(0);
+                    // op_enter kills locals, never incoming arguments,
+                    // even when both banks share a bitmap word.
+                    let words = layout.locals / 64;
+                    scratch.bits[..words].fill(0);
+                    scratch.bits[words] &= u64::MAX << (layout.locals % 64);
                 } else if !step.defs.is_empty() {
                     let dst = step.defs.start as usize;
                     scratch.bits[dst / 64] &= !(1 << (dst % 64));
@@ -150,6 +163,16 @@ fn decode(block: BlockView<'_>, ins: Instruction<'_>, base: &RootMap) -> Result<
             "op_ret" | "op_throw_static_error" | "op_jmp" | "op_unreachable"
         ),
     };
+    // Baseline only writes local destinations. Argument operands
+    // are incoming values and can remain live across loop backedges.
+    for operand in ins.operands() {
+        if let Value::Register(reg) = operand.value
+            && let Some(crate::baseline::VirtualRegister::Argument(offset)) =
+                crate::baseline::VirtualRegister::from_offset(reg)
+        {
+            step.uses.insert(Slot::Argument(offset as usize))?;
+        }
+    }
     let bad = PlanError::Invalid(pc);
     let count = base.layout.locals as u32;
     if liveness::supports(ins.opcode().id) {
@@ -278,6 +301,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn enter_preserves_incoming_reads_and_unused_formals_die() {
+        let script = compile(
+            &"function choose(a,b){return b}"
+                .encode_utf16()
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let block = script.function_block(0).unwrap();
+        let plan = FramePlan::build(block).unwrap();
+        let map = plan.at(0).unwrap();
+        assert!(map.contains(Slot::Argument(7)));
+        assert!(map.contains(Slot::Argument(5)));
+        let last = &plan.points.last().unwrap().1;
+        assert!(!last.contains(Slot::Argument(6)));
     }
 
     #[test]

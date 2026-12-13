@@ -71,6 +71,7 @@ fn nested_collections_preserve_materialized_caller_slots() {
         roots.live_cell_slots > 0 && roots.cleared_cell_slots > 0,
         "{roots:?}"
     );
+    assert!(roots.cleared_argument_cells > 0, "{roots:?}");
     assert_eq!(roots.conservative_frames, 0);
 }
 

@@ -119,3 +119,47 @@ fn frozen_arithmetic_agrees_with_b3_procedure_folds() {
         }
     }
 }
+
+#[test]
+fn boolean_signatures_survive_control_flow_and_recovery() {
+    let script = graph("function f(a,b){if(a)return b+1;return b}");
+    let view = script.function_block(0).unwrap();
+    let stop = AtomicBool::new(false);
+    let code = ftl::prepare_typed_block(view, &[Rep::Boolean, Rep::Int32], &stop)
+        .unwrap()
+        .emit(&stop)
+        .unwrap();
+    assert_eq!(check(&code, &[0, 9]), Outcome::Return(Scalar::Int32(9)));
+    assert_eq!(code.eval_dfg(&[2, 9], 100), Err(Fault::ArgumentType(0)));
+    assert_eq!(code.eval_b3(&[2, 9], 100), Err(Fault::ArgumentType(0)));
+    let mut budget = ftl::Budget::new(200, &stop);
+    assert_eq!(
+        code.enter(&[int(1), int(5)], &mut budget),
+        Err(Fault::ArgumentType(0))
+    );
+    let Execution::Exit(exit) = code
+        .enter(
+            &[
+                RuntimeValue::Scalar(ValueBits::from_bool(true)),
+                int(i32::MAX),
+            ],
+            &mut budget,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        exit.register(Vr::Argument(6)),
+        Some(ValueBits::from_bool(true))
+    );
+    assert_eq!(exit.argument(1), Some(Scalar::Int32(i32::MAX)));
+    assert!(matches!(
+        ftl::prepare_typed_block(view, &[Rep::Boolean, Rep::Boolean], &stop),
+        Err(Error::Representation(_))
+    ));
+    assert!(matches!(
+        ftl::prepare_typed_block(view, &[Rep::Void, Rep::Int32], &stop),
+        Err(Error::Signature)
+    ));
+}

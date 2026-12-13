@@ -24,6 +24,7 @@ pub struct RootStats {
     pub conservative_frames: usize,
     pub live_cell_slots: usize,
     pub cleared_cell_slots: usize,
+    pub cleared_argument_cells: usize,
 }
 
 type Id = Option<usize>;
@@ -36,7 +37,7 @@ pub(super) struct Maps {
 
 pub(super) struct Frame<'a> {
     pub(super) locals: &'a mut [RuntimeValue],
-    pub(super) arguments: &'a [RuntimeValue],
+    pub(super) arguments: &'a mut [RuntimeValue],
     pub(super) captured: &'a [usize],
 }
 
@@ -117,6 +118,26 @@ impl Maps {
             } else {
                 *value = RuntimeValue::Scalar(ValueBits::UNDEFINED);
                 self.stats.cleared_cell_slots += 1;
+            }
+        }
+        for (i, value) in frame.arguments[..map.argument_slots()]
+            .iter_mut()
+            .enumerate()
+        {
+            if !matches!(value, RuntimeValue::Object(_) | RuntimeValue::Symbol(_)) {
+                continue;
+            }
+            if map.contains(Slot::Argument(i))
+                || frame
+                    .captured
+                    .binary_search(&(frame.locals.len() + i))
+                    .is_ok()
+            {
+                self.stats.live_cell_slots += 1;
+            } else {
+                *value = RuntimeValue::Scalar(ValueBits::UNDEFINED);
+                self.stats.cleared_cell_slots += 1;
+                self.stats.cleared_argument_cells += 1;
             }
         }
         true

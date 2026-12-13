@@ -149,6 +149,23 @@ fn str_val(s: &str) -> RuntimeValue {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn disassemble_text(bytes: &[u8]) -> String {
+    let bin = TempFile::new("baseline_native_disasm", "bin");
+    fs::write(bin.path(), bytes).expect("write raw machine code for objdump");
+    let output = Command::new("objdump")
+        .args(["-D", "-b", "binary", "-m", "i386:x86-64", "-M", "intel"])
+        .arg(bin.path())
+        .output()
+        .expect("invoke objdump");
+    assert!(
+        output.status.success(),
+        "objdump failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("utf-8 objdump")
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn extended_x86_64_function_encodings_match_gnu_as() {
     let mut enc = X86_64Encoder::new();
@@ -2452,6 +2469,158 @@ fn native_indexed_array_read_and_write_loops_compile_with_to_property_key_handof
     assert_eq!(put_val_handoffs, 3);
     assert_eq!(final_val, i32_val(60));
     assert_eq!(backing, vec![11, 21, 31]);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_pow_uses_repeated_squaring_sqrt_and_exact_slow_exits() {
+    let script = compile_js(
+        "
+        function powVar(a, e) { return a ** e; }
+        function powTwo(a) { return a ** 2; }
+        function powHalf(a) { return a ** 0.5; }
+        function powNegHalf(a) { return a ** -0.5; }
+        function powFractional(a) { return a ** 1.5; }
+        function powLiteral() { return 2 ** 10; }
+        ",
+    );
+    // `op_pow` used to refuse the whole block. Every function here must now compile.
+    for index in 0..6 {
+        compile_script_function(&script, index)
+            .unwrap_or_else(|err| panic!("function {index} refused: {err:?}"));
+    }
+
+    let number = |v: f64| RuntimeValue::Scalar(ValueBits::from_number_purified(v));
+    let observed = |value: &RuntimeValue| {
+        value
+            .as_scalar()
+            .and_then(ValueBits::as_number)
+            .expect("numeric pow result")
+    };
+    let same_number = |a: f64, b: f64| (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits();
+
+    let variable = compile_script_function(&script, 0).expect("compile powVar");
+    let cases: &[(f64, f64)] = &[
+        (2.0, 3.0),
+        (-2.0, 3.0),
+        (2.0, 0.0),
+        (2.0, 1000.0),
+        (4.0, 0.5),
+        (4.0, -0.5),
+        (-0.0, 2.0),
+        (3.0, 4.0),
+    ];
+    for &(base, exponent) in cases {
+        let args = [number(base), number(exponent)];
+        let NativeExecution::Return {
+            value,
+            remaining_budget,
+        } = variable.execute_entry(&args, 100).unwrap()
+        else {
+            panic!("expected native Return for {base} ** {exponent}");
+        };
+        assert!(
+            same_number(observed(&value), jsc_rs::numeric::pow(base, exponent)),
+            "{base} ** {exponent}: {} != {}",
+            observed(&value),
+            jsc_rs::numeric::pow(base, exponent)
+        );
+        assert!(remaining_budget < 100, "pow must charge the instruction");
+    }
+
+    // NaN base still runs natively through repeated squaring and boxes canonically.
+    let NativeExecution::Return { value, .. } = variable
+        .execute_entry(&[number(f64::NAN), number(2.0)], 100)
+        .unwrap()
+    else {
+        panic!("expected native Return for NaN ** 2");
+    };
+    assert!(observed(&value).is_nan());
+
+    // Fractional, negative and oversized dynamic exponents must exit precisely at the pow
+    // instruction, leaving the whole instruction to the interpreter (which charges it).
+    for &(base, exponent) in &[(2.0, 1.5), (2.0, -2.0), (2.0, 1001.0)] {
+        let outcome = variable
+            .execute_entry(&[number(base), number(exponent)], 100)
+            .unwrap();
+        let NativeExecution::SlowExit {
+            pc,
+            reason,
+            remaining_budget,
+        } = outcome
+        else {
+            panic!("expected slow exit for {base} ** {exponent}");
+        };
+        assert_eq!(reason, SlowExitReason::VmHelper, "{base} ** {exponent}");
+        assert!(pc > 0);
+        assert!(remaining_budget <= 100);
+    }
+
+    // Non-number operand: the ToNumeric guard sends it to the interpreter.
+    let NativeExecution::SlowExit { reason, .. } = variable
+        .execute_entry(&[str_val("3"), number(2.0)], 100)
+        .unwrap()
+    else {
+        panic!("expected slow exit for string base");
+    };
+    assert_eq!(reason, SlowExitReason::LhsNotInt32);
+
+    // Constant exponent fast paths return natively and use real SSE2 repeated squaring and
+    // square root instructions.
+    let two = compile_script_function(&script, 1).expect("compile powTwo");
+    let half = compile_script_function(&script, 2).expect("compile powHalf");
+    let neg_half = compile_script_function(&script, 3).expect("compile powNegHalf");
+    for &base in &[
+        0.0,
+        -0.0,
+        2.0,
+        -3.0,
+        1.5,
+        1e6,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        for (compiled, exponent) in [(&two, 2.0), (&half, 0.5), (&neg_half, -0.5)] {
+            let NativeExecution::Return { value, .. } =
+                compiled.execute_entry(&[number(base)], 100).unwrap()
+            else {
+                panic!("expected native Return for {base} ** {exponent}");
+            };
+            assert!(
+                same_number(observed(&value), jsc_rs::numeric::pow(base, exponent)),
+                "{base} ** {exponent}: {} != {}",
+                observed(&value),
+                jsc_rs::numeric::pow(base, exponent)
+            );
+        }
+    }
+    let half_text = disassemble_text(half.code_bytes());
+    assert!(
+        half_text.contains("sqrtsd"),
+        "sqrt path not emitted:\n{half_text}"
+    );
+    assert!(two_text_has_multiply(&two));
+
+    // An unsupported constant exponent still compiles the block and delegates only the op.
+    let fractional = compile_script_function(&script, 4).expect("compile powFractional");
+    let NativeExecution::SlowExit { reason, .. } =
+        fractional.execute_entry(&[number(4.0)], 100).unwrap()
+    else {
+        panic!("expected delegated slow exit for 4 ** 1.5");
+    };
+    assert_eq!(reason, SlowExitReason::VmHelper);
+
+    // Two numeric constants fold at compile time without any exit.
+    let literal = compile_script_function(&script, 5).expect("compile powLiteral");
+    let NativeExecution::Return { value, .. } = literal.execute_entry(&[], 100).unwrap() else {
+        panic!("expected folded native Return for 2 ** 10");
+    };
+    assert_eq!(observed(&value), 1024.0);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn two_text_has_multiply(compiled: &jsc_rs::baseline::CompiledBaselineBlock) -> bool {
+    disassemble_text(compiled.code_bytes()).contains("mulsd")
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

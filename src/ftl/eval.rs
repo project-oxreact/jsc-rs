@@ -31,7 +31,7 @@ pub enum Fault {
     InvalidCode,
 }
 impl Rep {
-    fn decode(self, x: i32) -> Result<Scalar, Fault> {
+    pub(super) fn decode(self, x: i32) -> Result<Scalar, Fault> {
         match self {
             Rep::Int32 => Ok(Scalar::Int32(x)),
             Rep::Boolean if matches!(x, 0 | 1) => Ok(Scalar::Boolean(x != 0)),
@@ -152,9 +152,7 @@ impl Lowered {
     }
     pub fn eval_dfg_with(&self, args: &[i32], budget: &mut Budget<'_>) -> Result<Outcome, Fault> {
         let s = &self.source;
-        if args.len() != s.parameters {
-            return Err(Fault::Arguments);
-        }
+        self.check_args(args)?;
         let mut values = vec![0; s.nodes.len()];
         let mut locals: Vec<Option<Scalar>> = vec![None; s.locals];
         let mut block = 0;
@@ -218,7 +216,12 @@ impl Lowered {
         let index = id.index() as usize;
         self.source.reps[self.owners[index]].decode(values[index])
     }
-    fn exit(&self, id: ValueId, args: &[i32], values: &[i32]) -> Result<Execution, Fault> {
+    pub(super) fn exit(
+        &self,
+        id: ValueId,
+        args: &[i32],
+        values: &[i32],
+    ) -> Result<Execution, Fault> {
         let index = self
             .sites
             .binary_search_by_key(&id, |s| s.value)
@@ -233,6 +236,7 @@ impl Lowered {
             .collect::<Result<_, _>>()?;
         Ok(Execution::Exit(Snapshot {
             site,
+            signature: self.source.signature.clone(),
             arguments: args.to_vec(),
             saved,
         }))
@@ -267,9 +271,7 @@ impl Lowered {
         args: &[i32],
         budget: &mut Budget<'_>,
     ) -> Result<Execution, Fault> {
-        if args.len() != self.source.parameters {
-            return Err(Fault::Arguments);
-        }
+        self.check_args(args)?;
         let p = &self.procedure;
         let mut values = vec![0; p.len()];
         let mut block = p.block_id(0);

@@ -1713,6 +1713,27 @@ fn compile_validated_block(
                     }
                 }
             }
+            "op_pow" => {
+                // `**` lowers to `op_pow` (`BinaryOp::Pow`). The interpreter converts both
+                // operands with `ToNumeric` and then calls `numeric::pow`
+                // (`runtime/MathCommon.cpp:operationMathPow`), which uses repeated squaring
+                // for non-negative integer exponents up to 1000 and a square-root special
+                // case for exponents of magnitude 0.5. Reproduce those exact orders here
+                // and hand every other shape back to the interpreter at this pc.
+                let dst = expect_local(inst, 0, locals)?;
+                let lhs = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let rhs = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                emit_pow_op(
+                    &mut enc,
+                    lhs,
+                    rhs,
+                    dst,
+                    pc,
+                    block.constants(),
+                    &mut pending_slows,
+                )?;
+            }
             "op_mod" => {
                 let dst = expect_local(inst, 0, locals)?;
                 let lhs = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
@@ -4077,6 +4098,7 @@ fn is_linear_slow_resumable_opcode(name: &str) -> bool {
         "op_add"
             | "op_sub"
             | "op_mul"
+            | "op_pow"
             | "op_div"
             | "op_mod"
             | "op_bitand"
@@ -4342,6 +4364,268 @@ fn emit_load_number_to_xmm(
         });
     }
     Ok(())
+}
+
+/// Lower `op_pow` for the guarded numeric fast path.
+///
+/// Mirrors `numeric::pow` (`runtime/MathCommon.cpp:operationMathPow`) exactly: constant
+/// numeric operands fold at compile time, non-negative integer exponents up to 1000 use
+/// repeated squaring in JSC's evaluation order, and exponents of magnitude `0.5` use the
+/// square-root special case. Anything else (non-number operands, fractional/negative/huge
+/// exponents, `NaN`, infinities) exits to the interpreter at the same pc, which charges the
+/// same single instruction and resumes natively after the operation.
+fn emit_pow_op(
+    enc: &mut X86_64Encoder,
+    lhs: VirtualRegister,
+    rhs: VirtualRegister,
+    dst: u32,
+    pc: usize,
+    constants: &[RuntimeValue],
+    pending_slows: &mut Vec<PendingSlow>,
+) -> Result<(), CompileError> {
+    let link = |e: LinkError| CompileError::Refused(RefusalReason::Link(e));
+    let lhs_const = const_number(lhs, constants);
+    let rhs_const = const_number(rhs, constants);
+
+    // Both operands are compile-time numbers: fold with the interpreter's own routine.
+    if let (Some(base), Some(exponent)) = (lhs_const, rhs_const) {
+        let value = ValueBits::from_number_purified(crate::numeric::pow(base, exponent));
+        enc.decq_r(Gpr::R13);
+        enc.movq_i64r(value.raw(), Gpr::Rax);
+        emit_store_local(enc, Gpr::Rax, dst)?;
+        return Ok(());
+    }
+
+    let Some(exponent) = rhs_const else {
+        // Dynamic exponent. Accept the two sqrt shapes and exact Int32 exponents in 0..=1000;
+        // every other shape falls out to the interpreter at this pc. `NaN` must be tested
+        // before each equality compare because unordered compares also set ZF.
+        emit_load_number_to_xmm(
+            enc,
+            lhs,
+            Gpr::Rsi,
+            Xmm::Xmm0,
+            pc,
+            SlowExitReason::LhsNotInt32,
+            constants,
+            pending_slows,
+        )?;
+        emit_load_number_to_xmm(
+            enc,
+            rhs,
+            Gpr::Rdx,
+            Xmm::Xmm1,
+            pc,
+            SlowExitReason::RhsNotInt32,
+            constants,
+            pending_slows,
+        )?;
+
+        let mut unordered = Vec::new();
+        enc.movq_i64r(0.5f64.to_bits(), Gpr::Rcx);
+        enc.movq_gpr_xmm(Gpr::Rcx, Xmm::Xmm3);
+        enc.ucomisd_rr(Xmm::Xmm3, Xmm::Xmm1);
+        unordered.push(enc.jp_rel32());
+        let positive_half = enc.je_rel32();
+        enc.movq_i64r((-0.5f64).to_bits(), Gpr::Rcx);
+        enc.movq_gpr_xmm(Gpr::Rcx, Xmm::Xmm3);
+        enc.ucomisd_rr(Xmm::Xmm3, Xmm::Xmm1);
+        unordered.push(enc.jp_rel32());
+        let negative_half = enc.je_rel32();
+
+        let integer_path = enc.len();
+        for site in unordered {
+            enc.patch_rel32(site, integer_path).map_err(link)?;
+        }
+        enc.cvttsd2si_rr(Xmm::Xmm1, Gpr::Rax);
+        enc.cvtsi2sd_rr(Gpr::Rax, Xmm::Xmm3);
+        enc.ucomisd_rr(Xmm::Xmm3, Xmm::Xmm1);
+        let fractional = enc.jne_rel32();
+        enc.testl_rr(Gpr::Rax, Gpr::Rax);
+        let negative = enc.js_rel32();
+        enc.cmpl_ir(1000, Gpr::Rax);
+        let oversized = enc.ja_rel32();
+
+        enc.movq_i64r(1.0f64.to_bits(), Gpr::Rcx);
+        enc.movq_gpr_xmm(Gpr::Rcx, Xmm::Xmm2);
+        let loop_top = enc.len();
+        enc.testl_rr(Gpr::Rax, Gpr::Rax);
+        let done = enc.je_rel32();
+        enc.movl_i32r(1, Gpr::Rcx);
+        enc.testl_rr(Gpr::Rcx, Gpr::Rax);
+        let skip_multiply = enc.je_rel32();
+        enc.mulsd_rr(Xmm::Xmm0, Xmm::Xmm2);
+        let multiply_done = enc.len();
+        enc.patch_rel32(skip_multiply, multiply_done)
+            .map_err(link)?;
+        enc.mulsd_rr(Xmm::Xmm0, Xmm::Xmm0);
+        enc.shrl_i8r(1, Gpr::Rax);
+        let back_edge = enc.jmp_rel32();
+        enc.patch_rel32(back_edge, loop_top).map_err(link)?;
+        let loop_done = enc.len();
+        enc.patch_rel32(done, loop_done).map_err(link)?;
+        enc.movq_xmm_gpr(Xmm::Xmm2, Gpr::Rcx);
+        enc.movq_gpr_xmm(Gpr::Rcx, Xmm::Xmm0);
+        for site in [fractional, negative, oversized] {
+            pending_slows.push(PendingSlow {
+                site,
+                pc,
+                reason: SlowExitReason::VmHelper,
+            });
+        }
+        emit_pow_box_store(enc, dst)?;
+        let after_integer = enc.jmp_rel32();
+
+        let positive_half_path = enc.len();
+        enc.patch_rel32(positive_half, positive_half_path)
+            .map_err(link)?;
+        emit_pow_half_body(enc, false, dst)?;
+        let after_positive_half = enc.jmp_rel32();
+
+        let negative_half_path = enc.len();
+        enc.patch_rel32(negative_half, negative_half_path)
+            .map_err(link)?;
+        emit_pow_half_body(enc, true, dst)?;
+
+        let end = enc.len();
+        enc.patch_rel32(after_integer, end).map_err(link)?;
+        enc.patch_rel32(after_positive_half, end).map_err(link)?;
+        return Ok(());
+    };
+
+    if is_integer_pow_exponent(exponent) {
+        // Constant non-negative integer exponent: unroll repeated squaring exactly as
+        // `numeric::pow` orders it (multiply the result for set bits, square the factor
+        // only while higher bits remain).
+        emit_load_number_to_xmm(
+            enc,
+            lhs,
+            Gpr::Rsi,
+            Xmm::Xmm2,
+            pc,
+            SlowExitReason::LhsNotInt32,
+            constants,
+            pending_slows,
+        )?;
+        enc.movq_i64r(1.0f64.to_bits(), Gpr::Rcx);
+        enc.movq_gpr_xmm(Gpr::Rcx, Xmm::Xmm0);
+        let mut remaining = exponent as u32;
+        while remaining != 0 {
+            if remaining & 1 == 1 {
+                enc.mulsd_rr(Xmm::Xmm2, Xmm::Xmm0);
+            }
+            remaining >>= 1;
+            if remaining != 0 {
+                enc.mulsd_rr(Xmm::Xmm2, Xmm::Xmm2);
+            }
+        }
+        enc.decq_r(Gpr::R13);
+        enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, Gpr::Rax, Gpr::Rcx, Gpr::R14)
+            .map_err(link)?;
+        emit_store_local(enc, Gpr::Rax, dst)?;
+        return Ok(());
+    }
+
+    if exponent.abs() == 0.5 {
+        emit_load_number_to_xmm(
+            enc,
+            lhs,
+            Gpr::Rsi,
+            Xmm::Xmm0,
+            pc,
+            SlowExitReason::LhsNotInt32,
+            constants,
+            pending_slows,
+        )?;
+        emit_pow_half_body(enc, exponent.is_sign_negative(), dst)?;
+        return Ok(());
+    }
+
+    // Fractional, negative, oversized, NaN or infinite constant exponent: delegate this
+    // single operation to the interpreter. It is not a failed speculation, so it does not
+    // count towards auto-jettison.
+    let site = enc.jmp_rel32();
+    pending_slows.push(PendingSlow {
+        site,
+        pc,
+        reason: SlowExitReason::VmHelper,
+    });
+    Ok(())
+}
+
+/// Charge the instruction and write the canonical numeric result held in `Xmm0`.
+fn emit_pow_box_store(enc: &mut X86_64Encoder, dst: u32) -> Result<(), CompileError> {
+    enc.decq_r(Gpr::R13);
+    enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, Gpr::Rax, Gpr::Rcx, Gpr::R14)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    emit_store_local(enc, Gpr::Rax, dst)
+}
+
+/// Emit `numeric::pow(base, ±0.5)` with the base already in `Xmm0`.
+///
+/// `numeric::pow` uses `base.abs()` for zero and infinite bases, `base.sqrt()` otherwise,
+/// then reciprocates for a negative exponent. Unordered compares must not be mistaken for
+/// equality, so every compare first routes parity to the square-root path.
+fn emit_pow_half_body(
+    enc: &mut X86_64Encoder,
+    negative: bool,
+    dst: u32,
+) -> Result<(), CompileError> {
+    let link = |e: LinkError| CompileError::Refused(RefusalReason::Link(e));
+    let mut ordered = Vec::new();
+    enc.movq_i64r(0.0f64.to_bits(), Gpr::Rcx);
+    enc.movq_gpr_xmm(Gpr::Rcx, Xmm::Xmm1);
+    enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm0);
+    ordered.push(enc.jp_rel32());
+    let zero = enc.je_rel32();
+    enc.movq_i64r(f64::INFINITY.to_bits(), Gpr::Rcx);
+    enc.movq_gpr_xmm(Gpr::Rcx, Xmm::Xmm1);
+    enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm0);
+    ordered.push(enc.jp_rel32());
+    let positive_infinity = enc.je_rel32();
+    enc.movq_i64r(f64::NEG_INFINITY.to_bits(), Gpr::Rcx);
+    enc.movq_gpr_xmm(Gpr::Rcx, Xmm::Xmm1);
+    enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm0);
+    ordered.push(enc.jp_rel32());
+    let negative_infinity = enc.je_rel32();
+
+    let sqrt_path = enc.len();
+    for site in ordered {
+        enc.patch_rel32(site, sqrt_path).map_err(link)?;
+    }
+    enc.sqrtsd_rr(Xmm::Xmm0, Xmm::Xmm0);
+    let after_sqrt = enc.jmp_rel32();
+
+    let zero_path = enc.len();
+    enc.patch_rel32(zero, zero_path).map_err(link)?;
+    enc.movq_i64r(0.0f64.to_bits(), Gpr::Rcx);
+    enc.movq_gpr_xmm(Gpr::Rcx, Xmm::Xmm0);
+    let after_zero = enc.jmp_rel32();
+
+    let infinity_path = enc.len();
+    enc.patch_rel32(positive_infinity, infinity_path)
+        .map_err(link)?;
+    enc.patch_rel32(negative_infinity, infinity_path)
+        .map_err(link)?;
+    enc.movq_i64r(f64::INFINITY.to_bits(), Gpr::Rcx);
+    enc.movq_gpr_xmm(Gpr::Rcx, Xmm::Xmm0);
+
+    let reciprocal_path = enc.len();
+    enc.patch_rel32(after_sqrt, reciprocal_path).map_err(link)?;
+    enc.patch_rel32(after_zero, reciprocal_path).map_err(link)?;
+    if negative {
+        enc.movq_i64r(1.0f64.to_bits(), Gpr::Rcx);
+        enc.movq_gpr_xmm(Gpr::Rcx, Xmm::Xmm1);
+        enc.divsd_rr(Xmm::Xmm0, Xmm::Xmm1);
+        enc.movq_xmm_gpr(Xmm::Xmm1, Gpr::Rcx);
+        enc.movq_gpr_xmm(Gpr::Rcx, Xmm::Xmm0);
+    }
+    emit_pow_box_store(enc, dst)
+}
+
+/// `numeric::pow` uses repeated squaring for `(0.0..=1000.0).contains(&exponent)` integers.
+fn is_integer_pow_exponent(exponent: f64) -> bool {
+    exponent.fract() == 0.0 && (0.0..=1000.0).contains(&exponent)
 }
 
 #[allow(clippy::too_many_arguments)]
