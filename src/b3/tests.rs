@@ -1864,3 +1864,88 @@ fn neg_float_folds_exact_signed_zero_and_nan_payload() {
         "outer Neg child is a node, not a Const payload"
     );
 }
+
+// ---- Abs for Float/Double through the SSA representation ----
+
+#[test]
+fn abs_validates_float_only_arity_type_and_origin() {
+    let mut proc = Procedure::new();
+    let d = proc.add_const_double(Origin::bytecode(1200), -1.5);
+    let id = proc.add_abs(Origin::bytecode(1201), d).unwrap();
+    let v = proc.value(id);
+    assert_eq!(v.opcode(), Opcode::Abs);
+    assert_eq!(v.num_children(), 1);
+    assert_eq!(v.ty(), Type::Double);
+    assert_eq!(v.origin().bytecode_index(), Some(1201));
+    let f = proc.add_const_float(Origin::NONE, -2.5);
+    let id = proc.add_abs(Origin::NONE, f).unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Float);
+    // Integer children rejected (B3Validate: child type must be float).
+    let i = proc.add_const32(Origin::NONE, -3);
+    assert!(matches!(
+        proc.add_abs(Origin::NONE, i),
+        Err(ValueError::BadType {
+            opcode: Opcode::Abs,
+            ..
+        })
+    ));
+    let i64 = proc.add_const64(Origin::NONE, -3);
+    assert!(matches!(
+        proc.add_abs(Origin::NONE, i64),
+        Err(ValueError::BadType {
+            opcode: Opcode::Abs,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn abs_folds_signed_zero_infinities_and_nan_bits() {
+    let mut proc = Procedure::new();
+    // Double edge bit patterns and expected Abs results (fabs clears sign bit).
+    let cases64: [(u64, u64); 8] = [
+        (0x8000_0000_0000_0000, 0x0000_0000_0000_0000), // -0.0 -> +0.0
+        (0x0000_0000_0000_0000, 0x0000_0000_0000_0000), // +0.0 -> +0.0
+        (0xfff0_0000_0000_0000, 0x7ff0_0000_0000_0000), // -Inf -> +Inf
+        (0x7ff0_0000_0000_0000, 0x7ff0_0000_0000_0000), // +Inf -> +Inf
+        (0xfff8_0000_0000_0001, 0x7ff8_0000_0000_0001), // negative NaN payload -> positive, payload kept
+        (0x7ff8_0000_0000_0001, 0x7ff8_0000_0000_0001), // NaN payload unchanged
+        (0xbfe0_0000_0000_0000, 0x3fe0_0000_0000_0000), // -0.5 -> 0.5
+        (0x7fef_ffff_ffff_ffff, 0x7fef_ffff_ffff_ffff), // MAX -> MAX
+    ];
+    for (bits, expected) in cases64 {
+        let c = proc.add_const_double(Origin::NONE, f64::from_bits(bits));
+        let id = proc.add_abs(Origin::NONE, c).unwrap();
+        match proc.fold_binary(id).expect("constant abs folds") {
+            Folded::F64(x) => assert_eq!(x.to_bits(), expected, "Abs64f({bits:016x})"),
+            other => panic!("expected F64, got {other:?}"),
+        }
+    }
+    // Float edges.
+    let cases32: [(u32, u32); 5] = [
+        (0x8000_0000, 0x0000_0000), // -0.0f -> +0.0
+        (0xff80_0000, 0x7f80_0000), // -Inf -> +Inf
+        (0xffc0_0001, 0x7fc0_0001), // NaN payload preserved
+        (0xbf00_0000, 0x3f00_0000), // -0.5 -> 0.5
+        (0x7f7f_ffff, 0x7f7f_ffff), // MAX -> MAX
+    ];
+    for (bits, expected) in cases32 {
+        let c = proc.add_const_float(Origin::NONE, f32::from_bits(bits));
+        let id = proc.add_abs(Origin::NONE, c).unwrap();
+        match proc.fold_binary(id).expect("constant abs folds") {
+            Folded::F32(x) => assert_eq!(x.to_bits(), expected, "Abs32f({bits:08x})"),
+            other => panic!("expected F32, got {other:?}"),
+        }
+    }
+    // Non-constant child: no fold.
+    let arg = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    // ArgumentReg is Int64; build a Double via a non-constant Float chain is
+    // not possible without a float-producing node, so use a compare result
+    // wrapped... simplest: an Int64 arg is rejected by Abs; use Identity over
+    // a const double (Identity child is not a Const payload).
+    let cd = proc.add_const_double(Origin::NONE, -1.0);
+    let idd = proc.add_identity(Origin::NONE, cd);
+    let id = proc.add_abs(Origin::NONE, idd).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+    let _ = arg;
+}

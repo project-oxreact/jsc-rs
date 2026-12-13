@@ -374,6 +374,12 @@ impl Procedure {
         self.add(Kind::new(Opcode::Neg), origin, vec![child], Payload::None)
     }
 
+    /// Abs (float absolute value): one Float/Double child, result keeps the
+    /// child type (pinned typeFor / B3Validate), origin preserved.
+    pub fn add_abs(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
+        self.add(Kind::new(Opcode::Abs), origin, vec![child], Payload::None)
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -705,6 +711,21 @@ impl Procedure {
                     }
                     (Payload::ConstDouble(a), Type::Double) => {
                         Some(Folded::F64(ConstDouble::new(a).neg().value()))
+                    }
+                    _ => None,
+                }
+            }
+            // Abs folds a constant child with the landed absConstant folds:
+            // fabs clears the sign bit (-0.0 -> +0.0, NaN payload preserved,
+            // -Inf -> +Inf).
+            Opcode::Abs => {
+                let child = self.value(value.child(0));
+                match (child.payload(), value.ty()) {
+                    (Payload::ConstFloat(a), Type::Float) => {
+                        Some(Folded::F32(ConstFloat::new(a).abs().value()))
+                    }
+                    (Payload::ConstDouble(a), Type::Double) => {
+                        Some(Folded::F64(ConstDouble::new(a).abs().value()))
                     }
                     _ => None,
                 }
