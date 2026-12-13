@@ -47,6 +47,9 @@ print(hasCustomProperties(new Date(0)), hasCustomProperties(Promise.resolve(1)))
 print(hasCustomProperties(Object(Symbol("s"))), hasCustomProperties(Object(2n)));
 print(hasCustomProperties(new Error("x")));
 print(hasCustomProperties(1), hasCustomProperties(null));
+let trapCalls = 0;
+let proxy = new Proxy({ a: 1 }, { ownKeys() { trapCalls++; throw new Error("trap"); } });
+print(hasCustomProperties(proxy), trapCalls);
 (function () {
     let args = arguments;
     print(hasCustomProperties(args));
@@ -114,6 +117,7 @@ false false
 false false
 true
 false false
+false 0
 false
 true
 true false false false false
@@ -205,6 +209,7 @@ report("custom-set", hasCustomProperties(new Set()));
 report("custom-date", hasCustomProperties(new Date(0)));
 report("custom-error", hasCustomProperties(new Error("x")));
 report("custom-primitive", hasCustomProperties(1));
+report("custom-proxy", hasCustomProperties(new Proxy({}, { ownKeys() { throw new Error("trap"); } })));
 report("heap-fresh", gcHeapSize());
 gc();
 report("heap-after-gc", gcHeapSize() > 0);

@@ -217,6 +217,11 @@ impl Runtime<'_> {
         let Some(R::Object(object)) = value else {
             return Ok(false);
         };
+        // A proxy's structure is not a property transition, and an internal
+        // probe must not run its traps.
+        if object.is_proxy() {
+            return Ok(false);
+        }
         let class = self.describe_object_class(object)?;
         let keys = self.realm.script_keys(object.own_keys()?);
         let indexed = object.is_array()?
