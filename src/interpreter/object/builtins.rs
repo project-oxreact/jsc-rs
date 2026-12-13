@@ -61,6 +61,32 @@ pub(crate) enum ObjectMethod {
 }
 
 impl ObjectMethod {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Keys => "keys",
+            Self::Values => "values",
+            Self::Entries => "entries",
+            Self::Assign => "assign",
+            Self::Freeze => "freeze",
+            Self::Seal => "seal",
+            Self::PreventExtensions => "preventExtensions",
+            Self::IsFrozen => "isFrozen",
+            Self::IsSealed => "isSealed",
+            Self::IsExtensible => "isExtensible",
+            Self::HasOwn => "hasOwn",
+            Self::Is => "is",
+            Self::GetPrototypeOf => "getPrototypeOf",
+            Self::SetPrototypeOf => "setPrototypeOf",
+            Self::DefineProperty => "defineProperty",
+            Self::DefineProperties => "defineProperties",
+            Self::GetOwnPropertyDescriptor => "getOwnPropertyDescriptor",
+            Self::GetOwnPropertyDescriptors => "getOwnPropertyDescriptors",
+            Self::GetOwnPropertyNames => "getOwnPropertyNames",
+            Self::GetOwnPropertySymbols => "getOwnPropertySymbols",
+        }
+    }
+
     pub(crate) fn length(self) -> u32 {
         match self {
             Self::DefineProperty => 3,

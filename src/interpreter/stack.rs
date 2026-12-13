@@ -224,6 +224,9 @@ struct Activation<'a, B> {
     arguments: CallArguments,
     pc: usize,
     call_site: usize,
+    // Host calls have no separate script activation. Clear this marker
+    // as soon as the caller resumes, even if a handler changes its PC.
+    native_call: Option<&'static str>,
     field_site: Option<FieldSite>,
     constructing: bool,
     trap: Option<Box<super::object::proxy::Trap>>,
@@ -297,6 +300,7 @@ impl<'a, B> Activation<'a, B> {
             block,
             pc: 0,
             call_site: 0,
+            native_call: None,
             field_site: None,
             constructing: false,
             trap: None,
@@ -931,6 +935,7 @@ pub(crate) trait BaselineHook {
 /// Generate the immutable implementation on first use in a script. This
 /// keeps host methods out of the user's function table and tiering counters.
 pub(crate) trait ScriptHost: Copy {
+    fn native_frame(self) -> Option<&'static str>;
     fn at_call_site(self, call: (usize, usize)) -> Self;
     fn compile_builtin(method: BuiltinFrame) -> Result<Block<Self>, Error>;
 }
@@ -1059,6 +1064,7 @@ fn execute_script_inner<B: ScriptHost>(
         let id = *stack.live.last().ok_or(Error::Heap)?;
         let active = stack.frames[id].as_mut().expect("script frame");
         realm.enter_global(active.global);
+        active.native_call = None;
         let block = active.block.clone();
         let source = block.source(script_source);
         let field_site = active.field_site;
@@ -1616,6 +1622,23 @@ fn execute_script_inner<B: ScriptHost>(
                 };
                 let object = function.as_ref().and_then(|value| value.object().ok());
                 let host_constructor = object.and_then(|o| o.host_constructor());
+                active.native_call = match target {
+                    Callee::Host(host) => host.native_frame(),
+                    _ if construct
+                        && matches!(
+                            object.and_then(|o| o.collection_function()),
+                            Some((
+                                _,
+                                super::object::CollectionFunction::Symbol(
+                                    super::SymbolMethod::Create
+                                )
+                            ))
+                        ) =>
+                    {
+                        Some("Symbol")
+                    }
+                    _ => host_constructor.and_then(HostConstructor::native_frame),
+                };
                 let builtin = if let Callee::Array(method) = target {
                     Some(BuiltinFrame::Array(method))
                 } else if construct && host_constructor == Some(HostConstructor::Iterator) {

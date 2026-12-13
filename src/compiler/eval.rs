@@ -251,6 +251,15 @@ impl Context {
             Goal::Function(id) => {
                 // The public name does not create an "anonymous" binding.
                 let slot = eval.direct_function(tree, id, None, 0)?;
+                // A generated function has a display name but no lexical
+                // binding for it. Keep this on its own code block so nested
+                // functions and cached eval programs keep their own names.
+                if let Some(info) = eval.functions[slot]
+                    .as_mut()
+                    .and_then(|b| b.function_info.as_mut())
+                {
+                    info.name = Some("anonymous".into());
+                }
                 let name = eval.constant(RuntimeValue::text("anonymous"))?;
                 let function = eval.named_function(tree, Some(id), slot, name)?;
                 eval.emit("op_ret", &[Register(function)])?;

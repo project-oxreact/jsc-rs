@@ -43,6 +43,18 @@ const CASES: &[(&str, &str)] = &[
         "function deep(){let x=null;\r\n'🙃';x.y}\u{2028}function outer(){try{deep()}catch(e){throw e}}\ntry{outer()}catch(e){print(e.stack)}",
         "deep@[Command Line]:2:7\nouter@[Command Line]:3:26\nglobal code@[Command Line]:4:10",
     ),
+    (
+        "function p(f){try{f()}catch(e){print(e.line,e.column,e.sourceURL,e.stack)}}\np(()=>{eval('function boom(){null.x}boom()')})\np(()=>{eval('throw Error()')})\np(()=>{(0,eval)('missing()')})\np(()=>{Function('null.x')()})\np(()=>{try{eval('let =')}catch(e){throw e}})",
+        "1 21 undefined boom@\neval code@\neval@[native code]\n@[Command Line]:2:12\np@[Command Line]:1:20\nglobal code@[Command Line]:2:2\n1 12 undefined eval code@\neval@[native code]\n@[Command Line]:3:12\np@[Command Line]:1:20\nglobal code@[Command Line]:3:2\n1 8 undefined eval code@\neval@[native code]\n@[Command Line]:4:16\np@[Command Line]:1:20\nglobal code@[Command Line]:4:2\n3 5 undefined anonymous@\n@[Command Line]:5:26\np@[Command Line]:1:20\nglobal code@[Command Line]:5:2\n6 16 [Command Line] eval@[native code]\n@[Command Line]:6:16\np@[Command Line]:1:20\nglobal code@[Command Line]:6:2",
+    ),
+    (
+        "let g=createGlobalObject();g.Error.stackTraceLimit=1;try{g.Object.keys(null)}catch(e){print(e instanceof g.TypeError,e.stack,e.line,e.column,e.sourceURL)}try{g.eval('null.x')}catch(e){print(e instanceof g.TypeError,e.stack,e.line,e.column,e.sourceURL)}",
+        "true keys@[native code] 0 0 undefined\ntrue eval code@ 1 5 undefined",
+    ),
+    (
+        "function p(f){try{f()}catch(e){print(e.name,e.stack.split('\\n')[0])}}\np(()=>JSON.parse('{'));p(()=>decodeURIComponent('%'));p(()=>Reflect.construct(Symbol,[]));p(()=>Reflect.construct(BigInt,[]));p(()=>{let x=Object.keys;x(null)})",
+        "SyntaxError parse@[native code]\nURIError decodeURIComponent@[native code]\nTypeError Symbol@[native code]\nTypeError BigInt@[native code]\nTypeError keys@[native code]",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {

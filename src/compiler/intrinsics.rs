@@ -9,6 +9,10 @@ use crate::interpreter::{BuiltinFrame, Error as VmError, ObjectPrototypeMethod, 
 use conversion::Hint;
 
 impl ScriptHost for Builtin {
+    fn native_frame(self) -> Option<&'static str> {
+        self.frame_name()
+    }
+
     fn at_call_site(self, call: (usize, usize)) -> Self {
         Self { call, ..self }
     }

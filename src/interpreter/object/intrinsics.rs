@@ -460,6 +460,21 @@ impl Realm {
 }
 
 impl HostConstructor {
+    pub(in crate::interpreter) fn native_frame(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Eval => "eval",
+            Self::Function => "Function",
+            Self::GeneratorFunction => "GeneratorFunction",
+            Self::BigInt => "BigInt",
+            Self::Builtin(BuiltinFrame::SymbolCreate) => "Symbol",
+            Self::Builtin(BuiltinFrame::Object(method)) => method.name(),
+            Self::Builtin(BuiltinFrame::ObjectGroupBy) => "groupBy",
+            Self::Builtin(BuiltinFrame::ObjectFromEntries) => "fromEntries",
+            Self::Builtin(BuiltinFrame::Math(name)) => name,
+            _ => return None,
+        })
+    }
+
     // These functions can also be entered as property hooks or proxy traps.
     pub(super) fn is_object_intrinsic(self) -> bool {
         use BuiltinFrame::*;

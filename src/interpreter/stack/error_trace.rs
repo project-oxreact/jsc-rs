@@ -96,7 +96,7 @@ impl<'a> Sources<'a> {
                     .checked_sub(pos / 64)
                     .ok_or(Error::BudgetExceeded(offset))?;
                 local = line_starts(&source[..pos]);
-                ("[eval]", local.as_slice())
+                ("", local.as_slice())
             }
         };
         let line = lines.partition_point(|&n| n <= pos);
@@ -180,16 +180,13 @@ impl<'a> Sources<'a> {
                 }
                 continue;
             }
-            if frame.builtin_origin.is_some()
-                || matches!(&frame.block, Code::Eval(unit) if unit.1.is_empty())
-            {
-                continue;
-            }
             let regions = &frame.block.native_frames;
             let index = regions.partition_point(|(range, _)| range.end <= frame.call_site);
-            if let Some((range, native)) = regions.get(index)
-                && range.contains(&frame.call_site)
-            {
+            let inline = regions
+                .get(index)
+                .filter(|(range, _)| range.contains(&frame.call_site))
+                .map(|(_, name)| *name);
+            if let Some(native) = frame.native_call.or(inline) {
                 if !trace.is_empty() {
                     trace.push('\n');
                 }
@@ -200,9 +197,15 @@ impl<'a> Sources<'a> {
                 }
                 *budget = budget.checked_sub(1).ok_or(Error::BudgetExceeded(offset))?;
             }
+            if frame.builtin_origin.is_some()
+                || matches!(&frame.block, Code::Eval(unit) if unit.1.is_empty())
+            {
+                continue;
+            }
             let name = match (&frame.block.kind, &frame.block.function_info) {
                 (FunctionKind::ClassConstructor(name), _) => name.as_deref().unwrap_or_default(),
                 (_, Some(info)) => info.name.as_deref().unwrap_or_default(),
+                (_, None) if matches!(frame.block, Code::Eval(_)) => "eval code",
                 (_, None) if frame.block.level == 0 => "global code",
                 _ => "",
             };
@@ -221,7 +224,9 @@ impl<'a> Sources<'a> {
                 if top.is_none() {
                     top = Some((label, line, column));
                 }
-                write!(trace, "{label}:{line}:{column}").map_err(|_| Error::Heap)?;
+                if !label.is_empty() {
+                    write!(trace, "{label}:{line}:{column}").map_err(|_| Error::Heap)?;
+                }
             }
             remaining -= 1;
         }
@@ -231,9 +236,12 @@ impl<'a> Sources<'a> {
             if trace.is_empty() {
                 return Ok(());
             }
-            if let Some((label, line, column)) = top {
-                put("line", Word::from_u32(line as u32).into())?;
-                put("column", Word::from_u32(column as u32).into())?;
+            // Dynamic source has a position but no URL. A limit that
+            // leaves only native frames exposes zero for both coordinates.
+            let (label, line, column) = top.unwrap_or(("", 0, 0));
+            put("line", Word::from_u32(line as u32).into())?;
+            put("column", Word::from_u32(column as u32).into())?;
+            if !label.is_empty() {
                 put("sourceURL", R::text(label))?;
             }
         }
