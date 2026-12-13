@@ -341,6 +341,18 @@ impl Runtime<'_> {
         Err(self.throw_type_error("@@split method is not callable", site))
     }
 
+    pub(crate) fn check_replace_method(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
+        if matches!(value, R::Object(object) if object.is_callback()) {
+            return Ok(Word::UNDEFINED.into());
+        }
+        Err(self.throw_type_error("@@replace method is not callable", site))
+    }
+
+    pub(crate) fn has_global_flag(&self, value: &R) -> Result<R, Error> {
+        let units = value.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+        Ok(Word::from_bool(units.iter().any(|&unit| unit == u16::from(b'g'))).into())
+    }
+
     pub(crate) fn check_symbol_method(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
         if matches!(value, R::Object(object) if object.is_callback()) {
             return Ok(Word::UNDEFINED.into());

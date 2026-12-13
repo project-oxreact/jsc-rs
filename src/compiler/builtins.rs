@@ -101,6 +101,12 @@ pub(super) enum Host {
     CheckSymbolMethod,
     /// The `@@split method is not callable` error.
     CheckSplitMethod,
+    /// The `@@replace method is not callable` error.
+    CheckReplaceMethod,
+    /// Whether a value is a branded RegExp object.
+    IsBuiltInRegExp,
+    /// Whether a flags string contains `g`.
+    HasGlobalFlag,
     /// Whether the default protocol path must ToString an object pattern.
     SymbolNeedsStringConversion,
     /// Create the RegExp used by the default protocol path.
@@ -361,7 +367,10 @@ impl StringMethod {
     ) -> Result<(), Error> {
         // These methods perform their own observable protocol lookup in the
         // compiler lowering before this default path is reached.
-        if matches!(self, Self::Search | Self::Split) {
+        if matches!(
+            self,
+            Self::Search | Self::Split | Self::Replace | Self::ReplaceAll
+        ) {
             return Ok(());
         }
         let (Some(kind), Some(RuntimeValue::Object(object))) = (self.protocol(), argument) else {
@@ -1398,6 +1407,11 @@ impl Builtin {
             }
             Host::CheckSymbolMethod => return runtime.check_symbol_method(first, site),
             Host::CheckSplitMethod => return runtime.check_split_method(first, site),
+            Host::CheckReplaceMethod => return runtime.check_replace_method(first, site),
+            Host::IsBuiltInRegExp => {
+                return Ok(Word::from_bool(first.is_regexp()).into());
+            }
+            Host::HasGlobalFlag => return runtime.has_global_flag(first),
             Host::SymbolNeedsStringConversion => {
                 // Typed arrays expose a virtual toString. Reading it as a
                 // function is unsupported, but intrinsic conversion can run

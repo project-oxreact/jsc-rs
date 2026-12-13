@@ -280,10 +280,6 @@ fn protocols_that_need_a_script_call_name_themselves() {
             "var a = [3]; a[Symbol.isConcatSpreadable] = false; [1].concat(a)",
             "Symbol.isConcatSpreadable",
         ),
-        (
-            "'abc'.replace({[Symbol.replace]() { return 'R'; }}, 'x')",
-            "Symbol.replace",
-        ),
         ("'abc'.startsWith({[Symbol.match]: false})", "Symbol.match"),
         (
             "var f = 'ab'[Symbol.iterator]; f()",
