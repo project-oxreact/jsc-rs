@@ -569,7 +569,7 @@ impl Realm {
                     let this = realm.load(call.this).map_err(|_| ObjError::NotAnObject)?;
                     let value = realm
                         .typed_getter(&this, name)
-                        .ok_or(ObjError::TypeError("Receiver should be a typed array view"))?;
+                        .ok_or(ObjError::TypeError(realm.typed_getter_brand_error(&this)))?;
                     realm.store(value).map_err(|_| ObjError::NotAnObject)
                 }),
                 vec![],
@@ -589,6 +589,16 @@ impl Realm {
             )?;
         }
         Ok(())
+    }
+
+    /// JSC distinguishes a primitive receiver from an object that is simply
+    /// not a view in the brand check of the shared typed getters.
+    pub(super) fn typed_getter_brand_error(&self, receiver: &R) -> &'static str {
+        if matches!(receiver, R::Object(_)) {
+            "Receiver should be a typed array view"
+        } else {
+            "Receiver should be a typed array view but was not an object"
+        }
     }
 
     pub(super) fn typed_getter(self: &Rc<Self>, receiver: &R, name: &str) -> Option<R> {

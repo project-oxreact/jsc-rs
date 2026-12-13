@@ -512,7 +512,7 @@ impl Runtime<'_> {
             CollectionFunction::TypedGetter(name) => {
                 return self.realm.typed_getter(receiver, name).ok_or_else(|| {
                     self.throw_type_error(
-                        "Receiver should be a typed array view",
+                        self.realm.typed_getter_brand_error(receiver),
                         Site { offset, text: &[] },
                     )
                 });

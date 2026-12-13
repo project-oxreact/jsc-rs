@@ -55,6 +55,9 @@ show("typed-byteLength", () => Int32Array.prototype.__lookupGetter__("byteLength
 show("typed-byteOffset", () => Int32Array.prototype.__lookupGetter__("byteOffset").name);
 show("typed-instance", () => { let a = new Int32Array(3); let g = Int32Array.prototype.__lookupGetter__("length"); return [typeof g, g.name, g.call(a)]; });
 show("typed-bad-receiver", () => { let g = Int32Array.prototype.__lookupGetter__("length"); return attempt(() => g.call({})); });
+show("typed-brand", () => { let g = Int32Array.prototype.__lookupGetter__("length"); return [attempt(() => g.call(null)), attempt(() => g.call(1)), attempt(() => g.call("x")), attempt(() => g.call(new ArrayBuffer(8)))]; });
+show("typed-identity", () => { let p = Object.getPrototypeOf(Int32Array.prototype); let d = Object.getOwnPropertyDescriptor(p, "length"); let g = Int32Array.prototype.__lookupGetter__("length"); return [d.get === g, Object.getOwnPropertyDescriptor(Int32Array.prototype, "length"), g === Uint8Array.prototype.__lookupGetter__("length")]; });
+show("typed-view-access", () => { let a = new Int32Array(4); let g = a.__lookupGetter__("length"); return [g.name, g.length, g.call(a), g.apply(a)]; });
 show("typed-index", () => Int32Array.prototype.__lookupGetter__("0"));
 show("typed-bytes", () => Int32Array.prototype.__lookupGetter__("BYTES_PER_ELEMENT"));
 show("typed-descriptor", () => { let p = Object.getPrototypeOf(Int32Array.prototype); let d = Object.getOwnPropertyDescriptor(p, "length"); return [d.get.name, d.enumerable, d.configurable]; });
@@ -84,6 +87,9 @@ typed-byteLength:"get byteLength"
 typed-byteOffset:"get byteOffset"
 typed-instance:["function","get length",3]
 typed-bad-receiver:"TypeError:Receiver should be a typed array view"
+typed-brand:["TypeError:Receiver should be a typed array view but was not an object","TypeError:Receiver should be a typed array view but was not an object","TypeError:Receiver should be a typed array view but was not an object","TypeError:Receiver should be a typed array view"]
+typed-identity:[true,null,true]
+typed-view-access:["get length",0,4,4]
 typed-index:undefined
 typed-bytes:undefined
 typed-descriptor:["get length",false,true]
