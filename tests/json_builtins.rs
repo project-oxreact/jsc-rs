@@ -434,7 +434,7 @@ const UPSTREAM: &[(&str, Option<&str>)] = &[
     // Proxy, `new String`, function values.
     (
         "json-stringify-gap-calculation-should-be-after-replacer-check.js",
-        Some("Unsupported call target"),
+        Some("Unsupported constructor at UTF-16 offset 465"),
     ),
     // Symbol, boxed primitives and BigInt.
     (
