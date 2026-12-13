@@ -282,6 +282,10 @@ enum Exit {
         offset: usize,
         resume: usize,
     },
+    #[cfg(feature = "baseline-jit")]
+    BaselineResume {
+        resume: usize,
+    },
 }
 
 pub(crate) fn number(value: Word) -> f64 {
@@ -466,6 +470,8 @@ struct SourceText<'a> {
     expression_spans: Option<&'a std::collections::HashMap<usize, (usize, usize)>>,
     #[cfg(feature = "baseline-jit")]
     enable_loop_osr: bool,
+    #[cfg(feature = "baseline-jit")]
+    stop_at: Option<usize>,
 }
 
 impl Frame<'_> {
@@ -488,6 +494,8 @@ impl Frame<'_> {
                 arithmetic_profiles: &[],
                 #[cfg(feature = "baseline-jit")]
                 enable_loop_osr: false,
+                #[cfg(feature = "baseline-jit")]
+                stop_at: None,
             },
         )? {
             Exit::Return(value) => value.try_into(),
@@ -559,6 +567,11 @@ impl Frame<'_> {
             Exit::LoopOsr { offset, .. } => Err(Error::Unsupported {
                 offset,
                 opcode: "op_loop_hint",
+            }),
+            #[cfg(feature = "baseline-jit")]
+            Exit::BaselineResume { resume } => Err(Error::Unsupported {
+                offset: resume,
+                opcode: "baseline_resume",
             }),
         }
     }
@@ -637,7 +650,14 @@ where
     ) -> Result<Exit, Error> {
         let jumps = self.jumps;
         let lookup = |at| jumps.get(&at).copied();
-        while *budget != 0 {
+        loop {
+            #[cfg(feature = "baseline-jit")]
+            if source.stop_at == Some(pc) {
+                return Ok(Exit::BaselineResume { resume: pc });
+            }
+            if *budget == 0 {
+                return Err(Error::BudgetExceeded(pc));
+            }
             *budget -= 1;
             if pc == stream.len() {
                 return Err(Error::MissingReturn);
@@ -1087,7 +1107,9 @@ where
                         self.write(reg(0)?, value)?;
                     }
                 }
-                "get_by_val"
+                "get_by_id"
+                | "put_by_id"
+                | "get_by_val"
                 | "get_by_val_with_this"
                 | "put_by_val_with_this"
                 | "put_by_val_direct"
@@ -1097,6 +1119,20 @@ where
                     let mut typed_put = None;
                     let property_result = (|| -> Result<Option<RuntimeValue>, Error> {
                         let strict = || inst.operands().nth(3).is_some_and(|x| x.raw == 0);
+                        let const_key = |operand_idx: usize| -> Result<RuntimeValue, Error> {
+                            let Some(crate::bytecode::Value::Unsigned(index)) =
+                                inst.operands().nth(operand_idx).map(|x| x.value)
+                            else {
+                                return Err(unsupported.clone());
+                            };
+                            let val: RuntimeValue = self
+                                .constants
+                                .get(index as usize)
+                                .cloned()
+                                .ok_or(Error::BadRegister(FIRST_CONSTANT_REGISTER + index as i32))?
+                                .into();
+                            Ok(val)
+                        };
                         match op {
                             "in_by_val" => {
                                 let base = read(1)?;
@@ -1130,6 +1166,10 @@ where
                             "get_by_val_with_this" => realm
                                 .super_property(&read(1)?, read(2)?, &read(3)?)
                                 .map(Some),
+                            "get_by_id" => {
+                                let key = const_key(2)?;
+                                realm.read_property(&read(1)?, &key).map(Some)
+                            }
                             "get_by_val" => realm.read_property(&read(1)?, &read(2)?).map(Some),
                             "put_by_val_with_this" => {
                                 let strict = inst.operands().nth(4).unwrap().raw == 0;
@@ -1141,14 +1181,26 @@ where
                                 )?;
                                 Ok(None)
                             }
-                            "put_by_val_direct" | "put_by_val" => {
+                            "put_by_id" | "put_by_val_direct" | "put_by_val" => {
                                 let base = read(0)?;
                                 if base.as_scalar().is_some_and(Word::is_undefined_or_null) {
                                     return Err(Error::Property);
                                 }
-                                let key = read(1)?.key()?;
+                                let (key_val, direct, is_strict) = if op == "put_by_id" {
+                                    let Some(crate::bytecode::Value::PutByIdFlags {
+                                        direct,
+                                        strict: is_strict,
+                                    }) = inst.operands().nth(3).map(|x| x.value)
+                                    else {
+                                        return Err(unsupported.clone());
+                                    };
+                                    (const_key(1)?, direct, is_strict)
+                                } else {
+                                    (read(1)?, op == "put_by_val_direct", strict())
+                                };
+                                let key = key_val.key()?;
                                 let value = read(2)?;
-                                if op == "put_by_val"
+                                if !direct
                                     && let RuntimeValue::Object(object) = &base
                                     && object.typed_element_needs_conversion(&key, &value)
                                 {
@@ -1161,24 +1213,24 @@ where
                                             key.as_string().ok_or(Error::Property)?.into(),
                                         ),
                                         value,
-                                        strict(),
+                                        is_strict,
                                     ));
                                     return Ok(None);
                                 }
                                 if let RuntimeValue::Object(object) = base {
-                                    object.put(key, value, op == "put_by_val_direct", strict())?;
+                                    object.put(key, value, direct, is_strict)?;
                                 } else if let RuntimeValue::Symbol(symbol) = &base {
                                     // A setter on Symbol.prototype runs with the symbol
                                     // as its receiver. Nothing can be stored on it.
                                     let assigned = symbol.assign_property(&key, value)?;
-                                    if !assigned && strict() {
+                                    if !assigned && is_strict {
                                         realm.refuse(
                                             "TypeError",
                                             "Attempted to assign to readonly property.",
                                         );
                                         return Err(Error::Property);
                                     }
-                                } else if strict()
+                                } else if is_strict
                                     && (base.is_string_like()
                                         || matches!(base, RuntimeValue::BigInt(_))
                                         || base.as_scalar().is_some_and(|word| {
@@ -1192,7 +1244,7 @@ where
                                         "Attempted to assign to readonly property.",
                                     );
                                     return Err(Error::Property);
-                                } else if strict() {
+                                } else if is_strict {
                                     return Err(Error::Property);
                                 }
                                 Ok(None)
@@ -1246,8 +1298,15 @@ where
                         Ok(None) => {}
                         Err(Error::Property) => {
                             let offset = inst.offset();
-                            let value = if matches!(op, "get_by_val" | "put_by_val" | "del_by_val")
-                                && let base = read(usize::from(op != "put_by_val"))?
+                            let value = if matches!(
+                                op,
+                                "get_by_id"
+                                    | "put_by_id"
+                                    | "get_by_val"
+                                    | "put_by_val"
+                                    | "del_by_val"
+                            ) && let base =
+                                read(usize::from(!matches!(op, "put_by_id" | "put_by_val")))?
                                 && base.as_scalar().is_some_and(Word::is_undefined_or_null)
                                 && let Some(text) = source
                                     .expression_spans
@@ -1647,7 +1706,6 @@ where
                 }
             }
         }
-        Err(Error::BudgetExceeded(pc))
     }
 }
 

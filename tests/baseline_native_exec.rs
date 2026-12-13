@@ -694,8 +694,12 @@ fn baseline_candidate_osr_loop_entry_and_refusals() {
     );
 
     let with_prop = compile_js("function g(o) { return o.x; }");
+    let compiled_prop = compile_script_function(&with_prop, 0).expect("property read compiles");
+    assert_eq!(compiled_prop.property_resume_offsets().len(), 1);
+
+    let with_delete = compile_js("function d(o) { return delete o.x; }");
     assert!(matches!(
-        compile_script_function(&with_prop, 0),
+        compile_script_function(&with_delete, 0),
         Err(CompileError::Refused(
             RefusalReason::UnsupportedOpcode { .. }
         ))
@@ -2085,4 +2089,103 @@ fn native_op_call_handoff_materializes_args_receiver_and_resumes_continuation() 
         panic!("expected native Return of non-scalar tag after continuation");
     };
     assert_eq!(val_neg, str_val("fallback"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_property_handoff_and_continuation_preserve_state_and_budgets() {
+    use jsc_rs::baseline::{ExecError, PropertyAccessKind};
+    use jsc_rs::bytecode::{Value, decode_at};
+
+    let script = compile_js(
+        "
+        function bump(o, delta) {
+            let prev = o.x;
+            o.x = prev + delta;
+            return prev + o.x;
+        }
+        ",
+    );
+    let bump = compile_script_function(&script, 0).expect("compile bump with property ops");
+    let bytes = &script.function_block(0).unwrap().bytecode().bytes;
+    assert_eq!(bump.property_resume_offsets().len(), 3);
+
+    let args = [str_val("obj-handle"), i32_val(5)];
+    let mut locals = vec![RuntimeValue::Scalar(ValueBits::UNDEFINED); bump.locals()];
+
+    // Handoff #1: `prev = o.x` (`op_get_by_val`)
+    let NativeExecution::PropertyHandoff {
+        pc: pc1,
+        resume_pc: res1,
+        kind: kind1,
+        remaining_budget: b1,
+    } = bump
+        .execute_entry_with_locals(&mut locals, &args, 100)
+        .unwrap()
+    else {
+        panic!("expected first PropertyHandoff");
+    };
+    assert_eq!(kind1, PropertyAccessKind::GetByVal);
+    let inst1 = decode_at(bytes, pc1).unwrap();
+    assert_eq!(res1, pc1 + inst1.size());
+    let Value::Register(dst1_reg) = inst1.operands().next().unwrap().value else {
+        panic!("expected dst register");
+    };
+    assert_eq!(
+        bump.execute_entry(&args, 100 - b1).unwrap(),
+        NativeExecution::BudgetExceeded { pc: pc1 }
+    );
+    assert_eq!(
+        bump.execute_property_resume_with_locals(pc1, &mut locals, &args, 100)
+            .unwrap_err(),
+        ExecError::MissingPropertyResumeEntry(pc1)
+    );
+
+    // VM returns `10` for `o.x`.
+    locals[(!dst1_reg) as usize] = i32_val(10);
+    let NativeExecution::PropertyHandoff {
+        pc: pc2,
+        resume_pc: res2,
+        kind: kind2,
+        remaining_budget: b2,
+    } = bump
+        .execute_property_resume_with_locals(res1, &mut locals, &args, b1 - 1)
+        .unwrap()
+    else {
+        panic!("expected PutByVal PropertyHandoff");
+    };
+    assert_eq!(kind2, PropertyAccessKind::PutByVal);
+    let inst2 = decode_at(bytes, pc2).unwrap();
+    assert_eq!(res2, pc2 + inst2.size());
+    // Stored value `prev + delta = 15` must already be materialized in locals!
+    assert!(locals.contains(&i32_val(15)));
+    assert!(locals.contains(&i32_val(10)));
+
+    // VM completes `o.x = 15`, continuation reaches second `o.x` read.
+    let NativeExecution::PropertyHandoff {
+        pc: pc3,
+        resume_pc: res3,
+        kind: kind3,
+        remaining_budget: b3,
+    } = bump
+        .execute_property_resume_with_locals(res2, &mut locals, &args, b2 - 1)
+        .unwrap()
+    else {
+        panic!("expected second GetByVal PropertyHandoff");
+    };
+    assert_eq!(kind3, PropertyAccessKind::GetByVal);
+    let inst3 = decode_at(bytes, pc3).unwrap();
+    let Value::Register(dst3_reg) = inst3.operands().next().unwrap().value else {
+        panic!("expected dst3 register");
+    };
+
+    // VM returns `15` for second `o.x` -> continuation returns `prev(10) + 15 = 25`.
+    locals[(!dst3_reg) as usize] = i32_val(15);
+    let NativeExecution::Return { value, .. } = bump
+        .execute_property_resume_with_locals(res3, &mut locals, &args, b3 - 1)
+        .unwrap()
+    else {
+        panic!("expected Return after third property continuation");
+    };
+    assert_eq!(value, i32_val(25));
 }

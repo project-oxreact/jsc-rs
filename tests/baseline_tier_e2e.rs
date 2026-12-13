@@ -800,3 +800,129 @@ fn recursion_mutual_recursion_stack_overflow_and_exact_budget_sweeps() {
         }
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn mixed_mode_property_reads_writes_getters_setters_proxies_and_osr_loops() {
+    let source = "
+        function sumPropLoop(obj, n) {
+            let acc = 0;
+            for (var i = 0; i < n; i++) {
+                let cur = obj.val;
+                obj.val = cur + 1;
+                acc = acc + cur;
+            }
+            return acc;
+        }
+        function readPair(o) {
+            return o.a + o.b;
+        }
+        function writeStrict(o, v) {
+            'use strict';
+            o.x = v;
+            return o.x;
+        }
+        function writeSloppy(o, v) {
+            o.x = v;
+            return o.x;
+        }
+
+        let proto = { b: 100 };
+        let child = Object.create(proto);
+        child.a = 7;
+
+        let counter = { val: 0 };
+        let loopSum = sumPropLoop(counter, 620);
+
+        let getterCalls = 0;
+        let setterCalls = 0;
+        let backing = 5;
+        let accObj = {
+            get a() {
+                getterCalls = getterCalls + 1;
+                let garbage = { k: getterCalls, arr: [1, 2, 3] };
+                return backing + garbage.k;
+            },
+            b: 20,
+            get x() { return backing; },
+            set x(v) {
+                setterCalls = setterCalls + 1;
+                if (v < 0) throw new RangeError('neg');
+                backing = v * 2;
+            }
+        };
+
+        let proxyLog = 0;
+        let proxyObj = new Proxy({ a: 11, b: 22, x: 3 }, {
+            get(t, k) { proxyLog = proxyLog + 1; return t[k] + 1; },
+            set(t, k, v) { proxyLog = proxyLog + 10; t[k] = v + 5; return true; }
+        });
+
+        let roObj = {};
+        Object.defineProperty(roObj, 'x', { value: 9, writable: false, configurable: true });
+
+        for (var i = 0; i < 60; i++) {
+            readPair(child);
+            writeStrict({ x: i }, i + 1);
+            writeSloppy({ x: i }, i + 1);
+        }
+
+        print('loop', loopSum, counter.val);
+        print('proto', readPair(child));
+        print('getter', readPair(accObj), getterCalls);
+        print('setter', writeStrict(accObj, 12), setterCalls, backing);
+        print('proxy_get', readPair(proxyObj), proxyLog);
+        print('proxy_set', writeStrict(proxyObj, 4), proxyLog);
+        print('sloppy_ro', writeSloppy(roObj, 99));
+
+        let errs = '';
+        try { writeStrict(roObj, 99); } catch (e) { errs = errs + e.name + ','; }
+        try { writeStrict(accObj, -1); } catch (e) { errs = errs + e.name + ':' + e.message + ','; }
+        try { readPair(null); } catch (e) { errs = errs + e.name + ','; }
+        print('errs', errs);
+        loopSum + getterCalls + setterCalls + proxyLog;
+    ";
+    let interp_script = compile_js(source);
+    let mut interp_out = Vec::new();
+    let expected = interp_script
+        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier
+        .execute_value_with_output(2_500_000, |args| jit_out.push(args.to_vec()))
+        .unwrap();
+
+    assert_eq!(actual, expected);
+    assert_eq!(jit_out, interp_out);
+
+    assert!(
+        tier.compiled_block(Some(0)).is_some(),
+        "sumPropLoop must compile"
+    );
+    assert!(
+        tier.compiled_block(Some(1)).is_some(),
+        "readPair must compile"
+    );
+    assert!(
+        tier.compiled_block(Some(2)).is_some(),
+        "writeStrict must compile"
+    );
+    assert!(
+        tier.compiled_block(Some(3)).is_some(),
+        "writeSloppy must compile"
+    );
+
+    let stats = tier.stats();
+    assert!(stats.native_osr_entries >= 1, "{stats:?}");
+    assert!(stats.native_property_handoffs >= 200, "{stats:?}");
+    assert!(stats.native_property_resumes >= 195, "{stats:?}");
+    // Exactly 3 property accesses threw (strict roObj write, throwing setter, null.a read).
+    assert_eq!(
+        stats.native_property_handoffs - stats.native_property_resumes,
+        3,
+        "throwing property accesses must unwind without resuming: {stats:?}"
+    );
+}

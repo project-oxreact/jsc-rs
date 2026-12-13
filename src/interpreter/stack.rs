@@ -415,6 +415,14 @@ enum Destination {
     ConstructorPrototype,
 }
 
+#[cfg(feature = "baseline-jit")]
+#[derive(Clone, Copy)]
+struct BaselinePendingResume {
+    handoff_pc: usize,
+    resume_pc: usize,
+    is_property: bool,
+}
+
 struct Activation<'a, B> {
     // Only the activation retains the caller's expression for diagnostics.
     // The cached builtin code is independent of any script or eval source.
@@ -427,7 +435,7 @@ struct Activation<'a, B> {
     #[cfg(feature = "baseline-jit")]
     osr_attempted: bool,
     #[cfg(feature = "baseline-jit")]
-    baseline_call_resume: Option<(usize, usize)>,
+    baseline_resume: Option<BaselinePendingResume>,
     global: usize,
     // Stack index of the lexical parent, which can differ from the caller.
     parent: Option<Link>,
@@ -504,7 +512,7 @@ impl<'a, B> Activation<'a, B> {
             #[cfg(feature = "baseline-jit")]
             osr_attempted: false,
             #[cfg(feature = "baseline-jit")]
-            baseline_call_resume: None,
+            baseline_resume: None,
             global: 0,
             builtin_origin: None,
             parent,
@@ -1388,16 +1396,22 @@ fn execute_script_inner<B: ScriptHost>(
 
         #[cfg(feature = "baseline-jit")]
         let native_result = {
-            let entry_kind = if let Some((call_pc, resume_pc)) = active.baseline_call_resume {
-                if active.pc == resume_pc {
-                    active.baseline_call_resume = None;
-                    Some(crate::baseline::EntryKind::CallResume(resume_pc))
-                } else if active.pc == call_pc {
-                    // Pending handoff is about to run `op_call` once through `frame.resume`.
+            let entry_kind = if let Some(pending) = active.baseline_resume {
+                if active.pc == pending.resume_pc {
+                    active.baseline_resume = None;
+                    if pending.is_property {
+                        Some(crate::baseline::EntryKind::PropertyResume(
+                            pending.resume_pc,
+                        ))
+                    } else {
+                        Some(crate::baseline::EntryKind::CallResume(pending.resume_pc))
+                    }
+                } else if active.pc == pending.handoff_pc {
+                    // Pending handoff is about to run the single handed-off opcode in `frame.resume`.
                     None
                 } else {
                     // Control moved elsewhere (e.g. unwind); discard stale continuation.
-                    active.baseline_call_resume = None;
+                    active.baseline_resume = None;
                     None
                 }
             } else if active.pc == 0
@@ -1429,7 +1443,26 @@ fn execute_script_inner<B: ScriptHost>(
                     })) => {
                         stack.budget = remaining_budget;
                         active.pc = pc;
-                        active.baseline_call_resume = Some((pc, resume_pc));
+                        active.baseline_resume = Some(BaselinePendingResume {
+                            handoff_pc: pc,
+                            resume_pc,
+                            is_property: false,
+                        });
+                        None
+                    }
+                    Some(Ok(crate::baseline::NativeExecution::PropertyHandoff {
+                        pc,
+                        resume_pc,
+                        remaining_budget,
+                        ..
+                    })) => {
+                        stack.budget = remaining_budget;
+                        active.pc = pc;
+                        active.baseline_resume = Some(BaselinePendingResume {
+                            handoff_pc: pc,
+                            resume_pc,
+                            is_property: true,
+                        });
                         None
                     }
                     Some(Ok(crate::baseline::NativeExecution::SlowExit {
@@ -1456,8 +1489,13 @@ fn execute_script_inner<B: ScriptHost>(
         let result = if let Some(native) = native_result {
             native
         } else {
-            let enable_loop_osr =
-                baseline.is_some() && !active.osr_attempted && active.baseline_eligible().is_some();
+            let stop_at = active.baseline_resume.and_then(|pending| {
+                (pending.is_property && pending.handoff_pc == pc).then_some(pending.resume_pc)
+            });
+            let enable_loop_osr = stop_at.is_none()
+                && baseline.is_some()
+                && !active.osr_attempted
+                && active.baseline_eligible().is_some();
             let (mut frame, arguments) = active.frame();
             frame.resume(
                 &block.code.bytes,
@@ -1473,6 +1511,7 @@ fn execute_script_inner<B: ScriptHost>(
                     warm_up: Some(&block.warm_up),
                     arithmetic_profiles: &block.arithmetic_profiles,
                     enable_loop_osr,
+                    stop_at,
                 },
             )
         };
@@ -1531,7 +1570,26 @@ fn execute_script_inner<B: ScriptHost>(
                         })) => {
                             stack.budget = remaining_budget;
                             active.pc = pc;
-                            active.baseline_call_resume = Some((pc, resume_pc));
+                            active.baseline_resume = Some(BaselinePendingResume {
+                                handoff_pc: pc,
+                                resume_pc,
+                                is_property: false,
+                            });
+                            continue;
+                        }
+                        Some(Ok(crate::baseline::NativeExecution::PropertyHandoff {
+                            pc,
+                            resume_pc,
+                            remaining_budget,
+                            ..
+                        })) => {
+                            stack.budget = remaining_budget;
+                            active.pc = pc;
+                            active.baseline_resume = Some(BaselinePendingResume {
+                                handoff_pc: pc,
+                                resume_pc,
+                                is_property: true,
+                            });
                             continue;
                         }
                         Some(Ok(crate::baseline::NativeExecution::SlowExit {
@@ -2507,6 +2565,11 @@ fn execute_script_inner<B: ScriptHost>(
                 }
             }
             #[cfg(feature = "baseline-jit")]
+            Exit::BaselineResume { resume } => {
+                active.pc = resume;
+                continue;
+            }
+            #[cfg(feature = "baseline-jit")]
             Exit::LoopOsr { .. } => unreachable!("LoopOsr handled before exit dispatch"),
         }
     }
@@ -2531,7 +2594,7 @@ fn unwind<B: Copy>(
             frame.pc = handler.target;
             #[cfg(feature = "baseline-jit")]
             {
-                frame.baseline_call_resume = None;
+                frame.baseline_resume = None;
             }
             // A throw bypasses loop exits. Drop abandoned key snapshots and
             // other temporary roots before entering the catch block. The

@@ -15,8 +15,8 @@
 use super::platform::{
     CTX_ARGS_PTR_OFFSET, CTX_BUDGET_OFFSET, CTX_CONSTANTS_PTR_OFFSET, CTX_EXIT_KIND_OFFSET,
     CTX_EXIT_PC_OFFSET, CTX_EXIT_REASON_OFFSET, CTX_LOCALS_PTR_OFFSET, EXIT_KIND_BUDGET_EXCEEDED,
-    EXIT_KIND_CALL_HANDOFF, EXIT_KIND_RETURN, EXIT_KIND_SLOW_EXIT, ExecutableBuffer,
-    MAX_CODE_BYTES, NativeFrameContext, PlatformError, VerifiedCode,
+    EXIT_KIND_CALL_HANDOFF, EXIT_KIND_PROPERTY_HANDOFF, EXIT_KIND_RETURN, EXIT_KIND_SLOW_EXIT,
+    ExecutableBuffer, MAX_CODE_BYTES, NativeFrameContext, PlatformError, VerifiedCode,
 };
 use super::profile::BinaryArithProfile;
 use super::x86_64::{
@@ -175,6 +175,30 @@ impl SlowExitReason {
     }
 }
 
+/// Property access opcode kind recorded at a Baseline property-handoff site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropertyAccessKind {
+    GetById,
+    PutById,
+    GetByVal,
+    PutByVal,
+    PutByValDirect,
+}
+
+/// Static operand metadata for a compiled property access site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PropertySite {
+    pub kind: PropertyAccessKind,
+    pub dst_local: Option<u32>,
+    pub base: VirtualRegister,
+    pub key_const_index: Option<u32>,
+    pub key_vreg: Option<VirtualRegister>,
+    pub value_vreg: Option<VirtualRegister>,
+    pub direct: bool,
+    pub strict: bool,
+    pub resume_pc: usize,
+}
+
 /// Outcome of invoking a compiled Baseline block natively.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NativeExecution {
@@ -199,6 +223,15 @@ pub enum NativeExecution {
         resume_pc: usize,
         remaining_budget: usize,
     },
+    /// Supported property read/write handoff at exact bytecode offset `pc`, with
+    /// compiled continuation ready at `resume_pc` once the access completes normally.
+    /// Frame locals and `remaining_budget` reflect the exact pre-instruction state.
+    PropertyHandoff {
+        pc: usize,
+        resume_pc: usize,
+        kind: PropertyAccessKind,
+        remaining_budget: usize,
+    },
     /// Execution budget reached zero immediately before bytecode offset `pc`.
     BudgetExceeded { pc: usize },
 }
@@ -218,6 +251,7 @@ pub enum ExecError {
     InvalidScalarBits(u64),
     MissingOsrEntry(usize),
     MissingCallResumeEntry(usize),
+    MissingPropertyResumeEntry(usize),
     CorruptNativeExit {
         exit_kind: u64,
         exit_reason: u64,
@@ -257,6 +291,12 @@ impl fmt::Display for ExecError {
                     "compiled block has no call continuation entry at bytecode offset {offset}"
                 )
             }
+            Self::MissingPropertyResumeEntry(offset) => {
+                write!(
+                    f,
+                    "compiled block has no property continuation entry at bytecode offset {offset}"
+                )
+            }
             Self::CorruptNativeExit {
                 exit_kind,
                 exit_reason,
@@ -282,6 +322,8 @@ pub struct CompiledBaselineBlock {
     constants: Vec<RuntimeValue>,
     osr_entry: Option<(usize, usize)>,
     call_resume_entries: BTreeMap<usize, usize>,
+    property_resume_entries: BTreeMap<usize, usize>,
+    property_sites: BTreeMap<usize, PropertySite>,
     code_bytes: Vec<u8>,
     buffer: ExecutableBuffer,
 }
@@ -294,6 +336,7 @@ impl fmt::Debug for CompiledBaselineBlock {
             .field("parameters", &self.parameters)
             .field("osr_entry", &self.osr_entry)
             .field("call_resume_count", &self.call_resume_entries.len())
+            .field("property_resume_count", &self.property_resume_entries.len())
             .field("code_len", &self.code_bytes.len())
             .finish()
     }
@@ -304,6 +347,7 @@ pub(crate) enum EntryKind {
     FunctionEntry,
     OsrLoop(usize),
     CallResume(usize),
+    PropertyResume(usize),
 }
 
 impl CompiledBaselineBlock {
@@ -344,6 +388,23 @@ impl CompiledBaselineBlock {
     #[must_use]
     pub fn has_call_resume_offset(&self, resume_pc: usize) -> bool {
         self.call_resume_entries.contains_key(&resume_pc)
+    }
+
+    /// Sorted bytecode offsets of compiled post-property continuation entries.
+    #[must_use]
+    pub fn property_resume_offsets(&self) -> Vec<usize> {
+        self.property_resume_entries.keys().copied().collect()
+    }
+
+    /// Whether `resume_pc` is a compiled post-property continuation entry in this block.
+    #[must_use]
+    pub fn has_property_resume_offset(&self, resume_pc: usize) -> bool {
+        self.property_resume_entries.contains_key(&resume_pc)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn property_site(&self, pc: usize) -> Option<&PropertySite> {
+        self.property_sites.get(&pc)
     }
 
     /// Immutable snapshot of the linked x86-64 machine-code bytes (for inspection/tests).
@@ -411,6 +472,24 @@ impl CompiledBaselineBlock {
         self.execute_activation_frame(EntryKind::CallResume(resume_pc), locals, &arg_slots, budget)
     }
 
+    /// Re-enter a compiled post-property continuation at `resume_pc` with the materialized
+    /// local frame (including any loaded property value in its destination local).
+    pub fn execute_property_resume_with_locals(
+        &self,
+        resume_pc: usize,
+        locals: &mut [RuntimeValue],
+        args: &[RuntimeValue],
+        budget: usize,
+    ) -> Result<NativeExecution, ExecError> {
+        let arg_slots = build_argument_frame(self.parameters, args);
+        self.execute_activation_frame(
+            EntryKind::PropertyResume(resume_pc),
+            locals,
+            &arg_slots,
+            budget,
+        )
+    }
+
     pub(crate) fn execute_activation_frame(
         &self,
         entry: EntryKind,
@@ -431,17 +510,22 @@ impl CompiledBaselineBlock {
                 actual: arguments.len(),
             });
         }
-        let native_entry = match entry {
-            EntryKind::FunctionEntry => 0usize,
-            EntryKind::OsrLoop(bc_offset) => match self.osr_entry {
-                Some((expected, native)) if expected == bc_offset => native,
-                _ => return Err(ExecError::MissingOsrEntry(bc_offset)),
-            },
-            EntryKind::CallResume(resume_pc) => *self
-                .call_resume_entries
-                .get(&resume_pc)
-                .ok_or(ExecError::MissingCallResumeEntry(resume_pc))?,
-        };
+        let native_entry =
+            match entry {
+                EntryKind::FunctionEntry => 0usize,
+                EntryKind::OsrLoop(bc_offset) => match self.osr_entry {
+                    Some((expected, native)) if expected == bc_offset => native,
+                    _ => return Err(ExecError::MissingOsrEntry(bc_offset)),
+                },
+                EntryKind::CallResume(resume_pc) => *self
+                    .call_resume_entries
+                    .get(&resume_pc)
+                    .ok_or(ExecError::MissingCallResumeEntry(resume_pc))?,
+                EntryKind::PropertyResume(resume_pc) => *self
+                    .property_resume_entries
+                    .get(&resume_pc)
+                    .ok_or(ExecError::MissingPropertyResumeEntry(resume_pc))?,
+            };
 
         // Keep all non-scalar RuntimeValues (Objects, Strings, Ropes, BigInts, Symbols)
         // alive in a side table on the Rust stack and represent them inside native code
@@ -517,6 +601,29 @@ impl CompiledBaselineBlock {
                 Ok(NativeExecution::CallHandoff {
                     pc: exit_pc,
                     resume_pc,
+                    remaining_budget,
+                })
+            }
+            EXIT_KIND_PROPERTY_HANDOFF => {
+                let resume_pc = usize::try_from(ctx.exit_reason).unwrap_or(usize::MAX);
+                let Some(site) = self.property_sites.get(&exit_pc) else {
+                    return Err(ExecError::CorruptNativeExit {
+                        exit_kind: ctx.exit_kind,
+                        exit_reason: ctx.exit_reason,
+                    });
+                };
+                if site.resume_pc != resume_pc
+                    || !self.property_resume_entries.contains_key(&resume_pc)
+                {
+                    return Err(ExecError::CorruptNativeExit {
+                        exit_kind: ctx.exit_kind,
+                        exit_reason: ctx.exit_reason,
+                    });
+                }
+                Ok(NativeExecution::PropertyHandoff {
+                    pc: exit_pc,
+                    resume_pc,
+                    kind: site.kind,
                     remaining_budget,
                 })
             }
@@ -643,13 +750,21 @@ pub fn compile_baseline_candidate(
             match candidate.loop_live_in() {
                 Ok(_) => {}
                 // Baseline preserves the entire local frame across OSR without dead-local
-                // pruning, so blocks whose loop liveness only declines `op_call` are still
-                // valid OSR candidates once `compile_validated_block` verifies every opcode
-                // and confirms `opportunity.offset` is a real `op_loop_hint`.
+                // pruning, so blocks whose loop liveness only declines opcodes handled via
+                // Baseline handoff (`op_call` and property accesses) remain valid OSR
+                // candidates once `compile_validated_block` verifies every opcode and confirms
+                // `opportunity.offset` is a real `op_loop_hint`.
                 Err(LoopLivenessError::Analysis(crate::liveness::Error::Unsupported {
                     opcode,
                     ..
-                })) if opcode.name == "op_call" => {}
+                })) if matches!(
+                    opcode.name,
+                    "op_call"
+                        | "op_create_lexical_environment"
+                        | "op_get_by_val"
+                        | "op_put_by_val"
+                        | "op_put_by_val_direct"
+                ) => {}
                 Err(err) => return Err(CompileError::Refused(RefusalReason::LoopLiveness(err))),
             }
             Some(candidate.opportunity().offset)
@@ -671,6 +786,12 @@ struct PendingSlow {
 }
 
 struct PendingCall {
+    site: BranchSite,
+    pc: usize,
+    resume_pc: usize,
+}
+
+struct PendingProperty {
     site: BranchSite,
     pc: usize,
     resume_pc: usize,
@@ -744,6 +865,8 @@ fn compile_validated_block(
     let mut pending_jumps: Vec<PendingJump> = Vec::new();
     let mut pending_slows: Vec<PendingSlow> = Vec::new();
     let mut pending_calls: Vec<PendingCall> = Vec::new();
+    let mut pending_properties: Vec<PendingProperty> = Vec::new();
+    let mut property_sites: BTreeMap<usize, PropertySite> = BTreeMap::new();
     let mut pending_budgets: Vec<PendingBudget> = Vec::new();
     let mut pending_returns: Vec<BranchSite> = Vec::new();
 
@@ -2514,6 +2637,158 @@ fn compile_validated_block(
                         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 }
             }
+            "op_get_by_id" => {
+                let dst = expect_local(inst, 0, locals)?;
+                let base = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let Some(Value::Unsigned(prop_idx)) = inst.operands().nth(2).map(|op| op.value)
+                else {
+                    return Err(CompileError::Refused(RefusalReason::InvalidRegister {
+                        offset: pc,
+                        register: 0,
+                    }));
+                };
+                if (prop_idx as usize) >= block.constants().len() {
+                    return Err(CompileError::Refused(RefusalReason::RegisterOutOfRange {
+                        offset: pc,
+                        register: VirtualRegister::Constant(prop_idx),
+                    }));
+                }
+                let resume_pc = pc + inst.size();
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                property_sites.insert(
+                    pc,
+                    PropertySite {
+                        kind: PropertyAccessKind::GetById,
+                        dst_local: Some(dst),
+                        base,
+                        key_const_index: Some(prop_idx),
+                        key_vreg: None,
+                        value_vreg: None,
+                        direct: false,
+                        strict: false,
+                        resume_pc,
+                    },
+                );
+                pending_properties.push(PendingProperty {
+                    site,
+                    pc,
+                    resume_pc,
+                });
+            }
+            "op_put_by_id" => {
+                let base = expect_source(inst, 0, locals, arg_limit, block.constants().len())?;
+                let Some(Value::Unsigned(prop_idx)) = inst.operands().nth(1).map(|op| op.value)
+                else {
+                    return Err(CompileError::Refused(RefusalReason::InvalidRegister {
+                        offset: pc,
+                        register: 0,
+                    }));
+                };
+                if (prop_idx as usize) >= block.constants().len() {
+                    return Err(CompileError::Refused(RefusalReason::RegisterOutOfRange {
+                        offset: pc,
+                        register: VirtualRegister::Constant(prop_idx),
+                    }));
+                }
+                let value = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
+                let Some(Value::PutByIdFlags { direct, strict }) =
+                    inst.operands().nth(3).map(|op| op.value)
+                else {
+                    return Err(CompileError::Refused(RefusalReason::UnsupportedOpcode {
+                        offset: pc,
+                        opcode,
+                    }));
+                };
+                let resume_pc = pc + inst.size();
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                property_sites.insert(
+                    pc,
+                    PropertySite {
+                        kind: PropertyAccessKind::PutById,
+                        dst_local: None,
+                        base,
+                        key_const_index: Some(prop_idx),
+                        key_vreg: None,
+                        value_vreg: Some(value),
+                        direct,
+                        strict,
+                        resume_pc,
+                    },
+                );
+                pending_properties.push(PendingProperty {
+                    site,
+                    pc,
+                    resume_pc,
+                });
+            }
+            "op_get_by_val" => {
+                let dst = expect_local(inst, 0, locals)?;
+                let base = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let key = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
+                let resume_pc = pc + inst.size();
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                property_sites.insert(
+                    pc,
+                    PropertySite {
+                        kind: PropertyAccessKind::GetByVal,
+                        dst_local: Some(dst),
+                        base,
+                        key_const_index: key.constant_index(),
+                        key_vreg: Some(key),
+                        value_vreg: None,
+                        direct: false,
+                        strict: false,
+                        resume_pc,
+                    },
+                );
+                pending_properties.push(PendingProperty {
+                    site,
+                    pc,
+                    resume_pc,
+                });
+            }
+            "op_put_by_val" | "op_put_by_val_direct" => {
+                let base = expect_source(inst, 0, locals, arg_limit, block.constants().len())?;
+                let key = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let value = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
+                let Some(ecma_raw) = inst.operands().nth(3).map(|op| op.raw) else {
+                    return Err(CompileError::Refused(RefusalReason::UnsupportedOpcode {
+                        offset: pc,
+                        opcode,
+                    }));
+                };
+                let direct = opcode.name == "op_put_by_val_direct";
+                let strict = ecma_raw == 0;
+                let resume_pc = pc + inst.size();
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                property_sites.insert(
+                    pc,
+                    PropertySite {
+                        kind: if direct {
+                            PropertyAccessKind::PutByValDirect
+                        } else {
+                            PropertyAccessKind::PutByVal
+                        },
+                        dst_local: None,
+                        base,
+                        key_const_index: key.constant_index(),
+                        key_vreg: Some(key),
+                        value_vreg: Some(value),
+                        direct,
+                        strict,
+                        resume_pc,
+                    },
+                );
+                pending_properties.push(PendingProperty {
+                    site,
+                    pc,
+                    resume_pc,
+                });
+            }
             "op_call" => {
                 // Validate destination, callee, and reversed argument window bounds matching
                 // `interpreter.rs`, then hand off to the VM call dispatcher at exact `pc`
@@ -2624,6 +2899,27 @@ fn compile_validated_block(
         call_resume_entries.insert(pending.resume_pc, resume_native_entry);
     }
 
+    // Post-property continuation entry stubs: each unique `resume_pc` runs the standard
+    // prologue and jumps directly to `bc_to_native[resume_pc]`.
+    let mut property_resume_entries: BTreeMap<usize, usize> = BTreeMap::new();
+    for pending in &pending_properties {
+        if property_resume_entries.contains_key(&pending.resume_pc) {
+            continue;
+        }
+        let &native_target = bc_to_native
+            .get(&pending.resume_pc)
+            .ok_or(CompileError::Refused(RefusalReason::InvalidBranchTarget {
+                offset: pending.resume_pc,
+            }))?;
+        let resume_native_entry = enc.len();
+        emit_prologue(&mut enc);
+        let jmp = enc.jmp_rel32();
+        enc.patch_rel32(jmp, native_target)
+            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+        valid_entries.push(resume_native_entry);
+        property_resume_entries.insert(pending.resume_pc, resume_native_entry);
+    }
+
     // Shared return epilogue: `rax` already holds the boxed JSVALUE64 return word.
     let return_epilogue = enc.len();
     enc.movq_rm(Gpr::R13, CTX_BUDGET_OFFSET, Gpr::R15);
@@ -2644,6 +2940,19 @@ fn compile_validated_block(
     enc.movq_rm(Gpr::R13, CTX_BUDGET_OFFSET, Gpr::R15);
     enc.movq_i32m(
         EXIT_KIND_CALL_HANDOFF as i32,
+        CTX_EXIT_KIND_OFFSET,
+        Gpr::R15,
+    );
+    enc.movq_rm(Gpr::Rax, CTX_EXIT_PC_OFFSET, Gpr::R15);
+    enc.movq_rm(Gpr::Rdx, CTX_EXIT_REASON_OFFSET, Gpr::R15);
+    enc.xorl_rr(Gpr::Rax, Gpr::Rax);
+    emit_epilogue(&mut enc);
+
+    // Shared property-handoff epilogue: `rax` = property pc, `rdx` = continuation resume pc.
+    let property_handoff_epilogue = enc.len();
+    enc.movq_rm(Gpr::R13, CTX_BUDGET_OFFSET, Gpr::R15);
+    enc.movq_i32m(
+        EXIT_KIND_PROPERTY_HANDOFF as i32,
         CTX_EXIT_KIND_OFFSET,
         Gpr::R15,
     );
@@ -2711,6 +3020,30 @@ fn compile_validated_block(
             .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
     }
 
+    // Deduplicated per-(pc, resume_pc) property-handoff trampolines.
+    let mut property_trampolines: HashMap<(usize, usize), usize> = HashMap::new();
+    for pending in pending_properties {
+        let key = (pending.pc, pending.resume_pc);
+        let target = if let Some(&offset) = property_trampolines.get(&key) {
+            offset
+        } else {
+            let pc_i32 = i32::try_from(pending.pc)
+                .map_err(|_| CompileError::Refused(RefusalReason::FrameOffsetOverflow))?;
+            let resume_i32 = i32::try_from(pending.resume_pc)
+                .map_err(|_| CompileError::Refused(RefusalReason::FrameOffsetOverflow))?;
+            let offset = enc.len();
+            enc.movl_i32r(pc_i32, Gpr::Rax);
+            enc.movl_i32r(resume_i32, Gpr::Rdx);
+            let jmp = enc.jmp_rel32();
+            enc.patch_rel32(jmp, property_handoff_epilogue)
+                .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+            property_trampolines.insert(key, offset);
+            offset
+        };
+        enc.patch_rel32(pending.site, target)
+            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    }
+
     // Deduplicated per-pc budget-exceeded trampolines.
     let mut budget_trampolines: HashMap<usize, usize> = HashMap::new();
     for pending in pending_budgets {
@@ -2764,6 +3097,8 @@ fn compile_validated_block(
         constants: block.constants().to_vec(),
         osr_entry,
         call_resume_entries,
+        property_resume_entries,
+        property_sites,
         code_bytes: snapshot,
         buffer,
     })
@@ -3631,5 +3966,157 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn op_get_by_id_and_op_put_by_id_handoff_and_continuation_execute_natively() {
+        let key_x = RuntimeValue::String(std::sync::Arc::from(
+            "x".encode_utf16().collect::<Vec<u16>>(),
+        ));
+        let constants = [key_x, RuntimeValue::Scalar(ValueBits::from_i32(10))];
+        let mut emitter = Emitter::new();
+        emitter.emit(opcode_id("op_enter").unwrap(), &[]).unwrap();
+        let get_pc = emitter.position();
+        // loc0 = arg0.x (op_get_by_id dst=-1, base=arg0, prop=0, profile=0, meta=0)
+        emitter
+            .emit(
+                opcode_id("op_get_by_id").unwrap(),
+                &[
+                    Value::Register(-1),
+                    Value::Register(FIRST_ARGUMENT_REGISTER),
+                    Value::Unsigned(0),
+                    Value::Unsigned(0),
+                ],
+            )
+            .unwrap();
+        let after_get = emitter.position();
+        // loc1 = loc0 + 10
+        emitter
+            .emit(
+                opcode_id("op_add").unwrap(),
+                &[
+                    Value::Register(-2),
+                    Value::Register(-1),
+                    Value::Register(FIRST_CONSTANT_REGISTER + 1),
+                    Value::Unsigned(0),
+                    Value::OperandTypes {
+                        first: 0x7e,
+                        second: 0x7e,
+                    },
+                ],
+            )
+            .unwrap();
+        let put_pc = emitter.position();
+        // arg0.x = loc1 (strict op_put_by_id base=arg0, prop=0, val=-2, flags={direct:false,strict:true})
+        emitter
+            .emit(
+                opcode_id("op_put_by_id").unwrap(),
+                &[
+                    Value::Register(FIRST_ARGUMENT_REGISTER),
+                    Value::Unsigned(0),
+                    Value::Register(-2),
+                    Value::PutByIdFlags {
+                        direct: false,
+                        strict: true,
+                    },
+                ],
+            )
+            .unwrap();
+        let after_put = emitter.position();
+        emitter
+            .emit(opcode_id("op_ret").unwrap(), &[Value::Register(-2)])
+            .unwrap();
+
+        let code = emitter.finish().unwrap();
+        let view = BlockView::new(&code, &constants, 2, 1, &[]);
+        let compiled = compile_validated_block(Some(0), view, None).unwrap();
+        assert_eq!(
+            compiled.property_resume_offsets(),
+            vec![after_get, after_put]
+        );
+        assert!(compiled.has_property_resume_offset(after_get));
+        assert!(compiled.has_property_resume_offset(after_put));
+        assert_eq!(
+            compiled.property_site(get_pc).unwrap().kind,
+            PropertyAccessKind::GetById
+        );
+        assert_eq!(
+            compiled.property_site(put_pc).unwrap().kind,
+            PropertyAccessKind::PutById
+        );
+        assert!(compiled.property_site(put_pc).unwrap().strict);
+        assert!(!compiled.property_site(put_pc).unwrap().direct);
+
+        let args = [RuntimeValue::Scalar(ValueBits::from_i32(0))];
+        let mut locals = vec![RuntimeValue::Scalar(ValueBits::UNDEFINED); 2];
+
+        // Exact pre-get budget check (budget=1 runs op_enter, stops before op_get_by_id).
+        assert_eq!(
+            compiled.execute_entry(&args, 1).unwrap(),
+            NativeExecution::BudgetExceeded { pc: get_pc }
+        );
+
+        let NativeExecution::PropertyHandoff {
+            pc,
+            resume_pc,
+            kind,
+            remaining_budget: b1,
+        } = compiled
+            .execute_entry_with_locals(&mut locals, &args, 20)
+            .unwrap()
+        else {
+            panic!("expected GetById PropertyHandoff");
+        };
+        assert_eq!(
+            (pc, resume_pc, kind, b1),
+            (get_pc, after_get, PropertyAccessKind::GetById, 19)
+        );
+
+        // Invalid continuation offsets are rejected cleanly.
+        assert_eq!(
+            compiled
+                .execute_property_resume_with_locals(0, &mut locals, &args, 20)
+                .unwrap_err(),
+            ExecError::MissingPropertyResumeEntry(0)
+        );
+        assert_eq!(
+            compiled
+                .execute_property_resume_with_locals(get_pc, &mut locals, &args, 20)
+                .unwrap_err(),
+            ExecError::MissingPropertyResumeEntry(get_pc)
+        );
+
+        // Simulate VM returning 32 into loc0 and charging 1 instruction for op_get_by_id.
+        locals[0] = RuntimeValue::Scalar(ValueBits::from_i32(32));
+        let NativeExecution::PropertyHandoff {
+            pc,
+            resume_pc,
+            kind,
+            remaining_budget: b2,
+        } = compiled
+            .execute_property_resume_with_locals(after_get, &mut locals, &args, b1 - 1)
+            .unwrap()
+        else {
+            panic!("expected PutById PropertyHandoff");
+        };
+        assert_eq!(
+            (pc, resume_pc, kind),
+            (put_pc, after_put, PropertyAccessKind::PutById)
+        );
+        assert_eq!(b2, b1 - 2); // charged 1 for op_get_by_id + 1 for op_add
+        assert_eq!(locals[1], RuntimeValue::Scalar(ValueBits::from_i32(42)));
+
+        // Simulate VM charging 1 instruction for op_put_by_id and resuming continuation -> op_ret 42.
+        let NativeExecution::Return {
+            value,
+            remaining_budget: b3,
+        } = compiled
+            .execute_property_resume_with_locals(after_put, &mut locals, &args, b2 - 1)
+            .unwrap()
+        else {
+            panic!("expected Return after PutById continuation");
+        };
+        assert_eq!(value, RuntimeValue::Scalar(ValueBits::from_i32(42)));
+        assert_eq!(b3, b2 - 2); // charged 1 for op_put_by_id + 1 for op_ret
     }
 }
