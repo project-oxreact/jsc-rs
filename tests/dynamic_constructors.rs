@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-use jsc_rs::compiler::compile;
+use jsc_rs::{compiler::compile, interpreter::Error};
 use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
@@ -133,6 +133,59 @@ let A=(async()=>{}).constructor;A('await 2;throw new TypeError("late")')().catch
         r#"let v=3;Promise.resolve('return v').then(Function).then(f=>{gc();print(f())})"#,
         "3",
     ),
+    (
+        r#"var x=4;let k='con'+'structor';let F=(()=>{})[k];print(F('return this.x')())"#,
+        "4",
+    ),
+    (
+        r#"var x=4;let {constructor:F}=function(){};print(F('return x')())"#,
+        "4",
+    ),
+    (
+        r#"var x=4;let k='con'+'structor'; print([].sort[k]('return this.x')())"#,
+        "4",
+    ),
+    (
+        r#"var y=5;function make({constructor: C},y){return C("return this.y")};let h=make(()=>1,9);print(h());let F;({constructor:F}=()=>1);print(F('return y')())"#,
+        "5\n5",
+    ),
+    (
+        r#"var q=7;let k='con'+'structor';let base=(async()=>{}),F=base[k];let a=F('return this.q');base[k]=()=>0;gc();print(a instanceof F);a().then(v=>print(v));drainMicrotasks()"#,
+        "true\n7",
+    ),
+    (
+        r#"let r=createGlobalObject(),D=r.eval("Function"),obj={Function:D};r.eval('var x=3');let x=2;with(obj){print(Function('return x')(),eval("Function('return x')()"))}
+let saved=Function;eval('function Function(x){return x+1}');print(Function(3),saved('return x')())"#,
+        "3 3\n4 2",
+    ),
+    (
+        r#"let A=(async()=>{}).constructor,p=A.prototype;Object.defineProperty(p,"constructor",{value:function(x){return x},configurable:true});print((async()=>{}).constructor(8));let f=A("return 2");print(f instanceof A)"#,
+        "8\ntrue",
+    ),
+    (
+        r#"var x=1;let k='con'+'structor';function f(){}print(f[k].call(null,'return this.x')());print(Reflect.construct(f[k],['return this.x'])())"#,
+        "1\n1",
+    ),
+    (
+        r#"let anonymous=3;let f=Function("return anonymous");gc();print(f.name,f(),Function("anonymous","return anonymous")(9))"#,
+        "anonymous 3 9",
+    ),
+    (
+        r#"var x=3;let F=Reflect.get(()=>1,'constructor'); print(F('return this.x')())"#,
+        "3",
+    ),
+    (
+        r#"var x=3;let C=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(()=>{}),'constructor').value;print(C("return this.x")())"#,
+        "3",
+    ),
+    (
+        r#"var x=3;const get=Object.getOwnPropertyDescriptor;let C=get(Object.getPrototypeOf(()=>{}),'constructor').value;print(C("return this.x")())"#,
+        "3",
+    ),
+    (
+        r#"let F;print((F=Function)('return 3')());let a=F;print((F=()=>9)(),a('return F()')())"#,
+        "3\n9 9",
+    ),
 ];
 
 fn run(source: &str) -> String {
@@ -171,6 +224,78 @@ fn compare(source: &str) {
             .unwrap()
             .trim_end_matches('\n'),
         "{source}"
+    );
+}
+
+#[test]
+fn limits_follow_the_execution() {
+    let script = |source: &str| compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    for source in [
+        "Function({toString(){let i=300;while(i-->0){} return ''}})",
+        "let A=(async()=>{}).constructor; A('await 1;let n=300;while(n-->0){}')();drainMicrotasks()",
+        "let G=(function*(){}).constructor,i=G('yield 1;let j=500;while(j-->0){}')();i.next();gc();i.next()",
+        "let A=(async function*(){}).constructor; A('await 1;let i=300;while(i-->0){}')().next();drainMicrotasks()",
+        "let C=createGlobalObject().Function;C('return 1'+' '.repeat(1000))",
+        "for(let i=0;i<6;i++)Function('return 1'+' '.repeat(200))()",
+    ] {
+        let compiled = script(source);
+        assert!(
+            matches!(compiled.execute_value(800), Err(Error::BudgetExceeded(_))),
+            "{source}"
+        );
+        compiled
+            .execute_value(80_000)
+            .unwrap_or_else(|e| panic!("{source}: {e:?}"));
+    }
+    let recursion = script("try{Function('return arguments.callee()')()}catch(e){e.name}");
+    assert_eq!(
+        recursion.execute_value(500_000).unwrap().to_string(),
+        "RangeError"
+    );
+    let unsupported = script("try{Function('try{}catch({a}){}')}catch(e){0}");
+    assert!(matches!(
+        unsupported.execute_value(10_000),
+        Err(Error::Unsupported {
+            opcode: "eval syntax",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn source_units_and_wrapper_limit() {
+    for (constructor, prefix) in [
+        ("Function", "function"),
+        ("(async()=>{}).constructor", "async function"),
+        ("(function*(){}).constructor", "function*"),
+        ("(async function*(){}).constructor", "async function*"),
+    ] {
+        let wrapper = format!("{prefix} anonymous(\n) {{\n\n}}");
+        let max = 16 * 1024 - wrapper.encode_utf16().count();
+        let source = format!("let F={constructor};F(' '.repeat({max})).toString().length");
+        let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+        assert_eq!(code.execute_value(100_000).unwrap().to_number(), 16384.);
+        let source =
+            format!("let F={constructor}; F({{toString(){{return ' '.repeat({max}+1)}}}})");
+        let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+        assert!(matches!(
+            code.execute_value(100_000),
+            Err(Error::Unsupported {
+                opcode: "eval source limit",
+                ..
+            })
+        ));
+    }
+    let mut source: Vec<_> = "Function('/*".encode_utf16().collect();
+    source.extend([0xd800, 0, 0xdfff]);
+    source.extend("*/').toString()".encode_utf16());
+    let result = compile(&source).unwrap().execute_value(20_000).unwrap();
+    assert!(
+        result
+            .try_string_units(100)
+            .unwrap()
+            .windows(3)
+            .any(|w| w == [0xd800, 0, 0xdfff])
     );
 }
 

@@ -214,66 +214,8 @@ pub(super) fn references(p: &Program) -> References {
         templates: super::templates::sites(p),
         functions: needed,
         direct_eval,
-        dynamic: global_receiver
-            || p.statements
-                .iter()
-                .any(|s| matches!(s.kind, StmtKind::With { .. }))
-            || p.expressions
-                .iter()
-                .any(|expr| dynamic_reference(p, &expr.kind)),
+        dynamic: global_receiver || dynamic_names::observes_bindings(p),
         block_arguments,
-    }
-}
-
-// Function, GeneratorFunction and their async counterparts are also
-// reachable through the prototype chain, including computed keys. Plan
-// for the global lexical scope without treating these as direct eval.
-pub(super) fn may_use_dynamic_constructor(p: &Program) -> bool {
-    p.functions.iter().any(|f| f.is_generator || f.is_async)
-        || p.expressions.iter().any(|expr| match &expr.kind {
-            ExprKind::Member {
-                property: parser::Property::Named(key),
-                ..
-            } => key == "constructor",
-            ExprKind::Member {
-                property: parser::Property::Computed(key),
-                ..
-            } => match &p.expr(*key).kind {
-                ExprKind::String(units) => units.iter().copied().eq("constructor".encode_utf16()),
-                ExprKind::Number(_) => false,
-                _ => !p.functions.is_empty(),
-            },
-            _ => false,
-        })
-}
-
-fn dynamic_reference(p: &Program, expr: &ExprKind) -> bool {
-    match expr {
-        ExprKind::Identifier(name) => {
-            matches!(name.as_str(), "eval" | "Function" | "createGlobalObject")
-        }
-        // Reading a constructor can expose Function through an alias
-        // even when the script never names Function or eval.
-        ExprKind::Member {
-            property: parser::Property::Named(name),
-            ..
-        } => matches!(
-            name.as_str(),
-            "eval" | "Function" | "createGlobalObject" | "constructor"
-        ),
-        ExprKind::Member {
-            object,
-            property: parser::Property::Computed(key),
-            ..
-        } => match &p.expr(*key).kind {
-            ExprKind::String(name) => ["eval", "Function", "createGlobalObject", "constructor"]
-                .iter()
-                .any(|key| name.iter().copied().eq(key.encode_utf16())),
-            _ => {
-                matches!(&p.expr(*object).kind, ExprKind::Identifier(name) if name == "globalThis")
-            }
-        },
-        _ => false,
     }
 }
 

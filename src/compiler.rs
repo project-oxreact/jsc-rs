@@ -115,6 +115,7 @@ mod conversion;
 mod date;
 mod destructuring;
 mod direct;
+mod dynamic_names;
 mod enumeration;
 mod errors;
 mod eval;
@@ -793,7 +794,7 @@ impl<'a> Compiler<'a> {
         self.mutable_functions(p, body, &mut aliases)?;
         self.compile_declarations(p, body, &aliases, depth)?;
         if self.base == 0
-            && (self.functions.dynamic_globals || arguments::may_use_dynamic_constructor(p))
+            && (self.functions.dynamic_globals || dynamic_names::may_use_dynamic_constructor(p))
         {
             // Capture script lexical addresses before any initializer can
             // run. Global code may be invoked on either side of the TDZ.

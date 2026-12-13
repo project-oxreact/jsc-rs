@@ -137,6 +137,7 @@ impl Input<'_> {
             opcode: "eval source limit",
         };
         let mut text = Vec::new();
+        let mut charged_units = 0;
         let mut append = |value: &RuntimeValue, text: &mut Vec<u16>| -> Result<(), Error> {
             let string = match value {
                 RuntimeValue::Symbol(_) => {
@@ -154,13 +155,14 @@ impl Input<'_> {
                 _ => value.to_js_string(),
             };
             let len = string.string_len().ok_or(Error::Heap)?;
-            if len > MAX_SOURCE.saturating_sub(text.len()) {
+            if text.len() > MAX_SOURCE || len > MAX_SOURCE - text.len() {
                 return Err(limit.clone());
             }
             // Charge before flattening ropes or entering the parser.
             *budget = budget
                 .checked_sub(len)
                 .ok_or(Error::BudgetExceeded(offset))?;
+            charged_units += len;
             text.extend_from_slice(&string.try_string_units(MAX_SOURCE)?);
             Ok(())
         };
@@ -195,8 +197,11 @@ impl Input<'_> {
                 if text.len() > MAX_SOURCE {
                     return Err(limit);
                 }
+                // The fragments were charged before flattening. Account
+                // for separators and the entire generated wrapper exactly
+                // once, including on a bytecode cache hit.
                 *budget = budget
-                    .checked_sub(end)
+                    .checked_sub(text.len() - charged_units)
                     .ok_or(Error::BudgetExceeded(offset))?;
                 DynamicGoal::Function(end)
             }
