@@ -171,3 +171,60 @@ fn native_protocol() {
         compare(s)
     }
 }
+
+const EDGES: &[&str] = &[
+    r#"let m=RegExp.prototype[Symbol.replace];for(let r of [/a/g,/a/y,/a/]){Object.defineProperty(r,'lastIndex',{writable:false});try{print(m.call(r,'a','X'))}catch(e){print(e.name)}} "#,
+    r#"let m=RegExp.prototype[Symbol.replace];let log=[];let r={flags:'gv',get lastIndex(){log.push('read');return {valueOf(){log.push('value');return 0}}},set lastIndex(i){log.push('write'+i)},exec(s){log.push('exec');if(log.length>4)return null;return {0:'',index:0,length:1}}};print(m.call(r,'😀','-'),log.join(',')) "#,
+    r#"let m=RegExp.prototype[Symbol.replace],n=0;let r={flags:'g',exec(){if(n++===2)return null;return {get 0(){gc();return 'X'},index:n==1?5:-1,length:1,groups:null}}};print(m.call(r,'abc',function(x,p,s,g){print(x,p,g);return p})) "#,
+    r#"let m=RegExp.prototype[Symbol.replace];for(let r of [/a/y,/a/,/a/g]){r.exec=0;r.lastIndex={valueOf(){print("idx");return 1}};print(m.call(r,'ba','x'),typeof r.lastIndex)} "#,
+    r#"let r=/./g;function f(x){print(x,RegExp.lastMatch,r.lastIndex);r.lastIndex++;return x}print('ab'.replace(r,f),r.lastIndex);print(r[Symbol.replace]('ab',f),r.lastIndex) "#,
+    r#"let r=/x/g;let log=[];Object.defineProperty(r,'flags',{get(){log.push('flags');return 'g'}});let s={toString(){log.push('str');return 'x'}};let p={toString(){log.push('repl');return 'Z'}};print(String.prototype.replaceAll.call(s,r,p),log.join(','));r[Symbol.replace]=null;print('/x/g'.replace(r,'!')) "#,
+    r#"let m=RegExp.prototype[Symbol.replace];for(let k of ['length','0','index','1','groups']){let log=[];let r={exec(){return new Proxy({length:2,0:'x',index:0,1:1},{get(o,p){log.push(p);if(p===k)throw k;return o[p]}})}};try{m.call(r,'x','!')}catch(e){print(e,log.join(','))}} "#,
+    r#"let m=RegExp.prototype[Symbol.replace];let g={get x(){return {toString(){throw 4}}}};try{m.call({exec(){return {0:'x',groups:g}}},'x','$<x>')}catch(e){print(e)}try{m.call({exec(){return {0:'x',groups:null}}},'x','-')}catch(e){print(e.name)} "#,
+    r#"let m=RegExp.prototype[Symbol.replace];let r=/a/g;r.exec=RegExp.prototype.exec;print('aba'.replace(r,(a,p)=>{gc();return 'abc'.replace(/./g,()=>p)}));print(m.call({exec(){return {0:'xxx',index:2}}},'ab',"[$&][$']")); "#,
+    r#"let g=createGlobalObject();let f=g.RegExp.prototype[Symbol.replace];let a=f.call(/(?<x>.)/,'z',function(m,c,i,s,groups){print(Object.getPrototypeOf(groups)===null);return groups.x});print(a);try{g.String.prototype.replace.call('x',/x/,()=>{throw new RangeError})}catch(e){print(e instanceof RangeError,e instanceof g.RangeError)} "#,
+    r#"let r=/a/g;let z=0;r.exec=function(s){if(++z>1)return null;this.exec=()=>{throw 42};return {0:'x',index:0,length:1}};try{'aa'.replaceAll(r,()=>{throw 5})}catch(e){print(e)} "#,
+    r#"let a=/[a-c😀]/gv;print(a.flags,a.unicodeSets,a.unicode,'aba😀'.replaceAll(a,(x,p)=>p)) "#,
+];
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_edges() {
+    for &s in EDGES {
+        compare(s)
+    }
+}
+
+#[test]
+fn pending_result_accessors_survive_collection() {
+    let source = r#"let i=0;
+        const rx={flags:'g',exec(){
+            gc();
+            if(i===3)return null;
+            const pos=i++;
+            return {0:'X',index:pos,get length(){gc();return 2},get 1(){return pos+1}};
+        }};
+        print(RegExp.prototype[Symbol.replace].call(rx,'abc',(m,c)=>{gc();return c}))"#;
+    assert_eq!(run(source), "123");
+}
+
+#[test]
+fn regexp_budget_and_capture_bounds() {
+    for source in [
+        "RegExp.prototype[Symbol.replace].call({flags:'g',exec(){return {0:'x'}}},'x','-')",
+        "'x'.repeat(100).replace(/./g,()=>1)",
+        "/./g[Symbol.replace]('x'.repeat(100),'_')",
+    ] {
+        let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+        assert!(
+            matches!(code.execute_value(800), Err(Error::BudgetExceeded(_))),
+            "{source}"
+        );
+    }
+    assert_eq!(
+        run(
+            "try{RegExp.prototype[Symbol.replace].call({exec(){return {0:'',length:Infinity}}},'x','')}catch(e){print(e.name,e.message)}"
+        ),
+        "RangeError Out of memory"
+    );
+}

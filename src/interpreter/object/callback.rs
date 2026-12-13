@@ -241,6 +241,12 @@ impl<'a> ClosureTrace<'a> {
     pub(in crate::interpreter) fn register(&mut self, value: &R) {
         if let R::Object(obj) | R::Symbol(obj) = value {
             self.mark(obj.identity());
+            // Replacement tokens live only in builtin registers. Their
+            // pending exec results may be the sole paths to lexical frames
+            // captured by getters, proxies or methods on those results.
+            if let Some(job) = &obj.0.replacement {
+                job.borrow().trace_results(|id| self.mark(id));
+            }
         }
     }
 

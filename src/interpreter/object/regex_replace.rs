@@ -155,6 +155,18 @@ pub(super) struct Job {
     all: bool,
 }
 
+impl Job {
+    pub(super) fn trace_results(&self, mut mark: impl FnMut(Value)) {
+        if let Some(state) = &self.regex {
+            for result in &state.pending {
+                if let Found::Custom(R::Object(object)) = result {
+                    mark(object.identity());
+                }
+            }
+        }
+    }
+}
+
 fn units(value: &R) -> Result<Arc<[u16]>, Error> {
     match value {
         R::String(text) if text.len() <= REPLACE_LIMIT => Ok(text.clone()),
