@@ -34,9 +34,9 @@
 
 use super::platform::CTX_TYPED_PTR_OFFSET;
 use super::typed_window::{
-    COUNTER_LOADS, COUNTER_MEMBERS, COUNTER_STORES, D_BYTE_LENGTH, D_BYTE_OFFSET, D_CELL, D_DATA,
-    D_DIRTY, D_KIND, D_LENGTH, D_MEMBERS, DESCRIPTOR_COUNT, DESCRIPTOR_STRIDE, FIRST_DESCRIPTOR,
-    TypedPlan, member_bit,
+    COUNTER_LOADS, COUNTER_MEMBERS, COUNTER_STORES, D_BYTE_LENGTH, D_BYTE_OFFSET, D_CELL, D_COUNT,
+    D_DATA, D_DIRTY_HI, D_DIRTY_LO, D_FIRST, D_HINT, D_KIND, D_LENGTH, D_MEMBERS, DESCRIPTOR_COUNT,
+    DESCRIPTOR_STRIDE, FIRST_DESCRIPTOR, TypedPlan, member_bit,
 };
 use super::x86_64::{BranchSite, Gpr, X86_64Encoder, Xmm};
 use super::{CompileError, RefusalReason, VirtualRegister};
@@ -46,7 +46,7 @@ use crate::interpreter::typed_access::ViewMember;
 type Result<T> = std::result::Result<T, CompileError>;
 
 /// Element kinds in the order generated code tests them, with the descriptor code of each.
-const LOAD_ORDER: [Kind; 9] = [
+const LOAD_ORDER: [Kind; 10] = [
     Kind::Float64,
     Kind::Int32,
     Kind::Uint8,
@@ -56,6 +56,7 @@ const LOAD_ORDER: [Kind; 9] = [
     Kind::Uint16,
     Kind::Int8,
     Kind::Uint32,
+    Kind::Float16,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,6 +70,7 @@ enum Kind {
     Int8 = 7,
     Uint32 = 8,
     Float32 = 9,
+    Float16 = 10,
 }
 
 impl Kind {
@@ -76,7 +78,7 @@ impl Kind {
     const fn shift(self) -> u8 {
         match self {
             Self::Int8 | Self::Uint8 | Self::Uint8Clamped => 0,
-            Self::Int16 | Self::Uint16 => 1,
+            Self::Int16 | Self::Uint16 | Self::Float16 => 1,
             Self::Int32 | Self::Uint32 | Self::Float32 => 2,
             Self::Float64 => 3,
         }
@@ -144,6 +146,97 @@ fn guard_cell(
     guards.push(enc.jmp_rel32());
     let here = enc.len();
     link(enc, found, here)
+}
+
+/// Decodes the half precision float in the low 16 bits of `rax` to the boxed Number in `rax`.
+///
+/// The sign is moved to bit 63. A zero stays a zero; a subnormal is its significand times 2^-24,
+/// exact in a double; a normal number or an infinity or NaN has its exponent and significand
+/// moved into place (`h << 42`) and the exponent re-biased by 1008, or by 2016 for 31, which is
+/// the all-ones exponent of a double. Boxing purifies a NaN as it does for every Number.
+fn emit_half_to_double(enc: &mut X86_64Encoder) -> Result<()> {
+    enc.movl_rr(Gpr::Rax, Gpr::Rcx);
+    enc.andl_ir(0x8000, Gpr::Rcx);
+    // shl rcx, 48
+    enc.append_raw_verified_fast_path(&[0x48, 0xC1, 0xE1, 48]);
+    enc.andl_ir(0x7FFF, Gpr::Rax);
+    enc.testl_rr(Gpr::Rax, Gpr::Rax);
+    let zero = enc.je_rel32();
+    enc.movl_rr(Gpr::Rax, Gpr::Rdx);
+    enc.shrl_i8r(10, Gpr::Rdx);
+    enc.testl_rr(Gpr::Rdx, Gpr::Rdx);
+    let subnormal = enc.je_rel32();
+    enc.cmpl_ir(31, Gpr::Rdx);
+    let special = enc.je_rel32();
+    // shl rax, 42
+    enc.append_raw_verified_fast_path(&[0x48, 0xC1, 0xE0, 42]);
+    enc.movq_i64r(1008u64 << 52, Gpr::Rdx);
+    enc.addq_rr(Gpr::Rdx, Gpr::Rax);
+    let normal_done = enc.jmp_rel32();
+
+    let special_at = enc.len();
+    link(enc, special, special_at)?;
+    enc.append_raw_verified_fast_path(&[0x48, 0xC1, 0xE0, 42]);
+    enc.movq_i64r(2016u64 << 52, Gpr::Rdx);
+    enc.addq_rr(Gpr::Rdx, Gpr::Rax);
+    let special_done = enc.jmp_rel32();
+
+    let subnormal_at = enc.len();
+    link(enc, subnormal, subnormal_at)?;
+    enc.cvtsi2sd_rr(Gpr::Rax, Xmm::Xmm0);
+    enc.movq_i64r(0x3E70_0000_0000_0000, Gpr::Rdx);
+    enc.movq_gpr_xmm(Gpr::Rdx, Xmm::Xmm1);
+    enc.mulsd_rr(Xmm::Xmm1, Xmm::Xmm0);
+    enc.movq_xmm_gpr(Xmm::Xmm0, Gpr::Rax);
+    let subnormal_done = enc.jmp_rel32();
+
+    let zero_at = enc.len();
+    link(enc, zero, zero_at)?;
+    // rax is already zero
+    let joined = enc.len();
+    for site in [normal_done, special_done, subnormal_done] {
+        link(enc, site, joined)?;
+    }
+    enc.orq_rr(Gpr::Rcx, Gpr::Rax);
+    enc.movq_gpr_xmm(Gpr::Rax, Xmm::Xmm0);
+    enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, Gpr::Rax, Gpr::Rcx, Gpr::R14)
+        .map_err(link_err)
+}
+
+/// Takes the key in `rdx` (an Int32, already known) to its index in the window, or leaves when
+/// it is not inside the window: the window is a copy of part of the view, so an index outside it
+/// is the host's. The absolute index is recorded first, as the descriptor's hint, which is how
+/// the next entry learns where the loop is working and how far it reaches. Leaves the
+/// window-relative index in `rdx`.
+fn guard_window(enc: &mut X86_64Encoder, guards: &mut Vec<BranchSite>) {
+    enc.movl_rr(Gpr::Rdx, Gpr::Rdx);
+    enc.movq_rm(Gpr::Rdx, D_HINT, Gpr::R8);
+    enc.movq_mr(D_FIRST, Gpr::R8, Gpr::Rax);
+    enc.subq_rr(Gpr::Rax, Gpr::Rdx);
+    enc.movq_mr(D_COUNT, Gpr::R8, Gpr::Rax);
+    enc.cmpq_rr(Gpr::Rax, Gpr::Rdx);
+    guards.push(enc.jae_rel32());
+}
+
+/// Widens the range of window-relative indices stored to, `[lo, hi)`, to take in the index in
+/// `rdx`, which is kept. Done before the value is checked, so a store that then leaves has
+/// claimed an index it did not write: the host writes back bytes the image still holds as the
+/// buffer has them, which changes nothing.
+fn note_store(enc: &mut X86_64Encoder) -> Result<()> {
+    enc.movq_mr(D_DIRTY_LO, Gpr::R8, Gpr::Rax);
+    enc.cmpq_rr(Gpr::Rax, Gpr::Rdx);
+    let lower = enc.jae_rel32();
+    enc.movq_rm(Gpr::Rdx, D_DIRTY_LO, Gpr::R8);
+    let after_lo = enc.len();
+    link(enc, lower, after_lo)?;
+    enc.movq_rr(Gpr::Rdx, Gpr::Rax);
+    enc.addq_ir(1, Gpr::Rax);
+    enc.movq_mr(D_DIRTY_HI, Gpr::R8, Gpr::Rcx);
+    enc.cmpq_rr(Gpr::Rcx, Gpr::Rax);
+    let higher = enc.jbe_rel32();
+    enc.movq_rm(Gpr::Rax, D_DIRTY_HI, Gpr::R8);
+    let after_hi = enc.len();
+    link(enc, higher, after_hi)
 }
 
 /// Counts the access, charges its instruction and writes `rax` to `dst`.
@@ -219,10 +312,7 @@ pub(super) fn emit_load(
     load_vreg(enc, key, Gpr::Rdx)?;
     guard_cell(enc, base, &mut guards)?;
     guards.push(enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14));
-    enc.movl_rr(Gpr::Rdx, Gpr::Rdx);
-    enc.movq_mr(D_LENGTH, Gpr::R8, Gpr::Rax);
-    enc.cmpq_rr(Gpr::Rax, Gpr::Rdx);
-    guards.push(enc.jae_rel32());
+    guard_window(enc, &mut guards);
     enc.movq_mr(D_DATA, Gpr::R8, Gpr::Rsi);
     enc.movq_mr(D_KIND, Gpr::R8, Gpr::Rcx);
 
@@ -238,7 +328,7 @@ pub(super) fn emit_load(
                 enc.append_raw_verified_fast_path(&[0x0F, 0xB6, 0x06]);
             }
             Kind::Int16 => enc.append_raw_verified_fast_path(&[0x0F, 0xBF, 0x06]),
-            Kind::Uint16 => enc.append_raw_verified_fast_path(&[0x0F, 0xB7, 0x06]),
+            Kind::Uint16 | Kind::Float16 => enc.append_raw_verified_fast_path(&[0x0F, 0xB7, 0x06]),
             Kind::Int32 | Kind::Uint32 => enc.append_raw_verified_fast_path(&[0x8B, 0x06]),
             Kind::Float32 => {
                 enc.append_raw_verified_fast_path(&[0xF3, 0x0F, 0x10, 0x06]);
@@ -251,11 +341,20 @@ pub(super) fn emit_load(
                 enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, Gpr::Rax, Gpr::Rcx, Gpr::R14)
                     .map_err(link_err)?;
             }
+            Kind::Float16 => emit_half_to_double(enc)?,
             Kind::Uint32 => {
-                // A value that does not fit an Int32 is a double, which the host boxes.
+                // Below 2^31 the element is an Int32. Above it, a double, which is the 64-bit
+                // conversion of the zero-extended element, boxed the way the host boxes it.
                 enc.testl_rr(Gpr::Rax, Gpr::Rax);
-                guards.push(enc.js_rel32());
+                let wide = enc.js_rel32();
                 enc.orq_rr(Gpr::R14, Gpr::Rax);
+                done.push(enc.jmp_rel32());
+                let wide_at = enc.len();
+                link(enc, wide, wide_at)?;
+                // cvtsi2sd xmm0, rax
+                enc.append_raw_verified_fast_path(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]);
+                enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, Gpr::Rax, Gpr::Rcx, Gpr::R14)
+                    .map_err(link_err)?;
             }
             _ => enc.orq_rr(Gpr::R14, Gpr::Rax),
         }
@@ -291,15 +390,15 @@ pub(super) fn emit_store(
     load_vreg(enc, value, Gpr::R9)?;
     guard_cell(enc, base, &mut guards)?;
     guards.push(enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14));
-    enc.movl_rr(Gpr::Rdx, Gpr::Rdx);
-    enc.movq_mr(D_LENGTH, Gpr::R8, Gpr::Rax);
-    enc.cmpq_rr(Gpr::Rax, Gpr::Rdx);
-    guards.push(enc.jae_rel32());
+    guard_window(enc, &mut guards);
+    note_store(enc)?;
     enc.movq_mr(D_DATA, Gpr::R8, Gpr::Rsi);
     enc.movq_mr(D_KIND, Gpr::R8, Gpr::Rcx);
 
     let mut done = Vec::new();
-    for kind in LOAD_ORDER {
+    // A Float16 store rounds by rules the host owns, so its descriptor kind is not one of these
+    // and the store leaves.
+    for kind in LOAD_ORDER.into_iter().filter(|kind| *kind != Kind::Float16) {
         enc.cmpq_ir(kind as i32, Gpr::Rcx);
         let next = enc.jne_rel32();
         match kind {
@@ -319,6 +418,7 @@ pub(super) fn emit_store(
                     enc.append_raw_verified_fast_path(&[0xF2, 0x0F, 0x11, 0x06]);
                 }
             }
+            Kind::Float16 => unreachable!("filtered out above"),
             _ => {
                 // An integer element takes an Int32 and keeps the bits its width holds, which
                 // is `ToInt8`, `ToUint16` and the others for an Int32; Uint8Clamped clamps.
@@ -356,7 +456,6 @@ pub(super) fn emit_store(
     for site in done {
         link(enc, site, end)?;
     }
-    enc.movq_i32m(1, D_DIRTY, Gpr::R8);
     finish(enc, COUNTER_STORES, None)?;
     Ok(guards)
 }

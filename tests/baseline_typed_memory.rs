@@ -619,7 +619,14 @@ fn the_tier_prints_what_the_native_shell_prints() {
         let run = baseline(&source, 50_000_000).expect("baseline runs");
         assert_eq!(run.printed, native_lines, "{name}");
     }
-    for (name, source) in hostile_programs() {
+    // Keep the native comparison short. The counter tests below use
+    // longer runs of these loops to exercise repeated window moves.
+    let slices = SRC_HOT_SLICES_OF_LARGE_VIEWS.replace(", 1500)", ", 320)");
+    let edges = SRC_WINDOW_EDGES_AND_MISSES.replace(", 1600)", ", 150)");
+    for (name, source) in hostile_programs()
+        .into_iter()
+        .chain(range_programs(&slices, &edges))
+    {
         let output = Command::new(&native)
             .args(["-e", source])
             .env("LD_LIBRARY_PATH", &release)
@@ -903,12 +910,13 @@ const SRC_ARRAYS_BEYOND_THE_WINDOW_LIMITS_ARE_ANSWERED_BY_THE_HOST_NOT_COPIED: &
     ";
 
 #[test]
-fn arrays_beyond_the_window_limits_are_answered_by_the_host_not_copied() {
+fn arrays_beyond_the_window_limits_are_windowed_in_part_and_never_copied_whole() {
     let source = SRC_ARRAYS_BEYOND_THE_WINDOW_LIMITS_ARE_ANSWERED_BY_THE_HOST_NOT_COPIED;
     let run = both(source);
-    // The big array and the views past the descriptor limit stay with the host.
+    // The 40,000 byte array is imaged a window at a time, never whole.
+    assert!(native(&run.stats) > 0, "{:?}", run.stats);
     assert!(
-        run.stats.typed_load_hits + run.stats.typed_store_hits > 0,
+        run.stats.typed_native.bytes_copied < 40_000,
         "{:?}",
         run.stats
     );
@@ -1008,4 +1016,195 @@ fn ordinary_arrays_are_left_alone_and_do_not_pay_for_a_look_at_every_entry() {
     assert_eq!(run.stats.typed_native.fills, 0, "{:?}", run.stats);
     assert_eq!(native(&run.stats), 0, "{:?}", run.stats);
     assert!(run.stats.typed_native.skips > 0, "{:?}", run.stats);
+}
+
+// ---- sub-range images ---------------------------------------------------------------------------
+
+const SRC_HOT_SLICES_OF_LARGE_VIEWS: &str = "
+    function slice(a, from, n) {
+        let s = 0;
+        for (let i = 0; i < n; i++) { a[from + (i & 63)] = i; s += a[from + ((i * 5) & 63)]; }
+        return s;
+    }
+    const big = new Float64Array(16384), ints = new Int16Array(65536);
+    const out = [];
+    for (const from of [0, 8000, 16320, 4096]) out.push(slice(big, from, 1500));
+    out.push(slice(ints, 65472, 1500), slice(ints, 30000, 1500));
+    out.push(big[0], big[63], big[8000], big[16383], big[4096 + 63], ints[65535], ints[30063], ints[100]);
+    print(out.join('|'));
+";
+
+#[test]
+fn hot_slices_of_large_views_are_imaged_a_window_at_a_time_and_written_back_as_stored() {
+    let run = both(SRC_HOT_SLICES_OF_LARGE_VIEWS);
+    let stats = &run.stats.typed_native;
+    assert!(native(&run.stats) >= 4000, "{:?}", run.stats);
+    // Views of 131,072 bytes each: a fill copies windows, never a view, and what is written back
+    // is the few hundred bytes the loops stored, not the windows.
+    assert!(stats.bytes_copied <= stats.fills * 16_384, "{stats:?}");
+    assert!(stats.bytes_written < 4_096, "{stats:?}");
+    assert_eq!(stats.write_failures, 0);
+}
+
+const SRC_MIXED_VIEWS_OVER_ONE_RANGE: &str = "
+    function mix(f, w, u, n) {
+        let s = 0;
+        for (let i = 0; i < n; i++) {
+            f[(i & 7) + 2000] = i * 0.25;
+            w[2 * ((i * 3) & 7) + 4000 + 3] = i;       // straddles two doubles
+            u[16000 + (i & 31) * 2 + 1] = i * 3;       // bytes inside the same doubles
+            s += f[((i + 1) & 7) + 2000] + w[(i & 15) + 4000] + u[16000 + (i & 63)];
+        }
+        return s;
+    }
+    const buffer = new ArrayBuffer(65536 * 2);
+    const out = [mix(new Float64Array(buffer), new Uint16Array(buffer, 4), new Uint8Array(buffer), 1800)];
+    const bytes = new Uint8Array(buffer);
+    let h = 0;
+    for (let i = 15990; i < 16100; i++) h = (h * 31 + bytes[i]) | 0;
+    for (let i = 16000; i < 16100; i++) h = (h * 17 + bytes[i - 7]) | 0;
+    out.push(h, bytes[16000], bytes[16001], bytes[16063], bytes[15999], bytes[16064]);
+    print(out.join('|'));
+";
+
+#[test]
+fn views_of_mixed_types_that_overlap_in_part_stay_byte_exact_over_a_shared_image() {
+    let run = both(SRC_MIXED_VIEWS_OVER_ONE_RANGE);
+    assert!(native(&run.stats) >= 5000, "{:?}", run.stats);
+    assert_eq!(run.stats.typed_native.write_failures, 0);
+}
+
+const SRC_WINDOW_EDGES_AND_MISSES: &str = "
+    function sweep(a, step, n) {
+        let s = 0, k = 0;
+        for (let i = 0; i < n; i++) {
+            a[k] = i + 1;
+            s += a[k] + a[(k + 1) % a.length];
+            k = (k + step) % a.length;
+        }
+        return s;
+    }
+    const a = new Int32Array(8192), b = new Uint8Array(70000), c = new Float32Array(9000);
+    const out = [];
+    for (const step of [1, 63, 64, 65, 1021, 4097]) out.push(sweep(a, step, 1600), sweep(c, step, 1600));
+    out.push(sweep(b, 997, 1600), a[0], a[63], a[64], a[8191], b[1], b[997], c[1], c[4097]);
+    print(out.join('|'));
+";
+
+#[test]
+fn accesses_that_miss_the_window_leave_for_the_host_and_move_the_next_window() {
+    let run = both(SRC_WINDOW_EDGES_AND_MISSES);
+    let stats = &run.stats.typed_native;
+    assert!(native(&run.stats) > 1000, "{:?}", run.stats);
+    assert!(stats.window_moves > 0, "{stats:?}");
+    // The misses were answered by the host from the live buffer.
+    assert!(
+        run.stats.typed_load_hits + run.stats.typed_store_hits > 0,
+        "{:?}",
+        run.stats
+    );
+}
+
+const SRC_RANGES_UNDER_CALLBACKS: &str = "
+    const log = [];
+    const view = new Float64Array(32768);
+    const probe = new Proxy({}, { get(t, k) { log.push(view[100] + ':' + view[12000] + ':' + view[32767]); return 0; } });
+    function touch(a, n, cut) {
+        for (let i = 0; i < n; i++) {
+            a[100] = i; a[12000] = i * 2; a[32767] = i * 3;
+            if (i === cut) probe.anything;
+            if (i === cut + 1) a.buffer.transfer();
+        }
+        return a[100];
+    }
+    const out = [touch(view, 1000, 700), touch(new Float64Array(32768), 1000, 5), touch(new Float64Array(32768), 1000, 3000)];
+    print(log.join('|'), out.join());
+";
+
+#[test]
+fn stores_in_a_window_are_seen_by_traps_and_callbacks_and_a_detach_is_never_missed() {
+    let run = both(SRC_RANGES_UNDER_CALLBACKS);
+    assert!(native(&run.stats) > 0, "{:?}", run.stats);
+}
+
+fn range_programs<'a>(slices: &'a str, edges: &'a str) -> Vec<(&'static str, &'a str)> {
+    vec![
+        ("float16_sign_exponent_boundaries", SRC_FLOAT16_BOUNDARIES),
+        (
+            "uint32_across_two_to_the_31",
+            SRC_UINT32_ACROSS_THE_INT32_LIMIT,
+        ),
+        ("float16_stores_then_loads", SRC_FLOAT16_STORES_THEN_LOADS),
+        ("hot_slices", slices),
+        ("mixed_overlap", SRC_MIXED_VIEWS_OVER_ONE_RANGE),
+        ("window_edges", edges),
+        ("callbacks", SRC_RANGES_UNDER_CALLBACKS),
+    ]
+}
+
+// ---- scalar conversions ---------------------------------------------------------------------------
+
+const SRC_FLOAT16_BOUNDARIES: &str = "
+    function decode(h, out, n) { for (let i = 0; i < n; i++) out[i] = h[i]; return 0; }
+    function fold(u, n) { let x = 0; for (let i = 0; i < n; i++) x = (x * 31 + u[i]) | 0; return x; }
+    const bits = new Uint16Array(1024);
+    // Both signs and all 32 exponents, including zero and the special values.
+    const mantissas = [0, 1, 2, 3, 15, 127, 255, 256, 511, 512, 513, 767, 1000, 1021, 1022, 1023];
+    for (let i = 0; i < bits.length; i++) bits[i] = ((i >> 4) << 10) | mantissas[i & 15];
+    const out = new Float64Array(bits.length);
+    const halves = new Float16Array(bits.buffer);
+    decode(halves, out, 512);
+    decode(halves, out, bits.length);
+    // Test NaN positions separately. Storing an arbitrary NaN can preserve
+    // or canonicalize its payload in different tiers of the native engine.
+    let nanPositions = 0;
+    for (let i = 0; i < out.length; i++) {
+        if (out[i] !== out[i]) {
+            nanPositions = (nanPositions * 31 + i) | 0;
+            out[i] = 0;
+        }
+    }
+    const words = new Uint32Array(out.buffer);
+    print(fold(words, words.length), nanPositions, out[0], out[1], out[240], out[495], out[496], out[1008], Object.is(out[512], -0));
+";
+
+#[test]
+fn half_precision_sign_exponent_and_mantissa_boundaries_match_the_interpreter() {
+    let run = both(SRC_FLOAT16_BOUNDARIES);
+    assert!(run.stats.typed_native.loads >= 768, "{:?}", run.stats);
+    assert_eq!(run.stats.typed_native.write_failures, 0);
+}
+
+const SRC_UINT32_ACROSS_THE_INT32_LIMIT: &str = "
+    function widen(u, out, n) { let s = 0; for (let i = 0; i < n; i++) { const v = u[i & 63]; out[i & 63] = v; s += v; } return s; }
+    const u = new Uint32Array(64), out = new Float64Array(64);
+    for (let i = 0; i < 64; i++) u[i] = [0, 1, 0x7ffffffe, 0x7fffffff, 0x80000000, 0x80000001, 0xfffffffe, 0xffffffff][i & 7] + (i >> 3);
+    print(widen(u, out, 2000), out.join());
+    const v = new Uint32Array(8);
+    function fill(a, n) { for (let i = 0; i < n; i++) a[i & 7] = i * 2147483 - 1000000000; return a[3]; }
+    print(fill(v, 2000), v.join());
+";
+
+#[test]
+fn uint32_elements_above_the_int32_limit_load_as_doubles_in_generated_code() {
+    let run = both(SRC_UINT32_ACROSS_THE_INT32_LIMIT);
+    assert!(native(&run.stats) >= 2000, "{:?}", run.stats);
+}
+
+const SRC_FLOAT16_STORES_THEN_LOADS: &str = "
+    function put(h, n) {
+        for (let i = 0; i < n; i++) { h[i & 31] = (i & 1) ? i * 0.37 - 5 : i * 1500 - 20000; }
+        let s = 0;
+        for (let i = 0; i < 32; i++) s += h[i];
+        return s;
+    }
+    const h = new Float16Array(32);
+    print(put(h, 1500), h.join());
+";
+
+#[test]
+fn float16_stores_leave_for_the_host_and_their_loads_are_read_in_generated_code() {
+    let run = both(SRC_FLOAT16_STORES_THEN_LOADS);
+    assert_eq!(run.stats.typed_native.stores, 0, "{:?}", run.stats);
+    assert!(run.stats.typed_store_hits >= 500, "{:?}", run.stats);
 }

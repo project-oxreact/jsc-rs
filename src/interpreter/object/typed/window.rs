@@ -18,7 +18,8 @@
 //! * not shared, not resizable and not detached, so no other thread and no other operation of
 //!   the run can change length, contents or ownership;
 //! * not the view of a WebAssembly memory, whose bytes belong to the instance;
-//! * small, so a copy costs less than the handoffs it replaces.
+//! * imaged only in part, a range at a time, so a large view costs what the part its code
+//!   touches costs, and a range is small, so a copy costs less than the handoffs it replaces.
 //!
 //! The image is the raw bytes, so a NaN payload, a signed zero or any other bit pattern that
 //! generated code does not touch survives the round trip unchanged.
@@ -55,8 +56,8 @@ pub(crate) fn window_view(base: &R) -> Option<WindowView> {
         return None;
     };
     let element = view.element_type();
-    // Float16 and the BigInt elements are not converted in generated code.
-    if element.is_bigint() || element == ElementType::Float16 {
+    // The BigInt elements are not converted in generated code.
+    if element.is_bigint() {
         return None;
     }
     let buffer = view.buffer();
@@ -75,7 +76,7 @@ pub(crate) fn window_view(base: &R) -> Option<WindowView> {
     let end = length
         .checked_mul(element.size())?
         .checked_add(byte_offset)?;
-    if end > buffer.byte_length() || buffer.byte_length() > MAX_IMAGE_BYTES {
+    if end > buffer.byte_length() {
         return None;
     }
     Some(WindowView {
@@ -86,31 +87,29 @@ pub(crate) fn window_view(base: &R) -> Option<WindowView> {
     })
 }
 
-/// A copy of the bytes of one buffer, owned by the host.
+/// A copy of a range of the bytes of one buffer, owned by the host.
 #[derive(Debug)]
 pub(crate) struct BufferImage {
     buffer: ArrayBuffer,
+    /// The offset in the buffer of the first byte of the image.
+    start: usize,
     bytes: Vec<u8>,
 }
 
 impl BufferImage {
-    /// Copies the bytes of `buffer`, or `None` when they cannot be copied whole.
-    pub(crate) fn read(buffer: &ArrayBuffer) -> Option<Self> {
-        let length = buffer.byte_length();
-        if length > MAX_IMAGE_BYTES {
+    /// Copies `length` bytes of `buffer` from `start`, or `None` when the range is not inside
+    /// the buffer or is too large to image.
+    pub(crate) fn read(buffer: &ArrayBuffer, start: usize, length: usize) -> Option<Self> {
+        if length > MAX_IMAGE_BYTES || start.checked_add(length)? > buffer.byte_length() {
             return None;
         }
         let whole = TypedArray::new(buffer, ElementType::Uint8, 0, None).ok()?;
-        let bytes = whole.raw_bytes(0, length)?;
+        let bytes = whole.raw_bytes(start, length)?;
         Some(Self {
             buffer: buffer.clone(),
+            start,
             bytes,
         })
-    }
-
-    /// Whether this is the image of `buffer`.
-    pub(crate) fn is_of(&self, buffer: &ArrayBuffer) -> bool {
-        self.buffer.is_same_buffer(buffer)
     }
 
     /// The image's bytes, which generated code reads and writes through its address.
@@ -123,13 +122,29 @@ impl BufferImage {
         self.bytes.len()
     }
 
-    /// Gives the bytes back to the buffer. A buffer that no longer takes them whole is a bug of
-    /// this module, since nothing may run between the copy and this call, so it is reported.
-    pub(crate) fn write_back(&mut self) -> bool {
+    /// The offset in the buffer of the image's first byte.
+    pub(crate) fn start(&self) -> usize {
+        self.start
+    }
+
+    /// Gives bytes `from..to` of the image back to the buffer, and no others, so that bytes
+    /// the image holds only as a copy are never written. Returns whether the buffer took
+    /// them: nothing may run between the copy and this call, so a `false` is a bug of this
+    /// module, and the caller reports it.
+    pub(crate) fn write_back(&mut self, from: usize, to: usize) -> bool {
+        if from >= to {
+            return true;
+        }
+        let Some(range) = self.bytes.get_mut(from..to) else {
+            return false;
+        };
+        let Some(offset) = self.start.checked_add(from) else {
+            return false;
+        };
         let Ok(whole) = TypedArray::new(&self.buffer, ElementType::Uint8, 0, None) else {
             return false;
         };
-        whole.write_view_bytes(0, &mut self.bytes)
+        whole.write_view_bytes(offset, range)
     }
 }
 
@@ -138,28 +153,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_image_round_trips_every_bit_pattern() {
-        let buffer = ArrayBuffer::new(16);
+    fn an_image_round_trips_every_bit_pattern_and_only_the_bytes_asked_for() {
+        let buffer = ArrayBuffer::new(32);
         let floats = TypedArray::new(&buffer, ElementType::Float64, 0, None).unwrap();
         floats.set_number(0, f64::NAN).unwrap();
         floats.set_number(1, -0.0).unwrap();
-        let payload = TypedArray::new(&buffer, ElementType::Uint8, 0, None).unwrap();
-        payload.set_number(0, 7.0).unwrap();
-        let before = payload.raw_bytes(0, 16).unwrap();
-        let mut image = BufferImage::read(&buffer).unwrap();
-        assert!(image.is_of(&buffer));
-        assert!(!image.is_of(&ArrayBuffer::new(16)));
-        assert!(image.write_back());
-        assert_eq!(payload.raw_bytes(0, 16).unwrap(), before);
-        image.bytes_mut()[15] = 0x80;
-        assert!(image.write_back());
-        assert_eq!(payload.raw_bytes(15, 1).unwrap(), vec![0x80]);
-        assert_eq!(image.len(), 16);
+        let bytes = TypedArray::new(&buffer, ElementType::Uint8, 0, None).unwrap();
+        bytes.set_number(0, 7.0).unwrap();
+        let before = bytes.raw_bytes(0, 32).unwrap();
+        let mut image = BufferImage::read(&buffer, 8, 16).unwrap();
+        assert_eq!((image.start(), image.len()), (8, 16));
+        assert!(image.write_back(0, 16));
+        assert_eq!(bytes.raw_bytes(0, 32).unwrap(), before);
+        // Change the buffer behind the image: a write of bytes 4..8 of the image must leave
+        // every other byte of the buffer as the buffer has it, not as the copy has it.
+        bytes.set_number(8, 1.0).unwrap();
+        bytes.set_number(20, 2.0).unwrap();
+        image.bytes_mut()[5] = 0x80;
+        assert!(image.write_back(4, 8));
+        assert_eq!(bytes.raw_bytes(8, 1).unwrap(), vec![1]);
+        assert_eq!(bytes.raw_bytes(13, 1).unwrap(), vec![0x80]);
+        assert_eq!(bytes.raw_bytes(20, 1).unwrap(), vec![2]);
+        assert!(image.write_back(5, 5));
+        assert!(!image.write_back(0, 17));
     }
 
     #[test]
-    fn a_buffer_above_the_cap_has_no_image() {
-        assert!(BufferImage::read(&ArrayBuffer::new(MAX_IMAGE_BYTES + 1)).is_none());
-        assert!(BufferImage::read(&ArrayBuffer::new(MAX_IMAGE_BYTES)).is_some());
+    fn a_range_outside_the_buffer_or_above_the_cap_has_no_image() {
+        let buffer = ArrayBuffer::new(MAX_IMAGE_BYTES * 2);
+        assert!(BufferImage::read(&buffer, 0, MAX_IMAGE_BYTES + 1).is_none());
+        assert!(BufferImage::read(&buffer, 0, MAX_IMAGE_BYTES).is_some());
+        assert!(BufferImage::read(&buffer, MAX_IMAGE_BYTES, MAX_IMAGE_BYTES).is_some());
+        assert!(BufferImage::read(&buffer, MAX_IMAGE_BYTES + 1, MAX_IMAGE_BYTES).is_none());
+        assert!(BufferImage::read(&buffer, usize::MAX, 2).is_none());
     }
 }
