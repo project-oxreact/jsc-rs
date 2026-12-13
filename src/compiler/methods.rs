@@ -267,7 +267,7 @@ impl Compiler<'_> {
         // A dynamic key can name the virtual string `slice`. Resolve the
         // shadow now, before arguments, so the ordinary call path still sees
         // a concrete replacement or an explicit undefined.
-        let dynamic_slice = if host.is_none()
+        let dynamic_string = if host.is_none()
             && !spread
             && !*optional
             && !grouped
@@ -275,7 +275,7 @@ impl Compiler<'_> {
                 if !matches!(p.expr(*id).kind, ExprKind::String(_) | ExprKind::Number(_)))
         {
             Some(self.emit_call(
-                Callee::Host(Host::DynamicSliceCheck),
+                Callee::Host(Host::DynamicStringMethodCheck),
                 &[receiver, key, function],
                 call,
                 false,
@@ -333,41 +333,14 @@ impl Compiler<'_> {
         }
         let Some((host, found, _)) = dispatch else {
             let public_key = !grouped && !matches!(property, Property::Private(_));
-            if let Some(mode) = dynamic_slice {
-                let native = self.out.new_label();
-                let shadow_undefined = self.out.new_label();
-                let done = self.out.new_label();
-                let result = self.local()?;
-                let one = self.constant(Word::from_i32(1))?;
-                let two = self.constant(Word::from_i32(2))?;
-                let is_native = self.binary(BinaryOp::StrictEq, mode, one, call.0)?;
-                self.out
-                    .branch(opcode("op_jtrue"), &[Register(is_native)], native)?;
-                let is_undefined = self.binary(BinaryOp::StrictEq, mode, two, call.0)?;
-                self.out.branch(
-                    opcode("op_jtrue"),
-                    &[Register(is_undefined)],
-                    shadow_undefined,
-                )?;
-                let value =
-                    self.script_method(function, &inputs, public_key.then_some(key), call)?;
-                self.mov(result, value)?;
-                self.out.branch(opcode("op_jmp"), &[], done)?;
-                self.out.bind(shadow_undefined)?;
-                let value =
-                    self.emit_call(Callee::Host(Host::CheckMethod), &[function], call, false)?;
-                self.mov(result, value)?;
-                self.out.branch(opcode("op_jmp"), &[], done)?;
-                self.out.bind(native)?;
-                let value = self.emit_call(
-                    Callee::Host(Host::StringMethod(StringMethod::Slice)),
+            if let Some(mode) = dynamic_string {
+                return self.dynamic_string_method_call(
+                    mode,
+                    function,
                     &inputs,
+                    public_key.then_some(key),
                     call,
-                    false,
-                )?;
-                self.mov(result, value)?;
-                self.out.bind(done)?;
-                return Ok(result);
+                );
             }
             return self.script_method(function, &inputs, public_key.then_some(key), call);
         };
@@ -1269,6 +1242,85 @@ impl Compiler<'_> {
             call,
             false,
         )?;
+        self.mov(result, value)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    /// A dynamic key can name one of the virtual string methods lowered
+    /// here. The host returns `-1` for an ordinary/script call, `0..=2` for a
+    /// native slice/substring/substr, and `3..=5` for an explicit `undefined`
+    /// shadow of that method. The native branches share the same argument
+    /// list, so receiver and argument evaluation stay in source order.
+    fn dynamic_string_method_call(
+        &mut self,
+        mode: i32,
+        function: i32,
+        inputs: &[i32],
+        key: Option<i32>,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let script = self.out.new_label();
+        let shadow_undefined = self.out.new_label();
+        let native_slice = self.out.new_label();
+        let native_substring = self.out.new_label();
+        let native_substr = self.out.new_label();
+        let done = self.out.new_label();
+        let result = self.local()?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let one = self.constant(Word::from_i32(1))?;
+        let three = self.constant(Word::from_i32(3))?;
+        let not_applicable = self.binary(BinaryOp::Lt, mode, zero, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(not_applicable)], script)?;
+        let undefined = self.binary(BinaryOp::Ge, mode, three, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(undefined)], shadow_undefined)?;
+        let slice = self.binary(BinaryOp::StrictEq, mode, zero, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(slice)], native_slice)?;
+        let substring = self.binary(BinaryOp::StrictEq, mode, one, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(substring)], native_substring)?;
+        self.out.branch(opcode("op_jmp"), &[], native_substr)?;
+
+        self.out.bind(native_slice)?;
+        let value = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::Slice)),
+            inputs,
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(native_substring)?;
+        let value = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::Substring)),
+            inputs,
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(native_substr)?;
+        let value = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::Substr)),
+            inputs,
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(shadow_undefined)?;
+        let value = self.emit_call(Callee::Host(Host::CheckMethod), &[function], call, false)?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(script)?;
+        let value = self.script_method(function, inputs, key, call)?;
         self.mov(result, value)?;
         self.out.bind(done)?;
         Ok(result)

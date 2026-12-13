@@ -139,7 +139,7 @@ pub(super) enum Host {
     CheckVirtualMethod,
     /// Whether a dynamic key reaches the virtual string `slice` on a
     /// string-like receiver without a concrete shadow.
-    DynamicSliceCheck,
+    DynamicStringMethodCheck,
     CheckConstructorMember,
     ClassHeritage,
     CheckFunctionMethod,
@@ -1229,29 +1229,38 @@ impl Builtin {
             }
             return Ok(Word::UNDEFINED.into());
         }
-        if let Host::DynamicSliceCheck = self.host {
+        if let Host::DynamicStringMethodCheck = self.host {
             let key = argument(args, 1);
-            let slice = key.is_string_like()
-                && key
-                    .try_string_units(5)
-                    .is_ok_and(|units| *units == [115, 108, 105, 99, 101]);
+            let method = if key.is_string_like() {
+                key.try_string_units(9).ok().and_then(|units| match *units {
+                    [115, 108, 105, 99, 101] => Some(0),
+                    [115, 117, 98, 115, 116, 114, 105, 110, 103] => Some(1),
+                    [115, 117, 98, 115, 116, 114] => Some(2),
+                    _ => None,
+                })
+            } else {
+                None
+            };
+            let Some(method) = method else {
+                return Ok(Word::from_i32(-1).into());
+            };
             let string = match first {
                 RuntimeValue::String(_) | RuntimeValue::Rope(_) => true,
                 RuntimeValue::Object(object) => object.is_string_wrapper(),
                 _ => false,
             };
-            if !slice || !string {
-                return Ok(Word::from_i32(0).into());
+            if !string {
+                return Ok(Word::from_i32(-1).into());
             }
             if !runtime.has_method(first, key, Some(PrototypeKind::String), site)? {
-                return Ok(Word::from_i32(1).into());
+                return Ok(Word::from_i32(method).into());
             }
             // A concrete shadow is called through the script path. An
             // explicit undefined shadow must still throw, not look virtual.
             let undefined = argument(args, 2)
                 .as_scalar()
                 .is_some_and(Word::is_undefined);
-            return Ok(Word::from_i32(if undefined { 2 } else { 0 }).into());
+            return Ok(Word::from_i32(if undefined { method + 3 } else { -1 }).into());
         }
         if let Host::CheckMethod = self.host {
             if matches!(first, RuntimeValue::Object(o) if o.is_callback()) {
@@ -1390,7 +1399,7 @@ impl Builtin {
                     | Host::NeedsGenericSearch
                     | Host::ArrayPredicateReceiver(_)
                     | Host::PredicateCallbackCheck(_)
-                    | Host::DynamicSliceCheck
+                    | Host::DynamicStringMethodCheck
                     | Host::ToStringValue
                     | Host::ToStringSymbolCheck
                     | Host::IsUndefined
@@ -1715,7 +1724,7 @@ impl Builtin {
             | Host::BorrowedSlice(_)
             | Host::ClassHeritage
             | Host::CheckVirtualMethod
-            | Host::DynamicSliceCheck
+            | Host::DynamicStringMethodCheck
             | Host::CheckConstructorMember
             | Host::Forward(_)
             | Host::CheckFunctionMethod => unreachable!(),
