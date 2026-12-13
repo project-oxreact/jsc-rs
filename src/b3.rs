@@ -143,12 +143,13 @@ pub use value::{
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use x86_64_adapter::{
-    X86AdapterCounters, X86AdapterOptions, X86HeapConfig, X86IntValue, X86LowerError,
+    X86AdapterCounters, X86AdapterOptions, X86CallSite, X86HeapConfig, X86IntValue, X86LowerError,
     X86LoweredProcedure, X86ModelError, X86ModelOutcome, X86ParityMismatch, X86ParityReport,
     X86SlowExitRecord, compile_b3_to_x86_64, compile_b3_to_x86_64_mixed,
-    lower_compiled_air_to_x86_64, lower_compiled_air_to_x86_64_with_budget,
-    lower_compiled_air_to_x86_64_with_options, run_x86_64_model, run_x86_64_model_with_memory,
-    verify_x86_64_parity, verify_x86_64_parity_with_memory,
+    compile_b3_to_x86_64_with_abi_calls, lower_compiled_air_to_x86_64,
+    lower_compiled_air_to_x86_64_with_budget, lower_compiled_air_to_x86_64_with_options,
+    run_x86_64_model, run_x86_64_model_with_memory, verify_x86_64_parity,
+    verify_x86_64_parity_with_memory,
 };
 
 #[cfg(test)]

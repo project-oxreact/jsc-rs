@@ -606,6 +606,11 @@ pub struct CompiledHeapSlot {
     pub ty: AirScalarType,
     pub is_store: bool,
     pub range: HeapRange,
+    /// Scaled index of an `AirAddress::Index` access, or `None` for a fixed
+    /// `base + offset` access.
+    pub index: Option<Tmp>,
+    /// Scale for `index` (1, 2, 4, or 8).
+    pub scale: u8,
 }
 
 /// Effect and addressing summary over all heap `Load`/`Store`/`Fence` ops in a
@@ -616,6 +621,7 @@ pub struct CompiledHeapSummary {
     pub loads: usize,
     pub stores: usize,
     pub fences: usize,
+    pub indexed: usize,
     pub has_indexed: bool,
     pub has_trapping: bool,
     pub has_fenced_access: bool,
@@ -641,6 +647,27 @@ impl CompiledHeapSummary {
             || self.has_unsupported_type
         {
             return false;
+        }
+        self.max_end_offset.is_none_or(|end| end <= bound_bytes)
+    }
+
+    /// Whether every heap access is a checked bounded scalar access that may
+    /// use a scaled index. Fixed-offset accesses still need natural alignment;
+    /// indexed accesses only need a non-negative in-range offset and a legal
+    /// scale, because the runtime index is bounds-checked before the access.
+    pub fn is_valid_bounded_indexed(&self, bound_bytes: u32) -> bool {
+        if self.fences > 0
+            || self.has_trapping
+            || self.has_fenced_access
+            || self.has_unaligned_or_negative_offset
+            || self.has_unsupported_type
+        {
+            return false;
+        }
+        for slot in &self.slots {
+            if slot.index.is_some() && !matches!(slot.scale, 1 | 2 | 4 | 8) {
+                return false;
+            }
         }
         self.max_end_offset.is_none_or(|end| end <= bound_bytes)
     }
@@ -1021,8 +1048,35 @@ impl CompiledAir {
                         };
                         let width_bytes = ty.bytes();
                         match addr {
-                            AirAddress::Index { .. } => {
+                            AirAddress::Index {
+                                base: _,
+                                index,
+                                scale,
+                                offset,
+                            } => {
+                                summary.indexed += 1;
                                 summary.has_indexed = true;
+                                if offset < 0 || !matches!(scale, 1 | 2 | 4 | 8) {
+                                    summary.has_unaligned_or_negative_offset = true;
+                                } else if let Some(end) = (offset as u32).checked_add(width_bytes) {
+                                    summary.min_offset = Some(
+                                        summary.min_offset.map_or(offset, |prev| prev.min(offset)),
+                                    );
+                                    summary.max_end_offset = Some(
+                                        summary.max_end_offset.map_or(end, |prev| prev.max(end)),
+                                    );
+                                    summary.slots.push(CompiledHeapSlot {
+                                        offset,
+                                        width_bytes,
+                                        ty,
+                                        is_store,
+                                        range: meta.range,
+                                        index: Some(index),
+                                        scale,
+                                    });
+                                } else {
+                                    summary.has_unaligned_or_negative_offset = true;
+                                }
                             }
                             AirAddress::Base { offset, .. } => {
                                 if offset < 0 || !(offset as u32).is_multiple_of(width_bytes) {
@@ -1037,6 +1091,9 @@ impl CompiledAir {
                                     let start_i64 = i64::from(offset);
                                     let end_i64 = start_i64 + i64::from(width_bytes);
                                     for prev in &summary.slots {
+                                        if prev.index.is_some() {
+                                            continue;
+                                        }
                                         let p_start = i64::from(prev.offset);
                                         let p_end = p_start + i64::from(prev.width_bytes);
                                         let overlaps = start_i64 < p_end && p_start < end_i64;
@@ -1053,6 +1110,8 @@ impl CompiledAir {
                                         ty,
                                         is_store,
                                         range: meta.range,
+                                        index: None,
+                                        scale: 1,
                                     });
                                 } else {
                                     summary.has_unaligned_or_negative_offset = true;
@@ -1210,6 +1269,8 @@ pub enum AirOp {
     /// One argument, preserve or result move of a selected ABI call.
     AbiMove {
         call: u32,
+        /// Index into [`AirAbiCall::lowering`]'s ordered `insts()` stream.
+        move_index: u32,
     },
     /// The patch of a selected ABI call. Evaluates the deterministic
     /// patchpoint result used by the reference B3 evaluator.
@@ -3261,7 +3322,10 @@ pub fn select_lowering_plan_to_air_with_options(
                     rev_ops.push(if index == call_index {
                         AirOp::CCall { call }
                     } else {
-                        AirOp::AbiMove { call }
+                        AirOp::AbiMove {
+                            call,
+                            move_index: index as u32,
+                        }
                     });
                     rev_b3_values.push(lo.b3_id);
                 }

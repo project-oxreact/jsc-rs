@@ -1288,6 +1288,17 @@ pub fn optimize_procedure(
         });
     }
 
+    // B3-to-Air has no switch terminal. Lower every live Switch into a
+    // balanced branch tree before selection, at every opt level, matching the
+    // pinned `B3LowerMacros.cpp` recursion boundary and keeping the CFG a
+    // fixed point for the later cleanup passes.
+    let c_switch = lower_switches_to_branches_with_budget(proc, config.work_budget)?;
+    passes.push(PassRecord {
+        name: "lower_switches_to_branches",
+        changed: c_switch,
+        cfg_epoch_after: proc.cfg_epoch(),
+    });
+
     if config.opt_level >= 1 {
         let max_rounds = if config.opt_level >= 2 {
             config.max_rounds.max(1)

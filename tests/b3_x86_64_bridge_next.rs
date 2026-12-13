@@ -9,13 +9,15 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 use jsc_rs::air::{
-    FpOperand, Gpr, GprInst, GprOperand, GprWidth, ShiftCount, ShiftKind, SlowExit, Xmm,
+    CCallee, CReturn, CValue, CallTarget, FpOperand, Gpr, GprInst, GprOperand, GprWidth,
+    ModelError, ShiftCount, ShiftKind, SlowExit, Xmm,
 };
 use jsc_rs::b3::{
-    HeapRange, MemoryMeta, Opcode, Origin, PipelineConfig, Procedure, Reg, Type, WorkBudget,
-    X86AdapterOptions, X86HeapConfig, X86IntValue, X86LowerError, X86ModelOutcome,
-    compile_b3_to_x86_64, compile_b3_to_x86_64_mixed, run_x86_64_model, verify_x86_64_parity,
-    verify_x86_64_parity_with_memory,
+    AirAbiCallSpec, EvalTermination, HeapRange, MemoryMeta, Opcode, Origin, PatchpointMeta,
+    PipelineConfig, Procedure, Reg, Type, WorkBudget, X86AdapterOptions, X86HeapConfig,
+    X86IntValue, X86LowerError, X86ModelError, X86ModelOutcome, compile_b3_to_x86_64,
+    compile_b3_to_x86_64_mixed, compile_b3_to_x86_64_with_abi_calls, eval_air_selection,
+    eval_procedure, run_x86_64_model, verify_x86_64_parity, verify_x86_64_parity_with_memory,
 };
 
 const X64_GP: [u32; 14] = [0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
@@ -765,6 +767,644 @@ fn b3_x86_64_unsigned_and_narrow_divide_remainder_traps_and_chills() {
     assert_eq!(crep.decoded_checks, chill_probes.len());
 }
 
+fn opcode_count(proc: &Procedure, opcode: Opcode) -> usize {
+    proc.blocks()
+        .filter_map(|block| proc.get_block_values(block))
+        .flat_map(|values| values.iter().copied())
+        .filter(|&value| proc.value(value).opcode() == opcode)
+        .count()
+}
+
+#[test]
+fn stage9_dense_switch_lowers_to_branches_and_matches_b3_and_assembler() {
+    let mut proc = Procedure::new();
+    let entry = proc.append_block();
+    let disc = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+
+    let mut cases = Vec::new();
+    let mut targets = Vec::new();
+    for i in 0..10i64 {
+        cases.push(100 + i);
+        let block = proc.append_block();
+        let value = proc.add_const64(Origin::bytecode(400 + i as u32), 1000 + i);
+        let ret = proc.add_return(Origin::NONE, Some(value)).unwrap();
+        proc.append_to_block(block, value).unwrap();
+        proc.append_to_block(block, ret).unwrap();
+        targets.push(block);
+    }
+    let fall = proc.append_block();
+    let fall_value = proc.add_const64(Origin::NONE, -1);
+    let fall_ret = proc.add_return(Origin::NONE, Some(fall_value)).unwrap();
+    proc.append_to_block(fall, fall_value).unwrap();
+    proc.append_to_block(fall, fall_ret).unwrap();
+
+    let switch = proc.add_switch(Origin::bytecode(399), disc, cases).unwrap();
+    proc.append_to_block(entry, disc).unwrap();
+    proc.append_to_block(entry, switch).unwrap();
+    proc.set_switch(entry, &targets, fall).unwrap();
+    assert_eq!(opcode_count(&proc, Opcode::Switch), 1);
+
+    // No optimization pass: the adapter must lower the switch itself.
+    let lowered = compile_b3_to_x86_64_mixed(
+        &mut proc,
+        &X64_GP,
+        &[],
+        None,
+        X86AdapterOptions::default(),
+        WorkBudget::DEFAULT,
+    )
+    .unwrap();
+    assert_eq!(opcode_count(&proc, Opcode::Switch), 0);
+    let probes: &[&[i64]] = &[
+        &[99],
+        &[100],
+        &[104],
+        &[109],
+        &[110],
+        &[i64::MAX],
+        &[i64::MIN],
+    ];
+    let report = verify_x86_64_parity(&proc, &lowered, probes, 1_000).unwrap();
+    assert_eq!(report.normal_returns, probes.len());
+    assert_eq!(report.decoded_checks, probes.len());
+    assert_gnu_assembler_bytes(&lowered.gpr_insts, &lowered.encoded.bytes);
+
+    // The optimized pipeline lowers the same switch and stays equivalent.
+    let mut proc_o2 = Procedure::new();
+    let entry = proc_o2.append_block();
+    let disc = proc_o2.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let mut cases = Vec::new();
+    let mut targets = Vec::new();
+    for i in 0..10i64 {
+        cases.push(100 + i);
+        let block = proc_o2.append_block();
+        let value = proc_o2.add_const64(Origin::NONE, 1000 + i);
+        let ret = proc_o2.add_return(Origin::NONE, Some(value)).unwrap();
+        proc_o2.append_to_block(block, value).unwrap();
+        proc_o2.append_to_block(block, ret).unwrap();
+        targets.push(block);
+    }
+    let fall = proc_o2.append_block();
+    let fall_value = proc_o2.add_const64(Origin::NONE, -1);
+    let fall_ret = proc_o2.add_return(Origin::NONE, Some(fall_value)).unwrap();
+    proc_o2.append_to_block(fall, fall_value).unwrap();
+    proc_o2.append_to_block(fall, fall_ret).unwrap();
+    let switch = proc_o2.add_switch(Origin::NONE, disc, cases).unwrap();
+    proc_o2.append_to_block(entry, disc).unwrap();
+    proc_o2.append_to_block(entry, switch).unwrap();
+    proc_o2.set_switch(entry, &targets, fall).unwrap();
+    let lowered_o2 = compile_b3_to_x86_64_mixed(
+        &mut proc_o2,
+        &X64_GP,
+        &[],
+        Some(PipelineConfig::o2()),
+        X86AdapterOptions::default(),
+        WorkBudget::DEFAULT,
+    )
+    .unwrap();
+    assert_eq!(opcode_count(&proc_o2, Opcode::Switch), 0);
+    let report = verify_x86_64_parity(&proc_o2, &lowered_o2, probes, 1_000).unwrap();
+    assert_eq!(report.normal_returns, probes.len());
+    assert_eq!(report.decoded_checks, probes.len());
+    assert_gnu_assembler_bytes(&lowered_o2.gpr_insts, &lowered_o2.encoded.bytes);
+}
+
+#[test]
+fn stage9_bounded_indexed_loads_stores_bounds_and_offset_overflow() {
+    let mut proc = Procedure::new();
+    let entry = proc.append_block();
+    let base = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let index = proc.add_argument_reg(Origin::NONE, Reg::gpr(1).unwrap());
+    let delta = proc.add_argument_reg(Origin::NONE, Reg::gpr(2).unwrap());
+    let shift = proc.add_const32(Origin::NONE, 3);
+    let scaled = proc
+        .add_binary(Opcode::Shl, false, Origin::NONE, index, shift)
+        .unwrap();
+    let address = proc.add_add(Origin::NONE, base, scaled).unwrap();
+    let load = proc
+        .add_load(
+            Origin::bytecode(501),
+            address,
+            MemoryMeta::load(Type::Int64, 0, HeapRange::new(0, 64)),
+        )
+        .unwrap();
+    let sum = proc.add_add(Origin::NONE, load, delta).unwrap();
+    let store = proc
+        .add_store(
+            Origin::bytecode(502),
+            sum,
+            address,
+            MemoryMeta::store(Type::Int64, 0, HeapRange::new(0, 64)),
+        )
+        .unwrap();
+    let reload = proc
+        .add_load(
+            Origin::bytecode(503),
+            address,
+            MemoryMeta::load(Type::Int64, 0, HeapRange::new(0, 64)),
+        )
+        .unwrap();
+    let ret = proc.add_return(Origin::NONE, Some(reload)).unwrap();
+    for value in [
+        base, index, delta, shift, scaled, address, load, sum, store, reload, ret,
+    ] {
+        proc.append_to_block(entry, value).unwrap();
+    }
+
+    let options = X86AdapterOptions {
+        heap: Some(X86HeapConfig::new(64)),
+        verify_decode: true,
+    };
+    let lowered = compile_b3_to_x86_64_mixed(
+        &mut proc,
+        &X64_GP,
+        &[],
+        Some(PipelineConfig::o2()),
+        options,
+        WorkBudget::DEFAULT,
+    )
+    .unwrap();
+    assert!(lowered.heap_summary.has_indexed);
+    assert_eq!(lowered.heap_summary.indexed, 2);
+    assert!(lowered.heap_summary.is_valid_bounded_indexed(64));
+    assert!(
+        lowered
+            .gpr_insts
+            .iter()
+            .any(|inst| matches!(inst, GprInst::LoadIndexed { .. }))
+    );
+    assert!(
+        lowered
+            .gpr_insts
+            .iter()
+            .any(|inst| matches!(inst, GprInst::StoreIndexed { .. }))
+    );
+    assert!(lowered.slow_exit_map.iter().any(|s| {
+        s.reason == SlowExit::Host("b3_heap_index_oob") && s.origin == Origin::bytecode(501)
+    }));
+    assert!(
+        lowered
+            .slow_exit_map
+            .iter()
+            .any(|s| s.reason == SlowExit::Host("b3_heap_index_overflow"))
+    );
+    assert!(
+        lowered
+            .slow_exit_map
+            .iter()
+            .any(|s| s.reason == SlowExit::Host("b3_heap_oob"))
+    );
+
+    let mut memory = vec![0u8; 64];
+    for (slot, value) in [11i64, 22, 33, 44, 55, 66, 77, 88].into_iter().enumerate() {
+        memory[slot * 8..slot * 8 + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    let probes: &[&[i64]] = &[
+        &[0, 0, 5],
+        &[8, 2, -3],
+        &[0, 7, 1],
+        &[0, 8, 1],        // index * 8 == 64 -> index OOB
+        &[i64::MAX, 1, 1], // base + 8 wraps
+        &[-1, 0, 1],       // negative base -> base OOB
+    ];
+    let report = verify_x86_64_parity_with_memory(&proc, &lowered, probes, &memory, 1_000).unwrap();
+    assert_eq!(report.normal_returns, 3);
+    assert_eq!(report.slow_exits, 3);
+    assert_eq!(report.decoded_checks, 3);
+    assert_gnu_assembler_bytes_with_linked_slow_exits(&lowered.gpr_insts, &lowered.encoded);
+
+    // A bound that is smaller than offset + width is declined at compile time.
+    let mut too_small = Procedure::new();
+    let entry = too_small.append_block();
+    let base = too_small.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let load = too_small
+        .add_load(
+            Origin::NONE,
+            base,
+            MemoryMeta::load(Type::Int64, 8, HeapRange::new(0, 16)),
+        )
+        .unwrap();
+    let ret = too_small.add_return(Origin::NONE, Some(load)).unwrap();
+    for value in [base, load, ret] {
+        too_small.append_to_block(entry, value).unwrap();
+    }
+    assert!(matches!(
+        compile_b3_to_x86_64_mixed(
+            &mut too_small,
+            &X64_GP,
+            &[],
+            None,
+            X86AdapterOptions {
+                heap: Some(X86HeapConfig::new(8)),
+                verify_decode: true,
+            },
+            WorkBudget::DEFAULT,
+        ),
+        Err(X86LowerError::UnsupportedHeapAccess(_))
+    ));
+
+    // Indexed scalar Double has no scalar SIB encoding in this phase.
+    let mut double_indexed = Procedure::new();
+    let entry = double_indexed.append_block();
+    let base = double_indexed.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let index = double_indexed.add_argument_reg(Origin::NONE, Reg::gpr(1).unwrap());
+    let shift = double_indexed.add_const32(Origin::NONE, 3);
+    let scaled = double_indexed
+        .add_binary(Opcode::Shl, false, Origin::NONE, index, shift)
+        .unwrap();
+    let address = double_indexed.add_add(Origin::NONE, base, scaled).unwrap();
+    let load = double_indexed
+        .add_load(
+            Origin::NONE,
+            address,
+            MemoryMeta::load(Type::Double, 0, HeapRange::new(0, 64)),
+        )
+        .unwrap();
+    let ret = double_indexed.add_return(Origin::NONE, Some(load)).unwrap();
+    for value in [base, index, shift, scaled, address, load, ret] {
+        double_indexed.append_to_block(entry, value).unwrap();
+    }
+    assert!(matches!(
+        compile_b3_to_x86_64_mixed(
+            &mut double_indexed,
+            &X64_GP,
+            &X64_FP,
+            None,
+            X86AdapterOptions {
+                heap: Some(X86HeapConfig::new(64)),
+                verify_decode: true,
+            },
+            WorkBudget::DEFAULT,
+        ),
+        Err(X86LowerError::UnsupportedHeapAccess(
+            "indexed Double heap Load has no scalar SIB encoding"
+        ))
+    ));
+}
+
+#[test]
+fn stage9_abi_calls_gp_fp_stack_pair_results_and_origin_stackmap() {
+    let mut proc = Procedure::new();
+    let ty = proc.add_tuple(vec![Type::Int64, Type::Int64]).unwrap();
+    let entry = proc.append_block();
+    let mut args = Vec::new();
+    for index in [0u8, 1, 2, 3, 6, 7, 8, 9, 10] {
+        args.push(proc.add_argument_reg(Origin::NONE, Reg::gpr(index).unwrap()));
+    }
+    let d0 = proc.add_bitwise_cast(Origin::NONE, args[7]).unwrap();
+    let d1 = proc.add_bitwise_cast(Origin::NONE, args[8]).unwrap();
+    let call = proc
+        .add_patchpoint(
+            Origin::bytecode(901),
+            ty,
+            vec![
+                args[0], args[1], args[2], args[3], args[4], args[5], args[6], d0, d1,
+            ],
+            PatchpointMeta::call(0x5151),
+        )
+        .unwrap();
+    let lo = proc.add_extract(Origin::NONE, call, 0).unwrap();
+    let hi = proc.add_extract(Origin::NONE, call, 1).unwrap();
+    let sum = proc.add_add(Origin::NONE, lo, hi).unwrap();
+    let out = proc.add_add(Origin::NONE, sum, args[0]).unwrap();
+    let ret = proc.add_return(Origin::NONE, Some(out)).unwrap();
+    for value in [
+        args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], d0, d1,
+        call, lo, hi, sum, out, ret,
+    ] {
+        proc.append_to_block(entry, value).unwrap();
+    }
+
+    let specs = [AirAbiCallSpec {
+        patchpoint: call,
+        callee: CCallee::BigImm { value: 0x7000 },
+        arguments: vec![
+            CValue::Int64,
+            CValue::Int64,
+            CValue::Int64,
+            CValue::Int64,
+            CValue::Int64,
+            CValue::Int64,
+            CValue::Int64,
+            CValue::Double,
+            CValue::Double,
+        ],
+        result: CReturn::Pair(CValue::Int64, CValue::Int64),
+    }];
+    let lowered = compile_b3_to_x86_64_with_abi_calls(
+        &mut proc,
+        &[0, 1, 2, 3, 6, 7, 8, 9, 12, 13],
+        &[0, 1, 2, 3],
+        Some(PipelineConfig::o2()),
+        &specs,
+        X86AdapterOptions::default(),
+        WorkBudget::DEFAULT,
+    )
+    .unwrap();
+
+    assert_eq!(lowered.call_sites.len(), 1);
+    let site = &lowered.call_sites[0];
+    assert_eq!(site.b3_value, call);
+    assert_eq!(site.tag, 0x5151);
+    assert_eq!(site.origin, Origin::bytecode(901));
+    assert_eq!(site.arguments.len(), 9);
+    assert_eq!(site.results.len(), 2);
+    assert_eq!(site.call_arg_addresses.len(), 1);
+    assert_eq!(
+        lowered.compiled.stackmaps[site.stackmap_index as usize].origin,
+        Origin::bytecode(901)
+    );
+    assert!(
+        !lowered.compiled.stackmaps[site.stackmap_index as usize]
+            .entries
+            .is_empty()
+    );
+    assert!(matches!(
+        lowered.gpr_insts[site.inst_index],
+        GprInst::Call(CallTarget::Reg(_))
+    ));
+    assert_eq!(lowered.counters.abi_calls_lowered, 1);
+    assert!(lowered.counters.abi_moves_lowered > 0);
+
+    let probes: &[&[i64]] = &[
+        &[
+            1,
+            2,
+            3,
+            4,
+            0,
+            0,
+            5,
+            6,
+            7,
+            2.5f64.to_bits() as i64,
+            3.0f64.to_bits() as i64,
+        ],
+        &[
+            -1,
+            9,
+            -3,
+            0,
+            0,
+            0,
+            7,
+            8,
+            9,
+            1.0f64.to_bits() as i64,
+            (-2.5f64).to_bits() as i64,
+        ],
+    ];
+    let report = verify_x86_64_parity(&proc, &lowered, probes, 2_000).unwrap();
+    assert_eq!(report.normal_returns, probes.len());
+    assert_eq!(report.decoded_checks, probes.len());
+
+    // A scalar Double result is returned in xmm0.
+    let mut double_proc = Procedure::new();
+    let entry = double_proc.append_block();
+    let bits = double_proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let d = double_proc.add_bitwise_cast(Origin::NONE, bits).unwrap();
+    let call = double_proc
+        .add_patchpoint(
+            Origin::bytecode(902),
+            Type::Double,
+            vec![d],
+            PatchpointMeta::call(0x6161),
+        )
+        .unwrap();
+    let ret = double_proc.add_return(Origin::NONE, Some(call)).unwrap();
+    for value in [bits, d, call, ret] {
+        double_proc.append_to_block(entry, value).unwrap();
+    }
+    let lowered_double = compile_b3_to_x86_64_with_abi_calls(
+        &mut double_proc,
+        &X64_GP,
+        &X64_FP,
+        Some(PipelineConfig::o2()),
+        &[AirAbiCallSpec {
+            patchpoint: call,
+            callee: CCallee::BigImm { value: 0x7001 },
+            arguments: vec![CValue::Double],
+            result: CReturn::Value(CValue::Double),
+        }],
+        X86AdapterOptions::default(),
+        WorkBudget::DEFAULT,
+    )
+    .unwrap();
+    assert_eq!(lowered_double.call_sites.len(), 1);
+    assert_eq!(lowered_double.call_sites[0].origin, Origin::bytecode(902));
+    let probes: &[&[i64]] = &[&[1.5f64.to_bits() as i64], &[(-2.25f64).to_bits() as i64]];
+    let report = verify_x86_64_parity(&double_proc, &lowered_double, probes, 1_000).unwrap();
+    assert_eq!(report.normal_returns, probes.len());
+    assert_eq!(report.decoded_checks, probes.len());
+    assert_gnu_assembler_bytes_with_linked_slow_exits(
+        &lowered_double.gpr_insts,
+        &lowered_double.encoded,
+    );
+}
+
+#[test]
+fn stage9_abi_call_ninth_double_uses_fp_stack_slot() {
+    let mut proc = Procedure::new();
+    let entry = proc.append_block();
+    let mut bits = Vec::new();
+    for index in [0u8, 1, 2, 3, 6, 7, 8, 9, 10] {
+        bits.push(proc.add_argument_reg(Origin::NONE, Reg::gpr(index).unwrap()));
+    }
+    let mut doubles = Vec::new();
+    for &value in &bits {
+        doubles.push(proc.add_bitwise_cast(Origin::NONE, value).unwrap());
+    }
+    let call = proc
+        .add_patchpoint(
+            Origin::bytecode(904),
+            Type::Int64,
+            doubles.clone(),
+            PatchpointMeta::call(0x8181),
+        )
+        .unwrap();
+    let ret = proc.add_return(Origin::NONE, Some(call)).unwrap();
+    for value in bits.iter().copied().chain(doubles).chain([call, ret]) {
+        proc.append_to_block(entry, value).unwrap();
+    }
+    let lowered = compile_b3_to_x86_64_with_abi_calls(
+        &mut proc,
+        &X64_GP,
+        &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        Some(PipelineConfig::o2()),
+        &[AirAbiCallSpec {
+            patchpoint: call,
+            callee: CCallee::BigImm { value: 0x7002 },
+            arguments: vec![CValue::Double; 9],
+            result: CReturn::Value(CValue::Int64),
+        }],
+        X86AdapterOptions::default(),
+        WorkBudget::DEFAULT,
+    )
+    .unwrap();
+    let site = &lowered.call_sites[0];
+    assert_eq!(site.origin, Origin::bytecode(904));
+    assert_eq!(site.arguments.len(), 9);
+    assert!(matches!(
+        site.arguments[8],
+        jsc_rs::air::CPlace::Stack {
+            bank: jsc_rs::air::Bank::Fp,
+            ..
+        }
+    ));
+    assert_eq!(site.call_arg_addresses.len(), 1);
+    assert!(
+        lowered
+            .gpr_insts
+            .iter()
+            .any(|inst| matches!(inst, GprInst::FpStore { .. }))
+    );
+    let probes: &[&[i64]] = &[
+        &[
+            1.0f64.to_bits() as i64,
+            2.0f64.to_bits() as i64,
+            3.0f64.to_bits() as i64,
+            4.0f64.to_bits() as i64,
+            0,
+            0,
+            5.0f64.to_bits() as i64,
+            6.0f64.to_bits() as i64,
+            7.0f64.to_bits() as i64,
+            8.0f64.to_bits() as i64,
+            9.0f64.to_bits() as i64,
+        ],
+        &[0; 11],
+    ];
+    let report = verify_x86_64_parity(&proc, &lowered, probes, 2_000).unwrap();
+    assert_eq!(report.normal_returns, probes.len());
+    assert_eq!(report.decoded_checks, probes.len());
+    assert_gnu_assembler_bytes_with_linked_slow_exits(&lowered.gpr_insts, &lowered.encoded);
+}
+
+#[test]
+fn stage9_null_host_call_exits_cold_with_stackmap_origin() {
+    let mut proc = Procedure::new();
+    let entry = proc.append_block();
+    let arg = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let call = proc
+        .add_patchpoint(
+            Origin::bytecode(903),
+            Type::Int64,
+            vec![arg],
+            PatchpointMeta::call(0x7171),
+        )
+        .unwrap();
+    let ret = proc.add_return(Origin::NONE, Some(call)).unwrap();
+    for value in [arg, call, ret] {
+        proc.append_to_block(entry, value).unwrap();
+    }
+    let lowered = compile_b3_to_x86_64_with_abi_calls(
+        &mut proc,
+        &X64_GP,
+        &[0],
+        Some(PipelineConfig::o2()),
+        &[AirAbiCallSpec {
+            patchpoint: call,
+            callee: CCallee::BigImm { value: 0 },
+            arguments: vec![CValue::Int64],
+            result: CReturn::Value(CValue::Int64),
+        }],
+        X86AdapterOptions::default(),
+        WorkBudget::DEFAULT,
+    )
+    .unwrap();
+    assert_eq!(lowered.call_sites.len(), 1);
+    let cold = lowered
+        .slow_exit_map
+        .iter()
+        .find(|site| site.reason == SlowExit::Host("b3_call_null"))
+        .expect("null host target has a cold exit");
+    assert_eq!(cold.origin, Origin::bytecode(903));
+    assert_eq!(
+        cold.stackmap_index,
+        Some(lowered.call_sites[0].stackmap_index)
+    );
+    assert!(matches!(
+        run_x86_64_model(&lowered, &[7]).unwrap(),
+        X86ModelOutcome::SlowExit
+    ));
+}
+
+#[test]
+fn stage9_b3_air_and_model_fuel_limits_are_explicit() {
+    // i = 0; while (i < n) ++i; return i
+    let mut proc = Procedure::new();
+    let entry = proc.append_block();
+    let header = proc.append_block();
+    let body = proc.append_block();
+    let exit = proc.append_block();
+
+    let n = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let c0 = proc.add_const64(Origin::NONE, 0);
+    let c1 = proc.add_const64(Origin::NONE, 1);
+    let phi = proc.add_phi(Origin::NONE, Type::Int64).unwrap();
+    let init = proc.add_upsilon(Origin::NONE, c0, Some(phi)).unwrap();
+    let jump = proc.add_jump(Origin::NONE);
+    for value in [n, c0, c1, init, jump] {
+        proc.append_to_block(entry, value).unwrap();
+    }
+    proc.set_jump(entry, header).unwrap();
+
+    let cmp = proc
+        .add_binary(Opcode::LessThan, false, Origin::NONE, phi, n)
+        .unwrap();
+    let branch = proc.add_branch(Origin::NONE, cmp).unwrap();
+    for value in [phi, cmp, branch] {
+        proc.append_to_block(header, value).unwrap();
+    }
+    proc.set_branch(header, body, exit).unwrap();
+
+    let next = proc.add_add(Origin::NONE, phi, c1).unwrap();
+    let back = proc.add_upsilon(Origin::NONE, next, Some(phi)).unwrap();
+    let body_jump = proc.add_jump(Origin::NONE);
+    for value in [next, back, body_jump] {
+        proc.append_to_block(body, value).unwrap();
+    }
+    proc.set_jump(body, header).unwrap();
+
+    let ret = proc.add_return(Origin::NONE, Some(phi)).unwrap();
+    proc.append_to_block(exit, ret).unwrap();
+
+    let lowered = compile_b3_to_x86_64(
+        &mut proc,
+        &X64_GP,
+        Some(PipelineConfig::o2()),
+        WorkBudget::DEFAULT,
+    )
+    .unwrap();
+
+    for budget in [1usize, 5] {
+        let b3 = eval_procedure(&proc, &[100], budget).unwrap();
+        assert!(matches!(
+            b3.termination,
+            EvalTermination::StepBudgetExceeded { .. }
+        ));
+        let air = eval_air_selection(&lowered.compiled.selection, &[100], budget).unwrap();
+        assert!(matches!(
+            air.termination,
+            EvalTermination::StepBudgetExceeded { .. }
+        ));
+    }
+
+    // The bounded architectural model refuses the same long loop at its own
+    // fixed instruction limit instead of hanging.
+    assert!(matches!(
+        run_x86_64_model(&lowered, &[20_000]),
+        Err(X86ModelError::Model(ModelError::StepLimit))
+    ));
+    assert!(matches!(
+        run_x86_64_model(&lowered, &[3]).unwrap(),
+        X86ModelOutcome::Returned {
+            value: Some(X86IntValue::I64(3)),
+            ..
+        }
+    ));
+}
+
 fn att_gpr(g: Gpr, width: GprWidth) -> &'static str {
     match (g, width) {
         (Gpr::Rax, GprWidth::W64) => "%rax",
@@ -930,6 +1570,119 @@ fn render_att_program(insts: &[GprInst]) -> Vec<String> {
             }
             GprInst::Push(r) => lines.push(format!("pushq {}", att_gpr(r, GprWidth::W64))),
             GprInst::Pop(r) => lines.push(format!("popq {}", att_gpr(r, GprWidth::W64))),
+            GprInst::Test { width, left, right } => {
+                let suf = if width == GprWidth::W64 { "q" } else { "l" };
+                lines.push(format!(
+                    "test{suf} {}, {}",
+                    att_gpr(right, width),
+                    att_gpr(left, width)
+                ));
+            }
+            GprInst::Load {
+                width,
+                dst,
+                base,
+                disp,
+            } => {
+                let (mn, suf) = match width {
+                    GprWidth::W64 => ("movq", "q"),
+                    GprWidth::W32 => ("movl", "l"),
+                    GprWidth::W8 => ("movzbl", "b"),
+                    GprWidth::W16 => ("movzwl", "w"),
+                };
+                let _ = suf;
+                lines.push(format!(
+                    "{mn} {disp}({}), {}",
+                    att_gpr(base, GprWidth::W64),
+                    att_gpr(dst, width)
+                ));
+            }
+            GprInst::Store {
+                width,
+                src,
+                base,
+                disp,
+            } => {
+                let mn = if width == GprWidth::W64 {
+                    "movq"
+                } else {
+                    "movl"
+                };
+                lines.push(format!(
+                    "{mn} {}, {disp}({})",
+                    att_gpr(src, width),
+                    att_gpr(base, GprWidth::W64)
+                ));
+            }
+            GprInst::LoadIndexed {
+                width,
+                dst,
+                base,
+                index,
+                scale,
+                disp,
+            } => {
+                let (mn, suf) = match width {
+                    GprWidth::W64 => ("movq", "q"),
+                    GprWidth::W32 => ("movl", "l"),
+                    GprWidth::W8 => ("movzbl", "b"),
+                    GprWidth::W16 => ("movzwl", "w"),
+                };
+                let _ = suf;
+                lines.push(format!(
+                    "{mn} {disp}({}, {}, {scale}), {}",
+                    att_gpr(base, GprWidth::W64),
+                    att_gpr(index, GprWidth::W64),
+                    att_gpr(dst, width)
+                ));
+            }
+            GprInst::StoreIndexed {
+                width,
+                src,
+                base,
+                index,
+                scale,
+                disp,
+            } => {
+                let mn = if width == GprWidth::W64 {
+                    "movq"
+                } else {
+                    "movl"
+                };
+                lines.push(format!(
+                    "{mn} {}, {disp}({}, {}, {scale})",
+                    att_gpr(src, width),
+                    att_gpr(base, GprWidth::W64),
+                    att_gpr(index, GprWidth::W64)
+                ));
+            }
+            GprInst::Call(target) => match target {
+                CallTarget::Reg(reg) => {
+                    lines.push(format!("call *{}", att_gpr(reg, GprWidth::W64)))
+                }
+                CallTarget::Addr { base, disp } => {
+                    lines.push(format!("call *{disp}({})", att_gpr(base, GprWidth::W64)))
+                }
+                CallTarget::Index {
+                    base,
+                    index,
+                    scale,
+                    disp,
+                } => lines.push(format!(
+                    "call *{disp}({}, {}, {scale})",
+                    att_gpr(base, GprWidth::W64),
+                    att_gpr(index, GprWidth::W64)
+                )),
+            },
+            GprInst::FrameEnter { frame_size } => {
+                lines.push("pushq %rbp".to_string());
+                lines.push("movq %rsp, %rbp".to_string());
+                lines.push(format!("subq ${frame_size}, %rsp"));
+            }
+            GprInst::FrameLeave => {
+                lines.push("movq %rbp, %rsp".to_string());
+                lines.push("popq %rbp".to_string());
+            }
             GprInst::FpMove { dst, src } => match src {
                 FpOperand::Reg(s) => lines.push(format!("movsd {}, {}", att_xmm(s), att_xmm(dst))),
                 FpOperand::Memory { base, disp } => lines.push(format!(
@@ -946,8 +1699,23 @@ fn render_att_program(insts: &[GprInst]) -> Vec<String> {
             GprInst::FpAdd { dst, src } => {
                 lines.push(format!("addsd {}, {}", att_xmm(src), att_xmm(dst)))
             }
+            GprInst::FpSub { dst, src } => {
+                lines.push(format!("subsd {}, {}", att_xmm(src), att_xmm(dst)))
+            }
             GprInst::FpMul { dst, src } => {
                 lines.push(format!("mulsd {}, {}", att_xmm(src), att_xmm(dst)))
+            }
+            GprInst::FpDiv { dst, src } => {
+                lines.push(format!("divsd {}, {}", att_xmm(src), att_xmm(dst)))
+            }
+            GprInst::FpCompare { left, right } => {
+                let right = match right {
+                    FpOperand::Reg(r) => att_xmm(r),
+                    FpOperand::Memory { base, disp } => {
+                        format!("{disp}({})", att_gpr(base, GprWidth::W64))
+                    }
+                };
+                lines.push(format!("ucomisd {right}, {}", att_xmm(left)));
             }
             GprInst::Cmp { width, left, right } => {
                 let suf = if width == GprWidth::W64 { "q" } else { "l" };
@@ -971,11 +1739,112 @@ fn render_att_program(insts: &[GprInst]) -> Vec<String> {
                 lines.push(".byte 0xe9".to_string());
                 lines.push(format!(".long .L{} - (. + 4)", target.0));
             }
+            GprInst::SlowExit(_) => {
+                lines.push(".byte 0xe9".to_string());
+                lines.push(".long .Lslow_sentinel - (. + 4)".to_string());
+            }
             GprInst::Ret => lines.push("ret".to_string()),
             other => panic!("unexpected instruction in assembler fixture: {other:?}"),
         }
     }
     lines
+}
+
+fn assert_gnu_assembler_bytes(insts: &[GprInst], bytes: &[u8]) {
+    let dir = std::env::temp_dir().join(format!(
+        "jsc_rs_b3_x86_as_{}_{}",
+        std::process::id(),
+        bytes.len()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("prog.s");
+    let obj = dir.join("prog.o");
+    let bin = dir.join("prog.bin");
+    let mut text = String::from(".text\n");
+    for line in render_att_program(insts) {
+        text.push_str(&line);
+        text.push('\n');
+    }
+    std::fs::write(&src, &text).unwrap();
+
+    let as_out = std::process::Command::new("as")
+        .args(["--64", "-o"])
+        .arg(&obj)
+        .arg(&src)
+        .output()
+        .expect("as --64 must be available");
+    assert!(
+        as_out.status.success(),
+        "as failed on:\n{text}\nstderr: {}",
+        String::from_utf8_lossy(&as_out.stderr)
+    );
+    let obj_out = std::process::Command::new("objcopy")
+        .args(["-O", "binary", "-j", ".text"])
+        .arg(&obj)
+        .arg(&bin)
+        .output()
+        .expect("objcopy must be available");
+    assert!(obj_out.status.success());
+
+    let assembled = std::fs::read(&bin).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        bytes, assembled,
+        "encoded bytes must match GNU assembler byte-for-byte:\n{text}"
+    );
+}
+
+fn assert_gnu_assembler_bytes_with_linked_slow_exits(
+    insts: &[GprInst],
+    encoded: &jsc_rs::air::EncodedGpr,
+) {
+    let mut linked = encoded.clone();
+    let sentinel = linked.bytes.len();
+    linked.bytes.push(0xc3);
+    linked.link_slow_exits(sentinel).unwrap();
+
+    let dir = std::env::temp_dir().join(format!(
+        "jsc_rs_b3_x86_as_slow_{}_{}",
+        std::process::id(),
+        linked.bytes.len()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("prog.s");
+    let obj = dir.join("prog.o");
+    let bin = dir.join("prog.bin");
+    let mut text = String::from(".text\n");
+    for line in render_att_program(insts) {
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text.push_str(".Lslow_sentinel:\nret\n");
+    std::fs::write(&src, &text).unwrap();
+
+    let as_out = std::process::Command::new("as")
+        .args(["--64", "-o"])
+        .arg(&obj)
+        .arg(&src)
+        .output()
+        .expect("as --64 must be available");
+    assert!(
+        as_out.status.success(),
+        "as failed on:\n{text}\nstderr: {}",
+        String::from_utf8_lossy(&as_out.stderr)
+    );
+    let obj_out = std::process::Command::new("objcopy")
+        .args(["-O", "binary", "-j", ".text"])
+        .arg(&obj)
+        .arg(&bin)
+        .output()
+        .expect("objcopy must be available");
+    assert!(obj_out.status.success());
+
+    let assembled = std::fs::read(&bin).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        linked.bytes, assembled,
+        "encoded bytes with linked slow exits must match GNU assembler byte-for-byte:\n{text}"
+    );
 }
 
 #[test]
