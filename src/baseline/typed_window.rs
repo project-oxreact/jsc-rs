@@ -80,7 +80,7 @@ const NO_HINT: u64 = u64::MAX;
 /// The most descriptors one entry has, the most buffers, the most bytes one buffer's image
 /// holds and the most all images hold.
 const MAX_DESCRIPTORS: usize = 8;
-const MAX_IMAGES: usize = 4;
+const MAX_IMAGES: usize = 6;
 const MAX_IMAGE_BYTES: usize = 1 << 15;
 const MAX_TOTAL_BYTES: usize = 1 << 16;
 /// The bytes of a view a window covers before an access has missed it, and the most it grows to.
@@ -198,26 +198,31 @@ fn readable_members(base: &RuntimeValue, wanted: u64) -> u64 {
     .fold(0, |bits, member| bits | member_bit(member))
 }
 
-/// What the plan has learned about the view at one position of the frame: where its next window
-/// is placed and how big, which way its accesses have been moving, and whether its windows pay.
-/// All of it is a guess, which can only cost speed: a window never changes what code computes.
+/// Where the next window of one stream of accesses is placed and how big: the last index the
+/// stream tried, which way it has been moving, and how far it reaches. A stream is what one cell
+/// word of the frame is used for, so a loop that reads `a[i]` and `a[7 * i]` has two, each with
+/// a window of its own. All of it is a guess, which can only cost speed: a window never changes
+/// what code computes.
 #[derive(Debug, Default)]
-struct ViewState {
-    /// The last index native code tried in the view the last time it ran, and whether there was
-    /// one.
+struct Stream {
+    /// The last index native code tried through the word the last time it ran, and whether there
+    /// was one.
     center: Cell<u64>,
     placed: Cell<bool>,
     span_bytes: Cell<u32>,
     /// -1, 0 or 1: whether the last index moved down, stayed or moved up between the last two
     /// entries. A window is placed mostly ahead of a sweep, so one fill serves the longest run.
     direction: Cell<i8>,
-    /// What the view's windows have cost and done since they were last judged: entries, accesses
-    /// they answered and bytes they covered.
+}
+
+/// Whether the windows of the view at one position of the frame pay: what they have cost and
+/// done since they were last judged, as entries, accesses they answered and bytes they covered,
+/// and, after they did not pay, how long the view is left out and how long the next stretch is.
+#[derive(Debug, Default)]
+struct ViewState {
     entries: Cell<u32>,
     uses: Cell<u64>,
     bytes: Cell<u64>,
-    /// Entries left in which the view is not windowed, after its windows did not pay, and the
-    /// length of the stretch to start next.
     skip: Cell<u32>,
     backoff: Cell<u32>,
 }
@@ -229,6 +234,7 @@ pub(super) struct TypedPlan {
     sites: bool,
     /// The members those sites read.
     members: u64,
+    streams: [Stream; MAX_DESCRIPTORS],
     views: [ViewState; MAX_DESCRIPTORS],
     /// The bytes the last entry's images held when it left, each with the epoch its buffer had
     /// then and no handle on the buffer, so that the next entry can start from them when the
@@ -263,6 +269,9 @@ struct Retained {
 /// A view found in the frame and the part of it a window covers.
 struct Candidate {
     word: u64,
+    /// The position of the word in the frame, which names its stream, and of the view it names,
+    /// which names its verdict.
+    pos: usize,
     ordinal: usize,
     view: WindowView,
     members: u64,
@@ -272,41 +281,60 @@ struct Candidate {
     bytes: std::ops::Range<usize>,
 }
 
-/// The buffers the candidates lie in and the hull of the bytes each needs.
+/// The ranges of bytes of buffers that are to be imaged. Ranges of one buffer that overlap or
+/// touch are one range; those that do not stay apart, each its own image, so two streams working
+/// in different parts of a buffer are each given what they work on and not what lies between.
 struct Hulls {
-    buffers: Vec<(crate::buffers::ArrayBuffer, std::ops::Range<usize>)>,
+    ranges: Vec<(crate::buffers::ArrayBuffer, std::ops::Range<usize>)>,
 }
 
 impl Hulls {
-    /// Admits `bytes` of `buffer`, or says it would pass a cap. Returns the buffer's position.
+    /// Admits `bytes` of `buffer`, merged with whatever of the buffer it meets, or says it would
+    /// pass a cap, and then changes nothing.
     fn admit(
         &mut self,
         buffer: &crate::buffers::ArrayBuffer,
         bytes: &std::ops::Range<usize>,
-    ) -> Option<usize> {
-        let found = self
-            .buffers
-            .iter()
-            .position(|(known, _)| known.is_same_buffer(buffer));
-        let total: usize = self.buffers.iter().map(|(_, range)| range.len()).sum();
-        let (index, grown) = match found {
-            Some(index) => {
-                let old = &self.buffers[index].1;
-                (index, old.start.min(bytes.start)..old.end.max(bytes.end))
+    ) -> bool {
+        let mut merged = bytes.clone();
+        let mut kept: Vec<(crate::buffers::ArrayBuffer, std::ops::Range<usize>)> = Vec::new();
+        let mut changed = true;
+        let mut rest: Vec<_> = self.ranges.clone();
+        // Merging can make a range meet one it did not meet before, so go on until none moves.
+        while changed {
+            changed = false;
+            kept.clear();
+            for (known, range) in rest.drain(..) {
+                if known.is_same_buffer(buffer)
+                    && range.start <= merged.end
+                    && merged.start <= range.end
+                {
+                    merged = merged.start.min(range.start)..merged.end.max(range.end);
+                    changed = true;
+                } else {
+                    kept.push((known, range));
+                }
             }
-            None if self.buffers.len() < MAX_IMAGES => (self.buffers.len(), bytes.clone()),
-            None => return None,
-        };
-        let others = total - self.buffers.get(index).map_or(0, |(_, r)| r.len());
-        if grown.len() > MAX_IMAGE_BYTES || others + grown.len() > MAX_TOTAL_BYTES {
-            return None;
+            rest = std::mem::take(&mut kept);
         }
-        if index == self.buffers.len() {
-            self.buffers.push((buffer.clone(), grown));
-        } else {
-            self.buffers[index].1 = grown;
+        rest.push((buffer.clone(), merged.clone()));
+        let total: usize = rest.iter().map(|(_, range)| range.len()).sum();
+        if merged.len() > MAX_IMAGE_BYTES || total > MAX_TOTAL_BYTES || rest.len() > MAX_IMAGES {
+            return false;
         }
-        Some(index)
+        self.ranges = rest;
+        true
+    }
+
+    /// The position of the range that holds `bytes` of `buffer`.
+    fn image_of(
+        &self,
+        buffer: &crate::buffers::ArrayBuffer,
+        bytes: &std::ops::Range<usize>,
+    ) -> Option<usize> {
+        self.ranges.iter().position(|(known, range)| {
+            known.is_same_buffer(buffer) && range.start <= bytes.start && bytes.end <= range.end
+        })
     }
 }
 
@@ -328,10 +356,10 @@ impl TypedPlan {
         self.pending.set(stats);
     }
 
-    /// The elements of a view of `length` elements of `size` bytes that its window covers, given
-    /// what the plan has learned about the view at `ordinal` in the frame.
-    fn window_of(&self, ordinal: usize, length: usize, size: usize) -> (usize, usize) {
-        let state = &self.views[ordinal];
+    /// The elements of a view of `length` elements of `size` bytes that the window of the stream
+    /// at `pos` in the frame covers, given what the plan has learned about the stream.
+    fn window_of(&self, pos: usize, length: usize, size: usize) -> (usize, usize) {
+        let state = &self.streams[pos];
         let span = match state.span_bytes.get() {
             0 => START_SPAN_BYTES,
             span => span,
@@ -405,10 +433,8 @@ impl TypedPlan {
         }
 
         // The window of each view, and the one image per buffer that holds them all.
-        let mut hulls = Hulls {
-            buffers: Vec::new(),
-        };
-        let mut admitted: Vec<(Candidate, usize)> = Vec::new();
+        let mut hulls = Hulls { ranges: Vec::new() };
+        let mut admitted: Vec<Candidate> = Vec::new();
         let mut left_out = 0usize;
         let mut muted = 0usize;
         // The same view is often in the frame under several cell words, a local, an argument and
@@ -448,33 +474,32 @@ impl TypedPlan {
                 continue;
             }
             let size = view.element.size();
-            let (first, count) = self.window_of(ordinal, view.length, size);
+            let (first, count) = self.window_of(at, view.length, size);
             let start = view.byte_offset + first * size;
             let bytes = start..start + count * size;
-            match hulls.admit(&view.buffer, &bytes) {
-                Some(image) => admitted.push((
-                    Candidate {
-                        word,
-                        ordinal,
-                        view,
-                        members,
-                        first,
-                        count,
-                        bytes,
-                    },
-                    image,
-                )),
-                None => left_out += 1,
+            if hulls.admit(&view.buffer, &bytes) {
+                admitted.push(Candidate {
+                    word,
+                    pos: at,
+                    ordinal,
+                    view,
+                    members,
+                    first,
+                    count,
+                    bytes,
+                });
+            } else {
+                left_out += 1;
             }
         }
         // An image starts from the bytes the last entry kept for the buffer when the buffer's
         // epoch is the one they were kept at and they meet the range wanted, so that only the
         // part beyond them is read. Otherwise the range is read whole.
-        let mut images: Vec<Option<BufferImage>> = Vec::with_capacity(hulls.buffers.len());
-        let mut entered: Vec<Option<u64>> = Vec::with_capacity(hulls.buffers.len());
-        let mut read_bytes: Vec<usize> = Vec::with_capacity(hulls.buffers.len());
+        let mut images: Vec<Option<BufferImage>> = Vec::with_capacity(hulls.ranges.len());
+        let mut entered: Vec<Option<u64>> = Vec::with_capacity(hulls.ranges.len());
+        let mut read_bytes: Vec<usize> = Vec::with_capacity(hulls.ranges.len());
         let (mut reused, mut bytes_reused) = (0usize, 0usize);
-        for (buffer, range) in &hulls.buffers {
+        for (buffer, range) in &hulls.ranges {
             let epoch = buffer.mutation_epoch();
             entered.push(epoch);
             let kept = epoch
@@ -515,7 +540,11 @@ impl TypedPlan {
 
         let mut table = vec![0u64; HEADER_WORDS + admitted.len() * DESCRIPTOR_WORDS];
         let mut described = Vec::with_capacity(admitted.len());
-        for (candidate, image_index) in admitted {
+        for candidate in admitted {
+            let Some(image_index) = hulls.image_of(&candidate.view.buffer, &candidate.bytes) else {
+                left_out += 1;
+                continue;
+            };
             let (Some(kind), Some(image)) = (
                 kind_code(candidate.view.element),
                 images[image_index].as_mut(),
@@ -545,6 +574,7 @@ impl TypedPlan {
             table[base + 11] = NO_HINT;
             table[base + 12] = 0;
             described.push(Described {
+                pos: candidate.pos,
                 ordinal: candidate.ordinal,
                 image: image_index,
                 offset,
@@ -637,42 +667,41 @@ impl TypedPlan {
         }
     }
 
-    /// Learns from one view's run: where the next window of the view at `ordinal` belongs, given
-    /// the last index an access tried and the window it tried it in, which way the accesses are
-    /// moving, a larger span when they were working outside the window, and whether the window
-    /// earned the bytes it cost. A view whose windows do not pay is not windowed for a while,
-    /// which is how it was before windows existed, and a longer while each time it fails again.
-    fn learn(&self, ordinal: usize, tried: u64, uses: u64, copied: bool, window: &Described) {
-        let state = &self.views[ordinal];
-        if tried != NO_HINT && tried < window.length as u64 {
-            if state.placed.get() {
-                let direction = match tried.cmp(&state.center.get()) {
-                    std::cmp::Ordering::Greater => 1,
-                    std::cmp::Ordering::Less => -1,
-                    std::cmp::Ordering::Equal => state.direction.get(),
-                };
-                state.direction.set(direction);
-            }
-            state.placed.set(true);
-            state.center.set(tried);
-            let inside =
-                (window.first as u64..(window.first + window.count) as u64).contains(&tried);
-            if !inside {
-                let span = state.span_bytes.get().max(START_SPAN_BYTES);
-                state.span_bytes.set((span * 2).min(MAX_SPAN_BYTES));
-                self.note(|stats| stats.window_moves += 1);
-            }
+    /// Places the next window of the stream at `pos` from the last index its accesses tried and
+    /// the window they tried it in: where it was working, which way it is moving, and a larger
+    /// span when it was working outside the window.
+    fn place(&self, pos: usize, tried: u64, window: &Described) {
+        let state = &self.streams[pos];
+        if tried == NO_HINT || tried >= window.length as u64 {
+            return;
         }
+        if state.placed.get() {
+            let direction = match tried.cmp(&state.center.get()) {
+                std::cmp::Ordering::Greater => 1,
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => state.direction.get(),
+            };
+            state.direction.set(direction);
+        }
+        state.placed.set(true);
+        state.center.set(tried);
+        let inside = (window.first as u64..(window.first + window.count) as u64).contains(&tried);
+        if !inside {
+            let span = state.span_bytes.get().max(START_SPAN_BYTES);
+            state.span_bytes.set((span * 2).min(MAX_SPAN_BYTES));
+            self.note(|stats| stats.window_moves += 1);
+        }
+    }
+
+    /// Judges the windows of the view at `ordinal` after an entry: the accesses they answered,
+    /// and the bytes read to make them. A view whose windows do not pay is not windowed for a
+    /// while, which is how it was before windows existed, and a longer while each time it fails
+    /// again.
+    fn judge(&self, ordinal: usize, uses: u64, cost_bytes: u64) {
+        let state = &self.views[ordinal];
         state.entries.set(state.entries.get() + 1);
         state.uses.set(state.uses.get() + uses);
-        // What the window cost is what was read for it: nothing when its image began as the
-        // bytes the last entry left.
-        let cost = if copied {
-            window.count * window.size
-        } else {
-            0
-        };
-        state.bytes.set(state.bytes.get() + cost as u64);
+        state.bytes.set(state.bytes.get() + cost_bytes);
         if state.entries.get() < JUDGE_VIEW_AFTER {
             return;
         }
@@ -695,7 +724,9 @@ impl TypedPlan {
 /// What a built descriptor needs to be read back after the run.
 #[derive(Debug)]
 struct Described {
-    /// The position of the view in the frame, which names its hint.
+    /// The position of the word in the frame, which names its stream, and of its view, which
+    /// names the view's verdict.
+    pos: usize,
     ordinal: usize,
     /// The image the window lies in, the offset of its first element in that image, the
     /// element size and the window and view bounds in elements.
@@ -756,43 +787,24 @@ impl Windows {
                 });
             }
         }
-        // What each view learns, once, from all the words it was described under: the sum of
-        // their accesses, and the last index tried by the word that missed, or else the busiest.
-        let mut learned: [Option<(u64, u64, usize)>; MAX_DESCRIPTORS] = [None; MAX_DESCRIPTORS];
+        // Each stream places its next window from what its own word tried, and each view is
+        // judged once, on the accesses of all the words it was described under and the bytes
+        // read for all their windows.
+        let mut judged: [Option<(u64, u64)>; MAX_DESCRIPTORS] = [None; MAX_DESCRIPTORS];
         for (slot, window) in self.described.iter().enumerate() {
             let base = HEADER_WORDS + slot * DESCRIPTOR_WORDS;
-            let (tried, uses) = (self.table[base + 11], self.table[base + 12]);
-            learned[window.ordinal] = Some(match learned[window.ordinal] {
-                None => (uses, tried, slot),
-                Some((total, kept_tried, kept_slot)) => {
-                    let missed = |tried: u64, window: &Described| {
-                        tried != NO_HINT
-                            && !(window.first as u64..(window.first + window.count) as u64)
-                                .contains(&tried)
-                    };
-                    let better = kept_tried == NO_HINT
-                        || (missed(tried, window) && !missed(kept_tried, window))
-                        || (tried != NO_HINT
-                            && missed(tried, window) == missed(kept_tried, window)
-                            && uses > self.table[HEADER_WORDS + kept_slot * DESCRIPTOR_WORDS + 12]);
-                    if better {
-                        (total + uses, tried, slot)
-                    } else {
-                        (total + uses, kept_tried, kept_slot)
-                    }
-                }
-            });
+            plan.place(window.pos, self.table[base + 11], window);
+            let cost = if self.read_bytes[window.image] > 0 {
+                (window.count * window.size) as u64
+            } else {
+                0
+            };
+            let (uses, bytes) = judged[window.ordinal].unwrap_or((0, 0));
+            judged[window.ordinal] = Some((uses + self.table[base + 12], bytes + cost));
         }
-        for (ordinal, learned) in learned.iter().enumerate() {
-            if let Some((uses, tried, slot)) = *learned {
-                let window = &self.described[slot];
-                plan.learn(
-                    ordinal,
-                    tried,
-                    uses,
-                    self.read_bytes[window.image] > 0,
-                    window,
-                );
+        for (ordinal, judged) in judged.iter().enumerate() {
+            if let Some((uses, bytes)) = *judged {
+                plan.judge(ordinal, uses, bytes);
             }
         }
         // Each image gives its stores back, and then, if nothing but this run has written its
@@ -836,11 +848,26 @@ impl Windows {
 }
 
 #[cfg(test)]
+impl TypedPlan {
+    /// Places a stream and judges its view as one, for the tests of both.
+    fn learn(&self, ordinal: usize, tried: u64, uses: u64, copied: bool, window: &Described) {
+        self.place(ordinal, tried, window);
+        let cost = if copied {
+            (window.count * window.size) as u64
+        } else {
+            0
+        };
+        self.judge(ordinal, uses, cost);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     fn described(first: usize, count: usize, length: usize, size: usize) -> Described {
         Described {
+            pos: 0,
             ordinal: 0,
             image: 0,
             offset: 0,
@@ -870,7 +897,7 @@ mod tests {
     #[test]
     fn a_window_is_placed_ahead_of_a_sweep_and_behind_a_backward_one_and_stays_inside_the_view() {
         let plan = plan();
-        let state = &plan.views[0];
+        let state = &plan.streams[0];
         state.placed.set(true);
         state.center.set(5000);
         state.span_bytes.set(8192);
@@ -904,24 +931,24 @@ mod tests {
         let plan = plan();
         let window = described(0, 128, 16384, 8);
         plan.learn(0, 10, 100, true, &window);
-        assert_eq!(plan.views[0].span_bytes.get(), 0);
-        assert_eq!(plan.views[0].direction.get(), 0);
+        assert_eq!(plan.streams[0].span_bytes.get(), 0);
+        assert_eq!(plan.streams[0].direction.get(), 0);
         plan.learn(0, 4000, 100, true, &window);
-        assert_eq!(plan.views[0].span_bytes.get(), 2048);
-        assert_eq!(plan.views[0].direction.get(), 1);
+        assert_eq!(plan.streams[0].span_bytes.get(), 2048);
+        assert_eq!(plan.streams[0].direction.get(), 1);
         plan.learn(0, 3900, 100, true, &window);
-        assert_eq!(plan.views[0].direction.get(), -1);
+        assert_eq!(plan.streams[0].direction.get(), -1);
         plan.learn(0, 3900, 100, true, &window);
-        assert_eq!(plan.views[0].direction.get(), -1);
+        assert_eq!(plan.streams[0].direction.get(), -1);
         // No index tried, or one beyond the view, teaches nothing about where.
         plan.learn(0, NO_HINT, 100, true, &window);
         plan.learn(0, 16384, 100, true, &window);
-        assert_eq!(plan.views[0].center.get(), 3900);
+        assert_eq!(plan.streams[0].center.get(), 3900);
         // The span stops at the largest window.
         for _ in 0..10 {
             plan.learn(0, 9000, 100, true, &window);
         }
-        assert_eq!(plan.views[0].span_bytes.get(), MAX_SPAN_BYTES);
+        assert_eq!(plan.streams[0].span_bytes.get(), MAX_SPAN_BYTES);
     }
 
     #[test]

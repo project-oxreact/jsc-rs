@@ -884,6 +884,40 @@ struct BufferInner {
 static LAST_EPOCH: AtomicU64 = AtomicU64::new(0);
 const UNKNOWN_EPOCH: u64 = u64::MAX;
 
+/// The shape of runs of bytes of a buffer: `blocks` runs of `width` bytes, the first at `start`
+/// and each `pitch` bytes after the one before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // Used by the typed windows of the baseline tier, which come after.
+pub(crate) struct BlockShape {
+    pub(crate) start: usize,
+    pub(crate) pitch: usize,
+    pub(crate) width: usize,
+    pub(crate) blocks: usize,
+}
+
+impl BlockShape {
+    /// The bytes the runs cover if the shape is good for a buffer in its present state, as
+    /// [`ArrayBuffer::read_blocks`] says, and `None` if it is not.
+    #[allow(dead_code)]
+    fn extent(self, inner: &BufferInner, limit: usize) -> Option<usize> {
+        if !matches!(inner.data, Storage::Owned(_))
+            || inner.detached
+            || inner.of_memory
+            || inner.max_byte_length.is_some()
+            || self.width == 0
+            || self.width > self.pitch
+            || self.blocks == 0
+        {
+            return None;
+        }
+        let total = self.blocks.checked_mul(self.width)?;
+        let last = (self.blocks - 1)
+            .checked_mul(self.pitch)?
+            .checked_add(self.start)?;
+        (total <= limit && last.checked_add(self.width)? <= inner.data.len()).then_some(total)
+    }
+}
+
 /// A number no buffer has had and none will have again, so that a buffer's epoch alone says
 /// which buffer in which state it is. The counter stops at [`UNKNOWN_EPOCH`] instead of
 /// wrapping, and every epoch drawn after that is the unknown one.
@@ -1166,6 +1200,71 @@ impl ArrayBuffer {
             && inner.max_byte_length.is_none()
             && epoch != UNKNOWN_EPOCH)
             .then_some(epoch)
+    }
+
+    /// The bytes of the runs of `shape`, one run after another, copied under one borrow.
+    ///
+    /// `None` unless the buffer is one whose bytes only the engine's borrow of it changes (the
+    /// buffers [`Self::mutation_epoch`] names), the shape is one (`0 < width <= pitch`,
+    /// `0 < blocks`), no run passes the end of the buffer, and the copy is at most `limit` bytes.
+    /// Every sum and product is checked, so a shape that would wrap is no shape.
+    #[allow(dead_code)] // Used by the typed windows of the baseline tier, which come after.
+    #[must_use]
+    pub(crate) fn read_blocks(&self, shape: BlockShape, limit: usize) -> Option<Vec<u8>> {
+        let inner = self.inner.borrow();
+        let total = shape.extent(&inner, limit)?;
+        let mut out = Vec::with_capacity(total);
+        for block in 0..shape.blocks {
+            // In range by `extent`: the last run ends inside the buffer.
+            let at = shape.start + block * shape.pitch;
+            out.extend_from_slice(&inner.data.get(at..at + shape.width)?);
+        }
+        Some(out)
+    }
+
+    /// Whether `shape` is one this buffer would give runs of in its present state, within
+    /// `limit` bytes.
+    #[allow(dead_code)] // Used by the typed windows of the baseline tier, which come after.
+    #[must_use]
+    pub(crate) fn has_blocks(&self, shape: BlockShape, limit: usize) -> bool {
+        shape.extent(&self.inner.borrow(), limit).is_some()
+    }
+
+    /// Writes `bytes` over the runs of `shape` from run `first` on, one run after another, under
+    /// one borrow that is one change to the buffer. Returns whether it did: nothing is written
+    /// unless all of it can be, and a `bytes` that is not a whole number of runs, or runs past
+    /// the last, is refused.
+    #[allow(dead_code)] // Used by the typed windows of the baseline tier, which come after.
+    pub(crate) fn write_blocks(
+        &self,
+        shape: BlockShape,
+        first: usize,
+        bytes: &[u8],
+        limit: usize,
+    ) -> bool {
+        if shape.width == 0 || !bytes.len().is_multiple_of(shape.width) {
+            return false;
+        }
+        let Some(end) = first.checked_add(bytes.len() / shape.width) else {
+            return false;
+        };
+        if end > shape.blocks {
+            return false;
+        }
+        // The shape is judged before the change is made: a refusal leaves the epoch alone. Nothing
+        // runs between the two borrows.
+        if shape.extent(&self.inner.borrow(), limit).is_none() {
+            return false;
+        }
+        let mut inner = self.inner.borrow_mut();
+        for (block, run) in bytes.chunks_exact(shape.width).enumerate() {
+            let at = shape.start + (first + block) * shape.pitch;
+            match inner.data.get_mut(at..at + shape.width) {
+                Some(mut destination) => destination.copy_from_slice(run),
+                None => return false,
+            }
+        }
+        true
     }
 
     /// Whether `other` is this very buffer, not an equal one.
@@ -1866,6 +1965,15 @@ impl DataView {
 mod tests {
     use super::*;
 
+    fn shape(start: usize, pitch: usize, width: usize, blocks: usize) -> BlockShape {
+        BlockShape {
+            start,
+            pitch,
+            width,
+            blocks,
+        }
+    }
+
     fn number_view(element: ElementType, length: usize) -> (ArrayBuffer, TypedArray) {
         let buffer = ArrayBuffer::new(length * element.size());
         let view = TypedArray::new(&buffer, element, 0, None).expect("view");
@@ -1885,6 +1993,72 @@ mod tests {
                 value.as_number().expect("byte") as u8
             })
             .collect()
+    }
+
+    #[test]
+    fn blocks_are_gathered_and_scattered_under_one_borrow_and_one_change() {
+        let buffer = ArrayBuffer::new(64);
+        let bytes = TypedArray::new(&buffer, ElementType::Uint8, 0, None).unwrap();
+        for at in 0..64u32 {
+            bytes.set_number(u64::from(at), f64::from(at)).unwrap();
+        }
+        // Three runs of 4 bytes, 16 apart, from byte 2.
+        let got = buffer.read_blocks(shape(2, 16, 4, 3), 64).unwrap();
+        assert_eq!(got, vec![2, 3, 4, 5, 18, 19, 20, 21, 34, 35, 36, 37]);
+        // Reading changes nothing.
+        let before = buffer.mutation_epoch();
+        let _ = buffer.read_blocks(shape(2, 16, 4, 3), 64).unwrap();
+        assert_eq!(buffer.mutation_epoch(), before);
+        // Writing runs 1 and 2 only, in one change; the bytes between and before stay.
+        assert!(buffer.write_blocks(shape(2, 16, 4, 3), 1, &[90, 91, 92, 93, 94, 95, 96, 97], 64));
+        assert_ne!(buffer.mutation_epoch(), before);
+        let all = bytes.raw_bytes(0, 64).unwrap();
+        assert_eq!(&all[18..22], &[90, 91, 92, 93]);
+        assert_eq!(&all[34..38], &[94, 95, 96, 97]);
+        assert_eq!(&all[2..6], &[2, 3, 4, 5]);
+        assert_eq!(&all[22..34], &(22..34).collect::<Vec<u8>>()[..]);
+        assert_eq!(&all[38..], &(38..64).collect::<Vec<u8>>()[..]);
+        // One change, however many runs: a refused write is none.
+        let now = buffer.mutation_epoch();
+        assert!(!buffer.write_blocks(shape(2, 16, 4, 3), 2, &[0; 8], 64));
+        assert!(!buffer.write_blocks(shape(2, 16, 4, 3), 0, &[0; 3], 64));
+        assert_eq!(buffer.mutation_epoch(), now);
+    }
+
+    #[test]
+    fn a_shape_that_wraps_passes_the_end_or_is_not_one_has_no_blocks() {
+        let buffer = ArrayBuffer::new(64);
+        assert!(buffer.read_blocks(shape(0, 16, 4, 4), 64).is_some());
+        assert!(buffer.read_blocks(shape(0, 16, 4, 5), 64).is_none());
+        assert!(buffer.read_blocks(shape(61, 16, 4, 1), 64).is_none());
+        assert!(buffer.read_blocks(shape(60, 16, 4, 1), 64).is_some());
+        assert!(buffer.read_blocks(shape(0, 3, 4, 2), 64).is_none());
+        assert!(buffer.read_blocks(shape(0, 4, 0, 2), 64).is_none());
+        assert!(buffer.read_blocks(shape(0, 4, 4, 0), 64).is_none());
+        assert!(buffer.read_blocks(shape(0, usize::MAX, 4, 3), 64).is_none());
+        assert!(buffer.read_blocks(shape(usize::MAX, 4, 4, 1), 64).is_none());
+        let wide = shape(0, 4, usize::MAX, 2);
+        assert!(buffer.read_blocks(wide, usize::MAX).is_none());
+        let many = shape(0, 16, 4, usize::MAX);
+        assert!(buffer.read_blocks(many, usize::MAX).is_none());
+        // The limit is on the bytes copied, not on the extent.
+        assert!(buffer.read_blocks(shape(0, 16, 4, 4), 15).is_none());
+        assert!(buffer.read_blocks(shape(0, 16, 4, 4), 16).is_some());
+        assert!(!buffer.write_blocks(shape(0, 16, 4, usize::MAX), 0, &[0; 4], 64));
+        assert!(!buffer.write_blocks(shape(0, 16, 4, 4), usize::MAX, &[0; 4], 64));
+    }
+
+    #[test]
+    fn blocks_are_refused_for_a_buffer_that_has_no_epoch() {
+        let buffer = ArrayBuffer::new(64);
+        let moved = buffer.clone();
+        assert!(buffer.read_blocks(shape(0, 8, 4, 2), 64).is_some());
+        buffer.detach();
+        assert!(moved.read_blocks(shape(0, 8, 4, 2), 64).is_none());
+        assert!(!moved.write_blocks(shape(0, 8, 4, 2), 0, &[0; 4], 64));
+        let growable = ArrayBuffer::new_resizable(64, 128).unwrap();
+        assert!(growable.read_blocks(shape(0, 8, 4, 2), 64).is_none());
+        assert!(!growable.write_blocks(shape(0, 8, 4, 2), 0, &[0; 4], 64));
     }
 
     #[test]

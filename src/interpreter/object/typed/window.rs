@@ -25,7 +25,7 @@
 //! generated code does not touch survives the round trip unchanged.
 
 use super::Slot;
-use crate::buffers::{ArrayBuffer, ElementType, TypedArray};
+use crate::buffers::{ArrayBuffer, BlockShape, ElementType, TypedArray};
 use crate::interpreter::RuntimeValue as R;
 
 /// The most bytes of one buffer an image may hold.
@@ -87,13 +87,22 @@ pub(crate) fn window_view(base: &R) -> Option<WindowView> {
     })
 }
 
-/// A copy of a range of the bytes of one buffer, owned by the host.
+/// The most bytes of one buffer a sparse image may stage. The runs of one are far fewer bytes
+/// than the span they lie in, but each costs a copy of its own, so a sparse image is held to
+/// less than a dense one.
+pub(crate) const MAX_SPARSE_BYTES: usize = MAX_IMAGE_BYTES / 2;
+
+/// A copy of a range of the bytes of one buffer, owned by the host, or of the runs of bytes of
+/// one that a strided loop works on, one run after another.
 #[derive(Debug)]
 pub(crate) struct BufferImage {
     buffer: ArrayBuffer,
-    /// The offset in the buffer of the first byte of the image.
+    /// The offset in the buffer of the first byte of the image, which for runs is the first
+    /// byte of the first run.
     start: usize,
     bytes: Vec<u8>,
+    /// The runs the bytes are of, or `None` for a range.
+    runs: Option<BlockShape>,
 }
 
 impl BufferImage {
@@ -109,7 +118,47 @@ impl BufferImage {
             buffer: buffer.clone(),
             start,
             bytes,
+            runs: None,
         })
+    }
+
+    /// Copies the runs of `shape` of `buffer`, one after another, or `None` when the shape is
+    /// not one the buffer gives runs of or the copy is too large to image.
+    #[allow(dead_code)] // Used by the typed windows of the baseline tier, which come after.
+    pub(crate) fn read_runs(buffer: &ArrayBuffer, shape: BlockShape) -> Option<Self> {
+        let bytes = buffer.read_blocks(shape, MAX_SPARSE_BYTES)?;
+        Some(Self {
+            buffer: buffer.clone(),
+            start: shape.start,
+            bytes,
+            runs: Some(shape),
+        })
+    }
+
+    /// An image of the runs of `shape` of `buffer` that is `bytes`, which the caller knows to be
+    /// what the buffer holds there, as [`Self::adopt`] has it for a range. The shape must be the
+    /// one the bytes were read for, and be good for the buffer.
+    #[allow(dead_code)] // Used by the typed windows of the baseline tier, which come after.
+    pub(crate) fn adopt_runs(
+        buffer: &ArrayBuffer,
+        shape: BlockShape,
+        bytes: Vec<u8>,
+    ) -> Option<Self> {
+        (shape.width != 0
+            && Some(bytes.len()) == shape.blocks.checked_mul(shape.width)
+            && buffer.has_blocks(shape, MAX_SPARSE_BYTES))
+        .then(|| Self {
+            buffer: buffer.clone(),
+            start: shape.start,
+            bytes,
+            runs: Some(shape),
+        })
+    }
+
+    /// The runs the image is of, or `None` for an image of a range.
+    #[allow(dead_code)] // Used by the typed windows of the baseline tier, which come after.
+    pub(crate) fn runs(&self) -> Option<BlockShape> {
+        self.runs
     }
 
     /// The buffer's epoch now, which says whether its bytes are still as they were when this
@@ -127,6 +176,7 @@ impl BufferImage {
             buffer: buffer.clone(),
             start,
             bytes,
+            runs: None,
         })
     }
 
@@ -138,6 +188,9 @@ impl BufferImage {
     /// Keeps only `start..end` of the image, which must lie inside it and not be empty. Returns
     /// whether it did.
     pub(crate) fn trim(&mut self, start: usize, end: usize) -> bool {
+        if self.runs.is_some() {
+            return false;
+        }
         let image_end = self.start + self.bytes.len();
         if start >= end || start < self.start || end > image_end {
             return false;
@@ -152,6 +205,9 @@ impl BufferImage {
     /// the bytes the image did not have. Returns the number of bytes read, or `None`, leaving the
     /// image as it was, when the range is too large or not inside the buffer.
     pub(crate) fn widen(&mut self, start: usize, end: usize) -> Option<usize> {
+        if self.runs.is_some() {
+            return None;
+        }
         let image_end = self.start + self.bytes.len();
         if start > self.start || end < image_end || end - start > MAX_IMAGE_BYTES {
             return None;
@@ -188,9 +244,29 @@ impl BufferImage {
     /// the image holds only as a copy are never written. Returns whether the buffer took
     /// them: nothing may run between the copy and this call, so a `false` is a bug of this
     /// module, and the caller reports it.
+    ///
+    /// For an image of runs, the bytes are numbered as the image has them, one run after another,
+    /// and every run any of them lies in is given back whole. That is every byte of those runs
+    /// the image holds, which is what the buffer holds too: no run of an image lies where any
+    /// other image of the same buffer does, and nothing else runs between the copy and this call.
     pub(crate) fn write_back(&mut self, from: usize, to: usize) -> bool {
         if from >= to {
             return true;
+        }
+        if let Some(shape) = self.runs {
+            if to > self.bytes.len() || shape.width == 0 {
+                return false;
+            }
+            let (first, last) = (from / shape.width, (to - 1) / shape.width);
+            let Some(bytes) = self
+                .bytes
+                .get(first * shape.width..(last + 1) * shape.width)
+            else {
+                return false;
+            };
+            return self
+                .buffer
+                .write_blocks(shape, first, bytes, MAX_SPARSE_BYTES);
         }
         let Some(range) = self.bytes.get_mut(from..to) else {
             return false;
@@ -285,5 +361,102 @@ mod tests {
         assert!(BufferImage::read(&buffer, MAX_IMAGE_BYTES, MAX_IMAGE_BYTES).is_some());
         assert!(BufferImage::read(&buffer, MAX_IMAGE_BYTES + 1, MAX_IMAGE_BYTES).is_none());
         assert!(BufferImage::read(&buffer, usize::MAX, 2).is_none());
+    }
+
+    fn counting(buffer: &ArrayBuffer, length: usize) -> TypedArray {
+        let bytes = TypedArray::new(buffer, ElementType::Uint8, 0, None).unwrap();
+        for at in 0..length {
+            bytes.set_number(at as u64, at as f64).unwrap();
+        }
+        bytes
+    }
+
+    fn runs(start: usize, pitch: usize, width: usize, blocks: usize) -> BlockShape {
+        BlockShape {
+            start,
+            pitch,
+            width,
+            blocks,
+        }
+    }
+
+    #[test]
+    fn an_image_of_runs_holds_the_runs_one_after_another_and_gives_back_whole_runs_it_touched() {
+        let buffer = ArrayBuffer::new(80);
+        let bytes = counting(&buffer, 80);
+        let shape = runs(8, 16, 8, 4);
+        let mut image = BufferImage::read_runs(&buffer, shape).unwrap();
+        assert_eq!(
+            (image.start(), image.len(), image.runs()),
+            (8, 32, Some(shape))
+        );
+        let expected: Vec<u8> = [8, 24, 40, 56].iter().flat_map(|&at| at..at + 8).collect();
+        assert_eq!(image.bytes_mut(), expected.as_slice());
+        // A store in the second run and the third, and a change of a byte of the fourth that is
+        // not claimed: the buffer takes the two runs and not the fourth.
+        image.bytes_mut()[9] = 0xAA;
+        image.bytes_mut()[17] = 0xBB;
+        image.bytes_mut()[30] = 0xCC;
+        assert!(image.write_back(9, 18));
+        let after = bytes.raw_bytes(0, 80).unwrap();
+        assert_eq!(after[25], 0xAA);
+        assert_eq!(after[41], 0xBB);
+        assert_eq!(after[62], 62);
+        // The bytes between the runs are not the image's, and are as they were.
+        let between: Vec<u8> = (16..24).chain(32..40).chain(48..56).chain(64..80).collect();
+        let kept: Vec<u8> = [
+            &after[16..24],
+            &after[32..40],
+            &after[48..56],
+            &after[64..80],
+        ]
+        .concat();
+        assert_eq!(kept, between);
+        // Bounds: a range past the image is the caller's bug and is refused, and so is a range
+        // the buffer cannot take once it is detached.
+        assert!(!image.write_back(0, 33));
+        assert!(image.write_back(5, 5));
+        buffer.detach();
+        assert!(!image.write_back(0, 8));
+    }
+
+    #[test]
+    fn an_image_of_runs_is_kept_only_for_its_own_shape_and_cannot_be_trimmed_or_widened() {
+        let buffer = ArrayBuffer::new(80);
+        let bytes = counting(&buffer, 80);
+        let shape = runs(0, 20, 4, 4);
+        let image = BufferImage::read_runs(&buffer, shape).unwrap();
+        let epoch = image.epoch();
+        assert!(epoch.is_some());
+        let kept = image.runs();
+        let (start, held) = image.into_bytes();
+        assert_eq!((start, kept), (0, Some(shape)));
+        let mut again = BufferImage::adopt_runs(&buffer, shape, held.clone()).unwrap();
+        assert_eq!(again.epoch(), epoch);
+        assert!(!again.trim(0, 4));
+        assert_eq!(again.widen(0, 80), None);
+        // Bytes that are not whole runs of the shape, and a shape the buffer does not give, are
+        // not an image.
+        assert!(BufferImage::adopt_runs(&buffer, shape, held[1..].to_vec()).is_none());
+        assert!(BufferImage::adopt_runs(&buffer, runs(0, 20, 4, 5), vec![0; 20]).is_none());
+        assert!(BufferImage::adopt_runs(&buffer, runs(0, 3, 4, 2), vec![0; 8]).is_none());
+        assert!(BufferImage::adopt_runs(&buffer, runs(0, 4, 0, 2), Vec::new()).is_none());
+        // A write to the buffer moves its epoch, so that the holder of the old one knows.
+        bytes.set_number(1, 9.0).unwrap();
+        assert_ne!(again.epoch(), epoch);
+    }
+
+    #[test]
+    fn an_image_of_runs_is_capped_and_refused_for_a_buffer_that_does_not_give_runs() {
+        let buffer = ArrayBuffer::new(MAX_IMAGE_BYTES * 4);
+        // Staged bytes, not the span: 2048 runs of 8 is within, and one more byte is not.
+        assert!(BufferImage::read_runs(&buffer, runs(0, 64, 8, MAX_SPARSE_BYTES / 8)).is_some());
+        assert!(
+            BufferImage::read_runs(&buffer, runs(0, 64, 8, MAX_SPARSE_BYTES / 8 + 1)).is_none()
+        );
+        assert!(BufferImage::read_runs(&buffer, runs(usize::MAX, 64, 8, 2)).is_none());
+        assert!(BufferImage::read_runs(&buffer, runs(0, usize::MAX, 8, 2)).is_none());
+        let growable = ArrayBuffer::new_resizable(64, 128).unwrap();
+        assert!(BufferImage::read_runs(&growable, runs(0, 16, 8, 2)).is_none());
     }
 }
