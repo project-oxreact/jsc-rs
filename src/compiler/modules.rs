@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! A single root activation owns disjoint module scopes. Imports share the
+//! original slot and initialization flag. Only the local view is read-only.
+//! Nested functions capture the root through ordinary static links.
+
+use super::*;
+use crate::modules::{Error as ModuleError, Graph, Target, Unit};
+
+struct Plan<'a> {
+    tree: &'a Program,
+    references: arguments::References,
+    names: block_functions::BlockNames<'a>,
+    start: usize,
+}
+
+impl Graph {
+    /// Compile a linked graph into a single execution with a shared budget,
+    /// global object and job queue. Each run starts with fresh bindings.
+    pub fn compile(&self) -> std::result::Result<Script, ModuleError> {
+        let mut source = Vec::new();
+        let mut plans = Vec::new();
+        for unit in &self.units {
+            let tree = &unit.syntax.program;
+            let mut references = arguments::references(tree);
+            // Modules need real lexical slots even for const function
+            // literals. Free names resolve in the realm's global object.
+            references.dynamic = true;
+            plans.push(Plan {
+                tree,
+                references,
+                names: block_functions::block_names(tree),
+                start: source.len(),
+            });
+            source.extend_from_slice(&unit.source);
+        }
+        let mut functions = FunctionTable::default();
+        let mut scopes = vec![Scope::new()];
+        let mut root = Compiler::new(
+            &mut scopes,
+            &mut functions,
+            true,
+            &plans[0].references,
+            &plans[0].names,
+        );
+        root.strict = true;
+        let mut origins = Vec::new();
+        let mut current = 0;
+        let mut main = (|| -> Result<_> {
+            root.emit("op_enter", &[])?;
+            let global = root.static_identifier("globalThis", 0)?;
+            root.scopes[0].insert(
+                eval_bindings::VAR_OBJECT.into(),
+                Entry::local(0, global, false),
+            );
+            root.global_eval = Some(root.eval_compiler(false)?);
+            let mut environments = Vec::new();
+            for (index, plan) in plans.iter().enumerate() {
+                current = index;
+                root.argument_references = &plan.references;
+                root.block_names = &plan.names;
+                root.reserve_module(plan.tree)?;
+                environments.push(std::mem::take(&mut root.scopes[1]));
+            }
+            for (index, unit) in self.units.iter().enumerate() {
+                current = index;
+                bind_imports(unit, index, &mut environments)?;
+            }
+
+            // Declaration instantiation precedes the first body, even when
+            // a back edge exposes a function from a not-yet-evaluated module.
+            for phase in [Phase::Instantiate, Phase::Evaluate] {
+                for &index in &self.order {
+                    current = index;
+                    let plan = &plans[index];
+                    root.argument_references = &plan.references;
+                    root.block_names = &plan.names;
+                    std::mem::swap(&mut root.scopes[1], &mut environments[index]);
+                    origins.push((root.out.position(), plan.start));
+                    let first = root.functions.blocks.len();
+                    match phase {
+                        Phase::Instantiate => root.module_functions(plan.tree)?,
+                        Phase::Evaluate => {
+                            for &id in &plan.tree.body {
+                                root.statement(plan.tree, id, 0)?;
+                            }
+                            root.leave_scope();
+                            root.scopes.push(Scope::new());
+                        }
+                    }
+                    for block in root.functions.blocks[first..].iter_mut().flatten() {
+                        relocate(block, |_| plan.start);
+                    }
+                    std::mem::swap(&mut root.scopes[1], &mut environments[index]);
+                }
+            }
+            let result = root.constant(Word::UNDEFINED)?;
+            root.emit("op_ret", &[Register(result)])?;
+            root.finish(0, FunctionKind::Callable)
+        })()
+        .map_err(|error| ModuleError::Compile {
+            module: self.units[current].id.clone(),
+            error,
+        })?;
+        relocate(&mut main, |pc| {
+            let n = origins.partition_point(|&(start, _)| start <= pc);
+            if n == 0 { 0 } else { origins[n - 1].1 }
+        });
+        Ok(Script {
+            main,
+            functions: functions.finish(),
+            source: source.into(),
+        })
+    }
+}
+
+enum Phase {
+    Instantiate,
+    Evaluate,
+}
+
+fn bind_imports(unit: &Unit, index: usize, scopes: &mut [Scope]) -> Result<()> {
+    for (local, origin) in &unit.imports {
+        let Target::Local(owner, name) = origin else {
+            return Err(Error::Unsupported {
+                offset: 0,
+                feature: "module namespace",
+            });
+        };
+        let mut entry = scopes[*owner][name];
+        let Binding::Local { mutable, .. } = &mut entry.binding else {
+            unreachable!()
+        };
+        *mutable = false;
+        entry.lexical = true;
+        scopes[index].insert(local.clone(), entry);
+    }
+    Ok(())
+}
+
+impl Compiler<'_> {
+    fn reserve_module(&mut self, tree: &Program) -> Result<()> {
+        let this = self.local()?;
+        self.scopes[1].insert("this".into(), Entry::local(0, this, false));
+        self.hoist_vars(tree, &tree.body)?;
+        self.reserve_lexicals(tree, &tree.body)?;
+        for &stmt in &tree.body {
+            if let StmtKind::Function(id) = tree.stmt(stmt).kind {
+                let name = tree.function(id).name.clone().unwrap();
+                let slot = self.local()?;
+                self.scopes[1].insert(name, Entry::local(0, slot, true));
+            }
+        }
+        Ok(())
+    }
+
+    fn module_functions(&mut self, tree: &Program) -> Result<()> {
+        for &stmt in &tree.body {
+            if let StmtKind::Function(id) = tree.stmt(stmt).kind {
+                let function = tree.function(id);
+                let name = function.name.as_deref().unwrap();
+                let slot = self.reserve_function();
+                self.compile_function(tree, id, slot, None, 1)?;
+                let label = if name == "*default*" { "default" } else { name };
+                let key = self.constant(RuntimeValue::text(label))?;
+                let value = self.named_function(tree, Some(id), slot, key)?;
+                self.initialize_name(DeclKind::Var, name, function.span.start.offset, value)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+// The script owns one diagnostic source buffer. AST offsets stay local to
+// each module until emission is complete, including nested function bodies.
+fn relocate(block: &mut Block<Builtin>, base: impl Fn(usize) -> usize) {
+    for (&pc, span) in &mut block.expression_spans {
+        let start = base(pc);
+        span.0 += start;
+        span.1 += start;
+    }
+    for (&pc, (_, target)) in &mut block.calls {
+        if let Callee::Host(builtin) = target {
+            let start = base(pc);
+            builtin.call.0 += start;
+            builtin.call.1 += start;
+        }
+    }
+}

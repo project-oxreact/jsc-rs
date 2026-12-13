@@ -176,3 +176,58 @@ fn ambiguity_and_reexport_cycles() {
         Err(Error::MissingModule { .. })
     ));
 }
+
+fn output(files: &[(&str, &str)]) -> String {
+    let files: HashMap<_, _> = files.iter().copied().collect();
+    let program = modules::link("main", &files).unwrap().compile().unwrap();
+    let mut lines = Vec::new();
+    program
+        .execute_value_with_output(100_000, |args| {
+            lines.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .unwrap();
+    lines.join("\n")
+}
+
+#[test]
+fn live_bindings_across_reexports() {
+    assert_eq!(output(&[
+        ("main","import first,{count as n, inc, read} from './api'; import './counter'; let count=9;
+          print(first,n,read(),count); inc(); print(first,n,read(),count);
+          try{n=3}catch(e){print(e.name,n)}"),
+        ("api","export * from './counter';export {default} from './counter';"),
+        ("counter","print('counter');export let count=1; export default count; export function inc(){count++}export const read=()=>count;")
+    ]),"counter\n1 1 1 9\n1 2 2 9\nTypeError 2");
+}
+
+#[test]
+fn cyclic_linking_hoists_functions_but_checks_lexical_tdz() {
+    assert_eq!(
+        output(&[
+            (
+                "main",
+                "import {b} from 'b'; export function f(){return 3} export var v=7;export let a=9;print(b(),v);"
+            ),
+            (
+                "b",
+                "import {f,v,a} from 'main'; print(f(),v);try{print(a)}catch(e){print(e.name)} export function b(){return a}"
+            )
+        ]),
+        "3 undefined\nReferenceError\n9 7"
+    );
+}
+
+#[test]
+fn strict_and_isolated() {
+    assert_eq!(output(&[
+        ("main","import C from 'c'; import f from 'f';var secret=4;print(this,globalThis.secret, f(), f.name, C.name, new C().get());
+          try{missing=1}catch(e){print(e.name)}"),
+        ("c","export default class {get(){return 2}}"),
+        ("f","let secret=5;export default function(){return [this===undefined,eval('secret'),Function('return typeof secret')()].join()}")
+    ]),"undefined undefined true,5,undefined default default 2\nReferenceError");
+}

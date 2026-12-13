@@ -9,6 +9,10 @@ use std::hash::Hash;
 
 #[derive(Debug)]
 pub enum Error {
+    Compile {
+        module: String,
+        error: crate::compiler::Error,
+    },
     MissingModule {
         specifier: String,
         referrer: Option<String>,

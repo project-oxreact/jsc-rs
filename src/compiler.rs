@@ -91,6 +91,7 @@ mod json_builtins;
 mod map_upsert;
 mod math_builtins;
 mod methods;
+mod modules;
 mod object_assign;
 mod object_builtins;
 mod object_define_property;

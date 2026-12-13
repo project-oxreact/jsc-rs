@@ -138,6 +138,7 @@ impl Compiler<'_> {
         };
         self.instance_fields = enclosing_fields;
         let class_name = match (name, inferred_name) {
+            (Some("*default*"), _) => self.constant(RuntimeValue::text("default"))?,
             (None, InferredName::Binding(name)) => self.constant(RuntimeValue::text(name))?,
             (None, InferredName::Property(key)) => key,
             _ => self.constant(RuntimeValue::text(name.unwrap_or_default()))?,
