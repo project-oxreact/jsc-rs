@@ -4,6 +4,14 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        include_str!("regexp_protocols/match_all_species.js"),
+        include_str!("regexp_protocols/match_all_species.txt"),
+    ),
+    (
+        include_str!("regexp_protocols/match_all.js"),
+        include_str!("regexp_protocols/match_all.txt"),
+    ),
+    (
         include_str!("regexp_protocols/match_all_next.js"),
         include_str!("regexp_protocols/match_all_next.txt"),
     ),

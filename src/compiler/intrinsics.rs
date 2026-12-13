@@ -890,6 +890,13 @@ impl Compiler<'_> {
                 ));
             }
             RegExpStringNext => return Ok((self.regexp_string_next_frame(first - 1)?, 0)),
+            RegExpMatchAll => return Ok((self.regexp_match_all_frame(first)?, 1)),
+            StringMatchAll => {
+                return Ok((
+                    self.string_pattern_frame(first, interpreter::WellKnown::MatchAll)?,
+                    1,
+                ));
+            }
             RegExpMatch => return Ok((self.regexp_match_frame(first)?, 1)),
             StringMatch => {
                 return Ok((

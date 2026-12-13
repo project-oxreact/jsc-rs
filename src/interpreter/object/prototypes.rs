@@ -1534,6 +1534,13 @@ impl ObjectRef {
         } else if self
             .0
             .realm
+            .well_known_key(WellKnown::MatchAll)
+            .is_ok_and(|symbol| symbol == *key)
+        {
+            HostConstructor::Builtin(BuiltinFrame::RegExpMatchAll)
+        } else if self
+            .0
+            .realm
             .well_known_key(WellKnown::Split)
             .is_ok_and(|symbol| symbol == *key)
         {

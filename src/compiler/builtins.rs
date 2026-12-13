@@ -172,10 +172,6 @@ pub(super) enum Host {
     IsBuiltInRegExp,
     /// Whether a flags string contains `g`.
     HasGlobalFlag,
-    /// Whether the default protocol path must ToString an object pattern.
-    SymbolNeedsStringConversion,
-    /// Whether the created RegExp exposes the protocol symbol at all.
-    SymbolHasMethod(WellKnown),
     IsArray,
     NeedsGenericSearch,
     /// Whether a direct `Array.prototype.fill` call must run through the
@@ -529,7 +525,6 @@ pub(super) enum StringMethod {
     IndexOf,
     LastIndexOf,
     Includes,
-    MatchAll,
     StartsWith,
     EndsWith,
     Trim,
@@ -551,7 +546,6 @@ impl StringMethod {
     /// first argument before it converts that argument to a string.
     const fn protocol(self) -> Option<WellKnown> {
         match self {
-            Self::MatchAll => Some(WellKnown::MatchAll),
             Self::Includes | Self::StartsWith | Self::EndsWith => Some(WellKnown::Match),
             _ => None,
         }
@@ -565,11 +559,6 @@ impl StringMethod {
         argument: Option<&RuntimeValue>,
         offset: usize,
     ) -> Result<(), Error> {
-        // These methods perform their own observable protocol lookup in the
-        // compiler lowering before this default path is reached.
-        if matches!(self, Self::MatchAll) {
-            return Ok(());
-        }
         let (Some(kind), Some(RuntimeValue::Object(object))) = (self.protocol(), argument) else {
             return Ok(());
         };
@@ -869,7 +858,6 @@ impl Compiler<'_> {
             "indexOf" => StringMethod::IndexOf,
             "lastIndexOf" => StringMethod::LastIndexOf,
             "includes" => StringMethod::Includes,
-            "matchAll" => StringMethod::MatchAll,
             "startsWith" => StringMethod::StartsWith,
             "endsWith" => StringMethod::EndsWith,
             "trim" => StringMethod::Trim,
@@ -1986,20 +1974,6 @@ impl Builtin {
                 return Ok(Word::from_bool(first.is_regexp()).into());
             }
             Host::HasGlobalFlag => return runtime.has_global_flag(first),
-            Host::SymbolNeedsStringConversion => {
-                // Typed arrays expose a virtual toString. Reading it as a
-                // function is unsupported, but intrinsic conversion can run
-                // it, including the detached-view check. Respect overrides.
-                let needs_conversion = match first {
-                    RuntimeValue::Object(object) if object.is_typed() => {
-                        object.has_to_primitive()? || object.defines_method("toString")?
-                    }
-                    RuntimeValue::Object(object) => !object.is_regexp(),
-                    _ => false,
-                };
-                return Ok(Word::from_bool(needs_conversion).into());
-            }
-            Host::SymbolHasMethod(kind) => return runtime.symbol_has_method(first, kind),
             Host::ArrayIteration(_)
             | Host::HasMethod { .. }
             | Host::CheckMethod
@@ -3634,7 +3608,6 @@ impl StringMethod {
             Self::IndexOf => found(strings::index_of(s, &text(first), position()?)),
             Self::LastIndexOf => found(strings::last_index_of(s, &text(first), position()?)),
             Self::Includes => boolean(strings::includes(s, &text(first), position()?)),
-            Self::MatchAll => runtime.string_match_all(s, args.first(), site)?,
             Self::StartsWith => boolean(strings::starts_with(s, &text(first), position()?)),
             Self::EndsWith => boolean(strings::ends_with(s, &text(first), position()?)),
             Self::Trim => string(strings::trim(s)),

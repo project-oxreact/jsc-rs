@@ -172,6 +172,8 @@ pub(crate) enum BuiltinFrame {
     RegExpSplit,
     StringSplit,
     RegExpStringNext,
+    RegExpMatchAll,
+    StringMatchAll,
     RegExpMatch,
     StringMatch,
     RegExpSearch,
@@ -603,6 +605,7 @@ impl Realm {
         )?;
         method(roots.regexp, "exec", BuiltinFrame::RegExpExec)?;
         method(roots.string, "split", BuiltinFrame::StringSplit)?;
+        method(roots.string, "matchAll", BuiltinFrame::StringMatchAll)?;
         method(roots.string, "match", BuiltinFrame::StringMatch)?;
         method(roots.string, "search", BuiltinFrame::StringSearch)?;
         let protocol = |key, name, frame| {
@@ -621,6 +624,11 @@ impl Realm {
             WellKnown::Split,
             "[Symbol.split]",
             BuiltinFrame::RegExpSplit,
+        )?;
+        protocol(
+            WellKnown::MatchAll,
+            "[Symbol.matchAll]",
+            BuiltinFrame::RegExpMatchAll,
         )?;
         protocol(
             WellKnown::Match,
@@ -733,6 +741,8 @@ impl HostConstructor {
             Self::Builtin(BuiltinFrame::Buffer(method)) => method.name(),
             Self::Builtin(BuiltinFrame::StringSplit) => "split",
             Self::Builtin(BuiltinFrame::RegExpSplit) => "[Symbol.split]",
+            Self::Builtin(BuiltinFrame::StringMatchAll) => "matchAll",
+            Self::Builtin(BuiltinFrame::RegExpMatchAll) => "[Symbol.matchAll]",
             Self::Builtin(BuiltinFrame::StringMatch) => "match",
             Self::Builtin(BuiltinFrame::RegExpMatch) => "[Symbol.match]",
             Self::Builtin(BuiltinFrame::StringSearch) => "search",
@@ -798,6 +808,8 @@ impl HostConstructor {
                         | CaptureStackTrace
                         | RegExpSplit
                         | StringSplit
+                        | RegExpMatchAll
+                        | StringMatchAll
                         | RegExpMatch
                         | StringMatch
                         | RegExpSearch

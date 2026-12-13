@@ -523,9 +523,6 @@ impl Compiler<'_> {
         if let Some(skip) = skip {
             self.out.bind(skip)?;
         }
-        if let Host::StringMethod(StringMethod::MatchAll) = host {
-            return self.match_all_protocol_call(function, &inputs, found, call);
-        }
         let script = self.out.new_label();
         let done = self.out.new_label();
         let intrinsic = if let Some((_, shadow, _)) = borrowed {
@@ -807,160 +804,6 @@ impl Compiler<'_> {
         }
         self.out.bind(done)?;
         Ok(result)
-    }
-
-    fn match_all_protocol_call(
-        &mut self,
-        function: i32,
-        inputs: &[i32],
-        found: i32,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        let pattern = match inputs.get(1).copied() {
-            Some(pattern) => pattern,
-            None => self.constant(Word::UNDEFINED)?,
-        };
-        let result = self.local()?;
-        let script = self.out.new_label();
-        let default = self.out.new_label();
-        let done = self.out.new_label();
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(found)], script)?;
-        let object = self.symbol_test("op_is_object", pattern)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(object)], default)?;
-        // IsRegExp and its global validation precede the @@matchAll lookup.
-        self.match_all_global_check(pattern, call)?;
-        let key = self.emit_call(
-            Callee::Host(Host::WellKnownSymbol(WellKnown::MatchAll)),
-            &[],
-            call,
-            false,
-        )?;
-        let method = self.get_member((pattern, key))?;
-        self.out.branch(
-            opcode("op_jundefined_or_null"),
-            &[Register(method)],
-            default,
-        )?;
-        // WebKit's non-callable matchAll diagnostic names the value.
-        self.emit_call(
-            Callee::Host(Host::CheckSymbolMethod),
-            &[method],
-            call,
-            false,
-        )?;
-        let value = self.emit_call_with_receiver(
-            Callee::Register(method),
-            &[inputs[0]],
-            call,
-            false,
-            Some(pattern),
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-        self.out.bind(default)?;
-        let needs = self.emit_call(
-            Callee::Host(Host::SymbolNeedsStringConversion),
-            &[pattern],
-            call,
-            false,
-        )?;
-        let converted = self.local()?;
-        self.mov(converted, pattern)?;
-        let convert = self.out.new_label();
-        let after_conversion = self.out.new_label();
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(needs)], convert)?;
-        // A pristine RegExp reaches this fallback because this engine has no
-        // intrinsic RegExp.prototype[@@matchAll]; pass it through so the host
-        // path can reuse its compiled pattern. An explicit nullish
-        // @@matchAll disables that path, and the default converts the RegExp
-        // to a source string like any other object.
-        let builtin =
-            self.emit_call(Callee::Host(Host::IsBuiltInRegExp), &[pattern], call, false)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(builtin)], after_conversion)?;
-        let has_method = self.emit_call(
-            Callee::Host(Host::SymbolHasMethod(WellKnown::MatchAll)),
-            &[pattern],
-            call,
-            false,
-        )?;
-        self.out.branch(
-            opcode("op_jfalse"),
-            &[Register(has_method)],
-            after_conversion,
-        )?;
-        self.out.bind(convert)?;
-        let text = self.symbol_to_string(pattern, call)?;
-        self.mov(converted, text)?;
-        self.out.bind(after_conversion)?;
-        let value = self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::MatchAll)),
-            &[inputs[0], converted],
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-        self.out.bind(script)?;
-        let value = self.script_method(function, inputs, None, call)?;
-        self.mov(result, value)?;
-        self.out.bind(done)?;
-        Ok(result)
-    }
-
-    fn match_all_global_check(&mut self, pattern: i32, call: (usize, usize)) -> Result<()> {
-        let done = self.out.new_label();
-        let builtin = self.out.new_label();
-        let validate = self.out.new_label();
-        // IsRegExp: Get(@@match). Only an absent value falls back to the
-        // built-in RegExp check; any other value is used as a boolean.
-        let match_key = self.emit_call(
-            Callee::Host(Host::WellKnownSymbol(WellKnown::Match)),
-            &[],
-            call,
-            false,
-        )?;
-        let match_value = self.get_member((pattern, match_key))?;
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let is_undefined = self.binary(BinaryOp::StrictEq, match_value, undefined, call.0)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(is_undefined)], builtin)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(match_value)], validate)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-        self.out.bind(builtin)?;
-        let is_builtin =
-            self.emit_call(Callee::Host(Host::IsBuiltInRegExp), &[pattern], call, false)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(is_builtin)], done)?;
-        self.out.bind(validate)?;
-        let flags_key = self.constant(RuntimeValue::text("flags"))?;
-        let flags = self.get_member((pattern, flags_key))?;
-        let converted = self.local()?;
-        self.mov(converted, flags)?;
-        let flags_object = self.symbol_test("op_is_object", flags)?;
-        let after_conversion = self.out.new_label();
-        self.out.branch(
-            opcode("op_jfalse"),
-            &[Register(flags_object)],
-            after_conversion,
-        )?;
-        let text = self.symbol_to_string(flags, call)?;
-        self.mov(converted, text)?;
-        self.out.bind(after_conversion)?;
-        let has_global =
-            self.emit_call(Callee::Host(Host::HasGlobalFlag), &[converted], call, false)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(has_global)], done)?;
-        self.throw_error(
-            "TypeError",
-            "String.prototype.matchAll argument must not be a non-global regular expression",
-        )?;
-        self.out.bind(done)?;
-        Ok(())
     }
 
     fn symbol_test(&mut self, op: &str, value: i32) -> Result<i32> {
@@ -1821,7 +1664,7 @@ impl Compiler<'_> {
             ExprKind::String(_)
                 if matches!(
                     Self::spelled_key(p, property).as_deref(),
-                    Some("replace" | "replaceAll" | "search" | "match" | "split")
+                    Some("replace" | "replaceAll" | "search" | "match" | "split" | "matchAll")
                 ) =>
             {
                 false

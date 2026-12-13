@@ -403,54 +403,6 @@ impl Runtime<'_> {
         self.realm().regexp_constructor_value()
     }
 
-    pub(crate) fn string_match_all(
-        &self,
-        string: &[u16],
-        pattern: Option<&R>,
-        site: Site<'_>,
-    ) -> Result<R, Error> {
-        let realm = self.realm();
-        let missing = Error::Unsupported {
-            offset: site.offset,
-            opcode: "op_call",
-        };
-        let (regex, last_index) = if let Some(R::Object(object)) = pattern
-            && object.is_regexp()
-        {
-            let cell = realm.regexes.get(object.identity()).ok_or(missing)?;
-            let regex = cell.borrow().clone();
-            if !regex.global() {
-                return Err(self.throw_type_error(
-                    "String.prototype.matchAll argument must not be a non-global regular expression",
-                    site,
-                ));
-            }
-            let last_index = object.last_index(site.offset)?;
-            (regex, last_index)
-        } else {
-            let R::Object(object) =
-                self.regexp_argument_with_flags(pattern, Flags::GLOBAL, site)?
-            else {
-                unreachable!("regex construction returns an object")
-            };
-            let cell = realm.regexes.get(object.identity()).ok_or(missing)?;
-            (cell.borrow().clone(), 0)
-        };
-        let unicode =
-            regex.flags().contains(Flags::UNICODE) || regex.flags().contains(Flags::UNICODE_SETS);
-        let matcher = realm.create_compiled_regex(regex)?;
-        matcher.object()?.set_last_index(last_index)?;
-        realm.create_regex_string_iterator(matcher.object()?, string.into(), true, unicode)
-    }
-
-    pub(crate) fn symbol_has_method(&self, value: &R, kind: super::WellKnown) -> Result<R, Error> {
-        let has = match value {
-            R::Object(object) => object.has_well_known(kind).map_err(|_| Error::Heap)?,
-            _ => false,
-        };
-        Ok(Word::from_bool(has).into())
-    }
-
     pub(crate) fn check_split_method(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
         if matches!(value, R::Object(object) if object.is_callback()) {
             return Ok(Word::UNDEFINED.into());
@@ -482,28 +434,6 @@ impl Runtime<'_> {
             _ => value.to_string(),
         };
         Err(self.throw_type_error(&format!("{description} is not a function"), site))
-    }
-
-    fn regexp_argument_with_flags(
-        &self,
-        pattern: Option<&R>,
-        flags: Flags,
-        site: Site<'_>,
-    ) -> Result<R, Error> {
-        if let Some(R::Object(object)) = pattern
-            && object.is_regexp()
-        {
-            return Ok(R::Object(object.clone()));
-        }
-        let mut source = match pattern {
-            None => Vec::new(),
-            Some(value) if value.as_scalar().is_some_and(Word::is_undefined) => Vec::new(),
-            Some(value) => self.regexp_units(value, site)?,
-        };
-        if source.is_empty() {
-            source = "(?:)".encode_utf16().collect();
-        }
-        self.realm.create_regex(&source, flags, site.offset)
     }
 
     pub(crate) fn regexp_string(&self, value: &R, site: Site<'_>) -> Result<R, Error> {

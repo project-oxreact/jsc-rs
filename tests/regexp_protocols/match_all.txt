@@ -1,0 +1,13 @@
+true [Symbol.matchAll] 1 true false true
+TypeError RegExp.prototype.@@matchAll requires that |this| be an Object
+true matchAll 1 true false true
+TypeError String.prototype.matchAll requires |this| not to be null nor undefined
+index object
+a 2 aba 2,3 77 true
+0 true
+b
+index,global,global false
+true match,flags,text,method
+z
+b|g|abc c|g|abc
+0 1 3 true

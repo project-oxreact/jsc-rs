@@ -31,6 +31,8 @@ use crate::regex_exec::advance_string_index;
 
 #[derive(Clone, Copy)]
 pub(crate) enum RegexStep {
+    IteratorCreate,
+    Construct,
     IteratorStart,
     IteratorMatcher,
     IteratorInput,
@@ -66,6 +68,27 @@ impl Runtime<'_> {
                 | IteratorDone,
                 [iterator],
             ) => self.regex_iterator_op(step, iterator, site),
+            (IteratorCreate, [R::Object(matcher), input, global, unicode]) => {
+                self.realm().create_regex_string_iterator(
+                    matcher,
+                    shared_input(input)?,
+                    global.truthy(),
+                    unicode.truthy(),
+                )
+            }
+            (Construct, [pattern, flags]) => {
+                // Reuse the compiled pattern only when the effective flags
+                // still agree after all observable reads of the source.
+                if let R::Object(rx) = pattern
+                    && let Some(cell) = self.realm().regexes.get(rx.identity())
+                    && crate::regexp::parse_flags(&flags.try_string_units(HOST_STRING_LIMIT)?)
+                        == Some(cell.borrow().flags())
+                {
+                    let clone = cell.borrow().clone();
+                    return self.realm().create_compiled_regex(clone);
+                }
+                self.construct_regex(args, true, site)
+            }
             (IteratorYield, [value]) => self.regex_iterator_result(value.clone()),
             (CheckSpecies, [value]) => {
                 if matches!(value, R::Object(o) if o.is_array_constructor())

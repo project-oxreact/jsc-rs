@@ -124,6 +124,8 @@ impl Compiler<'_> {
             "TypeError",
             if kind == WellKnown::Split {
                 "String.prototype.split requires that |this| not be null or undefined"
+            } else if kind == WellKnown::MatchAll {
+                "String.prototype.matchAll requires |this| not to be null nor undefined"
             } else if kind == WellKnown::Match {
                 "String.prototype.match requires that |this| not be null or undefined"
             } else {
@@ -136,6 +138,9 @@ impl Compiler<'_> {
         let object = self.conversion_test("op_is_object", first)?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(object)], default)?;
+        if kind == WellKnown::MatchAll {
+            self.match_all_global_check(first)?;
+        }
         let method = self.protocol_member(first, kind)?;
         self.out.branch(
             opcode("op_jundefined_or_null"),
@@ -193,9 +198,14 @@ impl Compiler<'_> {
         let text = self.protocol_text(first)?;
         self.mov(pattern, text)?;
         self.out.bind(create)?;
+        let flags = if kind == WellKnown::MatchAll {
+            self.constant(RuntimeValue::text("g"))?
+        } else {
+            missing
+        };
         let regex = self.emit_call(
             Callee::Host(Host::RegExpConstructor),
-            &[pattern],
+            &[pattern, flags],
             (0, 0),
             true,
         )?;
@@ -204,6 +214,42 @@ impl Compiler<'_> {
         self.mov(result, answer)?;
         self.out.bind(done)?;
         Ok(result)
+    }
+
+    // IsRegExp falls back to the internal brand only for undefined.
+    // The String method validates flags before GetMethod. The RegExp
+    // method subsequently reads flags again after SpeciesConstructor.
+    fn match_all_global_check(&mut self, pattern: i32) -> Result<()> {
+        let done = self.out.new_label();
+        let check = self.out.new_label();
+        let value = self.protocol_member(pattern, WellKnown::Match)?;
+        let missing = self.constant(Word::UNDEFINED)?;
+        let is_regex = self.snapshot(value)?;
+        self.out.branch(
+            opcode("op_jnstricteq"),
+            &[Register(value), Register(missing)],
+            check,
+        )?;
+        let branded = self.emit_call(
+            Callee::Host(Host::IsBuiltInRegExp),
+            &[pattern],
+            (0, 0),
+            false,
+        )?;
+        self.mov(is_regex, branded)?;
+        self.out.bind(check)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_regex)], done)?;
+        let flags = self.protocol_flags(pattern)?;
+        let global = self.emit_call(Callee::Host(Host::HasGlobalFlag), &[flags], (0, 0), false)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(global)], done)?;
+        self.throw_error(
+            "TypeError",
+            "String.prototype.matchAll argument must not be a non-global regular expression",
+        )?;
+        self.out.bind(done)?;
+        Ok(())
     }
 
     fn protocol_input(&mut self, first: i32, message: &str) -> Result<i32> {
@@ -421,7 +467,7 @@ impl Compiler<'_> {
         Ok(limit)
     }
 
-    fn split_species(&mut self, rx: i32, intrinsic: i32) -> Result<i32> {
+    fn protocol_species(&mut self, rx: i32, intrinsic: i32) -> Result<i32> {
         let species = self.snapshot(intrinsic)?;
         let ready = self.out.new_label();
         let ctor = self.iterator_member(rx, "constructor")?;
@@ -451,7 +497,7 @@ impl Compiler<'_> {
 
     // The intrinsic RegExp constructor runs IsRegExp even on branded
     // patterns, then uses the internal pattern or reads a custom source.
-    fn split_construct(
+    fn protocol_construct(
         &mut self,
         species: i32,
         intrinsic: i32,
@@ -486,12 +532,7 @@ impl Compiler<'_> {
         let text = self.protocol_text(pattern)?;
         self.mov(pattern, text)?;
         self.out.bind(create)?;
-        let result = self.emit_call(
-            Callee::Host(Host::RegExpConstructor),
-            &[pattern, flags],
-            (0, 0),
-            true,
-        )?;
+        let result = self.regex_step(RegexStep::Construct, &[pattern, flags])?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(custom)?;
         let splitter = self.emit_call_with_receiver(
@@ -506,6 +547,29 @@ impl Compiler<'_> {
         Ok(result)
     }
 
+    pub(super) fn regexp_match_all_frame(&mut self, first: i32) -> Result<i32> {
+        let rx = first - 1;
+        let input = self.protocol_input(
+            first,
+            "RegExp.prototype.@@matchAll requires that |this| be an Object",
+        )?;
+        let intrinsic = self.emit_call(Callee::Host(Host::RegExpValue), &[], (0, 0), false)?;
+        let species = self.protocol_species(rx, intrinsic)?;
+        let flags = self.protocol_flags(rx)?;
+        let matcher = self.protocol_construct(species, intrinsic, rx, flags)?;
+        let key = self.constant(RuntimeValue::text("lastIndex"))?;
+        let index = self.get_member((rx, key))?;
+        let index = self.numeric_input(index)?;
+        let length = self.regex_step(RegexStep::Length, &[index])?;
+        self.set_member((matcher, key), length, false)?;
+        let global = self.emit_call(Callee::Host(Host::HasGlobalFlag), &[flags], (0, 0), false)?;
+        let unicode = self.regex_step(RegexStep::Unicode, &[flags])?;
+        self.regex_step(
+            RegexStep::IteratorCreate,
+            &[matcher, input, global, unicode],
+        )
+    }
+
     pub(super) fn regexp_split_frame(&mut self, first: i32) -> Result<i32> {
         let rx = first - 1;
         let input = self.protocol_input(
@@ -513,11 +577,11 @@ impl Compiler<'_> {
             "RegExp.prototype.@@split requires that |this| be an Object",
         )?;
         let intrinsic = self.emit_call(Callee::Host(Host::RegExpValue), &[], (0, 0), false)?;
-        let species = self.split_species(rx, intrinsic)?;
+        let species = self.protocol_species(rx, intrinsic)?;
         let flags = self.protocol_flags(rx)?;
         let unicode = self.regex_step(RegexStep::Unicode, &[flags])?;
         let sticky = self.regex_step(RegexStep::Sticky, &[flags])?;
-        let splitter = self.split_construct(species, intrinsic, rx, sticky)?;
+        let splitter = self.protocol_construct(species, intrinsic, rx, sticky)?;
         let limit = self.split_limit(first + 1)?;
 
         // Only a fresh, unexposed clone can elide lastIndex writes.

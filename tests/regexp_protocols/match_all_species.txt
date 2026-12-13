@@ -1,0 +1,12 @@
+create input|constructor|species|flags|text|true|true|gv|2|index|value|write|0
+lazy true true true true
+lookup|true|3|0|zero|empty|read|position|write|2|lookup|true|3|2|zero|empty|read|position|write|3|lookup|true|3|3
+true true
+TypeError|
+TypeError|
+marker|flags
+TypeError|flags,index
+flags g
+true
+source
+2
