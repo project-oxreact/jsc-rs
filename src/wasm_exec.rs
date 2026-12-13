@@ -795,6 +795,8 @@ fn link_imports(
     let mut tables = Vec::new();
     for (position, import) in module.imports.iter().enumerate() {
         let type_index = match import.desc {
+            ImportDesc::Tag(_) if linker.vm_tags() => continue,
+            ImportDesc::Tag(_) => return Err(unsupported("tag imports require JavaScript")),
             ImportDesc::Func(type_index) => type_index as usize,
             ImportDesc::Table(declared) => {
                 let table = linker
@@ -1252,6 +1254,11 @@ impl Instance {
             None => Ok(()),
             Some(_) => Err(Stop::Host(HostError::new("start requires a VM activation"))),
         }
+    }
+
+    pub(crate) fn exported_tag_index(&self, name: &str) -> Option<u32> {
+        let entry = self.entry(name)?;
+        (entry.kind == ExternalKind::Tag).then_some(entry.index)
     }
 
     fn entry(&self, name: &str) -> Option<&ExportEntry> {

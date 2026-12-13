@@ -113,6 +113,9 @@ impl DeferredWasm {
         mark(&self.promise);
         if let Work::Finish { linking, .. } = &self.work {
             let offered = &linking.offered;
+            for tag in &offered.tags {
+                mark(&R::Object(tag.clone()));
+            }
             for (_, target) in &offered.scripts {
                 mark(&R::Object(target.clone()));
             }

@@ -430,7 +430,8 @@ pub(crate) struct FunctionData {
 const EDGE_EXPORTS: usize = 0;
 const EDGE_MEMORY: usize = 1;
 const EDGE_FUNCTIONS: usize = 2;
-const EDGE_TABLES: usize = 3;
+const EDGE_TAGS: usize = 3;
+const EDGE_TABLES: usize = 4;
 
 #[derive(Default)]
 pub(super) struct WasmStore {
@@ -1092,6 +1093,7 @@ struct ImportedFunction {
 struct Offered {
     /// Ordinary callable targets, kept on hidden edges of their wrappers.
     scripts: Vec<(u32, ObjectRef)>,
+    tags: Vec<ObjectRef>,
     /// The exported WebAssembly functions the import object gave the module's
     /// function imports, which run in their own instances.
     functions: Vec<ImportedFunction>,
@@ -1453,6 +1455,7 @@ impl Runtime<'_> {
                 ImportDesc::Table(_) => "table",
                 ImportDesc::Memory(_) => "memory",
                 ImportDesc::Global(_) => "global",
+                ImportDesc::Tag(_) => "tag",
             };
             items.push(self.wasm_descriptor(
                 &[
@@ -1483,6 +1486,7 @@ impl Runtime<'_> {
                 ExternalKind::Table => "table",
                 ExternalKind::Memory => "memory",
                 ExternalKind::Global => "global",
+                ExternalKind::Tag => "tag",
             };
             items.push(self.wasm_descriptor(&[("name", export.name), ("kind", kind)], site)?);
         }
@@ -2049,6 +2053,7 @@ impl Runtime<'_> {
         let mut imports = Imports::new();
         let mut offered = Offered {
             scripts: Vec::new(),
+            tags: Vec::new(),
             functions: Vec::new(),
             memory: None,
             globals: Vec::new(),
@@ -2064,6 +2069,10 @@ impl Runtime<'_> {
             imports.module(import.module);
             let value = value.clone();
             match import.desc {
+                ImportDesc::Tag(_) => {
+                    imports.vm_tags = true;
+                    offered.tags.push(value.object()?.clone());
+                }
                 ImportDesc::Func(type_index) => {
                     let index = function_index;
                     function_index += 1;
@@ -2366,7 +2375,7 @@ impl Runtime<'_> {
                 return Err(error);
             }
         };
-        let result = self.wasm_finish(instance, reserved, &offered, site);
+        let result = self.wasm_finish(instance, reserved, &offered, &module.plan, site);
         if result.is_err() {
             realm.unreserve(reserved);
         }
@@ -2444,6 +2453,7 @@ impl Runtime<'_> {
         instance: wasm_exec::Instance,
         reserved: usize,
         offered: &Offered,
+        plan: &Plan,
         site: Site<'_>,
     ) -> Result<R, Error> {
         let imported_memory = offered.memory.as_ref();
@@ -2453,7 +2463,9 @@ impl Runtime<'_> {
             .collect();
         // Globals of reference types have no object here.
         if exports.iter().any(|(name, kind)| match kind {
-            ExternalKind::Func | ExternalKind::Memory | ExternalKind::Table => false,
+            ExternalKind::Tag | ExternalKind::Func | ExternalKind::Memory | ExternalKind::Table => {
+                false
+            }
             ExternalKind::Global => instance.exported_global(name).is_none(),
         }) {
             return Err(self.wasm_refuse(site));
@@ -2480,6 +2492,22 @@ impl Runtime<'_> {
             )
             .map_err(|_| Error::Heap)?;
         let exports_cell = realm.new_wasm_cell(Some(Slot::Exports), None)?;
+        let mut tags = offered.tags.clone();
+        for &index in plan.tags.iter().skip(tags.len()) {
+            tags.push(
+                self.tag_cell(
+                    plan.types
+                        .get(index as usize)
+                        .ok_or(Error::Heap)?
+                        .params
+                        .clone(),
+                )?,
+            );
+        }
+        if !tags.is_empty() {
+            let array = self.array(tags.iter().cloned().map(R::Object).collect())?;
+            realm.hold_at(&instance_cell, array.object()?, EDGE_TAGS)?;
+        }
         if let Some(memory) = imported_memory {
             realm.hold_at(&instance_cell, memory, EDGE_MEMORY)?;
         }
@@ -2516,6 +2544,28 @@ impl Runtime<'_> {
         let mut global_cells: Vec<ObjectRef> = Vec::new();
         let mut table_cells: Vec<ObjectRef> = Vec::new();
         for (name, kind) in &exports {
+            if *kind == ExternalKind::Tag {
+                let index = data
+                    .instance
+                    .borrow()
+                    .exported_tag_index(name)
+                    .ok_or(Error::Heap)?;
+                let tag = tags.get(index as usize).ok_or(Error::Heap)?;
+                realm
+                    .space
+                    .define_own_property(
+                        exports_cell.0.id,
+                        &name.to_string().into(),
+                        &Descriptor::data(
+                            Some(tag.identity()),
+                            Some(false),
+                            Some(true),
+                            Some(false),
+                        ),
+                    )
+                    .map_err(|_| Error::Heap)?;
+                continue;
+            }
             if *kind == ExternalKind::Table {
                 let handle = data
                     .instance

@@ -8,7 +8,8 @@ use super::*;
 use crate::wasm_module::FuncType;
 
 pub(super) struct Plan {
-    types: Vec<FuncType>,
+    pub(super) types: Vec<FuncType>,
+    pub(super) tags: Vec<u32>,
     reads: Vec<Read>,
 }
 
@@ -21,6 +22,13 @@ struct Read {
 impl Plan {
     pub(super) fn new(bytes: &[u8]) -> Result<Self, Error> {
         let module = wasm_module::parse(bytes).map_err(|_| Error::Heap)?;
+        // Each tag acquires a distinct JS identity and a traced slot.
+        if module.tag_types.len() > 4096 {
+            return Err(Error::Unsupported {
+                offset: 0,
+                opcode: "wasm tag limit",
+            });
+        }
         let reads = module
             .imports
             .into_iter()
@@ -32,6 +40,7 @@ impl Plan {
             .collect();
         Ok(Self {
             types: module.types,
+            tags: module.tag_types,
             reads,
         })
     }
@@ -180,6 +189,22 @@ impl Reads {
                 return get(value, &read.name);
             }
             Phase::Member => {
+                if let ImportDesc::Tag(index) = read.desc {
+                    let ty = plan.types.get(index as usize).ok_or(Error::Heap)?;
+                    let Some(tag) = value.object().ok().and_then(ObjectRef::tag) else {
+                        return Err(runtime.wasm_error(
+                            "LinkError",
+                            &format!(
+                                "Tag import {}:{} is not an instance of WebAssembly.Tag",
+                                read.module, read.name
+                            ),
+                            site,
+                        ));
+                    };
+                    if tag.params != ty.params {
+                        return Err(runtime.wasm_error("LinkError",&format!("imported Tag {}:{} signature doesn't match the imported WebAssembly Tag's signature",read.module,read.name),site));
+                    }
+                }
                 if let ImportDesc::Func(index) = read.desc {
                     let ty = plan.types.get(index as usize).ok_or(Error::Heap)?;
                     let callable = match &value {

@@ -399,10 +399,7 @@ fn framing_cases(cases: &mut Vec<Case>) {
         cat(&[&HEADER, &[1, 0]]),
         "can't get Type section's count",
     ));
-    cases.push(unsupported(
-        "exception section",
-        cat(&[&HEADER, &[13, 1, 0]]),
-    ));
+    cases.push(ok("exception section", cat(&[&HEADER, &[13, 1, 0]])));
     cases.push(ok(
         "custom sections anywhere",
         cat(&[
@@ -748,7 +745,25 @@ fn import_cases(cases: &mut Vec<Case>) {
         import(&[3, I32, 2]),
         "invalid Global's mutability: 0x02",
     ));
-    cases.push(unsupported("import exception tag", import(&[4, 0, 0])));
+    cases.push(ok("import exception tag", import(&[4, 0, 0])));
+    cases.push(bad(
+        "tag with bad attribute",
+        typed(&[section(13, &[1, 1, 0])]),
+        "0th Exception has tag type 1 but the only supported tag type is 0",
+    ));
+    cases.push(bad(
+        "tag with missing type",
+        typed(&[section(13, &[1, 0, 3])]),
+        "0th Exception type number is invalid 3",
+    ));
+    cases.push(bad(
+        "tag with results",
+        module(&[
+            section(1, &vector(&[func_type(&[], &[I32])])),
+            section(13, &[1, 0, 0]),
+        ]),
+        "0th Exception type cannot have a non-void return type 0",
+    ));
     cases.push(ok("import shared memory", import(&[2, 3, 1, 1])));
     cases.push(unsupported("import memory64", import(&[2, 4, 1])));
     cases.push(unsupported(
@@ -1233,7 +1248,7 @@ fn export_start_cases(cases: &mut Vec<Case>) {
         only(7, &[1, 1, b'a', 3, 0]),
         "0th Export has invalid global number 0 it exceeds the globals count 0, named 'a'",
     ));
-    cases.push(unsupported(
+    cases.push(ok(
         "exception section and tag export",
         module(&[
             section(1, &vector(&[func_type(&[], &[])])),

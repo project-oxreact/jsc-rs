@@ -279,6 +279,7 @@ enum GlobalSource {
 pub struct Imports {
     // Each JS lookup is independent, including repeated module/name pairs.
     pub(crate) vm_functions: HashMap<usize, HostFunction>,
+    pub(crate) vm_tags: bool,
     modules: HashMap<String, HashMap<String, Entry>>,
 }
 
@@ -511,6 +512,9 @@ pub(super) struct Linker {
 }
 
 impl Linker {
+    pub(super) fn vm_tags(&self) -> bool {
+        self.imports.vm_tags
+    }
     pub(super) fn vm_signature<'a>(
         &self,
         position: usize,

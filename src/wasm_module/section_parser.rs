@@ -133,9 +133,7 @@ pub(super) fn parse_section<'a>(
         Section::Data => parser.parse_data()?,
         Section::DataCount => parser.parse_data_count()?,
         Section::Custom => parser.parse_custom()?,
-        Section::Exception => {
-            return Err(parser.unsupported("exception handling is not supported"));
-        }
+        Section::Exception => parser.parse_tags()?,
         Section::Code | Section::Begin => {
             unreachable!("the code section is framed by the module parser")
         }
@@ -338,12 +336,10 @@ impl<'a> SectionParser<'_, 'a> {
 
     // --- Imports ----------------------------------------------------------
 
-    /// Reads an external kind byte: 0 to 3, or 4 (an exception tag) which is
-    /// reported as unsupported.
+    /// Reads an external kind, including exception tags.
     fn parse_external_kind(&mut self, message: impl FnOnce() -> String) -> ParseResult<u8> {
         match self.reader.parse_uint7() {
-            Some(kind @ 0..=3) => Ok(kind),
-            Some(4) => Err(self.unsupported("exception tags are not supported")),
+            Some(kind @ 0..=4) => Ok(kind),
             _ => Err(self.malformed(message())),
         }
     }
@@ -415,6 +411,13 @@ impl<'a> SectionParser<'_, 'a> {
                     let memory = self.parse_memory_helper()?;
                     self.module.imported_memory_count += 1;
                     ImportDesc::Memory(memory)
+                }
+                4 => {
+                    let signature =
+                        self.tag_signature(import_number, Some((module_name, field_name)))?;
+                    self.module.tag_types.push(signature);
+                    self.module.imported_tag_count += 1;
+                    ImportDesc::Tag(signature)
                 }
                 _ => {
                     let ty = self.parse_global_type()?;
@@ -718,6 +721,60 @@ impl<'a> SectionParser<'_, 'a> {
         }
     }
 
+    fn tag_signature(&mut self, n: u32, import: Option<(&str, &str)>) -> ParseResult<u32> {
+        let kind = if import.is_some() {
+            "Import exception's"
+        } else {
+            "Exception"
+        };
+        let attribute = self
+            .reader
+            .parse_uint8()
+            .ok_or_else(|| self.malformed(format!("can't get {n}th {kind} tag type")))?;
+        if attribute != 0 {
+            let kind = if import.is_some() {
+                "Import exception"
+            } else {
+                "Exception"
+            };
+            return Err(self.malformed(format!(
+                "{n}th {kind} has tag type {attribute} but the only supported tag type is 0"
+            )));
+        }
+        let index = self.var_u32(|| match import {
+            Some((module, name)) => format!(
+                "can't get {n}th Import's exception signature in module '{module}' field '{name}'"
+            ),
+            None => format!("can't get {n}th Exception's type number"),
+        })?;
+        let Some(ty) = self.module.types.get(index as usize) else {
+            return Err(self.malformed(match import{
+                Some((module,name))=>format!("invalid exception signature for {n}th Import, {index} is out of range of {} in module '{module}' field '{name}'",self.module.types.len()),
+                None=>format!("{n}th Exception type number is invalid {index}"),
+            }));
+        };
+        if !ty.results.is_empty() {
+            return Err(self.malformed(format!(
+                "{n}th Exception type cannot have a non-void return type {index}"
+            )));
+        }
+        Ok(index)
+    }
+
+    fn parse_tags(&mut self) -> ParseResult<()> {
+        let count = self.var_u32(|| "can't get Exception section's count".into())?;
+        if count > 1_000_000 {
+            return Err(self.malformed(format!(
+                "Exception section's count is too big {count} maximum 1000000"
+            )));
+        }
+        for n in 0..count {
+            let signature = self.tag_signature(n, None)?;
+            self.module.tag_types.push(signature);
+        }
+        Ok(())
+    }
+
     fn parse_global(&mut self) -> ParseResult<()> {
         let global_count = self.var_u32(|| "can't get Global section's count".into())?;
         if global_count as usize > MAX_GLOBALS {
@@ -798,6 +855,13 @@ impl<'a> SectionParser<'_, 'a> {
                         )));
                     }
                     ExternalKind::Memory
+                }
+                4 => {
+                    let size = self.module.tag_types.len();
+                    if index as usize >= size {
+                        return Err(self.malformed(format!("{export_number}th Export has invalid exception number {index} it exceeds the exception index space {size}, named '{name}'")));
+                    }
+                    ExternalKind::Tag
                 }
                 _ => {
                     if index as usize >= self.module.globals.len() {

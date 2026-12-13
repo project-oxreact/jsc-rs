@@ -186,6 +186,20 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "var ty=typesec([[[I32],[]]]);var m=new WebAssembly.Module(mod(ty,sec(13,[1,0,0]),exports([exp('a',4,0),exp('b',4,0)])));var q=new WebAssembly.Instance(m).exports;print(q.a===q.b,q.a instanceof WebAssembly.Tag,WebAssembly.Module.exports(m)[0].kind);var h=new WebAssembly.Module(mod(ty,sec(2,vec([imp('env','f',[4,0,0])])),exports([exp('a',4,0)])));print(WebAssembly.Module.imports(h)[0].kind);print(new WebAssembly.Instance(h,{env:{f:q.a}}).exports.a===q.a,new WebAssembly.Instance(m).exports.a!==q.a);try{new WebAssembly.Instance(h,{env:{f:3}})}catch(err){print(err.name)}try{new WebAssembly.Instance(h,{env:{f:new WebAssembly.Tag({parameters:[]})}})}catch(err){print(err.name)}",
+        &[
+            "true true tag",
+            "tag",
+            "true true",
+            "LinkError",
+            "LinkError",
+        ],
+    ),
+    (
+        "var ty=typesec([[[I32],[]]]);print(WebAssembly.validate(mod(ty,sec(13,[1,1,0]))),WebAssembly.validate(mod(ty,sec(13,[1,0,1]))),WebAssembly.validate(mod(typesec([[[],[I32]]]),sec(13,[1,0,0]))))",
+        &["false false false"],
+    ),
+    (
         "print(typeof WebAssembly.Tag,typeof WebAssembly.Exception,WebAssembly.Tag.length,WebAssembly.Exception.length);var a=new WebAssembly.Tag({parameters:['i32','i64','externref','f32']});var e=new WebAssembly.Exception(a,[4.5,8n,a,16777217]);gc();print(e.is(a),e instanceof WebAssembly.Exception,e instanceof Error,e.getArg(a,0),e.getArg(a,1),e.getArg(a,2)===a,e.getArg(a,3),e.stack)",
         &[
             "function function 1 2",

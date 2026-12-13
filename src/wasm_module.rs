@@ -279,7 +279,7 @@ pub enum Section {
     Data,
     /// Data segment count (12).
     DataCount,
-    /// Exception tags (13); not supported.
+    /// Exception tags (13).
     Exception,
     /// A custom section (0).
     Custom,
@@ -425,6 +425,8 @@ pub enum ImportDesc {
     Memory(Limits),
     /// A global.
     Global(GlobalType),
+    /// Exception tag with a void function signature.
+    Tag(u32),
 }
 
 /// An import.
@@ -438,7 +440,7 @@ pub struct Import<'a> {
     pub desc: ImportDesc,
 }
 
-/// The kind of an exported definition (`ExternalKind`, without exceptions).
+/// The kind of an exported definition (`ExternalKind`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExternalKind {
     /// A function.
@@ -449,6 +451,8 @@ pub enum ExternalKind {
     Memory,
     /// A global.
     Global,
+    /// An exception tag.
+    Tag,
 }
 
 /// An export.
@@ -575,6 +579,10 @@ pub struct Module<'a> {
     pub function_types: Vec<u32>,
     /// How many of [`function_types`](Self::function_types) are imported.
     pub imported_function_count: usize,
+    /// Signature indices of all exception tags in tag index order.
+    pub tag_types: Vec<u32>,
+    /// Size of the imported prefix of the tag space.
+    pub imported_tag_count: usize,
     /// Byte range of each internal function's body (locals and code, without
     /// the size prefix).
     pub function_bodies: Vec<Range<usize>>,
