@@ -1064,6 +1064,15 @@ where
                     let value = match op {
                         "mov" => a,
                         "typeof" => a.type_name(),
+                        "is_object" => Word::from_bool(matches!(
+                            a,
+                            RuntimeValue::Object(_) | RuntimeValue::RegExp { .. }
+                        ))
+                        .into(),
+                        "is_callable" => Word::from_bool(matches!(
+                            a, RuntimeValue::Object(ref object) if object.is_callback()
+                        ))
+                        .into(),
                         "get_prototype_of" => realm.parent(&a)?,
                         // A symbol key keeps its identity. Other primitives
                         // become strings. Object coercion can run user code.

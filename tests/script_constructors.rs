@@ -423,15 +423,13 @@ fn native_constructors() {
 fn upstream_constructors() {
     let root = PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
         .join("JSTests/stress");
-    // Bound the stress harness on both shells. The two Collect helpers
-    // use a borrowed Array.prototype.slice, unavailable in this VM.
+    // Bound the stress harness on both shells without rewriting the scripts.
     for file in [
         "reflect-construct-constant-array-literal.js",
         "reflect-construct-array-literal-argument-counts.js",
         "reflect-construct-array-literal-shapes.js",
     ] {
         let source = std::fs::read_to_string(root.join(file)).unwrap();
-        let source = source.replace("Array.prototype.slice.call(arguments)", "[...arguments]");
         let source = format!("const testLoopCount=3;\n{source}");
         assert!(
             compare(&["-e".as_ref(), source.as_ref()]).is_empty(),

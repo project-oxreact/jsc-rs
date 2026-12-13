@@ -81,6 +81,13 @@ impl Compiler<'_> {
             let short = self.out.new_label();
             (short, self.optional_target.replace(short))
         });
+        // A virtual Array.prototype.slice has no function object on which
+        // to look up .call. A concrete replacement uses normal dispatch.
+        let slice = if !spread && matches!(host, Some(Host::Forward(false))) {
+            self.slice_shadow(p, *object, depth, call)?
+        } else {
+            None
+        };
         let (receiver, mut key) = self.member(p, member, depth)?;
         if host.is_none() && matches!(property, Property::Computed(_)) {
             key = self.property_key(key)?;
@@ -168,6 +175,9 @@ impl Compiler<'_> {
         } else {
             None
         };
+        if let Some((_, args)) = slice {
+            self.out.bind(args)?;
+        }
         for &argument in arguments {
             inputs.push(self.expr(p, argument, depth)?);
         }
@@ -180,6 +190,14 @@ impl Compiler<'_> {
         }
         let script = self.out.new_label();
         let done = self.out.new_label();
+        let intrinsic = if let Some((shadow, _)) = slice {
+            let intrinsic = self.out.new_label();
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(shadow)], intrinsic)?;
+            Some(intrinsic)
+        } else {
+            None
+        };
         self.out
             .branch(opcode("op_jtrue"), &[Register(found)], script)?;
         let result = match host {
@@ -192,6 +210,12 @@ impl Compiler<'_> {
         self.out.bind(script)?;
         let value = self.script_method(function, &inputs, None, call)?;
         self.mov(result, value)?;
+        if let Some(intrinsic) = intrinsic {
+            self.out.branch(opcode("op_jmp"), &[], done)?;
+            self.out.bind(intrinsic)?;
+            let copy = self.borrowed_slice(&inputs[1..], call)?;
+            self.mov(result, copy)?;
+        }
         self.out.bind(done)?;
         Ok(result)
     }

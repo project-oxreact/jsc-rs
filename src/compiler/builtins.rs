@@ -90,6 +90,7 @@ pub(super) enum Host {
     StringMethod(StringMethod),
     IsArray,
     ArrayIteration(Iteration),
+    BorrowedSlice(super::array_slice::Step),
     HasMethod {
         home: Option<PrototypeKind>,
         optional: bool,
@@ -418,7 +419,7 @@ impl Compiler<'_> {
     }
 
     /// The name a property reference spells out, if it is a name or a string literal.
-    fn spelled_key(p: &Program, property: &Property) -> Option<String> {
+    pub(super) fn spelled_key(p: &Program, property: &Property) -> Option<String> {
         match property {
             Property::Private(_) => None,
             Property::Named(name) => Some(name.clone()),
@@ -864,6 +865,9 @@ impl Builtin {
         if let Host::Shell(op) = self.host {
             return Ok(op.call(args));
         }
+        if let Host::BorrowedSlice(step) = self.host {
+            return step.run(args, &runtime, site);
+        }
         if let Host::ClassHeritage = self.host {
             return runtime.class_heritage(first, argument(args, 1), argument(args, 2), site);
         }
@@ -1235,6 +1239,7 @@ impl Builtin {
             | Host::MapGetOrInsertComputed
             | Host::HasMethod { .. }
             | Host::CheckMethod
+            | Host::BorrowedSlice(_)
             | Host::ClassHeritage
             | Host::CheckVirtualMethod
             | Host::ConstructorMember
@@ -1964,7 +1969,7 @@ impl NumberMethod {
 // since substitutions such as $' can produce quadratic output.
 const MAX_UNITS: usize = 1 << 24;
 
-fn to_integer_or_infinity(value: f64) -> f64 {
+pub(super) fn to_integer_or_infinity(value: f64) -> f64 {
     if value.is_nan() {
         0.0
     } else {
@@ -1972,7 +1977,7 @@ fn to_integer_or_infinity(value: f64) -> f64 {
     }
 }
 
-fn to_length(value: f64) -> f64 {
+pub(super) fn to_length(value: f64) -> f64 {
     const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
     let value = to_integer_or_infinity(value);
     if value <= 0.0 {
