@@ -96,6 +96,10 @@ fn nullish_receivers_throw_before_argument_evaluation() {
             "{source}: {result:?}"
         );
     }
+}
+
+#[test]
+fn a_missing_method_on_a_number_evaluates_arguments_before_the_call() {
     // `trim` is now a real String.prototype property, so calling it on a number
     // evaluates its arguments and throws a catchable TypeError like native JSC.
     let mut called = false;
@@ -104,19 +108,12 @@ fn nullish_receivers_throw_before_argument_evaluation() {
         .unwrap();
     assert!(called);
     assert_eq!(thrown.to_string(), "TypeError");
-}
 
-#[test]
-fn a_missing_method_on_a_number_evaluates_arguments_before_the_call() {
     let code = script("let n=42; n.trim(print(1))");
     let mut called = false;
     let result = code.execute_value_with_output(500, |_| called = true);
     assert!(called);
-    let Err(Error::Unsupported {
-        offset,
-        opcode: "op_call",
-    }) = result
-    else {
+    let Err(Error::Thrown { offset, .. }) = result else {
         panic!("{result:?}");
     };
     assert_eq!(
