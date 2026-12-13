@@ -268,6 +268,23 @@ impl Procedure {
         self.add_checked(Opcode::CheckMul, origin, left, right)
     }
 
+    /// Integer shift/rotate opcodes (Shl/SShr/ZShr/RotR/RotL): value on the
+    /// left, Int32 count on the right. The count is masked to 5/6 bits by
+    /// the fold (pinned `maskConstantShiftAmount` / `& 31` / `& 63`).
+    pub fn add_shift(
+        &mut self,
+        opcode: Opcode,
+        origin: Origin,
+        value: ValueId,
+        count: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        debug_assert!(matches!(
+            opcode,
+            Opcode::Shl | Opcode::SShr | Opcode::ZShr | Opcode::RotR | Opcode::RotL
+        ));
+        self.add_binary(opcode, false, origin, value, count)
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -291,6 +308,45 @@ impl Procedure {
     pub fn fold_binary(&self, id: ValueId) -> Option<Folded> {
         let value = self.value(id);
         match value.opcode() {
+            Opcode::Shl | Opcode::SShr | Opcode::ZShr | Opcode::RotR | Opcode::RotL => {
+                let (left, right) = (value.child(0), value.child(1));
+                let lv = self.value(left);
+                let rv = self.value(right);
+                // The count must be an Int32 constant (pinned
+                // shlConstant et al. check hasInt32()); the shift amount
+                // is masked to the value width.
+                let count = match rv.payload() {
+                    Payload::Const32(c) => c,
+                    _ => return None,
+                };
+                match (lv.payload(), value.ty()) {
+                    (Payload::Const32(a), Type::Int32) => {
+                        let (x, c) = (Const32::new(a), Const32::new(count));
+                        let folded = match value.opcode() {
+                            Opcode::Shl => x.shl(Some(c)),
+                            Opcode::SShr => x.s_shr(Some(c)),
+                            Opcode::ZShr => x.z_shr(Some(c)),
+                            Opcode::RotR => x.rot_r(Some(c)),
+                            Opcode::RotL => x.rot_l(Some(c)),
+                            _ => None,
+                        };
+                        folded.map(|v| Folded::I32(v.value()))
+                    }
+                    (Payload::Const64(a), Type::Int64) => {
+                        let x = Const64::new(a);
+                        let folded = match value.opcode() {
+                            Opcode::Shl => x.shl(Some(count)),
+                            Opcode::SShr => x.s_shr(Some(count)),
+                            Opcode::ZShr => x.z_shr(Some(count)),
+                            Opcode::RotR => x.rot_r(Some(count)),
+                            Opcode::RotL => x.rot_l(Some(count)),
+                            _ => None,
+                        };
+                        folded.map(|v| Folded::I64(v.value()))
+                    }
+                    _ => None,
+                }
+            }
             Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Mod => {
                 let (left, right) = (value.child(0), value.child(1));
                 let lv = self.value(left);

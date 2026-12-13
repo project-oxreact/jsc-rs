@@ -87,6 +87,11 @@ pub enum Opcode {
     CheckAdd,
     CheckSub,
     CheckMul,
+    Shl,
+    SShr,
+    ZShr,
+    RotR,
+    RotL,
     Return,
 }
 
@@ -389,6 +394,8 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         // CheckValue(Kind, Origin, left, right): two children, like the
         // arithmetic ops it guards.
         Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul => num_args == 2,
+        // Shifts and rotates are binary: value and (Int32) count.
+        Opcode::Shl | Opcode::SShr | Opcode::ZShr | Opcode::RotR | Opcode::RotL => num_args == 2,
         Opcode::Return => num_args <= 1,
     };
     if ok {
@@ -469,6 +476,21 @@ pub(crate) fn type_for(
                 return Err(ValueError::BadType {
                     opcode,
                     detail: "CheckAdd/CheckSub/CheckMul require two Int operands of the same type",
+                });
+            }
+            first
+        }
+        // Shifts/rotates: `typeFor` returns firstChild->type(); the pinned
+        // semantics require the value to be Int and the count to be Int32
+        // (the count is masked with 31/63 at fold/lower time per
+        // maskConstantShiftAmount).
+        Opcode::Shl | Opcode::SShr | Opcode::ZShr | Opcode::RotR | Opcode::RotL => {
+            let first = children[0].ty;
+            let second = children[1].ty;
+            if !first.is_int() || second != Type::Int32 {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "shifts/rotates require an Int value and an Int32 count",
                 });
             }
             first

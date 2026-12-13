@@ -1119,3 +1119,119 @@ fn checked_fold_preserves_overflow_for_return_chain() {
     assert_eq!(proc.value(chk).origin().bytecode_index(), Some(40));
     assert_eq!(proc.value(ret).origin().bytecode_index(), Some(41));
 }
+
+// ---- Integer shifts and rotates through the SSA representation ----
+
+#[test]
+fn shift_rotate_opcodes_validate_types_and_children() {
+    let mut proc = Procedure::new();
+    let v64 = proc.add_const64(Origin::NONE, 0x1234_5678_9abc_def0u64 as i64);
+    let v32 = proc.add_const32(Origin::NONE, -1);
+    let cnt = proc.add_const32(Origin::NONE, 5);
+    for op in [
+        Opcode::Shl,
+        Opcode::SShr,
+        Opcode::ZShr,
+        Opcode::RotR,
+        Opcode::RotL,
+    ] {
+        let id = proc.add_shift(op, Origin::bytecode(70), v64, cnt).unwrap();
+        let v = proc.value(id);
+        assert_eq!(v.num_children(), 2);
+        assert_eq!(v.ty(), Type::Int64);
+        assert_eq!(v.origin().bytecode_index(), Some(70));
+        assert!(!v.exits_sideways());
+        // Int32 value works too.
+        let id32 = proc.add_shift(op, Origin::NONE, v32, cnt).unwrap();
+        assert_eq!(proc.value(id32).ty(), Type::Int32);
+    }
+    // The count must be Int32: an Int64 count is a type error.
+    let cnt64 = proc.add_const64(Origin::NONE, 3);
+    assert!(matches!(
+        proc.add_shift(Opcode::Shl, Origin::NONE, v64, cnt64),
+        Err(ValueError::BadType {
+            opcode: Opcode::Shl,
+            ..
+        })
+    ));
+    // A float value is rejected (shifts are Int-only in the pinned typeFor).
+    let f = proc.add_const_float(Origin::NONE, 1.0);
+    let cnt2 = proc.add_const32(Origin::NONE, 1);
+    assert!(matches!(
+        proc.add_shift(Opcode::RotL, Origin::NONE, f, cnt2),
+        Err(ValueError::BadType {
+            opcode: Opcode::RotL,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn shift_rotate_folds_mask_the_count() {
+    let mut proc = Procedure::new();
+    let vraw = 0x1234_5678u32 as i32;
+    let v = proc.add_const32(Origin::NONE, vraw);
+    // Counts beyond 31 wrap to count & 31 (pinned maskConstantShiftAmount).
+    let cases: [i32; 8] = [1, 32, 33, -1, -32, 31, -33, i32::MIN];
+    for count in cases {
+        let c = proc.add_const32(Origin::NONE, count);
+        for op in [
+            Opcode::Shl,
+            Opcode::SShr,
+            Opcode::ZShr,
+            Opcode::RotR,
+            Opcode::RotL,
+        ] {
+            let id = proc.add_shift(op, Origin::NONE, v, c).unwrap();
+            let expected = match op {
+                Opcode::Shl => (vraw as u32).wrapping_shl((count & 31) as u32) as i32,
+                Opcode::SShr => vraw.wrapping_shr((count & 31) as u32),
+                Opcode::ZShr => ((vraw as u32).wrapping_shr((count & 31) as u32)) as i32,
+                Opcode::RotR => (vraw as u32).rotate_right((count & 31) as u32) as i32,
+                Opcode::RotL => (vraw as u32).rotate_left((count & 31) as u32) as i32,
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                proc.fold_binary(id),
+                Some(Folded::I32(expected)),
+                "{op:?}({vraw}, {count})"
+            );
+        }
+    }
+    // Int64: mask is 63.
+    let v64 = proc.add_const64(Origin::NONE, -1);
+    for count in [1i32, 63, 64, 65, -1, -64, i32::MIN] {
+        let c = proc.add_const32(Origin::NONE, count);
+        let id = proc.add_shift(Opcode::Shl, Origin::NONE, v64, c).unwrap();
+        assert_eq!(
+            proc.fold_binary(id),
+            Some(Folded::I64((-1i64).wrapping_shl((count & 63) as u32))),
+            "shl64(-1, {count})"
+        );
+        let id = proc.add_shift(Opcode::ZShr, Origin::NONE, v64, c).unwrap();
+        assert_eq!(
+            proc.fold_binary(id),
+            Some(Folded::I64(
+                ((-1i64) as u64).wrapping_shr((count & 63) as u32) as i64
+            )),
+            "zshr64(-1, {count})"
+        );
+    }
+    // Non-constant count does not fold.
+    let arg = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let cnt64arg = arg; // ArgumentReg is Int64, so it is not a valid count.
+    assert!(
+        proc.add_shift(Opcode::SShr, Origin::NONE, v64, cnt64arg)
+            .is_err()
+    );
+    let c7 = proc.add_const32(Origin::NONE, 7);
+    let cnt32arg = proc.add_identity(Origin::NONE, c7);
+    let id = proc
+        .add_shift(Opcode::Shl, Origin::NONE, v, cnt32arg)
+        .unwrap();
+    assert_eq!(
+        proc.fold_binary(id),
+        None,
+        "Identity(const) is not a Const payload"
+    );
+}
