@@ -463,6 +463,13 @@ impl Runtime<'_> {
             CollectionFunction::SymbolPrototype(method) => {
                 return self.symbol_prototype_method(method, receiver, offset);
             }
+            CollectionFunction::SymbolDescription => {
+                let value = self
+                    .realm()
+                    .symbol_description_value(receiver)
+                    .map_err(|error| self.fail(error, Site { offset, text: &[] }))?;
+                return self.realm().load(value).map_err(|_| Error::Heap);
+            }
             CollectionFunction::PrimitivePrototype(method) => {
                 return self.primitive_method(method, receiver, args, Site { offset, text: &[] });
             }
@@ -586,6 +593,7 @@ impl Runtime<'_> {
             | CollectionFunction::RegExpProtoSource
             | CollectionFunction::RegExpProtoFlags
             | CollectionFunction::SymbolPrototype(_)
+            | CollectionFunction::SymbolDescription
             | CollectionFunction::PrimitivePrototype(_)
             | CollectionFunction::NumberStatic(_)
             | CollectionFunction::BigIntStatic(_)

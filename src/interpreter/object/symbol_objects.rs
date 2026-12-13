@@ -98,13 +98,28 @@ impl Realm {
         }
     }
 
-    /// The `this` of a symbol method: the symbol cell of a symbol or a
-    /// wrapper.
-    fn this_symbol_cell(&self, this: Value) -> Option<Value> {
-        if self.symbol_id(this).is_some() {
-            return Some(this);
+    /// The `Symbol.prototype.description` value for an already loaded
+    /// receiver: a symbol primitive, a wrapper, or a `TypeError`.
+    pub(super) fn symbol_description_value(&self, this: &R) -> Result<Value, ObjError> {
+        let cell = match this {
+            R::Symbol(symbol) => symbol.0.id,
+            R::Object(object) => self
+                .wrapped_cell(object.0.id)
+                .ok_or(ObjError::TypeError(DESCRIPTION_ERROR))?,
+            _ => return Err(ObjError::TypeError(DESCRIPTION_ERROR)),
+        };
+        let id = self.symbol_id(cell).ok_or(ObjError::NotAnObject)?;
+        match self.symbol_description_of(id) {
+            Some(units) => {
+                // The cell keeps the units, unpaired surrogates included.
+                let cell = self.space.new_object(None)?;
+                self.strings
+                    .borrow_mut()
+                    .insert(cell, super::StoredString::Flat(units));
+                Ok(cell)
+            }
+            None => Ok(Value::UNDEFINED),
         }
-        self.wrapped_cell(this)
     }
 
     /// The members of `Symbol.prototype`, defined on `prototype`. `symbol` is
@@ -114,36 +129,45 @@ impl Realm {
         prototype: Value,
         symbol: Value,
         object: Value,
+        function_prototype: Value,
     ) -> Result<(), ObjError> {
         let space = &self.space;
         let weak = Rc::downgrade(self);
         let description = space.new_function(
             Rc::new(move |_space, call| {
                 let realm = weak.upgrade().ok_or(ObjError::NotAnObject)?;
-                let cell = realm
-                    .this_symbol_cell(call.this)
-                    .ok_or(ObjError::TypeError(DESCRIPTION_ERROR))?;
-                let id = realm.symbol_id(cell).ok_or(ObjError::NotAnObject)?;
-                match realm.symbol_description_of(id) {
-                    Some(units) => {
-                        // The cell keeps the units, unpaired surrogates included.
-                        let cell = realm.space.new_object(None)?;
-                        realm
-                            .strings
-                            .borrow_mut()
-                            .insert(cell, super::StoredString::Flat(units));
-                        Ok(cell)
-                    }
-                    None => Ok(Value::UNDEFINED),
-                }
+                let this = realm.load(call.this).map_err(|_| ObjError::NotAnObject)?;
+                realm.symbol_description_value(&this)
             }),
             vec![],
         )?;
+        space.set_prototype_of(description, Some(function_prototype))?;
         space.define_own_property(
             prototype,
             &"description".into(),
             &Descriptor::accessor(Some(description), None, Some(false), Some(true)),
         )?;
+        self.collection_functions.borrow_mut().insert(
+            description,
+            (
+                super::CollectionKind::Map,
+                CollectionFunction::SymbolDescription,
+            ),
+        );
+        let getter = self.load(description).map_err(|_| ObjError::NotAnObject)?;
+        for (key, value) in [
+            ("length", R::from(crate::interpreter::Word::from_u32(0))),
+            ("name", R::text("get description")),
+        ] {
+            self.define_data(
+                &getter,
+                R::text(key),
+                value,
+                crate::interpreter::FUNCTION_INFO_ATTRIBUTES,
+                0,
+            )
+            .map_err(|_| ObjError::NotAnObject)?;
+        }
         let mut functions = [Value::NULL; 3];
         for (slot, (name, method)) in [
             ("toString", SymbolPrototypeMethod::ToString),

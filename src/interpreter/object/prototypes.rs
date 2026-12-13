@@ -808,9 +808,9 @@ impl Realm {
             )?;
         }
         let symbol_prototype = space.new_object(Some(object))?;
-        self.init_symbol_prototype(symbol_prototype, symbol, object)?;
         let function_prototype =
             self.dynamic_intrinsic(object, "", HostConstructor::FunctionPrototype)?;
+        self.init_symbol_prototype(symbol_prototype, symbol, object, function_prototype)?;
         let array_constructor =
             self.install_array_constructor(global, array, function_prototype)?;
         let [promise, promise_prototype, drain, print] =

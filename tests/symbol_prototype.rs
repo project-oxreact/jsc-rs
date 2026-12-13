@@ -234,8 +234,8 @@ fn a_replaced_primitive_hook_is_unsupported_not_ignored() {
 #[test]
 fn what_has_no_value_here_is_refused_by_name() {
     for source in [
-        // The accessor and the functions have no script-visible form yet.
-        "Object.getOwnPropertyDescriptor(Symbol.prototype, 'description')",
+        // The methods have no script-visible form yet; the description
+        // accessor is covered by the symbol-description getter tests.
         "Symbol.prototype.toString.name",
         // `Object.prototype.toString` is not a value either.
         "delete Symbol.prototype.toString; Symbol().toString()",

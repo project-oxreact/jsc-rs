@@ -99,6 +99,8 @@ pub(in crate::interpreter) enum CollectionFunction {
     RegExpProtoFlags,
     /// `toString`, `valueOf` and `[Symbol.toPrimitive]` of `Symbol.prototype`.
     SymbolPrototype(symbol_objects::SymbolPrototypeMethod),
+    /// `Symbol.prototype.description` as an accessor getter.
+    SymbolDescription,
     /// A member of `Number.prototype` or `Boolean.prototype`.
     PrimitivePrototype(primitive_objects::PrimitiveMethod),
     /// A function property of `Number`.
