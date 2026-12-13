@@ -65,6 +65,7 @@ fn run() -> Result<(), String> {
     let mut sources = HashMap::new();
     let mut entry = String::from("main.js");
     let mut source_url = None;
+    let mut loader = None;
     let mut dump = false;
     let mut result = false;
     let mut budget = 10_000_000usize;
@@ -117,6 +118,10 @@ fn run() -> Result<(), String> {
                     entry = entry_name(file)?.to_owned();
                 } else {
                     source_url = Some(file.to_owned());
+                    if let Some((entry, capability)) = resources::open_entry(file) {
+                        loader = Some(capability);
+                        break entry.map_err(|error| format!("{file}: {error}"))?;
+                    }
                 }
                 break read_file(file)?;
             }
@@ -164,7 +169,7 @@ fn run() -> Result<(), String> {
         return Err("--module-source requires -m or --module-file".into());
     }
     let units = source.encode_utf16().collect::<Vec<_>>();
-    let mut script = match source_url.as_deref().and_then(resources::directory) {
+    let mut script = match loader {
         Some(loader) => compiler::compile_with_loader(&units, loader),
         None => compiler::compile(&units),
     }

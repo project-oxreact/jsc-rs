@@ -395,7 +395,8 @@ impl Compiler<'_> {
             || (self.shell
                 && matches!(
                     name,
-                    "Math"
+                    "load"
+                        | "Math"
                         | "SharedArrayBuffer"
                         | "Atomics"
                         | "$"

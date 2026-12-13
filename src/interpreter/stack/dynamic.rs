@@ -82,7 +82,7 @@ impl<B> Dynamic<B> {
         let unit = compile(&input, runtime, offset, budget, functions.len())?;
         // A new evaluation owns fresh sites even in nested closures.
         // Reusing the executable would leak their identities into it.
-        let cacheable = input.goal != DynamicGoal::Load
+        let cacheable = !matches!(input.goal, DynamicGoal::Load(_))
             && unit.main.templates.is_empty()
             && unit
                 .functions
@@ -163,8 +163,22 @@ impl<B> Dynamic<B> {
             .ok_or(Error::BudgetExceeded(offset))?;
         let name = String::from_utf16(&name.try_string_units(4096)?).map_err(|_| failed())?;
         let relative = request.args.get(1) == Some(&RuntimeValue::text("caller relative"));
+        if relative
+            && let Some((scheme, _)) = name.split_once(':')
+            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+            && !scheme.eq_ignore_ascii_case("file")
+        {
+            return Err(runtime.throw_error(
+                "URIError",
+                &format!("caller relative URL path is not a local file: {name}"),
+                Site { offset, text: &[] },
+            ));
+        }
         let max = self.remaining_bytes.min(256 * 1024);
-        let (file, source) = request
+        let (file, mut source) = request
             .loader
             .load(request.caller, &name, relative, max)
             .ok_or_else(failed)?;
@@ -175,6 +189,10 @@ impl<B> Dynamic<B> {
         *budget = budget
             .checked_sub(source.len())
             .ok_or(Error::BudgetExceeded(offset))?;
+        // jsc's file reader masks the hashbang without shifting offsets.
+        if source.starts_with("#!") {
+            source.replace_range(..2, "//");
+        }
         Ok((file.into(), source.encode_utf16().collect()))
     }
 }
@@ -186,7 +204,7 @@ pub(crate) struct DynamicSource {
 
 #[derive(PartialEq, Eq)]
 pub(crate) enum DynamicGoal {
-    Load,
+    Load(Rc<str>),
     Eval,
     Function(usize),
 }
@@ -242,10 +260,10 @@ impl Input<'_> {
             Ok(())
         };
         let goal = match self {
-            Self::Load(_, text) => {
+            Self::Load(file, text) => {
                 return Ok(DynamicSource {
                     text,
-                    goal: DynamicGoal::Load,
+                    goal: DynamicGoal::Load(file),
                 });
             }
             Self::Eval(value) => {

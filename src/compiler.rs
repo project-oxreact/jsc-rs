@@ -20,7 +20,7 @@
 //! iterations under the stack budget. Mapped arguments expose the original
 //! callee. Sloppy boxing of primitive receivers is unsupported.
 //! Direct eval uses the caller's lexical addresses. Indirect eval and
-//! Function use the realm's script scope. Dynamic source is limited to
+//! Function use the realm's script scope. Eval and Function source is limited to
 //! 16,384 UTF-16 units, including the Function wrapper. Compiled code is
 //! local to one execution and shares its call stack and instruction budget.
 //! The standalone shell exposes `createGlobalObject()`. Up to 32 globals,
@@ -34,8 +34,11 @@
 //! Cross-realm calls support script functions, eval, Function and the
 //! represented intrinsic constructors. Some builtins only have direct
 //! bytecode forms. Dynamically borrowed virtual methods and
-//! host callbacks used as Promise handlers have limited support. Globals
-//! provide no file, process or network services.
+//! host callbacks used as Promise handlers have limited support.
+//! Only [compile_with_loader] exposes a host-supplied `load` capability.
+//! It reads at most 128 resources, 256 KiB of UTF-8 each, 2 MiB total,
+//! with at most 16 simultaneously active script loads. Each load charges
+//! the original budget for the request, source, compilation and execution.
 //! Ordinary object literal methods allocate script functions with the
 //! enclosing lexical environment. Member calls retain the receiver and
 //! selected method across argument evaluation. Optional chains branch before

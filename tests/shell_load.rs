@@ -30,6 +30,7 @@ impl ScriptLoader for Resources {
             (_, "repeat", _) => "var n=(n||0)+1; n",
             (_, "loop", _) => "for(let i=0;i<1000;i++){}",
             (_, "nest", _) => "load('nest')",
+            (_, "quarter", _) => return Some(("bytes".into(), " ".repeat(256 * 1024))),
             (_, "tooBig", _) => return Some(("big".into(), " ".repeat(limit + 1))),
             (_, "jobs", _) => "Promise.resolve().then(()=>{print('later');}); print('now')",
             _ => return None,
@@ -95,6 +96,13 @@ fn foreign_function_realm_and_abrupt_completions() {
 
 #[test]
 fn shared_limits() {
+    assert!(matches!(
+        execute("for(let i=0;i<9;i++)load('quarter')", 4_000_000),
+        Err(Error::Unsupported {
+            opcode: "shell load limit",
+            ..
+        })
+    ));
     assert!(matches!(
         execute("load('loop')", 2_000),
         Err(Error::BudgetExceeded(_))
@@ -189,12 +197,74 @@ mod files {
         let files = nested("native");
         let native = std::env::var("NATIVE_JSC").unwrap();
         assert_eq!(files.run(CLI), files.run(&native));
+        let errors = diagnostics("native-errors");
+        assert_eq!(errors.run(CLI), errors.run(&native));
+    }
+    #[test]
+    #[ignore = "requires WEBKIT_SOURCE and the bounded NATIVE_JSC shell"]
+    fn pinned_harnesses() {
+        let files = Files::new("harnesses");
+        let native = std::env::var("NATIVE_JSC").unwrap();
+        let source = PathBuf::from(std::env::var_os("WEBKIT_SOURCE").unwrap())
+            .join("JSTests/stress/resources");
+        let resources = files.0.join("root/resources");
+        fs::create_dir(&resources).unwrap();
+        for name in [
+            "typedarray-test-helper-functions.js",
+            "standalone-pre.js",
+            "v8-mjsunit.js",
+        ] {
+            fs::copy(source.join(name), resources.join(name)).unwrap();
+        }
+        files.put(
+            "main.js",
+            r#"
+            load("./resources/typedarray-test-helper-functions.js","caller relative");
+            shouldBeTrue("testPrototypeFunction('slice','(1, 2)',[1,2,3],[2])");
+            print(typedArrays.length,typeof shouldBeTrue);
+            load("./resources/v8-mjsunit.js","caller relative");
+            fullGC(); assertEquals(3,1+2); print(typeof assertEquals);
+        "#,
+        );
+        let expected = files.run(&native);
+        assert_eq!(expected, "10 function\nfunction\n");
+        assert_eq!(files.run(CLI), expected);
+    }
+
+    fn diagnostics(name: &str) -> Files {
+        let files = Files::new(name);
+        files.put("main.js",r#"
+            const mode="caller relative";
+            const alias=load.bind(null);
+            print(alias("sub/hash.js",mode),Reflect.apply(load,{},["latin.js",mode]));
+            try{load('sub/parse.js',mode)}catch(e){print(e.name,e.line,e.sourceURL.endsWith('sub/parse.js'))}
+            try{load('sub/fail.js',mode)}catch(e){print(e.name,e.line,e.sourceURL.endsWith('sub/fail.js'))}
+            try{load('https://example.invalid/a',mode)}catch(e){print(e.name)}
+            try{load(Symbol(),mode)}catch(e){print(e.name)}
+            try{new load('sub/hash.js',mode)}catch(e){print(e.name)}
+        "#);
+        files.put("sub/hash.js", "#!/bin/jsc\n'😀'.length");
+        fs::write(files.0.join("root/latin.js"), b"'\xe9'.charCodeAt(0)").unwrap();
+        files.put("sub/parse.js", "\n\nlet broken=;");
+        files.put("sub/fail.js", "\nthrow new TypeError('test')");
+        files
+    }
+    #[test]
+    fn resource_diagnostics() {
+        assert_eq!(
+            diagnostics("errors").run(CLI),
+            "2 233\nSyntaxError 3 true\nTypeError 2 true\nURIError\nTypeError\nTypeError\n"
+        );
     }
     #[test]
     fn restricted_directory() {
         use std::os::unix::fs::symlink;
         let files = Files::new("negative");
         files.put("../secret.js", "print('escape')");
+        files.put("target.js", "print(typeof globalThis.load)");
+        symlink("target.js", files.0.join("root/main.js")).unwrap();
+        assert_eq!(files.run(CLI), "undefined\n");
+        fs::remove_file(files.0.join("root/main.js")).unwrap();
         files.put("outside.js", "print('cwd')");
         files.put("big.js", &" ".repeat(256 * 1024 + 1));
         symlink("../secret.js", files.0.join("root/link.js")).unwrap();
@@ -212,7 +282,7 @@ mod files {
     #[test]
     fn no_ambient_capability() {
         let files = Files::new("boundaries");
-        let source = "print(typeof globalThis.load)";
+        let source = "print(typeof globalThis.load); try{load(1)}catch(e){print(e.name)}";
         files.put("main.js", source);
         for args in [vec!["-e", source], vec!["-"], vec!["-m", "root/main.js"]] {
             let mut child = Command::new(CLI)
@@ -233,7 +303,7 @@ mod files {
             }
             let output = child.wait_with_output().unwrap();
             assert!(output.status.success(), "{output:?}");
-            assert_eq!(output.stdout, b"undefined\n");
+            assert_eq!(output.stdout, b"undefined\nReferenceError\n");
         }
     }
 }

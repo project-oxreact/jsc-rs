@@ -752,6 +752,7 @@ impl Runtime<'_> {
         &self,
         message: &str,
         line: Option<usize>,
+        file: Option<&str>,
         offset: usize,
     ) -> Error {
         let error = self.throw("SyntaxError", message, Site { offset, text: &[] });
@@ -760,6 +761,17 @@ impl Runtime<'_> {
                 value,
                 R::text("line"),
                 Word::from_u32(line as u32).into(),
+                crate::interpreter::METHOD_ATTRIBUTES,
+                offset,
+            )
+        {
+            return failure;
+        }
+        if let (Some(file), Error::Thrown { value, .. }) = (file, &error)
+            && let Err(failure) = self.realm.define_data(
+                value,
+                R::text("sourceURL"),
+                R::text(file),
                 crate::interpreter::METHOD_ATTRIBUTES,
                 offset,
             )

@@ -139,7 +139,7 @@ impl Context {
         let (tree, goal) = match &input.goal {
             DynamicGoal::Function(end) => parser::parse_dynamic_function(source, *end)
                 .map(|(tree, id)| (tree, Goal::Function(id))),
-            DynamicGoal::Load => {
+            DynamicGoal::Load(_) => {
                 parser::parse_script(source, false, false, false).map(|tree| (tree, Goal::Load))
             }
             DynamicGoal::Eval => {
@@ -190,9 +190,12 @@ impl Context {
                 }
                 _ => err.message,
             };
-            let line =
-                matches!(input.goal, DynamicGoal::Function(_)).then_some(err.span.start.line);
-            runtime.throw_dynamic_syntax(&message, line, offset)
+            let line = (!matches!(input.goal, DynamicGoal::Eval)).then_some(err.span.start.line);
+            let file = match &input.goal {
+                DynamicGoal::Load(file) => Some(file.as_ref()),
+                _ => None,
+            };
+            runtime.throw_dynamic_syntax(&message, line, file, offset)
         })?;
         if !self.scopes.is_empty()
             && (matches!(goal, Goal::Load) || !tree.strict && matches!(goal, Goal::Eval))
@@ -206,7 +209,11 @@ impl Context {
                     .iter()
                     .any(|s| s.get(name).is_some_and(|entry| entry.lexical))
                 {
-                    let message = format!("Can't create duplicate variable in eval: '{name}'");
+                    let message = if matches!(goal, Goal::Load) {
+                        format!("Can't create duplicate variable: '{name}'")
+                    } else {
+                        format!("Can't create duplicate variable in eval: '{name}'")
+                    };
                     return Err(runtime.throw_error(
                         "SyntaxError",
                         &message,

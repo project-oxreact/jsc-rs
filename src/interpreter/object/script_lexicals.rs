@@ -42,13 +42,19 @@ impl Runtime<'_> {
                 .get_own_property(id, &key)
                 .map_err(|_| Error::Heap)
         };
-        if conflict
-            || existing(self.environment()?)?.is_some()
-            || existing(roots.global)?.is_some_and(|p| !p.configurable())
-        {
+        if conflict || existing(self.environment()?)?.is_some() {
             return Err(self.throw_error(
                 "SyntaxError",
                 &format!("Can't create duplicate variable: '{name}'"),
+                site,
+            ));
+        }
+        if existing(roots.global)?.is_some_and(|p| !p.configurable()) {
+            return Err(self.throw_error(
+                "SyntaxError",
+                &format!(
+                    "Can't create duplicate variable that shadows a global property: '{name}'"
+                ),
                 site,
             ));
         }

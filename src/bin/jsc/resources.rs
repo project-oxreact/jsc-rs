@@ -4,14 +4,16 @@
 use jsc_rs::compiler::ScriptLoader;
 use std::rc::Rc;
 
+type Entry = (std::io::Result<String>, Rc<dyn ScriptLoader>);
+
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-pub(super) fn directory(_: &str) -> Option<Rc<dyn ScriptLoader>> {
+pub(super) fn open_entry(_: &str) -> Option<Entry> {
     // Fail closed where the descriptor traversal below is unavailable.
     None
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(super) use linux::directory;
+pub(super) use linux::open_entry;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux {
     use super::*;
@@ -27,11 +29,12 @@ mod linux {
         prefix: PathBuf,
     }
 
-    pub(crate) fn directory(entry: &str) -> Option<Rc<dyn ScriptLoader>> {
+    // Read the entry through the same pinned directory as its resources.
+    // If the explicitly selected input isn't a regular script (including
+    // an entry symlink), leave it to the ordinary CLI input path with no
+    // delegated access.
+    pub(crate) fn open_entry(entry: &str) -> Option<Entry> {
         let entry = Path::new(entry);
-        if !entry.symlink_metadata().ok()?.is_file() {
-            return None;
-        }
         let prefix = entry.parent()?.to_owned();
         let root = File::open(if prefix.as_os_str().is_empty() {
             Path::new(".")
@@ -39,7 +42,10 @@ mod linux {
             &prefix
         })
         .ok()?;
-        Some(Rc::new(Directory { root, prefix }))
+        let directory = Rc::new(Directory { root, prefix });
+        let file = directory.open(Path::new(entry.file_name()?))?;
+        let result = std::io::read_to_string(file);
+        Some((result, directory))
     }
 
     fn descriptor(file: &File) -> PathBuf {
@@ -87,6 +93,7 @@ mod linux {
             if !relative
                 || request.is_empty()
                 || request.ends_with('/')
+                || request.ends_with("/.")
                 || request.contains([':', '\\', '\0', '%', '?', '#'])
             {
                 return None;
@@ -108,13 +115,14 @@ mod linux {
             if file.metadata().ok()?.len() > limit as u64 {
                 return None;
             }
-            let mut source = String::new();
-            file.take(limit as u64 + 1)
-                .read_to_string(&mut source)
-                .ok()?;
+            let mut source = Vec::new();
+            file.take(limit as u64 + 1).read_to_end(&mut source).ok()?;
             if source.len() > limit {
                 return None;
             }
+            // jscSource decodes the entire resource as Latin-1 if UTF-8 fails.
+            let source = String::from_utf8(source)
+                .unwrap_or_else(|err| err.into_bytes().into_iter().map(char::from).collect());
             Some((self.prefix.join(path).to_str()?.into(), source))
         }
     }

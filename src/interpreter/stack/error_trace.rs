@@ -311,7 +311,7 @@ impl<'a> Sources<'a> {
                 put("line", Word::from_u32(line as u32).into())?;
             }
             put("column", Word::from_u32(column as u32).into())?;
-            if !label.is_empty() {
+            if !label.is_empty() && !target.has_own_key(&"sourceURL".into())? {
                 put("sourceURL", R::text(label))?;
             }
         }
