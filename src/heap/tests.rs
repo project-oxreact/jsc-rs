@@ -681,3 +681,60 @@ fn random_graphs_match_the_reference_oracle() {
         }
     }
 }
+
+#[test]
+fn eden_scans_promoted_owners_and_respects_the_full_collection_budget() {
+    let mut heap = TestHeap::with_config(config(250, 0));
+    let owner = node(&mut heap, 0);
+    let root = heap.add_root(owner).unwrap();
+    heap.collect();
+    heap.remove_root(root).unwrap();
+    let young = node(&mut heap, 1);
+    link(&mut heap, owner, young);
+    let dead = node(&mut heap, 2);
+    link(&mut heap, dead, dead);
+    let weak = heap.new_weak(dead).unwrap();
+    let report = heap.collect_eden();
+    assert_eq!(
+        (report.live_bytes, report.freed_bytes, report.weaks_cleared),
+        (200, 100, 1)
+    );
+    assert_eq!(heap.weak_get(weak), Ok(None));
+    assert!(heap.contains(young));
+    heap.get_mut(owner).unwrap().edges.clear();
+    let fresh = node(&mut heap, 3);
+    assert_eq!(fresh.0.index, dead.0.index);
+    assert_ne!(fresh, dead);
+    assert_eq!(heap.collect_eden().freed_cells, 1);
+    assert!(!heap.contains(fresh));
+    assert!(heap.contains(young));
+    assert_eq!(heap.allocated_since_collect(), 300);
+    assert_eq!(heap.collect_if_needed().unwrap().freed_cells, 2);
+    assert!(heap.is_empty());
+    heap.verify().unwrap();
+}
+
+#[test]
+fn eden_marks_ephemerons_with_promoted_keys_and_prunes_dead_young_keys() {
+    let mut heap = TestHeap::new();
+    let map = node(&mut heap, 0);
+    let key = node(&mut heap, 1);
+    let map_root = heap.add_root(map).unwrap();
+    let key_root = heap.add_root(key).unwrap();
+    heap.collect_eden();
+    heap.remove_root(key_root).unwrap();
+    let value = node(&mut heap, 2);
+    let dead = node(&mut heap, 3);
+    let other = node(&mut heap, 4);
+    heap.get_mut(map)
+        .unwrap()
+        .entries
+        .extend([(key, value), (dead, other)]);
+    let report = heap.collect_eden();
+    assert_eq!((report.ephemeron_marks, report.freed_cells), (1, 2));
+    assert_eq!(heap.get(map).unwrap().entries, [(key, value)]);
+    assert_eq!(heap.collect().freed_cells, 2);
+    assert!(heap.get(map).unwrap().entries.is_empty());
+    heap.remove_root(map_root).unwrap();
+    heap.verify().unwrap();
+}

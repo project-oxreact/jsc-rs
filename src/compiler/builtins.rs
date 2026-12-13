@@ -52,7 +52,7 @@ pub(super) enum Host {
     /// `memory.grow(delta)`, a method of `WebAssembly.Memory` objects.
     WasmGrow,
     Print,
-    CollectGarbage,
+    CollectGarbage(crate::heap::CollectionScope),
     Shell(super::shell::Intrinsic),
     String,
     StringFromCharCode,
@@ -464,7 +464,10 @@ impl Compiler<'_> {
                 Host::Shell(op)
             }
             "print" if self.shell => Host::Print,
-            "gc" | "fullGC" if self.shell => Host::CollectGarbage,
+            "gc" | "fullGC" if self.shell => {
+                Host::CollectGarbage(crate::heap::CollectionScope::Full)
+            }
+            "edenGC" if self.shell => Host::CollectGarbage(crate::heap::CollectionScope::Eden),
             "String" => Host::String,
             "Symbol" => Host::Symbol(SymbolMethod::Create),
             "Array" => Host::Array,
@@ -1323,7 +1326,7 @@ impl Builtin {
             && !matches!(
                 self.host,
                 Host::Print
-                    | Host::CollectGarbage
+                    | Host::CollectGarbage(_)
                     | Host::MathRandom
                     | Host::SumPrecise
                     | Host::SumPrecisePrepare
@@ -1454,7 +1457,9 @@ impl Builtin {
         let number_value = || first.as_scalar().and_then(Word::as_number);
         let result = match self.host {
             Host::Shell(_) => unreachable!("shell intrinsics handled before coercion"),
-            Host::CollectGarbage => Word::from_number_purified(runtime.collect_garbage()? as f64),
+            Host::CollectGarbage(scope) => {
+                Word::from_number_purified(runtime.collect_garbage(scope)? as f64)
+            }
             Host::Print => {
                 print(&date::printable(self.offset, args, zone)?)?;
                 Word::UNDEFINED

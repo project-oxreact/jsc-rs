@@ -107,10 +107,18 @@ impl<'a> Runtime<'a> {
         Self { realm }
     }
 
-    /// The Rust collector always sweeps synchronously. Both shell requests
+    /// The Rust collector always sweeps synchronously. All shell requests
     /// return the surviving heap size in bytes, as in jsc.cpp.
-    pub(crate) fn collect_garbage(&self) -> Result<usize, Error> {
-        let collection = self.realm.space.vm().collect().map_err(|_| Error::Heap)?;
+    pub(crate) fn collect_garbage(
+        &self,
+        scope: crate::heap::CollectionScope,
+    ) -> Result<usize, Error> {
+        let collection = self
+            .realm
+            .space
+            .vm()
+            .collect_scope(scope)
+            .map_err(|_| Error::Heap)?;
         self.realm.prune();
         Ok(collection.live_bytes)
     }

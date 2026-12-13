@@ -22,6 +22,9 @@ fn shell_collection_preserves_live_objects_and_shadowing() {
     let out = run("let a={n:41}, calls=0; a.self=a;
         function collect(){return fullGC(++calls, Symbol())}
         let b=gc(++calls, 1n), c=collect();
+        a.child={x:11};
+        let d=edenGC(++calls, Symbol());
+        print(typeof edenGC, Number.isInteger(d), d>0, a.child.x);
         print(typeof gc, typeof fullGC, calls, Number.isInteger(b), b>0, c>0);
         print(a.self===a,a.n+1);
         function shadow(gc,fullGC){return gc()+fullGC()}
@@ -29,7 +32,7 @@ fn shell_collection_preserves_live_objects_and_shadowing() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(
         out.stdout,
-        b"function function 2 true true true\ntrue 42\n15\n"
+        b"function true true 11\nfunction function 3 true true true\ntrue 42\n15\n"
     );
     assert!(out.stderr.is_empty());
 }
@@ -107,7 +110,7 @@ fn compare_shells() {
     script.push_str("function raise(n){if(n) return raise(n-1); throw -0;} try {raise(15)}catch(e){print(1/e)} try {try{throw true}catch(x){var x=7;throw x}}catch(y){print(y)} print(x);");
     script.push_str("let c=0; a=0; b=null; print(a ??= ++c, a &&= ++c, b ??= ++c, b ||= ++c, a ||= ++c, c); print((a &&= 5)+(a=9));");
     script
-        .push_str("let kept={n:42};kept.ref=kept;print(typeof gc,typeof fullGC,gc()>0,fullGC()>0,kept.ref.n);");
+        .push_str("let kept={n:42};kept.ref=kept;print(typeof gc,typeof fullGC,typeof edenGC,gc()>0,edenGC()>0,fullGC()>0,kept.ref.n);");
     let reference = || {
         Command::new(std::env::var_os("NATIVE_JSC").unwrap())
             .args(["-e", &script])

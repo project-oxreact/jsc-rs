@@ -538,7 +538,15 @@ impl<T: Trace> Vm<T> {
     /// Runs a full collection. Allowed at any depth; everything not rooted by a
     /// guard, a protect count or the pending exception may be freed.
     pub fn collect(&self) -> Result<Collection, VmError> {
-        Ok(self.st()?.heap.collect())
+        self.collect_scope(crate::heap::CollectionScope::Full)
+    }
+
+    /// Collects cells in the requested generation using the same VM roots.
+    pub fn collect_scope(
+        &self,
+        scope: crate::heap::CollectionScope,
+    ) -> Result<Collection, VmError> {
+        Ok(self.st()?.heap.collect_scope(scope))
     }
 
     /// Collects only if the allocation budget is spent.

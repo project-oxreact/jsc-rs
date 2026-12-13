@@ -107,6 +107,9 @@ mod tests {
     #[test]
     fn embedding_excludes_shell_intrinsics() {
         for name in [
+            "gc",
+            "fullGC",
+            "edenGC",
             "numberOfDFGCompiles",
             "OSRExit",
             "predictInt32",

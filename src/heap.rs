@@ -10,7 +10,7 @@
 //!
 //! * `Heap.cpp` (`collectIfNecessaryOrDefer`, the end-of-cycle sizing code):
 //!   collection is requested at safepoints when bytes allocated this cycle
-//!   exceed an allowance derived from the size after the last collection.
+//!   exceed an allowance derived from the size after the last full collection.
 //! * `SlotVisitor.cpp`: marking drains an explicit worklist, never the native
 //!   stack.
 //! * `WeakSet.h`, `WeakImpl.h`, `WeakBlock.cpp`: weak handles are not roots.
@@ -29,10 +29,12 @@
 //! * Cells hold a payload `T: Trace` and never move. [`Handle`] is
 //!   `(heap id, slot, generation)`. Freeing a slot bumps its generation; a slot
 //!   whose generation would wrap is retired for good instead of reused.
-//! * The only roots are those added with [`Heap::add_root`].
+//! * Explicit roots are registered with [`Heap::add_root`].
 //! * [`Heap::collect`] is stop-the-world mark and sweep over the whole heap.
-//!   There are no generations, write barriers, concurrency or finalizers, and
-//!   no extra-memory accounting beyond [`Trace::cost`].
+//!   [`Heap::collect_eden`] additionally retains every survivor of the previous
+//!   collection. It scans all old cells for edges into Eden. There are no write
+//!   barriers, concurrency or finalizers, and no extra-memory accounting beyond
+//!   [`Trace::cost`].
 //! * Payloads report edges from [`Trace::trace`]. Weak map style edges are
 //!   reported with [`Tracer::ephemeron`]; the payload prunes dead entries in
 //!   [`Trace::prune`], which runs after marking and before sweeping.
@@ -127,7 +129,17 @@ pub trait Trace: Sized {
     }
 }
 
+/// The set of cells eligible for reclamation at a safepoint.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CollectionScope {
+    /// Only cells allocated since the most recent collection.
+    Eden,
+    /// All cells, regardless of age.
+    Full,
+}
+
 struct Cell<T> {
+    tenured: bool,
     value: T,
     cost: usize,
 }
@@ -346,7 +358,7 @@ impl<T> Tracer<'_, T> {
 pub struct Config {
     /// The allowance never falls below this many bytes per cycle.
     pub min_bytes_per_cycle: usize,
-    /// After a collection the allowance is this percentage of the surviving
+    /// After a full collection the allowance is this percentage of the surviving
     /// bytes, so 100 lets the heap double before the next request.
     pub growth_percent: usize,
 }
@@ -441,7 +453,11 @@ impl<T: Trace> Heap<T> {
     /// Allocates a cell. Never collects.
     pub fn alloc(&mut self, value: T) -> Result<Handle, HeapError> {
         let cost = value.cost();
-        let (index, generation) = self.cells.insert(Cell { value, cost })?;
+        let (index, generation) = self.cells.insert(Cell {
+            value,
+            cost,
+            tenured: false,
+        })?;
         self.marks.resize(self.cells.entries.len(), 0);
         self.live_bytes = self.live_bytes.saturating_add(cost);
         self.allocated_since_collect = self.allocated_since_collect.saturating_add(cost);
@@ -528,7 +544,7 @@ impl<T: Trace> Heap<T> {
         Ok(())
     }
 
-    /// Whether bytes allocated since the last collection exceed the allowance.
+    /// Whether bytes allocated since the last full collection exceed the allowance.
     #[must_use]
     pub const fn should_collect(&self) -> bool {
         self.allocated_since_collect > self.allowance
@@ -541,6 +557,16 @@ impl<T: Trace> Heap<T> {
 
     /// Runs a full stop-the-world collection.
     pub fn collect(&mut self) -> Collection {
+        self.collect_scope(CollectionScope::Full)
+    }
+
+    /// Collects the young generation. Survivors of either kind of collection
+    /// are promoted until the next full collection can reclaim them.
+    pub fn collect_eden(&mut self) -> Collection {
+        self.collect_scope(CollectionScope::Eden)
+    }
+
+    pub(crate) fn collect_scope(&mut self, scope: CollectionScope) -> Collection {
         let before = self.cells.len;
         let bytes_before = self.live_bytes;
         let mut work = Vec::new();
@@ -558,6 +584,15 @@ impl<T: Trace> Heap<T> {
             tracer.visit(root);
         }
         let cells = tracer.cells;
+        if scope == CollectionScope::Eden {
+            // Trace even unreachable old owners. A new child may have been
+            // installed through interior mutability since the last scan.
+            for (index, generation, cell) in cells.iter() {
+                if cell.tenured {
+                    tracer.visit_slot(index, generation);
+                }
+            }
+        }
         while let Some(index) = tracer.work.pop() {
             // A key being processed releases the ephemeron values that waited on it.
             if let Some(values) = tracer.waiting.remove(&index) {
@@ -592,6 +627,7 @@ impl<T: Trace> Heap<T> {
         for (index, _, cell) in self.cells.iter_mut() {
             if self.marks[index as usize] != 0 {
                 cell.value.prune(&live);
+                cell.tenured = true;
             }
         }
 
@@ -608,12 +644,15 @@ impl<T: Trace> Heap<T> {
         // Recomputed rather than subtracted, so saturation in `alloc` cannot leave drift.
         let freed_bytes = bytes_before.saturating_sub(surviving_bytes);
         self.live_bytes = surviving_bytes;
-        self.allocated_since_collect = 0;
-        self.allowance = self.config.min_bytes_per_cycle.max(
-            self.live_bytes
-                .saturating_mul(self.config.growth_percent)
-                .saturating_div(100),
-        );
+        // Repeated Eden requests must never postpone an automatic full sweep.
+        if scope == CollectionScope::Full {
+            self.allocated_since_collect = 0;
+            self.allowance = self.config.min_bytes_per_cycle.max(
+                self.live_bytes
+                    .saturating_mul(self.config.growth_percent)
+                    .saturating_div(100),
+            );
+        }
         self.collections += 1;
         Collection {
             freed_cells: before - self.cells.len,
@@ -644,7 +683,7 @@ impl<T: Trace> Heap<T> {
         self.live_bytes
     }
 
-    /// Bytes allocated since the last collection.
+    /// Bytes allocated since the last full collection.
     #[must_use]
     pub const fn allocated_since_collect(&self) -> usize {
         self.allocated_since_collect
