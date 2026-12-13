@@ -51,21 +51,35 @@
 
 //! Pure-Rust ARM64 JIT planning for the bounded Yarr IR.
 //!
-//! This module turns a straight-line [`super::bytecode::Program`] into ARM64
+//! This module turns a bounded [`super::bytecode::Program`] into ARM64
 //! instruction bytes, records label relocations, and provides a small decoder
 //! and simulator so the generated code can be differentially checked against
 //! the reference matcher without creating executable memory, an entry thunk or
 //! any `unsafe` code. It is deliberately separate from the Baseline JIT.
 //!
+//! The planner lowers the bounded IR to a small ARM64 backtracking machine.
+//! `Split` emits a choice point on an explicit stack: the continuation address
+//! and the current input position are saved, the preferred branch runs first,
+//! and a later failure restores the saved position before jumping to the
+//! alternative. This handles bounded greedy and lazy quantifiers in the middle
+//! of a pattern, alternation with a common suffix, and nested combinations.
+//!
 //! Eligible patterns contain literals, `.`, simple non-Unicode character
-//! classes, non-multiline `^`/`$`, fixed-count quantifiers, trailing optional
-//! or bounded greedy/lazy quantifiers, and trailing alternation whose branches
-//! are straight-line simple instructions. A failed optional body restores its
-//! start; a failed alternative restores the alternation start before trying
-//! the next branch. Captures, assertions, backreferences, alternation followed
-//! by consuming terms, optionals followed by consuming terms, unbounded
-//! quantifiers, Unicode code-point matching, ignore-case and multiline anchors
-//! fall back by returning `None`.
+//! classes, non-multiline `^`/`$`, bounded quantifiers, alternation, capturing
+//! groups up to a small fixed budget, and positive or negative lookahead whose
+//! body is forward, capture-free and itself eligible. Assertion bodies run
+//! inline with a saved stack boundary, so their choices cannot escape into the
+//! enclosing pattern. Lookbehind, captures inside lookaround, backreferences,
+//! unbounded quantifiers, Unicode code-point matching, ignore-case and
+//! multiline anchors fall back by returning `None`.
+//!
+//! The choice stack is bounded by the caller's stack depth. An entry holds a
+//! continuation address, an input position and a snapshot of every capture
+//! slot, so its size is `16 + 8 * (groups + 1)` bytes. Assertion frames use
+//! the same size. Pushing a choice point and every matcher atom consume one
+//! shared work unit, so both the instruction stream and the search are
+//! explicitly bounded. Work charged before a simulator refusal is reported
+//! back to the caller before it falls back.
 //!
 //! The generated function contract is:
 //!
@@ -74,20 +88,48 @@
 //! x1 = input length in code units
 //! x2 = start position
 //! x3 = remaining work units
-//! return x0 = end position, -1 no match, -2 work exhausted
+//! x4 = choice stack base
+//! x5 = choice stack capacity in bytes
+//! x6 = choice stack pointer
+//! x7 = capture base
+//! return x0 = end position, -1 no match, -2 work exhausted,
+//!            -3 choice stack exhausted
 //! ```
 //!
-//! Each literal, `.` or class atom consumes one work unit. Bounds checks keep
-//! loads inside the input; relocations resolve every branch to a concrete
-//! instruction offset.
+//! Each literal, `.`, class atom, capture instruction, assertion frame and
+//! choice point consumes one work unit. Bounds checks keep loads inside the
+//! input; relocations resolve every branch and `ADR` to a concrete instruction
+//! offset.
 //!
-use super::bytecode;
+//! Known omissions are intentional: lookbehind, captures inside an assertion,
+//! more than sixteen capture groups, backreferences, word boundaries,
+//! unbounded quantifiers, Unicode code-point matching, ignore-case and
+//! multiline anchors all fall back before execution. The simulator also stops
+//! at a fixed instruction cap and reports a fallback rather than running
+//! unboundedly.
+//!
+use super::{CaptureSlot, PrefilterKind, bytecode, prefilter};
 
 /// Virtual input address used by the simulator. No host pointer is involved.
 pub(super) const SIM_INPUT_BASE: u64 = 0x1000_0000;
+/// Virtual choice-stack address used by the simulator.
+pub(super) const SIM_STACK_BASE: u64 = 0x2000_0000;
+/// Virtual capture address used by the simulator.
+pub(super) const SIM_CAPTURE_BASE: u64 = 0x3000_0000;
+/// Virtual code address used for `ADR` and `BR`.
+pub(super) const SIM_CODE_BASE: u64 = 0x4000_0000;
 
 /// Maximum generated instruction words before falling back.
 const MAX_JIT_WORDS: usize = 100_000;
+
+/// Maximum number of capture groups this planner models in one plan.
+const MAX_CAPTURE_GROUPS: usize = 16;
+
+/// Bytes in one choice-stack entry: continuation address and input position.
+const CHOICE_ENTRY_BYTES: u32 = 16;
+
+/// Hard cap on simulated instructions, independent of the work budget.
+const MAX_SIM_INSTRUCTIONS: usize = 2_000_000;
 
 /// Result of running a plan in the simulator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -95,21 +137,27 @@ pub(super) enum Outcome {
     Match(usize),
     NoMatch,
     Exhausted,
+    StackExhausted,
 }
 
 /// Result of searching from a start position with a shared work budget.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum SearchOutcome {
     Match { start: usize, end: usize },
     NoMatch,
     Exhausted,
+    StackExhausted,
 }
 
 /// Search outcome plus the work units consumed, including prefix scanning.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct SearchResult {
     pub(super) outcome: SearchOutcome,
     pub(super) work: u64,
+    pub(super) prefilter_work: u64,
+    pub(super) prefilter_candidates: u64,
+    pub(super) prefilter_exhausted: bool,
+    pub(super) captures: Vec<CaptureSlot>,
 }
 
 /// Public metadata describing a selected plan.
@@ -119,6 +167,10 @@ pub(super) struct PlanSummary {
     pub(super) relocations: Vec<(usize, usize, u8)>,
     pub(super) prefix: Vec<u16>,
     pub(super) work_per_attempt: u64,
+    pub(super) choice_entry_bytes: u32,
+    pub(super) anchored_start: bool,
+    pub(super) group_count: usize,
+    pub(super) prefilter: PrefilterKind,
 }
 
 /// A resolved relocation. `offset` and `target` are byte offsets in `code`.
@@ -133,6 +185,7 @@ pub(super) struct Relocation {
 pub(super) enum RelocationKind {
     Branch26,
     CondBranch19(u8),
+    Adr,
 }
 
 impl RelocationKind {
@@ -140,6 +193,7 @@ impl RelocationKind {
         match self {
             Self::Branch26 => 0,
             Self::CondBranch19(_) => 1,
+            Self::Adr => 2,
         }
     }
 }
@@ -159,6 +213,17 @@ pub(super) struct Plan {
     relocations: Vec<Relocation>,
     prefix: Vec<u16>,
     work_per_attempt: u64,
+    entry_bytes: u32,
+    anchored_start: bool,
+    group_count: usize,
+    prefilter: prefilter::Plan,
+}
+
+/// One simulated attempt at a single start position.
+struct Attempt {
+    outcome: Outcome,
+    work: u64,
+    captures: Vec<CaptureSlot>,
 }
 
 impl Plan {
@@ -172,6 +237,10 @@ impl Plan {
                 .collect(),
             prefix: self.prefix.clone(),
             work_per_attempt: self.work_per_attempt,
+            choice_entry_bytes: self.entry_bytes,
+            anchored_start: self.anchored_start,
+            group_count: self.group_count,
+            prefilter: self.prefilter.kind(),
         }
     }
 
@@ -195,6 +264,11 @@ impl Plan {
         self.work_per_attempt
     }
 
+    /// Whether the plan has an active start-position prefilter.
+    pub(super) fn prefilter_active(&self) -> bool {
+        self.prefilter.is_active()
+    }
+
     /// Execute one attempt in the bounded simulator. Used by tests and by
     /// callers that want a single-position probe.
     #[cfg(test)]
@@ -204,71 +278,161 @@ impl Plan {
         start: usize,
         work_limit: u64,
     ) -> Result<Outcome, SimError> {
+        self.match_at_with(input, start, work_limit, 4096)
+    }
+
+    #[cfg(test)]
+    pub(super) fn match_at_with(
+        &self,
+        input: &[u16],
+        start: usize,
+        work_limit: u64,
+        stack_frames: usize,
+    ) -> Result<Outcome, SimError> {
         if start > input.len() {
             return Ok(Outcome::NoMatch);
         }
-        simulate(&self.code, input, start, work_limit).map(|(outcome, _)| outcome)
+        let stack_bytes = stack_frames.saturating_mul(self.entry_bytes as usize);
+        simulate(
+            &self.code,
+            input,
+            start,
+            work_limit,
+            stack_bytes,
+            self.group_count,
+        )
+        .map(|attempt| attempt.outcome)
+        .map_err(|(error, _)| error)
     }
 
     /// Search forward from `start`, sharing one work budget across attempts.
-    /// Every examined start position and every matcher atom is charged.
+    /// The compiled prefilter skips positions that cannot begin a match; each
+    /// skipped position and each candidate attempt is charged.
     pub(super) fn search(
         &self,
         input: &[u16],
         start: usize,
         work_limit: u64,
+        stack_frames: usize,
         sticky: bool,
-    ) -> Result<SearchResult, SimError> {
+    ) -> Result<SearchResult, (SimError, u64)> {
         if start > input.len() {
             return Ok(SearchResult {
                 outcome: SearchOutcome::NoMatch,
                 work: 0,
+                prefilter_work: 0,
+                prefilter_candidates: 0,
+                prefilter_exhausted: false,
+                captures: Vec::new(),
             });
         }
-        let mut remaining = work_limit;
+        if input.len() >= u32::MAX as usize {
+            return Err((SimError::Memory, 0));
+        }
+        let stack_bytes = stack_frames.saturating_mul(self.entry_bytes as usize);
         let mut work = 0u64;
+        let mut prefilter_work = 0u64;
+        let mut prefilter_candidates = 0u64;
         let mut position = start;
         loop {
-            if remaining == 0 {
+            let remaining = work_limit.saturating_sub(work);
+            let next = self
+                .prefilter
+                .next_candidate(input, position, remaining, sticky);
+            work = work.saturating_add(next.skipped);
+            prefilter_work = prefilter_work.saturating_add(next.skipped);
+            if next.exhausted {
                 return Ok(SearchResult {
                     outcome: SearchOutcome::Exhausted,
                     work,
+                    prefilter_work,
+                    prefilter_candidates,
+                    prefilter_exhausted: true,
+                    captures: Vec::new(),
                 });
             }
-            remaining -= 1;
+            let Some(candidate) = next.position else {
+                return Ok(SearchResult {
+                    outcome: SearchOutcome::NoMatch,
+                    work,
+                    prefilter_work,
+                    prefilter_candidates,
+                    prefilter_exhausted: false,
+                    captures: Vec::new(),
+                });
+            };
+            position = candidate;
+            if work >= work_limit {
+                return Ok(SearchResult {
+                    outcome: SearchOutcome::Exhausted,
+                    work,
+                    prefilter_work,
+                    prefilter_candidates,
+                    prefilter_exhausted: false,
+                    captures: Vec::new(),
+                });
+            }
+            // The candidate itself is the matcher attempt.
             work += 1;
-
-            let prefix_matches = self
-                .prefix
-                .first()
-                .is_none_or(|&first| input.get(position) == Some(&first));
-            if prefix_matches {
-                let (outcome, used) = simulate(&self.code, input, position, remaining)?;
-                remaining = remaining.saturating_sub(used);
-                work += used;
-                match outcome {
-                    Outcome::Match(end) => {
-                        return Ok(SearchResult {
-                            outcome: SearchOutcome::Match {
-                                start: position,
-                                end,
-                            },
-                            work,
-                        });
-                    }
-                    Outcome::NoMatch => {}
-                    Outcome::Exhausted => {
-                        return Ok(SearchResult {
-                            outcome: SearchOutcome::Exhausted,
-                            work,
-                        });
-                    }
+            prefilter_candidates += 1;
+            let attempt = match simulate(
+                &self.code,
+                input,
+                position,
+                work_limit.saturating_sub(work),
+                stack_bytes,
+                self.group_count,
+            ) {
+                Ok(attempt) => attempt,
+                Err((error, used)) => {
+                    return Err((error, work.saturating_add(used)));
+                }
+            };
+            work = work.saturating_add(attempt.work);
+            match attempt.outcome {
+                Outcome::Match(end) => {
+                    return Ok(SearchResult {
+                        outcome: SearchOutcome::Match {
+                            start: position,
+                            end,
+                        },
+                        work,
+                        prefilter_work,
+                        prefilter_candidates,
+                        prefilter_exhausted: false,
+                        captures: attempt.captures,
+                    });
+                }
+                Outcome::NoMatch => {}
+                Outcome::Exhausted => {
+                    return Ok(SearchResult {
+                        outcome: SearchOutcome::Exhausted,
+                        work,
+                        prefilter_work,
+                        prefilter_candidates,
+                        prefilter_exhausted: false,
+                        captures: Vec::new(),
+                    });
+                }
+                Outcome::StackExhausted => {
+                    return Ok(SearchResult {
+                        outcome: SearchOutcome::StackExhausted,
+                        work,
+                        prefilter_work,
+                        prefilter_candidates,
+                        prefilter_exhausted: false,
+                        captures: Vec::new(),
+                    });
                 }
             }
             if sticky || position == input.len() {
                 return Ok(SearchResult {
                     outcome: SearchOutcome::NoMatch,
                     work,
+                    prefilter_work,
+                    prefilter_candidates,
+                    prefilter_exhausted: false,
+                    captures: Vec::new(),
                 });
             }
             position += 1;
@@ -279,163 +443,166 @@ impl Plan {
 /// Compile `regex` into an ARM64 plan, or return `None` when the pattern is not
 /// eligible or the bounded IR cannot be produced.
 pub(super) fn compile(program: &super::Program) -> Option<Plan> {
+    let prefilter = program.prefilter.clone();
     let program = bytecode::compile(program)?;
-    compile_program(&program)
+    compile_program(&program, prefilter)
 }
 
-fn compile_program(program: &bytecode::Program) -> Option<Plan> {
-    if program.flags.unicode
-        || program.flags.ignore_case
-        || program.flags.multiline
-        || program.group_count != 0
-    {
+/// Static facts gathered before emission.
+struct Analysis {
+    prefix: Vec<u16>,
+    anchored_start: bool,
+    work: u64,
+}
+
+fn has_captures(code: &[bytecode::Instr]) -> bool {
+    code.iter().any(|instruction| {
+        matches!(
+            instruction,
+            bytecode::Instr::SaveStart(_)
+                | bytecode::Instr::SaveEnd(_)
+                | bytecode::Instr::Clear { .. }
+        )
+    })
+}
+
+/// Validate one instruction stream and return the straight-line work estimate.
+/// Assertion bodies are validated recursively; lookbehind and captures inside
+/// an assertion are refused because their restoration rules differ.
+fn validate_code(code: &[bytecode::Instr]) -> Option<u64> {
+    let mut work = 0u64;
+    for instruction in code {
+        match instruction {
+            bytecode::Instr::Char(ch) => {
+                if *ch > 0xffff {
+                    return None;
+                }
+                work += 1;
+            }
+            bytecode::Instr::Any | bytecode::Instr::Class(_) => work += 1,
+            bytecode::Instr::Start | bytecode::Instr::End | bytecode::Instr::Match => {}
+            bytecode::Instr::Split { .. } | bytecode::Instr::Jump(_) => work += 1,
+            bytecode::Instr::SaveStart(_)
+            | bytecode::Instr::SaveEnd(_)
+            | bytecode::Instr::Clear { .. } => work += 1,
+            bytecode::Instr::Assert {
+                program,
+                positive: _,
+                direction,
+            } => {
+                if !matches!(direction, super::Direction::Forward) {
+                    return None;
+                }
+                if has_captures(&program.code) {
+                    return None;
+                }
+                work += 1;
+                work += validate_code(&program.code)?;
+            }
+            bytecode::Instr::BackRef(_) | bytecode::Instr::WordBoundary(_) => return None,
+        }
+    }
+    Some(work)
+}
+
+fn analyze(program: &bytecode::Program) -> Option<Analysis> {
+    let work = validate_code(&program.code)?;
+    let mut prefix = Vec::new();
+    let mut in_prefix = true;
+    let anchored_start = matches!(program.code.first(), Some(bytecode::Instr::Start));
+    for instruction in &program.code {
+        match instruction {
+            bytecode::Instr::Char(ch) => {
+                if in_prefix {
+                    prefix.push(*ch as u16);
+                }
+            }
+            bytecode::Instr::Any | bytecode::Instr::Class(_) => in_prefix = false,
+            bytecode::Instr::Start => {
+                if !prefix.is_empty() {
+                    in_prefix = false;
+                }
+            }
+            bytecode::Instr::End
+            | bytecode::Instr::Match
+            | bytecode::Instr::Split { .. }
+            | bytecode::Instr::Jump(_)
+            | bytecode::Instr::SaveStart(_)
+            | bytecode::Instr::SaveEnd(_)
+            | bytecode::Instr::Clear { .. }
+            | bytecode::Instr::Assert { .. } => in_prefix = false,
+            bytecode::Instr::BackRef(_) | bytecode::Instr::WordBoundary(_) => return None,
+        }
+    }
+    Some(Analysis {
+        prefix,
+        anchored_start,
+        work,
+    })
+}
+
+fn compile_program(program: &bytecode::Program, prefilter: prefilter::Plan) -> Option<Plan> {
+    if program.flags.unicode || program.flags.ignore_case || program.flags.multiline {
+        return None;
+    }
+    if program.group_count > MAX_CAPTURE_GROUPS {
         return None;
     }
     let match_index = program.code.len().checked_sub(1)?;
     if !matches!(program.code.get(match_index), Some(bytecode::Instr::Match)) {
         return None;
     }
+    let analysis = analyze(program)?;
+    let entry_bytes = CHOICE_ENTRY_BYTES + ((program.group_count + 1) * 8) as u32;
+    let (code, relocations) = emit_program(program)?;
+    Some(Plan {
+        code,
+        relocations,
+        prefix: analysis.prefix,
+        work_per_attempt: analysis.work,
+        entry_bytes,
+        anchored_start: analysis.anchored_start,
+        group_count: program.group_count,
+        prefilter,
+    })
+}
 
-    let mut prefix = Vec::new();
-    let mut work = 0u64;
-    let mut in_prefix = true;
-    for instruction in &program.code {
-        match instruction {
-            bytecode::Instr::Char(ch) if *ch <= 0xffff => {
-                if in_prefix {
-                    prefix.push(*ch as u16);
-                }
-                work += 1;
-            }
-            bytecode::Instr::Char(_) => return None,
-            bytecode::Instr::Any | bytecode::Instr::Class(_) => {
-                in_prefix = false;
-                work += 1;
-            }
-            bytecode::Instr::Start if prefix.is_empty() => {}
-            bytecode::Instr::Start
-            | bytecode::Instr::End
-            | bytecode::Instr::Match
-            | bytecode::Instr::Split { .. }
-            | bytecode::Instr::Jump(_) => {
-                in_prefix = false;
-            }
-            bytecode::Instr::SaveStart(_)
-            | bytecode::Instr::SaveEnd(_)
-            | bytecode::Instr::Clear { .. }
-            | bytecode::Instr::Assert { .. }
-            | bytecode::Instr::BackRef(_)
-            | bytecode::Instr::WordBoundary(_) => return None,
-        }
-    }
-
+fn emit_program(program: &bytecode::Program) -> Option<(Vec<u8>, Vec<Relocation>)> {
     let mut assembler = Assembler::default();
     let fail = assembler.new_label();
     let exhausted = assembler.new_label();
+    let stack_exhausted = assembler.new_label();
     let matched = assembler.new_label();
 
-    let mut index = 0usize;
-    while index < match_index {
-        match &program.code[index] {
-            instruction @ (bytecode::Instr::Char(_)
-            | bytecode::Instr::Any
-            | bytecode::Instr::Class(_)
-            | bytecode::Instr::Start
-            | bytecode::Instr::End) => {
-                emit_simple(
-                    &mut assembler,
-                    instruction,
-                    fail,
-                    exhausted,
-                    program.flags.dot_all,
-                )?;
-                index += 1;
-            }
-            bytecode::Instr::Split {
-                preferred,
-                alternative,
-            } if *alternative == match_index && *preferred == index + 1 => {
-                // Greedy trailing optional copy. A failed body restores the
-                // position saved before the copy and skips the remaining
-                // optional copies, because their alternative is Match.
-                let skip = assembler.new_label();
-                let after = assembler.new_label();
-                assembler.move_register(7, 2);
-                let mut body = index + 1;
-                while body < match_index {
-                    match &program.code[body] {
-                        instruction @ (bytecode::Instr::Char(_)
-                        | bytecode::Instr::Any
-                        | bytecode::Instr::Class(_)
-                        | bytecode::Instr::Start
-                        | bytecode::Instr::End) => {
-                            emit_simple(
-                                &mut assembler,
-                                instruction,
-                                skip,
-                                exhausted,
-                                program.flags.dot_all,
-                            )?;
-                            body += 1;
-                        }
-                        bytecode::Instr::Split { .. } => break,
-                        _ => return None,
-                    }
-                }
-                assembler.branch(after);
-                assembler.bind(skip);
-                assembler.move_register(2, 7);
-                assembler.branch(matched);
-                assembler.bind(after);
-                index = body;
-            }
-            bytecode::Instr::Split {
-                preferred,
-                alternative,
-            } if *preferred == match_index && *alternative == index + 1 => {
-                // Lazy trailing optional: choose zero iterations. Everything
-                // after the split is unreachable and need not be emitted.
-                assembler.branch(matched);
-                index = match_index;
-            }
-            bytecode::Instr::Split { .. } => {
-                let branches = trailing_alternation(&program.code, index, match_index)?;
-                let next_labels: Vec<usize> =
-                    (1..branches.len()).map(|_| assembler.new_label()).collect();
-                assembler.move_register(7, 2);
-                for (branch_index, body) in branches.iter().enumerate() {
-                    if branch_index > 0 {
-                        assembler.bind(next_labels[branch_index - 1]);
-                        assembler.move_register(2, 7);
-                    }
-                    let fail_target = if branch_index + 1 < branches.len() {
-                        next_labels[branch_index]
-                    } else {
-                        fail
-                    };
-                    for instruction in body {
-                        emit_simple(
-                            &mut assembler,
-                            instruction,
-                            fail_target,
-                            exhausted,
-                            program.flags.dot_all,
-                        )?;
-                    }
-                    assembler.branch(matched);
-                }
-                index = match_index;
-            }
-            _ => return None,
-        }
+    // Prologue: the stack pointer starts at the supplied base, the limit is
+    // base + capacity, assertion registers start clear, and every capture
+    // slot starts unset.
+    assembler.move_register(6, 4);
+    assembler.add_reg(17, 4, 5);
+    assembler.load_immediate32(14, 0);
+    assembler.load_immediate32(15, 0);
+    assembler.movn32(8, 0);
+    for slot in 0..=program.group_count {
+        let offset = (slot * 8) as u32;
+        assembler.store32(8, 7, offset);
+        assembler.store32(8, 7, offset + 4);
     }
+
+    emit_code(
+        &mut assembler,
+        &program.code,
+        program.group_count,
+        program.flags.dot_all,
+        fail,
+        exhausted,
+        stack_exhausted,
+        matched,
+        BacktrackBoundary::StackBase,
+    )?;
 
     assembler.bind(matched);
     assembler.move_register(0, 2);
     assembler.ret();
-    // The IR always ends with Match; the fallthrough is unreachable but kept
-    // explicit for a deterministic fail path.
-    assembler.branch(fail);
 
     assembler.bind(fail);
     assembler.load_negative_return(0);
@@ -443,85 +610,209 @@ fn compile_program(program: &bytecode::Program) -> Option<Plan> {
     assembler.bind(exhausted);
     assembler.load_negative_return(1);
     assembler.ret();
+    assembler.bind(stack_exhausted);
+    assembler.load_negative_return(2);
+    assembler.ret();
 
-    let (code, relocations) = assembler.finish()?;
-    Some(Plan {
-        code,
-        relocations,
-        prefix,
-        work_per_attempt: work,
-    })
+    assembler.finish()
 }
 
-fn trailing_alternation(
+#[derive(Clone, Copy)]
+enum BacktrackBoundary {
+    /// The whole attempt fails when the stack reaches its base.
+    StackBase,
+    /// An assertion fails when the stack reaches its saved boundary.
+    Register(u32),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_code(
+    assembler: &mut Assembler,
     code: &[bytecode::Instr],
-    start: usize,
-    match_index: usize,
-) -> Option<Vec<Vec<&bytecode::Instr>>> {
-    let mut branches = Vec::new();
-    let mut cursor = start;
-    loop {
-        match code.get(cursor)? {
-            bytecode::Instr::Split {
-                preferred,
-                alternative,
-            } if *preferred == cursor + 1 => {
-                if *alternative <= cursor || *alternative > match_index {
-                    return None;
-                }
-                let mut body = Vec::new();
-                let mut index = cursor + 1;
-                loop {
-                    if index >= match_index {
-                        return None;
-                    }
-                    match &code[index] {
-                        instruction @ (bytecode::Instr::Char(_)
-                        | bytecode::Instr::Any
-                        | bytecode::Instr::Class(_)
-                        | bytecode::Instr::Start
-                        | bytecode::Instr::End) => {
-                            body.push(instruction);
-                            index += 1;
-                        }
-                        bytecode::Instr::Jump(target) if *target == match_index => break,
-                        _ => return None,
-                    }
-                }
-                branches.push(body);
-                cursor = *alternative;
-                if cursor == match_index {
-                    break;
-                }
-            }
+    group_count: usize,
+    dot_all: bool,
+    fail_target: usize,
+    exhausted: usize,
+    stack_exhausted: usize,
+    match_target: usize,
+    boundary: BacktrackBoundary,
+) -> Option<()> {
+    let entry_bytes = CHOICE_ENTRY_BYTES + ((group_count + 1) * 8) as u32;
+    let labels: Vec<usize> = (0..code.len()).map(|_| assembler.new_label()).collect();
+    let backtrack = assembler.new_label();
+    for index in 0..code.len() {
+        assembler.bind(labels[index]);
+        match &code[index] {
             instruction @ (bytecode::Instr::Char(_)
             | bytecode::Instr::Any
             | bytecode::Instr::Class(_)
             | bytecode::Instr::Start
             | bytecode::Instr::End) => {
-                let mut body = Vec::new();
-                let mut index = cursor;
-                while index < match_index {
-                    match &code[index] {
-                        instruction @ (bytecode::Instr::Char(_)
-                        | bytecode::Instr::Any
-                        | bytecode::Instr::Class(_)
-                        | bytecode::Instr::Start
-                        | bytecode::Instr::End) => {
-                            body.push(instruction);
-                            index += 1;
-                        }
-                        _ => return None,
-                    }
-                }
-                let _ = instruction;
-                branches.push(body);
-                break;
+                emit_simple(assembler, instruction, backtrack, exhausted, dot_all)?;
             }
+            bytecode::Instr::Split {
+                preferred,
+                alternative,
+            } => {
+                if *preferred >= code.len() || *alternative >= code.len() {
+                    return None;
+                }
+                // Charge one unit for the choice, then save the alternative
+                // continuation and position before running the preferred
+                // branch.
+                assembler.charge(exhausted);
+                emit_choice_push(
+                    assembler,
+                    labels[*alternative],
+                    stack_exhausted,
+                    group_count,
+                );
+                assembler.branch(labels[*preferred]);
+            }
+            bytecode::Instr::Jump(target) => {
+                if *target >= code.len() {
+                    return None;
+                }
+                assembler.branch(labels[*target]);
+            }
+            bytecode::Instr::SaveStart(slot) => {
+                if *slot > group_count {
+                    return None;
+                }
+                assembler.charge(exhausted);
+                assembler.store32(2, 7, (*slot * 8) as u32);
+            }
+            bytecode::Instr::SaveEnd(slot) => {
+                if *slot > group_count {
+                    return None;
+                }
+                assembler.charge(exhausted);
+                assembler.store32(2, 7, (*slot * 8) as u32 + 4);
+            }
+            bytecode::Instr::Clear { first, last } => {
+                if *first > *last || *last > group_count {
+                    return None;
+                }
+                assembler.charge(exhausted);
+                assembler.movn32(8, 0);
+                for slot in *first..=*last {
+                    let offset = (slot * 8) as u32;
+                    assembler.store32(8, 7, offset);
+                    assembler.store32(8, 7, offset + 4);
+                }
+            }
+            bytecode::Instr::Assert {
+                program,
+                positive,
+                direction,
+            } => {
+                if !matches!(direction, super::Direction::Forward)
+                    || has_captures(&program.code)
+                    || index + 1 >= code.len()
+                {
+                    return None;
+                }
+                // Save the enclosing assertion state, then run the body with
+                // a local backtrack boundary so its choices cannot escape.
+                assembler.charge(exhausted);
+                assembler.add_imm64(8, 6, entry_bytes);
+                assembler.compare64(8, 17);
+                assembler.branch_cond(stack_exhausted, Condition::Hi);
+                assembler.store64(14, 6, 0);
+                assembler.store64(15, 6, 8);
+                assembler.move_register(6, 8);
+                assembler.move_register(14, 6);
+                assembler.move_register(15, 2);
+
+                let body_match = assembler.new_label();
+                let body_fail = assembler.new_label();
+                emit_code(
+                    assembler,
+                    &program.code,
+                    group_count,
+                    dot_all,
+                    body_fail,
+                    exhausted,
+                    stack_exhausted,
+                    body_match,
+                    BacktrackBoundary::Register(14),
+                )?;
+
+                assembler.bind(body_match);
+                emit_assert_exit(assembler, entry_bytes);
+                if *positive {
+                    assembler.branch(labels[index + 1]);
+                } else {
+                    assembler.branch(fail_target);
+                }
+
+                assembler.bind(body_fail);
+                emit_assert_exit(assembler, entry_bytes);
+                if *positive {
+                    assembler.branch(fail_target);
+                } else {
+                    assembler.branch(labels[index + 1]);
+                }
+            }
+            bytecode::Instr::Match => assembler.branch(match_target),
             _ => return None,
         }
     }
-    (branches.len() >= 2).then_some(branches)
+
+    // Local backtracking routine. It stops at the boundary and delegates to
+    // the caller, which decides whether that is a whole-attempt failure or an
+    // assertion failure.
+    assembler.bind(backtrack);
+    match boundary {
+        BacktrackBoundary::StackBase => assembler.compare64(6, 4),
+        BacktrackBoundary::Register(register) => assembler.compare64(6, register),
+    }
+    assembler.branch_cond(fail_target, Condition::Eq);
+    assembler.sub_imm64(6, 6, entry_bytes);
+    assembler.load64(2, 6, 8);
+    for slot in 0..=group_count {
+        let offset = CHOICE_ENTRY_BYTES + (slot * 8) as u32;
+        assembler.load32(10, 6, offset);
+        assembler.store32(10, 7, (slot * 8) as u32);
+        assembler.load32(10, 6, offset + 4);
+        assembler.store32(10, 7, (slot * 8) as u32 + 4);
+    }
+    assembler.load64(9, 6, 0);
+    assembler.branch_register(9);
+    Some(())
+}
+
+fn emit_assert_exit(assembler: &mut Assembler, entry_bytes: u32) {
+    // x14 is the assertion boundary and x15 the saved input position. The
+    // assertion frame occupies one full choice entry immediately below the
+    // boundary, so the depth budget counts assertions and choices alike.
+    assembler.sub_imm64(6, 14, entry_bytes);
+    assembler.move_register(2, 15);
+    assembler.load64(15, 6, 8);
+    assembler.load64(14, 6, 0);
+}
+
+fn emit_choice_push(
+    assembler: &mut Assembler,
+    continuation: usize,
+    stack_exhausted: usize,
+    group_count: usize,
+) {
+    let entry_bytes = CHOICE_ENTRY_BYTES + ((group_count + 1) * 8) as u32;
+    assembler.add_imm64(8, 6, entry_bytes);
+    assembler.compare64(8, 17);
+    assembler.branch_cond(stack_exhausted, Condition::Hi);
+    assembler.adr(9, continuation);
+    assembler.store64(9, 6, 0);
+    assembler.store64(2, 6, 8);
+    for slot in 0..=group_count {
+        let offset = (slot * 8) as u32;
+        assembler.load32(10, 7, offset);
+        assembler.store32(10, 6, CHOICE_ENTRY_BYTES + offset);
+        assembler.load32(10, 7, offset + 4);
+        assembler.store32(10, 6, CHOICE_ENTRY_BYTES + offset + 4);
+    }
+    assembler.move_register(6, 8);
 }
 
 fn emit_simple(
@@ -536,8 +827,8 @@ fn emit_simple(
             assembler.charge(exhausted);
             assembler.bounds_check(fail);
             assembler.load_code_unit();
-            assembler.load_immediate32(6, *ch as u16);
-            assembler.compare32(5, 6);
+            assembler.load_immediate32(10, *ch as u16);
+            assembler.compare32(9, 10);
             assembler.branch_cond(fail, Condition::Ne);
             assembler.advance();
         }
@@ -547,8 +838,8 @@ fn emit_simple(
             assembler.load_code_unit();
             if !dot_all {
                 for newline in [0x000a, 0x000d, 0x2028, 0x2029] {
-                    assembler.load_immediate32(6, newline);
-                    assembler.compare32(5, 6);
+                    assembler.load_immediate32(10, newline);
+                    assembler.compare32(9, 10);
                     assembler.branch_cond(fail, Condition::Eq);
                 }
             }
@@ -572,11 +863,11 @@ fn emit_simple(
                     return None;
                 }
                 let next = assembler.new_label();
-                assembler.load_immediate32(6, lo as u16);
-                assembler.compare32(5, 6);
+                assembler.load_immediate32(10, lo as u16);
+                assembler.compare32(9, 10);
                 assembler.branch_cond(next, Condition::Lo);
-                assembler.load_immediate32(6, hi as u16);
-                assembler.compare32(5, 6);
+                assembler.load_immediate32(10, hi as u16);
+                assembler.compare32(9, 10);
                 assembler.branch_cond(next, Condition::Hi);
                 if class.negated {
                     assembler.branch(fail);
@@ -625,6 +916,10 @@ enum PendingRelocation {
         label: usize,
         condition: Condition,
     },
+    Adr {
+        at: usize,
+        label: usize,
+    },
 }
 
 #[derive(Default)]
@@ -669,8 +964,8 @@ impl Assembler {
     }
 
     fn load_code_unit(&mut self) {
-        self.emit(encode_add_reg64(4, 2, 2));
-        self.emit(encode_ldrh_reg(5, 0, 4));
+        self.emit(encode_add_reg64(8, 2, 2));
+        self.emit(encode_ldrh_reg(9, 0, 8));
     }
 
     fn advance(&mut self) {
@@ -687,6 +982,38 @@ impl Assembler {
 
     fn compare64(&mut self, left: u32, right: u32) {
         self.emit(encode_subs_reg64(31, left, right));
+    }
+
+    fn add_reg(&mut self, destination: u32, left: u32, right: u32) {
+        self.emit(encode_add_reg64(destination, left, right));
+    }
+
+    fn add_imm64(&mut self, destination: u32, source: u32, immediate: u32) {
+        self.emit(encode_add_imm64(destination, source, immediate));
+    }
+
+    fn sub_imm64(&mut self, destination: u32, source: u32, immediate: u32) {
+        self.emit(encode_sub_imm64(destination, source, immediate));
+    }
+
+    fn store64(&mut self, source: u32, base: u32, offset: u32) {
+        self.emit(encode_str64(source, base, offset));
+    }
+
+    fn load64(&mut self, destination: u32, base: u32, offset: u32) {
+        self.emit(encode_ldr64(destination, base, offset));
+    }
+
+    fn store32(&mut self, source: u32, base: u32, offset: u32) {
+        self.emit(encode_str32(source, base, offset));
+    }
+
+    fn load32(&mut self, destination: u32, base: u32, offset: u32) {
+        self.emit(encode_ldr32(destination, base, offset));
+    }
+
+    fn movn32(&mut self, register: u32, value: u16) {
+        self.emit(encode_movn32(register, value));
     }
 
     fn branch(&mut self, label: usize) {
@@ -716,6 +1043,16 @@ impl Assembler {
         });
     }
 
+    fn branch_register(&mut self, register: u32) {
+        self.emit(encode_br(register));
+    }
+
+    fn adr(&mut self, register: u32, label: usize) {
+        let at = self.words.len();
+        self.emit(encode_adr(register));
+        self.relocations.push(PendingRelocation::Adr { at, label });
+    }
+
     fn move_register(&mut self, destination: u32, source: u32) {
         self.emit(encode_mov_reg64(destination, source));
     }
@@ -741,6 +1078,7 @@ impl Assembler {
                     label,
                     condition,
                 } => (at, label, RelocationKind::CondBranch19(condition as u8)),
+                PendingRelocation::Adr { at, label } => (at, label, RelocationKind::Adr),
             };
             let target = self.labels.get(label).copied().flatten()?;
             let displacement = target as isize - at as isize;
@@ -759,6 +1097,16 @@ impl Assembler {
                     self.words[at] =
                         (self.words[at] & !(0x7FFFF << 5)) | ((displacement as u32 & 0x7FFFF) << 5);
                 }
+                RelocationKind::Adr => {
+                    let byte_displacement = displacement * 4;
+                    if !(-(1 << 20)..(1 << 20)).contains(&byte_displacement) {
+                        return None;
+                    }
+                    let immediate = byte_displacement as u32;
+                    let immlo = immediate & 3;
+                    let immhi = (immediate >> 2) & 0x7FFFF;
+                    self.words[at] = (self.words[at] & 0x9F00_001F) | (immlo << 29) | (immhi << 5);
+                }
             }
             resolved.push(Relocation {
                 offset: at * 4,
@@ -776,6 +1124,10 @@ impl Assembler {
 
 fn encode_movz32(register: u32, value: u16) -> u32 {
     0x5280_0000 | ((value as u32) << 5) | register
+}
+
+fn encode_movn32(register: u32, value: u16) -> u32 {
+    0x1280_0000 | ((value as u32) << 5) | register
 }
 
 fn encode_movn64(register: u32, value: u16) -> u32 {
@@ -824,6 +1176,30 @@ fn encode_b_cond(condition: Condition, displacement: u32) -> u32 {
 
 fn encode_ldrh_reg(destination: u32, base: u32, index: u32) -> u32 {
     0x7860_0000 | (index << 16) | (3 << 13) | (base << 5) | destination
+}
+
+fn encode_str64(source: u32, base: u32, offset: u32) -> u32 {
+    0xF900_0000 | (((offset / 8) & 0xfff) << 10) | (base << 5) | source
+}
+
+fn encode_ldr64(destination: u32, base: u32, offset: u32) -> u32 {
+    0xF940_0000 | (((offset / 8) & 0xfff) << 10) | (base << 5) | destination
+}
+
+fn encode_str32(source: u32, base: u32, offset: u32) -> u32 {
+    0xB900_0000 | (((offset / 4) & 0xfff) << 10) | (base << 5) | source
+}
+
+fn encode_ldr32(destination: u32, base: u32, offset: u32) -> u32 {
+    0xB940_0000 | (((offset / 4) & 0xfff) << 10) | (base << 5) | destination
+}
+
+fn encode_adr(register: u32) -> u32 {
+    0x1000_0000 | register
+}
+
+fn encode_br(register: u32) -> u32 {
+    0xD61F_0000 | (register << 5)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -888,6 +1264,33 @@ enum Decoded {
         destination: u32,
         base: u32,
         index: u32,
+    },
+    Str64 {
+        source: u32,
+        base: u32,
+        offset: u32,
+    },
+    Ldr64 {
+        destination: u32,
+        base: u32,
+        offset: u32,
+    },
+    Str32 {
+        source: u32,
+        base: u32,
+        offset: u32,
+    },
+    Ldr32 {
+        destination: u32,
+        base: u32,
+        offset: u32,
+    },
+    Adr {
+        register: u32,
+        displacement: i32,
+    },
+    Br {
+        register: u32,
     },
     Ret,
 }
@@ -965,6 +1368,48 @@ fn decode(word: u32) -> Option<Decoded> {
             immediate: (word >> 10) & 0xfff,
         });
     }
+    if word & 0xFFC0_0000 == 0xF900_0000 {
+        return Some(Decoded::Str64 {
+            source: word & 31,
+            base: (word >> 5) & 31,
+            offset: ((word >> 10) & 0xfff) * 8,
+        });
+    }
+    if word & 0xFFC0_0000 == 0xF940_0000 {
+        return Some(Decoded::Ldr64 {
+            destination: word & 31,
+            base: (word >> 5) & 31,
+            offset: ((word >> 10) & 0xfff) * 8,
+        });
+    }
+    if word & 0xFFC0_0000 == 0xB900_0000 {
+        return Some(Decoded::Str32 {
+            source: word & 31,
+            base: (word >> 5) & 31,
+            offset: ((word >> 10) & 0xfff) * 4,
+        });
+    }
+    if word & 0xFFC0_0000 == 0xB940_0000 {
+        return Some(Decoded::Ldr32 {
+            destination: word & 31,
+            base: (word >> 5) & 31,
+            offset: ((word >> 10) & 0xfff) * 4,
+        });
+    }
+    if word & 0x9F00_0000 == 0x1000_0000 {
+        let immlo = (word >> 29) & 3;
+        let immhi = (word >> 5) & 0x7ffff;
+        let displacement = sign_extend(((immhi << 2) | immlo) as i32, 21);
+        return Some(Decoded::Adr {
+            register: word & 31,
+            displacement,
+        });
+    }
+    if word & 0xFFFF_FC1F == 0xD61F_0000 {
+        return Some(Decoded::Br {
+            register: (word >> 5) & 31,
+        });
+    }
     if word & 0x7F00_0000 == 0x3400_0000 || word & 0x7F00_0000 == 0x3500_0000 {
         let nonzero = word & 0x0100_0000 != 0;
         let displacement = sign_extend(((word >> 5) & 0x7ffff) as i32, 19);
@@ -1013,17 +1458,138 @@ fn sign_extend(value: i32, bits: u32) -> i32 {
     (value << (32 - bits)) >> (32 - bits)
 }
 
+/// The simulator's sparse view of the plan's virtual memory.
+struct Memory<'a> {
+    input: &'a [u16],
+    stack: Vec<u8>,
+    stack_capacity: usize,
+    captures: Vec<u8>,
+}
+
+impl<'a> Memory<'a> {
+    fn new(input: &'a [u16], stack_capacity: usize, capture_bytes: usize) -> Self {
+        Self {
+            input,
+            stack: Vec::new(),
+            stack_capacity,
+            captures: vec![0xff; capture_bytes],
+        }
+    }
+
+    fn load(&self, address: u64, bytes: usize) -> Result<u64, SimError> {
+        let end = address.checked_add(bytes as u64).ok_or(SimError::Memory)?;
+        let input_end = SIM_INPUT_BASE.saturating_add((self.input.len() as u64) * 2);
+        if address >= SIM_INPUT_BASE && end <= input_end {
+            if bytes != 2 {
+                return Err(SimError::Memory);
+            }
+            let offset = address - SIM_INPUT_BASE;
+            if !offset.is_multiple_of(2) {
+                return Err(SimError::Memory);
+            }
+            let index = (offset / 2) as usize;
+            return Ok(u64::from(self.input[index]));
+        }
+        let stack_end = SIM_STACK_BASE.saturating_add(self.stack_capacity as u64);
+        if address >= SIM_STACK_BASE && end <= stack_end {
+            let offset = (address - SIM_STACK_BASE) as usize;
+            let slice = self
+                .stack
+                .get(offset..offset + bytes)
+                .ok_or(SimError::Memory)?;
+            return Ok(read_le(slice));
+        }
+        let capture_end = SIM_CAPTURE_BASE.saturating_add(self.captures.len() as u64);
+        if address >= SIM_CAPTURE_BASE && end <= capture_end {
+            let offset = (address - SIM_CAPTURE_BASE) as usize;
+            let slice = self
+                .captures
+                .get(offset..offset + bytes)
+                .ok_or(SimError::Memory)?;
+            return Ok(read_le(slice));
+        }
+        Err(SimError::Memory)
+    }
+
+    fn store(&mut self, address: u64, bytes: usize, value: u64) -> Result<(), SimError> {
+        let end = address.checked_add(bytes as u64).ok_or(SimError::Memory)?;
+        let stack_end = SIM_STACK_BASE.saturating_add(self.stack_capacity as u64);
+        if address >= SIM_STACK_BASE && end <= stack_end {
+            let offset = (address - SIM_STACK_BASE) as usize;
+            let target = offset + bytes;
+            if target > self.stack.len() {
+                self.stack.resize(target, 0);
+            }
+            write_le(&mut self.stack[offset..target], value, bytes);
+            return Ok(());
+        }
+        let capture_end = SIM_CAPTURE_BASE.saturating_add(self.captures.len() as u64);
+        if address >= SIM_CAPTURE_BASE && end <= capture_end {
+            let offset = (address - SIM_CAPTURE_BASE) as usize;
+            write_le(&mut self.captures[offset..offset + bytes], value, bytes);
+            return Ok(());
+        }
+        Err(SimError::Memory)
+    }
+}
+
+fn read_le(bytes: &[u8]) -> u64 {
+    let mut value = 0u64;
+    for (index, byte) in bytes.iter().enumerate() {
+        value |= u64::from(*byte) << (index * 8);
+    }
+    value
+}
+
+fn write_le(bytes: &mut [u8], value: u64, size: usize) {
+    for (index, byte) in bytes.iter_mut().enumerate().take(size) {
+        *byte = (value >> (index * 8)) as u8;
+    }
+}
+
 fn simulate(
     code: &[u8],
     input: &[u16],
     start: usize,
     work_limit: u64,
-) -> Result<(Outcome, u64), SimError> {
-    let mut registers = [0u64; 8];
+    stack_capacity: usize,
+    group_count: usize,
+) -> Result<Attempt, (SimError, u64)> {
+    let mut registers = [0u64; 18];
+    registers[3] = work_limit;
+    match simulate_inner(
+        code,
+        input,
+        start,
+        work_limit,
+        stack_capacity,
+        group_count,
+        &mut registers,
+    ) {
+        Ok(attempt) => Ok(attempt),
+        Err(error) => Err((error, work_limit.saturating_sub(registers[3]))),
+    }
+}
+
+fn simulate_inner(
+    code: &[u8],
+    input: &[u16],
+    start: usize,
+    work_limit: u64,
+    stack_capacity: usize,
+    group_count: usize,
+    registers: &mut [u64; 18],
+) -> Result<Attempt, SimError> {
+    let capture_bytes = (group_count + 1) * 8;
     registers[0] = SIM_INPUT_BASE;
     registers[1] = input.len() as u64;
     registers[2] = start as u64;
     registers[3] = work_limit;
+    registers[4] = SIM_STACK_BASE;
+    registers[5] = stack_capacity as u64;
+    registers[6] = SIM_STACK_BASE;
+    registers[7] = SIM_CAPTURE_BASE;
+    let mut memory = Memory::new(input, stack_capacity, capture_bytes);
     let mut last_compare = (0u64, 0u64);
     let mut pc = 0usize;
     let mut executed = 0usize;
@@ -1032,7 +1598,7 @@ fn simulate(
             return Err(SimError::Pc);
         }
         executed += 1;
-        if executed > 100_000 {
+        if executed > MAX_SIM_INSTRUCTIONS {
             return Err(SimError::InstructionLimit);
         }
         let word = u32::from_le_bytes([code[pc], code[pc + 1], code[pc + 2], code[pc + 3]]);
@@ -1128,22 +1694,99 @@ fn simulate(
                 index,
             } => {
                 let address = registers[base as usize].wrapping_add(registers[index as usize]);
-                let relative = address
-                    .checked_sub(SIM_INPUT_BASE)
-                    .ok_or(SimError::Memory)?;
-                let index = usize::try_from(relative / 2).map_err(|_| SimError::Memory)?;
-                let value = *input.get(index).ok_or(SimError::Memory)?;
-                registers[destination as usize] = u64::from(value);
+                let value = memory.load(address, 2)?;
+                registers[destination as usize] = value;
+            }
+            Decoded::Str64 {
+                source,
+                base,
+                offset,
+            } => {
+                let value = if source == 31 {
+                    0
+                } else {
+                    registers[source as usize]
+                };
+                let address = registers[base as usize].wrapping_add(u64::from(offset));
+                memory.store(address, 8, value)?;
+            }
+            Decoded::Ldr64 {
+                destination,
+                base,
+                offset,
+            } => {
+                let address = registers[base as usize].wrapping_add(u64::from(offset));
+                let value = memory.load(address, 8)?;
+                if destination != 31 {
+                    registers[destination as usize] = value;
+                }
+            }
+            Decoded::Str32 {
+                source,
+                base,
+                offset,
+            } => {
+                let value = if source == 31 {
+                    0
+                } else {
+                    registers[source as usize] & 0xffff_ffff
+                };
+                let address = registers[base as usize].wrapping_add(u64::from(offset));
+                memory.store(address, 4, value)?;
+            }
+            Decoded::Ldr32 {
+                destination,
+                base,
+                offset,
+            } => {
+                let address = registers[base as usize].wrapping_add(u64::from(offset));
+                let value = memory.load(address, 4)?;
+                if destination != 31 {
+                    registers[destination as usize] = value & 0xffff_ffff;
+                }
+            }
+            Decoded::Adr {
+                register,
+                displacement,
+            } => {
+                let address =
+                    SIM_CODE_BASE.wrapping_add((pc as i64 - 4 + displacement as i64) as u64);
+                registers[register as usize] = address;
+            }
+            Decoded::Br { register } => {
+                let address = registers[register as usize];
+                let relative = address.checked_sub(SIM_CODE_BASE).ok_or(SimError::Pc)?;
+                if relative % 4 != 0 {
+                    return Err(SimError::Pc);
+                }
+                pc = relative as usize;
             }
             Decoded::Ret => {
                 let outcome = match registers[0] as i64 {
                     -1 => Outcome::NoMatch,
                     -2 => Outcome::Exhausted,
+                    -3 => Outcome::StackExhausted,
                     end if end >= 0 => Outcome::Match(end as usize),
                     _ => return Err(SimError::Memory),
                 };
                 let used = work_limit.saturating_sub(registers[3]);
-                return Ok((outcome, used));
+                let mut captures = vec![None; group_count + 1];
+                if let Outcome::Match(end) = outcome {
+                    captures[0] = Some((start, end));
+                    for (index, capture) in captures.iter_mut().enumerate().skip(1) {
+                        let offset = (index * 8) as u64;
+                        let start_slot = memory.load(SIM_CAPTURE_BASE + offset, 4)?;
+                        let end_slot = memory.load(SIM_CAPTURE_BASE + offset + 4, 4)?;
+                        if start_slot != u64::from(u32::MAX) && end_slot != u64::from(u32::MAX) {
+                            *capture = Some((start_slot as usize, end_slot as usize));
+                        }
+                    }
+                }
+                return Ok(Attempt {
+                    outcome,
+                    work: used,
+                    captures,
+                });
             }
         }
     }
@@ -1210,31 +1853,42 @@ mod tests {
 
         const CHARS: &[&str] = &["a", "b", "c", "\n"];
         let mut rng = Rng(0x5157_1234_9876);
-        for _ in 0..300 {
+        for _ in 0..400 {
             let mut pattern = String::new();
             if rng.below(4) == 0 {
                 pattern.push('^');
             }
             for _ in 0..1 + rng.below(4) {
                 pattern.push_str(atom(&mut rng));
-                match rng.below(6) {
+                match rng.below(8) {
                     0 => pattern.push_str("{2}"),
-                    1 => pattern.push_str("{0}"),
+                    1 => pattern.push_str("{0,2}"),
+                    2 => pattern.push_str("{1,2}"),
+                    3 => pattern.push('?'),
+                    4 => pattern.push_str("??"),
                     _ => {}
                 }
             }
             if rng.below(4) == 0 {
                 pattern.push('$');
             }
-            if rng.below(4) == 0 {
+            if rng.below(3) == 0 {
                 let branch = |rng: &mut Rng| {
                     let mut text = String::new();
                     for _ in 0..1 + rng.below(2) {
                         text.push_str(atom(rng));
+                        if rng.below(5) == 0 {
+                            text.push_str("{0,2}");
+                        }
                     }
                     text
                 };
-                pattern = format!("{}|{}", branch(&mut rng), branch(&mut rng));
+                let suffix = if rng.below(2) == 0 {
+                    atom(&mut rng)
+                } else {
+                    ""
+                };
+                pattern = format!("(?:{}|{}){}", branch(&mut rng), branch(&mut rng), suffix);
             }
             let Some(plan) = jit_plan(&pattern, "") else {
                 continue;
@@ -1360,10 +2014,11 @@ mod tests {
     #[test]
     fn regex_jit_falls_back_reliably() {
         for (pattern, flags, inputs) in [
-            ("(a)", "", &["a", "aa"][..]),
-            ("(?=a)a", "", &["a", "b"][..]),
+            ("(?<=a)b", "", &["ab", "b"][..]),
+            ("(?=(a))a", "", &["a", "b"][..]),
             ("(a)\\1", "", &["aa", "ab"][..]),
-            ("a?b", "", &["ab", "b"][..]),
+            ("a*b", "", &["ab", "b"][..]),
+            ("\\bword\\b", "", &["word", "sword"][..]),
             ("😀", "u", &["😀", "a"][..]),
             ("a", "i", &["a", "A"][..]),
             ("^a", "m", &["a", "x\na"][..]),
@@ -1401,6 +2056,20 @@ mod tests {
             ("abc|abd", "", &["abc", "abd", "ab", "abe"][..]),
             ("a|bc", "", &["a", "bc", "b", "abc"][..]),
             ("a(?:b|c)", "", &["ab", "ac", "a", "ad"][..]),
+            ("a?b", "", &["b", "ab", "aab", "ac"][..]),
+            ("a{2,4}b", "", &["aab", "aaab", "aaaab", "ab", "aaaaab"][..]),
+            ("a{0,2}b", "", &["b", "ab", "aab", "aaab"][..]),
+            ("(?:ab)?c", "", &["c", "abc", "ab", "ababc"][..]),
+            ("^a?$", "", &["", "a", "aa", "ba"][..]),
+            ("a|b?", "", &["", "a", "b", "c"][..]),
+            ("a(?:b|c)d", "", &["abd", "acd", "ad", "abcd"][..]),
+            ("(?:a|bc){2}", "", &["aa", "abc", "bcbc", "a", "abcb"][..]),
+            ("(?:ab|cd)e", "", &["abe", "cde", "ab", "ce"][..]),
+            (
+                "(?:a|b)(?:c|d)",
+                "",
+                &["ac", "ad", "bc", "bd", "a", "cd"][..],
+            ),
         ] {
             let mut regex = Regex::new(pattern, flags).unwrap();
             regex.set_jit_enabled(true);
@@ -1415,6 +2084,383 @@ mod tests {
                         "{pattern} start {start}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn backtracking_work_and_stack_are_bounded() {
+        let plan = jit_plan("a?b", "").unwrap();
+        assert_eq!(
+            plan.match_at(&units("b"), 0, 100).unwrap(),
+            Outcome::Match(1)
+        );
+        // Choice, failed preferred atom, alternative atom.
+        assert_eq!(plan.match_at(&units("b"), 0, 3).unwrap(), Outcome::Match(1));
+        assert_eq!(
+            plan.match_at(&units("b"), 0, 2).unwrap(),
+            Outcome::Exhausted
+        );
+        assert_eq!(
+            plan.match_at_with(&units("b"), 0, 100, 0).unwrap(),
+            Outcome::StackExhausted
+        );
+        assert_eq!(
+            plan.match_at_with(&units("b"), 0, 100, 1).unwrap(),
+            Outcome::Match(1)
+        );
+
+        // Three `a`s need two live choices: the second optional copy is
+        // pushed before the end-of-input failure unwinds it.
+        let plan = jit_plan("a{2,4}", "").unwrap();
+        assert_eq!(
+            plan.match_at_with(&units("aaa"), 0, 100, 1).unwrap(),
+            Outcome::StackExhausted
+        );
+        assert_eq!(
+            plan.match_at_with(&units("aaa"), 0, 100, 2).unwrap(),
+            Outcome::Match(3)
+        );
+    }
+
+    #[test]
+    fn jit_plans_expose_the_compiled_prefilter() {
+        assert_eq!(
+            jit_plan("abc", "").unwrap().summary().prefilter,
+            PrefilterKind::Literal
+        );
+        assert_eq!(
+            jit_plan("^abc", "").unwrap().summary().prefilter,
+            PrefilterKind::Start
+        );
+        assert_eq!(
+            jit_plan("a|b", "").unwrap().summary().prefilter,
+            PrefilterKind::First
+        );
+        assert_eq!(
+            jit_plan("[^a]", "").unwrap().summary().prefilter,
+            PrefilterKind::None
+        );
+    }
+
+    #[test]
+    fn anchored_plans_do_not_scan() {
+        let plan = jit_plan("^abc", "").unwrap();
+        assert!(plan.summary().anchored_start);
+        let result = plan.search(&units("xabc"), 1, 100, 64, false).unwrap();
+        assert_eq!(result.outcome, SearchOutcome::NoMatch);
+        assert_eq!(result.work, 0);
+
+        let result = plan.search(&units("abc"), 0, 100, 64, false).unwrap();
+        assert_eq!(result.outcome, SearchOutcome::Match { start: 0, end: 3 });
+        assert_eq!(result.work, 4);
+
+        // Alternation is not anchored unless every branch starts with `^`.
+        let plan = jit_plan("^a|b", "").unwrap();
+        assert!(!plan.summary().anchored_start);
+    }
+
+    #[test]
+    fn regex_jit_reports_stack_limit() {
+        let mut regex = Regex::new("a?b", "").unwrap();
+        regex.set_jit_enabled(true);
+        regex.set_limits(Limits {
+            max_steps: 100,
+            max_stack_depth: 0,
+        });
+        assert_eq!(regex.exec_str("b", 0), Err(MatchError::StackLimit));
+        assert_eq!(regex.jit_stats().stack_exhausted, 1);
+
+        regex.set_limits(Limits {
+            max_steps: 100,
+            max_stack_depth: 1,
+        });
+        regex.reset_jit_stats();
+        assert_eq!(span(&regex.exec_str("b", 0).unwrap()), Some((0, 1)));
+        assert_eq!(regex.jit_stats().stack_exhausted, 0);
+
+        // An assertion frame and two body choices need three entries.
+        let mut lookahead = Regex::new("(?=a{0,2}b)aab", "").unwrap();
+        lookahead.set_jit_enabled(true);
+        assert!(lookahead.jit_ready());
+        lookahead.set_limits(Limits {
+            max_steps: 1_000,
+            max_stack_depth: 2,
+        });
+        assert_eq!(lookahead.exec_str("aab", 0), Err(MatchError::StackLimit));
+        lookahead.set_limits(Limits {
+            max_steps: 1_000,
+            max_stack_depth: 3,
+        });
+        assert_eq!(span(&lookahead.exec_str("aab", 0).unwrap()), Some((0, 3)));
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "requires clang with ARM64 Mach-O support and llvm-otool"
+    )]
+    fn apple_assembler_accepts_generated_words() {
+        let patterns = [
+            "abc",
+            "a?b",
+            "a{2,4}",
+            "a{2,4}?",
+            "(?:a|bc){2}",
+            "a(?:b|c)d",
+            "^a?$",
+            "[a-c]{2}x",
+            "a{0,2}b",
+            "(a)(b)",
+            "(a){2,3}",
+            "(a|(b))c",
+            "(?<x>a)(?<y>b)?",
+            "(?=a|b)c",
+            "(?!(?:a|b))c",
+            "(?=a{0,2}b)a{2}b",
+        ];
+        let mut source = String::from(".text\n.global _yarr_jit_words\n_yarr_jit_words:\n");
+        let mut expected = Vec::new();
+        for pattern in patterns {
+            let plan = jit_plan(pattern, "").unwrap_or_else(|| panic!("{pattern}"));
+            for chunk in plan.code().chunks(4) {
+                let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                source.push_str(&format!(".long 0x{word:08x}\n"));
+                expected.push(word);
+            }
+        }
+        let directory = std::env::var_os("TMPDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("jsc-rs-yarr-jit-as");
+        let _ = std::fs::create_dir_all(&directory);
+        let source_path = directory.join("words.s");
+        let object_path = directory.join("words.o");
+        std::fs::write(&source_path, source).unwrap();
+        let status = std::process::Command::new("clang")
+            .args(["-target", "arm64-apple-darwin", "-c", "-o"])
+            .arg(&object_path)
+            .arg(&source_path)
+            .status()
+            .unwrap();
+        assert!(status.success(), "Apple assembler rejected generated words");
+        let output = std::process::Command::new(if cfg!(target_os = "macos") {
+            "otool"
+        } else {
+            "llvm-otool"
+        })
+        .args(["-s", "__TEXT", "__text"])
+        .arg(&object_path)
+        .output()
+        .unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut actual = Vec::new();
+        for line in stdout.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with("Contents") || line.ends_with(':') {
+                continue;
+            }
+            let mut fields = line.split_whitespace();
+            let _address = fields.next();
+            for field in fields {
+                if field.len() == 8
+                    && let Ok(word) = u32::from_str_radix(field, 16)
+                {
+                    actual.push(word);
+                }
+            }
+        }
+        assert_eq!(actual, expected);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn assertion_choices_stay_inside_the_assertion() {
+        for (pattern, inputs) in [
+            ("(?=a|ab)ab", &["ab", "a", "b", ""][..]),
+            ("(?!a|ab)b", &["b", "ab", "bb", ""][..]),
+            ("(?=a{0,2}b)a{2}b", &["aab", "ab", "aaab", "b"][..]),
+            ("(?!a{0,2}b)a{2}c", &["aac", "aab", "ac", "c"][..]),
+            ("(?=(?=a|b)a)a", &["a", "b", "ab", ""][..]),
+            ("^(?=a|ab)ab$", &["ab", "a", "xab"][..]),
+        ] {
+            let plan = jit_plan(pattern, "").unwrap_or_else(|| panic!("eligible {pattern}"));
+            let reference = Regex::new(pattern, "").unwrap();
+            for input in inputs {
+                let input = units(input);
+                for start in 0..=input.len() {
+                    let expected = reference.exec_from(&input, start).unwrap();
+                    let actual = plan.search(&input, start, 100_000, 64, false).unwrap();
+                    match (expected, &actual.outcome) {
+                        (Some(matched), SearchOutcome::Match { start, end }) => {
+                            assert_eq!((*start, *end), (matched.start, matched.end), "{pattern:?}");
+                            assert_eq!(actual.captures, matched.captures, "{pattern:?}");
+                        }
+                        (None, SearchOutcome::NoMatch) => {}
+                        (expected, actual) => {
+                            panic!(
+                                "{pattern:?} start {start}: expected {expected:?}, got {actual:?}"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn randomized_capture_equivalence() {
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self) -> u64 {
+                self.0 = self
+                    .0
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                self.0 >> 33
+            }
+            fn below(&mut self, limit: usize) -> usize {
+                (self.next() as usize) % limit
+            }
+        }
+
+        const ATOMS: &[&str] = &["a", "b", "[ab]", "."];
+        const CHARS: &[&str] = &["a", "b", "c"];
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        for _ in 0..160 {
+            let mut pattern = String::new();
+            let groups = 1 + rng.below(3);
+            for _ in 0..groups {
+                let atom = ATOMS[rng.below(ATOMS.len())];
+                match rng.below(4) {
+                    0 => pattern.push_str(&format!("({atom})?")),
+                    1 => pattern.push_str(&format!("({atom}|{})", ATOMS[rng.below(ATOMS.len())])),
+                    2 => pattern.push_str(&format!("({atom}){{1,2}}")),
+                    _ => pattern.push_str(&format!("({atom})")),
+                }
+            }
+            pattern.push_str(ATOMS[rng.below(ATOMS.len())]);
+            let Some(plan) = jit_plan(&pattern, "") else {
+                continue;
+            };
+            let reference = Regex::new(&pattern, "").unwrap();
+            let mut input = String::new();
+            for _ in 0..rng.below(5) {
+                input.push_str(CHARS[rng.below(CHARS.len())]);
+            }
+            let input = units(&input);
+            for start in 0..=input.len() {
+                let expected = reference.exec_from(&input, start).unwrap();
+                let actual = plan.search(&input, start, 100_000, 64, false).unwrap();
+                match (&expected, &actual.outcome) {
+                    (Some(expected), SearchOutcome::Match { start, end }) => {
+                        assert_eq!(
+                            (*start, *end),
+                            (expected.start, expected.end),
+                            "{pattern:?}"
+                        );
+                        assert_eq!(
+                            actual.captures, expected.captures,
+                            "{pattern:?} start {start}"
+                        );
+                    }
+                    (None, SearchOutcome::NoMatch) => {}
+                    (expected, actual) => {
+                        panic!("{pattern:?} start {start}: expected {expected:?}, got {actual:?}")
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn group_budget_is_explicit() {
+        let supported = "(a)".repeat(16);
+        let plan = jit_plan(&supported, "").unwrap();
+        assert_eq!(plan.summary().group_count, 16);
+        assert_eq!(plan.summary().choice_entry_bytes, 16 + 17 * 8);
+        let input = units(&"a".repeat(16));
+        let result = plan.search(&input, 0, 100_000, 64, false).unwrap();
+        assert_eq!(result.outcome, SearchOutcome::Match { start: 0, end: 16 });
+        assert_eq!(result.captures.len(), 17);
+
+        let refused = "(a)".repeat(17);
+        assert!(jit_plan(&refused, "").is_none());
+    }
+
+    #[test]
+    fn jit_and_bytecode_agree_on_shared_corpus() {
+        let cases: &[(&str, &[&str])] = &[
+            ("(a)b", &["ab", "a", "xab", ""]),
+            ("(a|b)c", &["ac", "bc", "c", "xbc"]),
+            ("(a)?b", &["b", "ab", "aab", "a"]),
+            ("a{2,4}b", &["aab", "aaaab", "ab", "aaaaab"]),
+            ("(?=a|b)c", &["c", "ac", "bc", "a"]),
+            ("(?!(?:a|b))c", &["c", "ac", "bc", "cc"]),
+            ("(a){2,3}", &["aa", "aaa", "a", "aaaa"]),
+        ];
+        for (pattern, inputs) in cases {
+            let mut jit = Regex::new(pattern, "").unwrap();
+            jit.set_bytecode_enabled(true);
+            jit.set_jit_enabled(true);
+            assert!(jit.jit_ready(), "{pattern}");
+
+            let mut bytecode = Regex::new(pattern, "").unwrap();
+            bytecode.set_bytecode_enabled(true);
+            assert!(bytecode.bytecode_ready(), "{pattern}");
+
+            for input in *inputs {
+                let input = units(input);
+                for start in 0..=input.len() {
+                    assert_eq!(
+                        jit.exec_from(&input, start),
+                        bytecode.exec_from(&input, start),
+                        "{pattern} start {start}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sticky_captures_match_the_reference_engine() {
+        for (pattern, input) in [
+            ("(a)?b", "ab"),
+            ("(a|b)c", "xbc"),
+            ("(a)(b)", "xab"),
+            ("(a){2,3}", "aaa"),
+            ("(a|(b))c", "bc"),
+        ] {
+            let mut jit = Regex::new(pattern, "y").unwrap();
+            jit.set_jit_enabled(true);
+            assert!(jit.jit_ready(), "{pattern}");
+            let reference = Regex::new(pattern, "y").unwrap();
+            let input = units(input);
+            for start in 0..=input.len() {
+                assert_eq!(
+                    jit.exec_from(&input, start),
+                    reference.exec_from(&input, start),
+                    "{pattern} start {start}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn capture_exec_uses_last_index_selection() {
+        for flags in ["g", "y"] {
+            let mut jit = Regex::new("(a)b", flags).unwrap();
+            jit.set_jit_enabled(true);
+            assert!(jit.jit_ready());
+            let reference = Regex::new("(a)b", flags).unwrap();
+            let input = units("xabxab");
+            for last_index in 0..=input.len() + 1 {
+                assert_eq!(
+                    jit.exec(&input, last_index),
+                    reference.exec(&input, last_index),
+                    "{flags} lastIndex {last_index}"
+                );
             }
         }
     }
@@ -1435,6 +2481,14 @@ mod tests {
             encode_b(7),
             encode_b_cond(Condition::Ne, (-3i32) as u32),
             encode_ldrh_reg(5, 0, 4),
+            encode_str64(9, 6, 0),
+            encode_ldr64(2, 6, 8),
+            encode_adr(9),
+            encode_br(9),
+            encode_sub_imm64(6, 6, 16),
+            encode_movn32(8, 0),
+            encode_str32(2, 7, 8),
+            encode_ldr32(10, 7, 8),
             0xD65F_03C0,
         ] {
             assert!(decode(word).is_some(), "{word:#010x}");
@@ -1455,6 +2509,27 @@ mod tests {
                 index: 4
             })
         );
+        assert_eq!(
+            decode(encode_str64(9, 6, 16)),
+            Some(Decoded::Str64 {
+                source: 9,
+                base: 6,
+                offset: 16
+            })
+        );
+        assert_eq!(
+            decode(encode_ldr64(2, 6, 8)),
+            Some(Decoded::Ldr64 {
+                destination: 2,
+                base: 6,
+                offset: 8
+            })
+        );
+        assert_eq!(decode(encode_br(9)), Some(Decoded::Br { register: 9 }));
+        assert!(matches!(
+            decode(encode_adr(9)),
+            Some(Decoded::Adr { register: 9, .. })
+        ));
     }
 
     #[test]
@@ -1527,7 +2602,26 @@ mod tests {
 
     #[test]
     fn unsafe_constructs_fall_back() {
+        for pattern in ["(?<=a)b", "(?=(a))a", "(a)\\1", "a*", "a*b", "\\bword\\b"] {
+            assert!(jit_plan(pattern, "").is_none(), "{pattern}");
+        }
         for pattern in [
+            "(a)",
+            "(a)(b)",
+            "(a(b))",
+            "(a|b)c",
+            "(a)?b",
+            "(a){2,3}",
+            "(a{2,4})b",
+            "(a|(b))c",
+            "(?=a)a",
+            "(?!a)b",
+            "(?=ab)abc",
+            "(?=a|b)c",
+            "(?=a?)b",
+            "^(?=a)a",
+            "(?=(?=a)a)a",
+            "(?!(?:a|b))c",
             "a?b",
             "a{2,4}b",
             "a{0,2}b",
@@ -1535,13 +2629,10 @@ mod tests {
             "^a?$",
             "a|",
             "a|b?",
-            "(a)",
-            "(?=a)a",
-            "(a)\\1",
-            "a*",
-            "\\bword\\b",
+            "a(?:b|c)d",
+            "(?:a|bc){2}",
         ] {
-            assert!(jit_plan(pattern, "").is_none(), "{pattern}");
+            assert!(jit_plan(pattern, "").is_some(), "{pattern}");
         }
         assert!(jit_plan("a", "i").is_none());
         assert!(jit_plan("a", "u").is_none());
@@ -1570,13 +2661,14 @@ mod tests {
         );
 
         let plan = jit_plan("a{2,4}", "").unwrap();
-        assert_eq!(plan.work_per_attempt(), 4);
+        // Two mandatory atoms and two optional choice points.
+        assert_eq!(plan.work_per_attempt(), 6);
         assert_eq!(
-            plan.match_at(&units("aaa"), 0, 4).unwrap(),
+            plan.match_at(&units("aaa"), 0, 6).unwrap(),
             Outcome::Match(3)
         );
         assert_eq!(
-            plan.match_at(&units("aaa"), 0, 2).unwrap(),
+            plan.match_at(&units("aaa"), 0, 5).unwrap(),
             Outcome::Exhausted
         );
     }
@@ -1584,35 +2676,52 @@ mod tests {
     #[test]
     fn search_uses_prefixes_and_shared_work() {
         let abc_plan = jit_plan("abc", "").unwrap();
-        let result = abc_plan.search(&units("aaaaabc"), 0, 100, false).unwrap();
+        let result = abc_plan
+            .search(&units("aaaaabc"), 0, 100, 64, false)
+            .unwrap();
         assert_eq!(result.outcome, SearchOutcome::Match { start: 4, end: 7 });
-        // Five examined starts, four failed two-atom attempts and one
-        // three-atom success.
-        assert_eq!(result.work, 16);
-
-        let result = abc_plan.search(&units("xxxxabc"), 0, 100, false).unwrap();
-        assert_eq!(result.outcome, SearchOutcome::Match { start: 4, end: 7 });
-        // Four prefix-skipped starts, one examined start, three atoms.
+        // The literal prefilter rejects four starts without running the
+        // matcher, then charges one candidate and three atoms.
         assert_eq!(result.work, 8);
+        assert_eq!(result.prefilter_work, 4);
+        assert_eq!(result.prefilter_candidates, 1);
+
+        let result = abc_plan
+            .search(&units("xxxxabc"), 0, 100, 64, false)
+            .unwrap();
+        assert_eq!(result.outcome, SearchOutcome::Match { start: 4, end: 7 });
+        // Four first-unit misses, one candidate and three atoms.
+        assert_eq!(result.work, 8);
+        assert_eq!(result.prefilter_work, 4);
+        assert_eq!(result.prefilter_candidates, 1);
         assert_eq!(
             abc_plan
-                .search(&units("aaaaabc"), 5, 100, false)
+                .search(&units("aaaaabc"), 5, 100, 64, false)
                 .unwrap()
                 .outcome,
             SearchOutcome::NoMatch
         );
         assert_eq!(
-            abc_plan.search(&units("abc"), 0, 0, false).unwrap().outcome,
+            abc_plan
+                .search(&units("abc"), 0, 0, 64, false)
+                .unwrap()
+                .outcome,
             SearchOutcome::Exhausted
         );
 
         let non_x = jit_plan("[^x]", "").unwrap();
         assert_eq!(
-            non_x.search(&units("xxxxa"), 0, 3, false).unwrap().outcome,
+            non_x
+                .search(&units("xxxxa"), 0, 3, 64, false)
+                .unwrap()
+                .outcome,
             SearchOutcome::Exhausted
         );
         assert_eq!(
-            non_x.search(&units("xxxxa"), 0, 10, false).unwrap().outcome,
+            non_x
+                .search(&units("xxxxa"), 0, 10, 64, false)
+                .unwrap()
+                .outcome,
             SearchOutcome::Match { start: 4, end: 5 }
         );
 
@@ -1628,7 +2737,7 @@ mod tests {
                 let expected = expected.unwrap_or(SearchOutcome::NoMatch);
                 assert_eq!(
                     abc_plan
-                        .search(&input, start, 10_000, false)
+                        .search(&input, start, 10_000, 64, false)
                         .unwrap()
                         .outcome,
                     expected

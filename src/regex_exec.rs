@@ -381,6 +381,144 @@ impl RegExp {
         self.regex.limits()
     }
 
+    /// Enable or disable the opt-in iterative bytecode matcher.
+    ///
+    /// This is a strategy switch only: results and `lastIndex` behavior are
+    /// unchanged. Ineligible patterns keep using the reference matcher.
+    pub fn set_bytecode_enabled(&mut self, enabled: bool) {
+        self.regex.set_bytecode_enabled(enabled);
+    }
+
+    /// Return whether the iterative bytecode matcher is active.
+    #[must_use]
+    pub fn bytecode_ready(&self) -> bool {
+        self.regex.bytecode_ready()
+    }
+
+    /// Enable or disable the opt-in ARM64 plan.
+    ///
+    /// The plan runs in a pure-Rust ARM64 simulator. No native code is
+    /// generated, published or executed. The setting is off by default and
+    /// only changes the execution strategy; ineligible patterns fall back to
+    /// the reference matcher.
+    pub fn set_jit_enabled(&mut self, enabled: bool) {
+        self.regex.set_jit_enabled(enabled);
+    }
+
+    /// Return whether an ARM64 plan was selected for this pattern.
+    #[must_use]
+    pub fn jit_ready(&self) -> bool {
+        self.regex.jit_ready()
+    }
+
+    /// Return whether the ARM64 plan was requested, even if it was refused.
+    #[must_use]
+    pub fn jit_requested(&self) -> bool {
+        self.regex.jit_requested()
+    }
+
+    /// Return the ARM64 plan's execution counters.
+    #[must_use]
+    pub fn jit_stats(&self) -> yarr::JitStats {
+        self.regex.jit_stats()
+    }
+
+    /// Reset the ARM64 plan's execution counters.
+    pub fn reset_jit_stats(&self) {
+        self.regex.reset_jit_stats();
+    }
+
+    /// Return metadata for the selected ARM64 plan.
+    #[must_use]
+    pub fn jit_plan_summary(&self) -> Option<yarr::JitPlanSummary> {
+        self.regex.jit_plan_summary()
+    }
+
+    /// Enable or disable the checked ARM64 code generator.
+    ///
+    /// This is a separate opt-in backend from [`Self::set_jit_enabled`]. It
+    /// emits relocatable instruction bytes and executes them only through the
+    /// independent bounded decoder; no executable memory is created. Patterns
+    /// outside the checked subset fall back before execution.
+    pub fn set_codegen_enabled(&mut self, enabled: bool) {
+        self.regex.set_codegen_enabled(enabled);
+    }
+
+    /// Return whether a UTF-16 generated function was selected.
+    #[must_use]
+    pub fn codegen_ready(&self) -> bool {
+        self.regex.codegen_ready()
+    }
+
+    /// Return whether a Latin-1 generated function was selected.
+    #[must_use]
+    pub fn codegen_latin1_ready(&self) -> bool {
+        self.regex.codegen_latin1_ready()
+    }
+
+    /// Return whether code generation was requested, even if refused.
+    #[must_use]
+    pub fn codegen_requested(&self) -> bool {
+        self.regex.codegen_requested()
+    }
+
+    /// Return metadata for the selected UTF-16 generated function.
+    #[must_use]
+    pub fn codegen_summary(&self) -> Option<yarr::CodegenSummary> {
+        self.regex.codegen_summary()
+    }
+
+    /// Return metadata for the selected Latin-1 generated function.
+    #[must_use]
+    pub fn codegen_latin1_summary(&self) -> Option<yarr::CodegenSummary> {
+        self.regex.codegen_latin1_summary()
+    }
+
+    /// Return the generated-code counters.
+    #[must_use]
+    pub fn codegen_stats(&self) -> yarr::CodegenStats {
+        self.regex.codegen_stats()
+    }
+
+    /// Reset the generated-code counters.
+    pub fn reset_codegen_stats(&self) {
+        self.regex.reset_codegen_stats();
+    }
+
+    /// Return the compiled start-position prefilter kind.
+    #[must_use]
+    pub fn prefilter_kind(&self) -> yarr::PrefilterKind {
+        self.regex.prefilter_kind()
+    }
+
+    /// Return the start-position prefilter counters.
+    #[must_use]
+    pub fn prefilter_stats(&self) -> yarr::PrefilterStats {
+        self.regex.prefilter_stats()
+    }
+
+    /// Reset the start-position prefilter counters.
+    pub fn reset_prefilter_stats(&self) {
+        self.regex.reset_prefilter_stats();
+    }
+
+    /// Return the matcher that ran for the most recent `exec` or `test`.
+    #[must_use]
+    pub fn last_execution(&self) -> yarr::JitExecution {
+        self.regex.last_execution()
+    }
+
+    /// Return how many searches each matcher has completed.
+    #[must_use]
+    pub fn execution_stats(&self) -> yarr::ExecutionStats {
+        self.regex.execution_stats()
+    }
+
+    /// Reset the per-matcher execution counters.
+    pub fn reset_execution_stats(&self) {
+        self.regex.reset_execution_stats();
+    }
+
     /// Named capture declarations. A duplicate name in disjoint alternatives
     /// is one entry with several capture indices.
     #[must_use]
@@ -683,6 +821,212 @@ mod tests {
         assert_eq!(pattern.limits(), limits);
         let input: Vec<u16> = "a".repeat(32).encode_utf16().collect();
         assert_eq!(pattern.exec(&input), Err(yarr::MatchError::StepLimit));
+    }
+
+    #[test]
+    fn regexp_is_sync() {
+        fn assert_sync<T: Sync>() {}
+        assert_sync::<RegExp>();
+    }
+
+    #[test]
+    fn prefilter_counters_are_visible_on_the_regexp_object() {
+        let mut pattern = regex("abc", "g");
+        pattern.reset_prefilter_stats();
+        assert_eq!(pattern.prefilter_kind(), yarr::PrefilterKind::Literal);
+        assert!(pattern.exec("xxabc").unwrap().is_some());
+        let stats = pattern.prefilter_stats();
+        assert_eq!(stats.searches, 1);
+        assert_eq!(stats.skipped, 2);
+        assert_eq!(stats.candidates, 1);
+    }
+
+    #[test]
+    fn codegen_is_opt_in_on_the_regexp_object() {
+        let mut pattern = regex("abc", "g");
+        assert!(!pattern.codegen_requested());
+        assert!(!pattern.codegen_ready());
+        pattern.set_codegen_enabled(true);
+        assert!(pattern.codegen_requested());
+        assert!(pattern.codegen_ready());
+        assert!(pattern.codegen_latin1_ready());
+        let summary = pattern.codegen_summary().expect("summary");
+        assert_eq!(summary.atoms, 3);
+        pattern.reset_codegen_stats();
+        assert!(pattern.exec("xxabc").unwrap().is_some());
+        assert_eq!(pattern.last_execution(), yarr::JitExecution::CodegenArm64);
+        let stats = pattern.codegen_stats();
+        assert_eq!(stats.searches, 1);
+        assert_eq!(stats.matches, 1);
+        assert!(stats.work > 0);
+
+        let mut unsupported = regex("(?:ab)*", "");
+        unsupported.set_codegen_enabled(true);
+        assert!(!unsupported.codegen_ready());
+        unsupported.reset_codegen_stats();
+        unsupported.exec("abab").unwrap();
+        assert!(unsupported.codegen_stats().fallbacks > 0);
+        assert_eq!(unsupported.last_execution(), yarr::JitExecution::Reference);
+    }
+
+    #[test]
+    fn jit_is_off_by_default_and_reports_reference() {
+        let mut pattern = regex("(a)b", "g");
+        assert!(!pattern.jit_requested());
+        assert!(!pattern.jit_ready());
+        assert_eq!(pattern.last_execution(), yarr::JitExecution::Reference);
+        assert_eq!(pattern.execution_stats(), yarr::ExecutionStats::default());
+
+        assert!(pattern.exec("xab").unwrap().is_some());
+        assert_eq!(pattern.last_execution(), yarr::JitExecution::Reference);
+        assert_eq!(pattern.execution_stats().reference, 1);
+    }
+
+    #[test]
+    fn jit_executes_modeled_plans_with_counters() {
+        let mut pattern = regex("(a)b", "g");
+        pattern.set_jit_enabled(true);
+        assert!(pattern.jit_requested());
+        assert!(pattern.jit_ready());
+        let summary = pattern.jit_plan_summary().expect("plan summary");
+        assert_eq!(summary.group_count, 1);
+        assert!(summary.choice_entry_bytes >= 16);
+
+        pattern.reset_jit_stats();
+        pattern.reset_execution_stats();
+        let matched = pattern.exec("xab").unwrap().unwrap();
+        assert_eq!((matched.index, matched.end), (1, 3));
+        assert_eq!(matched.captures, vec![Some((1, 3)), Some((1, 2))]);
+        assert_eq!(pattern.last_index, 3);
+        assert_eq!(pattern.last_execution(), yarr::JitExecution::ModeledArm64);
+        assert_eq!(pattern.execution_stats().modeled, 1);
+        let stats = pattern.jit_stats();
+        assert_eq!(stats.searches, 1);
+        assert_eq!(stats.matches, 1);
+        assert!(stats.work > 0);
+
+        assert!(pattern.exec("xab").unwrap().is_none());
+        assert_eq!(pattern.last_index, 0);
+        assert_eq!(pattern.jit_stats().misses, 1);
+        assert_eq!(pattern.execution_stats().modeled, 2);
+    }
+
+    #[test]
+    fn jit_falls_back_and_reports_reference() {
+        let mut pattern = regex("(?=(a))a", "");
+        pattern.set_jit_enabled(true);
+        assert!(pattern.jit_requested());
+        assert!(!pattern.jit_ready());
+        let matched = pattern.exec("a").unwrap().unwrap();
+        assert_eq!(matched.captures, vec![Some((0, 1)), Some((0, 1))]);
+        assert_eq!(pattern.last_execution(), yarr::JitExecution::Reference);
+        assert!(pattern.jit_stats().fallbacks > 0);
+        assert_eq!(pattern.execution_stats().reference, 1);
+    }
+
+    #[test]
+    fn bytecode_and_jit_selection_is_visible() {
+        let mut pattern = regex("(a)b", "");
+        pattern.set_bytecode_enabled(true);
+        assert!(pattern.bytecode_ready());
+        assert!(pattern.exec("ab").unwrap().is_some());
+        assert_eq!(pattern.last_execution(), yarr::JitExecution::Bytecode);
+        assert_eq!(pattern.execution_stats().bytecode, 1);
+
+        pattern.set_jit_enabled(true);
+        assert!(pattern.jit_ready());
+        assert!(pattern.exec("ab").unwrap().is_some());
+        assert_eq!(pattern.last_execution(), yarr::JitExecution::ModeledArm64);
+        assert_eq!(pattern.execution_stats().modeled, 1);
+
+        pattern.set_jit_enabled(false);
+        assert!(pattern.exec("ab").unwrap().is_some());
+        assert_eq!(pattern.last_execution(), yarr::JitExecution::Bytecode);
+        assert_eq!(pattern.execution_stats().bytecode, 2);
+    }
+
+    #[test]
+    fn jit_repeated_exec_and_match_all_match_reference() {
+        let input = "xac bc xbc ac";
+        let mut jit = regex("(a|b)c", "g");
+        jit.set_jit_enabled(true);
+        let mut reference = regex("(a|b)c", "g");
+        for _ in 0..4 {
+            assert_eq!(jit.exec(input).unwrap(), reference.exec(input).unwrap());
+            assert_eq!(jit.last_index, reference.last_index);
+        }
+
+        let jit_all: Vec<_> = jit
+            .match_all(input)
+            .unwrap()
+            .map(|result| result.unwrap())
+            .collect();
+        let reference_all: Vec<_> = reference
+            .match_all(input)
+            .unwrap()
+            .map(|result| result.unwrap())
+            .collect();
+        assert_eq!(jit_all, reference_all);
+
+        let mut jit_match = regex("(a|b)c", "");
+        jit_match.set_jit_enabled(true);
+        let mut reference_match = regex("(a|b)c", "");
+        assert_eq!(
+            jit_match.string_match(input).unwrap(),
+            reference_match.string_match(input).unwrap()
+        );
+    }
+
+    #[test]
+    fn jit_zero_width_matches_advance_last_index() {
+        let input = "aa";
+        let mut jit = regex("(?=a)", "g");
+        jit.set_jit_enabled(true);
+        assert!(jit.jit_ready());
+        let mut reference = regex("(?=a)", "g");
+
+        let jit_all: Vec<_> = jit
+            .match_all(input)
+            .unwrap()
+            .map(|result| result.unwrap())
+            .collect();
+        let reference_all: Vec<_> = reference
+            .match_all(input)
+            .unwrap()
+            .map(|result| result.unwrap())
+            .collect();
+        assert_eq!(jit_all, reference_all);
+        assert_eq!(jit_all.len(), 2);
+
+        assert_eq!(
+            jit.string_match(input).unwrap(),
+            reference.string_match(input).unwrap()
+        );
+    }
+
+    #[test]
+    fn jit_stack_limit_reaches_the_regexp_object() {
+        let mut pattern = regex("a?b", "");
+        pattern.set_jit_enabled(true);
+        pattern.set_limits(yarr::Limits {
+            max_steps: 100,
+            max_stack_depth: 0,
+        });
+        assert_eq!(pattern.exec("b"), Err(yarr::MatchError::StackLimit));
+        assert_eq!(pattern.last_execution(), yarr::JitExecution::ModeledArm64);
+        assert_eq!(pattern.jit_stats().stack_exhausted, 1);
+    }
+
+    #[test]
+    fn jit_test_path_updates_last_index_and_counters() {
+        let mut pattern = regex("(a)", "g");
+        pattern.set_jit_enabled(true);
+        pattern.reset_execution_stats();
+        assert!(pattern.test("ba").unwrap());
+        assert_eq!(pattern.last_index, 2);
+        assert!(!pattern.test("ba").unwrap());
+        assert_eq!(pattern.last_index, 0);
+        assert_eq!(pattern.execution_stats().modeled, 2);
     }
 
     #[test]

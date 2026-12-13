@@ -129,10 +129,13 @@ use crate::yarr_properties::{self, CASE_MAPPED_RANGES, Resolution};
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 mod bytecode;
 mod jit;
+mod jit_codegen;
+mod jit_decode;
+mod prefilter;
 
 /// The same source-size limit as `YarrParser::maxPatternSize`.
 const MAX_PATTERN_SIZE: usize = 1024 * 1024;
@@ -332,35 +335,156 @@ pub struct JitStats {
     pub misses: u64,
     /// Searches stopped by the shared step budget.
     pub exhausted: u64,
+    /// Searches stopped by the choice-stack budget.
+    pub stack_exhausted: u64,
     /// Total work units charged, including prefix scanning.
     pub work: u64,
     /// Searches that fell back to the reference matcher.
     pub fallbacks: u64,
 }
 
-// Preserve Regex's thread-safety and copy counters independently when cloning.
-#[derive(Debug, Default)]
-struct PlanCounters(Mutex<JitStats>);
-
-impl PlanCounters {
-    fn lock(&self) -> MutexGuard<'_, JitStats> {
-        self.0.lock().unwrap_or_else(|error| error.into_inner())
-    }
+/// Which matcher actually ran for the most recent search.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
+pub enum JitExecution {
+    /// The reference tree matcher ran.
+    #[default]
+    Reference,
+    /// The opt-in iterative bytecode matcher ran.
+    Bytecode,
+    /// An ARM64 plan ran in the pure-Rust simulator. No native code is
+    /// generated or executed.
+    ModeledArm64,
+    /// Generated ARM64 bytes ran in the independent bounded decoder. No
+    /// executable memory is created or invoked.
+    CodegenArm64,
 }
 
-impl Clone for PlanCounters {
-    fn clone(&self) -> Self {
-        Self(Mutex::new(*self.lock()))
-    }
+/// The compiled start-position prefilter in use for a pattern.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PrefilterKind {
+    /// No safe filter; every position is a candidate.
+    None,
+    /// Every successful path needs a `^` position.
+    Start,
+    /// Every successful path starts with a literal prefix.
+    Literal,
+    /// Every successful path consumes one of a small first-character set.
+    First,
+}
+
+/// Counters for the matcher selected by each completed search.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ExecutionStats {
+    /// Searches executed by the simulated ARM64 plan.
+    pub modeled: u64,
+    /// Searches executed by the iterative bytecode matcher.
+    pub bytecode: u64,
+    /// Searches executed by the reference tree matcher.
+    pub reference: u64,
+    /// Searches executed by the checked ARM64 code generator.
+    pub codegen: u64,
+}
+
+/// Counters for the checked ARM64 code generator.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CodegenStats {
+    /// Searches executed by the generated code.
+    pub searches: u64,
+    /// Searches that found a match.
+    pub matches: u64,
+    /// Searches that completed without a match.
+    pub misses: u64,
+    /// Searches stopped by the shared step budget.
+    pub exhausted: u64,
+    /// Searches stopped by the bounded choice-stack capacity.
+    pub stack_exhausted: u64,
+    /// Work units charged by the generated code itself.
+    pub work: u64,
+    /// Largest choice-stack byte count observed in one search.
+    pub max_stack_bytes: u64,
+    /// Searches that fell back because the pattern or decoder was refused.
+    pub fallbacks: u64,
+}
+
+/// The subject width of a generated function.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CodegenWidth {
+    /// Latin-1 bytes.
+    Latin1,
+    /// UTF-16 code units.
+    Utf16,
+}
+
+/// Public metadata for a generated ARM64 function.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CodegenSummary {
+    /// Size of the generated instruction stream in bytes.
+    pub code_bytes: usize,
+    /// Resolved branch relocations as `(offset, target, kind)`.
+    pub relocations: Vec<(usize, usize, u8)>,
+    /// Subject width.
+    pub width: CodegenWidth,
+    /// Minimum subject units the pattern must consume.
+    pub min_units: usize,
+    /// Number of emitted atom checks.
+    pub atoms: usize,
+    /// Number of emitted optional repeat copies.
+    pub choices: usize,
+    /// Number of capturing groups modeled by the function.
+    pub group_count: usize,
+    /// Bytes in one choice-stack entry.
+    pub entry_bytes: u32,
+    /// Static upper bound on simultaneous choice entries.
+    pub max_stack_entries: usize,
+    /// Whether the generated code requires position zero.
+    pub anchored_start: bool,
+    /// Whether the generated code requires the end of the subject.
+    pub anchored_end: bool,
+}
+
+/// Counters for the compiled start-position prefilter.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PrefilterStats {
+    /// Searches that used an active prefilter.
+    pub searches: u64,
+    /// Start positions examined and skipped before a candidate.
+    pub skipped: u64,
+    /// Candidates that survived the prefilter and reached a matcher.
+    pub candidates: u64,
+    /// Scans stopped by the shared step budget.
+    pub exhausted: u64,
+}
+
+/// Mutable counters shared by the matcher selection paths.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct PlanCounters {
+    jit: JitStats,
+    codegen: CodegenStats,
+    last_execution: JitExecution,
+    execution: ExecutionStats,
+    prefilter: PrefilterStats,
 }
 
 /// Public metadata for the currently selected JIT plan.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct JitPlanSummary {
+    /// Size of the generated instruction stream in bytes.
     pub code_bytes: usize,
+    /// Resolved branch and `ADR` relocations as `(offset, target, kind)`.
     pub relocations: Vec<(usize, usize, u8)>,
+    /// Leading literal units used as a conservative search filter.
     pub prefix: Vec<u16>,
+    /// Straight-line work estimate for one attempt. Backtracking can charge
+    /// additional units for retried paths.
     pub work_per_attempt: u64,
+    /// Bytes in one choice or assertion frame, including capture snapshots.
+    pub choice_entry_bytes: u32,
+    /// Whether the plan can only match at position zero.
+    pub anchored_start: bool,
+    /// Number of capturing groups modeled by the plan.
+    pub group_count: usize,
+    /// The compiled start-position prefilter used by the plan.
+    pub prefilter: PrefilterKind,
 }
 
 /// One capture slot: `None` means the group did not participate.
@@ -660,15 +784,6 @@ fn advance_position(input: &[u16], position: usize, unicode: bool) -> usize {
     }
 }
 
-/// Return the first position at or after `from` where multiline `^` can hold.
-fn next_line_start(input: &[u16], from: usize) -> Option<usize> {
-    if from == 0 {
-        return Some(0);
-    }
-    (from..=input.len())
-        .find(|&position| position == 0 || is_line_terminator(u32::from(input[position - 1])))
-}
-
 /// Decode one input code point ending just before `position`.
 fn code_point_before(input: &[u16], position: usize, unicode: bool) -> Option<(u32, usize)> {
     let last = *input.get(position.checked_sub(1)?)?;
@@ -872,107 +987,7 @@ struct Program {
     group_count: usize,
     flags: Flags,
     named_groups: Vec<NamedGroup>,
-    prefilter: Prefilter,
-}
-
-/// A conservative start-position filter derived from the compiled body.
-///
-/// The filter may only reject a start position when no successful match could
-/// begin there. It never changes capture selection or backtracking order: a
-/// candidate that survives still runs the ordinary matcher.
-#[derive(Clone, Debug)]
-enum Prefilter {
-    None,
-    /// Every alternative requires `^` before consuming anything.
-    Start {
-        multiline: bool,
-    },
-    /// Every alternative consumes one of these code points before anything
-    /// else. The set is matched with the pattern's ignore-case setting.
-    First(Vec<u32>),
-}
-
-/// The first code points a node can consume, for [`Prefilter`] only.
-#[derive(Clone, Debug)]
-enum FirstAtoms {
-    /// The node may match without consuming, so the sequence continues.
-    Empty,
-    /// Every successful path consumes one of these code points first.
-    Units(Vec<u32>),
-    /// Not safely derivable, or a path consumes different text than we know.
-    Unknown,
-}
-
-fn push_unique(set: &mut Vec<u32>, value: u32) {
-    if !set.contains(&value) {
-        set.push(value);
-    }
-}
-
-fn first_atoms(node: &Node) -> FirstAtoms {
-    match node {
-        Node::Char(expected) => FirstAtoms::Units(vec![*expected]),
-        Node::Empty
-        | Node::Start
-        | Node::End
-        | Node::WordBoundary(_)
-        | Node::Lookahead { .. }
-        | Node::Lookbehind { .. } => FirstAtoms::Empty,
-        Node::Group { body, .. } | Node::CaptureChain { body, .. } => first_atoms(body),
-        Node::Alt(alternatives) => {
-            let mut units = Vec::new();
-            let mut saw_empty = false;
-            for alternative in alternatives {
-                match first_atoms(alternative) {
-                    FirstAtoms::Units(more) => {
-                        if saw_empty {
-                            return FirstAtoms::Unknown;
-                        }
-                        for unit in more {
-                            push_unique(&mut units, unit);
-                        }
-                    }
-                    FirstAtoms::Empty => saw_empty = true,
-                    FirstAtoms::Unknown => return FirstAtoms::Unknown,
-                }
-            }
-            if units.is_empty() {
-                FirstAtoms::Empty
-            } else if saw_empty {
-                FirstAtoms::Unknown
-            } else {
-                FirstAtoms::Units(units)
-            }
-        }
-        Node::Concat(nodes) => {
-            for node in nodes {
-                match first_atoms(node) {
-                    FirstAtoms::Empty => continue,
-                    other => return other,
-                }
-            }
-            FirstAtoms::Empty
-        }
-        Node::Repeat(repeat) if repeat.min > 0 => {
-            if min_width(&repeat.body) == 0 {
-                FirstAtoms::Unknown
-            } else {
-                match first_atoms(&repeat.body) {
-                    FirstAtoms::Units(units) => FirstAtoms::Units(units),
-                    _ => FirstAtoms::Unknown,
-                }
-            }
-        }
-        Node::Repeat(_) | Node::NestedRepeats { .. } | Node::ScopedModifiers { .. } => {
-            FirstAtoms::Unknown
-        }
-        Node::Any | Node::Class(_) | Node::BackRef(_) | Node::NamedBackRefs(_) => {
-            FirstAtoms::Unknown
-        }
-        Node::NamedBackReference { .. } => {
-            unreachable!("named backreference resolved before matching")
-        }
-    }
+    prefilter: prefilter::Plan,
 }
 
 /// A conservative lower bound on the consumed UTF-16 width of a node.
@@ -997,63 +1012,6 @@ fn min_width(node: &Node) -> usize {
         Node::Repeat(repeat) => repeat.min.saturating_mul(min_width(&repeat.body)),
         Node::NamedBackReference { .. } => {
             unreachable!("named backreference resolved before matching")
-        }
-    }
-}
-
-/// Whether a node always matches without consuming input.
-fn always_zero_width(node: &Node) -> bool {
-    match node {
-        Node::Empty
-        | Node::Start
-        | Node::End
-        | Node::WordBoundary(_)
-        | Node::Lookahead { .. }
-        | Node::Lookbehind { .. } => true,
-        Node::Group { body, .. } | Node::CaptureChain { body, .. } => always_zero_width(body),
-        Node::ScopedModifiers { body, .. } => always_zero_width(body),
-        Node::Repeat(repeat) => repeat.max == 0 || always_zero_width(&repeat.body),
-        _ => false,
-    }
-}
-
-/// Whether every successful match of `node` must start at a `^` position.
-fn requires_start(node: &Node) -> bool {
-    match node {
-        Node::Start => true,
-        Node::Concat(nodes) => {
-            for node in nodes {
-                if requires_start(node) {
-                    return true;
-                }
-                if !always_zero_width(node) {
-                    return false;
-                }
-            }
-            false
-        }
-        Node::Alt(alternatives) => {
-            !alternatives.is_empty() && alternatives.iter().all(requires_start)
-        }
-        Node::Group { body, .. } | Node::CaptureChain { body, .. } => requires_start(body),
-        Node::ScopedModifiers {
-            multiline, body, ..
-        } => multiline.is_none() && requires_start(body),
-        Node::Repeat(repeat) => repeat.min > 0 && requires_start(&repeat.body),
-        _ => false,
-    }
-}
-
-impl Prefilter {
-    fn analyze(body: &Node, flags: Flags) -> Self {
-        if requires_start(body) {
-            return Self::Start {
-                multiline: flags.multiline,
-            };
-        }
-        match first_atoms(body) {
-            FirstAtoms::Units(units) if !units.is_empty() => Self::First(units),
-            _ => Self::None,
         }
     }
 }
@@ -2615,7 +2573,7 @@ fn finalize_named_groups(
 }
 
 /// A compiled legacy ECMAScript regular expression.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Regex {
     program: Program,
     limits: Limits,
@@ -2624,7 +2582,56 @@ pub struct Regex {
     /// Opt-in ARM64 plan executed by the bounded simulator.
     jit: Option<jit::Plan>,
     jit_requested: bool,
-    jit_stats: PlanCounters,
+    /// Opt-in checked ARM64 code generator for UTF-16 subjects.
+    codegen: Option<jit_codegen::Code>,
+    /// Opt-in checked ARM64 code generator for Latin-1 subjects.
+    codegen_latin1: Option<jit_codegen::Code>,
+    codegen_requested: bool,
+    /// Mutex-based counters keep `Regex` usable across threads.
+    counters: Mutex<PlanCounters>,
+}
+
+impl Clone for Regex {
+    fn clone(&self) -> Self {
+        let counters = *self.lock_counters();
+        Self {
+            program: self.program.clone(),
+            limits: self.limits,
+            bytecode: self.bytecode.clone(),
+            jit: self.jit.clone(),
+            jit_requested: self.jit_requested,
+            codegen: self.codegen.clone(),
+            codegen_latin1: self.codegen_latin1.clone(),
+            codegen_requested: self.codegen_requested,
+            counters: Mutex::new(counters),
+        }
+    }
+}
+
+enum CodegenSearchError {
+    Limit,
+    Stack,
+    Decode(u64),
+}
+
+fn codegen_summary(code: &jit_codegen::Code) -> CodegenSummary {
+    let summary = code.summary();
+    CodegenSummary {
+        code_bytes: summary.code_bytes,
+        relocations: summary.relocations,
+        width: match summary.unit_width {
+            jit_codegen::UnitWidth::Latin1 => CodegenWidth::Latin1,
+            jit_codegen::UnitWidth::Utf16 => CodegenWidth::Utf16,
+        },
+        min_units: summary.min_units,
+        atoms: summary.atoms,
+        choices: summary.choices,
+        group_count: summary.group_count,
+        entry_bytes: summary.entry_bytes,
+        max_stack_entries: summary.max_stack_entries,
+        anchored_start: summary.anchored_start,
+        anchored_end: summary.anchored_end,
+    }
 }
 
 impl Regex {
@@ -2647,7 +2654,7 @@ impl Regex {
         };
         let group_count = parsed.group_count;
         let (body, named_groups) = finalize_named_groups(parsed, flags.unicode)?;
-        let prefilter = Prefilter::analyze(&body, flags);
+        let prefilter = prefilter::Plan::compile(&body, flags);
         Ok(Self {
             program: Program {
                 body,
@@ -2660,7 +2667,10 @@ impl Regex {
             bytecode: None,
             jit: None,
             jit_requested: false,
-            jit_stats: PlanCounters::default(),
+            codegen: None,
+            codegen_latin1: None,
+            codegen_requested: false,
+            counters: Mutex::new(PlanCounters::default()),
         })
     }
 
@@ -2696,6 +2706,11 @@ impl Regex {
         self.bytecode.is_some()
     }
 
+    /// Return the compiled start-position prefilter kind.
+    pub fn prefilter_kind(&self) -> PrefilterKind {
+        self.program.prefilter.kind()
+    }
+
     /// Enable or disable the opt-in ARM64 plan executed by the simulator.
     ///
     /// Execution uses the pure-Rust ARM64 simulator; no native code is
@@ -2718,14 +2733,131 @@ impl Regex {
         self.jit_requested
     }
 
+    /// Enable or disable the checked ARM64 code generator.
+    ///
+    /// This is a separate opt-in backend from [`Self::set_jit_enabled`]. It
+    /// emits real relocatable instruction bytes and executes them only through
+    /// the independent bounded decoder in `jit_decode`; no executable memory
+    /// is created. Alternation, bounded greedy and lazy repeats, unbounded
+    /// simple stars/plus, nested bounds, word boundaries, multiline anchors
+    /// and up to eight capturing groups are modeled with a bounded choice
+    /// stack. Unsupported patterns and flags fall back before execution. When
+    /// both backends are enabled, the code generator takes precedence.
+    pub fn set_codegen_enabled(&mut self, enabled: bool) {
+        self.codegen_requested = enabled;
+        if enabled {
+            self.codegen = jit_codegen::compile(&self.program, jit_codegen::UnitWidth::Utf16);
+            self.codegen_latin1 =
+                jit_codegen::compile(&self.program, jit_codegen::UnitWidth::Latin1);
+        } else {
+            self.codegen = None;
+            self.codegen_latin1 = None;
+        }
+    }
+
+    /// Return whether a UTF-16 generated function was selected.
+    pub fn codegen_ready(&self) -> bool {
+        self.codegen.is_some()
+    }
+
+    /// Return whether a Latin-1 generated function was selected.
+    pub fn codegen_latin1_ready(&self) -> bool {
+        self.codegen_latin1.is_some()
+    }
+
+    /// Return whether code generation was requested, even if refused.
+    pub fn codegen_requested(&self) -> bool {
+        self.codegen_requested
+    }
+
+    /// Return metadata for the selected UTF-16 generated function.
+    pub fn codegen_summary(&self) -> Option<CodegenSummary> {
+        self.codegen.as_ref().map(codegen_summary)
+    }
+
+    /// Return metadata for the selected Latin-1 generated function.
+    pub fn codegen_latin1_summary(&self) -> Option<CodegenSummary> {
+        self.codegen_latin1.as_ref().map(codegen_summary)
+    }
+
+    /// Return a snapshot of the generated-code counters.
+    pub fn codegen_stats(&self) -> CodegenStats {
+        self.lock_counters().codegen
+    }
+
+    /// Reset the generated-code counters.
+    pub fn reset_codegen_stats(&self) {
+        self.lock_counters().codegen = CodegenStats::default();
+    }
+
+    fn lock_counters(&self) -> std::sync::MutexGuard<'_, PlanCounters> {
+        self.counters
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Return a snapshot of the JIT execution counters.
     pub fn jit_stats(&self) -> JitStats {
-        *self.jit_stats.lock()
+        self.lock_counters().jit
     }
 
     /// Reset the JIT execution counters.
     pub fn reset_jit_stats(&self) {
-        *self.jit_stats.lock() = JitStats::default();
+        self.lock_counters().jit = JitStats::default();
+    }
+
+    /// Return the matcher that ran for the most recent search.
+    pub fn last_execution(&self) -> JitExecution {
+        self.lock_counters().last_execution
+    }
+
+    /// Return how many searches each matcher has completed.
+    pub fn execution_stats(&self) -> ExecutionStats {
+        self.lock_counters().execution
+    }
+
+    /// Reset the per-matcher execution counters.
+    pub fn reset_execution_stats(&self) {
+        self.lock_counters().execution = ExecutionStats::default();
+    }
+
+    /// Return a snapshot of the start-position prefilter counters.
+    pub fn prefilter_stats(&self) -> PrefilterStats {
+        self.lock_counters().prefilter
+    }
+
+    /// Reset the start-position prefilter counters.
+    pub fn reset_prefilter_stats(&self) {
+        self.lock_counters().prefilter = PrefilterStats::default();
+    }
+
+    fn record_execution(&self, execution: JitExecution) {
+        let mut counters = self.lock_counters();
+        counters.last_execution = execution;
+        match execution {
+            JitExecution::ModeledArm64 => {
+                counters.execution.modeled = counters.execution.modeled.saturating_add(1);
+            }
+            JitExecution::Bytecode => {
+                counters.execution.bytecode = counters.execution.bytecode.saturating_add(1);
+            }
+            JitExecution::Reference => {
+                counters.execution.reference = counters.execution.reference.saturating_add(1);
+            }
+            JitExecution::CodegenArm64 => {
+                counters.execution.codegen = counters.execution.codegen.saturating_add(1);
+            }
+        }
+    }
+
+    fn record_prefilter(&self, skipped: u64, candidates: u64, exhausted: bool) {
+        let mut counters = self.lock_counters();
+        counters.prefilter.searches = counters.prefilter.searches.saturating_add(1);
+        counters.prefilter.skipped = counters.prefilter.skipped.saturating_add(skipped);
+        counters.prefilter.candidates = counters.prefilter.candidates.saturating_add(candidates);
+        if exhausted {
+            counters.prefilter.exhausted = counters.prefilter.exhausted.saturating_add(1);
+        }
     }
 
     /// Return metadata for the selected plan, if any.
@@ -2737,6 +2869,10 @@ impl Regex {
                 relocations: summary.relocations,
                 prefix: summary.prefix,
                 work_per_attempt: summary.work_per_attempt,
+                choice_entry_bytes: summary.choice_entry_bytes,
+                anchored_start: summary.anchored_start,
+                group_count: summary.group_count,
+                prefilter: summary.prefilter,
             }
         })
     }
@@ -2813,55 +2949,110 @@ impl Regex {
             return Ok((None, 0));
         }
 
-        let unicode = self.program.flags.unicode;
         let sticky = self.program.flags.sticky;
         let mut steps = 0;
 
+        if self.codegen_requested && self.codegen.is_none() {
+            let mut counters = self.lock_counters();
+            counters.codegen.fallbacks = counters.codegen.fallbacks.saturating_add(1);
+        }
+        if let Some(code) = &self.codegen {
+            match self.search_codegen_utf16(input, start, steps, code, sticky, use_prefilter) {
+                Ok((matched, used)) => {
+                    self.record_execution(JitExecution::CodegenArm64);
+                    return Ok((matched, used));
+                }
+                Err(CodegenSearchError::Limit) => {
+                    self.record_execution(JitExecution::CodegenArm64);
+                    return Err(MatchError::StepLimit);
+                }
+                Err(CodegenSearchError::Stack) => {
+                    self.record_execution(JitExecution::CodegenArm64);
+                    return Err(MatchError::StackLimit);
+                }
+                Err(CodegenSearchError::Decode(used)) => {
+                    steps = used;
+                }
+            }
+        }
+
         if self.jit_requested && self.jit.is_none() {
-            let mut stats = self.jit_stats.lock();
-            stats.fallbacks = stats.fallbacks.saturating_add(1);
+            let mut counters = self.lock_counters();
+            counters.jit.fallbacks = counters.jit.fallbacks.saturating_add(1);
         }
         if let Some(plan) = &self.jit {
             let remaining = self.limits.max_steps.saturating_sub(steps);
-            match plan.search(input, start, remaining, sticky) {
+            match plan.search(input, start, remaining, self.limits.max_stack_depth, sticky) {
                 Ok(result) => {
                     steps = steps.saturating_add(result.work);
-                    let mut stats = self.jit_stats.lock();
-                    stats.searches = stats.searches.saturating_add(1);
-                    stats.work = stats.work.saturating_add(result.work);
+                    let active = plan.prefilter_active();
+                    let mut counters = self.lock_counters();
+                    counters.jit.searches = counters.jit.searches.saturating_add(1);
+                    counters.jit.work = counters.jit.work.saturating_add(result.work);
+                    if active {
+                        counters.prefilter.searches = counters.prefilter.searches.saturating_add(1);
+                        counters.prefilter.skipped = counters
+                            .prefilter
+                            .skipped
+                            .saturating_add(result.prefilter_work);
+                        counters.prefilter.candidates = counters
+                            .prefilter
+                            .candidates
+                            .saturating_add(result.prefilter_candidates);
+                        if result.prefilter_exhausted {
+                            counters.prefilter.exhausted =
+                                counters.prefilter.exhausted.saturating_add(1);
+                        }
+                    }
                     let outcome = match result.outcome {
                         jit::SearchOutcome::Match {
                             start: match_start,
                             end,
                         } => {
-                            stats.matches = stats.matches.saturating_add(1);
+                            counters.jit.matches = counters.jit.matches.saturating_add(1);
                             Ok((
                                 Some(Match {
                                     start: match_start,
                                     end,
-                                    captures: vec![Some((match_start, end))],
+                                    captures: result.captures,
                                 }),
                                 steps,
                             ))
                         }
                         jit::SearchOutcome::NoMatch => {
-                            stats.misses = stats.misses.saturating_add(1);
+                            counters.jit.misses = counters.jit.misses.saturating_add(1);
                             Ok((None, steps))
                         }
                         jit::SearchOutcome::Exhausted => {
-                            stats.exhausted = stats.exhausted.saturating_add(1);
+                            counters.jit.exhausted = counters.jit.exhausted.saturating_add(1);
                             Err(MatchError::StepLimit)
                         }
+                        jit::SearchOutcome::StackExhausted => {
+                            counters.jit.stack_exhausted =
+                                counters.jit.stack_exhausted.saturating_add(1);
+                            Err(MatchError::StackLimit)
+                        }
                     };
-
+                    counters.last_execution = JitExecution::ModeledArm64;
+                    counters.execution.modeled = counters.execution.modeled.saturating_add(1);
                     return outcome;
                 }
-                Err(_) => {
-                    let mut stats = self.jit_stats.lock();
-                    stats.fallbacks = stats.fallbacks.saturating_add(1);
+                Err((_error, used)) => {
+                    // Charge the modeled work that did run before the
+                    // simulator refused the plan, then fall back.
+                    steps = steps.saturating_add(used);
+                    let mut counters = self.lock_counters();
+                    counters.jit.fallbacks = counters.jit.fallbacks.saturating_add(1);
+                    counters.jit.work = counters.jit.work.saturating_add(used);
                 }
             }
         }
+
+        self.record_execution(if self.bytecode.is_some() {
+            JitExecution::Bytecode
+        } else {
+            JitExecution::Reference
+        });
 
         // Sticky patterns only try the requested position. The prefilter does
         // not get to move that position.
@@ -2870,72 +3061,387 @@ impl Regex {
             return Ok((matched, steps));
         }
 
-        if use_prefilter {
-            match &self.program.prefilter {
-                Prefilter::Start { multiline: false } => {
-                    if start != 0 {
-                        return Ok((None, steps));
-                    }
-                    let matched = self.match_at(input, 0, &mut steps)?;
-                    return Ok((matched, steps));
-                }
-                Prefilter::Start { multiline: true } => {
-                    let Some(mut position) = next_line_start(input, start) else {
-                        return Ok((None, steps));
-                    };
-                    loop {
-                        if let Some(matched) = self.match_at(input, position, &mut steps)? {
-                            return Ok((Some(matched), steps));
-                        }
-                        if position == input.len() {
-                            return Ok((None, steps));
-                        }
-                        let Some(next) = next_line_start(input, position + 1) else {
-                            return Ok((None, steps));
-                        };
-                        position = next;
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        let mut position = start;
-        loop {
-            if use_prefilter
-                && let Prefilter::First(units) = &self.program.prefilter
-                && !self.first_atom_matches(input, position, units)
-            {
-                if position == input.len() {
-                    return Ok((None, steps));
-                }
-                position = advance_position(input, position, unicode);
-                continue;
-            }
-            if let Some(matched) = self.match_at(input, position, &mut steps)? {
-                return Ok((Some(matched), steps));
-            }
-            if position == input.len() {
-                return Ok((None, steps));
-            }
-            position = advance_position(input, position, unicode);
-        }
+        self.search_from_with_steps(input, start, steps, use_prefilter)
     }
 
-    /// Test whether the first atom required by a [`Prefilter::First`] set
-    /// matches at `position`.
-    fn first_atom_matches(&self, input: &[u16], position: usize, units: &[u32]) -> bool {
-        let Some((actual, _)) = code_point_at(input, position, self.program.flags.unicode) else {
-            return false;
-        };
-        let ignore_case = self.program.flags.ignore_case;
-        units.iter().any(|&expected| {
-            if ignore_case {
-                canonically_equivalent(expected, actual, self.program.flags.unicode)
-            } else {
-                expected == actual
+    fn search_from_with_steps(
+        &self,
+        input: &[u16],
+        start: usize,
+        mut steps: u64,
+        use_prefilter: bool,
+    ) -> Result<(Option<Match>, u64), MatchError> {
+        let unicode = self.program.flags.unicode;
+        let prefilter = use_prefilter.then_some(&self.program.prefilter);
+        let active = prefilter.is_some_and(|plan| plan.is_active());
+        let mut skipped = 0u64;
+        let mut candidates = 0u64;
+        let mut exhausted = false;
+        let mut position = start;
+        let result = loop {
+            if let Some(plan) = prefilter {
+                let remaining = self.limits.max_steps.saturating_sub(steps);
+                let next = plan.next_candidate(input, position, remaining, false);
+                steps = steps.saturating_add(next.skipped);
+                skipped = skipped.saturating_add(next.skipped);
+                if next.exhausted {
+                    exhausted = true;
+                    break Err(MatchError::StepLimit);
+                }
+                let Some(candidate) = next.position else {
+                    break Ok((None, steps));
+                };
+                position = candidate;
+                if active {
+                    // The candidate itself is the matcher attempt.
+                    if steps >= self.limits.max_steps {
+                        break Err(MatchError::StepLimit);
+                    }
+                    steps += 1;
+                    candidates += 1;
+                }
             }
-        })
+            match self.match_at(input, position, &mut steps) {
+                Ok(Some(matched)) => break Ok((Some(matched), steps)),
+                Ok(None) => {}
+                Err(error) => break Err(error),
+            }
+            if position == input.len() {
+                break Ok((None, steps));
+            }
+            position = advance_position(input, position, unicode);
+        };
+        if active {
+            self.record_prefilter(skipped, candidates, exhausted);
+        }
+        result
+    }
+
+    fn codegen_stack_capacity(&self, code: &jit_codegen::Code) -> usize {
+        let entry_bytes = code.entry_bytes() as usize;
+        let max_entries = code.max_stack_entries();
+        self.limits
+            .max_stack_depth
+            .min(max_entries)
+            .saturating_mul(entry_bytes)
+    }
+
+    fn search_codegen_utf16(
+        &self,
+        input: &[u16],
+        start: usize,
+        mut steps: u64,
+        code: &jit_codegen::Code,
+        sticky: bool,
+        use_prefilter: bool,
+    ) -> Result<(Option<Match>, u64), CodegenSearchError> {
+        let prefilter = use_prefilter.then_some(&self.program.prefilter);
+        let active = prefilter.is_some_and(|plan| plan.is_active());
+        let mut skipped = 0u64;
+        let mut candidates = 0u64;
+        let mut prefilter_exhausted = false;
+        let mut codegen_work = 0u64;
+        let mut max_stack_bytes = 0u64;
+        let stack_capacity = self.codegen_stack_capacity(code);
+        let mut position = start;
+        let result = loop {
+            if let Some(plan) = prefilter {
+                let remaining = self.limits.max_steps.saturating_sub(steps);
+                let next = plan.next_candidate(input, position, remaining, sticky);
+                steps = steps.saturating_add(next.skipped);
+                skipped = skipped.saturating_add(next.skipped);
+                if next.exhausted {
+                    prefilter_exhausted = true;
+                    break Err(CodegenSearchError::Limit);
+                }
+                let Some(candidate) = next.position else {
+                    break Ok((None, steps));
+                };
+                position = candidate;
+                if active {
+                    if steps >= self.limits.max_steps {
+                        break Err(CodegenSearchError::Limit);
+                    }
+                    steps += 1;
+                    candidates += 1;
+                }
+            }
+            let remaining = self.limits.max_steps.saturating_sub(steps);
+            match jit_decode::execute_with_options(
+                code.bytes(),
+                jit_decode::Options {
+                    width: code.unit_width(),
+                    group_count: code.group_count(),
+                    stack_capacity,
+                },
+                jit_decode::Subject::Utf16(input),
+                position,
+                remaining,
+            ) {
+                Ok(execution) => {
+                    codegen_work = codegen_work.saturating_add(execution.work);
+                    max_stack_bytes = max_stack_bytes.max(execution.stack_used as u64);
+                    steps = steps.saturating_add(execution.work);
+                    match execution.outcome {
+                        jit_decode::Outcome::Match(end) => {
+                            break Ok((
+                                Some(Match {
+                                    start: position,
+                                    end,
+                                    captures: execution.captures,
+                                }),
+                                steps,
+                            ));
+                        }
+                        jit_decode::Outcome::NoMatch => {}
+                        jit_decode::Outcome::Exhausted => {
+                            break Err(CodegenSearchError::Limit);
+                        }
+                        jit_decode::Outcome::StackExhausted => {
+                            break Err(CodegenSearchError::Stack);
+                        }
+                    }
+                }
+                Err(_) => break Err(CodegenSearchError::Decode(steps)),
+            }
+            if sticky || position == input.len() {
+                break Ok((None, steps));
+            }
+            position += 1;
+        };
+        if active {
+            self.record_prefilter(skipped, candidates, prefilter_exhausted);
+        }
+        let mut counters = self.lock_counters();
+        counters.codegen.searches = counters.codegen.searches.saturating_add(1);
+        counters.codegen.work = counters.codegen.work.saturating_add(codegen_work);
+        counters.codegen.max_stack_bytes = counters.codegen.max_stack_bytes.max(max_stack_bytes);
+        match &result {
+            Ok((Some(_), _)) => {
+                counters.codegen.matches = counters.codegen.matches.saturating_add(1);
+            }
+            Ok((None, _)) => {
+                counters.codegen.misses = counters.codegen.misses.saturating_add(1);
+            }
+            Err(CodegenSearchError::Limit) => {
+                counters.codegen.exhausted = counters.codegen.exhausted.saturating_add(1);
+            }
+            Err(CodegenSearchError::Stack) => {
+                counters.codegen.stack_exhausted =
+                    counters.codegen.stack_exhausted.saturating_add(1);
+            }
+            Err(CodegenSearchError::Decode(_)) => {
+                counters.codegen.fallbacks = counters.codegen.fallbacks.saturating_add(1);
+            }
+        }
+        result
+    }
+
+    fn search_codegen_latin1(
+        &self,
+        input: &[u8],
+        start: usize,
+        mut steps: u64,
+        code: &jit_codegen::Code,
+        sticky: bool,
+    ) -> Result<(Option<Match>, u64), CodegenSearchError> {
+        let prefilter = &self.program.prefilter;
+        let active = prefilter.is_active();
+        let mut skipped = 0u64;
+        let mut candidates = 0u64;
+        let mut prefilter_exhausted = false;
+        let mut codegen_work = 0u64;
+        let mut max_stack_bytes = 0u64;
+        let stack_capacity = self.codegen_stack_capacity(code);
+        let mut position = start;
+        let result = loop {
+            let remaining = self.limits.max_steps.saturating_sub(steps);
+            let next = prefilter.next_candidate_latin1(input, position, remaining, sticky);
+            steps = steps.saturating_add(next.skipped);
+            skipped = skipped.saturating_add(next.skipped);
+            if next.exhausted {
+                prefilter_exhausted = true;
+                break Err(CodegenSearchError::Limit);
+            }
+            let Some(candidate) = next.position else {
+                break Ok((None, steps));
+            };
+            position = candidate;
+            if active {
+                if steps >= self.limits.max_steps {
+                    break Err(CodegenSearchError::Limit);
+                }
+                steps += 1;
+                candidates += 1;
+            }
+            let remaining = self.limits.max_steps.saturating_sub(steps);
+            match jit_decode::execute_with_options(
+                code.bytes(),
+                jit_decode::Options {
+                    width: code.unit_width(),
+                    group_count: code.group_count(),
+                    stack_capacity,
+                },
+                jit_decode::Subject::Latin1(input),
+                position,
+                remaining,
+            ) {
+                Ok(execution) => {
+                    codegen_work = codegen_work.saturating_add(execution.work);
+                    max_stack_bytes = max_stack_bytes.max(execution.stack_used as u64);
+                    steps = steps.saturating_add(execution.work);
+                    match execution.outcome {
+                        jit_decode::Outcome::Match(end) => {
+                            break Ok((
+                                Some(Match {
+                                    start: position,
+                                    end,
+                                    captures: execution.captures,
+                                }),
+                                steps,
+                            ));
+                        }
+                        jit_decode::Outcome::NoMatch => {}
+                        jit_decode::Outcome::Exhausted => {
+                            break Err(CodegenSearchError::Limit);
+                        }
+                        jit_decode::Outcome::StackExhausted => {
+                            break Err(CodegenSearchError::Stack);
+                        }
+                    }
+                }
+                Err(_) => break Err(CodegenSearchError::Decode(steps)),
+            }
+            if sticky || position == input.len() {
+                break Ok((None, steps));
+            }
+            position += 1;
+        };
+        if active {
+            self.record_prefilter(skipped, candidates, prefilter_exhausted);
+        }
+        let mut counters = self.lock_counters();
+        counters.codegen.searches = counters.codegen.searches.saturating_add(1);
+        counters.codegen.work = counters.codegen.work.saturating_add(codegen_work);
+        counters.codegen.max_stack_bytes = counters.codegen.max_stack_bytes.max(max_stack_bytes);
+        match &result {
+            Ok((Some(_), _)) => {
+                counters.codegen.matches = counters.codegen.matches.saturating_add(1);
+            }
+            Ok((None, _)) => {
+                counters.codegen.misses = counters.codegen.misses.saturating_add(1);
+            }
+            Err(CodegenSearchError::Limit) => {
+                counters.codegen.exhausted = counters.codegen.exhausted.saturating_add(1);
+            }
+            Err(CodegenSearchError::Stack) => {
+                counters.codegen.stack_exhausted =
+                    counters.codegen.stack_exhausted.saturating_add(1);
+            }
+            Err(CodegenSearchError::Decode(_)) => {
+                counters.codegen.fallbacks = counters.codegen.fallbacks.saturating_add(1);
+            }
+        }
+        result
+    }
+
+    /// Search a Latin-1 subject.
+    ///
+    /// When the checked code generator is enabled and a Latin-1 function was
+    /// selected, the subject is executed directly without widening. Otherwise
+    /// it is widened to UTF-16 only after the prefilter finds a candidate; a
+    /// subject with no candidate is rejected without allocating.
+    pub fn exec_latin1(
+        &self,
+        input: &[u8],
+        last_index: usize,
+    ) -> Result<Option<Match>, MatchError> {
+        let start = if self.program.flags.global || self.program.flags.sticky {
+            last_index
+        } else {
+            0
+        };
+        if start > input.len() {
+            return Ok(None);
+        }
+        let sticky = self.program.flags.sticky;
+        if self.codegen_requested && self.codegen_latin1.is_none() {
+            let mut counters = self.lock_counters();
+            counters.codegen.fallbacks = counters.codegen.fallbacks.saturating_add(1);
+        }
+        let mut steps = 0u64;
+        if let Some(code) = &self.codegen_latin1 {
+            match self.search_codegen_latin1(input, start, steps, code, sticky) {
+                Ok((matched, _)) => {
+                    self.record_execution(JitExecution::CodegenArm64);
+                    return Ok(matched);
+                }
+                Err(CodegenSearchError::Limit) => {
+                    self.record_execution(JitExecution::CodegenArm64);
+                    return Err(MatchError::StepLimit);
+                }
+                Err(CodegenSearchError::Stack) => {
+                    self.record_execution(JitExecution::CodegenArm64);
+                    return Err(MatchError::StackLimit);
+                }
+                Err(CodegenSearchError::Decode(used)) => {
+                    steps = used;
+                }
+            }
+        }
+        self.record_execution(if self.bytecode.is_some() {
+            JitExecution::Bytecode
+        } else {
+            JitExecution::Reference
+        });
+        self.search_latin1_fallback(input, start, steps, sticky)
+    }
+
+    fn search_latin1_fallback(
+        &self,
+        input: &[u8],
+        start: usize,
+        mut steps: u64,
+        sticky: bool,
+    ) -> Result<Option<Match>, MatchError> {
+        let active = self.program.prefilter.is_active();
+        let next = self.program.prefilter.next_candidate_latin1(
+            input,
+            start,
+            self.limits.max_steps.saturating_sub(steps),
+            sticky,
+        );
+        steps = steps.saturating_add(next.skipped);
+        if next.exhausted {
+            if active {
+                self.record_prefilter(next.skipped, 0, true);
+            }
+            return Err(MatchError::StepLimit);
+        }
+        let Some(candidate) = next.position else {
+            if active {
+                self.record_prefilter(next.skipped, 0, false);
+            }
+            return Ok(None);
+        };
+        if active {
+            if steps >= self.limits.max_steps {
+                self.record_prefilter(next.skipped, 0, false);
+                return Err(MatchError::StepLimit);
+            }
+            steps += 1;
+        }
+        let units: Vec<u16> = input.iter().map(|&byte| u16::from(byte)).collect();
+        let result = if sticky {
+            self.match_at(&units, candidate, &mut steps)
+        } else {
+            self.search_from_with_steps(&units, candidate, steps, false)
+                .map(|(matched, _)| matched)
+        };
+        if active {
+            self.record_prefilter(next.skipped, u64::from(active), false);
+        }
+        result
     }
 
     /// Search from the beginning, using the configured global/sticky behavior.
@@ -4530,6 +5036,453 @@ mod tests {
     }
 
     #[test]
+    fn unicode_sets_nested_operations_and_complements() {
+        fn has(pattern: &str, flags: &str, input: &str) -> bool {
+            matches(pattern, flags, input)
+        }
+
+        assert!(!has("^[[a-z]&&[A-Z]]$", "v", "a"));
+        assert!(has("^[[a-z]&&[A-Z]]$", "iv", "a"));
+        assert!(has("^[[a-z]&&[A-Z]]$", "iv", "A"));
+        assert!(has("^[a--b]$", "v", "a"));
+        assert!(!has("^[a--b]$", "v", "b"));
+        assert!(has("^[[a-z]--[aeiou]]$", "v", "b"));
+        assert!(!has("^[[a-z]--[aeiou]]$", "v", "a"));
+        assert!(has("^[[^a]b]$", "v", "b"));
+        assert!(has("^[[^a]b]$", "v", "c"));
+        assert!(!has("^[[^a]b]$", "v", "a"));
+        assert!(has("^[^[a]b]$", "v", "c"));
+        assert!(!has("^[^[a]b]$", "v", "a"));
+        assert!(!has("^[^[a]b]$", "v", "b"));
+        assert!(has("^[a[b]c]$", "v", "b"));
+        assert!(has("^[[]a]$", "v", "a"));
+        assert!(has("^[[\\p{L}]1]$", "v", "é"));
+        assert!(has("^[[\\p{L}]1]$", "v", "1"));
+        assert!(has("^[\\p{White_Space}&&\\p{ASCII}]$", "v", " "));
+        assert!(!has("^[\\p{White_Space}&&\\p{ASCII}]$", "v", "\u{2028}"));
+        assert!(!has("^[\\p{White_Space}--\\p{ASCII}]$", "v", " "));
+        assert!(has("^[\\p{White_Space}--\\p{ASCII}]$", "v", "\u{2028}"));
+        assert!(has("^[\\p{ASCII}--&]$", "v", "b"));
+        assert!(!has("^[\\p{ASCII}--&]$", "v", "&"));
+        assert!(has("^[\\p{ASCII}--\\&]$", "v", "b"));
+        assert!(!has("^[\\p{ASCII}--\\&]$", "v", "&"));
+        assert!(has("^[&]$", "v", "&"));
+        assert!(has("^[\\&]$", "v", "&"));
+        assert!(has("^[a\\-]$", "v", "-"));
+        assert!(has("^[\\-a]$", "v", "-"));
+        assert!(!has("^[ab][c--c]$", "v", "a"));
+        assert!(has("^[\\p{Any}--\\P{L}--\\P{Lu}]$", "v", "A"));
+        assert!(!has("^[\\p{Any}--\\P{L}--\\P{Lu}]$", "v", "a"));
+        assert!(!has("^[\\p{Any}--\\P{L}--\\P{Lu}]$", "v", "1"));
+        assert!(has("^[f[^a-z]]$", "v", "f"));
+        assert!(!has("^[f[^a-z]]$", "v", "a"));
+        assert!(has("^[f[^a-z]]$", "v", "2"));
+        assert!(!has("^[^f[^a-z]]$", "v", "f"));
+        assert!(has("^[^f[^a-z]]$", "v", "a"));
+        assert!(!has("^[^f[^a-z]]$", "v", "2"));
+        assert!(has("^[^\\q{a}]$", "v", "b"));
+        assert!(!has("^[^\\q{a}]$", "v", "a"));
+        assert!(has("^[^[\\q{a}]]$", "v", "b"));
+        assert!(!has("^[^[\\q{a}]]$", "v", "a"));
+    }
+
+    #[test]
+    fn unicode_sets_fold_before_complement_and_operations() {
+        fn has(pattern: &str, flags: &str, input: &str) -> bool {
+            matches(pattern, flags, input)
+        }
+
+        // u complements before folding, so Kelvin joins the complement.
+        assert!(has("^\\P{ASCII}$", "iu", "\u{212a}"));
+        assert!(has("^\\P{ASCII}$", "iu", "k"));
+        // v folds before complement, so case variants of ASCII stay out.
+        assert!(!has("^\\P{ASCII}$", "iv", "k"));
+        assert!(!has("^\\P{ASCII}$", "iv", "\u{212a}"));
+        assert!(has("^\\P{ASCII}$", "iv", "é"));
+
+        assert!(!has("^\\P{Lu}$", "iv", "A"));
+        assert!(!has("^\\P{Lu}$", "iv", "a"));
+        assert!(has("^\\P{Lu}$", "iv", "1"));
+        assert!(has("^\\P{Lu}$", "iu", "A"));
+        assert!(has("^\\P{Lu}$", "iu", "a"));
+
+        assert!(has("^[\\p{Lu}&&\\p{Ll}]$", "iv", "a"));
+        assert!(has("^[\\p{Lu}&&\\p{Ll}]$", "iv", "A"));
+        assert!(!has("^[\\p{Lu}&&\\p{Ll}]$", "iv", "\u{aa}"));
+        assert!(!has("^[\\p{Lu}--[a-z]]$", "iv", "K"));
+        assert!(!has("^[\\p{Lu}--[a-z]]$", "iv", "\u{212a}"));
+        assert!(has("^[\\p{Lu}--[a-z]]$", "iv", "\u{c5}"));
+        assert!(!has("^[\\P{ASCII}&&[A-Z]]$", "iv", "\u{212a}"));
+        assert!(has("^[^[\\p{L}]--\\q{a|K}]$", "iv", "A"));
+        assert!(has("^[^[\\p{L}]--\\q{a|K}]$", "iv", "\u{212a}"));
+        assert!(!has("^[^[\\p{L}]--\\q{a|K}]$", "iv", "b"));
+    }
+
+    #[test]
+    fn unicode_sets_string_disjunctions_and_order() {
+        assert_eq!(span(&exec("^[\\q{ab}c]$", "v", "ab")), Some((0, 2)));
+        assert_eq!(span(&exec("^[\\q{ab}c]$", "v", "c")), Some((0, 1)));
+        assert_eq!(span(&exec("^[\\q{ab}c]$", "v", "a")), None);
+        assert_eq!(span(&exec("^[\\q{ab}c]$", "v", "abc")), None);
+        assert_eq!(span(&exec("^[\\q{ab|cd}e]$", "v", "cd")), Some((0, 2)));
+        assert_eq!(span(&exec("^[\\q{ab|cd}e]$", "v", "e")), Some((0, 1)));
+        assert_eq!(span(&exec("^[\\q{ab|cd}e]$", "v", "abe")), None);
+
+        // Longer strings are tried first.
+        assert_eq!(span(&exec("^[\\q{a|ab}]$", "v", "ab")), Some((0, 2)));
+        assert_eq!(span(&exec("^[\\q{ab|abc}]$", "v", "abc")), Some((0, 3)));
+
+        // Empty strings are valid class members.
+        assert_eq!(span(&exec("^[\\q{}]$", "v", "")), Some((0, 0)));
+        assert_eq!(span(&exec("^[\\q{}]*$", "v", "")), Some((0, 0)));
+        assert_eq!(span(&exec("^[\\q{|34||12}]*$", "v", "3412")), Some((0, 4)));
+
+        // Escaped punctuators and string alternation.
+        assert_eq!(span(&exec("^[a\\q{\\(\\)}]{2}$", "v", "()a")), Some((0, 3)));
+        assert_eq!(span(&exec("^[a\\q{\\(\\)}]+$", "v", "()a()")), Some((0, 5)));
+        assert_eq!(span(&exec("^[a\\q{\\=\\=}]+$", "v", "==a==")), Some((0, 5)));
+        assert_eq!(
+            span(&exec(
+                "^[\\&\\-\\!\\#\\%\\,\\:\\;\\<\\=\\>\\@\\`\\~]*$",
+                "v",
+                "&-!#%,:;<=>@`~"
+            )),
+            Some((0, 14))
+        );
+
+        // Set operations mix single code points and strings.
+        assert_eq!(span(&exec("^[a&&[\\q{a|ab}]]$", "v", "a")), Some((0, 1)));
+        assert_eq!(span(&exec("^[a&&[\\q{a|ab}]]$", "v", "ab")), None);
+        assert_eq!(span(&exec("^[[\\q{a|ab}]&&a]$", "v", "a")), Some((0, 1)));
+        assert_eq!(span(&exec("^[[\\q{a|ab}]--a]$", "v", "ab")), Some((0, 2)));
+        assert_eq!(span(&exec("^[a--[\\q{ab}]]$", "v", "ab")), None);
+        assert_eq!(span(&exec("[a&&[\\q{a|ab}]]", "v", "ab")), Some((0, 1)));
+        assert_eq!(span(&exec("[a--[\\q{ab}]]", "v", "ab")), Some((0, 1)));
+        assert_eq!(
+            span(&exec("[\\p{ASCII}--[a-z]][\\.!]", "v", "TEST!")),
+            Some((3, 5))
+        );
+        assert_eq!(span(&exec("^[\\q{ab}]$", "iv", "AB")), Some((0, 2)));
+        assert_eq!(
+            span(&exec("^[\\u{10400}-\\u{10427}]$", "iv", "\u{10428}")),
+            Some((0, 2))
+        );
+        assert_eq!(
+            span(&exec("^[\\u{10428}-\\u{1044f}]$", "iv", "\u{10400}")),
+            Some((0, 2))
+        );
+        assert_eq!(span(&exec("^[a-z]$", "iv", "\u{212a}")), Some((0, 1)));
+        assert_eq!(span(&exec("^[\\q{}--\\q{}]$", "v", "")), None);
+        assert_eq!(span(&exec("^[\\q{}&&\\q{}]$", "v", "")), Some((0, 0)));
+        assert_eq!(span(&exec("^[\\q{}--a]$", "v", "")), Some((0, 0)));
+        assert_eq!(span(&exec("^[\\q{}--a]$", "v", "a")), None);
+        // Yarr folds one-code-point strings before set operations but keeps
+        // longer strings raw; their Char terms still match case-insensitively.
+        assert_eq!(span(&exec("^[\\q{A}--\\q{a}]$", "iv", "A")), None);
+        assert_eq!(
+            span(&exec("^[\\q{AB}--\\q{ab}]$", "iv", "AB")),
+            Some((0, 2))
+        );
+        assert_eq!(
+            span(&exec("^[\\q{AB}--\\q{ab}]$", "iv", "ab")),
+            Some((0, 2))
+        );
+        assert_eq!(span(&exec("^[\\q{\\u{0095}|k}]$", "iv", "k")), Some((0, 1)));
+        assert_eq!(span(&exec("^[\\q{\\u{0095}|s}]$", "iv", "s")), Some((0, 1)));
+
+        // Optional string classes and backtracking.
+        assert_eq!(span(&exec("a?[\\q{bc}]?", "v", "a")), Some((0, 1)));
+        assert_eq!(span(&exec("a?[\\q{bc}]?", "v", "ab")), Some((0, 1)));
+        assert_eq!(span(&exec("a?[\\q{bc}]?", "v", "abc")), Some((0, 3)));
+        assert_eq!(span(&exec("a?[\\q{bc}]?", "v", "bc")), Some((0, 2)));
+
+        // Backward assertions match string members from the right.
+        assert_eq!(
+            span(&exec("(?<=[\\q{\\u{1F600}a|b}])x", "v", "\u{1F600}ax")),
+            Some((3, 4))
+        );
+        assert_eq!(
+            span(&exec("(?<=[\\q{\\u{1F600}a|b}])x", "v", "bx")),
+            Some((1, 2))
+        );
+        assert_eq!(span(&exec("(?<=[\\q{\\u{1F600}a|b}])x", "v", "ax")), None);
+        let matched = exec(
+            "(?<=([\\q{\\u{1F600}\\u{1F601}|a}]))x",
+            "v",
+            "\u{1F600}\u{1F601}x",
+        )
+        .expect("string lookbehind");
+        assert_eq!(matched.capture(1), Some((0, 4)));
+        assert_eq!(
+            span(&exec(
+                "(?<=([\\q{\\u{1F600}\\u{1F601}|a}]))x",
+                "v",
+                "\u{1F601}x"
+            )),
+            None
+        );
+        let matched = exec("(?<=([\\q{\\u{1F600}\\u{1F601}|a}]))x", "v", "\u{1F600}ax")
+            .expect("short string lookbehind");
+        assert_eq!(matched.capture(1), Some((2, 3)));
+    }
+
+    #[test]
+    fn unicode_sets_reject_malformed_class_sets() {
+        let error = |pattern: &str| Regex::new(pattern, "v").unwrap_err();
+
+        for pattern in [
+            "[a-]",
+            "[\\d-]",
+            "[a-z\\d-]",
+            "[\\p{ASCII}-]",
+            "[a-[b]]",
+            "[\\d-[b]]",
+            "[a&&&]",
+            "[a&&&\\p{White_Space}]",
+            "[a&&-]",
+            "[a&&(]",
+            "[a&&)]",
+            "[a&&]]",
+            "[a&&{]",
+            "[a&&}]",
+            "[a&&/]",
+            "[a&&|]",
+            "[a&&&&]",
+            "[a-b-c]",
+            "[\\q{ab]",
+        ] {
+            assert_eq!(
+                error(pattern),
+                CompileError::InvalidClassSetCharacter,
+                "{pattern}"
+            );
+        }
+        for pattern in [
+            "[a&&1\\q{XYZ}]",
+            "[a-z&&1\\q{XYZ}]",
+            "[a--x1]",
+            "[a&&!!]",
+            "[a&&##]",
+            "[a&&$$]",
+            "[a&&%%]",
+            "[a&&**]",
+            "[a&&++]",
+            "[a&&,,]",
+            "[a&&..]",
+            "[a&&::]",
+            "[a&&;;]",
+            "[a&&<<]",
+            "[a&&==]",
+            "[a&&>>]",
+            "[a&&??]",
+            "[a&&@@]",
+            "[a&&^^]",
+            "[a&&``]",
+            "[a&&~~]",
+            "[\\q{ab}-c]",
+            "[[a]-c]",
+            "[a&&[b]c]",
+            "[a--[b]c]",
+        ] {
+            assert_eq!(
+                error(pattern),
+                CompileError::InvalidClassSetOperation,
+                "{pattern}"
+            );
+        }
+        for pattern in ["[a&&[]", "[a-", "[\\q{ab}"] {
+            assert_eq!(
+                error(pattern),
+                CompileError::CharacterClassUnmatched,
+                "{pattern}"
+            );
+        }
+        assert_eq!(
+            error("[\\q{ab"),
+            CompileError::ClassStringDisjunctionUnmatched
+        );
+        for pattern in ["[^[\\q{ab}]]", "[^\\q{}]"] {
+            assert_eq!(
+                error(pattern),
+                CompileError::NegatedClassSetMayContainStrings,
+                "{pattern}"
+            );
+        }
+        for pattern in ["\\q{a}", "\\&", "\\!", "[\\q{\\p{L}}]"] {
+            assert_eq!(
+                error(pattern),
+                CompileError::InvalidUnicodeEscape,
+                "{pattern}"
+            );
+        }
+        assert!(Regex::new("a", "v").is_ok());
+        assert_eq!(
+            Regex::new("a", "uv").unwrap_err(),
+            CompileError::InvalidRegularExpressionFlags
+        );
+        assert_eq!(
+            Regex::new("a", "vv").unwrap_err(),
+            CompileError::InvalidRegularExpressionFlags
+        );
+    }
+
+    #[test]
+    fn unicode_sets_named_captures_and_assertions() {
+        let matched = exec(r"(?<x>[\q{ab}]+)\k<x>", "v", "abab").expect("named string backref");
+        assert_eq!((matched.start, matched.end), (0, 4));
+        assert_eq!(matched.capture(1), Some((0, 2)));
+
+        let matched = exec(r"(?<x>a)|(?<x>[\q{bc}])", "v", "bc").expect("duplicate name");
+        assert_eq!(matched.capture(1), None);
+        assert_eq!(matched.capture(2), Some((0, 2)));
+        assert_eq!(
+            regex(r"(?<x>a)|(?<x>[\q{bc}])", "v").named_groups()[0].capture(&matched),
+            Some((0, 2))
+        );
+
+        let matched = exec(r"(?<=([\q{ab}]))\1", "v", "abab").expect("lookbehind string capture");
+        assert_eq!((matched.start, matched.end), (2, 4));
+        assert_eq!(matched.capture(1), Some((0, 2)));
+
+        let matched = exec(r"(?:(?<=(a))b(\1))+", "v", "abaaba").expect("repeated assertion");
+        assert_eq!((matched.start, matched.end), (1, 3));
+        assert_eq!(matched.capture(1), Some((0, 1)));
+        assert_eq!(matched.capture(2), Some((2, 3)));
+
+        assert_eq!(span(&exec(r"(?<=(a)(?<=\1)b)c", "v", "abc")), Some((2, 3)));
+        assert_eq!(span(&exec(r"(?<=(a)(?<!\1)b)c", "v", "abc")), None);
+
+        let matched =
+            exec(r"(?<x>[\q{ab}])|(?<x>c)\k<x>", "v", "cc").expect("duplicate string backref");
+        assert_eq!((matched.start, matched.end), (0, 2));
+        assert_eq!(matched.capture(1), None);
+        assert_eq!(matched.capture(2), Some((0, 1)));
+
+        let matched = exec(r"(?:(?=([\q{ab}]))x|ab)", "v", "ab").expect("assertion alternative");
+        assert_eq!((matched.start, matched.end), (0, 2));
+        assert_eq!(matched.capture(1), None);
+
+        assert_eq!(
+            span(&exec(r"(?<=[\u{1F600}-\u{1F60F}])x", "v", "\u{1F600}x")),
+            Some((2, 3))
+        );
+        assert_eq!(
+            span(&exec(
+                r"(?<=[[\u{1F600}-\u{1F60F}]--[\u{1F601}]])x",
+                "v",
+                "\u{1F600}x"
+            )),
+            Some((2, 3))
+        );
+        assert_eq!(
+            span(&exec(
+                r"(?<=[[\u{1F600}-\u{1F60F}]--[\u{1F601}]])x",
+                "v",
+                "\u{1F601}x"
+            )),
+            None
+        );
+        assert_eq!(
+            span(&exec(
+                r"(?<=[[\u{1F600}-\u{1F60F}]&&[\u{1F601}a]])x",
+                "v",
+                "\u{1F601}x"
+            )),
+            Some((2, 3))
+        );
+        assert_eq!(
+            span(&exec(
+                r"(?<=[[\u{1F600}-\u{1F60F}]&&[\u{1F601}a]])x",
+                "v",
+                "\u{1F600}x"
+            )),
+            None
+        );
+        let matched = exec(r"(?<=(\p{L}))x", "v", "\u{10400}x").expect("astral property");
+        assert_eq!(matched.capture(1), Some((0, 2)));
+        let matched =
+            exec(r"(?<=([^\p{L}]+))x", "v", "a\u{1F600}\u{1F601}x").expect("astral complement");
+        assert_eq!((matched.start, matched.end), (5, 6));
+        assert_eq!(matched.capture(1), Some((1, 5)));
+    }
+
+    #[test]
+    fn work_fixtures_are_deterministic() {
+        type Case<'a> = (&'a str, &'a str, &'a str, Option<(usize, usize)>, u64);
+        let cases: &[Case<'_>] = &[
+            ("(?=a){2}a", "", "a", Some((0, 1)), 13),
+            ("(?=a)*a", "", "a", Some((0, 1)), 10),
+            ("(?:(?=a)b|a)", "", "a", Some((0, 1)), 9),
+            ("(?<x>a)|(?<x>b)", "", "b", Some((0, 1)), 6),
+            ("[\\q{ab|c}]", "v", "ab", Some((0, 2)), 4),
+            ("(?<=([\\q{ab}]))\\1", "v", "abab", Some((2, 4)), 25),
+            ("(a)?b(?<=\\1\\1b)", "", "aab", Some((1, 3)), 37),
+            ("(?=(a+))*b", "", "aaab", Some((3, 4)), 16),
+            ("ab", "", "aaaab", Some((3, 5)), 10),
+        ];
+
+        for &(pattern, flags, input, expected_span, expected_steps) in cases {
+            let compiled = regex(pattern, flags);
+            let units = utf16(input);
+            let (matched, steps) = compiled.steps_for(&units, 0).expect("fixture search");
+            assert_eq!(span(&matched), expected_span, "{pattern} span");
+            assert_eq!(steps, expected_steps, "{pattern} steps");
+
+            // Repeating the same search charges the same amount of work.
+            let (_, again) = compiled.steps_for(&units, 0).expect("repeat search");
+            assert_eq!(again, steps, "{pattern} repeat steps");
+
+            // The measured cost is exactly the success boundary.
+            let mut limited = compiled.clone();
+            limited.set_limits(Limits {
+                max_steps: steps,
+                max_stack_depth: Limits::default().max_stack_depth,
+            });
+            assert_eq!(
+                span(&limited.exec(&units, 0).expect("exact budget")),
+                expected_span,
+                "{pattern} exact budget"
+            );
+            limited.set_limits(Limits {
+                max_steps: steps - 1,
+                max_stack_depth: Limits::default().max_stack_depth,
+            });
+            assert_eq!(
+                limited.exec(&units, 0),
+                Err(MatchError::StepLimit),
+                "{pattern} one step short"
+            );
+        }
+    }
+
+    #[test]
+    fn unicode_sets_handle_many_string_alternatives() {
+        let mut pattern = String::from("[\\q{");
+        for index in 0..256 {
+            if index > 0 {
+                pattern.push('|');
+            }
+            pattern.push_str(&format!("s{index}"));
+        }
+        pattern.push_str("}--\\q{s1|s2}]");
+        let compiled = regex(&pattern, "v");
+        assert!(compiled.exec_str("s0", 0).unwrap().is_some());
+        assert!(compiled.exec_str("s1", 0).unwrap().is_none());
+        assert!(compiled.exec_str("s2", 0).unwrap().is_none());
+        assert!(compiled.exec_str("s3", 0).unwrap().is_some());
+        assert!(compiled.exec_str("s255", 0).unwrap().is_some());
+    }
+
+    #[test]
+    fn unicode_sets_bound_nested_class_depth() {
+        let pattern = format!("{}a{}", "[".repeat(300), "]".repeat(300));
+        assert!(matches!(
+            Regex::new(&pattern, "v"),
+            Err(CompileError::PatternTooLarge)
+        ));
+    }
+
+    #[test]
     fn global_and_sticky_last_index() {
         let pattern = regex("a", "g");
         assert_eq!(
@@ -5502,55 +6455,109 @@ mod tests {
 
     #[test]
     fn prefilter_selects_only_provable_starts() {
-        assert!(matches!(
-            regex("^a", "").program.prefilter,
-            Prefilter::Start { multiline: false }
-        ));
-        assert!(matches!(
-            regex("^a", "m").program.prefilter,
-            Prefilter::Start { multiline: true }
-        ));
-        assert!(matches!(
-            regex("^a", "u").program.prefilter,
-            Prefilter::Start { multiline: false }
-        ));
-        assert!(matches!(
-            regex("((^a))", "").program.prefilter,
-            Prefilter::Start { multiline: false }
-        ));
-        assert!(matches!(
-            regex("ab", "").program.prefilter,
-            Prefilter::First(_)
-        ));
-        assert!(matches!(
-            regex("a|b", "").program.prefilter,
-            Prefilter::First(_)
-        ));
-        assert!(matches!(
-            regex("(?=a)a", "").program.prefilter,
-            Prefilter::First(_)
-        ));
-        assert!(matches!(
-            regex("a{2}", "").program.prefilter,
-            Prefilter::First(_)
-        ));
+        assert_eq!(regex("^a", "").prefilter_kind(), PrefilterKind::Start);
+        assert_eq!(regex("^a", "m").prefilter_kind(), PrefilterKind::Start);
+        assert_eq!(regex("^a", "u").prefilter_kind(), PrefilterKind::Start);
+        assert_eq!(regex("((^a))", "").prefilter_kind(), PrefilterKind::Start);
+        assert_eq!(regex("ab", "").prefilter_kind(), PrefilterKind::Literal);
+        for pattern in [
+            "a|b",
+            "(?=a)a",
+            "a{2}",
+            "[a]b",
+            "a?b",
+            "a*b",
+            "(?:(?<x>a))?b",
+        ] {
+            assert_eq!(
+                regex(pattern, "").prefilter_kind(),
+                PrefilterKind::First,
+                "{pattern}"
+            );
+        }
 
         for pattern in [
-            "a?b",
+            "a*",
             "a|",
-            "[a]b",
             "(?i:a)b",
             "(?:a|){2}b",
             "(?m:^a)",
             "\\1(a)",
-            "(?:(?<x>a))?b",
             "$",
         ] {
-            assert!(
-                matches!(regex(pattern, "").program.prefilter, Prefilter::None),
+            assert_eq!(
+                regex(pattern, "").prefilter_kind(),
+                PrefilterKind::None,
                 "{pattern}"
             );
         }
+    }
+
+    #[test]
+    fn regex_is_sync() {
+        fn assert_sync<T: Sync>() {}
+        assert_sync::<Regex>();
+    }
+
+    #[test]
+    fn prefilter_counters_track_skips_and_candidates() {
+        let pattern = regex("abc", "g");
+        pattern.reset_prefilter_stats();
+        let matched = pattern.exec_from(&utf16("xxabc"), 0).unwrap();
+        assert!(matched.is_some());
+        let stats = pattern.prefilter_stats();
+        assert_eq!(stats.searches, 1);
+        assert_eq!(stats.skipped, 2);
+        assert_eq!(stats.candidates, 1);
+        assert_eq!(stats.exhausted, 0);
+
+        let none = regex("a|", "");
+        none.reset_prefilter_stats();
+        none.exec_from(&utf16("b"), 0).unwrap();
+        assert_eq!(none.prefilter_stats(), PrefilterStats::default());
+
+        let anchored = regex("^abc", "g");
+        anchored.reset_prefilter_stats();
+        anchored.exec_from(&utf16("xabc"), 1).unwrap();
+        let stats = anchored.prefilter_stats();
+        assert_eq!(stats.searches, 1);
+        assert_eq!(stats.skipped, 0);
+        assert_eq!(stats.candidates, 0);
+
+        let mut limited = regex("a|b", "g");
+        limited.set_limits(Limits {
+            max_steps: 2,
+            max_stack_depth: 64,
+        });
+        limited.reset_prefilter_stats();
+        assert_eq!(
+            limited.exec_from(&utf16("xxxx"), 0),
+            Err(MatchError::StepLimit)
+        );
+        let stats = limited.prefilter_stats();
+        assert_eq!(stats.exhausted, 1);
+        assert_eq!(stats.skipped, 2);
+    }
+
+    #[test]
+    fn jit_prefilter_counters_track_skips() {
+        let mut pattern = regex("abc", "g");
+        pattern.set_jit_enabled(true);
+        pattern.reset_prefilter_stats();
+        pattern.reset_jit_stats();
+        let matched = pattern.exec_from(&utf16("xxabc"), 0).unwrap();
+        assert!(matched.is_some());
+        let stats = pattern.prefilter_stats();
+        assert_eq!(stats.searches, 1);
+        assert_eq!(stats.skipped, 2);
+        assert_eq!(stats.candidates, 1);
+        assert_eq!(pattern.jit_stats().work, 6);
+
+        let mut none = regex("[^a]", "g");
+        none.set_jit_enabled(true);
+        none.reset_prefilter_stats();
+        none.exec_from(&utf16("b"), 0).unwrap();
+        assert_eq!(none.prefilter_stats(), PrefilterStats::default());
     }
 
     #[test]
@@ -5565,7 +6572,713 @@ mod tests {
         let late = utf16(&format!("{}a", "x".repeat(200)));
         let (matched, steps) = literal.steps_for(&late, 0).expect("literal search");
         assert_eq!(span(&matched), Some((200, 201)));
-        assert!(steps < 20, "literal steps={steps}");
+        // The scan charges one unit per skipped position and the match is
+        // still found in one linear pass.
+        assert!(steps < 220, "literal steps={steps}");
+    }
+
+    #[test]
+    fn latin1_search_matches_utf16_search() {
+        for (pattern, flags) in [
+            ("abc", "g"),
+            ("a|b", "g"),
+            ("^abc", "g"),
+            ("^abc", "gm"),
+            ("abc", "y"),
+            ("(a)b", "g"),
+        ] {
+            let compiled = regex(pattern, flags);
+            let text = "xx\nabcxxab";
+            let bytes = text.as_bytes();
+            let units = utf16(text);
+            for last_index in 0..=bytes.len() + 1 {
+                assert_eq!(
+                    compiled.exec_latin1(bytes, last_index),
+                    compiled.exec(&units, last_index),
+                    "{pattern} {flags} lastIndex {last_index}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn prefilter_measurements() {
+        use std::time::Instant;
+
+        let cases = [
+            ("aaaaaaaab", format!("{}b", "a".repeat(2000))),
+            ("^aaaaaaaab", format!("{}b", "a".repeat(2000))),
+        ];
+        for (pattern, text) in cases {
+            let units = utf16(&text);
+            let with_prefilter = regex(pattern, "");
+            let mut without_prefilter = with_prefilter.clone();
+            without_prefilter.program.prefilter = prefilter::Plan::None;
+            with_prefilter.reset_prefilter_stats();
+
+            let (matched_with, steps_with) =
+                with_prefilter.steps_for(&units, 0).expect("fast search");
+            let (matched_without, steps_without) =
+                without_prefilter.steps_for(&units, 0).expect("slow search");
+            assert_eq!(matched_with.is_some(), matched_without.is_some());
+            let stats = with_prefilter.prefilter_stats();
+            assert!(stats.candidates < 10, "candidates={}", stats.candidates);
+            assert!(
+                steps_with < steps_without / 4,
+                "pattern={pattern} with={steps_with} without={steps_without}"
+            );
+
+            let iterations = 20;
+            let start = Instant::now();
+            for _ in 0..iterations {
+                let _ = with_prefilter.find(&units).expect("fast repeat");
+            }
+            let with_time = start.elapsed();
+            let start = Instant::now();
+            for _ in 0..iterations {
+                let _ = without_prefilter.find(&units).expect("slow repeat");
+            }
+            let without_time = start.elapsed();
+            println!(
+                "prefilter measurement: pattern={pattern} steps with={steps_with} without={steps_without} candidates={} time with={with_time:?} without={without_time:?}",
+                stats.candidates
+            );
+        }
+    }
+
+    #[test]
+    fn codegen_is_off_by_default_and_opt_in() {
+        let mut pattern = regex("abc", "");
+        assert!(!pattern.codegen_requested());
+        assert!(!pattern.codegen_ready());
+        assert_eq!(pattern.last_execution(), JitExecution::Reference);
+        pattern.exec_from(&utf16("abc"), 0).unwrap();
+        assert_eq!(pattern.last_execution(), JitExecution::Reference);
+
+        pattern.set_codegen_enabled(true);
+        assert!(pattern.codegen_requested());
+        assert!(pattern.codegen_ready());
+        let summary = pattern.codegen_summary().expect("summary");
+        assert_eq!(summary.width, CodegenWidth::Utf16);
+        assert_eq!(summary.atoms, 3);
+        assert_eq!(summary.min_units, 3);
+
+        pattern.reset_codegen_stats();
+        let matched = pattern.exec_from(&utf16("xabc"), 0).unwrap();
+        assert_eq!(span(&matched), Some((1, 4)));
+        assert_eq!(pattern.last_execution(), JitExecution::CodegenArm64);
+        let stats = pattern.codegen_stats();
+        assert_eq!(stats.searches, 1);
+        assert_eq!(stats.matches, 1);
+        assert!(stats.work > 0);
+        assert_eq!(pattern.execution_stats().codegen, 1);
+
+        pattern.set_codegen_enabled(false);
+        assert!(!pattern.codegen_requested());
+        assert!(!pattern.codegen_ready());
+        assert!(pattern.codegen_summary().is_none());
+
+        let mut capture = regex("(a)", "");
+        capture.set_codegen_enabled(true);
+        let summary = capture.codegen_summary().expect("capture summary");
+        assert_eq!(summary.group_count, 1);
+        assert_eq!(summary.entry_bytes, 32);
+    }
+
+    #[test]
+    fn codegen_matches_bytecode_on_supported_corpus() {
+        let cases: &[(&str, &[&str])] = &[
+            ("abc", &["abc", "xabc", "ab", ""]),
+            ("^abc", &["abc", "xabc", ""]),
+            ("abc$", &["abc", "abcx", ""]),
+            ("^abc$", &["abc", "xabc", ""]),
+            ("[a-c]{2}", &["ab", "cd", "a", ""]),
+            ("a{0,3}", &["b", "ab", "aaab", "aaaab", ""]),
+            ("a{0,3}$", &["", "aaa", "aaab"]),
+            ("a{2}b", &["aab", "ab", "aaab"]),
+            ("a|b", &["a", "b", "c", ""]),
+            ("a|", &["", "a"]),
+            ("|a", &["", "a"]),
+            ("(?:ab|a)c", &["ac", "abc", "c"]),
+            ("a{0,3}b", &["b", "ab", "aaab", "aaaab", "aaacb"]),
+            ("a{0,3}ab", &["aaab", "ab", "aab", "aaacb"]),
+            ("a{0,3}?b", &["b", "ab", "aaab", "aaaab"]),
+            ("(?:a{0,2}){2}", &["", "a", "aa", "aaa", "aaaa"]),
+            ("(?:a|b){2}", &["aa", "ab", "ba", "bb", "a"]),
+            ("(?:|a)b", &["b", "ab", "a"]),
+            ("(a)", &["a", "b", ""]),
+            ("(a)(b)", &["ab", "a", "abc"]),
+            ("(a|b)c", &["ac", "bc", "c", "abc"]),
+            ("(a)?b", &["b", "ab", "aab"]),
+            ("(a){2,3}", &["aa", "aaa", "a", "aaaa"]),
+            ("(a|(b))c", &["ac", "bc", "c", "abc"]),
+            ("(a{0,2})b", &["aab", "ab", "b", "aaab"]),
+            ("(a|)b", &["b", "ab", "a"]),
+            ("(a|b){2}", &["aa", "ab", "ba", "bb", "a"]),
+            ("(?:(a){0,2}){2}", &["", "a", "aa", "aaa", "aaaa"]),
+            ("a*", &["", "a", "aaa", "b"]),
+            ("a+", &["", "a", "aaa", "b"]),
+            ("a*?", &["", "a", "aaa"]),
+            ("a+?", &["", "a", "aaa"]),
+            ("[a-c]*", &["", "ab", "d", "abc"]),
+            (".*", &["", "a", "\n", "ab"]),
+            ("a*b", &["b", "ab", "aaab", "aaac"]),
+            ("a+b", &["ab", "aaab", "b"]),
+            ("a*?b", &["b", "ab", "aaab"]),
+            ("a+?b", &["ab", "aaab", "b"]),
+            ("(a*)b", &["b", "ab", "aaab"]),
+            ("(a+)b", &["ab", "aaab", "b"]),
+            ("(a*)", &["", "a", "aaa"]),
+            ("\\babc\\b", &["abc", " abc ", "xabc", ""]),
+            ("(a)\\1", &["aa", "a", "ab", "aaa"]),
+            ("(a)(b)\\2\\1", &["abba", "abab", "ab"]),
+            ("(a)?\\1", &["", "a", "aa"]),
+            ("(a*)\\1", &["", "a", "aa", "aaaa"]),
+            ("(?<x>a)\\k<x>", &["aa", "a", "ab"]),
+            ("(?:a?){2}b", &["b", "ab", "aab", "aaab"]),
+            ("(?:){2}a", &["a"]),
+            ("(?:a*){2}b", &["b", "ab", "aaab", "aaaab"]),
+            (".b", &["ab", "\nb", "b"]),
+            ("[^a]b", &["bb", "ab", "cb"]),
+            ("", &["", "a"]),
+            ("^$", &["", "a"]),
+        ];
+        for (pattern, inputs) in cases {
+            let mut codegen = regex(pattern, "");
+            codegen.set_codegen_enabled(true);
+            assert!(codegen.codegen_ready(), "{pattern}");
+            let mut bytecode = regex(pattern, "");
+            bytecode.set_bytecode_enabled(true);
+            for input in *inputs {
+                let units = utf16(input);
+                for start in 0..=units.len() {
+                    assert_eq!(
+                        codegen.exec_from(&units, start),
+                        bytecode.exec_from(&units, start),
+                        "{pattern} input {input:?} start {start}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn codegen_falls_back_for_unsupported_patterns() {
+        for (pattern, flags, inputs) in [
+            ("é", "i", &["é", "É", "e"][..]),
+            ("(a)\\1", "i", &["aa", "aA", "ab"][..]),
+            ("😀", "u", &["😀", "a"][..]),
+            ("(?=😀)😀", "u", &["😀", "a"][..]),
+            ("a{17}", "", &["aaaaaaaaaaaaaaaaa", "a"][..]),
+            ("(?=a|b)c", "", &["ac", "bc", "c"][..]),
+            ("(?=a*)b", "", &["b", "ab"][..]),
+            ("(?<=a*)b", "", &["ab", "b"][..]),
+            ("(?=(?=a)a)a", "", &["a", "b"][..]),
+            ("(?=(a)\\1)b", "", &["aab", "b"][..]),
+            ("(a)*", "", &["a", "aaa"][..]),
+            ("(?:ab)*", "", &["ab", "abab", "a"][..]),
+            ("(a|b)*", "", &["ab", "ba", "c"][..]),
+            ("(?:a*)*", "", &["a", "aaa", ""][..]),
+        ] {
+            let mut codegen = regex(pattern, flags);
+            codegen.set_codegen_enabled(true);
+            assert!(!codegen.codegen_ready(), "{pattern}");
+            let mut reference = regex(pattern, flags);
+            reference.set_bytecode_enabled(true);
+            for input in inputs {
+                let units = utf16(input);
+                for start in 0..=units.len() {
+                    assert_eq!(
+                        codegen.exec_from(&units, start),
+                        reference.exec_from(&units, start),
+                        "{pattern} input {input:?} start {start}"
+                    );
+                }
+            }
+            assert!(codegen.codegen_stats().fallbacks > 0, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn codegen_budget_limits_match_the_outcome() {
+        let mut codegen = regex("aaaa", "");
+        codegen.set_codegen_enabled(true);
+        assert!(codegen.codegen_ready());
+        codegen.set_limits(Limits {
+            max_steps: 1,
+            max_stack_depth: 64,
+        });
+        codegen.reset_codegen_stats();
+        assert_eq!(codegen.exec_str("aaaa", 0), Err(MatchError::StepLimit));
+        assert_eq!(codegen.last_execution(), JitExecution::CodegenArm64);
+        assert_eq!(codegen.codegen_stats().exhausted, 1);
+
+        codegen.set_limits(Limits {
+            max_steps: 100,
+            max_stack_depth: 64,
+        });
+        assert_eq!(span(&codegen.exec_str("aaaa", 0).unwrap()), Some((0, 4)));
+
+        let mut star = regex("a*", "");
+        star.set_codegen_enabled(true);
+        star.set_limits(Limits {
+            max_steps: 4,
+            max_stack_depth: 64,
+        });
+        assert_eq!(star.exec_str("aaa", 0), Err(MatchError::StepLimit));
+        star.set_limits(Limits {
+            max_steps: 5,
+            max_stack_depth: 64,
+        });
+        assert_eq!(span(&star.exec_str("aaa", 0).unwrap()), Some((0, 3)));
+    }
+
+    #[test]
+    fn codegen_captures_with_sticky_and_global_offsets() {
+        for flags in ["g", "y"] {
+            let mut codegen = regex("(a)(b)?", flags);
+            codegen.set_codegen_enabled(true);
+            assert!(codegen.codegen_ready());
+            let mut reference = regex("(a)(b)?", flags);
+            reference.set_bytecode_enabled(true);
+            let input = utf16("xabxab");
+            for last_index in 0..=input.len() + 1 {
+                assert_eq!(
+                    codegen.exec(&input, last_index),
+                    reference.exec(&input, last_index),
+                    "{flags} lastIndex {last_index}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn codegen_ascii_case_insensitive() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("abc", "i", &["abc", "AbC", "xABC", "ABD", ""]),
+            ("[a-c]+", "i", &["AbC", "ABC", "d", ""]),
+            ("[^a]", "i", &["A", "b", ""]),
+            ("(a)b", "i", &["Ab", "aB", "AB", "ac"]),
+            ("\\babc\\b", "i", &["AbC", "xABC", " abc "]),
+            ("^a", "im", &["A", "x\nA", "b"]),
+        ];
+        for (pattern, flags, inputs) in cases {
+            let mut codegen = regex(pattern, flags);
+            codegen.set_codegen_enabled(true);
+            assert!(codegen.codegen_ready(), "{pattern} {flags}");
+            let mut reference = regex(pattern, flags);
+            reference.set_bytecode_enabled(true);
+            for input in *inputs {
+                let units = utf16(input);
+                for start in 0..=units.len() {
+                    assert_eq!(
+                        codegen.exec_from(&units, start),
+                        reference.exec_from(&units, start),
+                        "{pattern} {flags} input {input:?} start {start}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn codegen_backreferences_with_sticky_and_global_offsets() {
+        for flags in ["g", "y"] {
+            let mut codegen = regex("(a*)\\1", flags);
+            codegen.set_codegen_enabled(true);
+            assert!(codegen.codegen_ready());
+            let mut reference = regex("(a*)\\1", flags);
+            reference.set_bytecode_enabled(true);
+            let input = utf16("aaaa x aaaa");
+            for last_index in 0..=input.len() + 1 {
+                assert_eq!(
+                    codegen.exec(&input, last_index),
+                    reference.exec(&input, last_index),
+                    "{flags} lastIndex {last_index}"
+                );
+            }
+        }
+
+        let mut backref = regex("(a)\\1", "");
+        backref.set_codegen_enabled(true);
+        backref.reset_codegen_stats();
+        let (matched, steps) = backref.steps_for(&utf16("aa"), 0).unwrap();
+        assert!(matched.is_some());
+        assert_eq!(backref.codegen_stats().work, 4);
+        assert_eq!(steps, 5);
+    }
+
+    #[test]
+    fn codegen_fixed_width_assertions() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("(?=a)a", "", &["a", "b", "aa"]),
+            ("(?!a)b", "", &["b", "ab", "bb"]),
+            ("(?<=a)b", "", &["ab", "bb", "aab"]),
+            ("(?<!a)b", "", &["bb", "ab", "cb"]),
+            ("(?=ab)abc", "", &["abc", "ab", "xabc"]),
+            ("(?<=ab)c", "", &["abc", "xabc", "ab"]),
+            ("(?=(a))a", "", &["a", "b"]),
+            ("(?!(a))b", "", &["b", "ab"]),
+            ("(?<=(a))b", "", &["ab", "cb"]),
+            ("(?<!(a))b", "", &["cb", "ab"]),
+            ("(?=(?:ab){2})abab", "", &["abab", "ab", "xabab"]),
+            ("(?<=^a)b", "", &["ab", "xab"]),
+            ("(?=\\babc)abc", "", &["abc", "xabc"]),
+            ("(?=a)a", "i", &["a", "A"]),
+        ];
+        for (pattern, flags, inputs) in cases {
+            let mut codegen = regex(pattern, flags);
+            codegen.set_codegen_enabled(true);
+            assert!(codegen.codegen_ready(), "{pattern} {flags}");
+            let mut reference = regex(pattern, flags);
+            reference.set_bytecode_enabled(true);
+            for input in *inputs {
+                let units = utf16(input);
+                for start in 0..=units.len() {
+                    assert_eq!(
+                        codegen.exec_from(&units, start),
+                        reference.exec_from(&units, start),
+                        "{pattern} {flags} input {input:?} start {start}"
+                    );
+                }
+            }
+        }
+
+        for flags in ["g", "y"] {
+            let mut codegen = regex("(?=(a))a", flags);
+            codegen.set_codegen_enabled(true);
+            let mut reference = regex("(?=(a))a", flags);
+            reference.set_bytecode_enabled(true);
+            let input = utf16("xaxa");
+            for last_index in 0..=input.len() + 1 {
+                assert_eq!(
+                    codegen.exec(&input, last_index),
+                    reference.exec(&input, last_index),
+                    "{flags} lastIndex {last_index}"
+                );
+            }
+        }
+
+        let mut assertion = regex("(?=a)a", "");
+        assertion.set_codegen_enabled(true);
+        assertion.reset_codegen_stats();
+        let (matched, steps) = assertion.steps_for(&utf16("a"), 0).unwrap();
+        assert!(matched.is_some());
+        assert_eq!(assertion.codegen_stats().work, 4);
+        assert_eq!(steps, 5);
+    }
+
+    #[test]
+    fn codegen_word_boundaries_and_multiline_anchors() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("\\babc\\b", "", &["abc", " abc ", "xabc", ""]),
+            ("\\Babc", "", &["xabc", "abc", " abc"]),
+            ("^abc", "m", &["abc", "x\nabc", "xabc"]),
+            ("abc$", "m", &["abc", "abc\nx", "xabc"]),
+            ("^$", "m", &["", "a", "a\n\nb"]),
+            ("^abc$", "m", &["abc", "x\nabc", "abc\nx"]),
+            ("(\\babc\\b)", "", &["abc", " abc ", "xabc"]),
+        ];
+        for (pattern, flags, inputs) in cases {
+            let mut codegen = regex(pattern, flags);
+            codegen.set_codegen_enabled(true);
+            assert!(codegen.codegen_ready(), "{pattern} {flags}");
+            let mut reference = regex(pattern, flags);
+            reference.set_bytecode_enabled(true);
+            for input in *inputs {
+                let units = utf16(input);
+                for start in 0..=units.len() {
+                    assert_eq!(
+                        codegen.exec_from(&units, start),
+                        reference.exec_from(&units, start),
+                        "{pattern} {flags} input {input:?} start {start}"
+                    );
+                }
+            }
+        }
+
+        let mut boundary = regex("\\babc\\b", "");
+        boundary.set_codegen_enabled(true);
+        boundary.reset_codegen_stats();
+        let (matched, steps) = boundary.steps_for(&utf16("abc"), 0).unwrap();
+        assert!(matched.is_some());
+        assert_eq!(boundary.codegen_stats().work, 5);
+        assert_eq!(steps, 6);
+
+        let mut multiline = regex("^abc", "m");
+        multiline.set_codegen_enabled(true);
+        multiline.reset_codegen_stats();
+        let (matched, steps) = multiline.steps_for(&utf16("abc"), 0).unwrap();
+        assert!(matched.is_some());
+        assert_eq!(multiline.codegen_stats().work, 4);
+        assert_eq!(steps, 5);
+    }
+
+    #[test]
+    fn codegen_unbounded_captures_with_sticky_and_global_offsets() {
+        for flags in ["g", "y"] {
+            let mut codegen = regex("(a*)b", flags);
+            codegen.set_codegen_enabled(true);
+            assert!(codegen.codegen_ready());
+            let mut reference = regex("(a*)b", flags);
+            reference.set_bytecode_enabled(true);
+            let input = utf16("aabxaaab");
+            for last_index in 0..=input.len() + 1 {
+                assert_eq!(
+                    codegen.exec(&input, last_index),
+                    reference.exec(&input, last_index),
+                    "{flags} lastIndex {last_index}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn codegen_rejects_too_many_captures() {
+        let pattern = "(a)".repeat(9);
+        let mut codegen = Regex::new(&pattern, "").unwrap();
+        codegen.set_codegen_enabled(true);
+        assert!(!codegen.codegen_ready());
+        let mut reference = Regex::new(&pattern, "").unwrap();
+        reference.set_bytecode_enabled(true);
+        let input = utf16(&"a".repeat(9));
+        assert_eq!(codegen.exec_from(&input, 0), reference.exec_from(&input, 0));
+    }
+
+    #[test]
+    fn codegen_rejects_oversized_stack_plans() {
+        let pattern = "(?:a|b)".repeat(65);
+        let mut codegen = Regex::new(&pattern, "").unwrap();
+        codegen.set_codegen_enabled(true);
+        assert!(!codegen.codegen_ready());
+        let mut reference = Regex::new(&pattern, "").unwrap();
+        reference.set_bytecode_enabled(true);
+        let input = utf16("abababab");
+        assert_eq!(codegen.exec_from(&input, 0), reference.exec_from(&input, 0));
+    }
+
+    #[test]
+    fn codegen_backtracking_respects_stack_and_work() {
+        let mut pattern = regex("a{0,3}ab", "");
+        pattern.set_codegen_enabled(true);
+        assert!(pattern.codegen_ready());
+        pattern.set_limits(Limits {
+            max_steps: 100,
+            max_stack_depth: 0,
+        });
+        assert_eq!(pattern.exec_str("aaab", 0), Err(MatchError::StackLimit));
+        assert_eq!(pattern.codegen_stats().stack_exhausted, 1);
+        pattern.set_limits(Limits {
+            max_steps: 100,
+            max_stack_depth: 4,
+        });
+        assert_eq!(span(&pattern.exec_str("aaab", 0).unwrap()), Some((0, 4)));
+        assert!(pattern.codegen_stats().max_stack_bytes > 0);
+
+        let mut alternatives = regex("a|b", "");
+        alternatives.set_codegen_enabled(true);
+        alternatives.reset_codegen_stats();
+        let (_, steps) = alternatives.steps_for(&utf16("b"), 0).unwrap();
+        assert_eq!(alternatives.codegen_stats().work, 4);
+        assert_eq!(steps, 5);
+
+        let mut capture = regex("(a|b)c", "");
+        capture.set_codegen_enabled(true);
+        capture.set_limits(Limits {
+            max_steps: 100,
+            max_stack_depth: 0,
+        });
+        assert_eq!(capture.exec_str("bc", 0), Err(MatchError::StackLimit));
+        capture.set_limits(Limits {
+            max_steps: 100,
+            max_stack_depth: 4,
+        });
+        let matched = capture.exec_str("bc", 0).unwrap().expect("capture");
+        assert_eq!(matched.captures, vec![Some((0, 2)), Some((0, 1))]);
+    }
+
+    #[test]
+    fn codegen_latin1_matches_utf16() {
+        for (pattern, flags) in [
+            ("abc", "g"),
+            ("[a-c]{2}", "g"),
+            ("a{0,3}", "g"),
+            ("(a|b)c", "g"),
+            ("(a){2,3}", "g"),
+            ("a*", "g"),
+            ("a+b", "g"),
+            ("(a*)b", "g"),
+            ("\\babc\\b", "g"),
+            ("abc", "ig"),
+            ("[a-c]+", "ig"),
+            ("(a)b", "ig"),
+            ("(a)\\1", "g"),
+            ("(.)\\1", "g"),
+            ("(?=a)a", "g"),
+            ("(?<=a)b", "g"),
+            ("(?!a)b", "g"),
+            ("(?<!a)b", "g"),
+            ("(?=(a))a", "g"),
+            ("^abc", "gm"),
+            ("abc$", "gm"),
+            ("^abc$", "g"),
+            ("", "g"),
+        ] {
+            let mut codegen = regex(pattern, flags);
+            codegen.set_codegen_enabled(true);
+            assert!(codegen.codegen_latin1_ready(), "{pattern}");
+            let text = b"xxabcxxab";
+            let units = utf16("xxabcxxab");
+            for last_index in 0..=text.len() + 1 {
+                assert_eq!(
+                    codegen.exec_latin1(text, last_index),
+                    codegen.exec(&units, last_index),
+                    "{pattern} lastIndex {last_index}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn codegen_handles_lone_surrogates() {
+        let input = [0xD800u16, 0x0061, 0x0062];
+        let pattern = Regex::new_utf16(&[0x0061, 0x0062], Flags::default()).unwrap();
+        let mut codegen = pattern.clone();
+        codegen.set_codegen_enabled(true);
+        assert!(codegen.codegen_ready());
+        let mut bytecode = pattern.clone();
+        bytecode.set_bytecode_enabled(true);
+        for start in 0..=input.len() {
+            assert_eq!(
+                codegen.exec_from(&input, start),
+                bytecode.exec_from(&input, start),
+                "start {start}"
+            );
+        }
+
+        let pattern = Regex::new_utf16(&[0xD800], Flags::default()).unwrap();
+        let mut codegen = pattern.clone();
+        codegen.set_codegen_enabled(true);
+        assert!(codegen.codegen_ready());
+        let matched = codegen.exec_from(&input, 0).unwrap().expect("surrogate");
+        assert_eq!((matched.start, matched.end), (0, 1));
+    }
+
+    #[test]
+    fn codegen_counters_and_precedence() {
+        let mut pattern = regex("abc", "g");
+        pattern.set_codegen_enabled(true);
+        pattern.reset_codegen_stats();
+        pattern.reset_prefilter_stats();
+        pattern.exec_from(&utf16("xxabc"), 0).unwrap();
+        let stats = pattern.codegen_stats();
+        assert_eq!(stats.searches, 1);
+        assert_eq!(stats.matches, 1);
+        assert!(stats.work > 0);
+        let prefilter = pattern.prefilter_stats();
+        assert_eq!(prefilter.candidates, 1);
+        assert_eq!(prefilter.skipped, 2);
+
+        let mut both = regex("abc", "");
+        both.set_jit_enabled(true);
+        both.set_codegen_enabled(true);
+        assert!(both.jit_ready());
+        assert!(both.codegen_ready());
+        both.exec_from(&utf16("abc"), 0).unwrap();
+        assert_eq!(both.last_execution(), JitExecution::CodegenArm64);
+    }
+
+    #[test]
+    fn codegen_measurements() {
+        use std::time::Instant;
+
+        let text = format!("{}b", "a".repeat(2000));
+        let units = utf16(&text);
+        let mut codegen = regex("aaaaaaaab", "");
+        codegen.set_codegen_enabled(true);
+        assert!(codegen.codegen_ready());
+        let mut bytecode = regex("aaaaaaaab", "");
+        bytecode.set_bytecode_enabled(true);
+        assert!(bytecode.bytecode_ready());
+
+        let (matched_codegen, steps_codegen) =
+            codegen.steps_for(&units, 0).expect("codegen search");
+        let (matched_bytecode, steps_bytecode) =
+            bytecode.steps_for(&units, 0).expect("bytecode search");
+        assert_eq!(span(&matched_codegen), span(&matched_bytecode));
+
+        let iterations = 20;
+        let start = Instant::now();
+        for _ in 0..iterations {
+            let _ = codegen.find(&units).expect("codegen repeat");
+        }
+        let codegen_time = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..iterations {
+            let _ = bytecode.find(&units).expect("bytecode repeat");
+        }
+        let bytecode_time = start.elapsed();
+        println!(
+            "codegen measurement: pattern=aaaaaaaab steps codegen={steps_codegen} bytecode={steps_bytecode} time codegen={codegen_time:?} bytecode={bytecode_time:?}"
+        );
+
+        let input = utf16("aaab");
+        let mut backtracking = regex("(a{0,3})ab", "");
+        backtracking.set_codegen_enabled(true);
+        assert!(backtracking.codegen_ready());
+        let (matched, steps) = backtracking
+            .steps_for(&input, 0)
+            .expect("backtracking search");
+        assert_eq!(span(&matched), Some((0, 4)));
+        assert_eq!(
+            matched.expect("match").captures,
+            vec![Some((0, 4)), Some((0, 2))]
+        );
+        let stats = backtracking.codegen_stats();
+        assert_eq!(steps, 13);
+        assert_eq!(stats.work, 13);
+        assert_eq!(stats.max_stack_bytes, 96);
+        assert_eq!(
+            backtracking
+                .codegen_summary()
+                .expect("summary")
+                .max_stack_entries,
+            3
+        );
+        println!(
+            "codegen backtracking measurement: steps={steps} work={} stack={} candidates={}",
+            stats.work,
+            stats.max_stack_bytes,
+            backtracking.prefilter_stats().candidates
+        );
+
+        let mut star = regex("a*", "");
+        star.set_codegen_enabled(true);
+        let (matched, steps) = star.steps_for(&utf16("aaa"), 0).expect("star search");
+        assert_eq!(span(&matched), Some((0, 3)));
+        assert_eq!(steps, 5);
+        assert_eq!(star.codegen_stats().work, 5);
+        assert_eq!(star.codegen_stats().max_stack_bytes, 24);
+
+        let mut star_suffix = regex("a*b", "");
+        star_suffix.set_codegen_enabled(true);
+        star_suffix.reset_codegen_stats();
+        star_suffix.reset_prefilter_stats();
+        let (matched, steps) = star_suffix
+            .steps_for(&utf16("xxxab"), 0)
+            .expect("star suffix search");
+        assert_eq!(span(&matched), Some((3, 5)));
+        assert_eq!(steps, 8);
+        assert_eq!(star_suffix.codegen_stats().work, 4);
+        let prefilter = star_suffix.prefilter_stats();
+        assert_eq!(prefilter.skipped, 3);
+        assert_eq!(prefilter.candidates, 1);
+        println!(
+            "codegen unbounded measurement: steps={steps} work={} skipped={} candidates={}",
+            star_suffix.codegen_stats().work,
+            prefilter.skipped,
+            prefilter.candidates
+        );
     }
 
     #[test]
