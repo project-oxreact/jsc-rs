@@ -1234,3 +1234,42 @@ fn direct_tail_import_retires_only_its_own_frame() {
     );
     assert_eq!(entries(&events), ["f[I32(3)]"]);
 }
+
+#[test]
+fn tail_references_have_no_saved_callee_and_no_second_charge() {
+    for target in [&[65, 0, 19, 0, 0][..], &[210, 0, 21, 0]] {
+        let fixture = |ops: &[u8]| {
+            let mut m = Module::new();
+            let unary = m.ty(&[I32], &[I32]);
+            m.import_func("env", "f", unary);
+            m.table(1, None);
+            m.elements(0, 0, &[0]);
+            m.func(unary, &[], Code::new().get(0).raw(ops));
+            m.build()
+        };
+        let mut imports = Imports::new();
+        imports.function(
+            "env",
+            "f",
+            HostFunction::suspending(&[ValueType::I32], &[ValueType::I32], 42),
+        );
+        let mut instance = Instance::with_imports(&fixture(&[16, 0]), imports).unwrap();
+        instance.install_fixture_body(&fixture(target));
+        let args = [Value::I32(9)];
+        assert!(matches!(
+            instance.begin(1, &args, 1),
+            Err(CallError::Trap(Trap::OutOfFuel))
+        ));
+        drop(instance.begin(1, &args, 2).unwrap());
+        let Turn::Import(saved) = instance.begin(1, &args, 2).unwrap() else {
+            panic!()
+        };
+        assert_eq!(saved.request.args, args);
+        assert_eq!(saved.usage(), (0, 0));
+        assert_eq!(instance.fuel_left(), 0);
+        let Turn::Returned(values) = instance.resume(*saved, &args, 0).unwrap() else {
+            panic!()
+        };
+        assert_eq!(values, args);
+    }
+}

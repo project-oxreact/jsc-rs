@@ -337,3 +337,47 @@ fn exception_references_survive_resumption() {
 fn native_exception_references_survive_resumption() {
     native_fixture(EXCEPTION_REFS, EXCEPTION_RESULT);
 }
+
+const TAIL_REFS: &str = r#"function fixture(op){
+ return mod(typesec([[[I32],[I32]]]),sec(2,vec([imp('env','f',[0,0]),imp('env','t',[1,FUN,0,1])])),funcs([0]),exports([exp('x',0,1)]),sec(9,vec([[3,0,1,0]])),code([body(op)]))
+}
+var tb=new WebAssembly.Table({element:'anyfunc',initial:1}),n=0;
+function run(op){
+ var q=loadFixture(fixture,op,{env:{f:function(x){n++;gc();return x+2},t:tb}});
+ try{print(q.x(5),n)}catch(e){print(e.name,e.message.split(' (evaluating')[0],n)}
+}
+run([32,0,210,0,20,0,65,1,106]);
+run([32,0,210,0,21,0]);
+run([32,0,208,0,21,0]);
+var ind=[32,0,65,0,19,0,0];
+run(ind);run([32,0,65,1,19,0,0]);
+tb.set(0,p().seven);run(ind);
+tb.set(0,p().neg);run(ind);
+tb.set(0,c(CNEG,function(x){n++;gc();return x+11}).re);run(ind);
+function local(op){return mod(typesec([[[I32],[I32]]]),funcs([0]),tabs([[FUN,1]]),exports([exp('x',0,0),exp('t',1,0)]),sec(9,vec([[0,65,0,11,1,0]])),code([body(op)]))}
+var dec=[32,0,69,4,64,65,7,15,11,32,0,65,1,107];
+print(loadFixture(local,dec.concat([210,0,21,0])).x(17));
+var q=loadFixture(local,dec.concat([65,0,19,0,0]));
+print(q.x(17));q.t.set(0,p().neg);print(q.x(6));"#;
+const TAIL_RESULT: &str = "8 1
+7 2
+RuntimeError call_ref to a null reference 2
+RuntimeError call_indirect to a signature that does not match 2
+RuntimeError Out of bounds call_indirect 2
+RuntimeError call_indirect to a signature that does not match 2
+-5 2
+16 3
+7
+7
+-5";
+
+#[test]
+fn tail_references_resolve_live_targets() {
+    translated_fixture(TAIL_REFS, TAIL_RESULT);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_tail_references_resolve_live_targets() {
+    native_fixture(TAIL_REFS, TAIL_RESULT);
+}

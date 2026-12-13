@@ -65,7 +65,10 @@ pub(super) enum Op {
     /// `ty` is the canonical id of the expected type.
     CallIndirect {
         ty: u32,
-        table: u32,
+        // None takes a typed function reference directly from the stack.
+        table: Option<u32>,
+        tail: bool,
+        params: u32,
     },
     Drop,
     Select,
@@ -642,9 +645,14 @@ impl Compiler<'_> {
                     }
                 }
             }
-            0x11 => {
+            0x11 | 0x13..=0x15 => {
                 let type_index = self.var_u32()? as usize;
-                let table = self.var_u32()?;
+                let table = if op <= 0x13 {
+                    Some(self.var_u32()?)
+                } else {
+                    None
+                };
+                let tail = matches!(op, 0x13 | 0x15);
                 if !self.live {
                     return Ok(());
                 }
@@ -664,12 +672,20 @@ impl Compiler<'_> {
                 let results =
                     u32::try_from(ty.results.len()).map_err(|_| inconsistent("results"))?;
                 self.emit(
-                    Op::CallIndirect { ty: id, table },
+                    Op::CallIndirect {
+                        ty: id,
+                        table,
+                        tail,
+                        params,
+                    },
                     params
                         .checked_add(1)
                         .ok_or_else(|| inconsistent("params"))?,
-                    results,
+                    if tail { 0 } else { results },
                 )?;
+                if tail {
+                    self.become_dead();
+                }
             }
             0x1a => self.emit(Op::Drop, 1, 0)?,
             0x1b => self.emit(Op::Select, 3, 1)?,

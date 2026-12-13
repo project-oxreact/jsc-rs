@@ -532,6 +532,8 @@ pub enum Trap {
     Unreachable,
     /// A null exception reference was thrown.
     NullException,
+    /// A typed call targeted a null function reference.
+    NullFunction,
     /// An integer division or remainder by zero.
     DivisionByZero,
     /// `i32.div_s` or `i64.div_s` of the minimum value by -1.
@@ -561,6 +563,7 @@ impl Trap {
     /// The text of the engine's error for this trap.
     pub fn message(self) -> &'static str {
         match self {
+            Trap::NullFunction => "call_ref to a null reference",
             Trap::NullException => "throw_ref on a null reference",
             Trap::Unreachable => "Unreachable code should not be executed",
             Trap::DivisionByZero => "Division by zero",

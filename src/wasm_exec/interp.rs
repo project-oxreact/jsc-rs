@@ -884,35 +884,59 @@ pub(super) fn drive(
                     call!(index - imported, tail);
                 }
             }
-            Op::CallIndirect { ty, table } if linked.vm_table(table) => {
+            Op::CallIndirect {
+                ty,
+                table: Some(table),
+                tail,
+                params,
+            } if linked.vm_table(table) => {
                 let index = state.pop()? as u32;
                 state.tick()?;
-                host!(Ok::<_, Stop>(Some(Request::table(
-                    table,
-                    TableAccess::Call { index, ty }
-                ))));
+                if tail {
+                    state.slide(base, params as usize)?;
+                }
+                host!(
+                    Ok::<_, Stop>(Some(Request::table(table, TableAccess::Call { index, ty }))),
+                    tail
+                );
             }
-            Op::CallIndirect { ty, table } => {
-                let index = state.pop()? as u32;
-                let entry = state
-                    .tables
-                    .get(table as usize)
-                    .and_then(|table| table.lock().ok()?.entries.get(index as usize).copied())
-                    .ok_or(Trap::OutOfBoundsCallIndirect)?;
-                let callee = match entry {
-                    super::NULL_REF => return Err(Trap::BadSignature.into()),
-                    slot => (slot - 1) as usize,
+            Op::CallIndirect {
+                ty,
+                table,
+                tail,
+                params,
+            } => {
+                let operand = state.pop()?;
+                let entry = match table {
+                    Some(table) => state
+                        .tables
+                        .get(table as usize)
+                        .and_then(|table| {
+                            table
+                                .lock()
+                                .ok()?
+                                .entries
+                                .get(operand as u32 as usize)
+                                .copied()
+                        })
+                        .ok_or(Trap::OutOfBoundsCallIndirect)?,
+                    None if operand == super::NULL_REF => return Err(Trap::NullFunction.into()),
+                    None => operand,
                 };
+                let callee = entry.checked_sub(1).ok_or(Trap::BadSignature)? as usize;
+                if tail {
+                    state.slide(base, params as usize)?;
+                }
                 if callee < imported {
                     if linked.type_ids.get(callee) != Some(&ty) {
                         return Err(Trap::BadSignature.into());
                     }
-                    host!(state.call_host(linked, callee));
+                    host!(state.call_host(linked, callee), tail);
                 } else if callee - imported < funcs.len() {
                     if funcs.get(callee - imported).map(|f| f.type_id) != Some(ty) {
                         return Err(Trap::BadSignature.into());
                     }
-                    call!(callee - imported, false);
+                    call!(callee - imported, tail);
                 } else {
                     // A function of another instance that a table holds. The
                     // list is not borrowed while it runs.
@@ -931,7 +955,7 @@ pub(super) fn drive(
                     if let Some(call) = &mut request {
                         call.slot = u32::try_from(callee).map_err(|_| Trap::Inconsistent)?;
                     }
-                    host!(Ok::<_, Stop>(request));
+                    host!(Ok::<_, Stop>(request), tail);
                 }
             }
             Op::Drop => {
