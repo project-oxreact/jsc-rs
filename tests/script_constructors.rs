@@ -9,6 +9,10 @@ use std::{ffi::OsStr, path::PathBuf, process::Command};
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let k='constructor';print(new ({}).constructor() instanceof Object,({}) instanceof ({})[k])",
+        "true true",
+    ),
+    (
         "let log='', key=Symbol();function A(x){this.x=x}
          let proto={get [key](){log+=this.tag;return A}};
          let o=Object.create(proto);o.tag='g';
@@ -358,19 +362,11 @@ fn reflect_construct_bytecode_and_limits() {
 
 #[test]
 fn unsupported_constructor_protocols() {
-    for source in [
-        "let k={toString(){return 'C'}};let obj={C:function(){}};new obj[k]()",
-        "new ({}).constructor()",
-        "let k='constructor'; ({}) instanceof ({})[k]",
-    ] {
-        assert!(
-            matches!(
-                script(source).execute_value(1000),
-                Err(Error::Unsupported { .. })
-            ),
-            "{source}"
-        );
-    }
+    let source = "let k={toString(){return 'C'}};let obj={C:function(){}};new obj[k]()";
+    assert!(matches!(
+        script(source).execute_value(1000),
+        Err(Error::Unsupported { .. })
+    ));
 
     // A `Symbol.hasInstance` method takes over `instanceof`, which would need
     // a script call: it compiles and running it is refused.

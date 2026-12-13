@@ -35,6 +35,7 @@ impl Realm {
         roots: &Prototypes,
     ) -> Result<(), ObjError> {
         if self.globals.shell.get() {
+            self.install_constructors(roots)?;
             let name = "createGlobalObject";
             let function = self.dynamic_intrinsic(
                 roots.function_prototype,
@@ -56,6 +57,75 @@ impl Realm {
         Ok(())
     }
 
+    // Direct calls can be statically lowered. Property reads through a
+    // different global need actual function objects with stable identities.
+    fn install_constructors(self: &Rc<Self>, roots: &Prototypes) -> Result<(), ObjError> {
+        let define = |owner: Value, name: &str, value: Value, mutable: bool| {
+            self.space.define_own_property(
+                owner,
+                &name.into(),
+                &Descriptor::data(Some(value), Some(mutable), Some(false), Some(mutable)),
+            )
+        };
+        for (name, prototype, kind) in [
+            ("Object", roots.object, HostConstructor::Object),
+            (
+                "Map",
+                roots.map,
+                HostConstructor::Collection(CollectionKind::Map),
+            ),
+            (
+                "Set",
+                roots.set,
+                HostConstructor::Collection(CollectionKind::Set),
+            ),
+        ] {
+            let function = self.dynamic_intrinsic(roots.function_prototype, name, kind)?;
+            define(roots.global, name, function, true)?;
+            define(function, "prototype", prototype, false)?;
+            define(prototype, "constructor", function, true)?;
+            if kind == HostConstructor::Object {
+                for key in [
+                    "getPrototypeOf",
+                    "setPrototypeOf",
+                    "create",
+                    "keys",
+                    "getOwnPropertyNames",
+                    "getOwnPropertySymbols",
+                    "getOwnPropertyDescriptor",
+                    "hasOwn",
+                    "is",
+                    "freeze",
+                    "seal",
+                    "preventExtensions",
+                    "isFrozen",
+                    "isSealed",
+                    "isExtensible",
+                ] {
+                    let method = ObjectMethod::from_name(key).ok_or(ObjError::NotCallable)?;
+                    let value = self.dynamic_intrinsic(
+                        roots.function_prototype,
+                        key,
+                        HostConstructor::ObjectMethod(method),
+                    )?;
+                    define(function, key, value, true)?;
+                }
+            }
+        }
+        define(roots.global, "Symbol", roots.symbol, true)?;
+        for (index, name) in ERROR_NAMES.into_iter().enumerate() {
+            let constructor = roots.error_constructors[index];
+            let parent = if index == 0 {
+                roots.function_prototype
+            } else {
+                roots.error_constructors[0]
+            };
+            self.space.set_prototype_of(constructor, Some(parent))?;
+            define(roots.global, name, constructor, true)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn build_global(self: &Rc<Self>) -> Result<Prototypes, Error> {
         self.globals.initializing.set(true);
         let result = self.init_prototypes();
@@ -69,8 +139,33 @@ impl Realm {
             .borrow_mut()
             .push(LocalState::default());
         let mut owners = self.globals.owners.borrow_mut();
-        for &value in self.host_constructors.borrow().keys() {
-            owners.entry(value).or_insert(index);
+        for &value in self
+            .host_constructors
+            .borrow()
+            .keys()
+            .chain(self.collection_functions.borrow().keys())
+        {
+            if let std::collections::hash_map::Entry::Vacant(entry) = owners.entry(value) {
+                entry.insert(index);
+                if self.globals.shell.get()
+                    && value != roots.function_prototype
+                    // Some virtual methods do not yet implement their own
+                    // name and length. Do not inherit the empty defaults.
+                    && (value == roots.symbol || self.host_constructors.borrow().contains_key(&value))
+                    && self
+                        .space
+                        .get_prototype_of(value)
+                        .map_err(|_| Error::Heap)?
+                        == Some(roots.object)
+                {
+                    self.space
+                        .set_prototype_of(value, Some(roots.function_prototype))
+                        .map_err(|_| Error::Heap)?;
+                }
+            }
+        }
+        for constructor in roots.error_constructors {
+            owners.insert(constructor, index);
         }
         Ok(roots)
     }

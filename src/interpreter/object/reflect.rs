@@ -102,7 +102,12 @@ impl Runtime<'_> {
                 }
                 if matches!(
                     object.host_constructor(),
-                    Some(super::HostConstructor::Eval | super::HostConstructor::FunctionPrototype)
+                    Some(
+                        super::HostConstructor::Eval
+                            | super::HostConstructor::CreateGlobalObject
+                            | super::HostConstructor::ObjectMethod(_)
+                            | super::HostConstructor::FunctionPrototype
+                    )
                 ) {
                     return Err(self.throw_type_error(message, site));
                 }
@@ -114,8 +119,14 @@ impl Runtime<'_> {
                 }
                 // These are constructors, but their host paths do not
                 // implement script newTarget semantics.
-                if object.host_constructor() == Some(super::HostConstructor::RegExp)
-                    || object.error_constructor_kind().is_some()
+                if matches!(
+                    object.host_constructor(),
+                    Some(
+                        super::HostConstructor::RegExp
+                            | super::HostConstructor::Object
+                            | super::HostConstructor::Collection(_)
+                    )
+                ) || object.error_constructor_kind().is_some()
                 {
                     native = true;
                     return Ok(());

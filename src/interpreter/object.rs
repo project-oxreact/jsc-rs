@@ -929,9 +929,11 @@ impl Realm {
 
     /// The shared constructor object for an error kind, if prototypes exist.
     pub(super) fn error_constructor_kind(&self, id: Value) -> Option<usize> {
-        self.prototypes
-            .get()
-            .and_then(|roots| roots.error_constructors.iter().position(|&item| item == id))
+        self.globals
+            .roots
+            .borrow()
+            .iter()
+            .find_map(|roots| roots.error_constructors.iter().position(|&item| item == id))
     }
 }
 

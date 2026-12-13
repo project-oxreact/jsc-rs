@@ -12,6 +12,9 @@ use crate::property::Descriptor;
 pub(crate) enum HostConstructor {
     Array,
     CreateGlobalObject,
+    Object,
+    ObjectMethod(ObjectMethod),
+    Collection(CollectionKind),
     Eval,
     Function,
     GeneratorFunction,
@@ -357,6 +360,8 @@ impl Realm {
             && object.callback_info().is_none()
             && !object.is_wasm_function()
             && object.generator_method().is_none()
+            && self.intrinsic_global(object).is_none()
+            && object.promise_function().is_none()
             && !matches!(
                 object.host_constructor(),
                 Some(

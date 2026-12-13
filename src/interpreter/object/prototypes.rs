@@ -204,13 +204,17 @@ impl Realm {
         let label = self
             .store(R::text(name))
             .map_err(|_| ObjError::NotAnObject)?;
-        let length = if matches!(
-            kind,
-            HostConstructor::FunctionPrototype | HostConstructor::CreateGlobalObject
-        ) {
-            0.0
-        } else {
-            1.0
+        let length = match kind {
+            HostConstructor::FunctionPrototype
+            | HostConstructor::Collection(_)
+            | HostConstructor::CreateGlobalObject => 0.0,
+            HostConstructor::ObjectMethod(
+                ObjectMethod::Is
+                | ObjectMethod::HasOwn
+                | ObjectMethod::GetOwnPropertyDescriptor
+                | ObjectMethod::SetPrototypeOf,
+            ) => 2.0,
+            _ => 1.0,
         };
         for (key, value) in [("name", label), ("length", Value::number(length))] {
             self.space.define_own_property(
@@ -953,7 +957,7 @@ impl Realm {
         id: Value,
         proto: Option<Value>,
     ) -> Result<Option<&'static str>, ObjError> {
-        if proto.is_some() && self.prototypes.get().is_some_and(|p| p.object == id) {
+        if proto.is_some() && self.globals.roots.borrow().iter().any(|p| p.object == id) {
             return Ok(Some("Cannot set prototype of immutable prototype object"));
         }
         if self.space.set_prototype_of(id, proto)? {

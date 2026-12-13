@@ -1228,6 +1228,11 @@ fn execute_script_inner<B: Copy>(
                 }
                 if let Callee::Register(reg) = target {
                     let function = active.frame().0.read(reg)?;
+                    if let Ok(object) = function.object()
+                        && let Some(owner) = realm.intrinsic_global(object)
+                    {
+                        realm.enter_global(owner);
+                    }
                     if function
                         .object()
                         .is_ok_and(|o| o.promise_function().is_some())
@@ -1250,12 +1255,6 @@ fn execute_script_inner<B: Copy>(
                     }
                     _ => None,
                 };
-                if host_constructor.is_some() {
-                    let value = active.frame().0.read(callee)?;
-                    if let Some(owner) = realm.intrinsic_global(value.object()?) {
-                        realm.enter_global(owner);
-                    }
-                }
                 let request = match host_constructor {
                     Some(HostConstructor::Eval) if !construct => {
                         let Some(input) = args.first().filter(|v| v.string_len().is_some()) else {
@@ -1368,9 +1367,20 @@ fn execute_script_inner<B: Copy>(
                                 .get(&offset)
                                 .and_then(|&(start, end)| source.get(start..end))
                                 .unwrap_or_default();
+                            let runtime = Runtime::new(&realm);
+                            let site = Site { offset, text };
                             Some(match host_constructor.expect("checked above") {
                                 HostConstructor::Function | HostConstructor::GeneratorFunction => {
                                     unreachable!()
+                                }
+                                HostConstructor::Object => {
+                                    runtime.construct_object(args.first(), offset)
+                                }
+                                HostConstructor::ObjectMethod(method) if !construct => {
+                                    runtime.object_method(method, &args, site)
+                                }
+                                HostConstructor::Collection(kind) => {
+                                    runtime.construct_collection(kind, &args, construct, site)
                                 }
                                 HostConstructor::CreateGlobalObject if !construct => {
                                     realm.create_global(&mut budget, offset)
@@ -1392,6 +1402,7 @@ fn execute_script_inner<B: Copy>(
                                     Ok(Word::UNDEFINED.into())
                                 }
                                 HostConstructor::CreateGlobalObject
+                                | HostConstructor::ObjectMethod(_)
                                 | HostConstructor::Eval
                                 | HostConstructor::FunctionPrototype => Err(Error::Thrown {
                                     offset,

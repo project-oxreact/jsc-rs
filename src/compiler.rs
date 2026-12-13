@@ -998,8 +998,8 @@ impl<'a> Compiler<'a> {
             "testLoopCount" if self.shell => self.constant(Word::from_i32(10_000)),
             "NaN" => self.constant(Word::nan()),
             "Infinity" => self.constant(Word::from_number_purified(f64::INFINITY)),
-            "Proxy" | "Array" | "createGlobalObject"
-                if name != "createGlobalObject" || self.shell =>
+            "Proxy" | "Array" | "Object" | "Map" | "Set" | "createGlobalObject"
+                if self.shell || matches!(name, "Proxy" | "Array") =>
             {
                 let undefined = self.constant(Word::UNDEFINED)?;
                 let global = self.snapshot(undefined)?;
@@ -1095,6 +1095,27 @@ impl<'a> Compiler<'a> {
             }
             crate::parser::Property::Private(_) => return Ok(None),
         };
+        // These statics only exist as lowered calls. Reading a missing
+        // function object would incorrectly turn a refusal into undefined.
+        if matches!(
+            (name.as_str(), key),
+            (
+                "Object",
+                "groupBy"
+                    | "fromEntries"
+                    | "defineProperties"
+                    | "defineProperty"
+                    | "values"
+                    | "entries"
+                    | "assign"
+                    | "getOwnPropertyDescriptors"
+            ) | ("Map", "groupBy")
+        ) {
+            return Err(Error::Binding {
+                offset: p.expr(object).span.start.offset,
+                name: name.clone(),
+            });
+        }
         let value = match name.as_str() {
             "Math" => math_builtins::constant(key),
             "Number" => number_constant(key),

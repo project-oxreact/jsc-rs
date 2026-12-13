@@ -55,6 +55,46 @@ const CASES: &[(&str, &str)] = &[
          print(a.eval('1+2'),globalThis!==a)",
         "undefined\nSyntaxError\nReferenceError\n42\n3 true",
     ),
+    (
+        "let g=createGlobalObject(), x=g.eval('({})'), y=g.eval('[1,2]'), f=g.eval('(function F(){this.x=3})');
+         print(Object.getPrototypeOf(g)===g.Object.prototype,g.Object.getPrototypeOf(x)===g.Object.prototype);
+         print(x.constructor===g.Object,x instanceof g.Object,x instanceof Object);
+         print(y.constructor===g.Array,y instanceof g.Array,y instanceof Array,Array.isArray(y),g.Array.isArray([]));
+         print(f instanceof g.Function,f instanceof Function,f.constructor===g.Function);
+         let z=new f();print(z instanceof f,z instanceof g.Object,z instanceof Object,z.x);
+         print(Object.getPrototypeOf(g.Array)===g.Function.prototype,g.eval instanceof g.Function)",
+        "true true\ntrue true false\ntrue true false true true\ntrue false true\ntrue true false 3\ntrue true",
+    ),
+    (
+        "let a=createGlobalObject();let x=new a.Object();let y=a.Array(1,2);
+         a.Object.prototype.privateMarker=1;a.Array.prototype.mark=2;gc();
+         print(x.privateMarker,y.mark,y.privateMarker,({}).privateMarker,[].mark);
+         print(a.Object(x)===x, a.Object.keys({a:1}) instanceof a.Array);
+         print(a.Object.prototype.constructor===a.Object, a.Object!==Object)",
+        "1 2 1 undefined undefined\ntrue true\ntrue true",
+    ),
+    (
+        "let a=createGlobalObject();let e=new a.TypeError('oops');
+         print(e instanceof a.Error,e instanceof a.TypeError,e instanceof Error,e.constructor===a.TypeError,e.message);
+         print(a.TypeError instanceof a.Function,Object.getPrototypeOf(a.TypeError)===a.Error);
+         try{a.eval('1+')}catch(e){print(e instanceof a.SyntaxError,e instanceof SyntaxError)}
+         try{a.eval('null.x')}catch(e){print(e instanceof a.TypeError,e instanceof TypeError)}
+         a.fail=()=>{throw new RangeError()};try{a.eval('fail()')}catch(e){print(e instanceof RangeError,e instanceof a.Error)}",
+        "true true false true oops\ntrue true\ntrue false\ntrue false\ntrue false",
+    ),
+    (
+        "const g=createGlobalObject();
+         let n=new g.Number(5),s=new g.String('ok'),b=new g.Boolean(true),r=new g.RegExp('x');
+         print(n instanceof g.Number,n instanceof Number,s.constructor===g.String,b.constructor===g.Boolean,r instanceof g.RegExp,r instanceof RegExp);
+         print(g.Symbol!==Symbol,g.Symbol.iterator===Symbol.iterator,g.Symbol.for('x')===Symbol.for('x'));
+         let a=new g.Map(), c=new g.Set();a.set(c,g);print(a.get(c)===g, a instanceof g.Map, c instanceof g.Set,a instanceof Map)",
+        "true false true true true false\ntrue true true\ntrue true true false",
+    ),
+    (
+        "let a=createGlobalObject();class X extends a.Array{} let x=new X(1,2);
+         print(x instanceof X,x instanceof a.Array,x instanceof Array,Array.isArray(x),x.join())",
+        "true true false true 1,2",
+    ),
 ];
 
 fn script(source: &str) -> Script {
