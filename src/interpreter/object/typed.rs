@@ -102,6 +102,7 @@ mod base64;
 mod callbacks;
 mod hex;
 mod methods;
+mod sorting;
 use crate::property::{Descriptor, SymbolId};
 pub(crate) use callbacks::TypedStep;
 pub(crate) use hex::HexMethod;
@@ -216,6 +217,13 @@ pub(super) enum Slot {
     },
     View(TypedArray),
     DataView(buffers::DataView),
+    /// A sort with a comparator in progress. It holds the elements being sorted and the
+    /// storage that was reserved for them, which goes back when the object is collected or
+    /// the sort is committed. Scripts never see this object.
+    Sort {
+        job: Rc<RefCell<sorting::SortJob>>,
+        reserved: usize,
+    },
 }
 
 #[derive(Default)]
@@ -247,7 +255,9 @@ impl TypedStore {
         let mut freed = 0usize;
         self.slots.borrow_mut().retain(|id, slot| {
             let live = space.vm().is_live(*id).unwrap_or(true);
-            if let (false, Slot::Buffer { reserved, .. }) = (live, &*slot) {
+            if let (false, Slot::Buffer { reserved, .. } | Slot::Sort { reserved, .. }) =
+                (live, &*slot)
+            {
                 freed += *reserved;
             }
             live
@@ -414,7 +424,9 @@ impl Realm {
     /// Gives back the storage a detached buffer held, which its slot no longer reserves.
     fn release_buffer(&self, id: Value) {
         let freed = match self.typed.slots.borrow_mut().get_mut(&id) {
-            Some(Slot::Buffer { reserved, .. }) => std::mem::take(reserved),
+            Some(Slot::Buffer { reserved, .. } | Slot::Sort { reserved, .. }) => {
+                std::mem::take(reserved)
+            }
             _ => 0,
         };
         self.unreserve(freed);
@@ -590,6 +602,8 @@ impl ObjectRef {
         Some(match self.typed_slot()? {
             Slot::Buffer { .. } => "[object ArrayBuffer]".to_owned(),
             Slot::DataView(_) => "[object DataView]".to_owned(),
+            // A sort in progress is no object a script has.
+            Slot::Sort { .. } => return None,
             Slot::View(view) => (0..view.length() as u64)
                 .map(|index| match view.get(index) {
                     Some(buffers::Value::Number(n)) => crate::number_format::to_string(n),
@@ -643,6 +657,7 @@ impl ObjectRef {
         let name = name_of(key);
         let name = name.as_deref();
         let value = match &slot {
+            Slot::Sort { .. } => return Ok(None),
             Slot::View(view) => {
                 if let Some(index) = canonical_numeric(key) {
                     return Ok(Some(match valid_index(index, view.length()) {
@@ -763,6 +778,7 @@ impl ObjectRef {
             Slot::View(_) => &VIEW_READ_ONLY,
             Slot::DataView(_) => &DATA_VIEW_READ_ONLY,
             Slot::Buffer { .. } => &BUFFER_READ_ONLY,
+            Slot::Sort { .. } => &[],
         };
         if name_of(units).is_some_and(|name| read_only.contains(&name.as_str())) {
             if strict {
@@ -808,6 +824,7 @@ impl ObjectRef {
                         || SHARED_NAMES.contains(n)
                 })
                 .map(|_| true),
+            Slot::Sort { .. } => None,
         }
     }
 
@@ -1012,7 +1029,9 @@ impl Runtime<'_> {
             }
             Some(Slot::View(view)) => self.copy_of_view(element, &view, site),
             // A DataView is an object without a length, so it makes no elements.
-            Some(Slot::DataView(_)) | None => self.copy_of_list(element, source, site),
+            Some(Slot::DataView(_) | Slot::Sort { .. }) | None => {
+                self.copy_of_list(element, source, site)
+            }
         }
     }
 

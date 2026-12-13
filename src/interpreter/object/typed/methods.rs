@@ -62,8 +62,10 @@
 
 //! The prototype methods `set`, `fill`, `copyWithin`, `slice`, `subarray`, `at`, `includes`,
 //! `indexOf`, `lastIndexOf`, `reverse`, `toReversed`, `with`, `sort` and `toSorted` of the typed
-//! arrays. `sort` and `toSorted` run the default order only: a comparator that is a function is
-//! `Unsupported`, one that is neither a function nor `undefined` is the TypeError it is natively.
+//! arrays. `sort` and `toSorted` run the default order here. A comparator that is a function
+//! is called by a loop that the compiler emits (see `sorting`), so this method never sees one
+//! unless the call bypassed that loop, and then it is `Unsupported`. A comparator that is
+//! neither a function nor `undefined` is the TypeError it is natively.
 //!
 //! The byte-level algorithms are in [`crate::typed_methods`]. This file converts the
 //! script's arguments the way JavaScriptCore does, in its order, and turns the results
@@ -363,8 +365,8 @@ impl Runtime<'_> {
     }
 
     /// `sort` and `toSorted`. The comparator is checked before the view is, so a bad one
-    /// wins over a detached view. Only the default order runs here; a function comparator
-    /// would call user code from inside the sort.
+    /// wins over a detached view. Only the default order runs here: a function comparator
+    /// would call user code from inside the sort, which the loop in `sorting` does instead.
     fn typed_sort(
         &self,
         method: TypedMethod,
@@ -430,7 +432,11 @@ impl Runtime<'_> {
     }
 
     /// `slice` of the whole view: a copy over a buffer of its own, reserved like any other buffer.
-    fn typed_copy(&self, view: &TypedArray, site: Site<'_>) -> Result<(R, TypedArray), Error> {
+    pub(super) fn typed_copy(
+        &self,
+        view: &TypedArray,
+        site: Site<'_>,
+    ) -> Result<(R, TypedArray), Error> {
         let result = self.typed_slice(view, 0, None, site)?;
         let R::Object(object) = &result else {
             return Err(Error::Heap);

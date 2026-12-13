@@ -356,10 +356,7 @@ fn the_storage_limits_are_the_ones_of_the_other_typed_arrays() {
 /// A typed array method that is still refused for a BigInt view, never answered with Numbers.
 /// `entries`, `keys`, `values`, `toString` and `valueOf` are not here because they run, and
 /// neither are the methods that work over any content (`tests/typed_bigint_methods.rs`).
-const METHODS: [&str; 2] = [
-    "sort(function (x, y) { return x < y ? -1 : 1 })",
-    "toLocaleString()",
-];
+const METHODS: [&str; 1] = ["toLocaleString()"];
 
 /// The programs behind [`METHODS`], over both element types.
 fn method_programs() -> Vec<String> {

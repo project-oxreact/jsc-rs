@@ -16,8 +16,8 @@
 //!     cargo test --release --test typed_sorting -- --include-ignored
 //! ```
 //!
-//! Not covered here: a comparator that is a function, a method read as a value, and
-//! `Object.prototype` replacements of these names. They are refused.
+//! A comparator that is a function is in `tests/typed_comparators.rs`. Not covered at all: a
+//! method read as a value and `Object.prototype` replacements of these names, which are refused.
 
 use jsc_rs::compiler::{Error as CompileError, Script, compile};
 use jsc_rs::interpreter::Error;
@@ -474,13 +474,7 @@ fn sorted_copies_reserve_storage_and_give_it_back() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 11] = [
-    // A comparator that is a function calls user code from inside the sort.
-    "print(new Uint8Array([3, 1, 2]).sort(function (x, y) { return y - x }) + '')",
-    "print(new Uint8Array([3, 1, 2]).toSorted(function (x, y) { return y - x }) + '')",
-    "print(new Int8Array([3, 1, 2]).sort((x, y) => x - y) + '')",
-    "print(new BigInt64Array([3n, 1n, 2n]).sort(function (x, y) { return x < y ? -1 : 1 }) + '')",
-    "print(new Uint8Array(2).sort(Math.max) + '')",
+const REFUSED: [&str; 6] = [
     // The methods are no values, and a replacement on Object.prototype is not on the chain.
     "print(typeof new Uint8Array(2).sort)",
     "print(typeof new Uint8Array(2).toSorted)",
@@ -495,24 +489,6 @@ fn unsupported_paths_fail_explicitly() {
     for source in REFUSED {
         assert!(refused(source), "{source}");
     }
-}
-
-/// A function that is a comparator is called by the sort, and a detached view is reported
-/// first, as it is natively, even though the comparator would be refused.
-#[test]
-fn a_function_comparator_on_a_detached_view_is_still_the_type_error() {
-    let out = lines(
-        "var b = new ArrayBuffer(4); var v = new Uint8Array(b); b.transfer();
-         try { v.sort(function () { return 0 }) } catch (e) { print(e.name + ': ' + e.message) }
-         try { v.toSorted(function () { return 0 }) } catch (e) { print(e.name + ': ' + e.message) }",
-    );
-    assert_eq!(
-        out,
-        [
-            "TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds",
-            "TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds",
-        ]
-    );
 }
 
 // ---------------------------------------------------------------------------------------

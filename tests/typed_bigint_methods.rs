@@ -262,10 +262,7 @@ fn methods_follow_resizable_buffers() {
 
 /// A method of the BigInt views that is still refused, never answered with Numbers. The ones
 /// of this change are not here.
-const METHODS: [&str; 2] = [
-    "sort(function (x, y) { return x < y ? -1 : 1 })",
-    "toLocaleString()",
-];
+const METHODS: [&str; 1] = ["toLocaleString()"];
 
 /// The programs behind [`METHODS`], over both element types.
 fn method_programs() -> Vec<String> {

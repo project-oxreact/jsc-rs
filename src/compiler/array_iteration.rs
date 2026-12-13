@@ -3,6 +3,7 @@
 //! callbacks then use the enclosing VM's call stack, exception handlers and
 //! instruction budget. The source length is fixed but each element is looked
 //! up immediately before its call.
+use super::builtins::ArrayMethod;
 use super::*;
 use crate::interpreter::TypedStep;
 
@@ -420,6 +421,66 @@ impl Compiler<'_> {
         }
         self.out.branch(opcode("op_jmp"), &[], stop)?;
         Ok(())
+    }
+
+    /// `sort(comparator)` and `toSorted(comparator)`. A typed array with a comparator that is a
+    /// function is sorted by a loop that asks the sort for the next comparison, calls the
+    /// comparator with its two elements (and an undefined `this`) and hands the result back,
+    /// until the sort is done; the sorted view is committed and returned after. Any other
+    /// receiver or comparator takes the method itself, which is what `SortBegin` signals with
+    /// `undefined`.
+    pub(super) fn typed_sort(
+        &mut self,
+        method: ArrayMethod,
+        inputs: &[i32],
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let (receiver, comparator) = (inputs[0], inputs[1]);
+        let step = |step| Callee::Host(Host::TypedIteration(step));
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let result = self.local()?;
+        let copies = self.constant(Word::from_bool(matches!(method, ArrayMethod::ToSorted)))?;
+        let sort = self.emit_call(
+            step(TypedStep::SortBegin),
+            &[receiver, comparator, copies],
+            call,
+            false,
+        )?;
+        let method_itself = self.out.new_label();
+        let done = self.out.new_label();
+        let not_typed = self.binary(BinaryOp::StrictEq, sort, undefined, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(not_typed)], method_itself)?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let one = self.constant(Word::from_i32(1))?;
+        let previous = self.snapshot(undefined)?;
+        let again = self.out.new_label();
+        let finish = self.out.new_label();
+        self.out.bind(again)?;
+        let more = self.emit_call(step(TypedStep::SortNext), &[sort, previous], call, false)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(more)], finish)?;
+        let first = self.emit_call(step(TypedStep::SortOperand), &[sort, zero], call, false)?;
+        let second = self.emit_call(step(TypedStep::SortOperand), &[sort, one], call, false)?;
+        let answer = self.emit_call_with_receiver(
+            Callee::Register(comparator),
+            &[first, second],
+            call,
+            false,
+            None,
+        )?;
+        self.mov(previous, answer)?;
+        self.out.branch(opcode("op_jmp"), &[], again)?;
+        self.out.bind(finish)?;
+        let sorted = self.emit_call(step(TypedStep::SortFinish), &[sort], call, false)?;
+        self.mov(result, sorted)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(method_itself)?;
+        let called =
+            self.emit_call(Callee::Host(Host::ArrayMethod(method)), inputs, call, false)?;
+        self.mov(result, called)?;
+        self.out.bind(done)?;
+        Ok(result)
     }
 
     /// A live `Map.prototype.forEach` or `Set.prototype.forEach` loop over a

@@ -88,6 +88,17 @@ pub(crate) enum TypedStep {
     Capture,
     /// `(scratch, count)`: the first `count` captured elements.
     Finish,
+    /// `(view, comparator, copies)`: starts the sort of `sort` or `toSorted` with a comparator
+    /// that is a function, and returns the sort in progress. Any other receiver or comparator
+    /// answers `undefined`, which sends the call to the method itself.
+    SortBegin,
+    /// `(sort, result)`: the answer to the last comparison, which is ignored for the first
+    /// call. Answers whether another comparison is wanted.
+    SortNext,
+    /// `(sort, which)`: the first (0) or the second (1) element of the comparison wanted.
+    SortOperand,
+    /// `(sort)`: commits the sorted elements to the view and returns the sorted view.
+    SortFinish,
 }
 
 impl Runtime<'_> {
@@ -171,6 +182,10 @@ impl Runtime<'_> {
                 }
                 Ok(element_value(&source, index))
             }
+            TypedStep::SortBegin => self.typed_sort_begin(args, site),
+            TypedStep::SortNext => self.typed_sort_next(args, site),
+            TypedStep::SortOperand => self.typed_sort_operand(args, site),
+            TypedStep::SortFinish => self.typed_sort_finish(args, site),
             TypedStep::Finish => {
                 let scratch = view(0)?;
                 let kept = count(1)? as usize;

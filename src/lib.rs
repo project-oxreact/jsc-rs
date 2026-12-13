@@ -48,6 +48,7 @@ pub mod string_replace;
 pub mod strings;
 pub mod tiering;
 pub mod typed_methods;
+pub mod typed_sort;
 pub mod uri;
 pub mod values;
 pub mod wasm;

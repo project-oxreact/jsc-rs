@@ -344,6 +344,11 @@ impl Compiler<'_> {
                 value
             }
             Host::ArrayMethod(ArrayMethod::Join) => self.array_join(&inputs, call)?,
+            Host::ArrayMethod(method @ (ArrayMethod::Sort | ArrayMethod::ToSorted))
+                if inputs.len() > 1 =>
+            {
+                self.typed_sort(method, &inputs, call)?
+            }
             Host::ArrayMethod(ArrayMethod::ToLocaleString) => {
                 self.array_to_locale_string(&inputs, call)?
             }

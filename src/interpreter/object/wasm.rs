@@ -997,7 +997,7 @@ impl Runtime<'_> {
                 (Ok(offset), Ok(length)) => (view.buffer(), offset, length),
                 _ => return Err(self.wasm_refuse(site)),
             },
-            None => return Err(not_a_buffer()),
+            Some(TypedSlot::Sort { .. }) | None => return Err(not_a_buffer()),
         };
         let bytes = buffers::TypedArray::new(&buffer, ElementType::Uint8, offset, Some(length))
             .map_err(|_| self.wasm_refuse(site))?;

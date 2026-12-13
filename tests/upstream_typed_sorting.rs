@@ -18,7 +18,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Stress programs under `JSTests/stress` that this engine runs to the end.
-const PROGRAMS: [&str; 1] = ["typed-array-sort-small.js"];
+const PROGRAMS: [&str; 5] = [
+    "loop-unrolling-with-one-iteration.js",
+    "put-by-val-alias-with-resizable-array.js",
+    "typed-array-bigint64-sort.js",
+    "typed-array-sort-small.js",
+    "typedarray-sort-buffer-access-stale-pointer.js",
+];
 
 /// Large enough for the programs above, small enough that a program this engine runs slowly
 /// stops with a budget error instead of running for minutes.
