@@ -137,6 +137,21 @@ impl Realm {
     }
 }
 
+impl super::Runtime<'_> {
+    // The async-from-sync adapter can call a replacement in bytecode.
+    // Inspect descriptors without invoking any getters here: the script
+    // path must observe exactly one Get of Symbol.iterator.
+    pub(crate) fn needs_iterator_cursor(&self, source: &R) -> Result<bool, Error> {
+        let start = match source {
+            R::String(_) | R::Rope(_) => self.realm.prototypes()?.string,
+            R::Object(object) if object.is_string_wrapper() => object.identity(),
+            R::Object(object) => return object.requires_intrinsic_iteration(),
+            _ => return Ok(false),
+        };
+        Ok(self.realm.resolve_iterator(start, STRING_ITERATOR)? == IteratorMethodState::Intrinsic)
+    }
+}
+
 impl ObjectRef {
     // These receivers currently have no first-class default iterator.
     // An explicit replacement must still be looked up and called by script.

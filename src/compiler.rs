@@ -44,6 +44,9 @@
 //! Promise executors and microtasks run on the same VM with a shared
 //! instruction budget. Async calls start synchronously. Await suspends the
 //! lexical frame and resumes it at the yield site from a promise reaction.
+//! For-await-of awaits the results of async iterator methods. For
+//! synchronous sources a private async frame also awaits each value,
+//! including the value returned by a synchronous close hook.
 //! The script checkpoint drains the FIFO on return or uncaught throw.
 //! Promise combinators use synchronous iterator callbacks, retaining input
 //! order for results and rejection reasons. Custom species are unsupported.

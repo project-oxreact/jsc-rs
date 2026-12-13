@@ -65,15 +65,14 @@ impl Compiler<'_> {
         &mut self,
         regs: &IteratorRegs,
         protocol: AsyncIterator,
-        closing: bool,
-        missing: Label,
+        skip_if_missing_return: Option<Label>,
     ) -> Result<i32> {
         let raw = self.local()?;
         let direct = self.out.new_label();
         let wait = self.out.new_label();
         self.out
             .branch(opcode("op_jfalse"), &[Register(protocol.sync)], direct)?;
-        let mode = self.constant(Word::from_bool(closing))?;
+        let mode = self.constant(Word::from_bool(skip_if_missing_return.is_some()))?;
         let adapted = self.emit_call(
             Callee::Function(protocol.adapter),
             &[regs.state, regs.cursor, protocol.intrinsic, mode],
@@ -84,7 +83,7 @@ impl Compiler<'_> {
         self.out.branch(opcode("op_jmp"), &[], wait)?;
 
         self.out.bind(direct)?;
-        let method = if closing {
+        let method = if let Some(missing) = skip_if_missing_return {
             let close = self.iterator_member(regs.state, "return")?;
             self.out
                 .branch(opcode("op_jundefined_or_null"), &[Register(close)], missing)?;
@@ -113,7 +112,7 @@ impl Compiler<'_> {
         protocol: AsyncIterator,
     ) -> Result<()> {
         let exhausted = self.out.new_label();
-        let result = self.await_iteration_result(regs, protocol, false, exhausted)?;
+        let result = self.await_iteration_result(regs, protocol, None)?;
         let done = self.iterator_member(result, "done")?;
         self.mov(regs.done, done)?;
         self.out
@@ -132,7 +131,7 @@ impl Compiler<'_> {
         protocol: AsyncIterator,
     ) -> Result<()> {
         let missing = self.out.new_label();
-        self.await_iteration_result(regs, protocol, true, missing)?;
+        self.await_iteration_result(regs, protocol, Some(missing))?;
         self.out.bind(missing)?;
         Ok(())
     }

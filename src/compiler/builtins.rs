@@ -1512,13 +1512,7 @@ impl Builtin {
             Host::GeneratorIterable => {
                 Word::from_bool(matches!(first,RuntimeValue::Object(o) if o.generator_iterable()?))
             }
-            Host::NeedsIteratorCursor => Word::from_bool(match first {
-                RuntimeValue::Object(object) => {
-                    object.is_string_wrapper() || object.requires_intrinsic_iteration()?
-                }
-                RuntimeValue::String(_) | RuntimeValue::Rope(_) => true,
-                _ => false,
-            }),
+            Host::NeedsIteratorCursor => Word::from_bool(runtime.needs_iterator_cursor(first)?),
             Host::IntrinsicDelegate => Word::from_bool(match first {
                 RuntimeValue::Object(object) => object.requires_intrinsic_iteration()?,
                 RuntimeValue::String(_) | RuntimeValue::Rope(_) => true,

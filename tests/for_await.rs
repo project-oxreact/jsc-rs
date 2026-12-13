@@ -203,6 +203,19 @@ fn native_async_protocol() {
 
 const SYNC_FALLBACK: &[(&str, &str)] = &[
     (
+        "async function f(){
+         String.prototype[Symbol.iterator]=function*(){yield Promise.resolve(8)};
+         for await(let x of 'a')print(x);
+         let view=new Uint8Array([1]);view[Symbol.iterator]=function*(){yield this[0]+2};
+         for await(let x of view)print(x)}f().catch(e=>print(e.name))",
+        "8\n3",
+    ),
+    (
+        "let o={get [Symbol.iterator](){print('get');return function*(){yield 6}}};
+         async function f(){for await(let x of o)print(x)}f()",
+        "get\n6",
+    ),
+    (
         "async function f(){let a=[];for await(const x of [1,Promise.resolve(2),{then(ok){ok(3)}}])a.push(x);return a.join(',')}
          f().then(print);print('sync')",
         "sync\n1,2,3",
