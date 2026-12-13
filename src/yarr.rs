@@ -23,6 +23,12 @@
 //!   only when the pattern declares no named capture;
 //! - `d`, `g`, `i`, `m`, `s`, `u`, `v`, and `y` flags.
 //!
+//! Matching is bounded: one search shares `Limits::max_steps` across every
+//! start position, backreference comparisons and capture resets are charged
+//! per unit, and recursion is bounded by `Limits::max_stack_depth`.
+//! Conservative prefilters skip start positions that cannot begin a match,
+//! using a leading `^` or the first literal code point.
+//!
 //! Unicode mode supports surrogate-pair literals, `\u{...}` code point escapes,
 //! paired `\uXXXX` surrogate escapes, code-point character classes and ranges,
 //! code-point `.` and quantified atoms, code-point boundary rules for sticky and
@@ -905,7 +911,10 @@ fn first_atoms(node: &Node) -> FirstAtoms {
             if min_width(&repeat.body) == 0 {
                 FirstAtoms::Unknown
             } else {
-                first_atoms(&repeat.body)
+                match first_atoms(&repeat.body) {
+                    FirstAtoms::Units(units) => FirstAtoms::Units(units),
+                    _ => FirstAtoms::Unknown,
+                }
             }
         }
         Node::Repeat(_) | Node::NestedRepeats { .. } | Node::ScopedModifiers { .. } => {
