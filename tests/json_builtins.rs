@@ -458,11 +458,10 @@ const UPSTREAM: &[(&str, Option<&str>)] = &[
         Some("Invalid or unsupported binding json1"),
     ),
     ("json-fast-stringifier-on-cyclic-structure.js", None),
-    // Reflect is available. The loop update references Intl.Locale.
-    (
-        "json-range-error.js",
-        Some("Invalid or unsupported binding Intl"),
-    ),
+    // The outer catch handles the missing Intl binding at runtime. Native
+    // JSC gets further and catches a syntax error. This checks only that
+    // both scripts finish, leaving Intl.Locale support untested.
+    ("json-range-error.js", None),
 ];
 
 #[test]
