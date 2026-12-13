@@ -108,7 +108,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("symbol-seal-and-freeze.js", Passes),
     (
         "symbol-species.js",
-        Fails("Invalid or unsupported binding Int32Array at UTF-16 offset 38"),
+        Fails("Invalid or unsupported binding speciesConstructors at UTF-16 offset 0"),
     ),
     (
         "symbol-toprimitive.js",
@@ -135,12 +135,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     ("put-private-name-with-constant-symbol.js", Passes),
     // Further well-known symbol scripts, with the same reasons.
-    (
-        "big-int-prototype-symbol-to-string-tag.js",
-        Fails(
-            "Exception: TypeError: undefined is not an object (evaluating 'Object.prototype.toString.call')",
-        ),
-    ),
+    ("big-int-prototype-symbol-to-string-tag.js", Passes),
     (
         "date-symbol-toprimitive.js",
         Fails("Invalid or unsupported binding Date"),
@@ -182,10 +177,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("object-get-own-property-symbols.js", Passes),
     ("symbol-equality-over-gc.js", Passes),
     ("symbol-error-messages.js", Passes),
-    (
-        "symbol-tostringtag.js",
-        Fails("Object.prototype.toString.call"),
-    ),
+    ("symbol-tostringtag.js", Fails("opcode: \"eval binding\"")),
     // Constructors and prototype lookups in scripts with symbol keys.
     ("get-by-val-with-symbol-constructor.js", Passes),
     (

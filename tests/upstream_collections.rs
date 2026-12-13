@@ -67,8 +67,8 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     ("map-set-clone-large-table.js", Passes),
     // Subclasses.
-    ("map-inherit-set.js", Fails("Unsupported class heritage")),
-    ("set-inherit-add.js", Fails("Unsupported class heritage")),
+    ("map-inherit-set.js", Passes),
+    ("set-inherit-add.js", Passes),
 ];
 
 struct Run {

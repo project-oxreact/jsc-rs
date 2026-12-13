@@ -57,10 +57,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         PassesWithBudget("4000000000"),
     ),
     // `Symbol.iterator`.
-    (
-        "array-from-set-iterator-fast-path.js",
-        Fails("Unsupported class heritage from a native constructor"),
-    ),
+    ("array-from-set-iterator-fast-path.js", Passes),
     (
         "map-iterator-fully-packed-table.js",
         PassesWithBudget("4000000000"),
@@ -96,16 +93,9 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("set-iteration-reference.js", Fails("opcode: \"op_call\"")),
     // Array.from.call with a custom constructor.
     ("array-from-set-length.js", Passes),
-    // Generator syntax now parses. Both Array.from files subclass
-    // native collection constructors, which are still unsupported.
-    (
-        "array-from-map-iterator.js",
-        Fails("Unsupported class heritage from a native constructor"),
-    ),
-    (
-        "array-from-set.js",
-        Fails("Unsupported class heritage from a native constructor"),
-    ),
+    // Array.from consumes the iterators of derived collections.
+    ("array-from-map-iterator.js", Passes),
+    ("array-from-set.js", Passes),
     (
         "for-of-map-without-storage-in-generator.js",
         PassesWithBudget("30000000"),

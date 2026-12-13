@@ -277,8 +277,16 @@ fn array_subclasses_keep_their_storage_and_prototype() {
 }
 
 #[test]
+fn collection_subclasses_keep_their_storage_and_prototype() {
+    let source = "class M extends Map {} class S extends Set {}
+        let m = new M([[1, 2]]), s = new S([1, 1]);
+        m instanceof M && m.get(1) === 2 && s instanceof S && s.size === 1";
+    assert_eq!(eval(source).unwrap().to_string(), "true");
+}
+
+#[test]
 fn unsupported_native_bases_are_refused() {
-    for base in ["Map", "Error", "RegExp", "BigInt", "Symbol"] {
+    for base in ["Error", "RegExp", "BigInt", "Symbol"] {
         let source = format!("class X extends {base} {{}} new X");
         let error = eval(&source).expect_err(&source);
         assert!(
