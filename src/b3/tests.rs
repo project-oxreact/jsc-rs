@@ -2726,3 +2726,79 @@ fn purify_nan_folds_nan_to_pure_nan_and_passes_through_rest() {
     let id = proc.add_purify_nan(Origin::NONE, idd).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
+
+// ---- SExt8 / SExt16 through the SSA representation ----
+
+#[test]
+fn sext8_16_validate_int32_child_and_result_type_and_origin() {
+    let mut proc = Procedure::new();
+    let c = proc.add_const32(Origin::bytecode(2800), 0x1234);
+    for op in [Opcode::SExt8, Opcode::SExt16] {
+        let id = proc.add_sext(op, Origin::bytecode(2801), c).unwrap();
+        let v = proc.value(id);
+        assert_eq!(v.opcode(), op);
+        assert_eq!(v.num_children(), 1);
+        assert_eq!(v.ty(), Type::Int32, "SExt8/SExt16 produce Int32");
+        assert_eq!(v.origin().bytecode_index(), Some(2801));
+    }
+    // Wrong-type cases: Int64 and Float/Double children rejected.
+    let i64v = proc.add_const64(Origin::NONE, 1);
+    assert!(matches!(
+        proc.add_sext8(Origin::NONE, i64v),
+        Err(ValueError::BadType {
+            opcode: Opcode::SExt8,
+            ..
+        })
+    ));
+    let f = proc.add_const_float(Origin::NONE, 1.0);
+    assert!(matches!(
+        proc.add_sext16(Origin::NONE, f),
+        Err(ValueError::BadType {
+            opcode: Opcode::SExt16,
+            ..
+        })
+    ));
+    let d = proc.add_const_double(Origin::NONE, 1.0);
+    assert!(matches!(
+        proc.add_sext8(Origin::NONE, d),
+        Err(ValueError::BadType {
+            opcode: Opcode::SExt8,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn sext8_16_fold_edges() {
+    let mut proc = Procedure::new();
+    // SExt8: low 8 bits sign-extended. SExt16: low 16 bits.
+    let cases: [(i32, i32, i32); 8] = [
+        (0x80, i8::MIN as i32, 0x80), // 0x80 -> -128 (sext8), 0x80 (sext16)
+        (0xff, -1, 0xff),             // 0xff: sext8 -> -1, sext16 -> 255
+        (0x7f, 127, 0x7f),
+        (0x1234, 0x34, 0x1234),
+        (0xffff_ff80u32 as i32, i8::MIN as i32, -128),
+        (i32::MIN, 0, 0),             // low bits zero -> 0 both
+        (i32::MAX, -1, -1),           // 0x7fffffff: low16 = 0xffff -> -1
+        (0x8000, 0, i16::MIN as i32), // 0x8000: sext8 low byte 0 -> 0; sext16 -> -32768
+    ];
+    for (v, s8, s16) in cases {
+        let c = proc.add_const32(Origin::NONE, v);
+        let i8id = proc.add_sext8(Origin::NONE, c).unwrap();
+        let i16id = proc.add_sext16(Origin::NONE, c).unwrap();
+        assert_eq!(proc.fold_binary(i8id), Some(Folded::I32(s8)), "SExt8({v})");
+        assert_eq!(
+            proc.fold_binary(i16id),
+            Some(Folded::I32(s16)),
+            "SExt16({v})"
+        );
+    }
+    // Non-constant child: no fold.
+    let arg = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let i64v = arg; // Int64, wrong type for sext -> error
+    assert!(proc.add_sext8(Origin::NONE, i64v).is_err());
+    let c = proc.add_const32(Origin::NONE, 5);
+    let idc = proc.add_identity(Origin::NONE, c);
+    let id = proc.add_sext16(Origin::NONE, idc).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+}

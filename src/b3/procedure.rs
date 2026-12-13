@@ -592,6 +592,26 @@ impl Procedure {
         self.add(Kind::new(opcode), origin, vec![child], Payload::None)
     }
 
+    /// SExt8/SExt16: one Int32 child, Int32 result (pinned B3Validate),
+    /// origin preserved.
+    pub fn add_sext(
+        &mut self,
+        opcode: Opcode,
+        origin: Origin,
+        child: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        debug_assert!(matches!(opcode, Opcode::SExt8 | Opcode::SExt16));
+        self.add(Kind::new(opcode), origin, vec![child], Payload::None)
+    }
+
+    pub fn add_sext8(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
+        self.add_sext(Opcode::SExt8, origin, child)
+    }
+
+    pub fn add_sext16(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
+        self.add_sext(Opcode::SExt16, origin, child)
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -1078,6 +1098,16 @@ impl Procedure {
                     (Payload::ConstDouble(a), Type::Double) => {
                         Some(Folded::F64(ConstDouble::new(a).purify_nan().value()))
                     }
+                    _ => None,
+                }
+            }
+            // SExt8/SExt16 fold a constant Int32 child via static_cast<int8_t>
+            // / static_cast<int16_t> (pinned ReduceStrength).
+            Opcode::SExt8 | Opcode::SExt16 => {
+                let child = self.value(value.child(0));
+                match (value.opcode(), child.payload()) {
+                    (Opcode::SExt8, Payload::Const32(a)) => Some(Folded::I32(a as i8 as i32)),
+                    (Opcode::SExt16, Payload::Const32(a)) => Some(Folded::I32(a as i16 as i32)),
                     _ => None,
                 }
             }

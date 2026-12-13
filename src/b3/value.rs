@@ -124,6 +124,8 @@ pub enum Opcode {
     IToF,
     BitwiseCast,
     PurifyNaN,
+    SExt8,
+    SExt16,
     Return,
 }
 
@@ -480,7 +482,9 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::IToD
         | Opcode::IToF
         | Opcode::BitwiseCast
-        | Opcode::PurifyNaN => num_args == 1,
+        | Opcode::PurifyNaN
+        | Opcode::SExt8
+        | Opcode::SExt16 => num_args == 1,
         Opcode::Return => num_args <= 1,
     };
     if ok {
@@ -804,6 +808,17 @@ pub(crate) fn type_for(
                 });
             }
             child
+        }
+        // SExt8/SExt16: Int32 -> Int32 (B3Validate pins child and result both
+        // Int32; typeFor returns firstChild->type()).
+        Opcode::SExt8 | Opcode::SExt16 => {
+            if children[0].ty != Type::Int32 {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "SExt8/SExt16 require an Int32 child and produce Int32",
+                });
+            }
+            Type::Int32
         }
         Opcode::Return => Type::Void,
     };
