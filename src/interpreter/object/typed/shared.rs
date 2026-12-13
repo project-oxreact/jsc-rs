@@ -259,14 +259,12 @@ impl Runtime<'_> {
                 let b = receiver(false)?;
                 match method {
                     BufferMethod::Resize if !b.is_resizable() => {
-                        return Err(self.throw_type_error("ArrayBuffer is not resizable", site));
+                        Err(self.throw_type_error("ArrayBuffer is not resizable", site))
                     }
-                    BufferMethod::Transfer { .. } if b.is_memory() => {
-                        return Err(self.throw_type_error(
-                            "Receiver cannot be detached because it is WebAssembly.Memory",
-                            site,
-                        ));
-                    }
+                    BufferMethod::Transfer { .. } if b.is_memory() => Err(self.throw_type_error(
+                        "Receiver cannot be detached because it is WebAssembly.Memory",
+                        site,
+                    )),
                     _ => Ok(UNDEFINED),
                 }
             }
