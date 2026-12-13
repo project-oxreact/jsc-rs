@@ -1835,9 +1835,6 @@ impl ObjectRef {
     /// Reject a missing or modified member before sharing the context prototype.
     pub(crate) fn pristine_array_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
-        if keys.len() != 40 {
-            return Ok(false);
-        }
         let function = |key: &PropertyKey, expected: CollectionFunction| {
             matches!(self.own_data_property(key), Ok(DataProperty {
                 value: R::Object(f), writable: true, enumerable: false, configurable: true,
@@ -1899,35 +1896,36 @@ impl ObjectRef {
                 roots.array_iteration,
             )
         };
+        let methods = [
+            ("at", at),
+            ("slice", slice),
+            ("splice", splice),
+            ("concat", concat),
+            ("toString", to_string),
+            ("join", join),
+            ("push", push),
+            ("pop", pop),
+            ("shift", shift),
+            ("unshift", unshift),
+            ("indexOf", index_of),
+            ("lastIndexOf", last_index_of),
+            ("includes", includes),
+            ("with", with_),
+            ("toSpliced", to_spliced),
+            ("toLocaleString", to_locale_string),
+            ("sort", sort),
+            ("toSorted", to_sorted),
+            ("reverse", reverse),
+            ("toReversed", to_reversed),
+            ("fill", fill),
+            ("copyWithin", copy_within),
+        ];
+        // Also count length, constructor, the two symbols and three iterator methods.
+        if keys.len() != methods.len() + ITERATION_BUILTINS.len() + 7 {
+            return Ok(false);
+        }
         let untouched = |key: &PropertyKey| -> bool {
-            if key == &PropertyKey::from("at") {
-                return matches!(self.own_data_property(key), Ok(DataProperty {
-                    value: R::Object(f), writable: true, enumerable: false, configurable: true
-                }) if f.identity() == at);
-            }
-            for (name, expected) in [
-                ("slice", slice),
-                ("splice", splice),
-                ("concat", concat),
-                ("toString", to_string),
-                ("join", join),
-                ("push", push),
-                ("pop", pop),
-                ("shift", shift),
-                ("unshift", unshift),
-                ("indexOf", index_of),
-                ("lastIndexOf", last_index_of),
-                ("includes", includes),
-                ("with", with_),
-                ("toSpliced", to_spliced),
-                ("toLocaleString", to_locale_string),
-                ("sort", sort),
-                ("toSorted", to_sorted),
-                ("reverse", reverse),
-                ("toReversed", to_reversed),
-                ("fill", fill),
-                ("copyWithin", copy_within),
-            ] {
+            for &(name, expected) in &methods {
                 if key == &PropertyKey::from(name) {
                     return matches!(self.own_data_property(key), Ok(DataProperty {
                         value: R::Object(f), writable: true, enumerable: false, configurable: true
