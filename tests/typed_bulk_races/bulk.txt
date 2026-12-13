@@ -1,0 +1,59 @@
+set array valueOf detaches => [0]
+set array valueOf shrinks => [2,"1,2"]
+set array length getter shrinks => [2,"1,2"]
+set array-like offset conv detaches !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+set typed same buffer overlap fwd => 1,1,2,3,5
+set typed same buffer overlap back => 2,3,4,4,5
+set typed diff types overlap => ["1,0,2,0,3,0,4,0","1,2,3,4"]
+set typed offset conv shrinks source => 0,0,0,0,0,0,0,0
+set typed oob source !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+set bigint from number typed !! TypeError: Content types of source and destination typed arrays are different
+set number from bigint typed !! TypeError: Content types of source and destination typed arrays are different
+set offset range !! RangeError: Range consisting of offset and length are out of bounds
+set offset negative !! RangeError: Offset should not be negative
+set offset infinity !! RangeError: Range consisting of offset and length are out of bounds
+slice species shrinks => 0,0,0,0,0,0
+slice species detaches !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+slice start conv shrinks => 5,5,5,0,0,0,0,0
+slice end conv detaches !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+slice different type species => 2,3
+slice species too short !! TypeError: TypedArray.prototype.slice constructed typed array of insufficient length
+slice species same buffer => ["1,1,1","1,1,1,1"]
+subarray tracking => [7,8]
+subarray tracking explicit end => [2]
+subarray begin conv shrinks => 1
+subarray oob !! RangeError: Length out of range of buffer
+subarray detached !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+subarray species => 2
+copyWithin args shrink => [4,"1,2,3,4"]
+copyWithin detach !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+copyWithin grow => [8,"3,4,3,4,0,0,0,0"]
+fill value detaches !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+fill value shrinks => [2,"9,9"]
+fill end shrinks => [2,"1,1"]
+fill grows => [6,"7,7,0,0,0,0"]
+ctor from typed shrinks => 0,0,0,0,0,0,0,0
+ctor from oob typed !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+ctor from detached typed !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+ctor bigint from number typed !! TypeError: Content types of source and new typed array are different
+ctor from arraylike shrinks => 1,2
+ctor from iterable detaches => 1,2
+ctor buffer offset conv shrinks !! RangeError: byteOffset exceeds source ArrayBuffer byteLength
+ctor buffer length conv shrinks !! RangeError: Length out of range of buffer
+ctor buffer length conv detaches !! TypeError: Buffer is already detached
+ctor misaligned !! RangeError: byteOffset modulo TypedArray.BYTES_PER_ELEMENT must be 0
+ctor bad length multiple !! RangeError: ArrayBuffer length minus the byteOffset is not a multiple of the element size
+ctor tracking odd => 3
+from mapfn detaches => 1,1,1,1
+from iterable => 1,2,3
+of => 1,2,44
+with detaches !! RangeError: index is out of range
+with shrinks !! RangeError: index is out of range
+toSorted comparator shrink => 1,2,3,4
+sort comparator detach !! TypeError: Receiver is detached
+toReversed oob !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+reverse shrink => 4,3,2,1
+set with typed getter length shrinks !! RangeError: Range consisting of offset and length are out of bounds
+entries after shrink => ["{\"done\":true}","{\"done\":true}"]
+keys detached !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+keys grow => ["{\"value\":1,\"done\":false}","{\"value\":2,\"done\":false}"]

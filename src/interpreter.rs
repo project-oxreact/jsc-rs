@@ -39,7 +39,7 @@ pub(crate) use object::Realm;
 pub(crate) use object::templates::TemplateSite;
 pub(crate) use object::{
     AGGREGATE_ERROR, Agent, AgentMethod, ArrayBuiltin, AtomicMethod, AtomicOp, BufferMethod,
-    BufferOp, BuiltinFrame, CollectionConstructor, CollectionMethod, DataViewStep,
+    BufferOp, BuiltinFrame, CollectionConstructor, CollectionMethod, Creator, DataViewStep,
     ERROR_KIND_COUNT, ERROR_NAMES, GroupByKind, HexMethod, IteratorBuiltin, IteratorMethod,
     IteratorOp, JsonMethod, ObjectMethod, ObjectPrototypeMethod, PrimitiveMethod, Receiver,
     ReflectMethod, RegexStep, ReplaceStep, Runtime, SUPPRESSED_ERROR, Site, SortMode, StackMethod,

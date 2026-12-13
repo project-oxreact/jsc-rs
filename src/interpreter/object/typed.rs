@@ -101,7 +101,7 @@ pub(crate) use atomics::{AtomicMethod, AtomicOp};
 mod base64;
 mod callbacks;
 mod construction;
-pub(crate) use construction::{DataViewStep, TypedOp};
+pub(crate) use construction::{Creator, DataViewStep, TypedOp};
 mod hex;
 mod methods;
 mod shared;

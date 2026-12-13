@@ -18,6 +18,26 @@ pub(crate) enum DataViewStep {
     Construct,
 }
 
+/// The function whose constructed typed array was too short, which names it in the error.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Creator {
+    Species,
+    From,
+    Of,
+}
+
+impl Creator {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Species => {
+                "TypedArray.prototype.slice constructed typed array of insufficient length"
+            }
+            Self::From => "TypedArray.from constructed typed array of insufficient length",
+            Self::Of => "TypedArray.of constructed typed array of insufficient length",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum TypedOp {
     DataView(DataViewStep),
@@ -59,7 +79,7 @@ pub(crate) enum TypedOp {
     AutoLength,
     Subarray,
     Copy,
-    CheckResult,
+    CheckResult(Creator),
     IsBuffer,
     NeedsList,
     Offset,
@@ -166,7 +186,7 @@ impl Runtime<'_> {
                             .subarray(start, Some(start + count))
                             .map_err(|e| self.buffer_error(e, site))?;
                         target
-                            .set_from_typed_array(&range, 0)
+                            .copy_left_to_right(&range)
                             .map_err(|e| self.buffer_error(e, site))?;
                     }
                 }
@@ -316,13 +336,13 @@ impl Runtime<'_> {
                 };
                 Ok(Word::from_bool(stopped).into())
             }
-            TypedOp::CheckResult => {
+            TypedOp::CheckResult(creator) => {
                 let Some(view) = args[0].object().ok().and_then(ObjectRef::typed_array_view) else {
                     return Err(self.throw_type_error("Expected a typed array", site));
                 };
                 self.validate_view(&view, site)?;
                 if view.length() < args[1].try_to_number()? as usize {
-                    return Err(self.throw_type_error("Typed array length is too small", site));
+                    return Err(self.throw_type_error(creator.message(), site));
                 }
                 if args.len() > 2
                     && view_at(2)?.element_type().is_bigint() != view.element_type().is_bigint()

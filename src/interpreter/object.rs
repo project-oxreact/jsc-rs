@@ -150,8 +150,8 @@ pub(crate) use symbols::{
     to_string_error as symbol_string_error,
 };
 pub(crate) use typed::{
-    AtomicMethod, AtomicOp, BufferMethod, BufferOp, DataViewStep, HexMethod, SortMode, TypedMethod,
-    TypedOp, TypedStep,
+    AtomicMethod, AtomicOp, BufferMethod, BufferOp, Creator, DataViewStep, HexMethod, SortMode,
+    TypedMethod, TypedOp, TypedStep,
 };
 
 // NaN, infinity and delays beyond the clock range have no finite deadline.

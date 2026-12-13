@@ -4,7 +4,7 @@
 
 use super::*;
 use conversion::Hint;
-use interpreter::TypedOp;
+use interpreter::{Creator, TypedOp};
 
 impl Compiler<'_> {
     pub(super) fn typed_step(&mut self, op: TypedOp, inputs: &[i32]) -> Result<i32> {
@@ -134,7 +134,10 @@ impl Compiler<'_> {
             self.mov(result, sized)?;
             self.out.bind(done)?;
             let zero = self.constant(Word::from_i32(0))?;
-            self.typed_step(TypedOp::CheckResult, &[result, zero, receiver])?
+            self.typed_step(
+                TypedOp::CheckResult(Creator::Species),
+                &[result, zero, receiver],
+            )?
         } else {
             let output = self.typed_species_create(receiver, count)?;
             self.typed_step(TypedOp::Copy, &[receiver, output, start, count])?
@@ -184,7 +187,10 @@ impl Compiler<'_> {
             true,
             Some(ctor),
         )?;
-        self.typed_step(TypedOp::CheckResult, &[output, count, source])
+        self.typed_step(
+            TypedOp::CheckResult(Creator::Species),
+            &[output, count, source],
+        )
     }
 
     /// `new DataView(buffer, byteOffset, byteLength)` from a frame, in the
@@ -324,7 +330,7 @@ impl Compiler<'_> {
                 true,
                 Some(ctor),
             )?;
-            self.typed_step(TypedOp::CheckResult, &[output, length])?;
+            self.typed_step(TypedOp::CheckResult(Creator::From), &[output, length])?;
             self.typed_initialize(
                 output,
                 source,
@@ -347,7 +353,7 @@ impl Compiler<'_> {
             true,
             Some(ctor),
         )?;
-        self.typed_step(TypedOp::CheckResult, &[output, length])?;
+        self.typed_step(TypedOp::CheckResult(Creator::Of), &[output, length])?;
         self.typed_initialize(output, source, length, None, None)?;
         Ok((output, 0))
     }

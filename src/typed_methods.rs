@@ -510,6 +510,39 @@ impl TypedArray {
         Ok(())
     }
 
+    /// The copy `TypedArray.prototype.slice` makes from `source` into the start of this array:
+    /// element by element from the left, so a destination that shares memory with the source
+    /// reads what earlier steps wrote, as `CopyType::LeftToRight` does in JavaScriptCore.
+    pub fn copy_left_to_right(&self, source: &TypedArray) -> Result<(), Error> {
+        let target_length = validated_length(self)?;
+        let source_length = validated_length(source)?;
+        if source_length > target_length {
+            return Err(RangeError::SetOutOfBounds.into());
+        }
+        if self.element_type().is_bigint() != source.element_type().is_bigint() {
+            return Err(TypeError::ContentTypeMismatch.into());
+        }
+        if bit_preserving_copy(self.element_type(), source.element_type()) {
+            // The bits of each element move unchanged, a signaling NaN included.
+            let size = source.element_type().size();
+            for index in 0..source_length {
+                let bytes = source
+                    .raw_bytes(index * size, size)
+                    .ok_or(TypeError::Detached)?;
+                self.write_raw_bytes(index * size, &bytes)?;
+            }
+            return Ok(());
+        }
+        for index in 0..source_length as u64 {
+            let value = match source.get_number_unpurified(index) {
+                Some(number) => Value::Number(number),
+                None => source.get(index).ok_or(TypeError::Detached)?,
+            };
+            self.set(index, value)?;
+        }
+        Ok(())
+    }
+
     /// Implements `TypedArray.prototype.fill`.
     ///
     /// The value is converted once before the range is examined, matching
@@ -923,6 +956,21 @@ mod tests {
         assert!(matches!(
             array.sort(),
             Err(Error::Type(TypeError::Detached))
+        ));
+    }
+
+    #[test]
+    fn left_to_right_copy_reads_what_it_wrote() {
+        let (_buffer, array) = view(ElementType::Uint8, 4);
+        set_numbers(&array, &[1.0, 2.0, 3.0, 4.0]);
+        let source = array.subarray(0, Some(3)).unwrap();
+        let target = array.subarray(1, Some(4)).unwrap();
+        target.copy_left_to_right(&source).unwrap();
+        assert_eq!(numbers(&array), vec![1.0, 1.0, 1.0, 1.0]);
+        let short = TypedArray::new(&ArrayBuffer::new(1), ElementType::Uint8, 0, Some(1)).unwrap();
+        assert!(matches!(
+            short.copy_left_to_right(&array),
+            Err(Error::Range(RangeError::SetOutOfBounds))
         ));
     }
 
