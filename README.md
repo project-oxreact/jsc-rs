@@ -9,7 +9,7 @@ ARM64 and Windows x86-64.
 **Current status — experimental.** The Rust shell compiles and interprets a
 subset of JavaScript. You can run it without installing WebKit or linking a
 native JavaScript engine. On Linux x86-64 the Rust library can also run
-some hot integer functions and loops through the experimental
+some hot numeric functions and loops through the experimental
 [Baseline JIT](#execution-tiers). The library exposes individual engine
 components and a partial C API. Full compatibility and performance parity
 remain open. Do not use this build for untrusted scripts.
@@ -103,7 +103,9 @@ write and call inherited members through `super`. Calling a class without
 and an optional new target. Instance and static private data fields support
 reads, writes and brand checks with `#field in object`. Each evaluation of
 a class creates distinct private names. Private methods and accessors
-check the receiver before running. Subclassing builtins remains unsupported.
+check the receiver before running. Classes can also extend
+[`Number`, `Boolean` and `String`](tests/boxed_subclasses.rs) and
+[`Promise`](tests/promises.rs). Other native bases remain limited.
 
 Direct [`eval`](tests/eval.rs) can read and update the caller's bindings,
 create closures and introduce non-strict `var` and function declarations.
@@ -131,8 +133,14 @@ provides the sources. For graphs with [top-level `await`](tests/async_modules.rs
 or a top-level `for await...of` loop, call `compile_async()` and then
 `execute(budget)`. A fulfilled evaluation returns the namespace. A rejected
 evaluation carries the exception. If the job queue drains before the graph
-settles, the result is `Pending`. The host cannot yet resume a pending
-graph or load additional modules with dynamic import.
+settles, the result is `Pending`. The host cannot yet resume a pending graph.
+
+With `compile_async()`, [dynamic import](tests/dynamic_import.rs) resolves
+relative to the requesting module. A pair of concurrent imports receives
+separate promises for the same live namespace. The loader uses only the
+provided source map. It never reads a file or fetches a URL.
+`import.meta.url` and `import.meta.filename` start with the normalized
+virtual module ID. A script without a loader gets a rejected promise.
 
 [Async functions and arrows](tests/async_execution.rs) can suspend at
 `await`. The interpreter keeps the local bindings alive until a promise
@@ -142,8 +150,8 @@ construction, thenables, `resolve`, `reject`, `then`, `catch`, `finally`,
 `Promise.try` and `Promise.withResolvers`. Scripts can combine promises with
 `all`, `allSettled`, `any` and `race`. When all inputs reject, `any` collects
 the reasons in input order in an `AggregateError`. Microtasks share the
-script's instruction budget. Custom promise constructors and species
-overrides remain unsupported.
+script's instruction budget. Borrowed Promise methods can use a script
+constructor. Chained promises honor `Symbol.species` overrides.
 
 [Proxies](tests/proxy.rs) support scripted traps for property reads and
 writes, descriptors, membership, deletion, key enumeration, prototypes
@@ -155,7 +163,7 @@ disconnects the proxy. Some operations on nested proxies remain unsupported.
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
 links. Symbol keys retain their identity through property access and
-collection lookup. Scripts can wrap numbers, booleans, strings and symbols
+collection lookup. Scripts can wrap numbers, booleans, strings, BigInts and symbols
 as objects and recover their primitive values with `valueOf()`. Boxed strings
 expose their UTF-16 code units as indexed properties. Scripts can read
 well-known symbols, use `Symbol.toStringTag` and inspect built-in iterator
@@ -178,6 +186,7 @@ Typed arrays support `set`, `fill`,
 `copyWithin`, `slice` and `subarray`. Numeric and BigInt typed arrays also
 support `at`, `includes`, `indexOf`, `lastIndexOf` and `reverse`.
 [`toReversed` and `with`](tests/typed_copying.rs) return a new typed array.
+[`sort` and `toSorted`](tests/typed_sorting.rs) support the default numeric order.
 Their
 [callback methods](tests/typed_bigint_callbacks.rs) include `forEach`,
 `map`, `filter`, [both reductions](tests/typed_bigint_folds.rs), `every`,
@@ -229,8 +238,8 @@ tables preserve JavaScript object identity across the module boundary.
 `Function.prototype` and keep their identity across table reads and calls.
 A module can [import an exported function](tests/wasm_function_import_vm.rs)
 from another instance. Calls across instances share an execution budget.
-A table owned by an instance cannot yet accept a function from a
-different instance.
+A [table owned by one instance](tests/wasm_table_foreign_vm.rs) can hold
+an exported function from another instance and call it indirectly.
 `WebAssembly.Module.imports`, `.exports` and `.customSections` expose module
 metadata and custom section contents. Shared memory, 64-bit
 memory, asynchronous compilation and JavaScript function imports remain
@@ -263,13 +272,15 @@ to opt into native execution. The [Baseline runtime](src/baseline/runtime.rs)
 returns the result and statistics for compilation, native entries and exits.
 The shell and the usual `Script::execute` methods keep using the interpreter.
 
-The [compiler](src/baseline/function.rs) accepts a subset of integer
-addition, subtraction, multiplication, division, remainder, negation,
-bitwise operations, shifts and comparisons. It also handles selected
-nullish checks, logical negation, branches, switches and loops. It can enter compiled code
-when a function starts or while a hot loop is running. On a type mismatch
-or overflow, the interpreter resumes at the affected bytecode with the
-remaining instruction budget. Dynamically compiled functions, async
+The [compiler](src/baseline/function.rs) supports integer and double
+addition, subtraction, multiplication, division and negation. Numeric
+overflow can promote a 32-bit integer result to a double in compiled code.
+[Native tests](tests/baseline_native_exec.rs) check signed zero, infinities
+and NaN representation. Other supported operations include integer
+remainder, bitwise operations, shifts, comparisons, nullish checks and
+logical negation. Compiled code can start at function entry or a hot loop.
+If a guard fails, the interpreter resumes at the affected bytecode with
+the remaining instruction budget. Dynamically compiled functions, async
 functions, generators and blocks with exception handlers stay in the interpreter.
 The [executable memory layer](src/baseline/platform.rs) changes pages
 from writable to executable before calling the generated code.
@@ -277,7 +288,7 @@ from writable to executable before calling the generated code.
 The [DFG](src/dfg.rs) discovers basic blocks and control-flow edges in
 bytecode, finds natural loops, computes dominance frontiers for phi
 placement, identifies the definitions reaching each phi input and predicts
-addition and subtraction results.
+addition, subtraction, multiplication and division results.
 [B3](src/b3.rs) builds scalar SSA values and folds integer and floating-point
 constants. Checked integer operations retain an exit for overflow.
 [Air](src/air.rs) computes temporary liveness, builds an interference
@@ -288,7 +299,7 @@ It plans spill and reload operations and orders parallel copies between register
 
 | Area | Current implementation | Remaining scope |
 | --- | --- | --- |
-| Language and bytecode | Tokenization, syntax trees, bytecode emission, decoding, liveness analysis and in-memory module linking and evaluation | Full ECMAScript grammar and semantics, scope analysis, lazy compilation, dynamic import and code caches |
+| Language and bytecode | Tokenization, syntax trees, bytecode emission, decoding, liveness analysis and in-memory module linking and evaluation | Full ECMAScript grammar and semantics, scope analysis, lazy compilation, import attributes and code caches |
 | VM and runtime | Call frames, exceptions, tagged values, property descriptors, shared prototypes, generators, promise combinators, microtasks and async suspension | Full call and construction semantics, realms, host callbacks, builtins, iterator protocols and module loading |
 | Memory management | Handles, roots, tracing and object storage | Production allocation, write barriers, generational and concurrent collection, weak references, finalization and external storage lifetimes |
 | Standard library | Rust components for BigInt, JSON, collections, dates, typed buffers, array methods and jobs | Complete script integration, shared memory, Atomics, internationalization, locale and time-zone behavior |
