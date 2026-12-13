@@ -38,7 +38,7 @@
    package by Ronald Tschalär Copyright (C) 1996-1999.
 */
 
-//! The base64 codecs used by `Uint8Array.prototype.toBase64` and
+//! The base64 codecs used by `Uint8Array.prototype.toBase64`, `setFromBase64`, and
 //! `Uint8Array.fromBase64`.
 //!
 //! This ports `base64EncMap`, `base64URLEncMap`, `base64DecMap`,
@@ -49,11 +49,10 @@
 //! the 128 ASCII entries, with `nonAlphabet` elsewhere. The encoder walks the
 //! input three bytes at a time, emitting four alphabet characters per group
 //! and `=` padding for the final partial group unless `omit_padding` is set.
-//! The decoder skips ASCII whitespace, rejects a non-alphabet character, a
-//! misplaced `=`, or a final chunk whose length mod 4 is 1, and applies the
-//! `last_chunk_handling` to the final partial chunk: `loose` accepts 2 or 3
-//! characters, `strict` requires correct padding, and `stop_before_partial`
-//! stops before it. Output buffers are sized once, so no intermediate grows.
+//! The decoder skips ASCII whitespace and rejects invalid digits and misplaced
+//! padding. Loose mode accepts two or three unpadded digits. Strict mode also
+//! checks padding and discarded bits. Stop-before-partial mode leaves an
+//! incomplete group unread. Output buffers are sized once, so no intermediate grows.
 //! The SIMD fast paths of `simdutf` produce the same bytes as the scalar
 //! loops here.
 
@@ -126,10 +125,28 @@ pub enum LastChunkHandling {
     StopBeforePartial,
 }
 
-/// The failure of `Uint8Array.fromBase64`: `FromBase64ShouldThrowError::Yes`
-/// becomes the pinned `SyntaxError`.
+/// The failure of base64 decoding: `FromBase64ShouldThrowError::Yes` becomes
+/// the pinned `SyntaxError` at the call site.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DecodeError;
+
+/// The outcome of decoding into a bounded destination, as `fromBase64`
+/// reports it with `OutputSizeIsMaxLength::Yes`: whether the input was
+/// invalid, how many code units were read, and how many bytes were written.
+///
+/// Completed groups stay written on error. A group that cannot fit
+/// leaves the read position at the end of the preceding group.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DecodeOutcome {
+    /// `FromBase64ShouldThrowError::Yes` when the input is invalid.
+    pub should_throw: bool,
+    /// Code units read (`result.count` of the pinned call).
+    pub read: usize,
+    /// Bytes written to the destination.
+    pub written: usize,
+    /// The destination was too small for the whole output.
+    pub truncated: bool,
+}
 
 /// `maxLengthFromBase64` of the pinned WTF: an upper bound on the decoded
 /// length, `3 * ceil(len / 4)`, used to size the output buffer once.
@@ -147,119 +164,102 @@ const fn is_ascii_whitespace(ch: u16) -> bool {
     matches!(ch, 0x09 | 0x0a | 0x0c | 0x0d | 0x20)
 }
 
-/// Decodes the base64 string `units` into a fresh `Vec<u8>`, following
-/// `fromBase64` with `OutputSizeIsMaxLength::No` as `Uint8Array.fromBase64`
-/// calls it: ASCII whitespace is skipped, `=` only at the end, and the final
-/// chunk obeys `options.last_chunk_handling`. Returns `Err(DecodeError)` for
-/// any invalid input, mirroring `FromBase64ShouldThrowError::Yes`.
-pub fn decode(units: &[u16], options: Base64DecodeOptions) -> Result<Vec<u8>, DecodeError> {
+/// Decode one group at a time so a short destination never requires
+/// allocating space for the remaining input. Invalid characters in the
+/// current group are detected before testing whether that group fits.
+pub fn decode_into(
+    units: &[u16],
+    destination: &mut [u8],
+    options: Base64DecodeOptions,
+) -> DecodeOutcome {
+    use LastChunkHandling::{StopBeforePartial, Strict};
+    let mut result = DecodeOutcome {
+        read: 0,
+        written: 0,
+        truncated: false,
+        should_throw: false,
+    };
+    if destination.is_empty() {
+        return result;
+    }
     let map = base64_decode_map(options.url);
-    // First pass, as base64DecodeInternal does: collect the 6-bit values,
-    // counting `=` and rejecting anything invalid. Whitespace is skipped.
-    let mut sextets = Vec::new();
-    let cap = max_decoded_len(units.len()).ok_or(DecodeError)?;
-    sextets
-        .try_reserve_exact(cap.div_ceil(4) * 4)
-        .map_err(|_| DecodeError)?;
-    let mut equals_sign_count = 0usize;
-    for &ch in units {
-        if ch == u16::from(b'=') {
-            equals_sign_count += 1;
-            // There should never be more than 2 padding characters.
-            if options.last_chunk_handling == LastChunkHandling::Strict && equals_sign_count > 2 {
-                return Err(DecodeError);
-            }
+    let mut bits = 0_u32;
+    let mut count = 0;
+    let mut padding = 0;
+    for (index, &ch) in units.iter().enumerate() {
+        if is_ascii_whitespace(ch) {
             continue;
         }
-        let decoded = if usize::from(ch) < DECODE_MAP_SIZE {
-            map[usize::from(ch)]
-        } else {
-            NON_ALPHABET
+        if ch == u16::from(b'=') && count >= 2 && count + padding < 4 {
+            padding += 1;
+            continue;
+        }
+        let digit = map.get(usize::from(ch)).copied().unwrap_or(NON_ALPHABET);
+        if digit == NON_ALPHABET || padding != 0 {
+            return DecodeOutcome {
+                should_throw: true,
+                read: index,
+                ..result
+            };
+        }
+        bits = (bits << 6) | digit as u32;
+        count += 1;
+        if count == 4 {
+            let Some(group) = destination[result.written..].get_mut(..3) else {
+                return DecodeOutcome {
+                    truncated: true,
+                    ..result
+                };
+            };
+            group.copy_from_slice(&bits.to_be_bytes()[1..]);
+            result.written += 3;
+            result.read = index + 1;
+            count = 0;
+            bits = 0;
+        }
+    }
+    if count != 0 {
+        let partial = count + padding != 4;
+        if partial && options.last_chunk_handling == StopBeforePartial {
+            return result;
+        }
+        let discarded = count * 6 % 8;
+        let strict = options.last_chunk_handling == Strict;
+        if count == 1
+            || (partial && padding != 0)
+            || (strict && (partial || bits & ((1 << discarded) - 1) != 0))
+        {
+            return DecodeOutcome {
+                should_throw: true,
+                read: units.len(),
+                ..result
+            };
+        }
+        let size = count - 1;
+        let Some(tail) = destination[result.written..].get_mut(..size) else {
+            return DecodeOutcome {
+                truncated: true,
+                ..result
+            };
         };
-        if decoded != NON_ALPHABET {
-            if equals_sign_count != 0 {
-                return Err(DecodeError);
-            }
-            sextets.push(u8::try_from(decoded).unwrap_or(0));
-        } else if !is_ascii_whitespace(ch) {
-            return Err(DecodeError);
-        }
+        tail.copy_from_slice(&(bits >> discarded).to_be_bytes()[4 - size..]);
+        result.written += size;
     }
+    result.read = units.len();
+    result
+}
 
-    if sextets.is_empty() {
-        if equals_sign_count != 0 {
-            return Err(DecodeError);
-        }
-        return Ok(Vec::new());
-    }
-
-    // The final chunk's rules. Valid data is (n * 4 + [0,2,3]) characters long.
-    // The chunk length counts alphabet characters plus padding, so the
-    // ignored whitespace does not take part, exactly as the pinned comment says.
-    let chunk_len = sextets.len() + equals_sign_count;
-    let tail = chunk_len % 4;
-    match options.last_chunk_handling {
-        LastChunkHandling::Loose => {
-            if tail == 1 {
-                return Err(DecodeError);
-            }
-        }
-        LastChunkHandling::Strict => {
-            // The final chunk must be complete and correctly padded: a tail
-            // of 2 or 3 alphabet characters needs exactly 2 or 1 `=` to
-            // complete it, and a full chunk needs none. Unpadded partial
-            // chunks are rejected, as the pinned simdutf strict mode does.
-            // A full chunk takes no padding; a partial chunk is complete
-            // exactly when the padding finishes it to a multiple of 4
-            // (2 characters plus 2 `=`, or 3 plus 1).
-            if !(sextets.len() + equals_sign_count).is_multiple_of(4) || equals_sign_count > 2 {
-                return Err(DecodeError);
-            }
-        }
-        LastChunkHandling::StopBeforePartial => {
-            let sextet_tail = sextets.len() % 4;
-            if tail != 0 {
-                // Stop before the partial chunk: drop its sextets and any
-                // padding that belongs to it.
-                let keep = sextets.len() - sextet_tail;
-                sextets.truncate(keep);
-                if sextets.is_empty() {
-                    return Ok(Vec::new());
-                }
-            }
-        }
-    }
-
-    // 4-to-3 conversion of the sextets, as base64DecodeInternal does.
-    let full_groups = sextets.len() / 4;
-    let rem = sextets.len() % 4;
-    let out_len = full_groups * 3
-        + match rem {
-            0 => 0,
-            2 => 1,
-            3 => 2,
-            _ => unreachable!("tail of 1 was rejected above"),
-        };
+/// Decode into a new byte vector and discard the prefix on a syntax error.
+pub fn decode(units: &[u16], options: Base64DecodeOptions) -> Result<Vec<u8>, DecodeError> {
+    let cap = max_decoded_len(units.len()).ok_or(DecodeError)?;
     let mut output = Vec::new();
-    output.try_reserve_exact(out_len).map_err(|_| DecodeError)?;
-    let mut sidx = 0usize;
-    let mut didx = 0usize;
-    while didx + 2 < out_len {
-        // sextets are 6-bit values, so the shifts below never overflow and the
-        // `& 0xff` masks are the pinned loop's byte truncation.
-        output.push((sextets[sidx] << 2) | (sextets[sidx + 1] >> 4));
-        output.push((sextets[sidx + 1] << 4) | (sextets[sidx + 2] >> 2));
-        output.push((sextets[sidx + 2] << 6) | sextets[sidx + 3]);
-        sidx += 4;
-        didx += 3;
+    output.try_reserve_exact(cap).map_err(|_| DecodeError)?;
+    output.resize(cap, 0);
+    let outcome = decode_into(units, &mut output, options);
+    if outcome.should_throw {
+        return Err(DecodeError);
     }
-    if didx < out_len {
-        output.push((sextets[sidx] << 2) | (sextets[sidx + 1] >> 4));
-    }
-    if didx + 1 < out_len {
-        output.push((sextets[sidx + 1] << 4) | (sextets[sidx + 2] >> 2));
-    }
-    debug_assert_eq!(output.len(), out_len);
+    output.truncate(outcome.written);
     Ok(output)
 }
 
@@ -361,6 +361,36 @@ impl TypedArray {
             .raw_bytes(0, length)
             .ok_or(super::Error::from(super::TypeError::Detached))?;
         encode(&bytes, options).ok_or(super::RangeError::LengthOutOfRangeOfBuffer.into())
+    }
+
+    /// `Uint8Array.prototype.setFromBase64(string, options)` on the byte level:
+    /// decode into this view's own bytes, in place, bounded by the current
+    /// view length.
+    ///
+    /// A detached or out-of-bounds view raises
+    /// [`super::TypeError::Detached`] before the string is examined. The
+    /// outcome's `read`/`written` are the pinned counts; `should_throw` marks
+    /// invalid input, in which case the decoded prefix stays written.
+    pub fn set_from_base64(
+        &self,
+        units: &[u16],
+        options: Base64DecodeOptions,
+    ) -> Result<DecodeOutcome, super::Error> {
+        if self.is_out_of_bounds() {
+            return Err(super::TypeError::Detached.into());
+        }
+        let length = self
+            .length()
+            .min(max_decoded_len(units.len()).ok_or(super::RangeError::LengthOutOfRangeOfBuffer)?);
+        let mut sink = Vec::new();
+        sink.try_reserve_exact(length)
+            .map_err(|_| super::Error::from(super::RangeError::LengthOutOfRangeOfBuffer))?;
+        sink.resize(length, 0);
+        let outcome = decode_into(units, &mut sink, options);
+        if outcome.written > 0 && !self.write_view_bytes(0, &mut sink[..outcome.written]) {
+            return Err(super::TypeError::Detached.into());
+        }
+        Ok(outcome)
     }
 }
 
@@ -610,5 +640,72 @@ mod tests {
         let mut url_opts = url();
         url_opts.last_chunk_handling = LastChunkHandling::Loose;
         assert_eq!(decode(&encoded_url, url_opts).unwrap(), bytes);
+    }
+
+    fn outcome(text: &str, dest: usize, options: Base64DecodeOptions) -> DecodeOutcome {
+        let mut sink = vec![0u8; dest];
+        decode_into(&units_of(text), &mut sink, options)
+    }
+
+    #[test]
+    fn decode_into_reports_read_written_and_truncation() {
+        // Full fit.
+        let o = outcome("TWFu", 8, std());
+        assert_eq!(
+            (o.read, o.written, o.should_throw, o.truncated),
+            (4, 3, false, false)
+        );
+        // Padding counts in read when the final chunk is written.
+        let o = outcome("TQ==", 8, std());
+        assert_eq!((o.read, o.written), (4, 1));
+        // Whitespace counts in read too.
+        let o = outcome(" T Q== ", 8, std());
+        assert_eq!((o.read, o.written), (7, 1));
+        // Destination too small for even one complete group: nothing happens.
+        let o = outcome("TWFuTWFu", 2, std());
+        assert_eq!(
+            (o.read, o.written, o.should_throw, o.truncated),
+            (0, 0, false, true)
+        );
+        // Only room for one of two complete groups.
+        let o = outcome("TWFuTWFu", 4, std());
+        assert_eq!((o.read, o.written, o.truncated), (4, 3, true));
+        // A fitting partial final group is written and counted with its padding.
+        let o = outcome("TWE=", 2, std());
+        assert_eq!((o.read, o.written, o.truncated), (4, 2, false));
+        // A partial group that does not fit is not read.
+        let o = outcome("TWFuTWE=", 2, std());
+        assert_eq!((o.read, o.written, o.truncated), (0, 0, true));
+        // Empty destination accepts even invalid input (step 3 of the proposal).
+        let mut sink = [];
+        let o = decode_into(&units_of("!!"), &mut sink, std());
+        assert_eq!((o.read, o.written, o.should_throw), (0, 0, false));
+        // Invalid input throws with nothing written and read at the bad char.
+        let o = outcome("TW!u", 8, std());
+        assert_eq!((o.read, o.written, o.should_throw), (2, 0, true));
+        // stop-before-partial drops the partial tail from output and read.
+        let o = outcome("TWFuTWE", 8, stop());
+        assert_eq!((o.read, o.written, o.should_throw), (4, 3, false));
+        let o = outcome("T", 8, stop());
+        assert_eq!((o.read, o.written), (0, 0));
+        // strict rejects an unpadded partial chunk.
+        let o = outcome("TWE", 8, strict());
+        assert_eq!((o.read, o.should_throw, o.written), (3, true, 0));
+    }
+
+    #[test]
+    fn decode_into_writes_into_the_destination_in_place() {
+        let mut prefix = [0xccu8; 8];
+        let error = decode_into(&units_of("TWFu!"), &mut prefix, std());
+        assert!(error.should_throw);
+        assert_eq!(error.written, 3);
+        assert_eq!(&prefix[..4], b"Man\xcc");
+        assert!(outcome("AB==", 8, strict()).should_throw);
+        assert!(outcome("AAB=", 8, strict()).should_throw);
+        let mut sink = [0xccu8; 8];
+        let o = decode_into(&units_of("TWFu"), &mut sink, std());
+        assert_eq!(o.written, 3);
+        assert_eq!(&sink[..3], [0x4d, 0x61, 0x6e]);
+        assert_eq!(&sink[3..], [0xcc; 5]);
     }
 }

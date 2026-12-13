@@ -1367,8 +1367,9 @@ mod base64;
 mod hex;
 
 pub use base64::{
-    Base64DecodeOptions, Base64EncodeOptions, DecodeError, LastChunkHandling,
-    decode as base64_decode, encoded_len as base64_encoded_len, from_base64,
+    Base64DecodeOptions, Base64EncodeOptions, DecodeError, DecodeOutcome, LastChunkHandling,
+    decode as base64_decode, decode_into as base64_decode_into, encoded_len as base64_encoded_len,
+    from_base64,
 };
 pub use hex::{HexError, from_hex};
 

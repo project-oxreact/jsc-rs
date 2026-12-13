@@ -318,6 +318,7 @@ pub(super) enum Host {
     TypedToHex,
     TypedSetFromHex,
     TypedToBase64,
+    TypedSetFromBase64,
     /// `Uint8Array.fromHex(string)` and `Uint8Array.fromBase64(string)`,
     /// statics of the unshadowed `Uint8Array`.
     Uint8FromHex,
@@ -391,6 +392,7 @@ impl Host {
             | Self::TypedToHex
             | Self::TypedSetFromHex
             | Self::TypedToBase64
+            | Self::TypedSetFromBase64
             | Self::WasmGrow => true,
             Self::Date(date) => date.takes_receiver(),
             _ => false,
@@ -761,6 +763,9 @@ impl Compiler<'_> {
         if key == "toBase64" {
             return Some(Host::TypedToBase64);
         }
+        if key == "setFromBase64" {
+            return Some(Host::TypedSetFromBase64);
+        }
         if let Some(method) = CollectionMethod::from_name(key) {
             return Some(Host::CollectionMethod(method));
         }
@@ -898,9 +903,10 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
         }
         Host::TypedSubarray => typed,
         // Only a Uint8Array has the hex and base64 methods; elsewhere they are undefined.
-        Host::TypedToHex | Host::TypedSetFromHex | Host::TypedToBase64 => {
-            object.is_some_and(|o| o.is_uint8_array())
-        }
+        Host::TypedToHex
+        | Host::TypedSetFromHex
+        | Host::TypedToBase64
+        | Host::TypedSetFromBase64 => object.is_some_and(|o| o.is_uint8_array()),
         Host::DataViewAccess { .. } => object.is_some_and(|o| o.is_data_view()),
         _ => false,
     };
@@ -1555,11 +1561,14 @@ impl Builtin {
             }
             _ => args,
         };
-        if matches!(self.host, Host::TypedToBase64) {
+        if matches!(self.host, Host::TypedToBase64 | Host::TypedSetFromBase64) {
             if let RuntimeValue::Object(view) = first
                 && view.is_uint8_array()
             {
-                return runtime.uint8_to_base64(view, &args[1..], site);
+                if matches!(self.host, Host::TypedToBase64) {
+                    return runtime.uint8_to_base64(view, &args[1..], site);
+                }
+                return runtime.uint8_set_from_base64(view, &args[1..], site);
             }
             return Err(number_receiver_error(first, &runtime, site));
         }
@@ -2528,7 +2537,10 @@ impl Builtin {
                 }
                 return Err(number_receiver_error(first, &runtime, site));
             }
-            Host::TypedToHex | Host::TypedSetFromHex | Host::TypedToBase64 => {
+            Host::TypedToHex
+            | Host::TypedSetFromHex
+            | Host::TypedToBase64
+            | Host::TypedSetFromBase64 => {
                 // Handled with the other typed array methods above; a receiver
                 // that is not a Uint8Array is not a function here.
                 return Err(number_receiver_error(first, &runtime, site));
