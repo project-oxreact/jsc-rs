@@ -39,6 +39,10 @@ show('date-method', function(){ var p=new Proxy(new Date(0),{}); return p.getTim
 show('regexp-source', function(){ var p=new Proxy(/a/g,{}); return p.source; });
 show('arguments-length', function(){ var p=new Proxy((function(){return arguments})(1,2),{}); return p.length+','+p[0]; });
 show('symbol-desc', function(){ var p=new Proxy(Object(Symbol('s')),{}); return p.description; });
+show('realm-array', function(){ var g=createGlobalObject(); var p=new Proxy(g.Array,{}); var r=new p(1,2); return Array.isArray(r)+','+(r instanceof g.Array)+','+r.join(','); });
+show('realm-function-call', function(){ var g=createGlobalObject(); var f=g.eval('(function(x){return x+1})'); var p=new Proxy(f,{}); return p(4); });
+show('realm-function-new', function(){ var g=createGlobalObject(); var F=g.eval('(function(x){this.x=x})'); var p=new Proxy(F,{}); var r=new p(5); return r.x+','+(r instanceof F); });
+show('realm-trap', function(){ var g=createGlobalObject(); var h=g.eval('({get:function(t,k,r){return 7}})'); var p=new Proxy({x:1},h); return p.x; });
 "#;
 
 const EXPECTED: &str = "\
@@ -68,6 +72,10 @@ date-method:TypeError|Type error
 regexp-source:TypeError|The RegExp.prototype.source getter can only be called on a RegExp object
 arguments-length:2,1
 symbol-desc:TypeError|Symbol.prototype.description requires that |this| be a symbol or a symbol object
+realm-array:true,true,1,2
+realm-function-call:5
+realm-function-new:5,true
+realm-trap:7
 ";
 
 fn native_shell() -> (std::ffi::OsString, PathBuf) {
