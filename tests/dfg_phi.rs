@@ -217,3 +217,165 @@ fn real_bytecode_loop_header_phi_location() {
         assert!(cfg.blocks[header].live_in.contains(v));
     }
 }
+
+#[test]
+fn diamond_phi_inputs_are_block_defs_from_both_arms() {
+    use jsc_rs::dfg::phi_inputs;
+    // 0 -> {1,2}; 1 -> 3; 2 -> 3; 3 -> {}. var 0 defined in blocks 1 and 2.
+    let succ: &[Vec<usize>] = &[vec![1, 2], vec![3], vec![3], vec![]];
+    let cfg = cfg_from(succ);
+    let dom = Dominators::new(&cfg).unwrap();
+    let always_live = |_: usize, _: u32| true;
+    let plan = plan_phis(&cfg, &dom, &[vec![1, 2]], &always_live);
+    let inputs = phi_inputs(&cfg, &dom, &[vec![1, 2]], &plan);
+    assert_eq!(inputs.len(), 1);
+    let phi = &inputs[0];
+    assert_eq!(phi.placement.block, 3);
+    assert_eq!(phi.placement.variable, 0);
+    // Two incoming edges, in predecessor order {1, 2}, each a block def.
+    assert_eq!(phi.inputs.len(), 2);
+    assert_eq!(phi.inputs[0].from_block, 1);
+    assert_eq!(phi.inputs[0].source, jsc_rs::dfg::DefSource::Block(1));
+    assert_eq!(phi.inputs[1].from_block, 2);
+    assert_eq!(phi.inputs[1].source, jsc_rs::dfg::DefSource::Block(2));
+}
+
+#[test]
+fn loop_phi_inputs_are_argument_and_back_block() {
+    use jsc_rs::dfg::{DefSource, phi_inputs};
+    // 0 -> 1; 1 -> {2, 4}; 2 -> 3; 3 -> 1 (back); 4 -> {}. var 0 def in 2.
+    let succ: &[Vec<usize>] = &[vec![1], vec![2, 4], vec![3], vec![1], vec![]];
+    let cfg = cfg_from(succ);
+    let dom = Dominators::new(&cfg).unwrap();
+    let always_live = |_: usize, _: u32| true;
+    let def_blocks: &[Vec<usize>] = &[vec![2]];
+    let plan = plan_phis(&cfg, &dom, def_blocks, &always_live);
+    let inputs = phi_inputs(&cfg, &dom, def_blocks, &plan);
+    assert_eq!(inputs.len(), 1);
+    let phi = &inputs[0];
+    assert_eq!(phi.placement.block, 1, "phi at loop header");
+    // Header 1 has predecessors {0 (preheader), 3 (back edge)}.
+    assert_eq!(phi.inputs.len(), 2);
+    let sources: Vec<(usize, DefSource)> = phi
+        .inputs
+        .iter()
+        .map(|i| (i.from_block, i.source))
+        .collect();
+    // Preheader 0: no def of var 0 in 0, idom chain 0 -> NONE => Argument.
+    // Footer 3: no def in 3 either, walk idom 3->2 which defines var 0 => Block(2).
+    assert!(sources.contains(&(0, DefSource::Argument)));
+    assert!(sources.contains(&(3, DefSource::Block(2))));
+}
+
+#[test]
+fn phi_to_phi_input_when_predecessor_has_phi() {
+    use jsc_rs::dfg::{DefSource, phi_inputs};
+    // Inner loop header 3 with back edge 5->3: 0->1; 1->{2,7}; 2->3;
+    // 3->{4,5}; 4->5; 5->3; 7->{}. A def in block 2 plans a phi at header 3,
+    // and the back-edge predecessor 5 resolves it via the idom walk
+    // 5->4->3 to DefSource::Phi(3) — a phi-to-phi input.
+    let succ: &[Vec<usize>] = &[
+        vec![1],
+        vec![2, 7],
+        vec![3],
+        vec![4, 5],
+        vec![5],
+        vec![3],
+        vec![],
+        vec![],
+    ];
+    let cfg = cfg_from(succ);
+    let dom = Dominators::new(&cfg).unwrap();
+    let always_live = |_: usize, _: u32| true;
+    // Def in 4 (inside the inner loop): DF(4)={5}, DF(5)={3} — the phi
+    // lands at header 3.
+    let def_blocks: &[Vec<usize>] = &[vec![4]];
+    let plan = plan_phis(&cfg, &dom, def_blocks, &always_live);
+    let inputs = phi_inputs(&cfg, &dom, def_blocks, &plan);
+    let phi3 = inputs
+        .iter()
+        .find(|p| p.placement.block == 3)
+        .expect("phi at inner header 3");
+    assert_eq!(phi3.inputs.len(), 2);
+    let back = phi3.inputs.iter().find(|i| i.from_block == 5).unwrap();
+    // With def in 4, phis land at 5 and 3; the back-edge predecessor 5 carries
+    // its own phi -> Phi(5), a genuine phi-to-phi input.
+    assert!(
+        matches!(back.source, DefSource::Phi(_)),
+        "{:?}",
+        phi3.inputs
+    );
+    // The preheader edge 2->3 resolves via the idom walk 2->1->0 to Argument.
+    let pre = phi3.inputs.iter().find(|i| i.from_block == 2).unwrap();
+    assert_eq!(pre.source, DefSource::Argument);
+}
+
+#[test]
+fn unreachable_predecessor_edge_is_marked_not_dropped() {
+    use jsc_rs::dfg::{DefSource, phi_inputs};
+    // 0 -> {1, 2}; 1 -> 3; 2 -> 3; 3 -> {}; unreachable 7 -> 3.
+    let succ: &[Vec<usize>] = &[
+        vec![1, 2],
+        vec![3],
+        vec![3],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        vec![3],
+    ];
+    let cfg = cfg_from(succ);
+    let dom = Dominators::new(&cfg).unwrap();
+    assert!(!dom.is_reachable(7));
+    let always_live = |_: usize, _: u32| true;
+    let def_blocks: &[Vec<usize>] = &[vec![1, 2]];
+    let plan = plan_phis(&cfg, &dom, def_blocks, &always_live);
+    let inputs = phi_inputs(&cfg, &dom, def_blocks, &plan);
+    let phi = &inputs[0];
+    assert_eq!(phi.placement.block, 3);
+    // 3 has predecessors {1, 2, 7}: all three edges present, 7 marked Argument.
+    assert_eq!(phi.inputs.len(), 3);
+    let from7 = phi.inputs.iter().find(|i| i.from_block == 7).unwrap();
+    assert_eq!(from7.source, DefSource::Argument);
+}
+
+#[test]
+fn real_bytecode_diamond_and_loop_phi_inputs() {
+    use jsc_rs::dfg::plan_block_phi_inputs;
+    // Diamond: if/else assigning x.
+    let program = script("function f(a){ let x=0; if (a) x=1; else x=2; return x } f(1)");
+    let fb = program.function_block(0).unwrap();
+    let (cfg, _dom, _plan, inputs) = plan_block_phi_inputs(&fb).unwrap();
+    assert!(!inputs.is_empty());
+    for phi in &inputs {
+        // Every phi block is a real join with one input per predecessor.
+        assert!(cfg.blocks[phi.placement.block].predecessors.len() >= 2);
+        assert_eq!(
+            phi.inputs.len(),
+            cfg.blocks[phi.placement.block].predecessors.len()
+        );
+    }
+    // Loop: while with accumulator.
+    let program =
+        script("function f(n){ let s=0; let i=0; while(i<n){ s=s+i; i=i+1 } return s } f(3)");
+    let fb = program.function_block(0).unwrap();
+    let (cfg, _dom, _plan, inputs) = plan_block_phi_inputs(&fb).unwrap();
+    let header = cfg
+        .blocks
+        .iter()
+        .find(|b| b.predecessors.iter().any(|&p| p > b.index))
+        .unwrap()
+        .index;
+    let header_phis: Vec<_> = inputs
+        .iter()
+        .filter(|p| p.placement.block == header)
+        .collect();
+    assert!(!header_phis.is_empty(), "loop header phis at {header}");
+    for phi in header_phis {
+        // One input is the preheader edge (Argument or Block from preheader),
+        // the other is the back edge (Phi or Block from the body).
+        assert_eq!(phi.inputs.len(), 2);
+        let has_back = phi.inputs.iter().any(|i| i.from_block > header);
+        assert!(has_back);
+    }
+}

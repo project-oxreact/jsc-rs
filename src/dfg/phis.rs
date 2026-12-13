@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
 // Original Rust code is BSD-3-Clause (see LICENSE).
 // Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
-//   Source/WTF/wtf/SSACalculator.h (SSACalculator::computePhis)
-//   Source/JavaScriptCore/dfg/DFGSSAConversionPhase.cpp (liveness pruning functor)
+//   Source/WTF/wtf/SSACalculator.h (SSACalculator::computePhis,
+//     reachingDefAtTail/reachingDefAtHead)
+//   Source/JavaScriptCore/dfg/DFGSSAConversionPhase.cpp (liveness pruning
+//     functor and Upsilon-per-successor-edge phi inputs)
 //   Source/JavaScriptCore/dfg/DFGSSACalculator.h (SSACalculatorAdapter)
 // See src/dfg/WEBKIT-LICENSES for complete original notices and terms.
 
@@ -24,7 +26,7 @@
 //! nothing.
 
 use super::cfg::Cfg;
-use super::dominators::Dominators;
+use super::dominators::{Dominators, NONE};
 use super::frontiers::DominanceFrontiers;
 use crate::compiler::BlockView;
 use crate::liveness::{self, Frame, Locals};
@@ -188,3 +190,136 @@ impl std::fmt::Display for PlanPhisError {
 }
 
 impl std::error::Error for PlanPhisError {}
+
+/// Where a reaching definition comes from for one phi input edge.
+///
+/// Mirrors the DFG SSA conversion's value provenance
+/// (`DFGSSAConversionPhase.cpp`: `valueForOperand` at a block's tail feeds
+/// the `Upsilon`s into the successor phi):
+///
+/// - [`DefSource::Block`] — a plain definition instruction in the
+///   predecessor block (a `SetLocal`/`PutStack` in CPS form);
+/// - [`DefSource::Phi`] — another phi's result at the head of the
+///   predecessor block (loop-carried values propagate phi-to-phi);
+/// - [`DefSource::Argument`] — the implicit live-in argument value for the
+///   variable at the entry block (`reachingDefAtHead` of the root, where
+///   the original variable's `undefined`/argument value reaches).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DefSource {
+    /// A block-local definition in the predecessor block. Payload is the
+    /// defining block's own index (== the predecessor for a block def).
+    Block(usize),
+    /// A phi result at the head of the given block (the predecessor).
+    Phi(usize),
+    /// The variable's live-in argument at the entry block.
+    Argument,
+}
+
+/// One phi input: the predecessor edge and its reaching definition source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PhiInput {
+    /// Predecessor block whose tail feeds this phi edge.
+    pub from_block: usize,
+    /// Reaching definition source along that edge.
+    pub source: DefSource,
+}
+
+/// A planned phi with its per-edge input sources.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhiWithInputs {
+    /// The placement (variable + block).
+    pub placement: PhiPlacement,
+    /// One input per predecessor of the phi block, in predecessor order.
+    /// Unreachable predecessors are included with an explicit
+    /// [`DefSource::Argument`]-fallback marker so no edge is silently
+    /// dropped.
+    pub inputs: Vec<PhiInput>,
+}
+
+/// Compute reaching definition sources per incoming edge for every phi
+/// in `plan`, using the CFG's real def blocks (`def_blocks[v]` = blocks with
+/// a definition of variable `v`).
+///
+/// For each phi at block `b` for variable `v`, each predecessor `p` of `b`
+/// contributes an input whose source is:
+/// - [`DefSource::Phi`] if `p` itself has a phi for `v` (the phi result at
+///   `p`'s head reaches through), otherwise
+/// - [`DefSource::Block`] if `p` defines `v`, otherwise
+/// - the nearest dominator of `p` that defines `v` (walking the idom chain,
+///   like `reachingDefAtTail`), or [`DefSource::Argument`] when `p` is the
+///   entry block / unreachable (no dominator defines `v`).
+#[must_use]
+pub fn phi_inputs(
+    cfg: &Cfg,
+    dom: &Dominators,
+    def_blocks: &[Vec<usize>],
+    plan: &PhiPlan,
+) -> Vec<PhiWithInputs> {
+    let n = cfg.len();
+    // phis_at[b] = variables with a phi at block b.
+    let mut phis_at: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for (v, ps) in plan.placements.iter().enumerate() {
+        for p in ps {
+            if p.block < n {
+                phis_at[p.block].push(v as u32);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (v, ps) in plan.placements.iter().enumerate() {
+        let variable = v as u32;
+        let defs = def_blocks.get(v).map_or(&[][..], |d| d.as_slice());
+        for placement in ps {
+            let b = placement.block;
+            if b >= n {
+                continue;
+            }
+            let mut inputs = Vec::new();
+            for &p in &cfg.blocks[b].predecessors {
+                let source = if phis_at[p].contains(&variable) {
+                    DefSource::Phi(p)
+                } else if defs.contains(&p) {
+                    DefSource::Block(p)
+                } else {
+                    // Walk the idom chain from p for the nearest def
+                    // (reachingDefAtTail). Unreachable p has idom NONE ->
+                    // Argument marker, never silently skipped.
+                    let mut runner = p;
+                    let mut found = None;
+                    while runner != NONE {
+                        if phis_at[runner].contains(&variable) {
+                            found = Some(DefSource::Phi(runner));
+                            break;
+                        }
+                        if defs.contains(&runner) {
+                            found = Some(DefSource::Block(runner));
+                            break;
+                        }
+                        runner = dom.idom(runner);
+                    }
+                    found.unwrap_or(DefSource::Argument)
+                };
+                inputs.push(PhiInput {
+                    from_block: p,
+                    source,
+                });
+            }
+            out.push(PhiWithInputs {
+                placement: *placement,
+                inputs,
+            });
+        }
+    }
+    out
+}
+
+/// Convenience: plan phis for a compiled block and compute their inputs in
+/// one call.
+pub fn plan_block_phi_inputs(
+    block: &BlockView<'_>,
+) -> Result<(Cfg, Dominators, PhiPlan, Vec<PhiWithInputs>), PlanPhisError> {
+    let (cfg, dom, plan) = plan_block_phis(block)?;
+    let def_blocks = local_def_blocks(block).map_err(PlanPhisError::Liveness)?;
+    let inputs = phi_inputs(&cfg, &dom, &def_blocks, &plan);
+    Ok((cfg, dom, plan, inputs))
+}
