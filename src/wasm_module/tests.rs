@@ -2045,6 +2045,10 @@ fn display_matches_the_engine_wording() {
         "WebAssembly.Module doesn't parse at byte 8: invalid section"
     );
     let error = parse(&cat(&[&HEADER, &[13, 0]])).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Malformed);
+    assert!(error.to_string().contains("Exception section's count"));
+    // A v128 parameter still requires SIMD support.
+    let error = parse(&cat(&[&HEADER, &[1, 5, 1, 0x60, 1, 0x7b, 0]])).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Unsupported);
     assert!(
         error

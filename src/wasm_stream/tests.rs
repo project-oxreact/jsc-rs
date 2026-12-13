@@ -432,17 +432,16 @@ fn typed_table_module_validates_through_the_stream() {
 }
 
 #[test]
-fn exception_section_is_unsupported() {
-    let bytes = module(&[section(13, &[0])]);
-    let expected = one_shot(&bytes);
+fn exception_sections_validate_across_chunk_boundaries() {
+    let empty = check_all_splits(&module(&[section(13, &[0])])).unwrap();
+    assert_eq!(empty.sections[0].section, Section::Exception);
+    let [types, _] = type_and_function_sections();
+    let tags = check_all_splits(&module(&[types, section(13, &[1, 0, 0])])).unwrap();
+    assert_eq!(tags.sections[1].section, Section::Exception);
     assert!(matches!(
-        &expected,
-        Err(FinishError::Module(error)) if error.kind == ErrorKind::Unsupported
+        check_all_splits(&module(&[section(13, &[])])),
+        Err(FinishError::Module(error)) if error.kind == ErrorKind::Malformed
     ));
-    let mut parser = StreamingParser::new();
-    let error = parser.push(&bytes).unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Unsupported);
-    assert_eq!(parser.state(), State::FatalError);
 }
 
 #[test]
@@ -579,15 +578,16 @@ fn start_section_is_framed_and_checked() {
 }
 
 #[test]
-fn exception_tag_imports_are_unsupported() {
-    let import = [1, 1, b'm', 1, b't', 4];
-    let bytes = module(&[section(2, &import)]);
-    let expected = one_shot(&bytes);
-    assert!(matches!(
-        &expected,
-        Err(FinishError::Module(error)) if error.kind == ErrorKind::Unsupported
-    ));
-    check_all_splits(&bytes).expect_err("exception tag import");
+fn exception_tag_imports_require_a_signature() {
+    let [types, _] = type_and_function_sections();
+    let import = [1, 1, b'm', 1, b't', 4, 0, 0];
+    check_all_splits(&module(&[types.clone(), section(2, &import)])).unwrap();
+    for end in [6, 7] {
+        assert!(matches!(
+            check_all_splits(&module(&[types.clone(), section(2, &import[..end])])),
+            Err(FinishError::Module(error)) if error.kind == ErrorKind::Malformed
+        ));
+    }
 }
 
 #[test]
