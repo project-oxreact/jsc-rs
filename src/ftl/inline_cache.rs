@@ -2,7 +2,9 @@
 //! Script-local machine images. VM limits are checked on every entry,
 //! including cache hits. A failed compile never partially runs a plan.
 use super::*;
-use crate::interpreter::{InlineIdentity, Realm};
+use crate::interpreter::Realm;
+#[path = "inline_pic.rs"]
+mod pic;
 use crate::{baseline::NativeExecution, compiler::Script};
 use inline::{Code, Edge, Outcome};
 
@@ -20,8 +22,7 @@ pub(crate) enum Action {
     Completed(NativeExecution),
     Resume {
         remaining: usize,
-        frames: Vec<inline::Frame>,
-        copies: Option<[(usize, usize); 2]>,
+        frames: Vec<inline::Restore>,
     },
     Interpret,
 }
@@ -29,42 +30,13 @@ pub(crate) enum Action {
 #[derive(Default)]
 pub(super) struct Cache {
     families: HashMap<usize, Family>,
+    pub(super) monomorphic: bool,
 }
 #[derive(Default)]
 struct Family {
     variants: Vec<Variant>,
     edge: Option<Option<Edge>>,
-    observation: Option<(usize, InlineIdentity)>,
-    replacements: usize,
-}
-impl Family {
-    // Only a second consecutive observation may install an image.
-    // A mismatch first retires every signature for the previous object.
-    fn observe(&mut self, input: &Request<'_>, stats: &mut Stats) -> Option<usize> {
-        if self.replacements >= 3 {
-            return None;
-        }
-        let object = match input.args.first() {
-            Some(RuntimeValue::Object(o)) => Some(o),
-            _ => None,
-        };
-        let next = object.and_then(|o| o.inline_identity(input.realm));
-        if let Some((prior, guard)) = &self.observation {
-            if let (Some(obj), Some((index, _))) = (object, &next)
-                && index == prior
-                && guard.matches(obj)
-            {
-                return Some(*index);
-            }
-            self.replacements += 1;
-            stats.inline_replacements += 1;
-            for mut v in self.variants.drain(..) {
-                v.retire(stats);
-            }
-        }
-        self.observation = next;
-        None
-    }
+    feedback: pic::Feedback,
 }
 struct Variant {
     signature: Vec<Rep>,
@@ -101,27 +73,29 @@ impl Cache {
             return None;
         }
         let family = self.families.entry(index).or_default();
-        let (args, guard) = if direct {
-            (all, None)
+        let (args, guard, variants, poly) = if direct {
+            (all, None, &mut family.variants, false)
         } else {
             let edge = (*family
                 .edge
                 .get_or_insert_with(|| Edge::prove(script, index)))?;
-            if let Some((_, locals)) = input.osr
-                && locals.get(edge.copies[0].1) != all.first()
-            {
+            if self.monomorphic && edge.width() > 1 {
                 return None;
             }
-            let Some(target) = family.observe(&input, stats) else {
+            let Some((target, variants, poly)) =
+                family
+                    .feedback
+                    .observe(&input, edge.width(), self.monomorphic, stats)
+            else {
+                stats.inline_handbacks += 1;
                 return Some(Action::Interpret);
             };
-            (&all[1..], Some((edge, target)))
+            (&all[edge.width()..], Some((edge, target)), variants, poly)
         };
         let signature = args
             .iter()
             .map(|v| literal(v).map(Scalar::rep))
             .collect::<Option<Vec<_>>>()?;
-        let variants = &mut family.variants;
         let at = if let Some(at) = variants.iter().position(|v| v.signature == signature) {
             stats.cache_hits += 1;
             at
@@ -132,7 +106,11 @@ impl Cache {
             {
                 return None;
             }
-            let code = inline::compile_guarded(script, index, &signature, &ACTIVE, guard)
+            let result = inline::compile_guarded(script, index, &signature, &ACTIVE, guard, false);
+            if matches!(result, Err(inline::Error::Recursive)) {
+                stats.recursive_refusals += 1;
+            }
+            let code = result
                 .ok()
                 .filter(|c| c.code_size() <= select::MAX_BYTES - stats.code_bytes);
             if let Some(c) = &code {
@@ -156,10 +134,14 @@ impl Cache {
             stats.inline_stack_refusals += 1;
             return Some(Action::Interpret);
         }
-        let result = match input.osr {
-            Some((pc, locals)) => code.run_osr(pc, locals, args, input.budget, &ACTIVE),
-            None => code.run(args, input.budget, &ACTIVE),
+        let imported;
+        let osr = if let (Some((edge, _)), Some((pc, locals))) = (guard, input.osr) {
+            imported = edge.import(locals, all)?;
+            Some((pc, imported.as_slice()))
+        } else {
+            input.osr
         };
+        let result = code.dispatch(osr, args, input.budget);
         let r = match result {
             Ok(r) => r,
             Err(inline::Error::Native(NativeError::MissingOsr(_) | NativeError::OsrLocal(_))) => {
@@ -175,6 +157,9 @@ impl Cache {
             stats.osr_entries += 1;
             stats.inline_osr += 1;
         }
+        stats.selector_entries +=
+            usize::from(guard.is_some_and(|(edge, _)| edge.width() == 2) && r.entries != 0);
+        stats.polymorphic_entries += usize::from(poly && r.entries != 0);
         stats.guarded_entries += usize::from(guard.is_some() && r.entries != 0);
         stats.inline_entries += usize::from(r.entries != 0);
         stats.native_calls += usize::from(r.entries != 0);
@@ -205,11 +190,11 @@ impl Cache {
                     variant.retire(stats);
                 }
                 stats.exits += 1;
+                stats.recovered_operands += frames.iter().map(|f| f.locals.len()).sum::<usize>();
                 stats.recovered_frames += frames.len() - 1;
                 stats.last_inline_exit =
                     Some((reason, frames.iter().map(|f| f.location).collect()));
                 Action::Resume {
-                    copies: guard.map(|(edge, _)| edge.copies),
                     remaining: remaining_budget,
                     frames,
                 }

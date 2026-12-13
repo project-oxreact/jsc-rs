@@ -65,7 +65,7 @@ impl Versions {
         let mut spec = native::Specialization {
             widen: None,
             observed: args,
-            keep_alive: &[],
+            ..Default::default()
         };
         if let Some(pos) = self
             .cases

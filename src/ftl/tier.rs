@@ -19,11 +19,18 @@ pub struct Stats {
     pub inlined_sites: usize,
     pub inline_entries: usize,
     pub guarded_entries: usize,
+    pub selector_entries: usize,
+    pub polymorphic_entries: usize,
+    pub inline_handbacks: usize,
+    pub megamorphic_sites: usize,
+    pub inline_retries: usize,
+    pub recursive_refusals: usize,
     pub inline_replacements: usize,
     pub inline_retired: usize,
     pub inline_osr: usize,
     pub inline_refusals: usize,
     pub inline_stack_refusals: usize,
+    pub recovered_operands: usize,
     pub recovered_frames: usize,
     pub last_inline_budget: Option<inline::Location>,
     pub last_inline_exit: Option<(Reason, Vec<inline::Location>)>,
@@ -79,6 +86,12 @@ impl<'a> FtlTier<'a> {
     }
     pub fn set_recovery_mode(&mut self, mode: crate::baseline::deopt::Mode) {
         self.exits.mode = mode;
+    }
+    /// Retain only one guarded identity per caller for comparisons.
+    pub fn monomorphic(script: &'a Script) -> Self {
+        let mut tier = Self::new(script);
+        tier.inline.as_mut().unwrap().monomorphic = true;
+        tier
     }
     /// Control for comparing native leaf dispatch with caller inlining.
     pub fn without_inlining(script: &'a Script) -> Self {

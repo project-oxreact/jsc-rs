@@ -13,7 +13,7 @@ use crate::{
 
 pub(super) struct Resume {
     remaining: usize,
-    frames: Vec<inline::Frame>,
+    frames: Vec<inline::Restore>,
 }
 
 pub(super) fn execute(
@@ -46,17 +46,9 @@ pub(super) fn execute(
         return match action {
             Action::Completed(r) => Ok(Some(Ok(ChainExecution::Direct(r)))),
             Action::Interpret => Ok(None),
-            Action::Resume {
-                remaining,
-                frames,
-                copies,
-            } => {
-                if let Some(copies) = copies {
-                    for (pc, slot) in copies {
-                        if frames[0].location.pc > pc {
-                            frame.locals[slot] = args[0].clone();
-                        }
-                    }
+            Action::Resume { remaining, frames } => {
+                for &(slot, arg) in &frames[0].objects {
+                    frame.locals[slot] = args[arg].clone();
                 }
                 Err(Resume { remaining, frames })
             }
@@ -77,7 +69,7 @@ impl<'a, B: Copy> Stack<'a, B> {
         while let Some(frame) = frames.next() {
             let active = self.last_mut().ok_or(Error::Heap)?;
             if active.block_id != Some(Some(frame.location.function))
-                || active.block.locals != frame.locals.len()
+                || active.block.locals != frame.count
             {
                 return Err(Error::Heap);
             }
@@ -85,10 +77,8 @@ impl<'a, B: Copy> Stack<'a, B> {
             active.native_entry_attempted = true;
             // Preserve earlier OSR attempts. They are tracked per loop header,
             // so a later loop can still enter without retrying the same header.
-            for (slot, value) in active.registers.iter_mut().zip(frame.locals) {
-                if let Some(x) = value {
-                    *slot = RuntimeValue::Scalar(x.boxed());
-                }
+            for (slot, value) in frame.locals {
+                active.registers[slot] = RuntimeValue::Scalar(value.boxed());
             }
             let Some(next) = frames.peek() else { break };
             let index = next.location.function;

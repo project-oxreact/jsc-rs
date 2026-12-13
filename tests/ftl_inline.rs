@@ -293,7 +293,7 @@ fn recursive_and_oversized_trees_never_partially_expand() {
 const CALLBACK: &str =
     "function plus(x){return x+1}function minus(x){return x-1}function apply(h,x){return h(x)*2}";
 #[test]
-fn changing_callback_retires_before_entry() {
+fn changing_callback_selects_the_second_variant() {
     let s = script(&format!(
         "{CALLBACK}
         var a=0;
@@ -307,7 +307,8 @@ fn changing_callback_retires_before_entry() {
     assert!(
         st.guarded_entries > 5
             && st.inline_replacements == 1
-            && st.retired >= 1
+            && st.inline_retired == 0
+            && st.polymorphic_entries > 0
             && st.recovered_frames == 1,
         "{st:?}"
     );
@@ -396,7 +397,7 @@ fn replacement_closures_throw_once_and_do_not_pin_feedback() {
     let st = tier.stats();
     assert!(
         st.guarded_entries > 0
-            && st.inline_retired == 1
+            && st.inline_retired == 0
             && st.inline_replacements == 2
             && st.inline_refusals == 2,
         "{st:?}"
@@ -434,6 +435,7 @@ fn bounded_inline_comparison() {
     print(apply(plus,3));
     for(var k=0;k<8;k++)apply(minus,k);
     print(apply(minus,-2147483648));
+    print(apply(inc,0));print(apply(twice,2));
     var hits=0;
     try{{run({{valueOf(){{hits++;throw 13}}}})}}catch(e){{print(e,hits)}}
     function mul(x){{return x*0}}function zero(x){{return mul(x)}}
@@ -595,4 +597,376 @@ fn replaced_declaration_and_proxy_remain_observable() {
     assert_eq!(tier.execute_value(9000).unwrap(), int(37));
     let st = tier.stats();
     assert!(st.guarded_entries > 0 && st.inline_retired == 1, "{st:?}");
+}
+
+#[test]
+fn alternating_callbacks_reuse_without_churn() {
+    let source = format!(
+        "{CALLBACK}
+        function twice(x){{return x*2}}
+        var total=0;
+        for(var i=0;i<120;i++){{
+          var fn=i%3===0?plus:i%3===1?minus:twice;
+          total+=apply(fn,i)
+        }}total"
+    );
+    let s = script(&source);
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(
+        tier.execute_value(18000).unwrap(),
+        script(&source).execute_value(18000).unwrap()
+    );
+    let st = tier.stats();
+    assert!(st.polymorphic_entries > 70, "{st:?}");
+    assert_eq!(
+        (
+            st.inlined_sites,
+            st.inline_replacements,
+            st.inline_retired,
+            st.inline_handbacks
+        ),
+        (3, 2, 0, 3),
+        "{st:?}"
+    );
+}
+#[test]
+fn megamorphic_backoff_requires_stability() {
+    let source = format!(
+        "{CALLBACK}
+        function a(x){{return x*2}} function b(x){{return x*3}}
+        for(var i=0;i<50;i++)apply(plus,i);
+        apply(minus,1);apply(a,1);apply(b,1);
+        for(var j=0;j<60;j++)apply(j%2?a:b,j);
+        var total=0;
+        for(var k=0;k<19;k++)total+=apply(plus,k);total"
+    );
+    let s = script(&source);
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(tier.execute_value(20000).unwrap(), int(380));
+    let st = tier.stats();
+    assert_eq!(
+        (
+            st.megamorphic_sites,
+            st.inline_retries,
+            st.inline_retired,
+            st.inlined_sites
+        ),
+        (1, 1, 1, 2),
+        "{st:?}"
+    );
+}
+#[test]
+fn recursive_callback_cannot_seed_a_variant() {
+    let s = script(&format!(
+        "{CALLBACK}for(var i=0;i<40;i++)apply(plus,i);
+        var caught=0;try{{apply(apply,3)}}catch(e){{if(e instanceof TypeError)caught++}}
+        caught+apply(plus,1)"
+    ));
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(tier.execute_value(6000).unwrap(), int(5));
+    assert_eq!(tier.stats().recursive_refusals, 1);
+    assert_eq!(tier.stats().inlined_sites, 1);
+}
+
+#[test]
+fn nested_retries_drop_dead_prefix_operands() {
+    let source = "function leaf(x){var dead=x-3;return x*2}
+        function middle(x){var keep=x-1;return leaf(x)+keep}
+        function root(x){var unused=x-7;return middle(x)-1}";
+    let s = script(source);
+    let f = inline::compile(&s, 2, &[I], &ACTIVE).unwrap();
+    let r = f.run(&[int(1500000000)], 200, &ACTIVE).unwrap();
+    let Outcome::Exit { frames, .. } = r.outcome else {
+        panic!()
+    };
+    assert_eq!(frames.len(), 3);
+    assert_eq!(
+        frames
+            .iter()
+            .map(|f| f.locals.iter().flatten().count())
+            .collect::<Vec<_>>(),
+        [1, 2, 1],
+        "{frames:?}"
+    );
+    let s = script(&format!(
+        "{source}for(var i=0;i<41;i++)root(i);root(1500000000)"
+    ));
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(tier.execute_value(5000).unwrap().to_number(), 4499999998.);
+    assert_eq!(tier.stats().recovered_operands, 4);
+}
+
+const SELECT: &str = "function plus(x){return x+1}function minus(x){return x-3}
+    function fold(a,b,n,x){var f=a;for(var i=0;i<n;i++){if(i%2===0)f=a;else f=b;x=f(x)}return x}";
+#[test]
+fn selector_changes_inside_a_native_loop() {
+    let text = format!("{SELECT}for(var i=0;i<45;i++)fold(plus,minus,2,0);fold(plus,minus,131,11)");
+    let s = script(&text);
+    let mut tier = ftl::FtlTier::new(&s);
+    let expected = script(&text).execute_value(30000).unwrap();
+    assert_eq!(tier.execute_value(30000).unwrap(), expected);
+    let st = tier.stats();
+    assert!(st.selector_entries > 0 && st.backedges >= 131, "{st:?}");
+}
+
+#[test]
+fn selector_restores_either_target_and_resumes_without_replay() {
+    for (arg, child) in [("2147483647", 0), ("-2147483647", 1)] {
+        let text = format!(
+            "{SELECT}for(var i=0;i<43;i++)fold(plus,minus,2,0);
+        fold(plus,minus,85,{arg})"
+        );
+        let s = script(&text);
+        let mut tier = ftl::FtlTier::new(&s);
+        assert_eq!(
+            tier.execute_value(18000).unwrap(),
+            script(&text).execute_value(18000).unwrap()
+        );
+        let st = tier.stats();
+        assert!(
+            st.selector_entries > 0 && st.recovered_frames == 1,
+            "{st:?}"
+        );
+        assert_eq!(st.last_inline_exit.as_ref().unwrap().1[1].function, child);
+    }
+}
+
+#[test]
+fn selector_osr_rechecks_both_functions() {
+    let text = format!("{SELECT}fold(plus,minus,510,0);fold(minus,plus,39,-2147483647)");
+    let s = script(&text);
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(
+        tier.execute_value(30000).unwrap(),
+        script(&text).execute_value(30000).unwrap()
+    );
+    let st = tier.stats();
+    assert!(
+        st.inline_osr > 0 && st.selector_entries > 0 && st.recovered_frames == 1,
+        "{st:?}"
+    );
+}
+
+#[test]
+fn selector_nested_call_preserves_parent() {
+    let text = format!(
+        "{SELECT}
+        function step(x){{return plus(x)}}
+        for(var k=0;k<44;k++)fold(step,minus,2,0);
+        gc();
+        fold(step,minus,91,2147483647)"
+    );
+    let s = script(&text);
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(
+        tier.execute_value(18000).unwrap(),
+        script(&text).execute_value(18000).unwrap()
+    );
+    let st = tier.stats();
+    assert!(
+        st.selector_entries > 0 && st.recovered_frames == 2,
+        "{st:?}"
+    );
+    assert_eq!(
+        st.last_inline_exit
+            .as_ref()
+            .unwrap()
+            .1
+            .iter()
+            .map(|at| at.function)
+            .collect::<Vec<_>>(),
+        [2, 3, 0]
+    );
+}
+
+#[test]
+fn selector_refuses_object_reads_and_mixed_definitions() {
+    for body in [
+        "var f=a;if(x>0)f=b;if(x>10)f=7;return f(x)",
+        "var f=a;if(x>0)f=b;return f===a?f(x):x",
+        "var f=a;if(x>0)f=b;return f(f)",
+        "var f=a;if(x>0)f=b;return f(x)+b.length",
+    ] {
+        let source = format!(
+            "function plus(x){{return x+1}}function minus(x){{return x-1}}
+        function run(a,b,x){{{body}}}var v;
+        for(var i=0;i<44;i++)v=run(plus,minus,i%3);v"
+        );
+        let s = script(&source);
+        let mut tier = ftl::FtlTier::new(&s);
+        assert_eq!(
+            tier.execute_value(9500).unwrap(),
+            script(&source).execute_value(9500).unwrap()
+        );
+        assert_eq!(tier.stats().selector_entries, 0, "{body}");
+    }
+}
+#[test]
+fn selected_callback_survives_exit_before_call() {
+    let source = "function add(x){return x+3}function sub(x){return x-1}
+        function fold(a,b,n,x){var f=a;for(var i=0;i<n;i++){if(i===2)f=b;x=x+10;x=f(x)}return x}
+        for(var j=0;j<45;j++)fold(add,sub,1,3);
+        fold(add,sub,9,2147483618)";
+    let s = script(source);
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(
+        tier.execute_value(10000).unwrap(),
+        script(source).execute_value(10000).unwrap()
+    );
+    let st = tier.stats();
+    assert!(
+        st.selector_entries > 0 && st.last_inline_exit.as_ref().unwrap().1.len() == 1,
+        "{st:?}"
+    );
+}
+
+#[test]
+fn selector_both_paths_charge_original_pcs() {
+    use jsc_rs::interpreter::Error;
+    // Warm the script's headers once. Each new realm then has to
+    // observe its own pair before native entry on the second call.
+    let source = format!("{SELECT}fold(plus,minus,0,1);fold(plus,minus,2,7)");
+    let s = script(&source);
+    let reference = script(&source);
+    for _ in 0..36 {
+        s.execute_value(500).unwrap();
+    }
+    let mut reached = false;
+    let mut charged = false;
+    for fuel in 0..125 {
+        let mut tier = ftl::FtlTier::new(&s);
+        match (tier.execute_value(fuel), reference.execute_value(fuel)) {
+            (Ok(a), Ok(b)) => {
+                assert_eq!(a, b);
+                reached = true;
+            }
+            (Err(Error::BudgetExceeded(a)), Err(Error::BudgetExceeded(b))) => {
+                assert_eq!(a, b, "fuel {fuel}")
+            }
+            pair => panic!("fuel {fuel} {pair:?}"),
+        }
+        charged |= tier.stats().last_inline_budget.is_some();
+    }
+    assert!(reached && charged);
+}
+
+#[test]
+fn inline_args_and_return_payloads_use_guarded_registers() {
+    for rep in [I, D] {
+        let s = script(NESTED);
+        let fast = inline::compile(&s, 2, &[rep], &ACTIVE).unwrap();
+        let control = inline::compile_control(&s, 2, &[rep], &ACTIVE).unwrap();
+        let (inputs, stores) = fast.avoided_moves();
+        assert!(inputs > 0 && stores > 0, "{rep:?} {inputs} {stores}");
+        assert!(fast.instruction_count() < control.instruction_count());
+        assert!(fast.code_size() < control.code_size());
+        for x in [
+            int(0),
+            int(2147483647),
+            int(-1073741825),
+            number(-0.),
+            number(f64::NAN),
+            number(f64::INFINITY),
+            number(2.5),
+        ] {
+            for fuel in [0, 1, 8, 11, 15, 24, 80] {
+                let a = fast.run(std::slice::from_ref(&x), fuel, &ACTIVE).unwrap();
+                let b = control
+                    .run(std::slice::from_ref(&x), fuel, &ACTIVE)
+                    .unwrap();
+                assert_eq!(a, b);
+            }
+        }
+    }
+}
+
+#[test]
+fn repeated_checked_operations_keep_the_first_retry() {
+    for (op, value) in [("+", 1), ("-", 1), ("*", 2)] {
+        let text = format!(
+            "function step(x){{return x{op}{value}}}function run(x){{var t=step(x);return t+step(x)}}"
+        );
+        let s = script(&text);
+        let fast = inline::compile(&s, 1, &[I], &ACTIVE).unwrap();
+        let control = inline::compile_control(&s, 1, &[I], &ACTIVE).unwrap();
+        assert_eq!(fast.avoided_checks(), 1, "{text}");
+        assert!(fast.code_size() < control.code_size());
+        for x in [i32::MIN, i32::MAX, -1073741825, -1, 0, 17, 1073741824] {
+            for fuel in 0..29 {
+                let a = fast.run(&[int(x)], fuel, &ACTIVE).unwrap();
+                let b = control.run(&[int(x)], fuel, &ACTIVE).unwrap();
+                assert_eq!(a, b, "{text} {x} {fuel}");
+            }
+        }
+    }
+}
+
+#[test]
+fn neutral_checks_do_not_erase_negative_zero_or_redefinitions() {
+    for body in [
+        "return (x+0)*1",
+        "return x-0",
+        "return x*(-1)",
+        "return -x",
+        "return x*x",
+    ] {
+        let text = format!(
+            "function step(x){{{body}}}function run(x){{var y=step(x);x=x+1;return y+step(x)}}"
+        );
+        let s = script(&text);
+        for rep in [I, D] {
+            let fast = inline::compile(&s, 1, &[rep], &ACTIVE).unwrap();
+            let control = inline::compile_control(&s, 1, &[rep], &ACTIVE).unwrap();
+            if rep == D {
+                // The negative literal is itself an Int32 subtraction
+                // in each expansion, even for a Double multiplicand.
+                assert_eq!(
+                    fast.avoided_checks(),
+                    usize::from(body == "return x*(-1)"),
+                    "{body}"
+                );
+            } else if body.contains('0') {
+                assert!(fast.avoided_checks() >= 2);
+            }
+            for x in [
+                int(0),
+                int(-1),
+                int(i32::MIN),
+                int(i32::MAX),
+                int(55),
+                number(-0.),
+                number(f64::NAN),
+                number(f64::INFINITY),
+            ] {
+                let args = [x];
+                assert_eq!(
+                    fast.run(&args, 100, &ACTIVE).unwrap(),
+                    control.run(&args, 100, &ACTIVE).unwrap(),
+                    "{text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn checked_reuse_respects_zero_trip_loops_and_branch_dominance() {
+    let source = "function step(x){return x+1}
+        function run(n,x){for(var i=0;i<n;i++)x=step(x)+step(x);return x}
+        function choose(n,x){var s=0;if(n<0)s=step(x);else s=step(x);return s}";
+    let s = script(source);
+    for index in [1, 2] {
+        let fast = inline::compile(&s, index, &[I, I], &ACTIVE).unwrap();
+        let control = inline::compile_control(&s, index, &[I, I], &ACTIVE).unwrap();
+        assert_eq!(fast.avoided_checks(), usize::from(index == 1));
+        for (n, x) in [(0, i32::MAX), (1, i32::MAX), (2, 1), (37, 0), (-1, 3)] {
+            for fuel in [9, 43, 81, 153, 2000] {
+                let args = [int(n), int(x)];
+                assert_eq!(
+                    fast.run(&args, fuel, &ACTIVE).unwrap(),
+                    control.run(&args, fuel, &ACTIVE).unwrap()
+                );
+            }
+        }
+    }
 }

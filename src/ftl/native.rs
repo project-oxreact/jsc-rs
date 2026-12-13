@@ -66,6 +66,7 @@ pub(crate) struct Step {
 /// Private proof of provenance. An arbitrary Procedure or BlockView
 /// cannot be used to construct a native entry point.
 pub(crate) struct Checked {
+    pub(crate) inline_moves: bool,
     pub(crate) observed: Vec<Option<i32>>,
     code: Lowered,
     charges: Vec<Vec<Step>>,
@@ -103,6 +104,7 @@ impl Checked {
             }
         }
         Ok(Self {
+            inline_moves: false,
             code,
             charges,
             observed: Vec::new(),
@@ -132,8 +134,8 @@ impl Checked {
                 while next <= origin.offset {
                     let ins = decode_at(&view.bytecode().bytes, next)
                         .map_err(|_| NativeError::InvalidPlan)?;
-                    if spec.keep_alive.binary_search(&next).is_ok() {
-                        if ins.opcode().name != "op_mov" {
+                    if spec.uncharged.binary_search(&next).is_ok() {
+                        if !matches!(ins.opcode().name, "op_mov" | "op_jmp") {
                             return Err(NativeError::InvalidPlan);
                         }
                         next = ins.next_offset();
@@ -159,6 +161,7 @@ impl Checked {
         Ok(Self {
             code,
             charges,
+            inline_moves: spec.inline.is_some() && !spec.control,
             observed,
         })
     }
@@ -185,7 +188,9 @@ pub fn compile_function(
 #[derive(Default, Clone, Copy)]
 pub(super) struct Specialization<'a> {
     pub(super) widen: Option<usize>,
-    pub(super) keep_alive: &'a [usize],
+    pub(super) control: bool,
+    pub(super) inline: Option<&'a inline::Map>,
+    pub(super) uncharged: &'a [usize],
     pub(super) observed: &'a [RuntimeValue],
 }
 pub(super) fn compile_version(
@@ -231,7 +236,10 @@ pub(super) fn seal(
         source.reps[id] = Rep::Double;
         source.resolve_joins(stop, true)?;
     }
-    let code = plan.emit_with_checks(stop, true)?;
+    let mut code = plan.emit_with_checks(stop, true)?;
+    if let Some(map) = spec.inline {
+        map.trim(view, &mut code)?;
+    }
     let plan = Checked::new(view, code, imports, spec)?;
     let image = Image::compile(plan, stop)?;
     poll(stop)?;
@@ -258,6 +266,12 @@ impl NativeFunction {
     pub(super) fn widening_site(&self, id: usize) -> bool {
         let source = &self.lowered().source;
         source.reps.get(id) == Some(&Rep::Int32) && widenable(source.nodes[id].kind)
+    }
+    pub(super) fn avoided_checks(&self) -> usize {
+        self.image.avoided_checks()
+    }
+    pub(super) fn avoided_moves(&self) -> (usize, usize) {
+        self.image.avoided_moves()
     }
     pub fn index(&self) -> usize {
         self.index
@@ -344,13 +358,15 @@ impl Lowered {
         locations: &[usize],
     ) -> Result<Snapshot, NativeError> {
         let site = *self.sites.get(index).ok_or(NativeError::InvalidExit)?;
-        let (values, regs) = slots.split_at(base);
+        // A recovered value can alias the immutable normalized argument
+        // bank immediately following the ordinary scratch words.
+        let regs = &slots[base..];
         let args = regs[..self.signature().len()]
             .iter()
             .zip(self.signature())
             .map(|(&x, rep)| rep.decode(x).map_err(|_| NativeError::InvalidExit))
             .collect::<Result<Vec<_>, _>>()?;
-        self.snapshot(site, args, |id| values[locations[id.index() as usize]])
+        self.snapshot(site, args, |id| slots[locations[id.index() as usize]])
             .map_err(|_| NativeError::InvalidExit)
     }
 }

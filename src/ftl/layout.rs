@@ -5,6 +5,8 @@
 use super::*;
 
 pub(super) struct Layout {
+    pub(super) checks: inline_checks::Checks,
+    pub(super) moves: inline_moves::Moves,
     pub(super) forward: Vec<Forward>,
     pub(super) proofs: induction::Proofs,
     pub(super) overflow: Vec<Option<i32>>,
@@ -49,8 +51,10 @@ impl Layout {
             return Err(ErrKind::InvalidPlan);
         }
         let mut ends: Vec<_> = (0..n).collect();
+        let mut uses = vec![0usize; n];
         let mut observe = |source: ValueId, at: ValueId| {
             let i = source.index() as usize;
+            uses[i] += 1;
             let j = at.index() as usize;
             // Conservatively reserve distinct storage across control flow.
             // Linear order alone would shorten a value carried around a loop.
@@ -88,12 +92,21 @@ impl Layout {
         // Extend in reverse definition order to cover chains and
         // snapshots. Imported, transferred and hoisted definitions
         // keep independent locations across control flow.
+        let proofs = induction::Proofs::analyze(plan)?;
+        let checks = inline_checks::Checks::analyze(plan, &pinned, &proofs);
         let mut copies = Vec::new();
         for block in p.blocks() {
             for &id in p.block_values(block) {
                 let i = id.index() as usize;
                 let v = p.value(id);
-                if !pinned[i] && v.opcode() == O::Identity {
+                if let Some(src) = checks.source[i] {
+                    let src = src.index() as usize;
+                    if src >= i {
+                        return Err(ErrKind::InvalidPlan);
+                    }
+                    copies.push((i, src));
+                    uses[src] += 1;
+                } else if !pinned[i] && v.opcode() == O::Identity {
                     let src = v.child(0).index() as usize;
                     if src < i {
                         copies.push((i, src));
@@ -188,9 +201,20 @@ impl Layout {
                 }
             }
         }
+        let moves = inline_moves::Moves::analyze(
+            plan,
+            &mut slots,
+            &pinned,
+            &uses,
+            values,
+            constants.len(),
+            &checks,
+        );
         Ok(Self {
+            moves,
             forward: transfers::analyze(plan, &slots, &pinned)?,
-            proofs: induction::Proofs::analyze(plan)?,
+            proofs,
+            checks,
             overflow,
             motion,
             slots,

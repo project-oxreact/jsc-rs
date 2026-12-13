@@ -18,6 +18,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[path = "count.rs"]
 mod count;
 use count::Asm;
+#[path = "inline_checks.rs"]
+mod inline_checks;
+#[path = "inline_moves.rs"]
+mod inline_moves;
 #[path = "layout.rs"]
 mod layout;
 use layout::Layout;
@@ -262,7 +266,9 @@ fn emit_value(
         }
         _ => return Err(ErrKind::UnsupportedControl),
     }
-    a.movq_rm(Rax, layout.disp(id)?, Rsi);
+    if !layout.moves.transient[id.index() as usize] {
+        a.movq_rm(Rax, layout.disp(id)?, Rsi);
+    }
     *last = Some(id);
     Ok(())
 }
@@ -290,6 +296,15 @@ impl Image {
     }
     pub(crate) fn proved(&self) -> usize {
         self.layout.proofs.count
+    }
+    pub(crate) fn avoided_checks(&self) -> usize {
+        self.layout.checks.count
+    }
+    pub(crate) fn avoided_moves(&self) -> (usize, usize) {
+        (
+            self.layout.moves.input_copies,
+            self.layout.moves.transient.iter().filter(|&&v| v).count(),
+        )
     }
     pub(crate) fn hoisted(&self) -> usize {
         self.layout.motion.arithmetic
@@ -363,6 +378,12 @@ impl Image {
                     a.testl_rr(Rcx, Rcx);
                     exits.push((a.jne_rel32(), id));
                 }
+                if let Some(src) = layout.checks.source[id.index() as usize] {
+                    if last == Some(src) {
+                        last = Some(id);
+                    }
+                    continue;
+                }
                 let word = layout.slots[id.index() as usize];
                 if !matches!(layout.forward[id.index() as usize], Forward::None)
                     || layout.motion.moved[id.index() as usize]
@@ -412,12 +433,14 @@ impl Image {
             finish(&mut a, EXIT_KIND_BUDGET_EXCEEDED, pc as i32);
         }
         // Keep original site numbers for every remaining exit.
-        if exits.len() + layout.proofs.count != code.exits().len() {
+        if exits.len() + layout.proofs.count + layout.checks.count != code.exits().len() {
             return Err(ErrKind::InvalidPlan);
         }
         let mut emitted = exits.into_iter();
         for (i, site) in code.exits().iter().enumerate() {
-            if layout.proofs.updates[site.value.index() as usize].is_some() {
+            if layout.proofs.updates[site.value.index() as usize].is_some()
+                || layout.checks.source[site.value.index() as usize].is_some()
+            {
                 continue;
             }
             let (branch, id) = emitted.next().ok_or(ErrKind::InvalidPlan)?;
