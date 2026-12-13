@@ -820,6 +820,24 @@ mod tests {
     }
 
     #[test]
+    fn regexp_snapshots_reject_replaced_exec() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        for source in [
+            "RegExp.prototype.exec = function() {}; /a/",
+            "delete RegExp.prototype.exec; /a/",
+            "Object.defineProperty(RegExp.prototype, 'exec', {writable: false}); /a/",
+        ] {
+            assert_eq!(
+                ctx.store_result(result(source)),
+                Err(Failure::Unsupported),
+                "{source}"
+            );
+        }
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
     fn regexp_brand_cannot_be_copied_by_data_keys_or_inheritance() {
         let id = OpaqueJSContext::create().unwrap();
         let ctx = OpaqueJSContext::lookup(id).unwrap();

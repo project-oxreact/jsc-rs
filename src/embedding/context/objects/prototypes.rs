@@ -255,20 +255,15 @@ impl Snapshot {
 }
 
 fn pristine_regexp_prototype(object: &ObjectRef, keys: &[PropertyKey]) -> Result<bool, Failure> {
-    // constructor plus the eight flag accessors and source/flags.
-    if keys.len() != 11 {
+    // The eight flag accessors, source, flags, constructor and exec.
+    if keys.len() != 12 {
         return Ok(false);
     }
-    let mut constructor = false;
     for key in keys {
-        if key == &PropertyKey::from("constructor") {
-            let property = object
-                .own_data_property(key)
-                .map_err(|_| Failure::Unsupported)?;
-            if !property.writable || property.enumerable || !property.configurable {
+        if key == &PropertyKey::from("constructor") || key == &PropertyKey::from("exec") {
+            if !object.pristine_regexp_method(key) {
                 return Ok(false);
             }
-            constructor = true;
         } else {
             let Some(name) = key.as_string() else {
                 return Ok(false);
@@ -282,7 +277,7 @@ fn pristine_regexp_prototype(object: &ObjectRef, keys: &[PropertyKey]) -> Result
             }
         }
     }
-    Ok(constructor)
+    Ok(true)
 }
 
 fn check_error_prototype(

@@ -1319,6 +1319,24 @@ impl Realm {
 }
 
 impl ObjectRef {
+    /// Only intrinsic RegExp functions can be represented by a data-only
+    /// snapshot of RegExp.prototype. Never invoke a replacement getter.
+    pub(crate) fn pristine_regexp_method(&self, key: &PropertyKey) -> bool {
+        let expected = if key == &PropertyKey::from("exec") {
+            HostConstructor::Builtin(BuiltinFrame::RegExpExec)
+        } else if key == &PropertyKey::from("constructor") {
+            HostConstructor::RegExp
+        } else {
+            return false;
+        };
+        matches!(self.own_data_property(key), Ok(DataProperty {
+            value: R::Object(function),
+            writable: true,
+            enumerable: false,
+            configurable: true,
+        }) if function.host_constructor() == Some(expected))
+    }
+
     pub(crate) fn pristine_object_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
         let roots = realm.prototypes()?;
