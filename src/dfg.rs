@@ -48,6 +48,7 @@
 
 mod arith_mode;
 mod cfg;
+mod div;
 mod dominators;
 mod frontiers;
 mod graph;
@@ -66,6 +67,7 @@ pub use arith_mode::{
     should_check_overflow, subsumes as arith_mode_subsumes,
 };
 pub use cfg::{Cfg, CfgBlock, CfgError, build_cfg, discover_blocks, from_analysis, validate};
+pub use div::{div_should_speculate_int32, predict_div};
 pub use dominators::{
     DominatorError, Dominators, MAX_NODES_FOR_SEMI_NCA, NONE, naive_dominator_sets,
 };

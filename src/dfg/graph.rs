@@ -8,7 +8,7 @@
 
 //! Minimal straight-line DFG graph built from interpreter bytecode.
 //!
-//! Only `op_enter`, `op_mov`, `op_add`, `op_sub`, `op_mul` and `op_ret` are supported,
+//! Only `op_enter`, `op_mov`, `op_add`, `op_sub`, `op_mul`, `op_div` and `op_ret` are supported,
 //! which covers a function body of moves, arithmetic over arguments/constants
 //! and a single return value. Everything else is a structured
 //! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
@@ -24,9 +24,9 @@
 //!   the analogue of `ByteCodeParser::set()` (a `SetLocal` in the original,
 //!   kept implicit here because this graph is straight-line and single-
 //!   block);
-//! - `op_add`/`op_sub`/`op_mul` attach the real
-//!   [`super::AddResultPrediction`] / [`super::SubResultPrediction`] / mul
-//!   prediction from the interpreter profile table, as
+//! - `op_add`/`op_sub`/`op_mul`/`op_div` attach the real
+//!   [`super::AddResultPrediction`] / [`super::SubResultPrediction`] / mul /
+//!   div prediction from the interpreter profile table, as
 //!   `makeSafe(addToGraph(ValueAdd, ...))` does;
 //! - every node carries its [`CodeOrigin`] (bytecode offset), and the block
 //!   ends in a [`NodeKind::Return`] terminal, as `case op_ret` does.
@@ -46,6 +46,7 @@ pub const OP_MOV: u8 = 147;
 pub const OP_ADD: u8 = 161;
 pub const OP_SUB: u8 = 164;
 pub const OP_MUL: u8 = 162;
+pub const OP_DIV: u8 = 163;
 pub const OP_RET: u8 = 107;
 
 /// `CodeOrigin` for a node: the bytecode offset of the instruction that
@@ -79,6 +80,8 @@ pub enum NodeKind {
     ValueSub,
     /// `ValueMul` before fixup; carries the mul prediction.
     ValueMul,
+    /// `ValueDiv` before fixup; carries the div prediction.
+    ValueDiv,
     /// Terminal `Return` (`DFGNodeType.h` `Return`).
     Return,
 }
@@ -104,6 +107,7 @@ pub enum Prediction {
     Add(AddResultPrediction),
     Sub(SubResultPrediction),
     Mul(AddResultPrediction),
+    Div(AddResultPrediction),
 }
 
 /// The built graph: nodes in creation order plus the definition map
@@ -350,7 +354,7 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     prediction: None,
                 });
             }
-            OP_ADD | OP_SUB | OP_MUL => {
+            OP_ADD | OP_SUB | OP_MUL | OP_DIV => {
                 let mut operands = inst.operands();
                 let mismatch = || GraphError::SchemaMismatch {
                     offset,
@@ -408,7 +412,12 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                         Some(profile),
                         super::NodeFlags::empty(),
                     )),
-                    _ => Prediction::Mul(super::mul::predict_mul(
+                    OP_MUL => Prediction::Mul(super::mul::predict_mul(
+                        operand_types,
+                        Some(profile),
+                        super::NodeFlags::empty(),
+                    )),
+                    _ => Prediction::Div(super::div::predict_div(
                         operand_types,
                         Some(profile),
                         super::NodeFlags::empty(),
@@ -418,7 +427,8 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                 let kind = match id {
                     OP_ADD => NodeKind::ValueAdd,
                     OP_SUB => NodeKind::ValueSub,
-                    _ => NodeKind::ValueMul,
+                    OP_MUL => NodeKind::ValueMul,
+                    _ => NodeKind::ValueDiv,
                 };
                 builder.push(Node {
                     kind,

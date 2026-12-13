@@ -366,3 +366,95 @@ fn graph_mul_no_feedback_is_conservative_generic_value() {
     assert_eq!(pred.kind, ResultKind::Value);
     assert!(!pred.speculates_int32());
 }
+
+#[test]
+fn graph_div_int32_exact_predicts_checked_negzero_int32() {
+    // Exact Int32 division: 20 / 2 — no double result, no overflow -> Int32
+    // fast path with CheckOverflowAndNegativeZero.
+    // The function's own div site stays Int32-only: every call is exact
+    // (r halves from 1024). The trailing `r / 2` after the loop is a separate
+    // entry-stream site that halves an Int32 too.
+    let program =
+        script("function d(a,b){ return a / b } let r=1024; for(let i=0;i<8;i++) r=d(r, 2); r / 2");
+    program.execute(10_000).unwrap();
+    let graph = build_function_graph(&program, 0).unwrap();
+    let div = graph
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::ValueDiv)
+        .expect("a ValueDiv node");
+    let Prediction::Div(pred) = div.prediction.unwrap() else {
+        panic!("div carries a div prediction")
+    };
+    assert_eq!(pred.kind, ResultKind::Int32Checked);
+    assert_eq!(
+        pred.arith_mode,
+        jsc_rs::dfg::ArithMode::CheckOverflowAndNegativeZero
+    );
+    assert!(pred.speculates_int32());
+    assert_eq!(pred.result.bits(), SpeculatedType::INT32_ONLY);
+}
+
+#[test]
+fn graph_div_negative_zero_nan_and_fraction_predict_double() {
+    // 0/(0-1) = -0 (NegZeroDouble), 0/0 = NaN, 7/2 = 3.5 (all double results):
+    // the prediction must widen to double, never Int32.
+    for expression in ["0 / (0 - 1)", "0 / 0", "7 / 2", "1 / 0"] {
+        let program = script(&format!("let x = {expression}; x"));
+        program.execute(100).unwrap();
+        let graph = build_script_graph(&program).unwrap();
+        let div = graph
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::ValueDiv)
+            .unwrap();
+        let Prediction::Div(pred) = div.prediction.unwrap() else {
+            panic!("div prediction")
+        };
+        assert_eq!(pred.kind, ResultKind::Double, "{expression}");
+        assert_eq!(
+            pred.result.bits(),
+            SpeculatedType::BYTECODE_DOUBLE,
+            "{expression}"
+        );
+        assert_eq!(
+            pred.arith_mode,
+            jsc_rs::dfg::ArithMode::DoOverflow,
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn graph_div_heap_bigint_and_conservative_fallback() {
+    // 1n / 2n warmed -> heap BigInt.
+    let program = script(
+        "function d(a,b){ return a/b } let r=8n; for(let i=0;i<30;i++) r=d(r,2n); Number(r)",
+    );
+    program.execute_value(1_000).unwrap();
+    let graph = build_function_graph(&program, 0).unwrap();
+    let div = graph
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::ValueDiv)
+        .unwrap();
+    let Prediction::Div(pred) = div.prediction.unwrap() else {
+        panic!("div prediction")
+    };
+    assert_eq!(pred.kind, ResultKind::HeapBigInt);
+    assert_eq!(pred.result.bits(), SpeculatedType::HEAP_BIGINT);
+
+    // Cold: no feedback -> conservative generic value, no Int32.
+    let program = script("6 / 2");
+    let graph = build_script_graph(&program).unwrap();
+    let div = graph
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::ValueDiv)
+        .unwrap();
+    let Prediction::Div(pred) = div.prediction.unwrap() else {
+        panic!("div prediction")
+    };
+    assert_eq!(pred.kind, ResultKind::Value);
+    assert!(!pred.speculates_int32());
+}
