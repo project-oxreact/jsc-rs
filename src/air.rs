@@ -39,7 +39,12 @@
 //! or spills at one point are one parallel shuffle. A live physical operand,
 //! a tied role, a bank, a width, or an alignment this subset cannot move is
 //! refused, as are rematerialization, an in-place stack operand, and a stack
-//! scratch. This does not emit code or allocate executable memory.
+//! scratch. [`plan_callee_saves`] then records the Linux x86-64 callee saves
+//! that coloring or that rewrite clobbers, including a scratch that no
+//! temporary was assigned. One save covers the procedure, and each block
+//! with no successor restores it. The slots are aligned, disjoint from
+//! spills, and rejected when the register or the frame is outside this
+//! subset. This does not emit code or allocate executable memory.
 //!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
@@ -63,6 +68,7 @@
 //! ```
 
 mod allocate;
+mod callee;
 mod color;
 mod interference;
 mod liveness;
@@ -75,6 +81,10 @@ mod verify;
 
 pub use allocate::{
     AllocateError, AllocateOptions, Allocation, BankAllocation, BankBudget, allocate,
+};
+pub use callee::{
+    CalleeError, CalleeRestore, CalleeSave, CalleeSavePlan, LINUX_X64_CALLEE_SAVES,
+    plan_callee_saves,
 };
 pub use color::{ColorError, ColorOptions, Coloring, MAX_PALETTE, MAX_PRECOLORED, color};
 pub use interference::{

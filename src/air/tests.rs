@@ -4770,3 +4770,584 @@ fn rewrite_matches_the_simulator_for_palette_and_width_variants() {
         simulate(&procedure, &plan, &lowered);
     }
 }
+
+fn empty_rewrite(procedure: &Code) -> SpillRewrite {
+    let mut insts = Vec::new();
+    for (block_index, block) in procedure.blocks.iter().enumerate() {
+        for inst_index in 0..block.insts.len() {
+            insts.push(InstSpill {
+                block: block_index as u32,
+                inst: inst_index as u32,
+                fills: SpillMoves {
+                    transfers: Vec::new(),
+                    shuffle: ShufflePlan { steps: Vec::new() },
+                },
+                spills: SpillMoves {
+                    transfers: Vec::new(),
+                    shuffle: ShufflePlan { steps: Vec::new() },
+                },
+                operands: Vec::new(),
+            });
+        }
+    }
+    SpillRewrite { insts }
+}
+
+fn scratch_fill(scratch: u32) -> Transfer {
+    Transfer {
+        kind: FixKind::Fill,
+        tmp: gp(9),
+        scratch,
+        slot_index: 9,
+        byte_size: 8,
+        alignment: 8,
+        offset_from_fp: -8,
+        timing: Timing::OnlyEarly,
+        role: Role::Use,
+        mention: 0,
+    }
+}
+
+fn colored_frame(
+    gp_regs: &[(Tmp, u32)],
+    fp_regs: &[(Tmp, u32)],
+    slots: &[(Tmp, SpillSlot)],
+    pinned: &[PinnedSlot],
+    frame_size: u32,
+) -> Allocation {
+    let mut allocation = Allocation {
+        gp: vacant(Bank::Gp),
+        fp: vacant(Bank::Fp),
+        frame_size,
+    };
+    for &(tmp, register) in gp_regs {
+        allocation.gp.coloring.assignment.insert(tmp, register);
+    }
+    for &(tmp, register) in fp_regs {
+        allocation.fp.coloring.assignment.insert(tmp, register);
+    }
+    for &(tmp, slot) in slots {
+        allocation.gp.frame.slots.insert(tmp, slot);
+    }
+    allocation.gp.frame.pinned = pinned.to_vec();
+    allocation.gp.frame.frame_size = frame_size;
+    allocation
+}
+
+fn frame_obstacles(allocation: &Allocation) -> Vec<(i64, u32)> {
+    let mut regions = Vec::new();
+    for frame in [&allocation.gp.frame, &allocation.fp.frame] {
+        for slot in frame.slots.values() {
+            regions.push((slot.offset_from_fp, slot.byte_size));
+        }
+        for pin in &frame.pinned {
+            regions.push((pin.offset_from_fp, pin.byte_size));
+        }
+    }
+    regions
+}
+
+fn occupied(left: i64, left_size: u32, right: i64, right_size: u32) -> bool {
+    let left_end = left + i64::from(left_size);
+    let right_end = right + i64::from(right_size);
+    left_end > right && right_end > left
+}
+
+/// Width64 frame-pointer packing: each register is 8 bytes, indices ascending.
+fn pack_reference(registers: &[u32]) -> Vec<i64> {
+    let mut offset = -8 * i64::try_from(registers.len()).unwrap();
+    let mut packed = Vec::with_capacity(registers.len());
+    for _ in registers {
+        offset = (offset + 7) & !7;
+        packed.push(offset);
+        offset += 8;
+    }
+    packed
+}
+
+/// Least-negative aligned offset whose bytes miss every obstacle.
+fn first_clear_offset(size: u32, alignment: u32, obstacles: &[(i64, u32)]) -> i64 {
+    let align = u64::from(alignment);
+    let mut distance = (u64::from(size) + align - 1) & !(align - 1);
+    for _ in 0..64 {
+        let offset = -i64::try_from(distance).unwrap();
+        let hit = obstacles
+            .iter()
+            .any(|&(other, other_size)| occupied(offset, size, other, other_size));
+        if !hit {
+            return offset;
+        }
+        distance += align;
+    }
+    panic!("no aligned callee-save offset within the search bound");
+}
+
+fn assert_callee_plan(
+    procedure: &Code,
+    allocation: &Allocation,
+    plan: &CalleeSavePlan,
+    registers: &[u32],
+) {
+    let mut expected = registers.to_vec();
+    expected.sort_unstable();
+    expected.dedup();
+    assert_eq!(
+        plan.saves
+            .iter()
+            .map(|save| save.register)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let returns = procedure
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, block)| block.successors.is_empty())
+        .map(|(index, _)| index as u32);
+    assert_eq!(plan.restores.len(), returns.clone().count());
+    for (restore, block_index) in plan.restores.iter().zip(returns) {
+        assert_eq!(restore.block, block_index);
+        assert_eq!(restore.loads, plan.saves);
+    }
+    if expected.is_empty() {
+        assert_eq!(plan.slot_byte_size, 0);
+        assert_eq!(plan.slot_alignment, 0);
+        assert_eq!(plan.slot_offset_from_fp, 0);
+        assert_eq!(plan.frame_size, allocation.frame_size);
+        return;
+    }
+    let byte_size = u32::try_from(expected.len()).unwrap() * 8;
+    let alignment = if byte_size <= 8 { 8 } else { 16 };
+    let obstacles = frame_obstacles(allocation);
+    let slot_offset = first_clear_offset(byte_size, alignment, &obstacles);
+    let addend = i64::from(byte_size) + slot_offset;
+    assert_eq!(plan.slot_byte_size, byte_size);
+    assert_eq!(plan.slot_alignment, alignment);
+    assert_eq!(plan.slot_offset_from_fp, slot_offset);
+    assert!(plan.frame_size.is_multiple_of(16));
+    assert!(plan.frame_size >= allocation.frame_size);
+    assert!(u64::from(plan.frame_size) >= u64::try_from(-slot_offset).unwrap());
+    for (save, raw) in plan.saves.iter().zip(pack_reference(&expected)) {
+        assert_eq!(save.offset_from_fp, raw + addend);
+        assert_eq!(save.byte_size, 8);
+        assert!(save.offset_from_fp < 0);
+        assert_eq!(save.offset_from_fp.rem_euclid(8), 0);
+        assert!(save.offset_from_fp >= slot_offset);
+        assert!(save.offset_from_fp + 8 <= slot_offset + i64::from(byte_size));
+        for &(other, other_size) in &obstacles {
+            assert!(!occupied(save.offset_from_fp, 8, other, other_size));
+        }
+    }
+    for &(other, other_size) in &obstacles {
+        assert!(!occupied(slot_offset, byte_size, other, other_size));
+        assert!(u64::from(plan.frame_size) >= u64::try_from(-other).unwrap());
+    }
+    for (index, save) in plan.saves.iter().enumerate() {
+        for other in &plan.saves[index + 1..] {
+            assert!(!occupied(save.offset_from_fp, 8, other.offset_from_fp, 8));
+        }
+    }
+}
+
+#[test]
+fn callee_saves_are_restored_at_every_return() {
+    let rbx = gp(1);
+    let r15 = gp(2);
+    let spilled = gp(3);
+    let xmm = fp(0);
+    let procedure = code([
+        block(
+            [
+                op(spilled, Role::Def),
+                op(rbx, Role::Def),
+                op(r15, Role::Def),
+                op(xmm, Role::Def),
+            ],
+            [1, 2],
+        ),
+        block([op(rbx, Role::Use), op(xmm, Role::Use)], []),
+        block(
+            [Inst::mentions([
+                Mention::new(r15, Role::Use),
+                Mention::new(spilled, Role::Use),
+            ])],
+            [],
+        ),
+    ]);
+    let options = AllocateOptions {
+        gp: budget(&[3, 15], &[(rbx, 3), (r15, 15)], &[(spilled, 8)]),
+        fp: budget(&[0], &[], &[]),
+        ..AllocateOptions::default()
+    };
+    let allocation = allocate(&procedure, &options).unwrap();
+    assert!(allocation.gp.coloring.spilled(spilled));
+    assert_eq!(allocation.gp.coloring.register(rbx), Some(3));
+    assert_eq!(allocation.gp.coloring.register(r15), Some(15));
+    assert_eq!(allocation.fp.coloring.register(xmm), Some(0));
+    let rewrite = rewrite_spills(&procedure, &options, &allocation).unwrap();
+    let cold = site(&rewrite, 2, 0);
+    assert_eq!(cold.fills.transfers.len(), 1);
+    assert_eq!(cold.fills.transfers[0].scratch, 3);
+    let plan = plan_callee_saves(&procedure, &allocation, &rewrite).unwrap();
+    assert_eq!(plan.saves[0].offset_from_fp, -32);
+    assert_eq!(plan.saves[1].offset_from_fp, -24);
+    assert_eq!(plan.slot_offset_from_fp, -32);
+    assert_eq!(plan.slot_byte_size, 16);
+    assert_eq!(plan.frame_size, 32);
+    assert_callee_plan(&procedure, &allocation, &plan, &[3, 15]);
+}
+
+#[test]
+fn five_callee_saves_pack_from_the_low_address() {
+    let procedure = code([block(
+        [
+            op(gp(1), Role::Use),
+            op(gp(2), Role::Use),
+            op(gp(3), Role::Use),
+            op(gp(4), Role::Use),
+            op(gp(5), Role::Use),
+        ],
+        [],
+    )]);
+    let allocation = colored_frame(
+        &[
+            (gp(1), 3),
+            (gp(2), 12),
+            (gp(3), 13),
+            (gp(4), 14),
+            (gp(5), 15),
+        ],
+        &[],
+        &[],
+        &[],
+        0,
+    );
+    let plan = plan_callee_saves(&procedure, &allocation, &empty_rewrite(&procedure)).unwrap();
+    assert_eq!(plan.slot_byte_size, 40);
+    assert_eq!(plan.slot_alignment, 16);
+    assert_eq!(plan.slot_offset_from_fp, -48);
+    let offsets: Vec<i64> = plan.saves.iter().map(|save| save.offset_from_fp).collect();
+    assert_eq!(offsets, vec![-48, -40, -32, -24, -16]);
+    assert_eq!(plan.frame_size, 48);
+    assert_callee_plan(&procedure, &allocation, &plan, &[3, 12, 13, 14, 15]);
+}
+
+#[test]
+fn callee_save_area_avoids_a_pinned_region() {
+    let rbx = gp(1);
+    let procedure = code([block([op(rbx, Role::Use)], [])]);
+    let pin = PinnedSlot {
+        byte_size: 16,
+        alignment: 16,
+        offset_from_fp: -16,
+    };
+    let allocation = colored_frame(&[(rbx, 3)], &[], &[], &[pin], 16);
+    let plan = plan_callee_saves(&procedure, &allocation, &empty_rewrite(&procedure)).unwrap();
+    assert_eq!(plan.slot_offset_from_fp, -24);
+    assert_eq!(plan.saves[0].offset_from_fp, -24);
+    assert_eq!(plan.frame_size, 32);
+    assert_callee_plan(&procedure, &allocation, &plan, &[3]);
+}
+
+#[test]
+fn rewrite_scratches_are_saved_when_coloring_did_not_assign_them() {
+    let rax = gp(1);
+    let procedure = code([
+        block([op(rax, Role::Use)], [1]),
+        block([op(rax, Role::Use)], []),
+    ]);
+    // gp(7) is colored to r13 and never mentioned. gp(4) is colored to r12
+    // and also never mentioned. Only the rewrite clobbers r12 and r14.
+    let allocation = colored_frame(&[(rax, 0), (gp(4), 12), (gp(7), 13)], &[], &[], &[], 0);
+    let mut rewrite = empty_rewrite(&procedure);
+    rewrite.insts[1].fills.transfers.push(scratch_fill(12));
+    rewrite.insts[1].fills.shuffle.steps.push(ShuffleStep {
+        kind: StepKind::Save,
+        src: ShuffleLoc::reg(Tmp::gp(14)),
+        dst: ShuffleLoc::reg(Tmp::gp(0)),
+        width: 8,
+    });
+    let plan = plan_callee_saves(&procedure, &allocation, &rewrite).unwrap();
+    assert_eq!(plan.saves[0].offset_from_fp, -16);
+    assert_eq!(plan.saves[1].offset_from_fp, -8);
+    assert_eq!(plan.frame_size, 16);
+    assert_eq!(plan.restores.len(), 1);
+    assert_eq!(plan.restores[0].block, 1);
+    assert_callee_plan(&procedure, &allocation, &plan, &[12, 14]);
+}
+
+#[test]
+fn clobbered_callee_saves_are_saved_once() {
+    let rax = gp(1);
+    let early = gp(2);
+    let late = gp(3);
+    let procedure = code([block(
+        [
+            op(rax, Role::Use).with_early_clobbers([early]),
+            Inst::pad().with_late_clobbers([late]),
+        ],
+        [],
+    )]);
+    let allocation = colored_frame(&[(rax, 0), (early, 3), (late, 13)], &[], &[], &[], 0);
+    let plan = plan_callee_saves(&procedure, &allocation, &empty_rewrite(&procedure)).unwrap();
+    assert_callee_plan(&procedure, &allocation, &plan, &[3, 13]);
+}
+
+#[test]
+fn a_loop_without_a_return_still_saves_rbx() {
+    let rbx = gp(1);
+    let procedure = code([block([op(rbx, Role::Def), op(rbx, Role::Use)], [0])]);
+    let allocation = colored_frame(&[(rbx, 3)], &[], &[], &[], 0);
+    let plan = plan_callee_saves(&procedure, &allocation, &empty_rewrite(&procedure)).unwrap();
+    assert!(plan.restores.is_empty());
+    assert_callee_plan(&procedure, &allocation, &plan, &[3]);
+}
+
+#[test]
+fn caller_saves_and_xmm_do_not_grow_the_frame() {
+    let rax = gp(1);
+    let r11 = gp(2);
+    let xmm = fp(0);
+    let procedure = code([
+        block(
+            [op(rax, Role::Def), op(r11, Role::Def), op(xmm, Role::Def)],
+            [1, 2],
+        ),
+        block([op(rax, Role::Use)], []),
+        block([op(r11, Role::Use), op(xmm, Role::Use)], []),
+    ]);
+    let allocation = colored_frame(
+        &[(rax, 0), (r11, 11)],
+        &[(xmm, 15)],
+        &[(
+            gp(8),
+            SpillSlot {
+                byte_size: 8,
+                alignment: 8,
+                offset_from_fp: -8,
+            },
+        )],
+        &[],
+        16,
+    );
+    let mut rewrite = empty_rewrite(&procedure);
+    rewrite.insts[0].fills.transfers.push(scratch_fill(0));
+    rewrite.insts[0].spills.shuffle.steps.push(ShuffleStep {
+        kind: StepKind::Move,
+        src: ShuffleLoc::reg(Tmp::fp(7)),
+        dst: ShuffleLoc::slot(Bank::Fp, 1),
+        width: 8,
+    });
+    let plan = plan_callee_saves(&procedure, &allocation, &rewrite).unwrap();
+    assert_eq!(plan.frame_size, 16);
+    assert_callee_plan(&procedure, &allocation, &plan, &[]);
+}
+
+#[test]
+fn callee_saves_reject_unsupported_registers_and_frames() {
+    let tmp = gp(1);
+    let procedure = code([block([op(tmp, Role::Use)], [])]);
+    let rewrite = empty_rewrite(&procedure);
+
+    let err = plan_callee_saves(
+        &procedure,
+        &colored_frame(&[(tmp, 5)], &[], &[], &[], 0),
+        &rewrite,
+    )
+    .unwrap_err();
+    assert_eq!(err, CalleeError::Stack { register: 5 });
+    assert!(err.to_string().contains("rbp"));
+    assert!(std::error::Error::source(&err).is_none());
+
+    assert_eq!(
+        plan_callee_saves(
+            &procedure,
+            &colored_frame(&[(tmp, 4)], &[], &[], &[], 0),
+            &rewrite
+        )
+        .unwrap_err(),
+        CalleeError::Stack { register: 4 }
+    );
+    let wide = plan_callee_saves(
+        &procedure,
+        &colored_frame(&[(tmp, 16)], &[], &[], &[], 0),
+        &rewrite,
+    )
+    .unwrap_err();
+    assert_eq!(
+        wide,
+        CalleeError::Register {
+            bank: Bank::Gp,
+            register: 16
+        }
+    );
+    assert!(wide.to_string().contains("gp register 16"));
+    assert!(std::error::Error::source(&wide).is_none());
+
+    let fp_code = code([block([op(fp(0), Role::Use)], [])]);
+    assert_eq!(
+        plan_callee_saves(
+            &fp_code,
+            &colored_frame(&[], &[(fp(0), 16)], &[], &[], 0),
+            &empty_rewrite(&fp_code)
+        )
+        .unwrap_err(),
+        CalleeError::Register {
+            bank: Bank::Fp,
+            register: 16
+        }
+    );
+
+    let err =
+        plan_callee_saves(&procedure, &colored_frame(&[], &[], &[], &[], 0), &rewrite).unwrap_err();
+    assert_eq!(err, CalleeError::Unresolved { tmp });
+    assert!(err.to_string().contains("gp1"));
+
+    let mut misaligned = colored_frame(&[(tmp, 0)], &[], &[], &[], 16);
+    misaligned.gp.frame.slots.insert(
+        gp(8),
+        SpillSlot {
+            byte_size: 8,
+            alignment: 8,
+            offset_from_fp: -12,
+        },
+    );
+    assert_eq!(
+        plan_callee_saves(&procedure, &misaligned, &rewrite).unwrap_err(),
+        CalleeError::Frame
+    );
+
+    let uncovered = colored_frame(
+        &[(tmp, 0)],
+        &[],
+        &[(
+            gp(8),
+            SpillSlot {
+                byte_size: 8,
+                alignment: 8,
+                offset_from_fp: -32,
+            },
+        )],
+        &[],
+        16,
+    );
+    assert_eq!(
+        plan_callee_saves(&procedure, &uncovered, &rewrite).unwrap_err(),
+        CalleeError::Frame
+    );
+
+    let mut crossed = colored_frame(&[(tmp, 0)], &[], &[], &[], 16);
+    crossed.gp.frame.pinned.push(PinnedSlot {
+        byte_size: 8,
+        alignment: 8,
+        offset_from_fp: -4,
+    });
+    assert_eq!(
+        plan_callee_saves(&procedure, &crossed, &rewrite).unwrap_err(),
+        CalleeError::Frame
+    );
+
+    let mut shifted = rewrite.clone();
+    shifted.insts.clear();
+    assert_eq!(
+        plan_callee_saves(
+            &procedure,
+            &colored_frame(&[(tmp, 0)], &[], &[], &[], 0),
+            &shifted
+        )
+        .unwrap_err(),
+        CalleeError::Shape
+    );
+
+    let mut bad_scratch = empty_rewrite(&procedure);
+    bad_scratch.insts[0].fills.transfers.push(scratch_fill(4));
+    assert_eq!(
+        plan_callee_saves(
+            &procedure,
+            &colored_frame(&[(tmp, 0)], &[], &[], &[], 0),
+            &bad_scratch
+        )
+        .unwrap_err(),
+        CalleeError::Stack { register: 4 }
+    );
+}
+
+#[test]
+fn callee_save_offsets_match_an_independent_frame_search() {
+    let abi = [3u32, 12, 13, 14, 15];
+    let mut state = 0xC411_5A5Eu32;
+    for _ in 0..12 {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let mut registers = Vec::new();
+        let mut assigned = vec![(gp(1), 0u32)];
+        for (bit, reg) in abi.into_iter().enumerate() {
+            if state & (1 << bit) != 0 {
+                registers.push(reg);
+                assigned.push((gp(10 + bit as u32), reg));
+            }
+        }
+        assigned.push((gp(7), 13));
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        if state.is_multiple_of(2) {
+            let extra = abi[(state as usize) % abi.len()];
+            if !registers.contains(&extra) {
+                registers.push(extra);
+            }
+        }
+        let scratch_only = if state.is_multiple_of(2) {
+            Some(abi[(state as usize) % abi.len()])
+        } else {
+            None
+        };
+        registers.sort_unstable();
+        registers.dedup();
+
+        let mut slots = Vec::new();
+        let mut next = 0i64;
+        let obstacle_count = (state >> 8) % 3;
+        for index in 0..obstacle_count {
+            let size: u32 = if index == 1 { 16 } else { 8 };
+            let span = u64::try_from(-next).unwrap() + u64::from(size);
+            let rounded = (span + u64::from(size) - 1) & !(u64::from(size) - 1);
+            let offset = -i64::try_from(rounded).unwrap();
+            slots.push((
+                gp(20 + index),
+                SpillSlot {
+                    byte_size: size,
+                    alignment: size,
+                    offset_from_fp: offset,
+                },
+            ));
+            next = offset;
+        }
+        let extent = u64::try_from(-next).unwrap();
+        let frame_size = u32::try_from((extent + 15) & !15).unwrap();
+        let allocation = colored_frame(&assigned, &[(fp(1), 2)], &slots, &[], frame_size);
+        let mentions = assigned
+            .iter()
+            .filter(|(tmp, _)| *tmp != gp(7))
+            .map(|(tmp, _)| op(*tmp, Role::Use))
+            .collect::<Vec<_>>();
+        let procedure = code([
+            block([op(gp(1), Role::Use), op(fp(1), Role::Use)], [1]),
+            block(mentions, []),
+        ]);
+        let mut rewrite = empty_rewrite(&procedure);
+        if let Some(scratch) = scratch_only {
+            let last = rewrite.insts.len() - 1;
+            rewrite.insts[last]
+                .fills
+                .transfers
+                .push(scratch_fill(scratch));
+        }
+        let plan = plan_callee_saves(&procedure, &allocation, &rewrite).unwrap();
+        assert_callee_plan(&procedure, &allocation, &plan, &registers);
+        if !registers.contains(&13) {
+            assert!(plan.saves.iter().all(|save| save.register != 13));
+        }
+    }
+}
