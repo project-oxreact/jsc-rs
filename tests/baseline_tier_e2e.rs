@@ -3110,3 +3110,238 @@ fn guarded_construct_sites_new_target_prototype_watch_returns_and_exact_budgets(
         );
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn guarded_varargs_spread_calls_and_constructs_no_replay_and_exact_budgets() {
+    use jsc_rs::baseline::JettisonReason;
+
+    let source = "
+        'use strict';
+        let evalLog = 0;
+        let iterOpens = 0;
+        let iterSteps = 0;
+        let elemGetters = 0;
+        let finHits = 0;
+
+        function sumArgs(a, b, c, ...rest) {
+            let s = (a | 0) + (b | 0) + (c | 0);
+            for (let i = 0; i < rest.length; i++) s += rest[i];
+            return s;
+        }
+        function methodSum(a, b, c) {
+            return this.base + (a | 0) + (b | 0) + (c | 0);
+        }
+        function SpreadPoint(x, y, z) {
+            this.total = (x | 0) + (y | 0) + (z | 0);
+            if (x === -1) return { total: 999, tag: 0 };
+            if (x === -2) throw 61;
+        }
+        SpreadPoint.prototype.tag = 50;
+
+        function head(x) { evalLog++; return x + 1; }
+        function tail(x) { evalLog += 10; return x + 2; }
+
+        function spreadCall(fn, x, arr) {
+            let out = 0;
+            try {
+                out = fn(head(x), ...arr, tail(x));
+            } catch (e) {
+                out = typeof e === 'number' ? e : 888;
+            } finally {
+                finHits++;
+            }
+            return out;
+        }
+
+        function spreadMethod(obj, arr) {
+            return obj.m(...arr);
+        }
+
+        function applyCall(fn, recv, list) {
+            return fn.apply(recv, list);
+        }
+
+        function spreadConstruct(C, arr) {
+            let out = 0;
+            try {
+                let o = new C(...arr);
+                out = o.total + o.tag;
+            } catch (e) {
+                out = typeof e === 'number' ? e : 777;
+            } finally {
+                finHits++;
+            }
+            return out;
+        }
+
+        function osrSpreadLoop(fn, arr, n) {
+            let s = 0;
+            for (let i = 0; i < n; i++) {
+                s += fn(...arr);
+            }
+            return s;
+        }
+
+        let holder = { base: 100, m: methodSum };
+        let dense = [2, 3, 4];
+        let total = 0;
+
+        for (let i = 0; i < 80; i++) {
+            let ephemeral = [i % 5, (i + 1) % 5, (i + 2) % 5];
+            total += spreadCall(sumArgs, i % 4, ephemeral);
+            total += spreadMethod(holder, dense);
+            total += applyCall(methodSum, holder, dense);
+            total += spreadConstruct(SpreadPoint, ephemeral);
+        }
+
+        // OSR loop containing a guarded spread call.
+        total += osrSpreadLoop(sumArgs, [1, 2, 3], 560);
+
+        // Apply with null and undefined lists (empty args, fast path).
+        let rNullApply = applyCall(sumArgs, null, null) + applyCall(sumArgs, undefined, undefined);
+
+        // Apply with holey array, array-like object, and getter element (must fall back cleanly
+        // with strictly single getter invocation).
+        let holey = [10, , 30];
+        let rHoley = applyCall(sumArgs, null, holey);
+        let arrayLike = { length: 3, 0: 5, 1: 6, 2: 7 };
+        let rArrayLike = applyCall(sumArgs, null, arrayLike);
+        let getterArr = [1, 2];
+        Object.defineProperty(getterArr, 1, {
+            configurable: true,
+            get() { elemGetters++; return 25; }
+        });
+        let rGetterApply = applyCall(sumArgs, null, getterArr);
+
+        // Custom side-effecting iterable spread into both hitting and deopting/throwing callees:
+        // iterator open/next + head/tail must NEVER replay on deopt or throw!
+        let customIter = {
+            [Symbol.iterator]() {
+                iterOpens++;
+                let k = 0;
+                return {
+                    next() {
+                        iterSteps++;
+                        if (k < 2) {
+                            k++;
+                            return { value: k * 10, done: false };
+                        }
+                        return { value: undefined, done: true };
+                    }
+                };
+            }
+        };
+        let rCustomHit = spreadCall(sumArgs, 3, customIter);
+        let proxyFn = new Proxy(sumArgs, {
+            apply(target, thisArg, args) {
+                return target.apply(thisArg, args) + 5;
+            }
+        });
+        let rCustomProxy = spreadCall(proxyFn, 3, customIter);
+        let rCustomThrow = spreadCall(123, 3, customIter);
+
+        // Spread construct: object return, throw, and prototype watch invalidation.
+        let rCtorObj = spreadConstruct(SpreadPoint, [-1, 2, 3]);
+        let rCtorThrow = spreadConstruct(SpreadPoint, [-2, 2, 3]);
+        SpreadPoint.prototype = { tag: 500 };
+        let rCtorProto = spreadConstruct(SpreadPoint, [4, 5, 6]) + spreadConstruct(SpreadPoint, [1, 2, 3]);
+        SpreadPoint.prototype = { tag: 50 };
+
+        '' + total + '|' + rNullApply + '|' + rHoley + '|' + rArrayLike + '|' + rGetterApply
+            + '|' + rCustomHit + '|' + rCustomProxy + '|' + rCustomThrow
+            + '|' + rCtorObj + '|' + rCtorThrow + '|' + rCtorProto
+            + '|' + evalLog + '|' + iterOpens + '|' + iterSteps + '|' + elemGetters + '|' + finHits;
+    ";
+
+    let interp_script = compile_js(source);
+    let expected = interp_script
+        .execute_value(12_000_000)
+        .expect("interpreter ok");
+
+    let jit_script = compile_js(source);
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier.execute_value(12_000_000).expect("baseline ok");
+    assert_eq!(actual, expected);
+
+    let stats = tier.stats();
+    assert!(
+        stats.varargs_call_hits >= 120,
+        "expected guarded varargs call/construct hits: {stats:?}"
+    );
+    assert!(
+        stats.construct_ic_hits >= 30,
+        "expected guarded construct varargs hits: {stats:?}"
+    );
+    assert!(
+        stats.construct_ic_invalidations >= 1,
+        "expected construct varargs prototype invalidation: {stats:?}"
+    );
+    assert!(
+        stats.varargs_call_misses >= 4,
+        "expected varargs cold/slow-path misses: {stats:?}"
+    );
+    assert!(
+        stats.native_osr_entries >= 1,
+        "expected OSR inside spread loop: {stats:?}"
+    );
+
+    // Explicitly jettison `sumArgs` (function 0) and verify incoming varargs sites unlink + rerun.
+    let inv_before = tier.stats().call_ic_invalidations;
+    assert!(tier.invalidate_block(Some(0), JettisonReason::Explicit));
+    assert!(
+        tier.stats().call_ic_invalidations > inv_before,
+        "expected incoming varargs call sites targeting sumArgs to unlink: {:?}",
+        tier.stats()
+    );
+    assert_eq!(tier.recompile_block(Some(0)), Ok(true));
+    let rerun = tier.execute_value(12_000_000).expect("rerun ok");
+    assert_eq!(rerun, expected);
+
+    // Exact instruction budget sweep across spread calls + apply + construct varargs.
+    let budget_src = "
+        function add3(a, b, c) { return (a | 0) + (b | 0) + (c | 0); }
+        function C(a, b) { this.s = a + b; }
+        function run(arr, n) {
+            let s = 0;
+            for (let i = 0; i < n; i++) {
+                s += add3(...arr);
+                s += add3.apply(null, arr);
+                s += (new C(...arr)).s;
+            }
+            return s;
+        }
+        let arr = [2, 3, 4];
+        let total = 0;
+        for (let r = 0; r < 14; r++) total += run(arr, 12);
+        total;
+    ";
+    let probe = compile_js(budget_src);
+    let mut low = 0usize;
+    let mut high = 500_000usize;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if probe.execute_value(mid).is_ok() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 500 && min_budget < 500_000);
+    let mut budgets: Vec<usize> = (0..=30).collect();
+    let tail = min_budget.saturating_sub(120);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (30..tail).step_by(113) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let i_s = compile_js(budget_src);
+        let j_s = compile_js(budget_src);
+        assert_eq!(
+            execute_script_with_baseline(&j_s, budget).map(|r| r.value),
+            i_s.execute_value(budget),
+            "varargs call budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}

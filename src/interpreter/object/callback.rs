@@ -349,6 +349,63 @@ impl Realm {
         }
         Ok(values)
     }
+
+    /// Side-effect-free extraction of dense varargs arguments for Baseline
+    /// `op_call_varargs` / `op_construct_varargs` (`jit/JITCall.cpp`).
+    ///
+    /// Matches [`Self::apply_arguments`] without invoking getters, proxies, or
+    /// prototype-chain lookups. Returns `Ok(None)` whenever the list is holey,
+    /// has accessor elements, is non-Array/exotic, exceeds `MAX_ARGUMENTS`, or
+    /// exceeds `remaining_budget`, so the VM executes the varargs instruction
+    /// at exact `pc` without repeating any prior argument or spread evaluation.
+    #[cfg(feature = "baseline-jit")]
+    pub(in crate::interpreter) fn try_guarded_varargs_arguments(
+        self: &Rc<Self>,
+        list: &R,
+        remaining_budget: usize,
+    ) -> Result<Option<Vec<R>>, Error> {
+        match list {
+            R::Scalar(word) if word.is_undefined_or_null() => {
+                if remaining_budget == 0 {
+                    return Ok(None);
+                }
+                Ok(Some(Vec::new()))
+            }
+            R::Object(_) => {
+                let Some(object) = self.ordinary_array_object(list) else {
+                    return Ok(None);
+                };
+                let id = object.identity();
+                let Some(len) = self.space.array_length(id).map_err(|_| Error::Heap)? else {
+                    return Ok(None);
+                };
+                let count = len as usize;
+                if count > crate::interpreter::MAX_ARGUMENTS
+                    || remaining_budget < 1usize.saturating_add(count)
+                {
+                    return Ok(None);
+                }
+                if !self
+                    .space
+                    .array_has_only_data(id)
+                    .map_err(|_| Error::Heap)?
+                    || self
+                        .space
+                        .array_present_count(id)
+                        .map_err(|_| Error::Heap)?
+                        != Some(count)
+                {
+                    return Ok(None);
+                }
+                let mut values = Vec::with_capacity(count);
+                for index in 0..len {
+                    values.push(object.array_get(index)?);
+                }
+                Ok(Some(values))
+            }
+            _ => Ok(None),
+        }
+    }
 }
 
 impl Runtime<'_> {

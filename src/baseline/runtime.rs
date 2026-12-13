@@ -643,6 +643,7 @@ impl BaselineHook for BaselineTier<'_> {
                     SlowExitReason::Throw
                         | SlowExitReason::ThrowStaticError
                         | SlowExitReason::VmHelper
+                        | SlowExitReason::NonScalarPredicate
                 ) && let Some(BlockSlot::Compiled {
                     slow_exits_since_compile,
                     ..
@@ -698,12 +699,32 @@ impl BaselineHook for BaselineTier<'_> {
             site_kind,
             CallSiteKind::Construct | CallSiteKind::ConstructVarargs
         );
+        let is_varargs_site = matches!(
+            site_kind,
+            CallSiteKind::CallVarargs | CallSiteKind::ConstructVarargs
+        );
+        if observed == ObservedCallCallee::VarargsSlowPath {
+            let fb = self.call_feedback.entry((block_id, pc)).or_default();
+            fb.misses += 1;
+            self.stats.call_ic_misses += 1;
+            self.counters_mut(block_id).call_ic_misses += 1;
+            if is_construct_site {
+                self.stats.construct_ic_misses += 1;
+                self.counters_mut(block_id).construct_ic_misses += 1;
+            }
+            if is_varargs_site {
+                self.stats.varargs_call_misses += 1;
+                self.counters_mut(block_id).varargs_call_misses += 1;
+            }
+            return false;
+        }
         let mut hit = false;
         let mut polymorphic_hit = false;
         let mut invalidated_now = false;
         let (new_state, new_targets) = {
             let link = self.call_links.entry((block_id, pc)).or_default();
             match observed {
+                ObservedCallCallee::VarargsSlowPath => unreachable!(),
                 ObservedCallCallee::Unsupported
                 | ObservedCallCallee::ConstructPrototypeInvalidated => {
                     if matches!(
@@ -912,6 +933,10 @@ impl BaselineHook for BaselineTier<'_> {
                 self.stats.construct_ic_hits += 1;
                 self.counters_mut(block_id).construct_ic_hits += 1;
             }
+            if is_varargs_site {
+                self.stats.varargs_call_hits += 1;
+                self.counters_mut(block_id).varargs_call_hits += 1;
+            }
             if polymorphic_hit {
                 self.stats.call_ic_polymorphic_hits += 1;
                 self.counters_mut(block_id).call_ic_polymorphic_hits += 1;
@@ -923,6 +948,10 @@ impl BaselineHook for BaselineTier<'_> {
             if is_construct_site {
                 self.stats.construct_ic_misses += 1;
                 self.counters_mut(block_id).construct_ic_misses += 1;
+            }
+            if is_varargs_site {
+                self.stats.varargs_call_misses += 1;
+                self.counters_mut(block_id).varargs_call_misses += 1;
             }
             false
         }

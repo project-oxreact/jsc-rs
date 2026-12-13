@@ -1675,6 +1675,9 @@ pub(crate) enum ObservedCallCallee {
     },
     /// Construct site whose `new.target.prototype` cannot be guarded (getter, proxy, deleted).
     ConstructPrototypeInvalidated,
+    /// Varargs site whose arguments list cannot take the dense guarded fast path (holey,
+    /// getter, array-like, proxy, non-object, overflow, or insufficient budget).
+    VarargsSlowPath,
     /// Excluded callee (generator, async, class constructor, field initializer, bound,
     /// proxy, builtin/host/wasm/collection/promise, non-callable, dynamic eval, or `needs_callee`).
     Unsupported,
@@ -1872,20 +1875,25 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
     let Some(site) = hook.call_site_info(block_id, pc) else {
         return fallback(stack);
     };
-    if site.resume_pc != resume_pc
-        || !matches!(
-            site.kind,
-            crate::baseline::CallSiteKind::Call | crate::baseline::CallSiteKind::Construct
-        )
-    {
+    if site.resume_pc != resume_pc {
         return fallback(stack);
     }
-    let is_construct = site.kind == crate::baseline::CallSiteKind::Construct;
+    let is_construct = matches!(
+        site.kind,
+        crate::baseline::CallSiteKind::Construct | crate::baseline::CallSiteKind::ConstructVarargs
+    );
+    let is_varargs = matches!(
+        site.kind,
+        crate::baseline::CallSiteKind::CallVarargs
+            | crate::baseline::CallSiteKind::ConstructVarargs
+    );
     let CallSiteInfo {
         dst_local,
         callee_raw_reg,
         arg_count_including_this: count,
         this_local,
+        receiver_raw_reg,
+        args_raw_reg,
         ..
     } = site;
 
@@ -1903,9 +1911,30 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
 
     let end = this_local as usize;
     let count = count as usize;
-    if count == 0 || end >= caller_block.locals || count - 1 > end {
+    if !is_varargs && (count == 0 || end >= caller_block.locals || count - 1 > end) {
         return fallback(stack);
     }
+
+    // For varargs/spread sites, extract the dense argument list before consulting the
+    // callee IC so holey arrays, element getters, array-likes, or tight budgets take
+    // the VM path cleanly without invalidating a healthy callee link or re-evaluating
+    // any prior spread/argument expressions.
+    let (varargs_receiver, varargs_list) = if is_varargs {
+        let (recv_val, list_val) = {
+            let active = stack.frames[caller_id].as_mut().ok_or(Error::Heap)?;
+            let recv_val = active.frame().0.read(receiver_raw_reg)?;
+            let list_val = active.frame().0.read(args_raw_reg)?;
+            (recv_val, list_val)
+        };
+        let Some(extracted) = realm.try_guarded_varargs_arguments(&list_val, remaining_budget)?
+        else {
+            let _ = hook.try_call_fast_path(block_id, pc, ObservedCallCallee::VarargsSlowPath);
+            return fallback(stack);
+        };
+        (Some(recv_val), Some(extracted))
+    } else {
+        (None, None)
+    };
 
     let is_ordinary_sync_script = |callee: &Code<'a, B>| -> bool {
         matches!(callee, Code::Script(_))
@@ -1953,7 +1982,15 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
         Callee::Register(callee_reg) => {
             let (callee_val, new_target_val) = {
                 let active = stack.frames[caller_id].as_mut().ok_or(Error::Heap)?;
-                let nt = is_construct.then(|| active.registers[end].clone());
+                let nt = if is_construct {
+                    if is_varargs {
+                        varargs_receiver.clone()
+                    } else {
+                        Some(active.registers[end].clone())
+                    }
+                } else {
+                    None
+                };
                 let callee_val = active.frame().0.read(callee_reg)?;
                 (callee_val, nt)
             };
@@ -2023,7 +2060,25 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
         return fallback(stack);
     };
 
-    let (receiver, args) = {
+    let (receiver, args, budget_cost) = if is_varargs {
+        let Some(receiver) = varargs_receiver else {
+            return fallback(stack);
+        };
+        let Some(args) = varargs_list else {
+            return fallback(stack);
+        };
+        let cost = 1 + args.len();
+        let active = stack.frames[caller_id].as_mut().ok_or(Error::Heap)?;
+        active.pc = resume_pc;
+        active.call_site = pc;
+        active.dst = Destination::Register(!(dst_local as i32));
+        active.baseline_resume = Some(BaselinePendingResume {
+            handoff_pc: pc,
+            resume_pc,
+            kind: BaselineResumeKind::Call,
+        });
+        (receiver, args, cost)
+    } else {
         let active = stack.frames[caller_id].as_mut().ok_or(Error::Heap)?;
         let locals = &active.registers[..caller_block.locals];
         let receiver = locals[end].clone();
@@ -2039,9 +2094,9 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
             resume_pc,
             kind: BaselineResumeKind::Call,
         });
-        (receiver, args)
+        (receiver, args, 1)
     };
-    stack.budget = remaining_budget - 1;
+    stack.budget = remaining_budget - budget_cost;
     let callee = functions[callee_index].clone();
     realm.enter_global(stack.frame(parent.frame).global);
     if let Some(mut child) =
