@@ -233,7 +233,7 @@ impl Realm {
             ) => 2.0,
             _ => 1.0,
         };
-        for (key, value) in [("name", label), ("length", Value::number(length))] {
+        for (key, value) in [("length", Value::number(length)), ("name", label)] {
             self.space.define_own_property(
                 function,
                 &key.into(),
@@ -242,6 +242,30 @@ impl Realm {
         }
         self.host_constructors.borrow_mut().insert(function, kind);
         Ok(function)
+    }
+
+    pub(super) fn install_species(
+        self: &Rc<Self>,
+        constructor: Value,
+        function: Value,
+    ) -> Result<(), ObjError> {
+        let getter = self
+            .space
+            .new_function(Rc::new(|_, call| Ok(call.this)), vec![])?;
+        self.space.set_prototype_of(getter, Some(function))?;
+        self.register_builtin(
+            getter,
+            "get [Symbol.species]",
+            0,
+            CollectionKind::Map,
+            CollectionFunction::Identity,
+        )?;
+        self.space.define_own_property(
+            constructor,
+            &self.well_known_key(WellKnown::Species)?,
+            &Descriptor::accessor(Some(getter), None, Some(false), Some(true)),
+        )?;
+        Ok(())
     }
 
     pub(super) fn init_prototypes(self: &Rc<Self>) -> Result<Prototypes, ObjError> {
@@ -381,26 +405,8 @@ impl Realm {
         )?;
         let map = space.new_object(Some(object))?;
         let set = space.new_object(Some(object))?;
-        for (prototype, kind) in [(map, CollectionKind::Map), (set, CollectionKind::Set)] {
-            let message = match kind {
-                CollectionKind::Map => "Map operation called on non-Map object",
-                CollectionKind::Set => "Set operation called on non-Set object",
-            };
-            let size = space.new_function(
-                Rc::new(move |space, call| {
-                    if space.collection_kind(call.this)? != Some(kind) {
-                        return Err(ObjError::TypeError(message));
-                    }
-                    Ok(Value::number(space.collection_size(call.this)? as f64))
-                }),
-                vec![],
-            )?;
-            space.define_own_property(
-                prototype,
-                &"size".into(),
-                &Descriptor::accessor(Some(size), None, Some(false), Some(true)),
-            )?;
-        }
+        let function_prototype =
+            self.dynamic_intrinsic(object, "", HostConstructor::FunctionPrototype)?;
         // %IteratorPrototype%, which the three kinds of iterator inherit.
         let iterator_prototype = space.new_object(Some(object))?;
         let identity = space.new_object(Some(object))?;
@@ -419,83 +425,7 @@ impl Realm {
             (CollectionKind::Map, map, map_iterator),
             (CollectionKind::Set, set, set_iterator),
         ] {
-            for name in [
-                "get",
-                "set",
-                "getOrInsert",
-                "has",
-                "delete",
-                "clear",
-                "add",
-                "union",
-                "intersection",
-                "difference",
-                "symmetricDifference",
-                "isSubsetOf",
-                "isSupersetOf",
-                "isDisjointFrom",
-            ] {
-                let method = CollectionMethod::from_name(name).unwrap();
-                if method.applies_to(kind) {
-                    let id = space.new_object(Some(object))?;
-                    self.collection_functions
-                        .borrow_mut()
-                        .insert(id, (kind, CollectionFunction::Method(method)));
-                    space.define_own_property(
-                        collection,
-                        &name.into(),
-                        &Descriptor::data(Some(id), Some(true), Some(false), Some(true)),
-                    )?;
-                }
-            }
-            // Set.keys and Set.values share a single function identity.
-            let mut values = None;
-            for (target, name, method) in [
-                (collection, "values", IteratorMethod::Values),
-                (collection, "keys", IteratorMethod::Keys),
-                (collection, "entries", IteratorMethod::Entries),
-                (iterator, "next", IteratorMethod::Next),
-            ] {
-                let function = if let (CollectionKind::Set, IteratorMethod::Keys, Some(id)) =
-                    (kind, method, values)
-                {
-                    id
-                } else {
-                    let id = space.new_object(Some(object))?;
-                    self.collection_functions
-                        .borrow_mut()
-                        .insert(id, (kind, CollectionFunction::Iterator(method)));
-                    id
-                };
-                if method == IteratorMethod::Values {
-                    values = Some(function);
-                }
-                space.define_own_property(
-                    target,
-                    &name.into(),
-                    &Descriptor::data(Some(function), Some(true), Some(false), Some(true)),
-                )?;
-                // A Map iterates as its entries and a Set as its values.
-                let iterates = match (kind, method) {
-                    (CollectionKind::Map, IteratorMethod::Entries)
-                    | (CollectionKind::Set, IteratorMethod::Values) => Some(function),
-                    _ => None,
-                };
-                if let Some(function) = iterates {
-                    space.define_own_property(
-                        target,
-                        &self.well_known_key(WellKnown::Iterator)?,
-                        &Descriptor::data(Some(function), Some(true), Some(false), Some(true)),
-                    )?;
-                }
-            }
-            self.define_tag(
-                collection,
-                match kind {
-                    CollectionKind::Map => "Map",
-                    CollectionKind::Set => "Set",
-                },
-            )?;
+            self.install_collection_methods(collection, iterator, function_prototype, kind)?;
             self.define_tag(
                 iterator,
                 match kind {
@@ -834,8 +764,6 @@ impl Realm {
             )?;
         }
         let symbol_prototype = space.new_object(Some(object))?;
-        let function_prototype =
-            self.dynamic_intrinsic(object, "", HostConstructor::FunctionPrototype)?;
         self.init_symbol_prototype(symbol_prototype, symbol, object, function_prototype)?;
         let collection_constructors = [
             self.install_collection_constructor(

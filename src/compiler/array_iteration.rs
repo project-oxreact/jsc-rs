@@ -82,38 +82,14 @@ impl Compiler<'_> {
             // the array's: it never skips an index, so it has a body of its own.
             let truth = self.constant(Word::TRUE)?;
             let is_typed = self.binary(BinaryOp::StrictEq, length, truth, call.0)?;
-            let array_or_collection = self.out.new_label();
-            self.out.branch(
-                opcode("op_jfalse"),
-                &[Register(is_typed)],
-                array_or_collection,
-            )?;
+            let array_path = self.out.new_label();
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(is_typed)], array_path)?;
             self.typed_iteration(method, inputs, call, result, done)?;
-            self.out.bind(array_or_collection)?;
+            self.out.bind(array_path)?;
         }
         if method == ForEach {
             self.mov(result, undefined)?;
-            // The prepare call returns a Number length for arrays and the
-            // sentinels undefined (Set) or null (Map) for collections. The
-            // array loop below stays the indexed fast path.
-            let array_path = self.out.new_label();
-            let set_path = self.out.new_label();
-            let map_path = self.out.new_label();
-            let null = self.constant(Word::NULL)?;
-            let is_set = self.binary(BinaryOp::StrictEq, length, undefined, call.0)?;
-            self.out
-                .branch(opcode("op_jtrue"), &[Register(is_set)], set_path)?;
-            let is_map = self.binary(BinaryOp::StrictEq, length, null, call.0)?;
-            self.out
-                .branch(opcode("op_jtrue"), &[Register(is_map)], map_path)?;
-            self.out.branch(opcode("op_jmp"), &[], array_path)?;
-            self.out.bind(set_path)?;
-            self.collection_for_each(false, inputs, call, stop)?;
-            self.out.branch(opcode("op_jmp"), &[], stop)?;
-            self.out.bind(map_path)?;
-            self.collection_for_each(true, inputs, call, stop)?;
-            self.out.branch(opcode("op_jmp"), &[], stop)?;
-            self.out.bind(array_path)?;
         }
         self.indexed_iteration(method, inputs, call, length, result, stop, None)?;
         self.out.bind(done)?;
@@ -499,9 +475,9 @@ impl Compiler<'_> {
 
     /// A live `Map.prototype.forEach` or `Set.prototype.forEach` loop over a
     /// collection iterator. Map entries arrive as `[key, value]` arrays.
-    fn collection_for_each(
+    pub(super) fn collection_for_each(
         &mut self,
-        map: bool,
+        kind: crate::objects::CollectionKind,
         inputs: &[i32],
         call: (usize, usize),
         stop: Label,
@@ -510,6 +486,13 @@ impl Compiler<'_> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let callback = inputs.get(1).copied().unwrap_or(undefined);
         let this_arg = inputs.get(2).copied().unwrap_or(undefined);
+        self.emit_call(
+            Callee::Host(Host::CollectionForEachCheck(kind)),
+            &[receiver, callback],
+            call,
+            false,
+        )?;
+        let map = kind == crate::objects::CollectionKind::Map;
         // forEach walks the collection directly, never a script iterator.
         use interpreter::IteratorMethod;
         let method = if map {

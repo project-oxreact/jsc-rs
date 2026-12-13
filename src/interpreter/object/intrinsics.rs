@@ -11,6 +11,9 @@ use prototypes::Prototypes;
 pub(crate) enum BuiltinFrame {
     Array(ArrayBuiltin),
     Collection(crate::objects::CollectionKind),
+    CollectionForEach(crate::objects::CollectionKind),
+    MapGroupBy,
+    MapGetOrInsertComputed,
     Math(&'static str),
     IsFinite,
     IsNaN,
@@ -32,7 +35,7 @@ impl BuiltinFrame {
             return Some(frame);
         }
         match object.collection_function()?.1 {
-            CollectionFunction::ArrayBuiltin(method) => Some(Self::Array(method)),
+            CollectionFunction::BuiltinFrame(method) => Some(method),
             CollectionFunction::NumberStatic(NumberStatic::ParseInt) => Some(Self::ParseInt),
             CollectionFunction::NumberStatic(NumberStatic::ParseFloat) => Some(Self::ParseFloat),
             _ => None,

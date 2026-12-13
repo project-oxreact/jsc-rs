@@ -19,12 +19,12 @@
 //!
 //! A collection holds at most [`MAX_COLLECTION_ENTRIES`] entries and a source
 //! array at most [`MAX_SOURCE_ITEMS`] elements; going over throws a
-//! `RangeError`. WeakMap, species and extracted getOrInsertComputed remain
-//! unsupported.
+//! `RangeError`. WeakMap remains unsupported.
 
 use super::*;
-use crate::interpreter::HOST_STRING_LIMIT;
+use crate::interpreter::{BuiltinFrame, HOST_STRING_LIMIT, WellKnown};
 use crate::objects::{CollectionKey, CollectionKind};
+use crate::property::Descriptor;
 
 /// The longest source array a constructor will read.
 const MAX_SOURCE_ITEMS: u32 = 1 << 20;
@@ -128,6 +128,114 @@ impl R {
 }
 
 impl Realm {
+    pub(super) fn install_collection_methods(
+        self: &Rc<Self>,
+        prototype: Value,
+        iterator: Value,
+        function: Value,
+        kind: CollectionKind,
+    ) -> Result<(), ObjError> {
+        use CollectionFunction as F;
+        let map = kind == CollectionKind::Map;
+        let method = |name, length, method| {
+            self.register_builtin(
+                self.space.new_object(Some(function))?,
+                name,
+                length,
+                kind,
+                method,
+            )
+        };
+        let data = |value| Descriptor::data(Some(value), Some(true), Some(false), Some(true));
+        let values = method("values", 0, F::Iterator(IteratorMethod::Values))?;
+        let entries = method("entries", 0, F::Iterator(IteratorMethod::Entries))?;
+        // Install in property enumeration order. Set.keys and Set.values
+        // share an identity, as do @@iterator and the default iteration method.
+        for name in [
+            "add",
+            "clear",
+            "delete",
+            "entries",
+            "forEach",
+            "get",
+            "has",
+            "keys",
+            "set",
+            "getOrInsert",
+            "getOrInsertComputed",
+            "size",
+            "values",
+            "union",
+            "intersection",
+            "difference",
+            "symmetricDifference",
+            "isSubsetOf",
+            "isSupersetOf",
+            "isDisjointFrom",
+        ] {
+            let descriptor = match name {
+                "entries" => data(entries),
+                "keys" if !map => data(values),
+                "keys" => data(method(name, 0, F::Iterator(IteratorMethod::Keys))?),
+                "values" => data(values),
+                "forEach" => data(method(
+                    name,
+                    1,
+                    F::BuiltinFrame(BuiltinFrame::CollectionForEach(kind)),
+                )?),
+                "getOrInsertComputed" if map => data(method(
+                    name,
+                    2,
+                    F::BuiltinFrame(BuiltinFrame::MapGetOrInsertComputed),
+                )?),
+                "getOrInsertComputed" => continue,
+                "size" => {
+                    let size = self.space.new_function(
+                        Rc::new(move |space, call| {
+                            if space.collection_kind(call.this)? != Some(kind) {
+                                return Err(ObjError::TypeError(if map {
+                                    "Map operation called on non-Map object"
+                                } else {
+                                    "Set operation called on non-Set object"
+                                }));
+                            }
+                            Ok(Value::number(space.collection_size(call.this)? as f64))
+                        }),
+                        vec![],
+                    )?;
+                    self.space.set_prototype_of(size, Some(function))?;
+                    self.register_builtin(size, "get size", 0, kind, F::Size)?;
+                    Descriptor::accessor(Some(size), None, Some(false), Some(true))
+                }
+                _ => {
+                    let op = CollectionMethod::from_name(name).unwrap();
+                    if !op.applies_to(kind) {
+                        continue;
+                    }
+                    let length = match op {
+                        CollectionMethod::Set | CollectionMethod::GetOrInsert => 2,
+                        CollectionMethod::Clear => 0,
+                        _ => 1,
+                    };
+                    data(method(name, length, F::Method(op))?)
+                }
+            };
+            self.space
+                .define_own_property(prototype, &name.into(), &descriptor)?;
+        }
+        self.space.define_own_property(
+            prototype,
+            &self.well_known_key(WellKnown::Iterator)?,
+            &data(if map { entries } else { values }),
+        )?;
+        self.space.define_own_property(
+            iterator,
+            &"next".into(),
+            &data(method("next", 0, F::Iterator(IteratorMethod::Next))?),
+        )?;
+        self.define_tag(prototype, constructor_name(kind))
+    }
+
     pub(super) fn install_collection_constructor(
         self: &Rc<Self>,
         global: Value,
@@ -154,6 +262,20 @@ impl Realm {
                 ),
             )?;
         }
+        if kind == CollectionKind::Map {
+            let group_by = self.function_value(
+                function,
+                "groupBy",
+                2,
+                CollectionFunction::BuiltinFrame(BuiltinFrame::MapGroupBy),
+            )?;
+            self.space.define_own_property(
+                constructor,
+                &"groupBy".into(),
+                &Descriptor::data(Some(group_by), Some(true), Some(false), Some(true)),
+            )?;
+        }
+        self.install_species(constructor, function)?;
         Ok(constructor)
     }
 

@@ -37,6 +37,24 @@ impl Compiler<'_> {
         let call = (0, 0);
         let (host, inputs) = match method {
             Array(method) => return self.array_frame(method),
+            MapGroupBy => {
+                return Ok((
+                    self.group_by(GroupByKind::Map, &[first, first + 1], call)?,
+                    2,
+                ));
+            }
+            MapGetOrInsertComputed => {
+                return Ok((
+                    self.map_get_or_insert_computed(&[first - 1, first, first + 1], call)?,
+                    2,
+                ));
+            }
+            CollectionForEach(kind) => {
+                let stop = self.out.new_label();
+                self.collection_for_each(kind, &[first - 1, first, first + 1], call, stop)?;
+                self.out.bind(stop)?;
+                return Ok((self.constant(Word::UNDEFINED)?, 2));
+            }
             Collection(kind) => {
                 return Ok((self.collection_from(kind, first - 1, first, call)?, 1));
             }

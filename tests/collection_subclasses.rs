@@ -4,6 +4,40 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "class M extends Map{}class S extends Set{}
+                  for(let C of [Map,Set]){
+                    let p=C.prototype,d=Object.getOwnPropertyDescriptor(C,'prototype'),c=Object.getOwnPropertyDescriptor(p,'constructor');
+                    let a=Object.getOwnPropertyDescriptor(C,Symbol.species),size=Object.getOwnPropertyDescriptor(p,'size').get;
+                    print(Object.getOwnPropertyNames(C).join(),Object.getOwnPropertyNames(p).join());
+                    print(d.writable,d.enumerable,d.configurable,c.writable,c.enumerable,c.configurable,p.constructor===C);
+                    print(C[Symbol.species]===C,a.get.call(S)===S,a.get.name,a.get.length,a.set,a.enumerable,a.configurable);
+                    print(size.name,size.length,size.call(new C()),size instanceof Function,p.has instanceof Function,p.has.length,p.has.name);
+                  }
+                  print(M[Symbol.species]===M,S[Symbol.species]===S,Map.prototype[Symbol.iterator]===M.prototype.entries,Set.prototype.keys===S.prototype.values)",
+        "length,name,prototype,groupBy clear,delete,entries,forEach,get,has,keys,set,getOrInsert,getOrInsertComputed,size,values,constructor\nfalse false false true false true true\ntrue true get [Symbol.species] 0 undefined false true\nget size 0 0 true true 1 has\nlength,name,prototype add,clear,delete,entries,forEach,has,keys,size,values,union,intersection,difference,symmetricDifference,isSubsetOf,isSupersetOf,isDisjointFrom,constructor\nfalse false false true false true true\ntrue true get [Symbol.species] 0 undefined false true\nget size 0 0 true true 1 has\ntrue true true true",
+    ),
+    (
+        "class M extends Map{static get [Symbol.species](){throw 'species'}}
+                  class S extends Set{static get [Symbol.species](){throw 'species'}}
+                  let grouped=M.groupBy([3,2,1],x=>x%2);let union=new S([1,2]).union(new S([2,3]));
+                  print(grouped instanceof M,grouped instanceof Map,grouped.get(1).join(),union instanceof S,union instanceof Set,[...union].join());
+                  let f=Map.groupBy;Map.groupBy=x=>x;print(Map.groupBy(5),f('aba',x=>x).size);
+                  let get=M.prototype.getOrInsertComputed,each=M.prototype.forEach,m=new M();
+                  print(get.call(m,3,x=>x+2));each.call(m,function(v,k,o){print(v,k,o===m,this.n)},{n:7});
+                  let g=createGlobalObject();print(g.Map.groupBy([1],x=>x) instanceof g.Map,g.Set.prototype.union.call(union,new Set()) instanceof g.Set)",
+        "false true 3,1 false true 1,2,3\n5 2\n5\n5 3 true 7\ntrue true",
+    ),
+    (
+        "for(let C of [Map,Set]){
+                    let p=C.prototype,wrong=C===Map?new Set():new Map();
+                    for(let f of [p.has,p.forEach,Object.getOwnPropertyDescriptor(p,'size').get])try{f.call(wrong,()=>{})}catch(e){print(e.name,e.message)}
+                    try{p.clear.call(Object.create(p))}catch(e){print(e.name)}
+                  }
+                  let m=new Map();delete Map.prototype.set;try{m.set(1,2)}catch(e){print(e.name)}
+                  try{new Map([[1,2]])}catch(e){print(e.name)}print(new Map().size)",
+        "TypeError Map operation called on non-Map object\nTypeError Map operation called on non-Map object\nTypeError Map operation called on non-Map object\nTypeError\nTypeError Set operation called on non-Set object\nTypeError Set operation called on non-Set object\nTypeError Set operation called on non-Set object\nTypeError\nTypeError\nTypeError\n0",
+    ),
+    (
         "class M extends Map{tag=3;set(k,v){print(this.tag);gc();return super.set(k,v+1)}}
                   class Sub extends M{}let m=new Sub([[1,2],[1,5]]);
                   print(m.get(1),m.size,m.tag,m instanceof Sub,m instanceof M,m instanceof Map,Object.getPrototypeOf(M)===Map);

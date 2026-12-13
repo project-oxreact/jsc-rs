@@ -87,7 +87,8 @@ pub(in crate::interpreter) enum CollectionFunction {
     ArrayNext,
     IsArray,
     TypedValues,
-    ArrayBuiltin(ArrayBuiltin),
+    Size,
+    BuiltinFrame(super::BuiltinFrame),
     /// `%RegExpStringIteratorPrototype%.next`.
     RegExpStringNext,
     /// `Symbol`, `Symbol.for` and `Symbol.keyFor` as function values.

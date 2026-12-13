@@ -1145,7 +1145,7 @@ impl<'a> Compiler<'a> {
                     | "entries"
                     | "assign"
                     | "getOwnPropertyDescriptors"
-            ) | ("Map", "groupBy")
+            )
         ) {
             return Err(Error::Binding {
                 offset: p.expr(object).span.start.offset,

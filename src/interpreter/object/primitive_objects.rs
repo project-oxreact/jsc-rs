@@ -416,11 +416,22 @@ impl Realm {
         length: u32,
         function: CollectionFunction,
     ) -> Result<Value, ObjError> {
+        let id = self.space.new_object(Some(object))?;
+        self.register_builtin(id, name, length, CollectionKind::Map, function)
+    }
+
+    pub(super) fn register_builtin(
+        self: &Rc<Self>,
+        id: Value,
+        name: &str,
+        length: u32,
+        kind: CollectionKind,
+        function: CollectionFunction,
+    ) -> Result<Value, ObjError> {
         let space = &self.space;
-        let id = space.new_object(Some(object))?;
         self.collection_functions
             .borrow_mut()
-            .insert(id, (CollectionKind::Map, function));
+            .insert(id, (kind, function));
         let text = self.prototype_string(name)?;
         for (key, value) in [("length", Value::number(f64::from(length))), ("name", text)] {
             space.define_own_property(

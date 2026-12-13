@@ -243,7 +243,7 @@ pub(super) enum Host {
     CollectionMethod(CollectionMethod),
     ErrorConstructor(usize),
     ErrorConstructorValue(usize),
-    MapGetOrInsertComputed,
+    CollectionForEachCheck(CollectionKind),
     MapGetOrInsertComputedKey,
     /// The static `Object.groupBy` and `Map.groupBy` marker, lowered to a
     /// callback loop, plus the host calls that loop makes.
@@ -340,7 +340,6 @@ impl Host {
             | Self::StringMethod(At | Slice | Concat | IndexOf | LastIndexOf | Includes) => {
                 Some(PrototypeKind::Array)
             }
-            Self::MapGetOrInsertComputed => Some(PrototypeKind::Map),
             _ => None,
         }
     }
@@ -354,7 +353,6 @@ impl Host {
             | Self::ArrayMethod(_)
             | Self::NumberMethod(_)
             | Self::CollectionMethod(_)
-            | Self::MapGetOrInsertComputed
             | Self::CollectionIterator(_)
             | Self::RegExpMethod(_) => true,
             Self::ObjectPrototype(_) => true,
@@ -651,9 +649,6 @@ impl Compiler<'_> {
                 "Object" if key == "groupBy" => {
                     return Some(Host::GroupBy(GroupByKind::Object));
                 }
-                "Map" if key == "groupBy" => {
-                    return Some(Host::GroupBy(GroupByKind::Map));
-                }
                 // The shell exposes a writable function value. Read it before
                 // argument evaluation so the VM can select the callee's realm
                 // for the result array and any exceptions.
@@ -752,9 +747,6 @@ impl Compiler<'_> {
         }
         if key == "toBase64" {
             return Some(Host::TypedToBase64);
-        }
-        if key == "getOrInsertComputed" {
-            return Some(Host::MapGetOrInsertComputed);
         }
         if let Some(method) = CollectionMethod::from_name(key) {
             return Some(Host::CollectionMethod(method));
@@ -873,22 +865,17 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
                     ))
         }
         Host::ArrayIteration(method) => {
-            receiver.is_array()
-                || (typed && method != Iteration::FlatMap)
-                || (method == Iteration::ForEach && receiver.collection_kind().is_some())
+            receiver.is_array() || (typed && method != Iteration::FlatMap)
         }
         Host::NumberMethod(_) => receiver.as_scalar().is_some_and(Word::is_number),
-        Host::MapGetOrInsertComputed => receiver.collection_kind() == Some(CollectionKind::Map),
         Host::CollectionMethod(method) => {
-            receiver
-                .collection_kind()
-                .is_some_and(|kind| method.applies_to(kind))
-                || (method == CollectionMethod::Set && typed)
+            (method == CollectionMethod::Set && typed)
                 || (matches!(method, CollectionMethod::Get | CollectionMethod::Set)
                     && object.is_some_and(|o| o.is_wasm_table()))
         }
         Host::CollectionIterator(method) => {
-            matches!(method.receiver(receiver), Receiver::Valid)
+            receiver.collection_kind().is_none()
+                && matches!(method.receiver(receiver), Receiver::Valid)
         }
         Host::Date(_) => object.is_some_and(|o| o.date_value().is_some()),
         Host::RegExpMethod(_) => object.is_some_and(|o| o.is_regexp()),
@@ -909,10 +896,10 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
 
 fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
     // A function object's missing methods are ordinary undefined properties.
-    // Unlike typed arrays, collections, dates and RegExp objects, it has no
+    // Unlike typed arrays, dates and RegExp objects, it has no
     // virtual members that need a script function value as a stand-in.
     if matches!(receiver, RuntimeValue::Object(o) if o.is_typed() ||
-        o.collection_kind().is_some() || o.date_value().is_some() || o.is_regexp())
+        o.date_value().is_some() || o.is_regexp())
     {
         return true;
     }
@@ -1245,7 +1232,9 @@ impl Builtin {
             let concrete = runtime.has_method(receiver, first, home, site)?;
             // An optional call must distinguish an absent property from a
             // virtual method, e.g. ({}).map?.() versus [].map?.(fn).
-            let lookup = concrete || (optional && virtual_method(receiver, first).is_none());
+            let lookup = concrete
+                || ((optional || receiver.collection_kind().is_some())
+                    && virtual_method(receiver, first).is_none());
             return Ok(Word::from_bool(lookup).into());
         }
         if let Host::CheckVirtualMethod = self.host {
@@ -1343,26 +1332,6 @@ impl Builtin {
         }
         if let Host::ArrayIteration(method) = self.host {
             if !first.is_array() {
-                if method == Iteration::ForEach
-                    && let Some(kind) = first.collection_kind()
-                {
-                    if !matches!(argument(args,1),RuntimeValue::Object(o) if o.is_callback()) {
-                        let name = match kind {
-                            crate::objects::CollectionKind::Map => "Map",
-                            crate::objects::CollectionKind::Set => "Set",
-                        };
-                        return Err(runtime.throw_type_error(
-                            &format!("{name}.prototype.forEach callback must be a function"),
-                            site,
-                        ));
-                    }
-                    // Sentinels select the collection loop in array_iteration:
-                    // undefined for Set and null for Map.
-                    return Ok(match kind {
-                        crate::objects::CollectionKind::Set => Word::UNDEFINED.into(),
-                        crate::objects::CollectionKind::Map => Word::NULL.into(),
-                    });
-                }
                 if let RuntimeValue::Object(view) = first
                     && view.is_typed_array()
                 {
@@ -1785,7 +1754,6 @@ impl Builtin {
             Host::SymbolCreateRegExp => return runtime.symbol_create_regexp(first, site),
             Host::SymbolHasMethod(kind) => return runtime.symbol_has_method(first, kind),
             Host::ArrayIteration(_)
-            | Host::MapGetOrInsertComputed
             | Host::HasMethod { .. }
             | Host::CheckMethod
             | Host::FunctionString
@@ -2461,10 +2429,32 @@ impl Builtin {
             Host::AllocateCollection(kind) => {
                 return runtime.allocate_collection(kind, first, argument(args, 1));
             }
+            Host::CollectionForEachCheck(kind) => {
+                let name = if kind == CollectionKind::Map {
+                    "Map"
+                } else {
+                    "Set"
+                };
+                if first.collection_kind() != Some(kind) {
+                    return Err(runtime.throw_type_error(
+                        &format!("{name} operation called on non-{name} object"),
+                        site,
+                    ));
+                }
+                if !matches!(argument(args,1),RuntimeValue::Object(o) if o.is_callback()) {
+                    return Err(runtime.throw_type_error(
+                        &format!("{name}.prototype.forEach callback must be a function"),
+                        site,
+                    ));
+                }
+                return Ok(Word::UNDEFINED.into());
+            }
             Host::MapGetOrInsertComputedKey => {
                 let receiver = argument(args, 0);
                 if receiver.collection_kind() != Some(CollectionKind::Map) {
-                    return Err(number_receiver_error(receiver, &runtime, site));
+                    return Err(
+                        runtime.throw_type_error("Map operation called on non-Map object", site)
+                    );
                 }
                 if !matches!(argument(args, 2), RuntimeValue::Object(o) if o.is_callback()) {
                     return Err(runtime.throw_type_error(

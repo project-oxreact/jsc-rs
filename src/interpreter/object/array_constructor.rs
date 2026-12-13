@@ -37,10 +37,18 @@ impl Realm {
             (
                 "from",
                 1,
-                CollectionFunction::ArrayBuiltin(ArrayBuiltin::From),
+                CollectionFunction::BuiltinFrame(crate::interpreter::BuiltinFrame::Array(
+                    ArrayBuiltin::From,
+                )),
             ),
             ("isArray", 1, CollectionFunction::IsArray),
-            ("of", 0, CollectionFunction::ArrayBuiltin(ArrayBuiltin::Of)),
+            (
+                "of",
+                0,
+                CollectionFunction::BuiltinFrame(crate::interpreter::BuiltinFrame::Array(
+                    ArrayBuiltin::Of,
+                )),
+            ),
         ] {
             let value = self.function_value(function, name, length, method)?;
             define(constructor, name, value, true, true)?;
@@ -57,26 +65,7 @@ impl Realm {
         define(prototype, "constructor", constructor, true, true)?;
         define(global, "Array", constructor, true, true)?;
 
-        let getter = self
-            .space
-            .new_function(Rc::new(|_, call| Ok(call.this)), vec![])?;
-        self.space.set_prototype_of(getter, Some(function))?;
-        self.collection_functions
-            .borrow_mut()
-            .insert(getter, iteration::IDENTITY);
-        define(getter, "length", Value::int32(0), false, true)?;
-        define(
-            getter,
-            "name",
-            self.prototype_string("get [Symbol.species]")?,
-            false,
-            true,
-        )?;
-        self.space.define_own_property(
-            constructor,
-            &self.well_known_key(WellKnown::Species)?,
-            &Descriptor::accessor(Some(getter), None, Some(false), Some(true)),
-        )?;
+        self.install_species(constructor, function)?;
         Ok(constructor)
     }
 }
@@ -194,7 +183,10 @@ impl Runtime<'_> {
                 || o.is_promise_constructor()
                 || o.is_boxing_constructor()
                 || o.error_constructor_kind().is_some()
-                || o.host_constructor() == Some(HostConstructor::RegExp)
+                || matches!(
+                    o.host_constructor(),
+                    Some(HostConstructor::RegExp | HostConstructor::Collection(_))
+                )
             {
                 return Ok(true);
             }

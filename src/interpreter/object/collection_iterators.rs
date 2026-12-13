@@ -473,10 +473,10 @@ impl Runtime<'_> {
             CollectionFunction::PrimitivePrototype(method) => {
                 return self.primitive_method(method, receiver, args, Site { offset, text: &[] });
             }
-            CollectionFunction::ArrayBuiltin(_) => {
+            CollectionFunction::BuiltinFrame(_) => {
                 return Err(Error::Unsupported {
                     offset,
-                    opcode: "array static method outside bytecode",
+                    opcode: "VM builtin outside bytecode",
                 });
             }
             CollectionFunction::IsArray => {
@@ -552,7 +552,9 @@ impl Runtime<'_> {
                 };
                 return self.realm().array_iterator(object, mode);
             }
-            CollectionFunction::Iterator(_) | CollectionFunction::Method(_) => {}
+            CollectionFunction::Size
+            | CollectionFunction::Iterator(_)
+            | CollectionFunction::Method(_) => {}
         }
         let next = method == CollectionFunction::Iterator(IteratorMethod::Next);
         let actual = match receiver {
@@ -582,7 +584,7 @@ impl Runtime<'_> {
         match method {
             CollectionFunction::Array(_)
             | CollectionFunction::Identity
-            | CollectionFunction::ArrayBuiltin(_)
+            | CollectionFunction::BuiltinFrame(_)
             | CollectionFunction::IsArray
             | CollectionFunction::TypedValues
             | CollectionFunction::ArrayNext
@@ -599,6 +601,14 @@ impl Runtime<'_> {
             | CollectionFunction::BigIntStatic(_)
             | CollectionFunction::StringNext
             | CollectionFunction::StringIterator => unreachable!(),
+            CollectionFunction::Size => {
+                let size = self
+                    .realm()
+                    .space
+                    .collection_size(receiver.object()?.identity())
+                    .map_err(|_| Error::Heap)?;
+                Ok(Word::from_number_purified(size as f64).into())
+            }
             CollectionFunction::Iterator(op) => {
                 self.iterator_method(op, std::slice::from_ref(receiver))
             }
