@@ -129,6 +129,11 @@ impl ObjectRef {
                 .map_err(|_| Error::Heap)?
             {
                 Some(Property::Data { value, .. }) => {
+                    if realm.host_constructors.borrow().get(&value)
+                        == Some(&HostConstructor::Builtin(BuiltinFrame::ObjectToString))
+                    {
+                        break;
+                    }
                     if let R::Object(method) = realm.load(value)?
                         && method.host_constructor()
                             == Some(HostConstructor::Builtin(BuiltinFrame::FunctionToString))

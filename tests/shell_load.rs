@@ -226,6 +226,7 @@ mod files {
             load("./resources/v8-mjsunit.js","caller relative");
             load("./resources/v8-typedarray-helpers.js","caller relative");
             fullGC(); assertEquals(3,1+2); print(typeof assertEquals);
+            assertEquals(new Uint16Array([1,2]),new Uint16Array([1,2]));
             print(ctors.length, dataViewAccessorsAndSizes.length,typeof globalThis.ctors);
             let d=new DataView(new ArrayBuffer(2));
             let [get,set]=dataViewAccessorsAndSizes[0];

@@ -516,7 +516,7 @@ impl Runtime<'_> {
         // host path cannot enter. Refuse it instead of silently producing the
         // ordinary object tag. A valueOf alone is not read by ToString.
         if matches!(value, R::Object(object)
-            if object.has("toString".into())?
+            if object.has_custom_to_string()?
                 || object.has_to_primitive()?
                 || (value.is_array()
                     && object.has(crate::property::PropertyKey::from("join"))?))

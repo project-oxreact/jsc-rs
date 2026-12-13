@@ -383,7 +383,7 @@ impl Runtime<'_> {
         let R::Object(object) = value else {
             return Ok(value.to_js_string());
         };
-        if !self.inherits_object_prototype(object)? || object.has("toString".into())? {
+        if !self.inherits_object_prototype(object)? || object.has_custom_to_string()? {
             return Err(self.throw_type_error("No default value", site));
         }
         Ok(value

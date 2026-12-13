@@ -70,6 +70,8 @@ pub(crate) enum BuiltinFrame {
     Bind,
     FunctionArguments,
     LoadArguments,
+    ObjectToString,
+    RegExpToString,
     FunctionToString,
     FunctionCall,
     FunctionApply,
@@ -233,6 +235,8 @@ impl BuiltinFrame {
             }
             Self::Array(ArrayBuiltin::Reverse | ArrayBuiltin::ToReversed)
             | Self::CaptureStackTrace
+            | Self::RegExpToString
+            | Self::ObjectToString
             | Self::FunctionToString
             | Self::ErrorToString
             | Self::TypedOf
@@ -512,6 +516,11 @@ impl Realm {
             )?;
             define(owner, name, value, true)
         };
+        // Embedding snapshots still represent these as virtual methods.
+        if self.globals.shell.get() {
+            method(roots.object, "toString", BuiltinFrame::ObjectToString)?;
+            method(roots.regexp, "toString", BuiltinFrame::RegExpToString)?;
+        }
         method(
             roots.string_constructor,
             "fromCharCode",
@@ -654,6 +663,8 @@ impl HostConstructor {
                         | IsError
                         | CaptureStackTrace
                         | StringRaw
+                        | RegExpToString
+                        | ObjectToString
                         | FunctionToString
                         | ErrorToString
                         | Object(_)

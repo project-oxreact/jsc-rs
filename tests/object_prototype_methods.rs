@@ -189,6 +189,9 @@ const EXPECTED_ERRORS: &[&str] = &[
 
 const TO_STRING_CALL: &str = r#"
 function show(name, f) { try { print(name + ':' + f()); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+show('alias',function(){let tag=Object.prototype.toString;fullGC();return [tag.name,tag.length,tag.call(new Uint16Array(0)),tag.apply(null,[])].join('|')});
+show('foreign',function(){let g=createGlobalObject(),tag=g.Object.prototype.toString;return tag.call({get [Symbol.toStringTag](){return 'foreign'}})});
+show('regexp-alias',function(){let text=RegExp.prototype.toString;return text.call({source:'x',flags:'i'})});
 show('symbol', function () { return Object.prototype.toString.call(Symbol('x')); });
 show('boxed-symbol', function () { return Object.prototype.toString.call(Object(Symbol('x'))); });
 show('symbol-tag-deleted', function () { var tag = Symbol.prototype[Symbol.toStringTag]; delete Symbol.prototype[Symbol.toStringTag]; try { return [Object.prototype.toString.call(Symbol()), Object.prototype.toString.call(Object(Symbol()))].join('|'); } finally { Symbol.prototype[Symbol.toStringTag] = tag; } });
@@ -213,6 +216,9 @@ show('array-nonstring', function () { Object.defineProperty(Array.prototype, Sym
 "#;
 
 const EXPECTED_TO_STRING_CALL: &[&str] = &[
+    "alias:toString|0|[object Uint16Array]|[object Null]",
+    "foreign:[object foreign]",
+    "regexp-alias:/x/i",
     "symbol:[object Symbol]",
     "boxed-symbol:[object Symbol]",
     "symbol-tag-deleted:[object Object]|[object Object]",

@@ -85,7 +85,7 @@ impl Runtime<'_> {
             }
             return value.in_key().map_err(|_| unsupported(site));
         };
-        if object.date_value().is_some() || object.has("toString".into())? {
+        if object.date_value().is_some() || object.has_custom_to_string()? {
             return Err(unsupported(site));
         }
         if let Some(text) = value.intrinsic_string()? {
@@ -181,7 +181,7 @@ impl Runtime<'_> {
         ) {
             return Ok(true);
         }
-        Ok(object.has("toString".into())?
+        Ok(object.has_custom_to_string()?
             || (!self.inherits_object_prototype(object)? && object.has("valueOf".into())?)
             || object.is_array()?
             || object.is_arguments()

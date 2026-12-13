@@ -754,7 +754,7 @@ impl ObjectRef {
     /// `Symbol.toPrimitive` member. Converting such an object to a primitive
     /// would run script, which the intrinsic conversions cannot do.
     pub(crate) fn has_conversion_hook(&self) -> Result<bool, Error> {
-        Ok(self.has("toString".into())?
+        Ok(self.has_custom_to_string()?
             || self.has("valueOf".into())?
             || self.has_to_primitive()?)
     }

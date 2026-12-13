@@ -182,12 +182,12 @@ fn prototype_values_are_first_class_and_mutable() {
 fn prototype_objects_have_no_artificial_methods() {
     let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, NO_METHODS);
     assert_success("rust", &output);
-    // Array sort and the numeric and boolean methods are installed on their prototypes.
+    // Array sort, Object toString and primitive methods are installed on their prototypes.
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         "array-push:true\n\
          array-sort:false\n\
-         object-toString:true\n\
+         object-toString:false\n\
          number-toFixed:false\n\
          string-trim:true\n\
          boolean-toString:false\n\

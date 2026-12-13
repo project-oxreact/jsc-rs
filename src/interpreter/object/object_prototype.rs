@@ -297,12 +297,15 @@ impl Runtime<'_> {
         };
         let mut cursor = Some(start);
         while let Some(step) = cursor {
-            if space
+            if let Some(property) = space
                 .get_own_property(step, &key)
                 .map_err(|error| self.fail(error, site))?
-                .is_some()
             {
-                return Ok(true);
+                // Virtual string methods (notably Array) and
+                // native conversion fast paths precede the default method.
+                return Ok(!(home == Some(PrototypeKind::Object)
+                    && key == PropertyKey::from("toString")
+                    && self.realm.default_object_string(step, &property)));
             }
             // Virtual methods also exist on the corresponding prototype
             // from another global, after checking its concrete overrides.
@@ -514,7 +517,39 @@ impl Runtime<'_> {
     }
 }
 
+impl ObjectRef {
+    // The ordinary intrinsic is safe for existing native conversion
+    // paths. Inspect the descriptor, never invoke a getter speculatively.
+    pub(super) fn has_custom_to_string(&self) -> Result<bool, Error> {
+        if self.is_proxy() {
+            return Err(proxy::unsupported());
+        }
+        let realm = &self.0.realm;
+        let mut cursor = Some(self.identity());
+        let key = PropertyKey::from("toString");
+        while let Some(id) = cursor {
+            if let Some(property) = realm
+                .space
+                .get_own_property(id, &key)
+                .map_err(|_| Error::Heap)?
+            {
+                return Ok(!realm.default_object_string(id, &property));
+            }
+            cursor = realm.space.get_prototype_of(id).map_err(|_| Error::Heap)?;
+        }
+        Ok(false)
+    }
+}
+
 impl Realm {
+    fn default_object_string(&self, id: Value, property: &Property<Value>) -> bool {
+        property.value().is_some_and(|value| {
+            self.host_constructors.borrow().get(value)
+                == Some(&HostConstructor::Builtin(BuiltinFrame::ObjectToString))
+                && self.globals.roots.borrow().iter().any(|p| p.object == id)
+        })
+    }
+
     pub(in crate::interpreter) fn call_error(
         self: &Rc<Self>,
         value: &R,

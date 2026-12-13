@@ -586,6 +586,8 @@ impl Compiler<'_> {
             }
             InstanceOf { ordinary } => return self.instance_frame(ordinary),
             ForwardBound { construct } => return self.forward_bound_frame(construct),
+            RegExpToString => return Ok((self.regexp_to_string_generic(&[first - 1], call)?, 0)),
+            ObjectToString => return Ok((self.borrowed_object_to_string(&[first - 1], call)?, 0)),
             FunctionToString => (Host::FunctionToString, vec![first - 1]),
             FunctionCall => return self.forward_bound_frame(false),
             FunctionApply => {

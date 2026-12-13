@@ -973,9 +973,7 @@ impl ObjectRef {
     /// Whether the conversion methods of this global are the engine's, so
     /// that a conversion needs no call of script code: `valueOf` (when the
     /// conversion reads it) must still be the engine's function wherever the
-    /// chain finds it, `toString` and `@@toPrimitive` must be found nowhere,
-    /// since `Object.prototype` has no function values here to run in their
-    /// place, and the tag the text carries must still be the engine's.
+    /// chain finds it, with no custom conversion hooks and the original tag.
     pub(crate) fn wasm_global_intact(&self, value_of: bool) -> Result<bool, Error> {
         /// What the chain must find for a key.
         #[derive(Clone, Copy)]
@@ -991,8 +989,10 @@ impl ObjectRef {
         if own.iter().any(|key| key.as_string().is_none()) {
             return Ok(false);
         }
+        if self.has_custom_to_string()? {
+            return Ok(false);
+        }
         let mut keys = vec![
-            (PropertyKey::from("toString"), Want::Nothing),
             (key_of(WellKnown::ToPrimitive)?, Want::Nothing),
             (key_of(WellKnown::ToStringTag)?, Want::Tag),
         ];
@@ -1664,7 +1664,7 @@ impl Runtime<'_> {
         let text = match value {
             R::Object(object) => match value.intrinsic_string()? {
                 Some(text) => text,
-                None if !object.has("toString".into())? && !object.has("valueOf".into())? => {
+                None if !object.has_custom_to_string()? && !object.has("valueOf".into())? => {
                     return Ok(None);
                 }
                 None => {

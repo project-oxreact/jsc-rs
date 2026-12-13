@@ -366,7 +366,7 @@ impl Runtime<'_> {
                 // and its script methods cannot run from inside this one.
                 match value.intrinsic_string()? {
                     Some(text) => text,
-                    None if object.has("toString".into())?
+                    None if object.has_custom_to_string()?
                         || object.has_to_primitive()?
                         || (value.is_array() && object.has("join".into())?) =>
                     {
