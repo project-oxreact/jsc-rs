@@ -111,6 +111,21 @@ impl Trap {
                     status
                 }
             }
+            Kind::DefineNested {
+                mode,
+                result: ref outer,
+                ..
+            } => {
+                let status = reflect(Reflect::DefineProperty)?;
+                if !status.truthy() && mode != Define::Reflect && mode != Define::Write(false) {
+                    return self.fail("Attempted to assign to readonly property.");
+                }
+                if mode == Define::Object {
+                    (**outer).clone()
+                } else {
+                    status
+                }
+            }
             Kind::GetPrototype => reflect(Reflect::GetPrototypeOf)?,
             Kind::IsExtensible => reflect(Reflect::IsExtensible)?,
             Kind::SetPrototype { object, ref result } => {

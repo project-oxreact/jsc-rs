@@ -169,7 +169,28 @@ impl ObjectRef {
         reflect: bool,
     ) -> Result<ObjectRef, Error> {
         let desc = Snapshot::from_descriptor(&self.0.realm, descriptor, false)?;
-        self.prepare_definition(self.key_value(key)?, desc, !reflect)
+        let key = self.key_value(key)?;
+        let outer = (!reflect).then(|| R::Object(self.clone()));
+        let mut current = self.clone();
+        for index in 0..super::MAX_PROXY_CHAIN {
+            let target = if index == 0 {
+                current.prepare_definition(key.clone(), desc.clone(), !reflect)?
+            } else if let Some(outer) = &outer {
+                current.prepare_definition_nested(
+                    key.clone(),
+                    desc.clone(),
+                    !reflect,
+                    outer.clone(),
+                )?
+            } else {
+                current.prepare_definition(key.clone(), desc.clone(), !reflect)?
+            };
+            if !target.is_proxy() {
+                return Ok(target);
+            }
+            current = target;
+        }
+        Err(Error::StackOverflow)
     }
 
     fn prepare_definition(&self, key: R, desc: Snapshot, object: bool) -> Result<ObjectRef, Error> {
@@ -182,6 +203,30 @@ impl ObjectRef {
         self.prepare(Kind::Define(mode, Box::new(desc)), params, true)
     }
 
+    fn prepare_definition_nested(
+        &self,
+        key: R,
+        desc: Snapshot,
+        object: bool,
+        outer: R,
+    ) -> Result<ObjectRef, Error> {
+        let params = vec![key, desc.object(&self.0.realm)?];
+        let mode = if object {
+            Define::Object
+        } else {
+            Define::Reflect
+        };
+        self.prepare(
+            Kind::DefineNested {
+                mode,
+                desc: Box::new(desc),
+                result: Box::new(outer),
+            },
+            params,
+            true,
+        )
+    }
+
     pub(super) fn proxy_define(
         &self,
         args: &[R],
@@ -192,15 +237,34 @@ impl ObjectRef {
         let key = self.key_value(args.get(1).unwrap_or(&UNDEFINED).key()?)?;
         let input = args.get(2).unwrap_or(&UNDEFINED);
         let desc = Snapshot::read(realm, input, site, false)?;
-        let target = self.prepare_definition(key.clone(), desc, object)?;
-        let forwarded = [R::Object(target), key, input.clone()];
-        let runtime = Runtime::new(realm);
-        if object {
-            define_property::define(&runtime, &forwarded, site)?;
-            Ok(R::Object(self.clone()))
-        } else {
-            define_property::define_reflect(&runtime, &forwarded, site)
+        let outer = object.then(|| R::Object(self.clone()));
+        let mut current = self.clone();
+        for index in 0..super::MAX_PROXY_CHAIN {
+            let target = if index == 0 {
+                current.prepare_definition(key.clone(), desc.clone(), object)?
+            } else if let Some(outer) = &outer {
+                current.prepare_definition_nested(
+                    key.clone(),
+                    desc.clone(),
+                    object,
+                    outer.clone(),
+                )?
+            } else {
+                current.prepare_definition(key.clone(), desc.clone(), object)?
+            };
+            if !target.is_proxy() {
+                let forwarded = [R::Object(target), key, input.clone()];
+                let runtime = Runtime::new(realm);
+                return if object {
+                    define_property::define(&runtime, &forwarded, site)?;
+                    Ok(outer.unwrap_or_else(|| R::Object(self.clone())))
+                } else {
+                    define_property::define_reflect(&runtime, &forwarded, site)
+                };
+            }
+            current = target;
         }
+        Err(Error::StackOverflow)
     }
 }
 
@@ -295,7 +359,13 @@ impl Trap {
         }))
     }
 
-    pub(super) fn finish_define(&self, result: R, mode: Define, desc: &Snapshot) -> Completion {
+    pub(super) fn finish_define(
+        &self,
+        result: R,
+        mode: Define,
+        desc: &Snapshot,
+        outer: Option<&R>,
+    ) -> Completion {
         let object = mode == Define::Object;
         if !result.truthy() && mode == Define::Write(true) {
             return self.fail("Attempted to assign to readonly property.");
@@ -330,7 +400,9 @@ impl Trap {
             return self.fail("Proxy's 'defineProperty' trap returned true for a non-configurable field even though getOwnPropertyDescriptor of the Proxy's target returned undefined");
         }
         Ok(Ok(if object {
-            R::Object(self.proxy.clone())
+            outer
+                .cloned()
+                .unwrap_or_else(|| R::Object(self.proxy.clone()))
         } else {
             Word::TRUE.into()
         }))

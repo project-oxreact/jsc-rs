@@ -330,6 +330,13 @@ enum Kind {
     OwnKeys(Keys),
     Descriptor(descriptor::Query),
     Define(descriptor::Define, Box<descriptor::Snapshot>),
+    /// A define forwarded through a proxy whose own trap was absent. The
+    /// result is the outermost proxy for Object.defineProperty.
+    DefineNested {
+        mode: descriptor::Define,
+        desc: Box<descriptor::Snapshot>,
+        result: Box<R>,
+    },
     Receiver {
         value: Box<R>,
         strict: bool,
@@ -365,7 +372,7 @@ impl Kind {
         }
         match self {
             Self::Descriptor(_) | Self::Receiver { .. } => trap!("getOwnPropertyDescriptor"),
-            Self::Define(..) => trap!("defineProperty"),
+            Self::Define(..) | Self::DefineNested { .. } => trap!("defineProperty"),
             Self::Get => trap!("get"),
             Self::Set(_) => trap!("set"),
             Self::Apply => trap!("apply"),
@@ -408,8 +415,9 @@ impl Trap {
     }
 
     pub(in crate::interpreter) fn trace(&self, trace: &mut ClosureTrace<'_>) {
-        if let Kind::Define(_, ref desc) = self.kind {
-            desc.trace(trace);
+        match self.kind {
+            Kind::Define(_, ref desc) | Kind::DefineNested { ref desc, .. } => desc.trace(trace),
+            _ => {}
         }
         if let Kind::Receiver { ref value, .. } = self.kind {
             trace.register(value);
@@ -471,7 +479,16 @@ impl Trap {
                 return self.finish_receiver(result, value, strict);
             }
             Kind::Descriptor(query) => return self.finish_descriptor(result, query),
-            Kind::Define(object, ref desc) => return self.finish_define(result, object, desc),
+            Kind::Define(object, ref desc) => {
+                return self.finish_define(result, object, desc, None);
+            }
+            Kind::DefineNested {
+                mode,
+                ref desc,
+                result: ref outer,
+            } => {
+                return self.finish_define(result, mode, desc, Some(outer.as_ref()));
+            }
             Kind::OwnKeys(keys) => return self.finish_keys(keys, result, budget, offset),
             Kind::GetPrototype
             | Kind::SetPrototype { .. }
