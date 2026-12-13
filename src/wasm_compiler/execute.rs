@@ -15,8 +15,9 @@ impl Plan {
         base: usize,
         stack: &mut Vec<u64>,
     ) -> Result<(usize, Op), Trap> {
-        let block = &self.block;
-        if pc != 0 || stack.len().checked_sub(base) != Some(block.inputs) {
+        let block = self.blocks.get(&pc).ok_or(Trap::Inconsistent)?;
+        let mut exit = block.exit;
+        if stack.len().checked_sub(base) != Some(block.inputs) {
             return Err(Trap::Inconsistent);
         }
         self.ir_entries.set(self.ir_entries.get().saturating_add(1));
@@ -44,7 +45,17 @@ impl Plan {
                         read(2)
                     }
                 }
-                Return | Oops => break,
+                Branch => {
+                    let taken = read(0) != 0;
+                    exit = match (exit, taken) {
+                        (Op::BrIf(b), true) => Op::Br(b),
+                        (Op::IfFalse(t), false) => Op::Jump(t),
+                        (Op::BrIf(_) | Op::IfFalse(_), _) => Op::Jump(block.next as u32),
+                        _ => return Err(Trap::Inconsistent),
+                    };
+                    break;
+                }
+                Jump | Return | Oops => break,
                 _ => self.operation(v, &mut args, |child| {
                     words[(child.index() - start) as usize]
                 })?,
@@ -58,7 +69,7 @@ impl Plan {
                 .iter()
                 .map(|id| words[(id.index() - start) as usize]),
         );
-        Ok((block.next, block.exit))
+        Ok((block.next, exit))
     }
 
     fn operation(

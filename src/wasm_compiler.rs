@@ -7,7 +7,9 @@
 //! Unsupported functions are declined before their first instruction.
 
 mod execute;
+mod flow;
 mod scalar;
+use std::collections::BTreeMap;
 
 use crate::b3::{BlockId, GPR_COUNT, Origin, Procedure, Type, ValueId};
 use crate::wasm_exec::{
@@ -60,7 +62,7 @@ pub(crate) fn install(funcs: &mut [Func], types: &Signatures) -> Report {
 
 pub(crate) struct Plan {
     proc: Procedure,
-    block: Block,
+    blocks: BTreeMap<usize, Block>,
     ir_entries: Cell<u64>,
 }
 
@@ -109,52 +111,5 @@ fn lower(f: &Func, types: &Signatures) -> Option<Plan> {
             _ => return None,
         });
     }
-    let mut proc = Procedure::new();
-    let id = proc.append_block();
-    let mut frame = scalar::arguments(&mut proc, &input, Origin::bytecode(0))?;
-    // Translation appends an implicit return even after unreachable.
-    let end = f
-        .code
-        .iter()
-        .position(|op| matches!(op, Op::Return | Op::Unreachable))?;
-    let (&exit, body) = f.code[..=end].split_last()?;
-    for (pc, &op) in body.iter().enumerate() {
-        scalar::emit(&mut proc, &mut frame, op, Origin::bytecode(pc as u32))?;
-    }
-    let at = Origin::bytecode(body.len() as u32);
-    match exit {
-        Op::Return => {
-            if frame.len() != slots + f.results as usize {
-                return None;
-            }
-            for (i, &value) in frame[slots..].iter().enumerate() {
-                if proc.value(value).ty() != scalar_type(sig.slot(true, i)?.coarse())? {
-                    return None;
-                }
-            }
-            proc.add_return(at, frame.get(slots).copied()).ok()?;
-        }
-        Op::Unreachable => {
-            proc.add_oops(at);
-        }
-        _ => return None,
-    }
-    if proc.len() > MAX_NODES {
-        return None;
-    }
-    for i in 0..proc.len() {
-        proc.append_to_block(id, ValueId::new(i as u32)).ok()?;
-    }
-    proc.validate_block(id).ok()?;
-    Some(Plan {
-        proc,
-        block: Block {
-            id,
-            inputs: slots,
-            outputs: frame,
-            next: end + 1,
-            exit,
-        },
-        ir_entries: Cell::new(0),
-    })
+    flow::graph(f, &sig, input)
 }

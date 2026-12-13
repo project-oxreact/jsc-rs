@@ -88,3 +88,74 @@ fn dropped_traps_still_execute_and_fallback_is_whole_function() {
     ));
     assert_eq!(i.b3_report().ir_entries, 2);
 }
+
+#[test]
+fn loops_and_join_edges_spend_only_taken_backedges() {
+    let mut m = Module::new();
+    let body = Code::new()
+        .get(1)
+        .get(0)
+        .op(0x6a)
+        .set(1)
+        .get(0)
+        .i32(1)
+        .op(0x6b)
+        .tee(0)
+        .br_if(0);
+    m.export_func(
+        "sum",
+        &[I32],
+        &[I32],
+        &[(1, I32)],
+        Code::new()
+            .get(0)
+            .if_(
+                &[I32],
+                Code::new().loop_(&[0x40], body).get(1),
+                Some(Code::new().i32(-3)),
+            )
+            .i32(1)
+            .op(0x6a),
+    );
+    let bytes = m.build();
+    for fuel in 0..=5 {
+        for n in [0, 1, 4] {
+            let limits = Limits {
+                fuel,
+                ..Limits::default()
+            };
+            let mut left = Instance::with_limits(&bytes, limits).unwrap();
+            let mut right = Instance::with_limits(&bytes, limits).unwrap();
+            assert!(right.enable_b3().blocks >= 4);
+            let args = [Value::I32(n)];
+            assert_eq!(left.call("sum", &args), right.call("sum", &args));
+            assert_eq!(left.fuel_left(), right.fuel_left());
+            if n == 4 && fuel >= 4 {
+                assert!(right.b3_report().ir_entries >= 6);
+            }
+        }
+    }
+}
+
+#[test]
+fn taken_edge_discards_middle_values_and_keeps_label_result() {
+    let mut m = Module::new();
+    m.export_func(
+        "edge",
+        &[I32],
+        &[I32],
+        &[],
+        Code::new()
+            .i32(5)
+            .block(&[I32], Code::new().i32(40).i32(2).get(0).br_if(0).op(0x6a))
+            .op(0x6a),
+    );
+    let mut i = Instance::new(&m.build()).unwrap();
+    assert_eq!(i.enable_b3().compiled_functions, 1);
+    for (n, result) in [(0, 47), (1, 7)] {
+        assert_eq!(
+            i.call("edge", &[Value::I32(n)]).unwrap(),
+            [Value::I32(result)]
+        );
+    }
+}
