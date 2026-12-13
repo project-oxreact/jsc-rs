@@ -149,16 +149,16 @@ fn script_reports_unsupported_effects() {
     ));
 }
 
-use jsc_rs::baseline::aarch64::Gpr;
 use jsc_rs::baseline::aarch64::double::decode_double_bits;
 use jsc_rs::baseline::aarch64::script::{
     CompiledScriptBlock, ScriptHome, ScriptSlowExitKind, compile_block, compile_entry,
     compile_function,
 };
+use jsc_rs::baseline::aarch64::{AddOp, DataSize, Gpr};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use jsc_rs::baseline::aarch64::{
-    AddOp, Condition, DataSize, MoveWideOp, Shift, add_sub_reg_flags_word, compare_imm_word,
-    compare_reg_word, cset_word, move_wide_word,
+    Condition, MoveWideOp, Shift, add_sub_reg_flags_word, compare_imm_word, compare_reg_word,
+    cset_word, move_wide_word,
 };
 use jsc_rs::values::ValueBits;
 
@@ -306,26 +306,38 @@ fn run_script_block(
     arguments: &[(Gpr, u64)],
     sp: u64,
 ) -> ModelOutcome {
-    run_script_block_from(block, 0, arguments, sp, &[])
+    let mut x = [0; 32];
+    x[27] = ValueBits::from_i32(0).raw();
+    for &(reg, value) in arguments {
+        x[reg.code() as usize] = value;
+    }
+    let state = MachineState {
+        x,
+        fpr: [0.0; 32],
+        memory: BTreeMap::new(),
+        flags: Flags::default(),
+        sp,
+    };
+    run_script_block_from(block, 0, state, 0, &[])
 }
 
 fn run_script_block_from(
     block: &CompiledScriptBlock,
     start_pc: usize,
-    arguments: &[(Gpr, u64)],
-    mut sp: u64,
+    state: MachineState,
+    mut steps: usize,
     presets: &[(ScriptHome, u64)],
 ) -> ModelOutcome {
     let bytes = block.linked.bytes();
     let code_size = block.linked.code_size;
     let slow_target = block.slow_exits.first().map(|exit| exit.target_offset);
-    let mut x = [0u64; 32];
-    let mut fpr = [0.0f64; 32];
-    let mut memory: BTreeMap<u64, u64> = BTreeMap::new();
-    x[27] = ValueBits::from_i32(0).raw();
-    for &(reg, value) in arguments {
-        x[reg.code() as usize] = value;
-    }
+    let MachineState {
+        mut x,
+        mut fpr,
+        mut memory,
+        mut flags,
+        mut sp,
+    } = state;
     for &(home, value) in presets {
         match home {
             ScriptHome::ArgReg(reg) | ScriptHome::Reg(reg) => x[reg.code() as usize] = value,
@@ -334,23 +346,10 @@ fn run_script_block_from(
             }
         }
     }
-    let mut flags = Flags::default();
     let mut pc = start_pc;
-    let mut steps = 0usize;
     let mut exited = false;
     let mut slow_branch: Option<usize> = None;
     let mut call_branch: Option<usize> = None;
-    let snapshot =
-        |x: &[u64; 32], fpr: &[f64; 32], memory: &BTreeMap<u64, u64>, flags: Flags, sp: u64| {
-            MachineState {
-                x: *x,
-                fpr: *fpr,
-                memory: memory.clone(),
-                flags,
-                sp,
-            }
-        };
-
     while pc < code_size {
         steps += 1;
         assert!(steps < 4096, "model exceeded its step bound");
@@ -369,7 +368,13 @@ fn run_script_block_from(
                 slow_branch: None,
                 call: site.map(|site| (site.pc, site.resume_pc)),
                 steps,
-                state: snapshot(&x, &fpr, &memory, flags, sp),
+                state: MachineState {
+                    x,
+                    fpr,
+                    memory,
+                    flags,
+                    sp,
+                },
             };
         }
         if Some(pc) == slow_target {
@@ -618,7 +623,13 @@ fn run_script_block_from(
         slow_branch,
         call: None,
         steps,
-        state: snapshot(&x, &fpr, &memory, flags, sp),
+        state: MachineState {
+            x,
+            fpr,
+            memory,
+            flags,
+            sp,
+        },
     }
 }
 
@@ -890,13 +901,8 @@ fn script_call_handoff_and_resume() {
     );
     assert_eq!(stub_word, ret_word(Gpr::LR));
     let home = site.dst_home.expect("call destination home");
-    let resumed = run_script_block_from(
-        &block,
-        entry,
-        &[(Gpr::X0, int(2))],
-        first.sp,
-        &[(home, int(3))],
-    );
+    let resumed = run_script_block_from(&block, entry, first.state, first.steps, &[(home, int(3))]);
+    assert!(resumed.steps > first.steps);
     assert!(resumed.call.is_none());
     assert_eq!(resumed.x0, int(3));
 
