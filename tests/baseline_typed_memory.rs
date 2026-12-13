@@ -1180,6 +1180,10 @@ fn range_programs<'a>(slices: &'a str, edges: &'a str) -> Vec<(&'static str, &'a
         ("stride_past_the_end", SRC_STRIDE_PAST_THE_END),
         ("strided_aliases", SRC_STRIDED_ALIASES),
         ("strided_narrow_types", SRC_STRIDED_NARROW_TYPES),
+        (
+            "strided_byte_and_wide_types",
+            SRC_STRIDED_BYTE_AND_WIDE_TYPES,
+        ),
         ("strided_integer_types", SRC_STRIDED_INTEGER_TYPES),
         ("strided_thrown_conversion", SRC_STRIDED_THROWN_CONVERSION),
         ("strided_transfer", SRC_STRIDED_TRANSFER),
@@ -1710,39 +1714,50 @@ fn views_of_other_types_over_the_bytes_of_a_strided_window_are_never_stale() {
     assert_eq!(stats.write_failures, 0);
 }
 
-// One function for each element type, so that no site meets more than one.
+// One function for each element type, so that no site meets more than one, and two to a program
+// to stay under 2,048 loop iterations with enough of each left once the tier has compiled it.
 const SRC_STRIDED_NARROW_TYPES: &str = "
     function k0(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i * 40] = i * 0.25; s += a[i * 40]; } return s; }
     function k1(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i * 40] = i * 0.5; s += a[i * 40]; } return s; }
-    function k2(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i * 40] = i * 3 - 200; s += a[i * 40]; } return s; }
     const out = [];
-    { const a = new Float32Array(28000); out.push(k0(a, 650), a[40], a[41], a[40 * 649]); }
-    { const a = new Float16Array(28000); out.push(k1(a, 650), a[40], a[41], a[40 * 649]); }
-    { const a = new Uint8ClampedArray(28000); out.push(k2(a, 650), a[40], a[41], a[40 * 649]); }
+    { const a = new Float32Array(40000); out.push(k0(a, 1000), a[40], a[41], a[40 * 999]); }
+    { const a = new Float16Array(40000); out.push(k1(a, 1000), a[40], a[41], a[40 * 999]); }
+    print(out.join(' '));
+";
+
+const SRC_STRIDED_BYTE_AND_WIDE_TYPES: &str = "
+    function k0(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i * 40] = i * 3 - 200; s += a[i * 40]; } return s; }
+    function k1(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i * 40] = -1 - i; s += a[i * 40]; } return s; }
+    const out = [];
+    { const a = new Uint8ClampedArray(40000); out.push(k0(a, 1000), a[40], a[41], a[40 * 999]); }
+    { const a = new Uint32Array(40000); out.push(k1(a, 1000), a[40], a[41], a[40 * 999]); }
     print(out.join(' '));
 ";
 
 const SRC_STRIDED_INTEGER_TYPES: &str = "
-    function k0(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i * 40] = 4000000000 + i; s += a[i * 40]; } return s; }
-    function k1(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i * 40] = i * 77 - 20000; s += a[i * 40]; } return s; }
-    function k2(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i * 40] = i * 5 - 300; s += a[i * 40]; } return s; }
+    function k0(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i * 40] = i * 77 - 20000; s += a[i * 40]; } return s; }
+    function k1(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i * 40] = i * 5 - 300; s += a[i * 40]; } return s; }
     const out = [];
-    { const a = new Uint32Array(28000); out.push(k0(a, 650), a[40], a[41], a[40 * 649]); }
-    { const a = new Int16Array(28000); out.push(k1(a, 650), a[40], a[41], a[40 * 649]); }
-    { const a = new Int8Array(28000); out.push(k2(a, 650), a[40], a[41], a[40 * 649]); }
+    { const a = new Int16Array(40000); out.push(k0(a, 1000), a[40], a[41], a[40 * 999]); }
+    { const a = new Int8Array(40000); out.push(k1(a, 1000), a[40], a[41], a[40 * 999]); }
     print(out.join(' '));
 ";
 
 #[test]
 fn every_element_type_reads_and_writes_through_runs_as_the_interpreter_does() {
-    for source in [SRC_STRIDED_NARROW_TYPES, SRC_STRIDED_INTEGER_TYPES] {
+    // Elements of one byte at this stride are a window the dense copy serves for less, which is
+    // the plan's choice and not a failure to find a stride: runs are asserted for the programs
+    // the model says should have them, and every program must print what the interpreter does.
+    for (source, runs) in [
+        (SRC_STRIDED_NARROW_TYPES, true),
+        (SRC_STRIDED_BYTE_AND_WIDE_TYPES, true),
+        (SRC_STRIDED_INTEGER_TYPES, true),
+    ] {
         let run = both(source);
-        assert!(
-            run.stats.typed_native.runs_windows > 0,
-            "{:?}",
-            run.stats.typed_native
-        );
-        assert_eq!(run.stats.typed_native.write_failures, 0);
+        let stats = &run.stats.typed_native;
+        assert_eq!(stats.runs_windows > 0, runs, "{stats:?}");
+        assert_eq!(stats.write_failures, 0);
+        assert!(native(&run.stats) > 500, "{:?}", run.stats);
     }
 }
 
@@ -1802,10 +1817,11 @@ fn a_transfer_in_the_middle_of_a_strided_sweep_is_seen_at_the_next_access() {
 
 fn strided_between_entries(poke: &str) -> String {
     // One load an iteration, so that entries span iterations and the stride shows; a call every
-    // eighth, which writes the buffer through the path under test and ends the entry.
+    // 97th, which writes the buffer through the path under test and ends the entry, between the
+    // entries that end where a window of runs ends.
     format!(
         "
-        const buf = new ArrayBuffer(1 << 18);
+        const buf = new ArrayBuffer(1 << 19);
         const f = new Float64Array(buf), u8 = new Uint8Array(buf), dv = new DataView(buf);
         const f32 = new Float32Array(buf, 0, 8), u16 = new Uint16Array(buf);
         const word = {{ valueOf() {{ u8[(this.n++ * 11) & 255] = 77; return 4.5; }}, n: 0 }};
@@ -1815,11 +1831,11 @@ fn strided_between_entries(poke: &str) -> String {
             let s = 0;
             for (let i = 0; i < n; i++) {{
                 s += f[i * 33];
-                if ((i & 7) === 7) f[i * 33 + 2] = poke(i) + s;
+                if (i % 97 === 96) f[i * 33 + 2] = poke(i) + s;
             }}
             return s;
         }}
-        print(run(f, 960), u8[0], u8[7], u8[40], f[3], f[5], f[16], f[31], f[33], f[35]);
+        print(run(f, 1900), u8[0], u8[7], u8[40], f[3], f[5], f[16], f[31], f[33], f[35]);
         "
     )
 }

@@ -1148,8 +1148,11 @@ impl TypedPlan {
         if tried == NO_HINT || tried >= window.length as u64 {
             return;
         }
-        // A stride is what two entries in a row saw between the last two accesses of each.
-        if before != NO_HINT && before < window.length as u64 {
+        // A stride is what two entries in a row saw between the last two accesses of each, when
+        // each ended by an access that ran off its window, as a sweep does. An entry that ended
+        // some other way, in the window, says nothing about how far a loop steps: two of them
+        // can end with the same gap by chance in a loop that never leaves a small region.
+        if before != NO_HINT && before < window.length as u64 && !window.holds(tried) {
             // The same index twice, as a read and then a write of one element, says nothing of
             // the stride. Neighbours, or accesses too far apart to have runs, say there is none.
             match tried.abs_diff(before) {
@@ -1617,7 +1620,8 @@ mod tests {
     #[test]
     fn a_stride_is_what_two_entries_in_a_row_saw_and_neighbours_or_a_far_jump_end_it() {
         let plan = plan();
-        let window = described(0, 128, 4_000_000, 8);
+        // A window far from where the entries end: each ended by a miss.
+        let window = described(100_000, 128, 4_000_000, 8);
         let stream = &plan.streams[0];
         // Entries end at (tried, before): the same index twice says nothing, one gap alone is
         // not a stride, two of the same are.
@@ -1637,6 +1641,14 @@ mod tests {
         assert_eq!((stream.gap_seen.get(), stream.pitch.get()), (60, 33));
         plan.place(0, 900, 840, &window);
         assert_eq!(stream.pitch.get(), 60);
+        // An entry that ended inside its window, whatever its last two accesses were, teaches
+        // nothing: it neither confirms a stride nor ends one.
+        let inside = described(0, 100_000, 4_000_000, 8);
+        plan.place(0, 1200, 1140, &inside);
+        plan.place(0, 1200, 1140, &inside);
+        assert_eq!((stream.gap_seen.get(), stream.pitch.get()), (60, 60));
+        plan.place(0, 1201, 1200, &inside);
+        assert_eq!((stream.gap_seen.get(), stream.pitch.get()), (60, 60));
         // Neighbours end it, and so does a jump too far to have runs.
         plan.place(0, 901, 900, &window);
         assert_eq!((stream.gap_seen.get(), stream.pitch.get()), (0, 0));
