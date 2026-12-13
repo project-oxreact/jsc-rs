@@ -126,6 +126,7 @@ pub(super) enum Host {
     ArrayLocaleString,
     RegExpMethod(RegExpMethod),
     IsProxy,
+    ProxyIntegrity(ObjectMethod),
     RegExpConstructor,
     RegExpValue,
     /// Steps used by the bytecode lowering of `RegExp.prototype.test`.
@@ -1488,6 +1489,7 @@ impl Builtin {
                     RegExpMethod::Exec => first.regex_exec(&input, self.offset),
                 };
             }
+            Host::ProxyIntegrity(method) => return runtime.proxy_integrity(method, args, site),
             Host::IsProxy => {
                 Word::from_bool(matches!(first,RuntimeValue::Object(o) if o.is_proxy()))
             }

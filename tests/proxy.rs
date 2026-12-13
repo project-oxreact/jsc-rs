@@ -727,3 +727,47 @@ fn array_targets() {
 fn native_array_targets() {
     differential(ARRAY_TARGETS);
 }
+
+const INTEGRITY: &[(&str, &str)] = &[
+    (
+        r#"
+        let t={x:1,get y(){return 2}},log='';
+        let h={preventExtensions(o){log+='p';return Reflect.preventExtensions(o)},
+            isExtensible(o){log+='e';return Reflect.isExtensible(o)},
+            ownKeys(o){log+='k';return Reflect.ownKeys(o)},
+            getOwnPropertyDescriptor(o,k){log+='g';return Reflect.getOwnPropertyDescriptor(o,k)},
+            defineProperty(o,k,d){log+='d';print(Object.keys(d).join());return Reflect.defineProperty(o,k,d)}
+        };
+        let p=new Proxy(t,h);
+        print(Object.isSealed(p),log);log='';
+        print(Object.freeze(p)===p,log);log='';
+        print(Object.isFrozen(p),log,Reflect.set(p,'x',3),p.x);
+"#,
+        "false e\nwritable,configurable\nconfigurable\ntrue pkgdgd\ntrue ekgg false 1",
+    ),
+    (
+        r#"
+        let s=Symbol(),t={x:1,[s]:2};
+        let p=new Proxy(t,{});
+        print(Object.seal(p)===p,Object.isSealed(p),Object.isFrozen(p));
+        let d=Object.getOwnPropertyDescriptors(p);
+        print(d.x.value,d[s].value,d.x.configurable,d[s].writable);
+        let q=new Proxy({x:1},{defineProperty(){return true}});
+        try{Object.freeze(q)}catch(e){print(e.name)}
+        let bad=new Proxy({x:1},{ownKeys(){throw 6}});
+        try{Object.seal(bad)}catch(e){print(e)}
+"#,
+        "true true false\n1 2 false true\nTypeError\n6",
+    ),
+];
+
+#[test]
+fn integrity() {
+    check(INTEGRITY);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_integrity() {
+    differential(INTEGRITY);
+}

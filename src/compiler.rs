@@ -91,6 +91,7 @@ mod object_enumerable;
 mod object_spread;
 mod private;
 mod properties;
+mod proxy;
 mod regex_literal;
 mod regex_test;
 mod shell;

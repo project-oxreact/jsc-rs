@@ -326,3 +326,50 @@ impl Trap {
         }))
     }
 }
+
+impl Runtime<'_> {
+    /// Inspect only own fields on the fresh descriptor. Inherited fields
+    /// must not leak into an internal integrity-level update.
+    pub(crate) fn proxy_integrity(
+        &self,
+        method: crate::interpreter::ObjectMethod,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        use crate::interpreter::ObjectMethod::{IsFrozen, IsSealed, Seal};
+        let [R::Object(proxy), key, current] = args else {
+            return Err(Error::Heap);
+        };
+        let space = &self.realm().space;
+        let writable = if method == Seal {
+            None
+        } else {
+            let object = current.object()?;
+            if space
+                .has_own_property(object.identity(), &"writable".into())
+                .map_err(|_| Error::Heap)?
+            {
+                Some(object.own_data(&"writable".into())?.truthy())
+            } else {
+                None
+            }
+        };
+        if matches!(method, IsFrozen | IsSealed) {
+            let configurable = current.object()?.own_data(&"configurable".into())?.truthy();
+            return Ok(Word::from_bool(
+                !configurable && (method == IsSealed || writable != Some(true)),
+            )
+            .into());
+        }
+        let lock = |writable| Descriptor::data(None, writable, None, Some(false));
+        let writable = writable.map(|_| false);
+        let desc = Snapshot(lock(writable));
+        let params = vec![key.clone(), desc.object(self.realm())?];
+        let target = proxy.prepare(Kind::Define(Define::Object, Box::new(desc)), params, true)?;
+        let update = Descriptor::data(None, writable, None, Some(false));
+        space
+            .define_own_property(target.identity(), &key.key()?, &update)
+            .map_err(|error| define_property::fail(self, error, site))?;
+        Ok(UNDEFINED)
+    }
+}

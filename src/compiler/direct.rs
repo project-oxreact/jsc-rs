@@ -407,8 +407,18 @@ impl Compiler<'_> {
             return self.object_from_entries(&inputs, call);
         }
         if let Callee::Host(Host::Object(method)) = callee {
-            if method == ObjectMethod::Keys && !inputs.is_empty() {
-                return self.keys_with_proxy(&inputs, call);
+            if !inputs.is_empty()
+                && matches!(
+                    method,
+                    ObjectMethod::Keys
+                        | ObjectMethod::Freeze
+                        | ObjectMethod::Seal
+                        | ObjectMethod::IsFrozen
+                        | ObjectMethod::IsSealed
+                        | ObjectMethod::GetOwnPropertyDescriptors
+                )
+            {
+                return self.object_with_proxy(method, &inputs, call);
             }
             if method == ObjectMethod::Assign {
                 return self.object_assign(&inputs, call);
