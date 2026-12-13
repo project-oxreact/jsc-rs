@@ -50,6 +50,8 @@ pub(crate) use object::{
 use std::rc::Rc;
 mod stack;
 #[cfg(test)]
+pub(crate) use stack::HostCall;
+#[cfg(test)]
 pub(crate) use stack::MAX_REQUEST_SOURCE;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use stack::{
@@ -61,7 +63,7 @@ pub(crate) use stack::{
     FunctionInfo, FunctionKind, Handler, MAX_DYNAMIC_SOURCE, ModuleSource, NEW_TARGET, ScriptHost,
     Session, execute_script_with_property_cache,
 };
-pub(crate) use stack::{Persistent, PersistentOutcome};
+pub(crate) use stack::{Persistent, PersistentOutcome, Step as PersistentStep};
 mod value;
 pub use value::{HOST_STRING_LIMIT, MAX_FLAT_STRING_LENGTH, RuntimeValue};
 mod property_cache;

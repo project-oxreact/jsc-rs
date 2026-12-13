@@ -248,7 +248,7 @@ pub(crate) use dynamic::MAX_SOURCE as MAX_DYNAMIC_SOURCE;
 pub(crate) use dynamic::{DynamicCode, DynamicGoal, DynamicSource, EvalCompiler};
 #[cfg(test)]
 pub(crate) use persistent::MAX_REQUEST_SOURCE;
-pub(crate) use persistent::{Outcome as PersistentOutcome, Persistent};
+pub(crate) use persistent::{Outcome as PersistentOutcome, Persistent, Step};
 
 // Keep the defining file with the executable, not with an active caller.
 // Eval inherits the file for resolution without acquiring a file stack label.
@@ -547,6 +547,10 @@ struct Activation<'a, B> {
     job_callback: bool,
     wasm: Option<WasmWork>,
     deferred_body: Option<usize>,
+    // The first frame of a persistent embedding request. Its return or an
+    // uncaught throw completes that request instead of resuming a caller,
+    // which for a nested request is a suspended host call.
+    request: bool,
     // A running generator roots its iterator. While suspended the link
     // points the other way, from the iterator to this activation.
     generator: Option<RuntimeValue>,
@@ -634,6 +638,7 @@ impl<'a, B> Activation<'a, B> {
             job_callback: false,
             wasm: None,
             deferred_body: None,
+            request: false,
             generator: None,
             suspension: None,
             async_promise: None,
@@ -820,6 +825,24 @@ struct Stack<'a, B> {
     retired_words: usize,
     tasks: microtasks::Tasks,
     completion: Option<Result<RuntimeValue, Error>>,
+    // A call to an embedder's function. The loop stops with it set and
+    // continues after `resume_host` delivers the answer.
+    yielded: Option<HostCall>,
+    // Requests that started while another was suspended in a host call.
+    nested: usize,
+}
+
+/// A call from script to a function the embedder implements. Nothing else
+/// runs until the embedder answers, and the answer returns through the
+/// frame that made the call.
+#[derive(Debug)]
+#[allow(dead_code)] // The embedding layer reads these; tests do now.
+pub(crate) struct HostCall {
+    pub(crate) id: u32,
+    pub(crate) function: RuntimeValue,
+    pub(crate) receiver: RuntimeValue,
+    pub(crate) args: Vec<RuntimeValue>,
+    pub(crate) construct: bool,
 }
 
 impl<'a, B: Copy> Stack<'a, B> {
@@ -1363,6 +1386,28 @@ impl<'a, B: Copy> Stack<'a, B> {
             self.push(child);
         }
         Ok(())
+    }
+
+    /// Deliver the embedder's answer to the call that stopped the loop. A
+    /// value returns through the calling frame; a throw unwinds from the
+    /// call instruction, where a handler may catch it.
+    fn resume_host(
+        &mut self,
+        answer: Result<RuntimeValue, RuntimeValue>,
+        realm: &Rc<Realm>,
+        available: &mut usize,
+    ) -> Result<(), Error> {
+        match answer {
+            Ok(value) => {
+                let caller = self.last_mut().ok_or(Error::Heap)?;
+                realm.enter_global(caller.global);
+                caller.receive(value, realm)
+            }
+            Err(value) => {
+                let offset = self.last_mut().ok_or(Error::Heap)?.call_site;
+                self.raise(available, offset, value)
+            }
+        }
     }
 
     fn enter_builtin(
@@ -2105,6 +2150,8 @@ impl<'a, B: ScriptHost> Machine<'a, B> {
             retired_words: 0,
             tasks: microtasks::Tasks::default(),
             completion: None,
+            yielded: None,
+            nested: 0,
         };
         if is_script {
             stack.tasks.modules = Some(Box::default());
@@ -2194,6 +2241,14 @@ fn drive_in_place<B: ScriptHost>(
         // Session, never exposed for resumption in the middle of a call.
         if stack.tasks.over_limit() {
             break false;
+        }
+        // A host call waits for its answer. A request that began inside one
+        // ends with its own completion, whatever the suspended frames hold.
+        if stack.yielded.is_some() {
+            break false;
+        }
+        if stack.nested > 0 && stack.completion.is_some() {
+            break true;
         }
         realm.agent.poll(0)?;
         // Promise jobs can create rejection reasons without unwinding.
@@ -2924,6 +2979,14 @@ fn drive_in_place<B: ScriptHost>(
                 } else {
                     Ok(active.registers[block.locals + FIRST_ARGUMENT - 1].clone())
                 };
+                if active.request {
+                    stack.pop(&mut available);
+                    stack.completion = Some(match result {
+                        Ok(value) => Ok(value),
+                        Err(value) => Err(Error::Thrown { offset: 0, value }),
+                    });
+                    continue;
+                }
                 if active.job_callback {
                     let promise = active.async_promise.take();
                     let then = block
@@ -3296,6 +3359,30 @@ fn drive_in_place<B: ScriptHost>(
                         &realm,
                         &mut available,
                     )?;
+                    continue;
+                }
+                // An embedder's function answers after the loop has stopped,
+                // through this frame like the return of a script callee.
+                if let Some(HostConstructor::Embedded { id, constructor }) = host_constructor {
+                    if construct && !constructor {
+                        let name = function
+                            .as_ref()
+                            .map(|value| format!("{value}"))
+                            .unwrap_or_default();
+                        let message = format!("{name} is not a constructor");
+                        let value = realm.exception("TypeError", RuntimeValue::text(&message))?;
+                        stack.raise(&mut available, offset, value)?;
+                        continue;
+                    }
+                    active.call_site = offset;
+                    active.dst = Destination::Register(dst);
+                    stack.yielded = Some(HostCall {
+                        id,
+                        function: function.ok_or(Error::Heap)?,
+                        receiver,
+                        args,
+                        construct,
+                    });
                     continue;
                 }
                 let request = match host_constructor {
@@ -3951,10 +4038,14 @@ fn unwind<B: Copy>(
             stack.tasks.finish_callback(promise, Err(value));
             return Ok(None);
         }
+        let request = frame.request;
         stack.pop(available);
         #[cfg(feature = "baseline-jit")]
         if let Some(block_id) = baseline_block {
             stack.abrupt_events.push((block_id, site, false));
+        }
+        if request {
+            return Ok(Some(value));
         }
         if let Some(caller) = stack.last_mut() {
             site = caller.call_site;

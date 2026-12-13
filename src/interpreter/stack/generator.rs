@@ -173,6 +173,8 @@ mod tests {
             retired_words: 0,
             tasks: microtasks::Tasks::default(),
             completion: None,
+            yielded: None,
+            nested: 0,
         };
         let mut available = 0;
         stack.pop(&mut available);

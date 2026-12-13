@@ -1109,6 +1109,8 @@ impl HostConstructor {
             {
                 Err(runtime.unsupported(site))
             }
+            // The call op yields these before it reaches `invoke`.
+            Self::Embedded { .. } => Err(Error::Heap),
             Self::BigInt
             | Self::CreateGlobalObject
             | Self::CreateRealm

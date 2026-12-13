@@ -45,6 +45,13 @@ pub(crate) enum HostConstructor {
     BigInt,
     /// A function of the `WebAssembly` namespace.
     Wasm(super::wasm::WasmFunction),
+    /// A function the embedder implements. A call stops the interpreter and
+    /// waits for the embedder's answer; see `HostCall`.
+    #[allow(dead_code)] // Constructed through `Realm::embedded_function`.
+    Embedded {
+        id: u32,
+        constructor: bool,
+    },
 }
 
 impl HostConstructor {
@@ -65,6 +72,10 @@ impl ObjectRef {
     // need a register call with the original arguments and receiver.
     pub(in crate::interpreter) fn needs_call_forwarding(&self) -> bool {
         self.is_bound()
+            || matches!(
+                self.host_constructor(),
+                Some(HostConstructor::Embedded { .. })
+            )
             || self.host_constructor() == Some(HostConstructor::Load)
             || self
                 .host_constructor()

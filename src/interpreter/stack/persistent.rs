@@ -18,11 +18,27 @@ pub(crate) enum Outcome {
     Thrown(RuntimeValue),
 }
 
+/// Calls that may wait for the embedder at once: one request inside each.
+const MAX_HOST_DEPTH: usize = 64;
+
+/// Where a request stands. The embedder answers a host call and resumes.
+#[derive(Debug)]
+pub(crate) enum Step {
+    Done(Outcome),
+    #[allow(dead_code)] // Delivered to the embedding layer.
+    Host(HostCall),
+}
+
 pub(crate) struct Persistent<B: ScriptHost + 'static> {
     realm: Rc<Realm>,
     root: Rc<Block<B>>,
     compiler: EvalCompiler<B>,
     machine: Option<Machine<'static, B>>,
+    // Host calls whose frames wait on the stack for an answer. Requests made
+    // while any wait run on top of those frames and end before they resume.
+    suspended: usize,
+    // An engine error that dropped every frame, for the answers still due.
+    aborted: Option<Error>,
 }
 
 impl<B: ScriptHost + Copy + 'static> Persistent<B> {
@@ -52,27 +68,131 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
             root,
             compiler,
             machine: Some(machine),
+            suspended: 0,
+            aborted: None,
         })
     }
 
-    /// Evaluate one script. The instruction budget applies to this request
-    /// alone and is replenished by the caller between requests. A refusal or
+    /// Start one script. The instruction budget applies to a top-level request
+    /// alone and is replenished by the caller between requests; a request that
+    /// starts while a host call waits shares the budget that is left. It ends
+    /// with `Done`, or stops at a call of an embedder function. A refusal or
     /// an exhausted budget leaves the realm usable; a broken invariant ends
     /// the session and every later request reports it.
-    pub(crate) fn evaluate(
+    pub(crate) fn begin(
         &mut self,
         source: &[u16],
         budget: usize,
         print: B,
         host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
-    ) -> Result<Outcome, Error> {
+    ) -> Result<Step, Error> {
         if source.len() > MAX_REQUEST_SOURCE {
             return Err(Error::Unsupported {
                 offset: 0,
                 opcode: "session source limit",
             });
         }
+        self.start(budget)?;
+        let entered = (|| {
+            let machine = self.machine.as_mut().ok_or(Error::Heap)?;
+            Self::enter(machine, &self.realm, &self.compiler, source)
+        })();
+        match entered {
+            Ok(None) => self.run(print, host),
+            Ok(Some(value)) => {
+                self.finish();
+                Ok(Step::Done(Outcome::Thrown(value)))
+            }
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    /// Start a call of `function` as its own request, as `begin` does.
+    pub(crate) fn call(
+        &mut self,
+        function: RuntimeValue,
+        receiver: RuntimeValue,
+        args: &[RuntimeValue],
+        budget: usize,
+        print: B,
+        host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
+    ) -> Result<Step, Error> {
+        self.start(budget)?;
+        let entered = (|| {
+            let machine = self.machine.as_mut().ok_or(Error::Heap)?;
+            Self::enter_call(machine, &self.realm, function, receiver, args)
+        })();
+        match entered {
+            Ok(()) => self.run(print, host),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    /// Answer the host call that `begin`, `call` or an earlier `resume`
+    /// returned, the innermost one not yet answered. A throw is the script's
+    /// exception at the call.
+    pub(crate) fn resume(
+        &mut self,
+        answer: Result<RuntimeValue, RuntimeValue>,
+        print: B,
+        host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
+    ) -> Result<Step, Error> {
+        if let Some(error) = &self.aborted {
+            let error = error.clone();
+            self.suspended = self.suspended.saturating_sub(1);
+            if self.suspended == 0 {
+                self.aborted = None;
+            }
+            return Err(error);
+        }
+        if self.suspended == 0 {
+            return Err(Error::Heap);
+        }
+        self.suspended -= 1;
         let machine = self.machine.as_mut().ok_or(Error::Heap)?;
+        let Machine {
+            stack, available, ..
+        } = machine;
+        match stack.resume_host(answer, &self.realm, available) {
+            Ok(()) => self.run(print, host),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    /// A function that stops the interpreter and asks the embedder, as a
+    /// value of this realm.
+    pub(crate) fn embedded_function(
+        &self,
+        id: u32,
+        name: &[u16],
+        length: f64,
+        constructor: bool,
+    ) -> Result<RuntimeValue, Error> {
+        self.realm.embedded_function(id, name, length, constructor)
+    }
+
+    /// Define a property of the global object.
+    pub(crate) fn define_global(&self, name: &[u16], value: &RuntimeValue) -> Result<(), Error> {
+        self.realm.define_global_property(name, value)
+    }
+
+    /// Whether a host call is waiting, so a request made now runs inside it.
+    pub(crate) fn is_suspended(&self) -> bool {
+        self.suspended > 0
+    }
+
+    fn start(&mut self, budget: usize) -> Result<(), Error> {
+        if let Some(error) = &self.aborted {
+            return Err(error.clone());
+        }
+        let machine = self.machine.as_mut().ok_or(Error::Heap)?;
+        if self.suspended > 0 {
+            if self.suspended >= MAX_HOST_DEPTH {
+                return Err(Error::StackOverflow);
+            }
+            machine.stack.nested += 1;
+            return Ok(());
+        }
         machine.stack.budget = budget;
         machine.stack.completion = None;
         if machine.stack.retired_words >= MAX_STACK_WORDS / 16 {
@@ -81,9 +201,16 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
             } = machine;
             stack.reclaim(&self.realm, available, None)?;
         }
-        if let Some(value) = Self::enter(machine, &self.realm, &self.compiler, source)? {
-            return Ok(Outcome::Thrown(value));
-        }
+        Ok(())
+    }
+
+    /// Run until the request completes or waits for the embedder.
+    fn run(
+        &mut self,
+        print: B,
+        host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
+    ) -> Result<Step, Error> {
+        let machine = self.machine.as_mut().ok_or(Error::Heap)?;
         let result = drive_in_place(
             machine,
             &self.root,
@@ -95,14 +222,30 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
             #[cfg(feature = "baseline-jit")]
             None,
         );
-        match result {
-            Ok(_) => match machine.stack.completion.take() {
-                Some(Ok(value)) => Ok(Outcome::Value(value)),
-                Some(Err(Error::Thrown { value, .. })) => Ok(Outcome::Thrown(value)),
-                Some(Err(error)) => Err(self.recover(error)),
-                None => Err(self.recover(Error::Heap)),
-            },
-            Err(error) => Err(self.recover(error)),
+        if let Err(error) = result {
+            return Err(self.fail(error));
+        }
+        let machine = self.machine.as_mut().ok_or(Error::Heap)?;
+        if let Some(call) = machine.stack.yielded.take() {
+            self.suspended += 1;
+            return Ok(Step::Host(call));
+        }
+        let completion = machine.stack.completion.take();
+        self.finish();
+        match completion {
+            Some(Ok(value)) => Ok(Step::Done(Outcome::Value(value))),
+            Some(Err(Error::Thrown { value, .. })) => Ok(Step::Done(Outcome::Thrown(value))),
+            Some(Err(error)) => Err(self.fail(error)),
+            None => Err(self.fail(Error::Heap)),
+        }
+    }
+
+    /// A request ended: a nested one stops counting.
+    fn finish(&mut self) {
+        if let Some(machine) = self.machine.as_mut()
+            && self.suspended > 0
+        {
+            machine.stack.nested = machine.stack.nested.saturating_sub(1);
         }
     }
 
@@ -137,7 +280,8 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
             version: stack.frame(0).version,
         };
         match stack.activate(code, &[], parent, None, realm, available)? {
-            Some(child) => {
+            Some(mut child) => {
+                child.request = true;
                 stack.push(child);
                 Ok(None)
             }
@@ -145,9 +289,44 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         }
     }
 
-    /// Drop the frames and queued work of a request that failed in the engine
-    /// and keep the realm. An invariant failure ends the session instead.
-    fn recover(&mut self, error: Error) -> Error {
+    /// Activate a call of `function` through the frame that forwards a call
+    /// to any callable, as job callbacks and accessors do.
+    fn enter_call(
+        machine: &mut Machine<'static, B>,
+        realm: &Rc<Realm>,
+        function: RuntimeValue,
+        receiver: RuntimeValue,
+        args: &[RuntimeValue],
+    ) -> Result<(), Error> {
+        let Machine {
+            stack, available, ..
+        } = machine;
+        let code = builtin_code(
+            &mut stack.builtins,
+            BuiltinFrame::ForwardBound { construct: false },
+        )?;
+        let mut forwarded = Vec::with_capacity(args.len() + 1);
+        forwarded.push(receiver);
+        forwarded.extend_from_slice(args);
+        let parent = Link {
+            frame: 0,
+            version: stack.frame(0).version,
+        };
+        match stack.activate(code, &forwarded, parent, None, realm, available)? {
+            Some(mut child) => {
+                child.request = true;
+                child.registers[child.block.locals + FIRST_ARGUMENT - 1] = function;
+                stack.push(child);
+                Ok(())
+            }
+            None => Err(Error::StackOverflow),
+        }
+    }
+
+    /// Drop every frame and queued job after an engine error and keep the
+    /// realm. Answers still due for host calls that waited fail with the same
+    /// error. An invariant failure ends the session instead.
+    fn fail(&mut self, error: Error) -> Error {
         if matches!(error, Error::Heap) {
             self.machine = None;
         } else if let Some(Machine {
@@ -159,6 +338,11 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
             }
             stack.tasks.abandon();
             stack.completion = None;
+            stack.yielded = None;
+            stack.nested = 0;
+        }
+        if self.suspended > 0 {
+            self.aborted = Some(error.clone());
         }
         error
     }

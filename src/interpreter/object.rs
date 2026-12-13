@@ -11,6 +11,7 @@ mod array_constructor;
 mod bound;
 mod callback;
 mod constructors;
+mod embedded;
 pub(super) use callback::ClosureTrace;
 mod collection_iterators;
 mod collections;

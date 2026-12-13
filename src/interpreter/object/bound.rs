@@ -195,6 +195,10 @@ impl ObjectRef {
                         | HostConstructor::Boolean
                         | HostConstructor::String
                         | HostConstructor::BigInt
+                        | HostConstructor::Embedded {
+                            constructor: true,
+                            ..
+                        }
                 )
             )
     }

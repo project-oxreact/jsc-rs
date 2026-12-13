@@ -736,8 +736,12 @@ pub(crate) struct Persistent {
     zone: date::Zone,
 }
 
-pub(crate) use interpreter::PersistentOutcome;
+#[cfg(test)]
+pub(crate) use interpreter::HostCall;
+pub(crate) use interpreter::{PersistentOutcome, PersistentStep};
 
+#[cfg(test)]
+mod host_call_tests;
 #[cfg(test)]
 mod persistent_tests;
 
@@ -757,31 +761,117 @@ impl Persistent {
         })
     }
 
-    /// Run one top-level script with its own instruction budget.
+    /// Start one script, with its own instruction budget when it is the
+    /// top-level request. It ends, or stops at a call of an embedder function.
+    pub(crate) fn begin(
+        &mut self,
+        source: &[u16],
+        budget: usize,
+    ) -> std::result::Result<PersistentStep, interpreter::Error> {
+        let zone = &mut self.zone;
+        self.inner
+            .begin(source, budget, shell_print(), host_call(zone))
+    }
+
+    #[allow(dead_code)] // Used by the tests until the embedding layer calls it.
+    /// Start a call of a function as a request, as `begin` does.
+    pub(crate) fn call(
+        &mut self,
+        function: RuntimeValue,
+        receiver: RuntimeValue,
+        args: &[RuntimeValue],
+        budget: usize,
+    ) -> std::result::Result<PersistentStep, interpreter::Error> {
+        let zone = &mut self.zone;
+        self.inner.call(
+            function,
+            receiver,
+            args,
+            budget,
+            shell_print(),
+            host_call(zone),
+        )
+    }
+
+    /// Answer the innermost host call that is still waiting.
+    pub(crate) fn resume(
+        &mut self,
+        answer: std::result::Result<RuntimeValue, RuntimeValue>,
+    ) -> std::result::Result<PersistentStep, interpreter::Error> {
+        let zone = &mut self.zone;
+        self.inner.resume(answer, shell_print(), host_call(zone))
+    }
+
+    #[allow(dead_code)] // Used by the tests until the embedding layer calls it.
+    pub(crate) fn embedded_function(
+        &self,
+        id: u32,
+        name: &[u16],
+        length: f64,
+        constructor: bool,
+    ) -> std::result::Result<RuntimeValue, interpreter::Error> {
+        self.inner.embedded_function(id, name, length, constructor)
+    }
+
+    #[allow(dead_code)] // Used by the tests until the embedding layer calls it.
+    pub(crate) fn define_global(
+        &self,
+        name: &[u16],
+        value: &RuntimeValue,
+    ) -> std::result::Result<(), interpreter::Error> {
+        self.inner.define_global(name, value)
+    }
+
+    #[allow(dead_code)] // Used by the tests until the embedding layer calls it.
+    /// Whether a host call waits, so that a new request runs inside it.
+    pub(crate) fn is_suspended(&self) -> bool {
+        self.inner.is_suspended()
+    }
+
+    /// Run one top-level script to its end. A call of an embedder function
+    /// is refused with a TypeError the script can catch.
     pub(crate) fn evaluate(
         &mut self,
         source: &[u16],
         budget: usize,
     ) -> std::result::Result<PersistentOutcome, interpreter::Error> {
-        let zone = &mut self.zone;
-        self.inner.evaluate(
+        let mut step = self.begin(source, budget)?;
+        loop {
+            match step {
+                PersistentStep::Done(outcome) => return Ok(outcome),
+                PersistentStep::Host(_) => {
+                    step = self.resume(Err(RuntimeValue::text("host function unavailable")))?;
+                }
+            }
+        }
+    }
+}
+
+fn shell_print() -> Builtin {
+    Builtin {
+        host: Host::Print,
+        offset: 0,
+        call: (0, 0),
+        construct: false,
+    }
+}
+
+fn host_call(
+    zone: &mut date::Zone,
+) -> impl FnMut(
+    Builtin,
+    &[RuntimeValue],
+    interpreter::Runtime<'_>,
+    &[u16],
+) -> std::result::Result<RuntimeValue, interpreter::Error>
++ '_ {
+    move |builtin, args, runtime, source| {
+        builtin.call(
+            args,
+            &mut |_: &[RuntimeValue]| Err(interpreter::Error::Heap),
+            runtime,
             source,
-            budget,
-            Builtin {
-                host: Host::Print,
-                offset: 0,
-                call: (0, 0),
-                construct: false,
-            },
-            |builtin, args, runtime, source| {
-                builtin.call(
-                    args,
-                    &mut |_: &[RuntimeValue]| Err(interpreter::Error::Heap),
-                    runtime,
-                    source,
-                    zone,
-                )
-            },
+            zone,
         )
     }
 }
