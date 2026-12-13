@@ -484,11 +484,7 @@ const UPSTREAM: &[(&str, Option<&str>)] = &[
         Some("opcode: \"op_call\""),
     ),
     ("json-stringify-surrogate-pairs.js", None),
-    // An undeclared variable assigned in a sloppy script.
-    (
-        "json-stringify-out-of-memory.js",
-        Some("Invalid or unsupported binding json1"),
-    ),
+    ("json-stringify-out-of-memory.js", None),
     ("json-fast-stringifier-on-cyclic-structure.js", None),
     // The outer catch handles the missing Intl binding at runtime. Native
     // JSC gets further and catches a syntax error. This checks only that
