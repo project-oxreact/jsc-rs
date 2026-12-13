@@ -556,13 +556,11 @@ fn double_unary_folds_and_conversions() {
     }
     // sqrt of a negative is NaN, IEEE.
     assert!(d(-1.0).sqrt().value().is_nan());
-    // double_to_float refuses overflow to infinity of a finite double.
-    assert!(d(f64::MAX).double_to_float().is_none());
-    assert_eq!(d(1.5).double_to_float().unwrap().value(), 1.5f32);
-    assert_eq!(
-        d(f64::INFINITY).double_to_float().unwrap().value(),
-        f32::INFINITY
-    );
+    // double_to_float narrows like the hardware conversion: finite overflow of
+    // f64::MAX narrows to +Inf (pinned doubleToFloatConstant does not refuse).
+    assert_eq!(d(f64::MAX).double_to_float().value(), f32::INFINITY);
+    assert_eq!(d(1.5).double_to_float().value(), 1.5f32);
+    assert_eq!(d(f64::INFINITY).double_to_float().value(), f32::INFINITY);
 }
 
 #[test]
@@ -2285,6 +2283,7 @@ fn specialized_builders_reject_wrong_opcodes_before_insertion() {
         p.add_conversion(Opcode::Neg, origin, x),
         p.add_bitwise(Opcode::Add, origin, x, x),
         p.add_rounding(Opcode::Neg, origin, y),
+        p.add_float_conversion(Opcode::Neg, origin, y),
         p.add_fminmax(Opcode::Add, origin, y, y),
     ] {
         assert!(
@@ -2293,4 +2292,114 @@ fn specialized_builders_reject_wrong_opcodes_before_insertion() {
         );
     }
     assert_eq!(p.len(), before);
+}
+
+// ---- FloatToDouble / DoubleToFloat through the SSA representation ----
+
+#[test]
+fn float_conversions_validate_exact_types_and_origin() {
+    let mut proc = Procedure::new();
+    let f = proc.add_const_float(Origin::bytecode(2000), 1.5);
+    let id = proc.add_float_to_double(Origin::bytecode(2001), f).unwrap();
+    let v = proc.value(id);
+    assert_eq!(v.opcode(), Opcode::FloatToDouble);
+    assert_eq!(v.num_children(), 1);
+    assert_eq!(v.ty(), Type::Double, "FloatToDouble yields Double");
+    assert_eq!(v.origin().bytecode_index(), Some(2001));
+    let d = proc.add_const_double(Origin::NONE, 1.5);
+    let id = proc.add_double_to_float(Origin::bytecode(2002), d).unwrap();
+    let v = proc.value(id);
+    assert_eq!(v.opcode(), Opcode::DoubleToFloat);
+    assert_eq!(v.ty(), Type::Float, "DoubleToFloat yields Float");
+    assert_eq!(v.origin().bytecode_index(), Some(2002));
+    // Wrong source types rejected (B3Validate pins exact pairs).
+    assert!(matches!(
+        proc.add_float_to_double(Origin::NONE, d),
+        Err(ValueError::BadType {
+            opcode: Opcode::FloatToDouble,
+            ..
+        })
+    ));
+    assert!(matches!(
+        proc.add_double_to_float(Origin::NONE, f),
+        Err(ValueError::BadType {
+            opcode: Opcode::DoubleToFloat,
+            ..
+        })
+    ));
+    let i = proc.add_const32(Origin::NONE, 1);
+    assert!(matches!(
+        proc.add_float_to_double(Origin::NONE, i),
+        Err(ValueError::BadType {
+            opcode: Opcode::FloatToDouble,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn float_conversions_fold_nan_subnormals_precision_signed_zero() {
+    let mut proc = Procedure::new();
+    // Float -> Double is exact (every f32 is representable as f64).
+    let cases_f2d: [(u32, u64); 7] = [
+        (0x0000_0000, 0x0000_0000_0000_0000), // +0 -> +0
+        (0x8000_0000, 0x8000_0000_0000_0000), // -0 -> -0
+        (0x0000_0001, 0x36a0_0000_0000_0000), // smallest f32 subnormal -> exact f64 (2^-149)
+        (0x7f7f_ffff, 0x47ef_ffff_e000_0000), // f32::MAX -> exact f64
+        (0x7f80_0000, 0x7ff0_0000_0000_0000), // +Inf -> +Inf
+        (0x7fc0_0001, 0x7ff8_0000_0002_0000), // NaN payload widened (quiet<<1 | payload<<1)
+        (0x3f80_0000, 0x3ff0_0000_0000_0000), // 1.0 -> 1.0
+    ];
+    for (fb, want_db) in cases_f2d {
+        let c = proc.add_const_float(Origin::NONE, f32::from_bits(fb));
+        let id = proc.add_float_to_double(Origin::NONE, c).unwrap();
+        match proc.fold_binary(id).expect("f2d folds") {
+            Folded::F64(x) => {
+                if fb & 0x7f80_0000 == 0x7f80_0000 && fb & 0x007f_ffff != 0 {
+                    assert!(x.is_nan(), "f2d NaN stays NaN");
+                } else {
+                    assert_eq!(x.to_bits(), want_db, "F2D({fb:08x})");
+                }
+            }
+            other => panic!("expected F64, got {other:?}"),
+        }
+    }
+    // Double -> Float narrows: precision loss, overflow to Inf, subnormal
+    // underflow, signed zero preserved, NaN stays NaN.
+    let cases_d2f: [(u64, Option<u32>); 8] = [
+        (0x0000_0000_0000_0000, Some(0x0000_0000)), // +0 -> +0
+        (0x8000_0000_0000_0000, Some(0x8000_0000)), // -0 -> -0
+        (0x3ff0_0000_0000_0000, Some(0x3f80_0000)), // 1.0 -> 1.0f
+        (0x3ff0_0000_0000_0001, Some(0x3f80_0000)), // 1.0+half-ulp rounds down to 1.0f (even)
+        (0x3ff0_0000_0000_0001 + (1u64 << 51), Some(0x3fc0_0000)), // 1.5+half-ulp-ish -> 1.5f rounds up to 0x3FC00000
+        (0x41e0_0000_0000_0000, Some(0x4f00_0000)),                // 2^31 -> f32 2^31 exactly
+        (0x7fef_ffff_ffff_ffff, Some(0x7f80_0000)),                // f64::MAX -> +Inf (overflow)
+        (0x0000_0000_0000_0001, Some(0x0000_0000)), // smallest f64 subnormal -> +0 (underflow)
+    ];
+    for (db, want) in cases_d2f {
+        let c = proc.add_const_double(Origin::NONE, f64::from_bits(db));
+        let id = proc.add_double_to_float(Origin::NONE, c).unwrap();
+        match proc.fold_binary(id).expect("d2f folds") {
+            Folded::F32(x) => match want {
+                Some(w) => assert_eq!(x.to_bits(), w, "D2F({db:016x})"),
+                None => assert!(x.is_nan()),
+            },
+            other => panic!("expected F32, got {other:?}"),
+        }
+    }
+    // NaN double -> NaN float.
+    let c = proc.add_const_double(Origin::NONE, f64::from_bits(0xfff8_0000_0000_0001));
+    let id = proc.add_double_to_float(Origin::NONE, c).unwrap();
+    match proc.fold_binary(id).unwrap() {
+        Folded::F32(x) => {
+            assert!(x.is_nan());
+            assert!(x.is_sign_negative());
+        }
+        other => panic!("{other:?}"),
+    }
+    // Non-constant child: no fold.
+    let cd = proc.add_const_double(Origin::NONE, 2.5);
+    let idd = proc.add_identity(Origin::NONE, cd);
+    let id = proc.add_double_to_float(Origin::NONE, idd).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
 }

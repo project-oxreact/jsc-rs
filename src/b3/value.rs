@@ -118,6 +118,8 @@ pub enum Opcode {
     FTrunc,
     FMin,
     FMax,
+    FloatToDouble,
+    DoubleToFloat,
     Return,
 }
 
@@ -460,14 +462,17 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         Opcode::Trunc | Opcode::ZExt32 | Opcode::SExt32 => num_args == 1,
         // Bitwise ops are binary like arithmetic (pinned `return Two`).
         Opcode::BitAnd | Opcode::BitOr | Opcode::BitXor => num_args == 2,
-        // Clz, Neg, Abs, Sqrt, Ceil, Floor, FTrunc are unary (pinned `return One`).
+        // Clz, Neg, Abs, Sqrt, Ceil, Floor, FTrunc, FloatToDouble,
+        // DoubleToFloat are unary (pinned `return One`).
         Opcode::Clz
         | Opcode::Neg
         | Opcode::Abs
         | Opcode::Sqrt
         | Opcode::Ceil
         | Opcode::Floor
-        | Opcode::FTrunc => num_args == 1,
+        | Opcode::FTrunc
+        | Opcode::FloatToDouble
+        | Opcode::DoubleToFloat => num_args == 1,
         Opcode::Return => num_args <= 1,
     };
     if ok {
@@ -717,6 +722,26 @@ pub(crate) fn type_for(
                 });
             }
             first
+        }
+        // FloatToDouble: Float -> Double (B3Validate pins the exact pair).
+        Opcode::FloatToDouble => {
+            if children[0].ty != Type::Float {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "FloatToDouble requires a Float child",
+                });
+            }
+            Type::Double
+        }
+        // DoubleToFloat: Double -> Float.
+        Opcode::DoubleToFloat => {
+            if children[0].ty != Type::Double {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "DoubleToFloat requires a Double child",
+                });
+            }
+            Type::Float
         }
         Opcode::Return => Type::Void,
     };

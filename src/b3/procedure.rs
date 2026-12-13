@@ -476,6 +476,39 @@ impl Procedure {
         self.add_fminmax(Opcode::FMax, origin, left, right)
     }
 
+    /// FloatToDouble (Float -> Double) and DoubleToFloat (Double -> Float):
+    /// one child of the exact pinned source type, origin preserved.
+    pub fn add_float_conversion(
+        &mut self,
+        opcode: Opcode,
+        origin: Origin,
+        child: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        if !matches!(opcode, Opcode::FloatToDouble | Opcode::DoubleToFloat) {
+            return Err(ValueError::BadType {
+                opcode,
+                detail: "expected a floating point conversion opcode",
+            });
+        }
+        self.add(Kind::new(opcode), origin, vec![child], Payload::None)
+    }
+
+    pub fn add_float_to_double(
+        &mut self,
+        origin: Origin,
+        child: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_float_conversion(Opcode::FloatToDouble, origin, child)
+    }
+
+    pub fn add_double_to_float(
+        &mut self,
+        origin: Origin,
+        child: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_float_conversion(Opcode::DoubleToFloat, origin, child)
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -892,6 +925,22 @@ impl Procedure {
                             Opcode::FMax => x.f_max(Some(y)).map(|c| Folded::F64(c.value())),
                             _ => None,
                         }
+                    }
+                    _ => None,
+                }
+            }
+            // FloatToDouble/DoubleToFloat fold a constant child through the
+            // landed floatToDoubleConstant / doubleToFloatConstant folds.
+            // DoubleToFloat narrows (finite overflow -> Inf, subnormal
+            // underflow, NaN payload narrowed); FloatToDouble is exact.
+            Opcode::FloatToDouble | Opcode::DoubleToFloat => {
+                let child = self.value(value.child(0));
+                match (value.opcode(), child.payload()) {
+                    (Opcode::FloatToDouble, Payload::ConstFloat(a)) => {
+                        Some(Folded::F64(ConstFloat::new(a).float_to_double().value()))
+                    }
+                    (Opcode::DoubleToFloat, Payload::ConstDouble(a)) => {
+                        Some(Folded::F32(ConstDouble::new(a).double_to_float().value()))
                     }
                     _ => None,
                 }

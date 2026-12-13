@@ -110,15 +110,11 @@ impl ConstDouble {
         self.value.to_bits() as i64
     }
 
-    /// Double-to-float fold (`static_cast<float>(m_value)`). Refused for
-    /// values that are not exactly representable as a float, matching the
-    /// refusal policy of this port; finite values that round are folded.
-    pub fn double_to_float(self) -> Option<super::ConstFloat> {
-        let narrowed = self.value as f32;
-        if narrowed.is_infinite() && self.value.is_finite() {
-            return None;
-        }
-        Some(super::ConstFloat::new(narrowed))
+    /// Double-to-float fold (`static_cast<float>(m_value)`, pinned
+    /// `doubleToFloatConstant`): finite overflow narrows to infinity, like the
+    /// hardware narrowing conversion.
+    pub fn double_to_float(self) -> super::ConstFloat {
+        super::ConstFloat::new(self.value as f32)
     }
 
     /// `Abs` fold (`std::abs`).
