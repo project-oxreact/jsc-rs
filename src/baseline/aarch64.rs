@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
 // Original Rust code is BSD-3-Clause (see LICENSE).
 // Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
-//   Source/JavaScriptCore/assembler/{ARM64Assembler.h,ARM64Registers.h}
+//   Source/JavaScriptCore/assembler/{ARM64Assembler.h,ARM64Registers.h,
+//     AssemblerCommon.h}
+//   Source/JavaScriptCore/assembler/MacroAssemblerARM64.h (tryExtractShiftedImm)
 // See src/baseline/WEBKIT-LICENSES for complete original notices and terms.
 
 //! Safe, checked macOS ARM64 (AArch64) instruction encoders for the Baseline JIT.
@@ -26,6 +28,22 @@
 //!   [`AArch64Encoder::link_branch`] mirror
 //!   `ARM64Assembler::unconditionalBranchImmediate` and `branchDisplacement`: a
 //!   signed 26-bit, word-scaled, PC-relative displacement `(target - site) / 4`.
+//! - Logical operations ([`logical_shifted_reg_word`], [`logical_imm_word`]) mirror
+//!   `logicalShiftedRegister` and `logicalImmediate`; [`LogicalImmediate`] ports
+//!   `ARM64LogicalImmediate` from `assembler/AssemblerCommon.h`.
+//! - Shifts ([`shift_imm_word`], [`shift_reg_word`]) mirror `lsl`/`lsr`/`asr` over
+//!   `bitfield` and `dataProcessing2Source`.
+//! - Comparison ([`compare_imm_word`], [`compare_reg_word`]) mirror `cmp`/`cmn` as
+//!   `subs`/`adds` to the zero register; `tst` uses `ands` to the zero register.
+//! - Conditional branches ([`cond_branch_word`]) mirror `conditionalBranchImmediate`
+//!   with a signed 19-bit, word-scaled displacement.
+//! - Register moves ([`mov_reg_word`]) mirror `ARM64Assembler::mov`, including the
+//!   `sp`/`zr` aliases; move-wide immediates ([`move_wide_word`]) mirror
+//!   `moveWideImediate`; [`AArch64Encoder::materialize_u32`] and
+//!   [`AArch64Encoder::materialize_u64`] build constants from `movz`/`movk`.
+//! - Load/store ([`load_store_unsigned_word`], [`load_store_unscaled_word`]) mirror
+//!   `loadStoreRegisterUnsignedImmediate` and `loadStoreRegisterUnscaledImmediate`
+//!   for GPRs.
 //!
 //! All instruction words are little-endian in the byte buffer, matching AArch64
 //! little-endian (`arm64e`/`arm64-apple-darwin`) code.
@@ -133,9 +151,10 @@ impl Shift {
 /// An AArch64 general-purpose register number (`ARM64Registers.h`).
 ///
 /// The inner value is private so only the named constants (or [`Gpr::new`]) can
-/// construct one. `ZR` and `SP` share encoding 31 by design: register 31 means
-/// the zero register in the shifted-register form and the stack pointer in the
-/// immediate form, exactly as in `ARM64Assembler.h` (`xOrZr` / `xOrSp`).
+/// construct one. `SP` and `ZR` are kept distinct (`31` vs WebKit's `0x3f`,
+/// mirroring `ARM64Registers.h`) so that SP-sensitive forms such as `mov` select
+/// the right alias, while [`Gpr::code`] masks both to the shared encoding `31`
+/// exactly as `xOrZr`/`xOrSp` do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Gpr(u8);
 
@@ -173,12 +192,13 @@ impl Gpr {
     pub const FP: Self = Self(29);
     /// Link register (`x30`, `lr`).
     pub const LR: Self = Self(30);
-    /// Zero register (register form of encoding 31).
-    pub const ZR: Self = Self(31);
-    /// Stack pointer (immediate form of encoding 31).
+    /// Stack pointer (`sp`, encoding `31`).
     pub const SP: Self = Self(31);
+    /// Zero register (`zr`, WebKit's distinct `0x3f` alias of encoding `31`).
+    pub const ZR: Self = Self(0x3f);
 
-    /// Construct a register from its 5-bit number, rejecting values above 31.
+    /// Construct a numbered register `x0..x30` or `sp` from its 5-bit number,
+    /// rejecting values above 31 (use [`Gpr::ZR`] for the zero register).
     #[must_use]
     pub const fn new(code: u8) -> Option<Self> {
         if code < 32 { Some(Self(code)) } else { None }
@@ -187,16 +207,29 @@ impl Gpr {
     /// The 5-bit register number used in an instruction word.
     #[must_use]
     pub const fn code(self) -> u8 {
-        self.0
+        self.0 & 31
+    }
+
+    /// Whether this is the stack pointer (`sp`).
+    #[must_use]
+    pub const fn is_sp(self) -> bool {
+        self.0 == 31
+    }
+
+    /// Whether this is the zero register (`zr`).
+    #[must_use]
+    pub const fn is_zr(self) -> bool {
+        self.0 == 0x3f
     }
 }
 
 impl fmt::Display for Gpr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self.0 {
+            0x3f => "zr",
+            31 => "sp",
             29 => "fp",
             30 => "lr",
-            31 => "zr/sp",
             n => {
                 return write!(f, "x{n}");
             }
@@ -262,6 +295,18 @@ pub enum EncodeError {
     MisalignedTarget(usize),
     /// No recorded branch fixup exists at the requested site.
     UnknownBranchSite(usize),
+    /// A conditional-branch displacement does not fit the signed 19-bit field.
+    CondBranchDisplacementOutOfRange(i32),
+    /// The immediate cannot be represented by an AArch64 logical-immediate bitmask.
+    LogicalImmediateNotEncodable(u64),
+    /// The requested `movz`/`movn`/`movk` halfword index is outside the width.
+    MoveWideHwOutOfRange { hw: u32, max: u32 },
+    /// A load/store offset is negative, exceeds the field, or is out of range.
+    MemOffsetOutOfRange(i64),
+    /// A load/store offset is not a multiple of the access width.
+    MemOffsetMisaligned { offset: i64, size: u8 },
+    /// The instruction form is deliberately not encoded by this bounded backend.
+    Unsupported(&'static str),
 }
 
 impl fmt::Display for EncodeError {
@@ -298,6 +343,26 @@ impl fmt::Display for EncodeError {
             Self::UnknownBranchSite(offset) => {
                 write!(f, "no AArch64 branch fixup at site {offset:#x}")
             }
+            Self::CondBranchDisplacementOutOfRange(words) => write!(
+                f,
+                "AArch64 conditional branch displacement {words} exceeds signed 19-bit range"
+            ),
+            Self::LogicalImmediateNotEncodable(value) => {
+                write!(f, "AArch64 logical immediate {value:#x} is not encodable")
+            }
+            Self::MoveWideHwOutOfRange { hw, max } => {
+                write!(f, "AArch64 move-wide halfword index {hw} exceeds {max}")
+            }
+            Self::MemOffsetOutOfRange(offset) => {
+                write!(f, "AArch64 load/store offset {offset} is out of range")
+            }
+            Self::MemOffsetMisaligned { offset, size } => write!(
+                f,
+                "AArch64 load/store offset {offset} is not a multiple of {size} bytes"
+            ),
+            Self::Unsupported(reason) => {
+                write!(f, "unsupported AArch64 encoding: {reason}")
+            }
         }
     }
 }
@@ -317,6 +382,19 @@ pub fn add_sub_imm_word(
     imm12: u32,
     shift: u32,
 ) -> Result<u32, EncodeError> {
+    encode_add_sub_imm(size, op, false, rd, rn, imm12, shift)
+}
+
+/// `addSubtractImmediate` with an explicit `S` (set-flags) bit.
+fn encode_add_sub_imm(
+    size: DataSize,
+    op: AddOp,
+    set_flags: bool,
+    rd: Gpr,
+    rn: Gpr,
+    imm12: u32,
+    shift: u32,
+) -> Result<u32, EncodeError> {
     if imm12 > IMM12_MAX {
         return Err(EncodeError::Immediate12OutOfRange(imm12));
     }
@@ -328,6 +406,7 @@ pub fn add_sub_imm_word(
     Ok(ADD_SUB_IMM_BASE
         | (size.sf() << 31)
         | (op.bit() << 30)
+        | (u32::from(set_flags) << 29)
         | (shifted << 22)
         | (imm12 << 10)
         | (u32::from(rn.code()) << 5)
@@ -348,6 +427,20 @@ pub fn add_sub_reg_word(
     shift: Shift,
     amount: u8,
 ) -> Result<u32, EncodeError> {
+    encode_add_sub_reg(size, op, false, rd, rn, rm, shift, amount)
+}
+
+/// `addSubtractShiftedRegister` with an explicit `S` (set-flags) bit.
+fn encode_add_sub_reg(
+    size: DataSize,
+    op: AddOp,
+    set_flags: bool,
+    rd: Gpr,
+    rn: Gpr,
+    rm: Gpr,
+    shift: Shift,
+    amount: u8,
+) -> Result<u32, EncodeError> {
     let max = size.max_shift();
     if amount > max {
         return Err(EncodeError::ShiftAmountOutOfRange { amount, max });
@@ -355,6 +448,7 @@ pub fn add_sub_reg_word(
     Ok(ADD_SUB_REG_BASE
         | (size.sf() << 31)
         | (op.bit() << 30)
+        | (u32::from(set_flags) << 29)
         | (shift.bits() << 22)
         | (u32::from(rm.code()) << 16)
         | (u32::from(amount) << 10)
@@ -575,5 +669,904 @@ impl AArch64Encoder {
         let disp = patch_branch(&mut self.bytes, site_offset, kind, target_offset)?;
         self.fixups[index].target_offset = Some(target_offset);
         Ok(disp)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Extended integer instruction set (Stage 8).
+// ---------------------------------------------------------------------------
+
+/// Logical operation (`LogicalOp` in `ARM64Assembler.h`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum LogicalOp {
+    /// Bitwise AND (`opc = 0b00`).
+    And = 0,
+    /// Bitwise OR (`opc = 0b01`).
+    Orr = 1,
+    /// Bitwise exclusive OR (`opc = 0b10`).
+    Eor = 2,
+    /// Bitwise AND setting flags (`opc = 0b11`).
+    Ands = 3,
+}
+
+impl LogicalOp {
+    /// The two `opc` encoding bits.
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        self as u32
+    }
+}
+
+/// ARM64 condition code (`Condition` in `ARM64Assembler.h`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Condition {
+    Eq = 0,
+    Ne = 1,
+    /// Carry set / unsigned higher or same (`HS`, alias `CS`).
+    Hs = 2,
+    /// Carry clear / unsigned lower (`LO`, alias `CC`).
+    Lo = 3,
+    /// Minus / negative (`MI`).
+    Mi = 4,
+    /// Plus / positive or zero (`PL`).
+    Pl = 5,
+    /// Overflow set (`VS`).
+    Vs = 6,
+    /// Overflow clear (`VC`).
+    Vc = 7,
+    /// Unsigned higher (`HI`).
+    Hi = 8,
+    /// Unsigned lower or same (`LS`).
+    Ls = 9,
+    /// Signed greater than or equal (`GE`).
+    Ge = 10,
+    /// Signed less than (`LT`).
+    Lt = 11,
+    /// Signed greater than (`GT`).
+    Gt = 12,
+    /// Signed less than or equal (`LE`).
+    Le = 13,
+    /// Always (unconditional, `AL`).
+    Al = 14,
+}
+
+impl Condition {
+    /// The four `cond` encoding bits.
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        self as u32
+    }
+
+    /// Invert a condition by flipping the low bit (`ARM64Assembler::invert`).
+    /// Returns `None` for [`Condition::Al`], which has no inverse.
+    #[must_use]
+    pub const fn invert(self) -> Option<Self> {
+        match self {
+            Self::Al => None,
+            other => Self::from_bits(other as u8 ^ 1),
+        }
+    }
+
+    /// Decode a 4-bit condition code.
+    #[must_use]
+    pub const fn from_bits(bits: u8) -> Option<Self> {
+        Some(match bits & 0xf {
+            0 => Self::Eq,
+            1 => Self::Ne,
+            2 => Self::Hs,
+            3 => Self::Lo,
+            4 => Self::Mi,
+            5 => Self::Pl,
+            6 => Self::Vs,
+            7 => Self::Vc,
+            8 => Self::Hi,
+            9 => Self::Ls,
+            10 => Self::Ge,
+            11 => Self::Lt,
+            12 => Self::Gt,
+            13 => Self::Le,
+            14 => Self::Al,
+            _ => return None,
+        })
+    }
+}
+
+/// Move-wide operation (`MoveWideOp` in `ARM64Assembler.h`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum MoveWideOp {
+    /// `MOVN` (`opc = 0b00`).
+    Movn = 0,
+    /// `MOVZ` (`opc = 0b10`).
+    Movz = 2,
+    /// `MOVK` (`opc = 0b11`).
+    Movk = 3,
+}
+
+impl MoveWideOp {
+    /// The two `opc` encoding bits.
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        self as u32
+    }
+}
+
+/// Access width for a GPR load/store (`MemOpSize` with `V = 0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum MemSize {
+    /// 8-bit byte access (`size = 0`).
+    B = 0,
+    /// 16-bit halfword access (`size = 1`).
+    H = 1,
+    /// 32-bit word access (`size = 2`).
+    W = 2,
+    /// 64-bit doubleword access (`size = 3`).
+    X = 3,
+}
+
+impl MemSize {
+    /// Access width in bytes.
+    #[must_use]
+    pub const fn bytes(self) -> u8 {
+        1 << (self as u8)
+    }
+
+    /// Base-2 logarithm of the access width, used to scale unsigned offsets.
+    #[must_use]
+    pub const fn shift(self) -> u8 {
+        self as u8
+    }
+
+    /// The two `size` encoding bits.
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        self as u32
+    }
+}
+
+/// Load or store direction for the plain GPR forms (`MemOp` with `opc < 2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum MemOp {
+    /// Store (`opc = 0b00`).
+    Store = 0,
+    /// Load, zero-extending into the destination register (`opc = 0b01`).
+    Load = 1,
+}
+
+impl MemOp {
+    /// The two `opc` encoding bits.
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        self as u32
+    }
+}
+
+/// Inclusive bounds of a conditional-branch displacement, in instructions.
+pub const COND_BRANCH_DISP_MIN: i32 = -(1 << 18);
+pub const COND_BRANCH_DISP_MAX: i32 = (1 << 18) - 1;
+
+/// Range of the 9-bit signed unscaled load/store offset.
+pub const IMM9_MIN: i32 = -256;
+pub const IMM9_MAX: i32 = 255;
+
+const LOGICAL_SHIFTED_REG_BASE: u32 = 0x0a00_0000;
+const LOGICAL_IMM_BASE: u32 = 0x1200_0000;
+const BITFIELD_BASE: u32 = 0x1300_0000;
+const DATA_PROC_2SOURCE_BASE: u32 = 0x1ac0_0000;
+const COND_BRANCH_BASE: u32 = 0x5400_0000;
+const MOVE_WIDE_BASE: u32 = 0x1280_0000;
+const LOAD_STORE_UNSIGNED_BASE: u32 = 0x3900_0000;
+const LOAD_STORE_UNSCALED_BASE: u32 = 0x3800_0000;
+
+/// `NOP` (`hint #0`), also the `mov zr, sp` no-op form of `mov`.
+pub const NOP: u32 = 0xd503_201f;
+
+/// A validated AArch64 logical-immediate bitmask (`ARM64LogicalImmediate` in
+/// `assembler/AssemblerCommon.h`), encoded as `N:immr:imms`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LogicalImmediate {
+    encoded: u16,
+}
+
+impl LogicalImmediate {
+    /// Encode a 32-bit bitmask immediate, rejecting `0` and `0xffff_ffff`.
+    #[must_use]
+    pub fn create32(value: u32) -> Option<Self> {
+        if value == 0 || value == u32::MAX {
+            return None;
+        }
+        let wide = u64::from(value);
+        if let Some((hsb, lsb, inverted)) = find_bit_range(wide, 32) {
+            return Some(Self::from_encoded(encode_logical_immediate(
+                hsb, lsb, inverted, 32,
+            )));
+        }
+        if (value & 0xffff) != (value >> 16) {
+            return None;
+        }
+        let value = value & 0xffff;
+        if let Some((hsb, lsb, inverted)) = find_bit_range(u64::from(value), 16) {
+            return Some(Self::from_encoded(encode_logical_immediate(
+                hsb, lsb, inverted, 16,
+            )));
+        }
+        if (value & 0xff) != (value >> 8) {
+            return None;
+        }
+        let value = value & 0xff;
+        if let Some((hsb, lsb, inverted)) = find_bit_range(u64::from(value), 8) {
+            return Some(Self::from_encoded(encode_logical_immediate(
+                hsb, lsb, inverted, 8,
+            )));
+        }
+        if (value & 0xf) != (value >> 4) {
+            return None;
+        }
+        let value = value & 0xf;
+        if let Some((hsb, lsb, inverted)) = find_bit_range(u64::from(value), 4) {
+            return Some(Self::from_encoded(encode_logical_immediate(
+                hsb, lsb, inverted, 4,
+            )));
+        }
+        if (value & 0x3) != (value >> 2) {
+            return None;
+        }
+        let value = value & 0x3;
+        if let Some((hsb, lsb, inverted)) = find_bit_range(u64::from(value), 2) {
+            return Some(Self::from_encoded(encode_logical_immediate(
+                hsb, lsb, inverted, 2,
+            )));
+        }
+        None
+    }
+
+    /// Encode a 64-bit bitmask immediate, rejecting `0` and `u64::MAX`.
+    #[must_use]
+    pub fn create64(value: u64) -> Option<Self> {
+        if value == 0 || value == u64::MAX {
+            return None;
+        }
+        if let Some((hsb, lsb, inverted)) = find_bit_range(value, 64) {
+            return Some(Self::from_encoded(encode_logical_immediate(
+                hsb, lsb, inverted, 64,
+            )));
+        }
+        if (value as u32) == ((value >> 32) as u32) {
+            return Self::create32(value as u32);
+        }
+        None
+    }
+
+    const fn from_encoded(raw: u32) -> Self {
+        Self {
+            encoded: raw as u16,
+        }
+    }
+
+    /// The packed `N:immr:imms` field (`N` in bit 12).
+    #[must_use]
+    pub const fn encoded(self) -> u32 {
+        self.encoded as u32
+    }
+
+    /// Whether this is a 64-bit pattern (`N = 1`).
+    #[must_use]
+    pub const fn is_64bit(self) -> bool {
+        self.encoded & 0x1000 != 0
+    }
+}
+
+/// Bits `hsb..0` set, matching `ARM64LogicalImmediate::mask`.
+fn mask_below(hsb: u32) -> u64 {
+    if hsb >= 63 {
+        u64::MAX
+    } else {
+        u64::MAX >> (63 - hsb)
+    }
+}
+
+/// Index of the highest set bit of a non-zero value (`highestSetBit`).
+fn highest_set_bit(value: u64) -> u32 {
+    63 - value.leading_zeros()
+}
+
+/// Locate a contiguous bit range per `ARM64LogicalImmediate::findBitRange`.
+fn find_bit_range(value: u64, width: u32) -> Option<(u32, u32, bool)> {
+    let full = mask_below(width - 1);
+    if value == 0 || value == full || (value & !full) != 0 {
+        return None;
+    }
+    let mut value = value;
+    let inverted = (value & (1u64 << (width - 1))) != 0;
+    if inverted {
+        value ^= full;
+    }
+    let hsb = highest_set_bit(value);
+    value ^= mask_below(hsb);
+    if value == 0 {
+        return Some((hsb, 0, inverted));
+    }
+    let mut lsb = highest_set_bit(value);
+    value ^= mask_below(lsb);
+    if value == 0 {
+        lsb += 1;
+        return Some((hsb, lsb, inverted));
+    }
+    None
+}
+
+/// Pack `N:immr:imms` per `ARM64LogicalImmediate::encodeLogicalImmediate`.
+fn encode_logical_immediate(hsb: u32, lsb: u32, inverted: bool, width: u32) -> u32 {
+    let (imm_n, base_imms) = if width == 64 {
+        (1, 0)
+    } else {
+        (0, 63 & !(width + width - 1))
+    };
+    let (immr, imms) = if inverted {
+        let immr = (width - 1) - hsb;
+        let imms = base_imms | ((width - ((hsb - lsb) + 1)) - 1);
+        (immr, imms)
+    } else {
+        let immr = (width - lsb) & (width - 1);
+        let imms = base_imms | (hsb - lsb);
+        (immr, imms)
+    };
+    (imm_n << 12) | (immr << 6) | imms
+}
+
+/// Encode `ARM64Assembler::logicalShiftedRegister`.
+///
+/// `negate` sets `N`, giving `BIC`/`ORN`/`EON` when combined with the matching
+/// [`LogicalOp`]. All register fields use the zero register for encoding 31.
+#[allow(clippy::too_many_arguments)]
+pub fn logical_shifted_reg_word(
+    size: DataSize,
+    op: LogicalOp,
+    rd: Gpr,
+    rn: Gpr,
+    rm: Gpr,
+    shift: Shift,
+    amount: u8,
+    negate: bool,
+) -> Result<u32, EncodeError> {
+    let max = size.max_shift();
+    if amount > max {
+        return Err(EncodeError::ShiftAmountOutOfRange { amount, max });
+    }
+    Ok(LOGICAL_SHIFTED_REG_BASE
+        | (size.sf() << 31)
+        | (op.bits() << 29)
+        | (shift.bits() << 22)
+        | (u32::from(negate) << 21)
+        | (u32::from(rm.code()) << 16)
+        | (u32::from(amount) << 10)
+        | (u32::from(rn.code()) << 5)
+        | u32::from(rd.code()))
+}
+
+/// Encode `ARM64Assembler::logicalImmediate`.
+pub fn logical_imm_word(
+    size: DataSize,
+    op: LogicalOp,
+    rd: Gpr,
+    rn: Gpr,
+    imm: LogicalImmediate,
+) -> Result<u32, EncodeError> {
+    if size == DataSize::W && imm.is_64bit() {
+        return Err(EncodeError::Unsupported(
+            "64-bit logical immediate used with a 32-bit operation",
+        ));
+    }
+    Ok(LOGICAL_IMM_BASE
+        | (size.sf() << 31)
+        | (op.bits() << 29)
+        | (imm.encoded() << 10)
+        | (u32::from(rn.code()) << 5)
+        | u32::from(rd.code()))
+}
+
+/// Encode one bitfield instruction (`ubfm`/`sbfm`/`bfm`, `ARM64Assembler::bitfield`).
+///
+/// `opc` is 0 for `SBFM`, 1 for `BFM`, and 2 for `UBFM`.
+pub fn bitfield_word(
+    size: DataSize,
+    opc: u32,
+    rd: Gpr,
+    rn: Gpr,
+    immr: u32,
+    imms: u32,
+) -> Result<u32, EncodeError> {
+    let limit = u32::from(size.max_shift());
+    if opc > 3 {
+        return Err(EncodeError::Unsupported("bitfield opc out of range"));
+    }
+    if immr > limit || imms > limit {
+        return Err(EncodeError::Unsupported("bitfield immr/imms out of range"));
+    }
+    let imm_n = size.sf();
+    Ok(BITFIELD_BASE
+        | (size.sf() << 31)
+        | (opc << 29)
+        | (imm_n << 22)
+        | (immr << 16)
+        | (imms << 10)
+        | (u32::from(rn.code()) << 5)
+        | u32::from(rd.code()))
+}
+
+/// Encode a shift-by-immediate (`lsl`/`lsr`/`asr`, `ARM64Assembler::lsl`/`lsr`/`asr`).
+///
+/// `LSL` and `LSR` use `UBFM`; `ASR` uses `SBFM`. The amount must be less than
+/// the register width.
+pub fn shift_imm_word(
+    size: DataSize,
+    shift: Shift,
+    rd: Gpr,
+    rn: Gpr,
+    amount: u32,
+) -> Result<u32, EncodeError> {
+    let width = u32::from(size.max_shift()) + 1;
+    if amount >= width {
+        return Err(EncodeError::ShiftAmountOutOfRange {
+            amount: amount as u8,
+            max: (width - 1) as u8,
+        });
+    }
+    match shift {
+        Shift::Lsl => bitfield_word(
+            size,
+            2,
+            rd,
+            rn,
+            (width - amount) & (width - 1),
+            width - 1 - amount,
+        ),
+        Shift::Lsr => bitfield_word(size, 2, rd, rn, amount, width - 1),
+        Shift::Asr => bitfield_word(size, 0, rd, rn, amount, width - 1),
+    }
+}
+
+/// Encode a shift-by-register (`lslv`/`lsrv`/`asrv`, `ARM64Assembler::dataProcessing2Source`).
+pub fn shift_reg_word(
+    size: DataSize,
+    shift: Shift,
+    rd: Gpr,
+    rn: Gpr,
+    rm: Gpr,
+) -> Result<u32, EncodeError> {
+    let opcode = match shift {
+        Shift::Lsl => 8,
+        Shift::Lsr => 9,
+        Shift::Asr => 10,
+    };
+    Ok(DATA_PROC_2SOURCE_BASE
+        | (size.sf() << 31)
+        | (u32::from(rm.code()) << 16)
+        | (opcode << 10)
+        | (u32::from(rn.code()) << 5)
+        | u32::from(rd.code()))
+}
+
+/// Encode `cmp`/`cmn` against an immediate (`subs`/`adds` to the zero register).
+pub fn compare_imm_word(
+    size: DataSize,
+    op: AddOp,
+    rn: Gpr,
+    imm12: u32,
+    shift: u32,
+) -> Result<u32, EncodeError> {
+    encode_add_sub_imm(size, op, true, Gpr::ZR, rn, imm12, shift)
+}
+
+/// Encode `cmp`/`cmn` against a shifted register (`subs`/`adds` to `zr`).
+pub fn compare_reg_word(
+    size: DataSize,
+    op: AddOp,
+    rn: Gpr,
+    rm: Gpr,
+    shift: Shift,
+    amount: u8,
+) -> Result<u32, EncodeError> {
+    encode_add_sub_reg(size, op, true, Gpr::ZR, rn, rm, shift, amount)
+}
+
+/// Encode `b.cond` (`ARM64Assembler::conditionalBranchImmediate`) with a signed
+/// word-scaled `imm19`.
+pub fn cond_branch_word(cond: Condition, imm19: i32) -> Result<u32, EncodeError> {
+    if !(COND_BRANCH_DISP_MIN..=COND_BRANCH_DISP_MAX).contains(&imm19) {
+        return Err(EncodeError::CondBranchDisplacementOutOfRange(imm19));
+    }
+    if cond == Condition::Al {
+        return Err(EncodeError::Unsupported(
+            "b.al is not a valid conditional branch (use b)",
+        ));
+    }
+    Ok(COND_BRANCH_BASE | (((imm19 as u32) & 0x7ffff) << 5) | cond.bits())
+}
+
+/// Encode `ARM64Assembler::moveWideImediate` (`movn`/`movz`/`movk`).
+pub fn move_wide_word(
+    size: DataSize,
+    op: MoveWideOp,
+    hw: u32,
+    imm16: u16,
+    rd: Gpr,
+) -> Result<u32, EncodeError> {
+    let max = if size == DataSize::X { 4 } else { 2 };
+    if hw >= max {
+        return Err(EncodeError::MoveWideHwOutOfRange { hw, max });
+    }
+    Ok(MOVE_WIDE_BASE
+        | (size.sf() << 31)
+        | (op.bits() << 29)
+        | (hw << 21)
+        | (u32::from(imm16) << 5)
+        | u32::from(rd.code()))
+}
+
+/// Encode `mov rd, rm` (`ARM64Assembler::mov`), handling SP and `zr` aliases
+/// exactly as upstream: `and`/`nop`/`add #0`/`orr` depending on the operands.
+#[must_use]
+pub fn mov_reg_word(size: DataSize, rd: Gpr, rm: Gpr) -> u32 {
+    let is_sp = Gpr::is_sp;
+    let is_zr = Gpr::is_zr;
+    if is_sp(rd) && is_zr(rm) {
+        // `and rd, rm, #1` sets bit 0 into SP; the immediate is always encodable.
+        let imm = LogicalImmediate::create32(1).expect("1 is a valid logical immediate");
+        return logical_imm_word(size, LogicalOp::And, rd, rm, imm)
+            .expect("valid logical immediate");
+    }
+    if is_zr(rd) && is_sp(rm) {
+        return NOP;
+    }
+    if is_sp(rd) || is_sp(rm) {
+        return add_sub_imm_word(size, AddOp::Add, rd, rm, 0, 0).expect("zero immediate is valid");
+    }
+    logical_shifted_reg_word(size, LogicalOp::Orr, rd, Gpr::ZR, rm, Shift::Lsl, 0, false)
+        .expect("zero shift is valid")
+}
+
+/// Encode a plain GPR load/store with an unsigned scaled immediate
+/// (`loadStoreRegisterUnsignedImmediate`, `V = 0`).
+///
+/// `offset_bytes` must be non-negative, a multiple of the access width, and
+/// within `0..=(0xfff * width)`.
+pub fn load_store_unsigned_word(
+    size: MemSize,
+    op: MemOp,
+    rt: Gpr,
+    rn: Gpr,
+    offset_bytes: i64,
+) -> Result<u32, EncodeError> {
+    let width = i64::from(size.bytes());
+    if offset_bytes < 0 || offset_bytes % width != 0 {
+        return Err(EncodeError::MemOffsetMisaligned {
+            offset: offset_bytes,
+            size: size.bytes(),
+        });
+    }
+    let scaled = offset_bytes / width;
+    if scaled > i64::from(IMM12_MAX) {
+        return Err(EncodeError::MemOffsetOutOfRange(offset_bytes));
+    }
+    Ok(LOAD_STORE_UNSIGNED_BASE
+        | (size.bits() << 30)
+        | (op.bits() << 22)
+        | ((scaled as u32) << 10)
+        | (u32::from(rn.code()) << 5)
+        | u32::from(rt.code()))
+}
+
+/// Encode a plain GPR load/store with a signed unscaled 9-bit immediate
+/// (`loadStoreRegisterUnscaledImmediate`, `V = 0`).
+pub fn load_store_unscaled_word(
+    size: MemSize,
+    op: MemOp,
+    rt: Gpr,
+    rn: Gpr,
+    offset_bytes: i32,
+) -> Result<u32, EncodeError> {
+    if !(IMM9_MIN..=IMM9_MAX).contains(&offset_bytes) {
+        return Err(EncodeError::MemOffsetOutOfRange(i64::from(offset_bytes)));
+    }
+    Ok(LOAD_STORE_UNSCALED_BASE
+        | (size.bits() << 30)
+        | (op.bits() << 22)
+        | (((offset_bytes as u32) & 0x1ff) << 12)
+        | (u32::from(rn.code()) << 5)
+        | u32::from(rt.code()))
+}
+
+/// A validated `add`/`sub` immediate operand, mirroring
+/// `MacroAssemblerARM64::tryExtractShiftedImm`: `imm12`, optional `lsl #12`, and
+/// whether the operation should be inverted (`add` becomes `sub` and vice versa).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShiftedImm {
+    pub imm12: u32,
+    pub shift: u32,
+    pub inverted: bool,
+}
+
+impl ShiftedImm {
+    /// Decompose a 32-bit immediate into `+/- (imm12 << shift)` when possible,
+    /// mirroring `MacroAssemblerARM64::tryExtractShiftedImm` (signed arithmetic
+    /// shift and negation).
+    #[must_use]
+    pub fn from_i32(value: i32) -> Option<Self> {
+        let fits = |candidate: i32| (0..=IMM12_MAX as i32).contains(&candidate);
+        if fits(value) {
+            return Some(Self {
+                imm12: value as u32,
+                shift: 0,
+                inverted: false,
+            });
+        }
+        let negated = value.wrapping_neg();
+        if fits(negated) {
+            return Some(Self {
+                imm12: negated as u32,
+                shift: 0,
+                inverted: true,
+            });
+        }
+        let shifted = value >> 12;
+        if (i64::from(shifted) << 12) == i64::from(value) {
+            if fits(shifted) {
+                return Some(Self {
+                    imm12: shifted as u32,
+                    shift: 12,
+                    inverted: false,
+                });
+            }
+            let negated_shifted = shifted.wrapping_neg();
+            if fits(negated_shifted) {
+                return Some(Self {
+                    imm12: negated_shifted as u32,
+                    shift: 12,
+                    inverted: true,
+                });
+            }
+        }
+        None
+    }
+}
+
+impl AArch64Encoder {
+    /// Emit a logical shifted-register instruction and return its offset.
+    #[allow(clippy::too_many_arguments)]
+    pub fn logical_shifted(
+        &mut self,
+        size: DataSize,
+        op: LogicalOp,
+        rd: Gpr,
+        rn: Gpr,
+        rm: Gpr,
+        shift: Shift,
+        amount: u8,
+        negate: bool,
+    ) -> Result<usize, EncodeError> {
+        let word = logical_shifted_reg_word(size, op, rd, rn, rm, shift, amount, negate)?;
+        Ok(self.emit_word(word))
+    }
+
+    /// Emit a logical-immediate instruction and return its offset.
+    pub fn logical_imm(
+        &mut self,
+        size: DataSize,
+        op: LogicalOp,
+        rd: Gpr,
+        rn: Gpr,
+        imm: LogicalImmediate,
+    ) -> Result<usize, EncodeError> {
+        let word = logical_imm_word(size, op, rd, rn, imm)?;
+        Ok(self.emit_word(word))
+    }
+
+    /// Emit a shift-by-immediate instruction and return its offset.
+    pub fn shift_imm(
+        &mut self,
+        size: DataSize,
+        shift: Shift,
+        rd: Gpr,
+        rn: Gpr,
+        amount: u32,
+    ) -> Result<usize, EncodeError> {
+        let word = shift_imm_word(size, shift, rd, rn, amount)?;
+        Ok(self.emit_word(word))
+    }
+
+    /// Emit a shift-by-register instruction and return its offset.
+    pub fn shift_reg(
+        &mut self,
+        size: DataSize,
+        shift: Shift,
+        rd: Gpr,
+        rn: Gpr,
+        rm: Gpr,
+    ) -> Result<usize, EncodeError> {
+        let word = shift_reg_word(size, shift, rd, rn, rm)?;
+        Ok(self.emit_word(word))
+    }
+
+    /// Emit `cmp rn, #imm12` (`subs zr, rn, #imm12`) and return its offset.
+    pub fn cmp_imm(
+        &mut self,
+        size: DataSize,
+        rn: Gpr,
+        imm12: u32,
+        shift: u32,
+    ) -> Result<usize, EncodeError> {
+        let word = compare_imm_word(size, AddOp::Sub, rn, imm12, shift)?;
+        Ok(self.emit_word(word))
+    }
+
+    /// Emit `cmp rn, rm` (`subs zr, rn, rm`) and return its offset.
+    pub fn cmp_reg(
+        &mut self,
+        size: DataSize,
+        rn: Gpr,
+        rm: Gpr,
+        shift: Shift,
+        amount: u8,
+    ) -> Result<usize, EncodeError> {
+        let word = compare_reg_word(size, AddOp::Sub, rn, rm, shift, amount)?;
+        Ok(self.emit_word(word))
+    }
+
+    /// Emit `cmn rn, #imm12` (`adds zr, rn, #imm12`) and return its offset.
+    pub fn cmn_imm(
+        &mut self,
+        size: DataSize,
+        rn: Gpr,
+        imm12: u32,
+        shift: u32,
+    ) -> Result<usize, EncodeError> {
+        let word = compare_imm_word(size, AddOp::Add, rn, imm12, shift)?;
+        Ok(self.emit_word(word))
+    }
+
+    /// Emit `cmn rn, rm` (`adds zr, rn, rm`) and return its offset.
+    pub fn cmn_reg(
+        &mut self,
+        size: DataSize,
+        rn: Gpr,
+        rm: Gpr,
+        shift: Shift,
+        amount: u8,
+    ) -> Result<usize, EncodeError> {
+        let word = compare_reg_word(size, AddOp::Add, rn, rm, shift, amount)?;
+        Ok(self.emit_word(word))
+    }
+
+    /// Emit `tst rn, rm` (`ands zr, rn, rm`) and return its offset.
+    pub fn tst_reg(
+        &mut self,
+        size: DataSize,
+        rn: Gpr,
+        rm: Gpr,
+        shift: Shift,
+        amount: u8,
+    ) -> Result<usize, EncodeError> {
+        let word =
+            logical_shifted_reg_word(size, LogicalOp::Ands, Gpr::ZR, rn, rm, shift, amount, false)?;
+        Ok(self.emit_word(word))
+    }
+
+    /// Emit `b.cond` with an explicit word displacement and return its offset.
+    pub fn b_cond(&mut self, cond: Condition, imm19: i32) -> Result<usize, EncodeError> {
+        let word = cond_branch_word(cond, imm19)?;
+        Ok(self.emit_word(word))
+    }
+
+    /// Emit `mov rd, rm` and return its offset.
+    pub fn mov_reg(&mut self, size: DataSize, rd: Gpr, rm: Gpr) -> usize {
+        self.emit_word(mov_reg_word(size, rd, rm))
+    }
+
+    /// Emit `movn`/`movz`/`movk` and return its offset.
+    pub fn move_wide(
+        &mut self,
+        size: DataSize,
+        op: MoveWideOp,
+        hw: u32,
+        imm16: u16,
+        rd: Gpr,
+    ) -> Result<usize, EncodeError> {
+        let word = move_wide_word(size, op, hw, imm16, rd)?;
+        Ok(self.emit_word(word))
+    }
+
+    /// Emit an unsigned-offset load/store and return its offset.
+    pub fn load_store_unsigned(
+        &mut self,
+        size: MemSize,
+        op: MemOp,
+        rt: Gpr,
+        rn: Gpr,
+        offset_bytes: i64,
+    ) -> Result<usize, EncodeError> {
+        let word = load_store_unsigned_word(size, op, rt, rn, offset_bytes)?;
+        Ok(self.emit_word(word))
+    }
+
+    /// Emit an unscaled-offset load/store and return its offset.
+    pub fn load_store_unscaled(
+        &mut self,
+        size: MemSize,
+        op: MemOp,
+        rt: Gpr,
+        rn: Gpr,
+        offset_bytes: i32,
+    ) -> Result<usize, EncodeError> {
+        let word = load_store_unscaled_word(size, op, rt, rn, offset_bytes)?;
+        Ok(self.emit_word(word))
+    }
+
+    /// Materialize a 32-bit immediate into `rd` using `movz`/`movn` plus `movk`.
+    ///
+    /// Returns the number of instructions emitted (1 or 2). The destination is
+    /// left with bits 32..63 cleared, matching a `W`-register write.
+    pub fn materialize_u32(&mut self, value: u32, rd: Gpr) -> usize {
+        let low = (value & 0xffff) as u16;
+        let high = (value >> 16) as u16;
+        if high == 0 {
+            self.emit_word(
+                move_wide_word(DataSize::W, MoveWideOp::Movz, 0, low, rd).expect("hw 0 < 2"),
+            );
+            return 1;
+        }
+        self.emit_word(
+            move_wide_word(DataSize::W, MoveWideOp::Movz, 0, low, rd).expect("hw 0 < 2"),
+        );
+        self.emit_word(
+            move_wide_word(DataSize::W, MoveWideOp::Movk, 1, high, rd).expect("hw 1 < 2"),
+        );
+        2
+    }
+
+    /// Materialize a 64-bit immediate into `rd` using `movz` plus `movk`.
+    ///
+    /// Emits at most four instructions. The lowest non-zero halfword becomes a
+    /// `movz` and the remaining non-zero halfwords become `movk`, so every word
+    /// is directly encodable and the final value is exact.
+    pub fn materialize_u64(&mut self, value: u64, rd: Gpr) -> usize {
+        let chunks: [u16; 4] = [
+            (value & 0xffff) as u16,
+            ((value >> 16) & 0xffff) as u16,
+            ((value >> 32) & 0xffff) as u16,
+            ((value >> 48) & 0xffff) as u16,
+        ];
+        let first = chunks.iter().position(|&c| c != 0);
+        let Some(first) = first else {
+            self.emit_word(
+                move_wide_word(DataSize::X, MoveWideOp::Movz, 0, 0, rd).expect("hw 0 < 4"),
+            );
+            return 1;
+        };
+        self.emit_word(
+            move_wide_word(
+                DataSize::X,
+                MoveWideOp::Movz,
+                first as u32,
+                chunks[first],
+                rd,
+            )
+            .expect("hw < 4"),
+        );
+        let mut count = 1;
+        for (index, &chunk) in chunks.iter().enumerate().skip(first + 1) {
+            if chunk != 0 {
+                self.emit_word(
+                    move_wide_word(DataSize::X, MoveWideOp::Movk, index as u32, chunk, rd)
+                        .expect("hw < 4"),
+                );
+                count += 1;
+            }
+        }
+        count
     }
 }
