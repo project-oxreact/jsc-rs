@@ -216,6 +216,7 @@ pub(super) fn corpus() -> Vec<Case> {
     cases.extend(unreachable_cases());
     cases.extend(variable_cases());
     cases.extend(call_cases());
+    cases.extend(return_call_cases());
     cases.extend(memory_cases());
     cases.extend(reference_cases());
     cases.extend(bulk_cases());
@@ -850,6 +851,17 @@ fn unreachable_cases() -> Vec<Case> {
             &[0x00, 0x10, 99],
             parse_error(4, "function index 99 exceeds function index space 6"),
         ),
+        void("unreachable return_call", &[0x00, 0x12, 2], Expect::Ok),
+        void(
+            "unreachable bad return_call",
+            &[0x00, 0x12, 99],
+            parse_error(4, "function index 99 exceeds function index space 6"),
+        ),
+        open(
+            "unreachable truncated return_call",
+            &[0x00, 0x12],
+            parse_error(3, "can't parse function index"),
+        ),
         void(
             "unreachable constants",
             &[
@@ -1237,6 +1249,88 @@ fn call_cases() -> Vec<Case> {
             &[0],
             &[0x20, 0, 0x10, 0, 0x10, 0],
             Expect::Ok,
+        ),
+    ]
+}
+
+// Direct `return_call`: function index 2 is `() -> ()`, 0 and 1 are
+// `(i32) -> (i32)`, 3 is `(i32, i64) -> ()`, and 5 is the function under test.
+fn return_call_cases() -> Vec<Case> {
+    vec![
+        void("return_call", &[0x12, 2], Expect::Ok),
+        void(
+            "return_call makes the following code unreachable",
+            &[0x12, 2, 0x6a, 0x6a, 0x1a],
+            Expect::Ok,
+        ),
+        case(
+            "return_call with a parameter and result",
+            T_I32_I32,
+            &[0],
+            &[0x20, 0, 0x12, 1],
+            Expect::Ok,
+        ),
+        case(
+            "return_call to an import",
+            T_I32_I32,
+            &[0],
+            &[0x20, 0, 0x12, 0],
+            Expect::Ok,
+        ),
+        case(
+            "return_call with reference arguments and result",
+            T_REFS,
+            &[0],
+            &[0x20, 0, 0x20, 1, 0x12, 5],
+            Expect::Ok,
+        ),
+        void(
+            "return_call only sees its block",
+            &[0x41, 0, 0x02, 0x40, 0x12, 0, 0x1a, 0x0b, 0x1a],
+            parse_error(
+                7,
+                "call function index 0 has 1 arguments, but the expression stack currently holds 0 values",
+            ),
+        ),
+        void(
+            "return_call out of range",
+            &[0x12, 9],
+            parse_error(3, "function index 9 exceeds function index space 6"),
+        ),
+        open(
+            "return_call truncated",
+            &[0x12],
+            parse_error(2, "can't parse function index"),
+        ),
+        void(
+            "return_call missing arguments",
+            &[0x12, 3],
+            parse_error(
+                3,
+                "call function index 3 has 2 arguments, but the expression stack currently holds 0 values",
+            ),
+        ),
+        void(
+            "return_call argument mismatch",
+            &[0x42, 0, 0x12, 0],
+            invalid("argument type mismatch in call, got I64, expected I32"),
+        ),
+        void(
+            "return_call return count mismatch",
+            &[0x41, 0, 0x12, 0],
+            parse_error(
+                5,
+                "tail call function index 0 with return count 1, but the caller's signature has 0 return values",
+            ),
+        ),
+        case(
+            "return_call return type mismatch",
+            T_REFS,
+            &[0],
+            &[0x41, 0, 0x12, 0],
+            invalid(
+                "tail call function index 0 return type mismatch: expected (ref null func), got I32",
+            ),
         ),
     ]
 }
@@ -1708,8 +1802,13 @@ fn unsupported_cases() -> Vec<Case> {
     let mut cases = vec![
         void("try", &[0x06, 0x40, 0x0b], Expect::Unsupported),
         void("throw", &[0x08, 0], Expect::Unsupported),
-        void("tail call", &[0x12, 1], Expect::Unsupported),
+        void(
+            "return_call_indirect",
+            &[0x13, T_VOID, 0],
+            Expect::Unsupported,
+        ),
         void("call_ref", &[0x14, 0], Expect::Unsupported),
+        void("return_call_ref", &[0x15, 0], Expect::Unsupported),
         void("ref.eq", &[0xd3], Expect::Unsupported),
         void("br_on_null", &[0xd5, 0], Expect::Unsupported),
         void("gc prefix", &[0xfb, 0], Expect::Unsupported),

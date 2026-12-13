@@ -52,8 +52,8 @@
 //! # What is supported
 //!
 //! * control: `unreachable`, `nop`, `block`, `loop`, `if`, `else`, `end`, `br`,
-//!   `br_if`, `br_table`, `return`, `call`, `call_indirect`, `drop`, `select`
-//!   and the annotated `select`;
+//!   `br_if`, `br_table`, `return`, `call`, `return_call` (direct tail calls),
+//!   `call_indirect`, `drop`, `select` and the annotated `select`;
 //! * variables: `local.get`/`set`/`tee`, `global.get`/`set`;
 //! * `table.get` and `table.set`, the reference instructions `ref.null`,
 //!   `ref.is_null` and `ref.func`, for `funcref` and `externref` only;
@@ -69,8 +69,8 @@
 //! does not model them. A body that reaches one of them fails with
 //! [`ErrorKind::Unsupported`], which says nothing about whether the body is
 //! valid: exception handling (`try`, `catch`, `throw`, `rethrow`,
-//! `throw_ref`, `delegate`, `catch_all`, `try_table`), tail calls and typed
-//! function references (`return_call`, `return_call_indirect`, `call_ref`,
+//! `throw_ref`, `delegate`, `catch_all`, `try_table`), indirect and reference
+//! tail calls and typed function references (`return_call_indirect`, `call_ref`,
 //! `return_call_ref`, `br_on_null`, `br_on_non_null`, `ref.as_non_null`,
 //! `ref.eq`), the garbage collection prefix `0xfb`, SIMD (`0xfd` and `v128`
 //! values), threads (`0xfe`), and wide arithmetic (`0xfc 19` to `0xfc 22`).

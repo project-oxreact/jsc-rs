@@ -1029,7 +1029,8 @@ fn what_the_validator_does_not_model_is_refused() {
     let mut m = Module::new();
     m.export_func("f", &[0x7b], &[], &[], Code::new());
     assert!(!refused(m.build()).is_empty());
-    // Atomics and SIMD prefixes, tail calls.
+    // Atomics and SIMD are unmodeled; direct return_call is validated but the
+    // executor does not run it.
     for body in [
         Code::new().raw(&[0xfe, 0x03, 0x00]),
         Code::new().raw(&[0xfd, 0x0c]),

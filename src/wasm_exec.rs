@@ -166,10 +166,11 @@
 //! `funcref` table is refused either way, and so is an imported function
 //! whose type mentions a reference, an imported mutable `funcref` global,
 //! and a module that both imports and defines a memory. Everything
-//! [`crate::wasm_validate`] does not model (SIMD, atomics, exceptions, tail calls, GC, typed function
-//! references), fail
-//! [`Instance::new`] with [`InstantiateError::Unsupported`] before anything
-//! runs; no function is ever executed partially.
+//! [`crate::wasm_validate`] does not model (SIMD, atomics, exceptions, indirect
+//! tail calls, GC, typed function references) fails [`Instance::new`] with
+//! [`InstantiateError::Unsupported`]. Direct `return_call` is validated, but
+//! executing it is outside this executor, so it is refused the same way.
+//! Nothing ever runs partially.
 //!
 //! # Host functions
 //!

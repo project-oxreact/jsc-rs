@@ -824,6 +824,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             }
             0x10 => self.call()?,
             0x11 => self.call_indirect()?,
+            0x12 => return self.return_call(),
             0x1a => {
                 self.pop("can't drop on empty stack")?;
             }
@@ -1112,6 +1113,56 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             self.push(self.result(sig, i));
         }
         Ok(())
+    }
+
+    /// The direct tail call, opcode `0x12`: WebKit's `parseCallBody<true>`.
+    /// Arguments are checked exactly as for `call`; then the callee's results
+    /// must match the enclosing *function's* signature (the engine's
+    /// `m_signature`, not the innermost block's). No results are pushed and
+    /// the following code is unreachable.
+    fn return_call(&mut self) -> Res<Flow> {
+        let index = self.function_index()?;
+        let callee = Sig::Type(self.module.function_types[index as usize] as usize);
+        let params = self.param_count(callee);
+        let available = self.stack.len() - self.begin;
+        if params > available {
+            return Err(self.malformed(format!(
+                "call function index {index} has {params} arguments, but the expression stack currently holds {available} values"
+            )));
+        }
+        for i in 0..params {
+            let actual = self.stack[self.stack.len() - 1 - i];
+            let expected = self.param(callee, params - i - 1);
+            if !actual.is_subtype_of(expected) {
+                return Err(self.invalid(format!(
+                    "argument type mismatch in call, got {}, expected {}",
+                    actual.describe(),
+                    expected.describe()
+                )));
+            }
+        }
+        self.stack.truncate(self.stack.len() - params);
+
+        let caller = self.controls[0].sig;
+        let callee_returns = self.result_count(callee);
+        let caller_returns = self.result_count(caller);
+        if callee_returns != caller_returns {
+            return Err(self.malformed(format!(
+                "tail call function index {index} with return count {callee_returns}, but the caller's signature has {caller_returns} return values"
+            )));
+        }
+        for i in 0..callee_returns {
+            let expected = self.result(caller, i);
+            let actual = self.result(callee, i);
+            if !actual.is_subtype_of(expected) {
+                return Err(self.invalid(format!(
+                    "tail call function index {index} return type mismatch: expected {}, got {}",
+                    expected.describe(),
+                    actual.describe()
+                )));
+            }
+        }
+        Ok(Flow::Unreachable)
     }
 
     fn call_indirect(&mut self) -> Res<()> {
@@ -1624,7 +1675,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 self.branch_target(self.unreachable_blocks)?;
             }
             0x0e => self.br_table_unreachable()?,
-            0x10 => {
+            0x10 | 0x12 => {
                 self.function_index()?;
             }
             0x11 => {
@@ -1822,14 +1873,14 @@ fn is_other_valid_kind(kind: i8) -> bool {
 fn is_unsupported_opcode(op: u8) -> bool {
     matches!(
         op,
-        0x06..=0x0a | 0x12..=0x15 | 0x18 | 0x19 | 0x1f | 0xd3..=0xd6 | 0xfb | 0xfd | 0xfe
+        0x06..=0x0a | 0x13..=0x15 | 0x18 | 0x19 | 0x1f | 0xd3..=0xd6 | 0xfb | 0xfd | 0xfe
     )
 }
 
 fn unsupported_message(op: u8) -> &'static str {
     match op {
         0x06..=0x0a | 0x18 | 0x19 | 0x1f => "exception handling is not supported",
-        0x12..=0x15 | 0xd3..=0xd6 => "tail calls and typed function references are not supported",
+        0x13..=0x15 | 0xd3..=0xd6 => "tail calls and typed function references are not supported",
         0xfb => "garbage collection instructions are not supported",
         0xfd => "SIMD instructions are not supported",
         _ => "atomic instructions are not supported",
