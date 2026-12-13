@@ -359,11 +359,23 @@ fn the_largest_buffers_are_filled_and_copied_within_budget() {
     assert_eq!(lines(LARGE), LARGE_OUT);
 }
 
-/// Programs that run natively and that this engine must refuse, not answer. Each prints
-/// something natively.
-const REFUSED: [&str; 9] = [
-    // An object converts through its own methods, which are user code, as the value or as an
-    // index.
+#[test]
+fn inherited_typed_methods() {
+    for (source, expected) in [
+        (
+            "var f = new Uint8Array(2).copyWithin; print(typeof f)",
+            "function",
+        ),
+        (
+            "print(Uint8Array.prototype.fill.call(new Uint8Array(2), 1) + '')",
+            "1,1",
+        ),
+    ] {
+        assert_eq!(lines(source).join("\n"), expected, "{source}");
+    }
+}
+
+const REFUSED: [&str; 7] = [
     "print(new Uint8Array(2).fill({ valueOf() { return 7 } }) + '')",
     "print(new Float64Array(2).fill({ toString() { return '7' } }) + '')",
     "print(new Uint8Array(4).fill(1, { valueOf() { return 1 } }) + '')",
@@ -371,9 +383,6 @@ const REFUSED: [&str; 9] = [
     "print(new Uint8Array([1, 2, 3, 4]).copyWithin({ valueOf() { return 1 } }, 2) + '')",
     "print(new Uint8Array([1, 2, 3, 4]).copyWithin(0, 1, { valueOf() { return 3 } }) + '')",
     "print(new BigInt64Array(2).fill({ valueOf() { return 7n } }) + '')",
-    // The methods are no values, so they cannot be called later or through the prototype.
-    "var f = new Uint8Array(2).copyWithin; print(typeof f)",
-    "print(Uint8Array.prototype.fill.call(new Uint8Array(2), 1) + '')",
 ];
 
 #[test]

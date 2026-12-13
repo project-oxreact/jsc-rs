@@ -139,13 +139,22 @@ impl Compiler<'_> {
         // Step 2 captures length before step 4's separator conversion.
         let length_key = self.constant(RuntimeValue::text("length"))?;
         let raw_length = self.get_member((receiver, length_key))?;
+        self.join_elements(receiver, raw_length, separator_value, call)
+    }
+
+    pub(super) fn join_elements(
+        &mut self,
+        receiver: i32,
+        raw_length: i32,
+        separator_value: i32,
+        call: (usize, usize),
+    ) -> Result<i32> {
         let length = self.emit_call(
             Callee::Host(Host::ArrayJoinLength),
             &[raw_length],
             call,
             false,
         )?;
-
         let separator = self.local()?;
         let undefined = self.emit_call(
             Callee::Host(Host::IsUndefined),

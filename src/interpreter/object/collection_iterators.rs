@@ -409,6 +409,15 @@ impl Runtime<'_> {
         site: Site<'_>,
     ) -> Result<R, Error> {
         let offset = site.offset;
+        if let CollectionFunction::TypedMethod(method) = function.1 {
+            let R::Object(view) = receiver else {
+                return Err(self.throw_type_error("Receiver should be a typed array view", site));
+            };
+            if !view.is_typed_array() {
+                return Err(self.throw_type_error("Receiver should be a typed array view", site));
+            }
+            return self.typed_array_method(method, view, args, site);
+        }
         if matches!(function.1, CollectionFunction::Array(_)) {
             self.check_object_receiver(receiver, site)?;
         }
@@ -431,6 +440,7 @@ impl Runtime<'_> {
         offset: usize,
     ) -> Result<R, Error> {
         match method {
+            CollectionFunction::TypedMethod(_) => unreachable!(),
             CollectionFunction::Identity => return Ok(receiver.clone()),
             CollectionFunction::Symbol(method) => {
                 return self.symbol_method(method, args, Site { offset, text: &[] });
@@ -594,6 +604,7 @@ impl Runtime<'_> {
             | CollectionFunction::Identity
             | CollectionFunction::BuiltinFrame(_)
             | CollectionFunction::IsArray
+            | CollectionFunction::TypedMethod(_)
             | CollectionFunction::TypedGetter(_)
             | CollectionFunction::TypedValues
             | CollectionFunction::ArrayNext

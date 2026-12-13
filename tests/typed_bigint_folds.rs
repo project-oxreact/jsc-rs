@@ -16,8 +16,7 @@
 //!     cargo test --release --test typed_bigint_folds -- --include-ignored
 //! ```
 //!
-//! Not covered: the methods read as values, a callback that is a bound function or a
-//! constructor, and a sloppy callback that boxes a string `thisArg`. They are refused. A
+//! Bound callbacks are still refused. A
 //! BigInt mixed with a Number in `*` reports the conversion message of the engine instead of
 //! the multiplication one of the native shell.
 

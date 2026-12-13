@@ -857,8 +857,6 @@ fn unsupported_paths_fail_explicitly() {
     }
     for source in [
         // The typed array prototypes have functions this engine cannot hold.
-        "new Uint8Array(2).fill",
-        "new Uint8Array(2).set",
         "new Uint8Array(2).hasOwnProperty",
         "new Uint8Array(2).__proto__",
         "new ArrayBuffer(2).slice",
@@ -994,7 +992,6 @@ fn native_runs_what_this_engine_refuses() {
     let release = required("WEBKIT_RELEASE", std::env::var_os("WEBKIT_RELEASE"));
     let library = std::path::Path::new(&release).join("lib");
     for (index, source) in [
-        "print(typeof new Uint8Array(2).fill)",
         "print(new Uint8Array([1, 2]).at({valueOf: function () { return 1 }}))",
         "let r = 0; for (let k in new Uint8Array(2)) r += 1; print(r)",
         "print(Object.keys(new Uint8Array(2)))",

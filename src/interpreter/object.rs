@@ -90,6 +90,7 @@ pub(in crate::interpreter) enum CollectionFunction {
     ArrayNext,
     IsArray,
     TypedValues,
+    TypedMethod(TypedMethod),
     TypedGetter(&'static str),
     Size,
     BuiltinFrame(super::BuiltinFrame),

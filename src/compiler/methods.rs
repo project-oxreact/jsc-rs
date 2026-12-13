@@ -657,7 +657,7 @@ impl Compiler<'_> {
             Host::ArrayMethod(method @ (ArrayMethod::Sort | ArrayMethod::ToSorted))
                 if !inputs.is_empty() =>
             {
-                self.typed_sort(method, &inputs, call)?
+                self.typed_sort(method, &inputs, call, false)?
             }
             Host::ArrayMethod(ArrayMethod::ToLocaleString) => {
                 self.array_to_locale_string(&inputs, call)?

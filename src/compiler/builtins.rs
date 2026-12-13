@@ -914,6 +914,9 @@ fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
     // A function object's missing methods are ordinary undefined properties.
     // Unlike typed arrays, dates and RegExp objects, it has no
     // virtual members that need a script function value as a stand-in.
+    if matches!(receiver,RuntimeValue::Object(o) if o.concrete_view_method(key)) {
+        return false;
+    }
     if matches!(receiver, RuntimeValue::Object(o) if o.is_typed() ||
         o.date_value().is_some() || o.is_regexp())
     {
@@ -1252,13 +1255,15 @@ impl Builtin {
             // An optional call must distinguish an absent property from a
             // virtual method, e.g. ({}).map?.() versus [].map?.(fn).
             let lookup = concrete
+                || matches!(receiver,RuntimeValue::Object(o) if o.concrete_view_method(first))
                 || ((optional || receiver.collection_kind().is_some())
                     && virtual_method(receiver, first).is_none());
             return Ok(Word::from_bool(lookup).into());
         }
         if let Host::CheckVirtualMethod = self.host {
             let key = argument(args, 1);
-            if let Some(host) = virtual_method(first, key)
+            if !matches!(first,RuntimeValue::Object(o) if o.concrete_view_method(key))
+                && let Some(host) = virtual_method(first, key)
                 && !runtime.has_method(first, key, host.method_home(), site)?
             {
                 return Err(Error::Unsupported {

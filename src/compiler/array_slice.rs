@@ -170,6 +170,14 @@ impl Step {
                 };
             }
             Self::DefaultNumber => {
+                // The native view shortcut already selected its intrinsic
+                // conversion. Its real inherited toString is not an override.
+                if let RuntimeValue::Object(o) = first
+                    && o.is_typed_array()
+                    && !o.defines_method("toString")?
+                {
+                    return Ok(Word::from_number_purified(first.try_to_number()?).into());
+                }
                 // A missing virtual Object.prototype.toString gives NaN.
                 // An explicit, unusable override has exhausted both methods.
                 if runtime.has_method(

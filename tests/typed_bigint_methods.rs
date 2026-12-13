@@ -4,8 +4,8 @@
 //! `slice` and `subarray`. They keep the BigInt/Number distinction: a stored value goes
 //! through `ToBigInt` and wraps to 64 bits, a Number is a TypeError, and a search finds only
 //! a BigInt of the same value. They keep aliasing too, since the views work on the bytes of
-//! their buffers, and they follow a resizable buffer. The callback methods, `sort`, `join`
-//! and the others are still refused explicitly. All of it is compared with the pinned native
+//! their buffers, and they follow a resizable buffer. The callback and sorting
+//! suites cover those methods separately. Results are checked against the pinned native
 //! shell. The live tests need it:
 //!
 //! ```text
@@ -284,11 +284,23 @@ fn the_other_methods_of_a_bigint_view_are_refused_explicitly() {
     }
 }
 
-/// Programs that run natively and that this engine must refuse, not answer. Each prints
-/// something natively.
-const REFUSED: [&str; 11] = [
-    // An object converts through its own methods, which are user code, whether it is the
-    // value to store, an item to store or an index.
+#[test]
+fn inherited_typed_methods() {
+    for (source, expected) in [
+        (
+            "var a = new BigInt64Array(5); var f = a.at; print(typeof f)",
+            "function",
+        ),
+        (
+            "var a = new BigInt64Array(5); print(BigInt64Array.prototype.at.call(a, 0))",
+            "0",
+        ),
+    ] {
+        assert_eq!(lines(source).join("\n"), expected, "{source}");
+    }
+}
+
+const REFUSED: [&str; 9] = [
     "var a = new BigInt64Array(2); try { print(a.fill({})) } catch (e) { print(e.name) }",
     "var a = new BigInt64Array(2); print(a.fill([1n]) + '')",
     "var a = new BigUint64Array(2); print(a.fill([]) + '')",
@@ -297,11 +309,7 @@ const REFUSED: [&str; 11] = [
     "var a = new BigInt64Array(5); print(a.at({ valueOf() { return 1 } }))",
     "var a = new BigInt64Array(5); print(a.indexOf(0n, { valueOf() { return 1 } }))",
     "var a = new BigInt64Array(5); print(a.fill(1n, { valueOf() { return 1 } }) + '')",
-    // The items of a string are strings, which a BigInt view converts as strings.
     "var a = new BigInt64Array(5); a.set('12'); print(a + '')",
-    // The method is no value, so it cannot be called later or through the prototype.
-    "var a = new BigInt64Array(5); var f = a.at; print(typeof f)",
-    "var a = new BigInt64Array(5); print(BigInt64Array.prototype.at.call(a, 0))",
 ];
 
 #[test]

@@ -161,7 +161,7 @@ impl Runtime<'_> {
             return Ok(UNDEFINED);
         }
         // A property the script gave the view is the callee instead.
-        if receiver.defines_method(name)? {
+        if !matches!(args.get(3), Some(R::Scalar(Word::TRUE))) && receiver.defines_method(name)? {
             return Ok(UNDEFINED);
         }
         self.validate_view(&view, site)?;

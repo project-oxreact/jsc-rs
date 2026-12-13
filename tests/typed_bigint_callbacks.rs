@@ -15,9 +15,7 @@
 //!     cargo test --release --test typed_bigint_callbacks -- --include-ignored
 //! ```
 //!
-//! Not covered: a callback result that is an object, which converts through its own methods
-//! (user code), a species constructor, a callback that is a bound function, and `BigInt64Array`
-//! used as a value. They are refused. A BigInt mixed with a Number in `*` reports the
+//! Bound callbacks are still refused. A mixed BigInt and Number product reports the
 //! conversion message of the engine instead of the multiplication one of the native shell.
 
 use jsc_rs::compiler::{Script, compile};

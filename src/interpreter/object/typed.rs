@@ -84,11 +84,9 @@
 //! `buffer`, `byteLength` and `byteOffset` accessors and the numeric
 //! `get`/`set` accessors.
 //!
-//! Integer-indexed access, `length`, `byteLength`, `byteOffset` and `buffer`
-//! are answered before the ordinary property lookup, as the integer-indexed
-//! exotic object requires. A virtual method that the shell prototypes
-//! do not yet expose as a first-class function is refused
-//! explicitly instead of reading as `undefined`.
+//! Integer indices use the view's internal slots. Shell instances inherit
+//! accessors and methods through the actual prototype chain. The embedding
+//! subset keeps its virtual properties and refuses unsupported reads.
 //!
 //! Storage is bounded: one buffer reserves at most [`MAX_BUFFER_BYTES`], all
 //! live buffers at most [`MAX_LIVE_BYTES`], and a request that fits neither is
@@ -140,22 +138,8 @@ pub(super) const SHARED_NAMES: [&str; 12] = [
     "__lookupSetter__",
     "__proto__",
 ];
-const INHERITED_METHODS: &[&str] = &[
-    "slice",
-    "subarray",
-    "map",
-    "filter",
-    "every",
-    "some",
-    "forEach",
-    "reduce",
-    "reduceRight",
-    "find",
-    "findLast",
-    "findIndex",
-    "findLastIndex",
-];
-const VIEW_METHODS: [&str; 28] = [
+const VIEW_METHODS: [&str; 29] = [
+    "toString",
     "copyWithin",
     "sort",
     "every",
@@ -187,7 +171,7 @@ const VIEW_METHODS: [&str; 28] = [
 ];
 const UINT8_METHODS: [&str; 4] = ["setFromHex", "toHex", "setFromBase64", "toBase64"];
 const BUFFER_METHODS: [&str; 4] = ["slice", "resize", "transfer", "transferToFixedLength"];
-/// Own accessors and constants of a view that no assignment can change.
+/// Virtual read-only properties for views without the shell prototypes.
 const VIEW_READ_ONLY: [&str; 5] = [
     "length",
     "byteLength",
@@ -497,9 +481,38 @@ impl Realm {
             let value = self.dynamic_intrinsic(function, name, HostConstructor::Builtin(method))?;
             define(base, name, value, true)?;
         }
-        for &name in INHERITED_METHODS {
-            let method = BuiltinFrame::TypedPrototype(name, 0);
-            let value = self.dynamic_intrinsic(function, name, HostConstructor::Builtin(method))?;
+        // Native methods run at the original call site, retaining the
+        // expression text for diagnostics. Methods invoking user code
+        // enter a resumable builtin frame instead.
+        for name in VIEW_METHODS {
+            use TypedMethod::*;
+            let frame = BuiltinFrame::TypedPrototype(name, 0);
+            let native = [
+                Set,
+                Fill,
+                CopyWithin,
+                At,
+                Includes,
+                IndexOf,
+                LastIndexOf,
+                Reverse,
+                ToReversed,
+                With,
+            ]
+            .into_iter()
+            .find(|m| m.name() == name);
+            let value = if let Some(method) = native {
+                let id = self.space.new_object(Some(function))?;
+                self.register_builtin(
+                    id,
+                    name,
+                    frame.length(),
+                    CollectionKind::Map,
+                    CollectionFunction::TypedMethod(method),
+                )?
+            } else {
+                self.dynamic_intrinsic(function, name, HostConstructor::Builtin(frame))?
+            };
             define(shared, name, value, true)?;
         }
         let mut constructors = [Value::NULL; ElementType::ALL.len()];
@@ -908,11 +921,9 @@ impl ObjectRef {
             } else if id == p.data_view {
                 is_data_view_method(name) || DATA_VIEW_READ_ONLY.contains(&name)
             } else {
-                VIEW_METHODS.contains(&name)
-                    || (id == p.views[ElementType::Uint8 as usize] && UINT8_METHODS.contains(&name))
+                id == p.views[ElementType::Uint8 as usize] && UINT8_METHODS.contains(&name)
             };
             if reserved
-                && !(id != p.buffer && INHERITED_METHODS.contains(&name))
                 && !realm
                     .space
                     .has_property(id, &PropertyKey::string(key))
@@ -974,6 +985,17 @@ impl ObjectRef {
         Ok(Some(value))
     }
 
+    // When the prototype chain has been replaced or a method deleted,
+    // a missing real method must not fall through to a virtual builtin.
+    pub(crate) fn concrete_view_method(&self, key: &R) -> bool {
+        self.is_typed_array()
+            && key.as_utf16().is_some_and(|units| {
+                units.len() <= 16
+                    && VIEW_METHODS.contains(&String::from_utf16_lossy(units).as_str())
+            })
+            && self.0.realm.prototypes().is_ok_and(|p| p.buffers.is_some())
+    }
+
     /// Whether the script gave this object a property named like a method that
     /// this engine runs by name, which a call must then reach instead of the method.
     /// The virtual properties of a typed object do not count.
@@ -1009,7 +1031,7 @@ impl ObjectRef {
                 || (UINT8_METHODS.contains(&n) && self.is_uint8_array())
         });
         if (name == Some("constructor")
-            || self.is_typed_array() && name.is_some_and(|n| INHERITED_METHODS.contains(&n)))
+            || self.is_typed_array() && name.is_some_and(|n| VIEW_METHODS.contains(&n)))
             && self.0.realm.prototypes()?.buffers.is_some()
         {
             return Ok(None);
@@ -1094,7 +1116,7 @@ impl ObjectRef {
                     && name.is_some_and(|n| {
                         VIEW_READ_ONLY.contains(&n)
                             || n == "constructor"
-                            || INHERITED_METHODS.contains(&n)
+                            || VIEW_METHODS.contains(&n)
                     })
                 {
                     return None;

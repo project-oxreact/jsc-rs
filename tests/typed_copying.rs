@@ -14,9 +14,7 @@
 //!     cargo test --release --test typed_copying -- --include-ignored
 //! ```
 //!
-//! Not covered: an index or value that is an object, which converts through its own methods
-//! (user code), the methods read as values, and `Object.prototype` replacements of these names.
-//! They are refused.
+//! An index or value requiring a user-defined conversion is still refused.
 
 use jsc_rs::compiler::{Error as CompileError, Script, compile};
 use jsc_rs::interpreter::Error;
@@ -327,20 +325,33 @@ fn copies_reserve_storage_and_give_it_back() {
     assert_eq!(out, ["TypeError", "TypeError", "RangeError"]);
 }
 
-/// Programs that run natively and that this engine must refuse, not answer. Each prints
-/// something natively.
-const REFUSED: [&str; 9] = [
-    // An index or a value that is an object converts through its own methods.
+#[test]
+fn inherited_typed_methods() {
+    for (source, expected) in [
+        ("print(typeof new Uint8Array(2).with)", "function"),
+        ("print(typeof new Uint8Array(2).toReversed)", "function"),
+        (
+            "Object.prototype.toReversed = function () { return 'polluted' }; print(new Uint8Array([1, 2]).toReversed() + '')",
+            "2,1",
+        ),
+        (
+            "Object.prototype.with = function () { return 'polluted' }; print(new Uint8Array([1, 2]).with(0, 5) + '')",
+            "5,2",
+        ),
+        (
+            "print(Uint8Array.prototype.toReversed.call(new Uint8Array([1, 2])) + '')",
+            "2,1",
+        ),
+    ] {
+        assert_eq!(lines(source).join("\n"), expected, "{source}");
+    }
+}
+
+const REFUSED: [&str; 4] = [
     "print(new Uint8Array(3).with({ valueOf() { return 1 } }, 5) + '')",
     "print(new Uint8Array(3).with(1, { valueOf() { return 5 } }) + '')",
     "print(new BigInt64Array(3).with(1, { valueOf() { return 5n } }) + '')",
     "print(new BigInt64Array(3).with(1, []) + '')",
-    // The methods are no values, and a replacement on Object.prototype is not on the chain.
-    "print(typeof new Uint8Array(2).with)",
-    "print(typeof new Uint8Array(2).toReversed)",
-    "Object.prototype.toReversed = function () { return 'polluted' }; print(new Uint8Array([1, 2]).toReversed() + '')",
-    "Object.prototype.with = function () { return 'polluted' }; print(new Uint8Array([1, 2]).with(0, 5) + '')",
-    "print(Uint8Array.prototype.toReversed.call(new Uint8Array([1, 2])) + '')",
 ];
 
 #[test]

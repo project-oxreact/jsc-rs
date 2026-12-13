@@ -439,6 +439,7 @@ impl Compiler<'_> {
         method: ArrayMethod,
         inputs: &[i32],
         call: (usize, usize),
+        intrinsic: bool,
     ) -> Result<i32> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let receiver = inputs[0];
@@ -446,9 +447,10 @@ impl Compiler<'_> {
         let step = |step| Callee::Host(Host::TypedIteration(step));
         let result = self.local()?;
         let copies = self.constant(Word::from_bool(matches!(method, ArrayMethod::ToSorted)))?;
+        let resolved = self.constant(Word::from_bool(intrinsic))?;
         let sort = self.emit_call(
             step(TypedStep::SortBegin),
-            &[receiver, comparator, copies],
+            &[receiver, comparator, copies, resolved],
             call,
             false,
         )?;
@@ -502,8 +504,16 @@ impl Compiler<'_> {
         self.mov(result, sorted)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(method_itself)?;
-        let called =
-            self.emit_call(Callee::Host(Host::ArrayMethod(method)), inputs, call, false)?;
+        let called = if intrinsic {
+            let op = if matches!(method, ArrayMethod::Sort) {
+                interpreter::TypedMethod::Sort
+            } else {
+                interpreter::TypedMethod::ToSorted
+            };
+            self.typed_step(interpreter::TypedOp::Method(op), inputs)?
+        } else {
+            self.emit_call(Callee::Host(Host::ArrayMethod(method)), inputs, call, false)?
+        };
         self.mov(result, called)?;
         self.out.bind(done)?;
         Ok(result)

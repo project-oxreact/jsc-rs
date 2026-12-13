@@ -305,16 +305,32 @@ fn the_largest_arrays_are_searched_and_reversed_within_budget() {
     assert_eq!(lines(LARGE), LARGE_OUT);
 }
 
-/// Programs that run natively and that this engine must refuse, not answer. Each prints
-/// something natively.
-const REFUSED: [&str; 5] = [
-    // An object converts through its own methods, which are user code, as an index or offset.
+const INHERITED: [(&str, &str); 4] = [
+    (
+        "print(new Uint8Array([1, 2]).indexOf(2, { toString() { return '1' } }))",
+        "1",
+    ),
+    ("var f = new Uint8Array(2).at; print(typeof f)", "function"),
+    (
+        "print(Uint8Array.prototype.indexOf.call(new Uint8Array([1, 2]), 2))",
+        "1",
+    ),
+    (
+        "print(Object.getPrototypeOf(new Uint8Array(1)).reverse === undefined)",
+        "false",
+    ),
+];
+
+#[test]
+fn inherited_typed_methods() {
+    for (source, expected) in INHERITED {
+        assert_eq!(lines(source).join("\n"), expected, "{source}");
+    }
+}
+
+const REFUSED: [&str; 2] = [
     "print(new Uint8Array([1, 2]).at({ valueOf() { return 1 } }))",
     "print(new Int16Array([1, 2]).lastIndexOf(1, { valueOf() { return 1 } }))",
-    // The method is no value, so it cannot be called later or through the prototype.
-    "var f = new Uint8Array(2).at; print(typeof f)",
-    "print(Uint8Array.prototype.indexOf.call(new Uint8Array([1, 2]), 2))",
-    "print(Object.getPrototypeOf(new Uint8Array(1)).reverse === undefined)",
 ];
 
 #[test]
@@ -404,6 +420,9 @@ fn native_corpus() {
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_programs() {
+    for (source, expected) in INHERITED {
+        assert_eq!(compare_with_native(source).trim_end(), expected, "{source}");
+    }
     for (program, expected) in [
         (EQUALITY, &EQUALITY_OUT[..]),
         (OFFSETS, &OFFSETS_OUT[..]),

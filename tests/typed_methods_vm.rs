@@ -322,11 +322,17 @@ fn typed_methods_respect_overrides() {
     }
 }
 
-/// Programs that run natively and that this engine must refuse, not answer. Each prints
-/// something natively.
-const REFUSED: [&str; 8] = [
-    "print(typeof new Uint8Array(2).set)",
-    "print(typeof new Uint8Array(2).fill)",
+#[test]
+fn inherited_typed_methods() {
+    for (source, expected) in [
+        ("print(typeof new Uint8Array(2).set)", "function"),
+        ("print(typeof new Uint8Array(2).fill)", "function"),
+    ] {
+        assert_eq!(lines(source).join("\n"), expected, "{source}");
+    }
+}
+
+const REFUSED: [&str; 6] = [
     "print(new Uint8Array([1, 2]).at({valueOf: function () { return 1 }}))",
     "print(new Uint8Array(4).fill({valueOf: function () { return 7 }}) + '')",
     "print(new Uint8Array(4).fill(1, {valueOf: function () { return 1 }}) + '')",

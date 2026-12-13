@@ -8,6 +8,9 @@ use super::*;
 pub(crate) enum TypedOp {
     CheckLength,
     ElementDefault,
+    JoinLength,
+    Method(TypedMethod),
+    Iterator(IteratorMethod),
     CheckStatic,
     Length { validate: bool },
     DefaultConstructor,
@@ -33,6 +36,22 @@ impl Runtime<'_> {
                 .ok_or_else(|| self.throw_type_error("Receiver should be a typed array view", site))
         };
         match op {
+            TypedOp::Method(method) => {
+                view_at(0)?;
+                self.typed_array_method(method, args[0].object()?, &args[1..], site)
+            }
+            TypedOp::Iterator(method) => {
+                self.validate_view(&view_at(0)?, site)?;
+                self.iterator_method(method, args)
+            }
+            TypedOp::JoinLength => {
+                let view = view_at(0)?;
+                self.validate_view(&view, site)?;
+                if view.length() > MAX_STRING_ELEMENTS {
+                    return Err(Error::StringLimit);
+                }
+                Ok(number(view.length()))
+            }
             TypedOp::Length { validate } => {
                 let view = view_at(0)?;
                 if validate {

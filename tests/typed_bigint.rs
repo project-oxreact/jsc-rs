@@ -378,20 +378,22 @@ fn every_method_of_a_bigint_view_is_refused_explicitly() {
     }
 }
 
-/// Programs that run natively and that this engine must refuse, not answer. Each prints
-/// something natively.
-const REFUSED: [&str; 8] = [
-    // A value that is an object converts through its own methods, which are user code.
+#[test]
+fn inherited_typed_methods() {
+    assert_eq!(
+        lines("print(typeof new BigInt64Array(1).fill)"),
+        ["function"]
+    );
+}
+
+const REFUSED: [&str; 7] = [
     "var a = new BigInt64Array(1); try { a[0] = { valueOf() { return 1n } }; print(a[0]) } catch (e) { print(e.name) }",
     "var a = new BigUint64Array(1); try { a[0] = Object(3n); print(a[0]) } catch (e) { print(e.name) }",
     "var a = new BigInt64Array(1); a[0] = new BigInt64Array([5n]); print(a[0])",
     "var a = new BigInt64Array(1); a[0] = [7n]; print(a[0])",
     "var u = new Uint8Array(1); try { u[0] = { valueOf() { return 1n } }; print(u[0]) } catch (e) { print(e.name) }",
-    // The storage limits are those of the other typed arrays.
     "print(new BigInt64Array((1 << 21) + 1).length)",
     "print(new BigInt64Array(new ArrayBuffer((1 << 24) + 8)).length)",
-    // A method taken off the view as a value cannot be called later.
-    "print(typeof new BigInt64Array(1).fill)",
 ];
 
 #[test]

@@ -12,7 +12,6 @@ impl Compiler<'_> {
     }
 
     pub(super) fn typed_prototype(&mut self, name: &'static str, argc: u8) -> Result<(i32, usize)> {
-        use array_slice::Step;
         let first = FIRST_ARGUMENT as i32;
         let receiver = first - 1;
         if let Some(method) = array_iteration::Iteration::named(name) {
@@ -37,7 +36,42 @@ impl Compiler<'_> {
             self.out.bind(done)?;
             return Ok((result, 2));
         }
-        let subarray = name == "subarray";
+        match name {
+            "slice" | "subarray" => self.typed_range(name == "subarray", receiver, first),
+            "keys" | "entries" => {
+                let method = if name == "keys" {
+                    interpreter::IteratorMethod::Keys
+                } else {
+                    interpreter::IteratorMethod::Entries
+                };
+                Ok((self.typed_step(TypedOp::Iterator(method), &[receiver])?, 0))
+            }
+            "join" => {
+                let length = self.typed_step(TypedOp::JoinLength, &[receiver])?;
+                Ok((self.join_elements(receiver, length, first, (0, 0))?, 1))
+            }
+            "toString" => Ok((self.array_to_string(receiver)?, 0)),
+            "sort" | "toSorted" => {
+                self.typed_step(TypedOp::Length { validate: false }, &[receiver])?;
+                let method = if name == "sort" {
+                    builtins::ArrayMethod::Sort
+                } else {
+                    builtins::ArrayMethod::ToSorted
+                };
+                Ok((
+                    self.typed_sort(method, &[receiver, first], (0, 0), true)?,
+                    1,
+                ))
+            }
+            _ => Err(Error::Unsupported {
+                offset: 0,
+                feature: "typed array prototype method",
+            }),
+        }
+    }
+
+    fn typed_range(&mut self, subarray: bool, receiver: i32, first: i32) -> Result<(i32, usize)> {
+        use array_slice::Step;
         let length = self.typed_step(
             TypedOp::Length {
                 validate: !subarray,

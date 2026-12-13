@@ -152,6 +152,18 @@ try{d.constructor=Int8Array;d.map(x=>{throw 1})}catch(e){print(e instanceof Type
 const p=Object.getPrototypeOf(Uint16Array.prototype);let f=p.reduce;
 print(d.map(x=>x*2) instanceof D,p.map===Int16Array.prototype.map,f.call(d,(a,b)=>a+b),f.call(d,(a,b)=>a===undefined?b:a,undefined));
 try{p.map.call([],x=>x)}catch(e){print(e.name)}","true true 3 1\nTypeError"),
+("class D extends Int16Array { reverse(){return super.reverse()} get length(){return 99} }
+let d=D.of(1,2,3),p=Object.getPrototypeOf(Int8Array.prototype);
+print(d.reverse()===d,p.join.call(d,':'),d.toString(),p.at.call(d,-1));
+print(d.keys().next().value,d.entries().next().value[1],p.copyWithin.length,p.reverse.length);
+print(d.toSorted() instanceof D,d.with(0,1) instanceof Int16Array,d.toReversed() instanceof D);
+let g=createGlobalObject();const rev=g.Int8Array.prototype.reverse;print(rev.call(d)===d,d[0]);try{rev.call({})}catch(e){print(e instanceof g.TypeError)}",
+"true 3:2:1 3,2,1 1\n0 3 2 0\nfalse true false\ntrue 1\ntrue"),
+("class B extends BigInt64Array{}const a=B.of(3n,2n,1n);const sort=a.sort;
+a.sort=()=>0;print(sort.call(a,(x,y)=>x<y?-1:1)===a,a.join('/'));
+const p=Object.getPrototypeOf(Int8Array.prototype); delete p.reverse;
+print(typeof a.reverse,'reverse' in a);try{a.reverse()}catch(e){print(e.name)}",
+"true 1/2/3\nundefined false\nTypeError"),
 ];
 
 #[test]

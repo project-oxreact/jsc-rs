@@ -58,7 +58,9 @@ impl BuiltinFrame {
             Self::Reflect(method) | Self::ReflectWithReceiver(method) => method.length(),
             Self::ReflectApply => 3,
             Self::TypedPrototype("slice" | "subarray" | "copyWithin" | "with", _) => 2,
-            Self::TypedPrototype("reverse" | "toReversed" | "entries" | "keys", _) => 0,
+            Self::TypedPrototype("reverse" | "toReversed" | "entries" | "keys" | "toString", _) => {
+                0
+            }
             Self::TypedOf | Self::Math("random") => 0,
             Self::ParseInt | Self::Math("atan2" | "hypot" | "imul" | "min" | "max" | "pow") => 2,
             _ => 1,

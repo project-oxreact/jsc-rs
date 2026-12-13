@@ -16,10 +16,9 @@
 //!     cargo test --release --test typed_sorting -- --include-ignored
 //! ```
 //!
-//! A comparator that is a function is in `tests/typed_comparators.rs`. Not covered at all: a
-//! method read as a value and `Object.prototype` replacements of these names, which are refused.
+//! A comparator that is a function is in `tests/typed_comparators.rs`.
 
-use jsc_rs::compiler::{Error as CompileError, Script, compile};
+use jsc_rs::compiler::{Script, compile};
 use jsc_rs::interpreter::Error;
 use std::process::Command;
 
@@ -377,18 +376,6 @@ fn lines(source: &str) -> Vec<String> {
     out
 }
 
-/// Whether this engine refuses `source` outright, as opposed to running it.
-fn refused(source: &str) -> bool {
-    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-        Err(other) => panic!("{source}: {other:?}"),
-        Ok(script) => matches!(
-            script.execute_value(10_000_000),
-            Err(Error::Unsupported { .. })
-        ),
-    }
-}
-
 #[test]
 fn the_corpus_prints_what_the_native_shell_printed() {
     let out = lines(CORPUS);
@@ -472,22 +459,31 @@ fn sorted_copies_reserve_storage_and_give_it_back() {
     assert_eq!(out, ["TypeError"]);
 }
 
-/// Programs that run natively and that this engine must refuse, not answer. Each prints
-/// something natively.
-const REFUSED: [&str; 6] = [
-    // The methods are no values, and a replacement on Object.prototype is not on the chain.
-    "print(typeof new Uint8Array(2).sort)",
-    "print(typeof new Uint8Array(2).toSorted)",
-    "Object.prototype.sort = function () { return 'polluted' }; print(new Uint8Array([2, 1]).sort() + '')",
-    "Object.prototype.toSorted = function () { return 'polluted' }; print(new Uint8Array([2, 1]).toSorted() + '')",
-    "print(Uint8Array.prototype.sort.call(new Uint8Array([2, 1])) + '')",
-    "print(Uint8Array.prototype.toSorted.call(new Uint8Array([2, 1])) + '')",
+const INHERITED: [(&str, &str); 6] = [
+    ("print(typeof new Uint8Array(2).sort)", "function"),
+    ("print(typeof new Uint8Array(2).toSorted)", "function"),
+    (
+        "Object.prototype.sort = function () { return 'polluted' }; print(new Uint8Array([2, 1]).sort() + '')",
+        "1,2",
+    ),
+    (
+        "Object.prototype.toSorted = function () { return 'polluted' }; print(new Uint8Array([2, 1]).toSorted() + '')",
+        "1,2",
+    ),
+    (
+        "print(Uint8Array.prototype.sort.call(new Uint8Array([2, 1])) + '')",
+        "1,2",
+    ),
+    (
+        "print(Uint8Array.prototype.toSorted.call(new Uint8Array([2, 1])) + '')",
+        "1,2",
+    ),
 ];
 
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for source in REFUSED {
-        assert!(refused(source), "{source}");
+fn inherited_typed_methods() {
+    for (source, expected) in INHERITED {
+        assert_eq!(lines(source), [expected], "{source}");
     }
 }
 
@@ -583,15 +579,10 @@ fn native_programs() {
     }
 }
 
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
-    let (native, library) = live_binaries();
-    for source in REFUSED {
-        let file = program_file(source);
-        let output = run_program(&native, Some(&library), &file);
-        std::fs::remove_file(&file).expect("remove the program");
-        assert!(!output.is_empty(), "{source}");
+fn native_inherited_methods() {
+    for (source, expected) in INHERITED {
+        assert_eq!(compare_with_native(source).trim_end(), expected, "{source}");
     }
 }
