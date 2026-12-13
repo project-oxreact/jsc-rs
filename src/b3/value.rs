@@ -37,6 +37,11 @@ impl Type {
         matches!(self, Type::Int32 | Type::Int64)
     }
 
+    /// `Type::isFloat()`.
+    pub const fn is_float(self) -> bool {
+        matches!(self, Type::Float | Type::Double)
+    }
+
     /// `pointerType()` in `B3Type.h`: pointers are Int64.
     pub const fn pointer_type() -> Type {
         Type::Int64
@@ -107,6 +112,7 @@ pub enum Opcode {
     Below,
     AboveEqual,
     BelowEqual,
+    EqualOrUnordered,
     Select,
     Trunc,
     ZExt32,
@@ -312,6 +318,7 @@ impl Value {
                 | Opcode::Below
                 | Opcode::AboveEqual
                 | Opcode::BelowEqual
+                | Opcode::EqualOrUnordered
         )
     }
 
@@ -485,7 +492,8 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::Above
         | Opcode::Below
         | Opcode::AboveEqual
-        | Opcode::BelowEqual => num_args == 2,
+        | Opcode::BelowEqual
+        | Opcode::EqualOrUnordered => num_args == 2,
         // FMin/FMax are binary (pinned `return Two`).
         Opcode::FMin | Opcode::FMax => num_args == 2,
         // Select takes three children (pinned `case Select: return Three`).
@@ -668,6 +676,20 @@ pub(crate) fn type_for(
                 return Err(ValueError::BadType {
                     opcode,
                     detail: "integer comparisons require two Int operands of the same type",
+                });
+            }
+            Type::Int32
+        }
+        // EqualOrUnordered: floating point only (B3Validate requires both
+        // children to share a float type); result is Int32 bool like every
+        // comparison (pinned typeFor).
+        Opcode::EqualOrUnordered => {
+            let first = children[0].ty;
+            let second = children[1].ty;
+            if !first.is_float() || first != second {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "EqualOrUnordered requires two same-typed Float/Double operands",
                 });
             }
             Type::Int32
@@ -893,7 +915,7 @@ pub(crate) fn type_for(
 }
 
 /// All comparison opcodes in scope (signed and unsigned).
-pub const COMPARE_OPCODES: [Opcode; 10] = [
+pub const COMPARE_OPCODES: [Opcode; 11] = [
     Opcode::Equal,
     Opcode::NotEqual,
     Opcode::LessThan,
@@ -904,4 +926,5 @@ pub const COMPARE_OPCODES: [Opcode; 10] = [
     Opcode::Below,
     Opcode::AboveEqual,
     Opcode::BelowEqual,
+    Opcode::EqualOrUnordered,
 ];

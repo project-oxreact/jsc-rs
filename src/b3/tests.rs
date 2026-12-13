@@ -1244,6 +1244,17 @@ fn compare_opcodes_validate_and_return_bool() {
     let a = proc.add_const32(Origin::bytecode(100), -1);
     let b = proc.add_const32(Origin::bytecode(101), 1);
     for op in COMPARE_OPCODES {
+        if op == Opcode::EqualOrUnordered {
+            // Float-only opcode: Int operands are rejected (B3Validate).
+            assert!(matches!(
+                proc.add_compare(op, Origin::bytecode(102), a, b),
+                Err(ValueError::BadType {
+                    opcode: Opcode::EqualOrUnordered,
+                    ..
+                })
+            ));
+            continue;
+        }
         let id = proc.add_compare(op, Origin::bytecode(102), a, b).unwrap();
         let v = proc.value(id);
         assert_eq!(v.ty(), Type::Int32, "{op:?} result is Int32 bool");
@@ -1303,6 +1314,9 @@ fn compare_folds_match_signed_and_unsigned_semantics() {
         let ca = proc.add_const32(Origin::NONE, a);
         let cb = proc.add_const32(Origin::NONE, b);
         for op in COMPARE_OPCODES {
+            if op == Opcode::EqualOrUnordered {
+                continue; // float-only; covered by its own tests
+            }
             let id = proc.add_compare(op, Origin::NONE, ca, cb).unwrap();
             let (ua, ub) = (a as u32, b as u32);
             let expected = match op {
@@ -3200,5 +3214,86 @@ fn sext_to64_folds_sign_extension_of_const32() {
     let c = proc.add_const32(Origin::NONE, 5);
     let arg = proc.add_identity(Origin::NONE, c);
     let id = proc.add_sext8_to64(Origin::NONE, arg).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+}
+
+// ---- EqualOrUnordered (float compare, unordered-or-equal) ----
+
+#[test]
+fn equal_or_unordered_validates_float_operands_and_int32_result() {
+    let mut proc = Procedure::new();
+    let a = proc.add_const_double(Origin::bytecode(1500), 1.5);
+    let b = proc.add_const_double(Origin::bytecode(1501), 2.5);
+    let id = proc
+        .add_equal_or_unordered(Origin::bytecode(1502), a, b)
+        .unwrap();
+    let v = proc.value(id);
+    assert_eq!(v.opcode(), Opcode::EqualOrUnordered);
+    assert_eq!(v.num_children(), 2);
+    assert_eq!(v.ty(), Type::Int32, "comparison result is Int32 bool");
+    assert!(v.returns_bool());
+    assert_eq!(v.origin().bytecode_index(), Some(1502));
+    // Float operands work too.
+    let fa = proc.add_const_float(Origin::NONE, 0.0);
+    let fb = proc.add_const_float(Origin::NONE, -0.0);
+    let id = proc.add_equal_or_unordered(Origin::NONE, fa, fb).unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Int32);
+    // Int operands rejected (B3Validate: children must be float).
+    let c32a = proc.add_const32(Origin::NONE, 1);
+    let c32b = proc.add_const32(Origin::NONE, 1);
+    assert!(matches!(
+        proc.add_equal_or_unordered(Origin::NONE, c32a, c32b),
+        Err(ValueError::BadType {
+            opcode: Opcode::EqualOrUnordered,
+            ..
+        })
+    ));
+    // Mismatched float widths rejected.
+    assert!(matches!(
+        proc.add_equal_or_unordered(Origin::NONE, a, fb),
+        Err(ValueError::BadType {
+            opcode: Opcode::EqualOrUnordered,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn equal_or_unordered_folds_nan_paths_and_signed_zero() {
+    let mut proc = Procedure::new();
+    let nan_d = proc.add_const_double(Origin::NONE, f64::NAN);
+    let nan_f = proc.add_const_float(Origin::NONE, f32::NAN);
+    let one_d = proc.add_const_double(Origin::NONE, 1.0);
+    let two_d = proc.add_const_double(Origin::NONE, 2.0);
+    let pz_d = proc.add_const_double(Origin::NONE, 0.0);
+    let nz_d = proc.add_const_double(Origin::NONE, -0.0);
+    let pz_f = proc.add_const_float(Origin::NONE, 0.0);
+    let nz_f = proc.add_const_float(Origin::NONE, -0.0);
+
+    // NaN on either side is unordered -> true (both NaN paths).
+    for (l, r, expected) in [
+        (nan_d, one_d, 1),
+        (one_d, nan_d, 1),
+        (nan_d, nan_d, 1),
+        (nan_f, pz_f, 1),
+        // Plain equality.
+        (one_d, one_d, 1),
+        (one_d, two_d, 0),
+        // Signed zero: 0.0 == -0.0 is true (not unordered).
+        (pz_d, nz_d, 1),
+        (nz_f, pz_f, 1),
+    ] {
+        let id = proc.add_equal_or_unordered(Origin::NONE, l, r).unwrap();
+        assert_eq!(
+            proc.fold_binary(id),
+            Some(Folded::I32(expected)),
+            "EqualOrUnordered"
+        );
+    }
+    // Non-constant operand never folds.
+    let arg = proc.add_opaque(Origin::NONE, one_d).unwrap();
+    let id = proc
+        .add_equal_or_unordered(Origin::NONE, arg, two_d)
+        .unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }

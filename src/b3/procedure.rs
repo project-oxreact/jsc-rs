@@ -379,6 +379,17 @@ impl Procedure {
         self.add_binary(opcode, false, origin, left, right)
     }
 
+    /// `EqualOrUnordered`: unordered-or-equal comparison, float operands only
+    /// (B3Validate requires same-typed float children), Int32 bool result.
+    pub fn add_equal_or_unordered(
+        &mut self,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_compare(Opcode::EqualOrUnordered, origin, left, right)
+    }
+
     /// `root->appendNew<Value>(proc, Select, origin, cond, true_value, false_value)`.
     /// The condition must be Int32 (bool); both arms share a non-Void type and
     /// the result type is the arm type (pinned `typeFor` returns
@@ -1015,6 +1026,29 @@ impl Procedure {
                             }
                             _ => None,
                         }
+                    }
+                    _ => None,
+                }
+            }
+            // EqualOrUnordered folds two float constants conservatively via
+            // the landed equalOrUnorderedConstant folds: NaN on either side
+            // is true; otherwise true iff the values compare equal (so +0.0
+            // == -0.0 is true, any NaN payload is true). A non-constant
+            // operand never folds.
+            Opcode::EqualOrUnordered => {
+                let (left, right) = (value.child(0), value.child(1));
+                let lv = self.value(left);
+                let rv = self.value(right);
+                match (lv.payload(), rv.payload(), value.ty()) {
+                    (Payload::ConstDouble(a), Payload::ConstDouble(b), Type::Int32) => {
+                        ConstDouble::new(a)
+                            .equal_or_unordered(Some(ConstDouble::new(b)))
+                            .map(|r| Folded::I32(r as i32))
+                    }
+                    (Payload::ConstFloat(a), Payload::ConstFloat(b), Type::Int32) => {
+                        ConstFloat::new(a)
+                            .equal_or_unordered(Some(ConstFloat::new(b)))
+                            .map(|r| Folded::I32(r as i32))
                     }
                     _ => None,
                 }
