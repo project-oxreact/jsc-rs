@@ -18,6 +18,9 @@
 //! - greedy and lazy `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`;
 //! - legacy escapes, including octal/hex/control escapes and numbered
 //!   backreferences;
+//! - named capture groups and `\k<name>` references, including duplicate
+//!   names in disjoint alternatives; `\k` remains a legacy identity escape
+//!   only when the pattern declares no named capture;
 //! - `d`, `g`, `i`, `m`, `s`, `u`, `v`, and `y` flags.
 //!
 //! Unicode mode supports surrogate-pair literals, `\u{...}` code point escapes,
@@ -633,7 +636,6 @@ enum Node {
     BackRef(usize),
     NamedBackReference {
         name: Vec<u16>,
-        terminated: bool,
     },
     NamedBackRefs(Vec<usize>),
     Lookahead {
@@ -817,7 +819,7 @@ struct Parsed {
     group_count: usize,
     max_backreference: usize,
     group_names: Vec<Option<Vec<u16>>>,
-    unterminated_named_backreference: bool,
+    named_reference_identity_escape: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -832,7 +834,6 @@ enum Escaped {
     BackReference(usize),
     NamedBackReference {
         name: Vec<u16>,
-        terminated: bool,
     },
 }
 
@@ -978,7 +979,7 @@ struct Parser<'a> {
     backreference_limit: usize,
     set_work: usize,
     group_names: Vec<Option<Vec<u16>>>,
-    unterminated_named_backreference: bool,
+    named_reference_identity_escape: bool,
     depth: usize,
     ignore_case: bool,
 }
@@ -994,7 +995,7 @@ impl<'a> Parser<'a> {
             backreference_limit,
             set_work: 0,
             group_names: vec![None],
-            unterminated_named_backreference: false,
+            named_reference_identity_escape: false,
             depth: 0,
             ignore_case: flags.ignore_case,
         }
@@ -1013,7 +1014,7 @@ impl<'a> Parser<'a> {
             group_count: self.group_count,
             max_backreference: self.max_backreference,
             group_names: self.group_names,
-            unterminated_named_backreference: self.unterminated_named_backreference,
+            named_reference_identity_escape: self.named_reference_identity_escape,
         })
     }
 
@@ -1139,8 +1140,8 @@ impl<'a> Parser<'a> {
                         ),
                         Escaped::WordBoundary(invert) => (Node::WordBoundary(invert), false),
                         Escaped::BackReference(index) => (Node::BackRef(index), true),
-                        Escaped::NamedBackReference { name, terminated } => {
-                            (Node::NamedBackReference { name, terminated }, true)
+                        Escaped::NamedBackReference { name } => {
+                            (Node::NamedBackReference { name }, true)
                         }
                     };
                     nodes.push(node);
@@ -1726,20 +1727,24 @@ impl<'a> Parser<'a> {
             }
             b'k' => {
                 self.index += 1;
+                let after_k = self.index;
                 if !in_class && self.peek() == Some(b'<' as u16) {
-                    if !self.pattern[self.index + 1..].contains(&(b'>' as u16)) {
-                        if self.flags.unicode {
-                            return Err(CompileError::InvalidUnicodeEscape);
-                        }
-                        self.unterminated_named_backreference = true;
-                        return Ok(Escaped::Literal(u32::from(b'k')));
-                    }
                     self.index += 1;
-                    let (name, terminated) = self.parse_named_backreference_name()?;
-                    Ok(Escaped::NamedBackReference { name, terminated })
-                } else if self.flags.unicode {
+                    match self.try_parse_named_backreference_name()? {
+                        Some(name) => {
+                            return Ok(Escaped::NamedBackReference { name });
+                        }
+                        None => self.index = after_k,
+                    }
+                }
+                // `\k` is an identity escape only when it does not begin a
+                // valid `\k<GroupName>` reference. Annex B still makes that
+                // escape an early error when the pattern declares any named
+                // capture, so remember it for the final validation pass.
+                if self.flags.unicode {
                     Err(CompileError::InvalidUnicodeEscape)
                 } else {
+                    self.named_reference_identity_escape = true;
                     Ok(Escaped::Literal(u32::from(b'k')))
                 }
             }
@@ -1953,30 +1958,63 @@ impl<'a> Parser<'a> {
         Ok(u32::from(value))
     }
 
-    fn parse_named_backreference_name(&mut self) -> Result<(Vec<u16>, bool), CompileError> {
+    /// Consume a `GroupName` for `\k<...>` and the closing `>`.
+    ///
+    /// Returns `None` without consuming input when the characters after `<`
+    /// are not a valid `RegExpIdentifierName` terminated by `>`. That makes
+    /// the caller fall back to the legacy `\k` identity escape, matching the
+    /// parser's `tryConsumeGroupName` behavior for malformed references.
+    fn try_parse_named_backreference_name(&mut self) -> Result<Option<Vec<u16>>, CompileError> {
+        let start = self.index;
         let mut name = Vec::new();
-        while let Some(ch) = self.peek() {
+        let mut first = true;
+        loop {
+            let Some(ch) = self.peek() else {
+                self.index = start;
+                return Ok(None);
+            };
             if ch == b'>' as u16 {
                 self.index += 1;
-                return Ok((name, true));
+                if name.is_empty() {
+                    self.index = start;
+                    return Ok(None);
+                }
+                return Ok(Some(name));
             }
-            if ch == b'\\' as u16 {
+            let code_point = if ch == b'\\' as u16 {
                 self.index += 1;
                 if self.peek() != Some(b'u' as u16) {
-                    return Err(CompileError::InvalidNamedBackreference);
+                    self.index = start;
+                    return Ok(None);
                 }
                 self.index += 1;
-                let code_point = self.parse_group_name_escape()?;
-                let Some(character) = char::from_u32(code_point) else {
-                    return Err(CompileError::InvalidNamedBackreference);
-                };
-                let mut units = [0u16; 2];
-                name.extend_from_slice(character.encode_utf16(&mut units));
+                self.parse_group_name_escape()?
             } else {
-                name.push(self.consume());
+                let Some((code_point, width)) = group_name_code_point(self.pattern, self.index)
+                else {
+                    self.index = start;
+                    return Ok(None);
+                };
+                self.index += width;
+                code_point
+            };
+            let Some(character) = char::from_u32(code_point) else {
+                self.index = start;
+                return Ok(None);
+            };
+            let valid = if first {
+                crate::lexer::is_identifier_start(character)
+            } else {
+                crate::lexer::is_identifier_part(character)
+            };
+            if !valid {
+                self.index = start;
+                return Ok(None);
             }
+            let mut units = [0u16; 2];
+            name.extend_from_slice(character.encode_utf16(&mut units));
+            first = false;
         }
-        Ok((name, false))
     }
 
     fn try_parse_braced_quantifier(&mut self) -> Result<Option<(usize, usize)>, CompileError> {
@@ -2237,20 +2275,15 @@ fn resolve_named_backrefs(
     unicode: bool,
 ) -> Result<Node, CompileError> {
     match node {
-        Node::NamedBackReference { name, terminated } => {
+        Node::NamedBackReference { name } => {
             if named_groups.is_empty() {
                 if unicode {
                     return Err(CompileError::InvalidNamedBackreference);
                 }
                 let mut nodes = vec![Node::Char(u32::from(b'k')), Node::Char(u32::from(b'<'))];
                 nodes.extend(name.into_iter().map(|unit| Node::Char(u32::from(unit))));
-                if terminated {
-                    nodes.push(Node::Char(u32::from(b'>')));
-                }
+                nodes.push(Node::Char(u32::from(b'>')));
                 return Ok(sequence(nodes));
-            }
-            if !terminated {
-                return Err(CompileError::InvalidNamedBackreference);
             }
             let Some(group) = named_groups.iter().find(|group| group.name == name) else {
                 return Err(CompileError::InvalidNamedBackreference);
@@ -2313,7 +2346,7 @@ fn finalize_named_groups(
     unicode: bool,
 ) -> Result<(Node, Vec<NamedGroup>), CompileError> {
     let named_groups = collect_named_groups(&parsed.group_names);
-    if parsed.unterminated_named_backreference && !named_groups.is_empty() {
+    if parsed.named_reference_identity_escape && !named_groups.is_empty() {
         return Err(CompileError::InvalidNamedBackreference);
     }
     let name_ids = name_ids_for_groups(&parsed.group_names, &named_groups);
@@ -3082,7 +3115,15 @@ impl Program {
         if input_end != input_start + length {
             return false;
         }
-        continuation(context, input_end)
+        // A forward reference consumes input from `position` to `input_end`.
+        // A backward reference consumes the same text to the left, so matching
+        // continues at `input_start`; returning `input_end` would move back to
+        // where the reference began and corrupt capture spans around it.
+        let next = match direction {
+            Direction::Forward => input_end,
+            Direction::Backward => input_start,
+        };
+        continuation(context, next)
     }
 
     fn backreference_input_end(
@@ -4168,6 +4209,225 @@ mod tests {
             Regex::new(r"(?<x>a)|(?<x>b)\k<x", "").unwrap_err(),
             CompileError::InvalidNamedBackreference
         );
+    }
+
+    #[test]
+    fn named_references_require_a_valid_group_name() {
+        // Annex B only treats `\k` as an identity escape when it does not
+        // begin a valid `\k<GroupName>` reference. That escape is still an
+        // early error when the pattern declares any named capture.
+        for pattern in [
+            r"\k(?<a>x)",
+            r"[\k](?<a>x)",
+            r"\kxa(?<a>x)",
+            r"(?<a>x)\k",
+            r"\k<a b>(?<a>x)",
+            r"\k<a(?<a>x)",
+            r"\k<a(?<b>x)",
+        ] {
+            assert_eq!(
+                Regex::new(pattern, "").unwrap_err(),
+                CompileError::InvalidNamedBackreference,
+                "{pattern}"
+            );
+        }
+
+        // Without named captures the same escapes remain literal, including
+        // names that are not valid GroupNames.
+        for (pattern, input) in [
+            (r"\k", "k"),
+            (r"\k<a", "k<a"),
+            (r"\k<a-b>", "k<a-b>"),
+            (r"\k<1>", "k<1>"),
+            (r"\k<>", "k<>"),
+            (r"\k<😀>", "k<😀>"),
+            (r"\k<\u0061>", "k<a>"),
+        ] {
+            let length = utf16(input).len();
+            assert_eq!(
+                span(&exec(pattern, "", input)),
+                Some((0, length)),
+                "{pattern}"
+            );
+        }
+        assert_eq!(span(&exec(r"[\k<a>]", "", "k")), Some((0, 1)));
+        assert_eq!(span(&exec(r"[\k]", "", "k")), Some((0, 1)));
+
+        // Unicode mode rejects the identity escape outright.
+        for pattern in [r"\k", r"\k<1>", r"\k<a b>", r"\k<a"] {
+            assert_eq!(
+                Regex::new(pattern, "u").unwrap_err(),
+                CompileError::InvalidUnicodeEscape,
+                "{pattern}"
+            );
+        }
+        assert_eq!(
+            Regex::new(r"\k<z>", "u").unwrap_err(),
+            CompileError::InvalidNamedBackreference
+        );
+
+        // Escaped names decode before a reference is resolved.
+        assert_eq!(span(&exec(r"(?<a>x)\k<\u0061>", "", "xx")), Some((0, 2)));
+        assert_eq!(span(&exec(r"(?<a>x)\k<\u0061>", "u", "xx")), Some((0, 2)));
+        assert_eq!(
+            span(&exec(r"(?<𐐀>x)\k<\u{10400}>", "u", "xx")),
+            Some((0, 2))
+        );
+    }
+
+    #[test]
+    fn backward_backreferences_consume_toward_the_left() {
+        // A backward reference must leave the matcher before the text it
+        // consumed. Otherwise an enclosing capture sees an empty span and a
+        // term to its left sees the wrong position.
+        assert_eq!(span(&exec(r"(?<=(a)\1)b", "", "aab")), Some((2, 3)));
+        assert_eq!(span(&exec(r"(?<=(a)\1)b", "", "ab")), Some((1, 2)));
+        assert_eq!(span(&exec(r"(?<=(a)\1)b", "", "xb")), None);
+
+        let matched = exec(r"(?<=(x\1)(ab))c", "", "xabc").expect("grouped backward reference");
+        assert_eq!((matched.start, matched.end), (3, 4));
+        assert_eq!(matched.capture(1), Some((0, 1)));
+        assert_eq!(matched.capture(2), Some((1, 3)));
+
+        let matched = exec(r"(?<=((?:\3|b))(?<=\2(a))(aa)).", "", "aaaax")
+            .expect("capture ordering across nested assertions");
+        assert_eq!((matched.start, matched.end), (4, 5));
+        assert_eq!(matched.capture(1), Some((0, 2)));
+        assert_eq!(matched.capture(2), Some((1, 2)));
+        assert_eq!(matched.capture(3), Some((2, 4)));
+
+        assert_eq!(span(&exec(r"(?<=\1{2}(a))b", "", "aaab")), Some((3, 4)));
+        assert_eq!(span(&exec(r"(?<=\1{2}(a))b", "", "xaab")), None);
+        assert_eq!(span(&exec(r"(?<=x\1*(a))b", "", "xaaab")), Some((4, 5)));
+        assert_eq!(span(&exec(r"(?<=x\1*(a))b", "", "yaaab")), None);
+        let matched = exec(r"(a)?b(?<=\1\1b)", "", "ab").expect("optional group declined");
+        assert_eq!((matched.start, matched.end), (1, 2));
+        assert_eq!(matched.capture(1), None);
+        let matched = exec(r"(a)?b(?<=\1\1b)", "", "aab").expect("leftward reference pair");
+        assert_eq!((matched.start, matched.end), (1, 3));
+        assert_eq!(matched.capture(1), Some((1, 2)));
+        assert_eq!(span(&exec(r"(?<!\1{2}(a))b", "", "xaab")), Some((3, 4)));
+        assert_eq!(span(&exec(r"(?<!x\1*(a))b", "", "xaab")), None);
+
+        // Duplicate names share the backwards direction.
+        let matched =
+            exec(r"(?<=(?<n>a)|(?<n>b))\k<n>", "", "bb").expect("backward named reference");
+        assert_eq!((matched.start, matched.end), (1, 2));
+        assert_eq!(matched.capture(1), None);
+        assert_eq!(matched.capture(2), Some((0, 1)));
+        assert_eq!(span(&exec(r"(?<=\k<n>{2}(?<n>a))b", "", "xaab")), None);
+        assert_eq!(
+            span(&exec(r"(?<=\k<n>{2}(?<n>a)|\k<n>{2}(?<n>b))c", "", "abbc")),
+            None
+        );
+        let matched = exec(r"(?<=x\k<n>*(?<n>a)|x\k<n>*(?<n>b))c", "", "xbc")
+            .expect("quantified duplicate reference");
+        assert_eq!((matched.start, matched.end), (2, 3));
+        assert_eq!(matched.capture(2), Some((1, 2)));
+
+        // References to groups captured by other lookbehind terms.
+        let matched = exec(r"(?<=(a)(b))\2\1", "", "abba").expect("reordered references");
+        assert_eq!((matched.start, matched.end), (2, 4));
+        assert_eq!(matched.capture(1), Some((0, 1)));
+        assert_eq!(matched.capture(2), Some((1, 2)));
+        let matched = exec(r"(?<=([ab])+)c", "", "abc").expect("greedy backward class");
+        assert_eq!((matched.start, matched.end), (2, 3));
+        assert_eq!(matched.capture(1), Some((0, 1)));
+        assert_eq!(span(&exec(r"(?<=(a+))\1", "", "xaaaa")), Some((2, 3)));
+    }
+
+    #[test]
+    fn quantified_captures_reset_and_backtrack() {
+        let matched = exec(r"(?:^(a)|\1(a)|(ab)){2}", "", "aab").expect("capture reset");
+        assert_eq!((matched.start, matched.end), (0, 2));
+        assert_eq!(matched.capture(1), None);
+        assert_eq!(matched.capture(2), Some((1, 2)));
+        assert_eq!(matched.capture(3), None);
+
+        let matched = exec(r"(?:(a)|\1b){2}", "", "ab").expect("empty backreference");
+        assert_eq!((matched.start, matched.end), (0, 2));
+        assert_eq!(matched.capture(1), None);
+
+        let matched = exec(r"(?:(a)|b){3}", "", "aba").expect("last iteration capture");
+        assert_eq!(matched.capture(1), Some((2, 3)));
+        let matched = exec(r"(?:(a)|b){3}", "", "abb").expect("last iteration without capture");
+        assert_eq!(matched.capture(1), None);
+
+        let matched = exec(r"(?:(a)(b)){2}", "", "abab").expect("nested reset");
+        assert_eq!(matched.capture(1), Some((2, 3)));
+        assert_eq!(matched.capture(2), Some((3, 4)));
+
+        let matched = exec(r"(?:(?<x>a)|(?<x>b)){2}", "", "ab").expect("duplicate reset");
+        assert_eq!(matched.capture(1), None);
+        assert_eq!(matched.capture(2), Some((1, 2)));
+
+        let matched = exec(r"(?<A>)|(?<A>)*\k<A>", "", "").expect("empty first alternative");
+        assert_eq!(matched.capture(1), Some((0, 0)));
+        assert_eq!(matched.capture(2), None);
+
+        let matched = exec(r"(?:(?<A>a)|(?<A>b)*)\k<A>", "", "bb").expect("duplicate repeated");
+        assert_eq!((matched.start, matched.end), (0, 2));
+        assert_eq!(matched.capture(1), None);
+        assert_eq!(matched.capture(2), Some((0, 1)));
+
+        let matched = exec(r"(a*)+", "", "b").expect("empty required iteration");
+        assert_eq!(matched.capture(1), Some((0, 0)));
+        let matched = exec(r"(a*)*", "", "b").expect("empty optional iteration");
+        assert_eq!(matched.capture(1), None);
+
+        let matched = exec(r"(?:(?<x>a)|(?<x>b)\k<x>)+", "", "abba").expect("duplicate backtrack");
+        assert_eq!((matched.start, matched.end), (0, 4));
+        assert_eq!(matched.capture(1), Some((3, 4)));
+        assert_eq!(matched.capture(2), None);
+    }
+
+    #[test]
+    fn lookaround_captures_follow_backtracking() {
+        let matched = exec(r"(a)(?=(b))", "", "ab").expect("lookahead capture");
+        assert_eq!(matched.capture(1), Some((0, 1)));
+        assert_eq!(matched.capture(2), Some((1, 2)));
+
+        let matched = exec(r"(?:(?=(a)(b))xy|ab)", "", "ab").expect("failed alternative restores");
+        assert_eq!((matched.start, matched.end), (0, 2));
+        assert_eq!(matched.capture(1), None);
+        assert_eq!(matched.capture(2), None);
+
+        let matched = exec(r"(?!(a){2}).", "", "ab").expect("negative lookahead clears");
+        assert_eq!((matched.start, matched.end), (0, 1));
+        assert_eq!(matched.capture(1), None);
+        let matched = exec(r"(?!(a)(b)).", "", "abc").expect("negative lookahead retries");
+        assert_eq!((matched.start, matched.end), (1, 2));
+        assert_eq!(matched.capture(1), None);
+        assert_eq!(matched.capture(2), None);
+
+        let matched = exec(r"(?:(?=(?<a>x))y|(?=(?<a>x))x)", "", "x").expect("duplicate lookahead");
+        assert_eq!(matched.capture(1), None);
+        assert_eq!(matched.capture(2), Some((0, 1)));
+
+        let matched =
+            exec(r"(?:(?<=(a))b(\1))+", "", "abaaba").expect("repeated lookbehind capture");
+        assert_eq!((matched.start, matched.end), (1, 3));
+        assert_eq!(matched.capture(1), Some((0, 1)));
+        assert_eq!(matched.capture(2), Some((2, 3)));
+
+        let matched =
+            exec(r"((?<=(\w))x)+", "", "axbx").expect("lookbehind capture across iteration");
+        assert_eq!((matched.start, matched.end), (1, 2));
+        assert_eq!(matched.capture(1), Some((1, 2)));
+        assert_eq!(matched.capture(2), Some((0, 1)));
+
+        let matched = exec(r"(x(?<=(x))y)*z", "", "xyxyz").expect("last iteration lookbehind");
+        assert_eq!((matched.start, matched.end), (0, 5));
+        assert_eq!(matched.capture(1), Some((2, 4)));
+        assert_eq!(matched.capture(2), Some((2, 3)));
+
+        let matched = exec(r"(?<=(?<x>a)|(?<x>b))c", "", "bc").expect("duplicate lookbehind");
+        assert_eq!(matched.capture(1), None);
+        assert_eq!(matched.capture(2), Some((0, 1)));
+
+        let matched = exec(r"(?<=(ab))\1", "", "abab").expect("lookbehind then reference");
+        assert_eq!((matched.start, matched.end), (2, 4));
+        assert_eq!(matched.capture(1), Some((0, 2)));
     }
 
     #[test]

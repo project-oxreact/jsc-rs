@@ -702,6 +702,84 @@ mod tests {
         assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
     }
 
+    const CAPTURE_SEMANTICS_SCRIPT: &str = r#"
+        let r1=/(?:(?<x>a)|(?<x>b)){2}/d.exec("ab");
+        print(r1[1]===undefined, r1[2], r1.groups.x, r1.indices[1]===undefined,
+              r1.indices[2].join(","), r1.indices.groups.x.join(","));
+        let r2=/(?:^(a)|\1(a)|(ab)){2}/.exec("aab");
+        print(r2[1]===undefined, r2[2], r2[3]===undefined);
+        let r3=/(?<=(a)\1)b/.exec("aab");
+        print(r3.index, r3[0], r3[1]);
+        let r4=/(?<=(a)\1)b/.exec("ab");
+        print(r4.index, r4[0], r4[1]);
+        let r5=/(?<=((?:\3|b))(?<=\2(a))(aa))./.exec("aaaax");
+        print(r5.index, r5[0], r5[1], r5[2], r5[3]);
+        let r6=/(?!(a){2})./.exec("ab");
+        print(r6[0], r6[1]===undefined);
+        let r7=/(?<=(?<n>a)|(?<n>b))\k<n>/.exec("bb");
+        print(r7.index, r7[0], r7[1]===undefined, r7[2], r7.groups.n);
+        let r8=/(?:(?<x>a)|(?<x>b)\k<x>)+/.exec("abba");
+        print(r8[0], r8[1], r8[2]===undefined);
+        let r9=/(a*)+/.exec("b");
+        print(r9[0]==="", r9[1]==="");
+        let r10=/(?<x>a){2}z|(?<x>b){2}y|c/d.exec("aac");
+        print("x" in r10.indices.groups, r10.indices.groups.x===undefined,
+              r10.groups.x===undefined);
+        let e1="";
+        try { new RegExp("\\k(?<a>x)") } catch(err) { e1=err.name+": "+err.message }
+        print(e1);
+        let e2="";
+        try { new RegExp("[\\k](?<a>x)") } catch(err) { e2=err.name+": "+err.message }
+        print(e2);
+        let e3="";
+        try { new RegExp("\\k<1>","u") } catch(err) { e3=err.name+": "+err.message }
+        print(e3);
+        print(new RegExp("\\k<a-b>").test("k<a-b>"), new RegExp("\\k<1>").test("k<1>"));
+    "#;
+
+    #[test]
+    fn capture_semantics_reach_groups_and_indices() {
+        assert_eq!(
+            run(CAPTURE_SEMANTICS_SCRIPT),
+            [
+                "true b b true 1,2 1,2",
+                "true a true",
+                "2 b a",
+                "1 b a",
+                "4 x aa a aa",
+                "a true",
+                "1 b true b b",
+                "abba a true",
+                "true true",
+                "true true true",
+                r"SyntaxError: Invalid regular expression: invalid \k<> named backreference",
+                r"SyntaxError: Invalid regular expression: invalid \k<> named backreference",
+                "SyntaxError: Invalid regular expression: invalid escaped character for Unicode pattern",
+                "true true",
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
+    fn native_capture_semantics_match() {
+        let output =
+            std::process::Command::new(std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC"))
+                .args(["-e", CAPTURE_SEMANTICS_SCRIPT])
+                .output()
+                .expect("launch native JSC");
+        assert!(
+            output.status.success() && output.stderr.is_empty() && !output.stdout.is_empty(),
+            "{output:?}"
+        );
+        let mut actual = String::new();
+        for line in run(CAPTURE_SEMANTICS_SCRIPT) {
+            actual.push_str(&line);
+            actual.push('\n');
+        }
+        assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
+    }
+
     const REGEXP_FUNCTION_SCRIPT: &str = r#"
         let R=RegExp;
         let called=R("a","g");
