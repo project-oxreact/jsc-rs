@@ -120,7 +120,17 @@ impl Runtime<'_> {
         let object_prototype = self.realm().prototypes()?.object;
         let mut current = Some(object.0.id);
         while let Some(id) = current {
-            if id == object_prototype {
+            // The ordinary conversion fallback belongs to the value's
+            // prototype chain, which can originate in a different global.
+            if id == object_prototype
+                || self
+                    .realm()
+                    .globals
+                    .roots
+                    .borrow()
+                    .iter()
+                    .any(|p| p.object == id)
+            {
                 return Ok(true);
             }
             current = self

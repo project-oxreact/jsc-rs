@@ -200,13 +200,15 @@ impl Runtime<'_> {
         reflect: bool,
         site: Site<'_>,
     ) -> Result<R, Error> {
-        // A symbol (including @@iterator) cannot be a canonical numeric
-        // index, so a typed array stores it as an ordinary descriptor.
+        // Expandos such as constructor and @@iterator are ordinary
+        // descriptors. Canonical numeric keys need the exotic index path.
         let typed = |value: &R| matches!(value,R::Object(o) if o.is_typed());
-        let ordinary_symbol =
-            matches!(target,R::Object(o) if o.is_typed_array()) && matches!(property, R::Symbol(_));
-        if !reflect && (typed(property) || typed(descriptor) || (typed(target) && !ordinary_symbol))
-        {
+        let ordinary_key = matches!(target,R::Object(o) if o.is_typed_array())
+            && (matches!(property, R::Symbol(_))
+                || property
+                    .as_utf16()
+                    .is_some_and(|key| super::typed::canonical_numeric(key).is_none()));
+        if !reflect && (typed(property) || typed(descriptor) || (typed(target) && !ordinary_key)) {
             return Err(self.unsupported(site));
         }
         if matches!(target, R::Object(_)) {

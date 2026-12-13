@@ -131,15 +131,28 @@ impl Runtime<'_> {
                 Ok(args[1].clone())
             }
             TypedOp::CheckStatic => {
-                if !self.custom_array_constructor(&args[0])?
-                    && !matches!(&args[0],R::Object(o)
-                    if o.is_array_constructor() || matches!(o.host_constructor(), Some(HostConstructor::TypedArray(_) | HostConstructor::Object | HostConstructor::ArrayBuffer | HostConstructor::DataView | HostConstructor::Proxy | HostConstructor::Iterator)))
-                {
+                let native = if let R::Object(o) = &args[0] {
+                    o.is_array_constructor()
+                        || matches!(
+                            o.host_constructor(),
+                            Some(
+                                HostConstructor::TypedArray(_)
+                                    | HostConstructor::Object
+                                    | HostConstructor::ArrayBuffer
+                                    | HostConstructor::DataView
+                                    | HostConstructor::Proxy
+                                    | HostConstructor::Iterator
+                            )
+                        )
+                } else {
+                    false
+                };
+                if !native && !self.custom_array_constructor(&args[0])? {
                     return Err(self.throw_type_error("this is not a constructor", site));
                 }
                 if let Some(map) = args.get(1)
                     && !map.as_scalar().is_some_and(Word::is_undefined)
-                    && !matches!(map,R::Object(f) if f.is_callable()?)
+                    && !matches!(map, R::Object(f) if f.is_callable()?)
                 {
                     return Err(self.throw_type_error("mapFn must be a function", site));
                 }
@@ -150,19 +163,23 @@ impl Runtime<'_> {
                     return Err(self.throw_type_error("Expected a typed array", site));
                 };
                 self.validate_view(&view, site)?;
+                if view.length() < args[1].try_to_number()? as usize {
+                    return Err(self.throw_type_error("Typed array length is too small", site));
+                }
                 if args.len() > 2
                     && view_at(2)?.element_type().is_bigint() != view.element_type().is_bigint()
                 {
-                    return Err(
-                        self.buffer_error(buffers::TypeError::ContentTypeMismatch.into(), site)
-                    );
-                }
-                if view.length() < args[1].try_to_number()? as usize {
-                    return Err(self.throw_type_error("Typed array length is too small", site));
+                    return Err(self.throw_type_error(
+                        "Content types of source and created typed arrays are different",
+                        site,
+                    ));
                 }
                 Ok(args[0].clone())
             }
             TypedOp::ElementDefault => {
+                if matches!(&args[0], R::Object(o) if o.has_view_intrinsics()) {
+                    return Err(self.throw_type_error("No default value", site));
+                }
                 // A view's virtual toString joins its elements and validates
                 // the backing buffer before either numeric conversion.
                 if let R::Object(o) = &args[0]

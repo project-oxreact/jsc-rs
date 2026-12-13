@@ -285,7 +285,7 @@ fn name_of(key: &[u16]) -> Option<String> {
 
 /// `CanonicalNumericIndexString`: the number a property name spells exactly as
 /// `ToString` would print it, or `None` for any other name.
-fn canonical_numeric(key: &[u16]) -> Option<f64> {
+pub(super) fn canonical_numeric(key: &[u16]) -> Option<f64> {
     if key == [u16::from(b'-'), u16::from(b'0')] {
         return Some(-0.0);
     }
@@ -985,15 +985,18 @@ impl ObjectRef {
         Ok(Some(value))
     }
 
+    pub(crate) fn has_view_intrinsics(&self) -> bool {
+        self.is_typed_array() && self.0.realm.prototypes().is_ok_and(|p| p.buffers.is_some())
+    }
+
     // When the prototype chain has been replaced or a method deleted,
     // a missing real method must not fall through to a virtual builtin.
     pub(crate) fn concrete_view_method(&self, key: &R) -> bool {
-        self.is_typed_array()
+        self.has_view_intrinsics()
             && key.as_utf16().is_some_and(|units| {
                 units.len() <= 16
                     && VIEW_METHODS.contains(&String::from_utf16_lossy(units).as_str())
             })
-            && self.0.realm.prototypes().is_ok_and(|p| p.buffers.is_some())
     }
 
     /// Whether the script gave this object a property named like a method that
@@ -1017,7 +1020,8 @@ impl ObjectRef {
     }
 
     /// A name the prototypes define and the engine cannot run is refused,
-    /// unless the script has given the object its own property of that name.
+    /// unless the script supplied a concrete property. Shell views can
+    /// inherit overrides from the subclass prototype.
     fn typed_reserved(
         &self,
         key: &[u16],
@@ -1037,6 +1041,16 @@ impl ObjectRef {
             return Ok(None);
         }
         if reserved && !self.is_own(key)? {
+            if self.has_view_intrinsics()
+                && self
+                    .0
+                    .realm
+                    .space
+                    .has_property(self.0.id, &PropertyKey::string(key))
+                    .map_err(|_| Error::Heap)?
+            {
+                return Ok(None);
+            }
             return Err(unsupported());
         }
         Ok(None)

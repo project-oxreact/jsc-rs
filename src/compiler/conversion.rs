@@ -177,6 +177,7 @@ impl Compiler<'_> {
         self.call_to_primitive(input, method, label, call, result, done)?;
 
         self.out.bind(ordinary)?;
+        let to_string = self.out.new_label();
         if matches!(hint, Hint::Number | Hint::Element) {
             let typed = self.emit_call(
                 Callee::Host(Host::BorrowedSlice(array_slice::Step::NativeDefault)),
@@ -186,8 +187,16 @@ impl Compiler<'_> {
             )?;
             self.out
                 .branch(opcode("op_jtrue"), &[Register(typed)], defaults)?;
+            self.out.branch(
+                opcode("op_jundefined_or_null"),
+                &[Register(typed)],
+                to_string,
+            )?;
         }
         for name in methods {
+            if name == "toString" {
+                self.out.bind(to_string)?;
+            }
             let key = self.constant(RuntimeValue::text(name))?;
             if matches!(hint, Hint::Number | Hint::BigInt | Hint::Element) && name == "toString" {
                 // valueOf has no member to read on a Date, but it still runs

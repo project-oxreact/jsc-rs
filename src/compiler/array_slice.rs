@@ -138,11 +138,22 @@ impl Step {
                 }
                 _ => return Ok(first.clone()),
             },
-            // A typed object refuses to read the conversion methods it
-            // inherits, and converts through its string form instead. An own
-            // method of that name still reaches the ordinary lookup.
+            // Shell views have a real toString and may inherit conversion
+            // hooks. An absent virtual Object.prototype.valueOf just returns
+            // the object, so undefined here skips straight to toString.
             Self::NativeDefault => {
                 return Ok(Word::from_bool(match first {
+                    RuntimeValue::Object(o) if o.has_view_intrinsics() => {
+                        if !runtime.has_method(
+                            first,
+                            &RuntimeValue::text("valueOf"),
+                            Some(PrototypeKind::Object),
+                            site,
+                        )? {
+                            return Ok(Word::UNDEFINED.into());
+                        }
+                        false
+                    }
                     RuntimeValue::Object(o) if o.is_typed() => {
                         !o.defines_method("valueOf")? && !o.defines_method("toString")?
                     }
@@ -170,14 +181,6 @@ impl Step {
                 };
             }
             Self::DefaultNumber => {
-                // The native view shortcut already selected its intrinsic
-                // conversion. Its real inherited toString is not an override.
-                if let RuntimeValue::Object(o) = first
-                    && o.is_typed_array()
-                    && !o.defines_method("toString")?
-                {
-                    return Ok(Word::from_number_purified(first.try_to_number()?).into());
-                }
                 // A missing virtual Object.prototype.toString gives NaN.
                 // An explicit, unusable override has exhausted both methods.
                 if runtime.has_method(
@@ -189,7 +192,9 @@ impl Step {
                     return Err(runtime.throw_type_error("No default value", site));
                 }
                 // An array reaching this point exhausted both methods.
-                if first.is_array() {
+                if first.is_array()
+                    || matches!(first, RuntimeValue::Object(o) if o.has_view_intrinsics())
+                {
                     return Err(runtime.throw_type_error("No default value", site));
                 }
                 // The proxy has no native conversion slots of its own. Its

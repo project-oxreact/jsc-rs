@@ -858,7 +858,6 @@ fn unsupported_paths_fail_explicitly() {
     for source in [
         // The typed array prototypes have functions this engine cannot hold.
         "new Uint8Array(2).hasOwnProperty",
-        "new Uint8Array(2).__proto__",
         "new ArrayBuffer(2).slice",
         // Enumeration would skip the virtual elements.
         "let r = 0; for (let k in new Uint8Array(2)) r += 1; r",

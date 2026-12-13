@@ -164,6 +164,22 @@ a.sort=()=>0;print(sort.call(a,(x,y)=>x<y?-1:1)===a,a.join('/'));
 const p=Object.getPrototypeOf(Int8Array.prototype); delete p.reverse;
 print(typeof a.reverse,'reverse' in a);try{a.reverse()}catch(e){print(e.name)}",
 "true 1/2/3\nundefined false\nTypeError"),
+("class D extends Uint8Array{valueOf(){return 8}}class F extends Int8Array{toString(){return '6'}}
+let x=new D([2]),y=new F([1]);print(new Int8Array([x,y]).join(),+x,+y);
+Object.defineProperty(x,'constructor',{get(){print('getter');gc();return Uint16Array}});print(x.slice() instanceof Uint16Array);
+Object.defineProperty(y,'constructor',{get(){throw 51}});try{y.map(v=>v)}catch(e){print(e)}",
+"8,6 8 6\ngetter\ntrue\n51"),
+("let log='';class D extends Uint8Array {get valueOf(){log+='v';return ()=>this}join(){log+='j';return '17'}}
+let d=new D(3);print(new BigInt64Array([d])[0],log);
+let x=Uint8Array.of(3);Object.defineProperty(x,Symbol.iterator,{get(){throw 7}});
+print(new Uint8Array(x)[0]);try{Uint8Array.from(x)}catch(e){print(e)}",
+"17 vj\n3\n7"),
+("let g=createGlobalObject();
+for(let f of [()=>new g.BigInt64Array([1]),()=>new g.Int8Array([1n]),()=>new g.BigInt64Array([{}]),()=>new g.Uint8Array([Symbol()])]){
+ try{f()}catch(e){print(e.name,e instanceof g.Error)}}
+let T=Object.getPrototypeOf(Int8Array);class D extends T{}try{new D()}catch(e){print(e.name)}
+let a=new Uint8Array(1);print(a.__proto__===Uint8Array.prototype)",
+"TypeError true\nTypeError true\nSyntaxError true\nTypeError true\nTypeError\ntrue"),
 ];
 
 #[test]
@@ -200,6 +216,7 @@ fn pinned_subclasses() {
     for (name, loops) in [
         ("class-subclassing-typedarray", 32),
         ("typed-array-constructor-undefined", 1),
+        ("typedarray-constructor-proxy-array-like", 1),
         ("typed-array-slice-species-define", 1),
         ("typed-array-slice-constructor-replace", 1),
         ("typed-array-slice-proto-constructor-replace", 1),
@@ -213,6 +230,10 @@ fn pinned_subclasses() {
         // Keep the dense mutation checks, omit the 100001-element stress allocation.
         let source = if name == "typedarray-construct-from-array-mutated-by-tonumber" {
             source.split_once("// A sparse index").unwrap().0
+        } else if name == "typedarray-constructor-proxy-array-like" {
+            // Ordinary proxy receivers work. Proxies in the prototype
+            // chain still require separate engine support.
+            source.split_once("let protoLog = ").unwrap().0
         } else {
             &source
         };
