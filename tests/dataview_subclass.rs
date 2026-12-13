@@ -155,6 +155,32 @@ TypeError Buffer is already detached
 101 -1 3 0
 TypeError DataView.prototype.byteLength expects |this| to be a DataView object"#,
     ),
+    (
+        r#"const P=DataView.prototype,b=new ArrayBuffer(8),o=createGlobalObject();
+const d=Object.getOwnPropertyDescriptor(P,'setInt16');
+print(typeof P.getInt8,d.value.name,d.value.length,d.writable,d.enumerable,d.configurable,Reflect.ownKeys(P).slice(0,2).join(),Reflect.ownKeys(P).length);
+class E extends DataView{getInt8(i){return super.getInt8(i)+100}}
+const e=new E(b);Reflect.apply(P.setInt16,e,[0,258]);
+print(e.getInt8(0),Reflect.apply(P.getInt8,e,[1]),P.getUint8.call(e,0),P.getInt16.bind(e)(0));
+e.setBigInt64(0,-2n);print(e.getBigUint64(0),e.getBigInt64(0,true));
+for(const f of [()=>P.getInt8.call({},0),()=>P.setBigInt64.call(1,0,1n),()=>o.DataView.prototype.getInt8.call(e,99),()=>e.setBigInt64(0,1)])
+  try{f()}catch(x){print(x.name,x.message,x.constructor===o.TypeError||x.constructor===o.RangeError)}
+const od=new o.DataView(new o.ArrayBuffer(4));od.setUint8(1,7);
+print(P.getUint8.call(od,1),o.DataView.prototype.getUint8.call(e,0),P.getUint8===o.DataView.prototype.getUint8);
+const g=P.getInt32;delete P.getInt32;
+try{e.getInt32(0)}catch(x){print(x.name,x.message)}
+P.getInt32=g;print(e.getInt32(0));"#,
+        r#"function setInt16 2 true false true getInt8,getUint8 27
+101 2 1 258
+18446744073709551614 -72057594037927937
+TypeError Receiver of DataView method must be a DataView false
+TypeError Receiver of DataView method must be a DataView false
+RangeError Out of bounds access true
+TypeError Invalid argument type in ToBigInt operation false
+7 255 false
+TypeError e.getInt32 is not a function. (In 'e.getInt32(0)', 'e.getInt32' is undefined)
+-1"#,
+    ),
 ];
 
 #[test]
@@ -207,12 +233,11 @@ fn subclasses_share_budget() {
     script.execute_value(1_000_000).unwrap();
 }
 
-/// What this engine cannot yet do is refused, never answered: reading a `DataView.prototype`
-/// method as a value, and a proxy over a view.
+/// What this engine cannot yet do is refused, never answered: a proxy over a view.
 #[test]
 fn unsupported_paths_fail_explicitly() {
     let cases: Vec<&str> = REFUSED.lines().filter(|l| !l.is_empty()).collect();
-    assert_eq!(cases.len(), 9);
+    assert_eq!(cases.len(), 1);
     for case in cases {
         let source = format!("{REFUSED_PRELUDE}{case}\n");
         let script = compile(&source.encode_utf16().collect::<Vec<_>>())
@@ -285,10 +310,8 @@ fn native_runs_what_this_engine_refuses() {
     }
 }
 
-/// The pinned stress file, with the two things that are not this feature changed: the shell's
-/// `transferArrayBuffer` is a function over `ArrayBuffer.prototype.transfer`, and the proxy
-/// over a typed array, which the proxy implementation refuses, is left out. The loops are
-/// shortened.
+/// The pinned stress file, with the proxy over a typed array, which the proxy implementation
+/// refuses, left out. The loops are shortened.
 #[test]
 #[ignore = "requires WEBKIT_SOURCE, bounded NATIVE_JSC and timeout"]
 fn pinned_array_buffer_is_view() {
@@ -300,8 +323,8 @@ fn pinned_array_buffer_is_view() {
     assert!(source.contains(proxy));
     let source = source.replace(proxy, "").replace("1e4", "30");
     assert!(source.contains("class DerivedDataView extends DataView"));
-    let source = format!(
-        "'use strict';\nfunction transferArrayBuffer(buffer) {{ buffer.transfer(); }}\n{source}"
+    compare(
+        &format!("'use strict';\n{source}\nprint('done')"),
+        5_000_000,
     );
-    compare(&format!("{source}\nprint('done')"), 5_000_000);
 }

@@ -517,6 +517,18 @@ impl Runtime<'_> {
                     )
                 });
             }
+            CollectionFunction::DataViewMethod(element, set) => {
+                let site = Site { offset, text: &[] };
+                let view = receiver
+                    .object()
+                    .ok()
+                    .filter(|object| object.is_data_view());
+                let Some(view) = view else {
+                    return Err(self
+                        .throw_type_error("Receiver of DataView method must be a DataView", site));
+                };
+                return self.data_view_access(element, set, view, args, site);
+            }
             CollectionFunction::DataViewGetter(name) => {
                 return self
                     .realm
@@ -613,6 +625,7 @@ impl Runtime<'_> {
             | CollectionFunction::TypedMethod(_)
             | CollectionFunction::TypedGetter(_)
             | CollectionFunction::DataViewGetter(_)
+            | CollectionFunction::DataViewMethod(..)
             | CollectionFunction::TypedValues
             | CollectionFunction::ArrayNext
             | CollectionFunction::RegExpStringNext

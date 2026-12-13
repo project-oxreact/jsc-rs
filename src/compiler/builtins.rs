@@ -946,7 +946,11 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
         | Host::TypedSetFromHex
         | Host::TypedToBase64
         | Host::TypedSetFromBase64 => object.is_some_and(|o| o.is_uint8_array()),
-        Host::DataViewAccess { .. } => object.is_some_and(|o| o.is_data_view()),
+        // The shell's DataView.prototype holds the real methods; only a realm without
+        // them has these as virtual ones.
+        Host::DataViewAccess { .. } => {
+            object.is_some_and(|o| o.is_data_view() && !o.has_real_data_view_members())
+        }
         _ => false,
     };
     present.then_some(host)
@@ -962,8 +966,8 @@ fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
     if receiver.date_value().is_some() && date::is_method_key(key) {
         return false;
     }
-    if matches!(receiver, RuntimeValue::Object(o) if o.is_typed() ||
-        o.is_regexp())
+    if matches!(receiver, RuntimeValue::Object(o) if (o.is_typed()
+        && !o.has_real_data_view_members()) || o.is_regexp())
     {
         return true;
     }

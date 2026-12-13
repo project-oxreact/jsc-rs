@@ -105,6 +105,8 @@ pub(in crate::interpreter) enum CollectionFunction {
     TypedGetter(&'static str),
     /// A getter of `DataView.prototype`: `buffer`, `byteLength` or `byteOffset`.
     DataViewGetter(&'static str),
+    /// A `get` or `set` method of `DataView.prototype`: the element type, and whether it sets.
+    DataViewMethod(crate::buffers::ElementType, bool),
     Size,
     BuiltinFrame(super::BuiltinFrame),
     /// `%RegExpStringIteratorPrototype%.next`.

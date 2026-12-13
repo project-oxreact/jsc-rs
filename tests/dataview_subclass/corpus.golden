@@ -44,12 +44,12 @@ hooks detach length => "TypeError:Buffer is already detached"
 hooks resize length !! RangeError: Length out of range of buffer
 hooks resize length ok => [4,2]
 hooks plain DataView => ["o,l",1,2]
-proto getter order !! TypeError: Attempting to change access mechanism for an unconfigurable property.
-proto getter throws !! TypeError: Attempting to change access mechanism for an unconfigurable property.
-proto getter after checks !! TypeError: Attempting to change access mechanism for an unconfigurable property.
-proto getter detaches !! TypeError: Attempting to change access mechanism for an unconfigurable property.
-proto getter resizes !! TypeError: Attempting to change access mechanism for an unconfigurable property.
-proto getter resizes tracking !! TypeError: Attempting to change access mechanism for an unconfigurable property.
+proto getter order => ["o,l,proto",1]
+proto getter throws !! SyntaxError: p
+proto getter after checks => "RangeError,TypeError,TypeError"
+proto getter detaches => "TypeError:Buffer is already detached"
+proto getter resizes => "RangeError:Length out of range of buffer"
+proto getter resizes tracking => "RangeError:byteOffset exceeds source ArrayBuffer byteLength"
 reflect construct nonobject proto => [true,true]
 reflect construct null proto => [true]
 reflect construct bound => [true]
@@ -112,3 +112,52 @@ new.target prototype getter order => ["off","len","proto","off2","RangeError","l
 prototype getter detaches => "TypeError:Buffer is already detached"
 prototype getter shrinks => ["RangeError:Length out of range of buffer","RangeError:byteOffset exceeds source ArrayBuffer byteLength",null]
 prototype getter throws => ["URIError","RangeError","TypeError"]
+method override => [105,5]
+proto methods same => [true,"constructor"]
+isView without proxy => [true,true,false,false,false]
+reflect construct => [true,1,false,"undefined",true]
+foreign methods => "ok"
+foreign method brand => [true,"Receiver of DataView method must be a DataView"]
+prototype swap => ["undefined",true,16]
+extends null proto => "undefined"
+super method call => 9
+descriptors => ["getInt8,getInt8,1,true,false,true,undefined,length,name,true","getUint8,getUint8,1,true,false,true,undefined,length,name,true","getFloat16,getFloat16,1,true,false,true,undefined,length,name,true","getBigInt64,getBigInt64,1,true,false,true,undefined,length,name,true","setInt16,setInt16,2,true,false,true,undefined,length,name,true","setFloat32,setFloat32,2,true,false,true,undefined,length,name,true","setBigUint64,setBigUint64,2,true,false,true,undefined,length,name,true"]
+ownKeys order => "getInt8,getUint8,getInt16,getUint16,getInt32,getUint32,getFloat16,getFloat32,getFloat64,getBigInt64,getBigUint64,setInt8,setUint8,setInt16,setUint16,setInt32,setUint32,setFloat16,setFloat32,setFloat64,setBigInt64,setBigUint64,buffer,byteOffset,byteLength,constructor,Symbol(Symbol.toStringTag)"
+not constructors => ["TypeError","TypeError","TypeError","TypeError","TypeError","TypeError"]
+apply call bind => [200,200,200,200,200,-56,null,1,2]
+brand => ["TypeError:Receiver of DataView method must be a DataView"]
+brand order => ["TypeError","TypeError"]
+foreign receivers => [77,1,null,5,false]
+foreign errors => ["TypeError,false,false,true,false,Receiver of DataView method must be a DataView","RangeError,false,false,false,true,Out of bounds access","RangeError,false,false,false,true,Out of bounds access","RangeError,false,true,false,false,Out of bounds access","RangeError,false,false,false,true,byteOffset cannot be negative","TypeError,true,false,false,false,Buffer is already detached","TypeError,false,false,true,false,Invalid argument type in ToBigInt operation","RangeError,false,true,false,false,Out of bounds access"]
+bigint => ["-2","18446744073709551614","-72057594037927937","5","360287970189639680","bigint","18446744073709551614"]
+bigint errors => ["TypeError:Invalid argument type in ToBigInt operation","undefined","TypeError:Invalid argument type in ToBigInt operation","undefined","TypeError:Invalid argument type in ToBigInt operation","TypeError:Conversion from 'BigInt' to 'number' is not allowed.","TypeError:Conversion from 'BigInt' to 'number' is not allowed.","RangeError:Out of bounds access","RangeError:Out of bounds access","RangeError:Out of bounds access","RangeError:byteOffset cannot be negative","261","1"]
+bigint conversions => ["-9223372036854775808","18446744073709551615","-1","0"]
+float16 => [1.5,null,0.0999755859375,15872,1,2]
+replace proto method => ["replaced1","replaced2",62,62]
+delete proto method => ["undefined",false,"TypeError:d.getInt16 is not a function. (In 'd.getInt16(0)', 'd.getInt16' is undefined)",15872]
+delete subclass chain => ["undefined","TypeError",9]
+own property shadows => ["own","own set",9,9]
+non-function method => ["TypeError:d.getInt8 is not a function. (In 'd.getInt8(0)', 'd.getInt8' is 5)"]
+super methods => [110,10,17,10,true]
+super call this => [10,"TypeError:Receiver of DataView method must be a DataView"]
+inherited from object => ["x","undefined",true,"ok"]
+null proto => ["undefined","undefined",true,10]
+extends null proto => "undefined"
+prototype swap => ["undefined",true,16,10]
+detached and bounds => ["0","RangeError:Out of bounds access","RangeError:Out of bounds access","undefined","RangeError:Out of bounds access","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","RangeError:byteOffset cannot be negative"]
+resizable => [0,"RangeError:Out of bounds access",0,"TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds"]
+argument order => ["RangeError:byteOffset cannot be negative","RangeError:Out of bounds access","2560","0","0","2560","RangeError:byteOffset larger than (2 ** 53) - 1","RangeError:byteOffset larger than (2 ** 53) - 1","2560","2560","undefined","undefined","undefined","undefined","undefined","undefined","TypeError:Cannot convert a symbol to a number"]
+endianness => [16909060,67305985,67305985,67305985,16909060,513,1]
+values as functions => ["1","1","258","258","16909060","16909060","0.00001537799835205078","2.387939260590663e-38","8.207881522937898e-304","72623860484538369","72623860484538369"]
+function props => ["[object Function]","function getInt8() {     [native code] }",false,"function",true,true,true,false]
+assign to method => [1,"getInt8","TypeError"]
+method length name realm => ["getInt8",2,true,false]
+subclass in realm => [513,2,1,true,false,1]
+proto methods same => [true,"constructor",26]
+method call receivers => ["TypeError:Receiver of DataView method must be a DataView","TypeError:Receiver of DataView method must be a DataView","TypeError:Receiver of DataView method must be a DataView","TypeError:Receiver of DataView method must be a DataView"]
+call error text => ["TypeError","Receiver of DataView method must be a DataView","RangeError:Out of bounds access","TypeError:d.nope is not a function. (In 'd.nope(1)', 'd.nope' is undefined)"]
+method value identity => [true,true,true,"function"]
+in and hasOwn => [true,true,false,false,true,2,true]
+loop through methods => 220
+dataview_vm typeofs => ["function","function","function","0"]
+dataview_vm bigint number => "TypeError: Invalid argument type in ToBigInt operation"

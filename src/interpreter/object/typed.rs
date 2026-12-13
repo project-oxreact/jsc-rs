@@ -186,32 +186,20 @@ const VIEW_READ_ONLY: [&str; 5] = [
 const BUFFER_READ_ONLY: [&str; 4] = ["byteLength", "maxByteLength", "resizable", "detached"];
 /// The accessors of `DataView.prototype` that no assignment can change.
 const DATA_VIEW_READ_ONLY: [&str; 3] = ["byteLength", "byteOffset", "buffer"];
-/// The `DataView.prototype` accessors this engine runs, spelled without the
-/// prefix. Reading one without calling it needs a function value. The BigInt
-/// pair is named only so that reading it is refused too.
-const DATA_VIEW_ACCESSORS: [&str; 11] = [
-    "Int8",
-    "Uint8",
-    "Int16",
-    "Uint16",
-    "Int32",
-    "Uint32",
-    "Float16",
-    "Float32",
-    "Float64",
-    "BigInt64",
-    "BigUint64",
-];
-/// The message of a `DataView` or typed array whose buffer has shrunk below it.
-pub(super) const OUT_OF_BOUNDS_VIEW: &str =
-    "Underlying ArrayBuffer has been detached from the view or out-of-bounds";
-
 /// Whether `name` is a `get` or `set` method of `DataView.prototype`.
 fn is_data_view_method(name: &str) -> bool {
     name.strip_prefix("get")
         .or_else(|| name.strip_prefix("set"))
-        .is_some_and(|rest| DATA_VIEW_ACCESSORS.contains(&rest))
+        .is_some_and(|rest| {
+            ElementType::ALL
+                .into_iter()
+                .any(|element| element != ElementType::Uint8Clamped && element.name() == rest)
+        })
 }
+
+/// The message of a `DataView` or typed array whose buffer has shrunk below it.
+pub(super) const OUT_OF_BOUNDS_VIEW: &str =
+    "Underlying ArrayBuffer has been detached from the view or out-of-bounds";
 
 #[derive(Clone)]
 pub(super) enum Slot {
@@ -486,8 +474,9 @@ impl Realm {
         self.install_buffer_methods(buffer, function, false)?;
         let is_view = self.dynamic_intrinsic(function, "isView", HostConstructor::IsView)?;
         define(constructor, "isView", is_view, true)?;
+        // The members come before the constructor, as the engine lists them.
+        self.install_data_view_members(data_view, function)?;
         let constructor = install(function, "DataView", HostConstructor::DataView, data_view)?;
-        self.install_data_view_getters(data_view, function)?;
         // JSC exposes the element size on this constructor, but not on
         // DataView.prototype or its instances.
         define(constructor, "BYTES_PER_ELEMENT", Value::int32(1), false)?;
@@ -623,15 +612,37 @@ impl Realm {
         Ok(())
     }
 
-    /// The `buffer`, `byteLength` and `byteOffset` accessors of
-    /// `DataView.prototype`, which a subclass can override and a receiver of
-    /// another kind is refused by.
-    fn install_data_view_getters(
+    /// The `get` and `set` methods and the `buffer`, `byteOffset` and
+    /// `byteLength` accessors of `DataView.prototype`, in the order the engine
+    /// lists them. A subclass can override them and a receiver of another
+    /// kind is refused by them.
+    fn install_data_view_members(
         self: &Rc<Self>,
         prototype: Value,
         function: Value,
     ) -> Result<(), ObjError> {
-        for name in DATA_VIEW_READ_ONLY {
+        for set in [false, true] {
+            for element in ElementType::ALL {
+                if element == ElementType::Uint8Clamped {
+                    continue;
+                }
+                let name = format!("{}{}", if set { "set" } else { "get" }, element.name());
+                let id = self.space.new_object(Some(function))?;
+                let value = self.register_builtin(
+                    id,
+                    &name,
+                    1 + u32::from(set),
+                    CollectionKind::Map,
+                    CollectionFunction::DataViewMethod(element, set),
+                )?;
+                self.space.define_own_property(
+                    prototype,
+                    &name.as_str().into(),
+                    &Descriptor::data(Some(value), Some(true), Some(false), Some(true)),
+                )?;
+            }
+        }
+        for name in ["buffer", "byteOffset", "byteLength"] {
             let weak = Rc::downgrade(self);
             let getter = self.space.new_function(
                 Rc::new(move |_, call| {
@@ -1061,7 +1072,7 @@ impl ObjectRef {
             let reserved = if id == p.buffer {
                 BUFFER_METHODS.contains(&name) || BUFFER_READ_ONLY.contains(&name)
             } else if id == p.data_view {
-                is_data_view_method(name) || DATA_VIEW_READ_ONLY.contains(&name)
+                false
             } else {
                 id == p.views[ElementType::Uint8 as usize] && UINT8_METHODS.contains(&name)
             };
@@ -1142,6 +1153,12 @@ impl ObjectRef {
         self.is_typed_array() && self.0.realm.prototypes().is_ok_and(|p| p.buffers.is_some())
     }
 
+    /// Whether this is a `DataView` of a realm whose prototype holds the real
+    /// methods, so that a name it does not have is simply missing.
+    pub(crate) fn has_real_data_view_members(&self) -> bool {
+        self.is_data_view() && self.0.realm.prototypes().is_ok_and(|p| p.buffers.is_some())
+    }
+
     // When the prototype chain has been replaced or a method deleted,
     // a missing real method must not fall through to a virtual builtin.
     pub(crate) fn concrete_view_method(&self, key: &R) -> bool {
@@ -1150,6 +1167,12 @@ impl ObjectRef {
                 .as_utf16()
                 .and_then(name_of)
                 .is_some_and(|name| BUFFER_METHODS.contains(&name.as_str()));
+        }
+        if self.has_real_data_view_members() {
+            return key
+                .as_utf16()
+                .and_then(name_of)
+                .is_some_and(|name| is_data_view_method(&name));
         }
         self.has_view_intrinsics()
             && key.as_utf16().is_some_and(|units| {
@@ -1190,7 +1213,6 @@ impl ObjectRef {
         let reserved = name.is_some_and(|n| {
             SHARED_NAMES.contains(&n)
                 || methods.contains(&n)
-                || (self.is_data_view() && is_data_view_method(n))
                 || (UINT8_METHODS.contains(&n) && self.is_uint8_array())
             // The DataView accessor names are prototype accessors, not own
             // properties: defining or reading one falls through to the
@@ -1310,12 +1332,12 @@ impl ObjectRef {
                 })
                 .map(|_| true)
             }
+            // The members of a shell DataView are real properties of its chain.
+            Slot::DataView(_) if self.0.realm.prototypes().is_ok_and(|p| p.buffers.is_some()) => {
+                name.filter(|n| SHARED_NAMES.contains(n)).map(|_| true)
+            }
             Slot::DataView(_) => name
-                .filter(|n| {
-                    DATA_VIEW_READ_ONLY.contains(n)
-                        || is_data_view_method(n)
-                        || SHARED_NAMES.contains(n)
-                })
+                .filter(|n| DATA_VIEW_READ_ONLY.contains(n) || SHARED_NAMES.contains(n))
                 .map(|_| true),
             Slot::Buffer { .. } if self.0.realm.prototypes().is_ok_and(|p| p.buffers.is_some()) => {
                 None
@@ -1773,15 +1795,18 @@ impl Runtime<'_> {
         if !set {
             let little = element.size() > 1 && arg(1).truthy();
             return match view.get(element, offset, little) {
-                Ok(buffers::Value::Number(n)) => Ok(Word::from_number_purified(n).into()),
-                Ok(_) => Err(self.unsupported(site)),
+                Ok(value) => Ok(element_result(Some(value))),
                 Err(error) => Err(self.buffer_error(error, site)),
             };
         }
         // The value converts before the endianness and before any bounds check.
-        let number = element_number(arg(1))?;
+        let value = if element.is_bigint() {
+            element_bigint(element, arg(1))?
+        } else {
+            buffers::Value::Number(element_number(arg(1))?)
+        };
         let little = element.size() > 1 && arg(2).truthy();
-        view.set_number(element, offset, number, little)
+        view.set(element, offset, value, little)
             .map_err(|error| self.buffer_error(error, site))?;
         Ok(UNDEFINED)
     }
