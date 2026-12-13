@@ -133,7 +133,9 @@
 //!   defined or copied from a number, as in the engine.
 //! * A **table** cell holds a handle on the executor's table, which the instances
 //!   that import it share and which an instance that exports its own table gives
-//!   out: `length`, `get`, `set` and `grow` act on the table the instance runs on.
+//!   out: the `length` getter and `get`, `set` and `grow`, properties of
+//!   `WebAssembly.Table.prototype` (see the `namespace` module), act on the table
+//!   the receiver holds, and brand it first, in the engine's words.
 //!   An imported table is exported again as the same object, and one table is one
 //!   object however many names export it. The values of an `externref` table are
 //!   kept by the realm (see the `table` module). A table of functions the script
@@ -706,10 +708,6 @@ impl Realm {
 const NOT_A_MEMORY: &str =
     "WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value";
 
-/// The names of `WebAssembly.Table.prototype` that the engine runs by name
-/// only, besides `length`, which the object answers itself.
-const TABLE_METHODS: [&str; 3] = ["grow", "get", "set"];
-
 /// The members of `Object.prototype` that converting an object to a primitive
 /// looks for.
 fn is_conversion_name(name: &str) -> bool {
@@ -761,10 +759,7 @@ impl ObjectRef {
     /// Whether this is a WebAssembly object whose prototype in the engine
     /// has members this one lacks: everything but an `exports` object.
     pub(crate) fn has_wasm_prototype(&self) -> bool {
-        matches!(
-            self.wasm_slot(),
-            Some(Slot::Instance(_) | Slot::Table(_) | Slot::Global(_))
-        )
+        matches!(self.wasm_slot(), Some(Slot::Instance(_) | Slot::Global(_)))
     }
 
     /// Whether this is a `WebAssembly.Memory`.
@@ -797,10 +792,11 @@ impl ObjectRef {
     }
 
     /// A read the object answers itself: `exports` of an instance, `name`
-    /// and `length` of an exported function, `buffer` of a memory and
-    /// `length` of a table. A memory or a table refuses the other names its
-    /// prototype defines, which are functions this engine has no values for,
-    /// unless the script defined a property of that name.
+    /// and `length` of an exported function, and `value` of a global. A
+    /// memory, a table or a global refuses the members of `Object.prototype`
+    /// that have no function value here, unless the script defined a property
+    /// of that name. The members of the prototypes of memories and tables
+    /// are properties of those prototypes.
     pub(super) fn wasm_get(&self, key: &[u16]) -> Result<Option<R>, Error> {
         let Some(slot) = self.wasm_slot() else {
             return Ok(None);
@@ -831,19 +827,17 @@ impl ObjectRef {
             }
             return Err(unsupported_read());
         }
-        if let Slot::Table(table) = &slot {
+        if let Slot::Table(_) = &slot {
+            // As for a memory: what remains is the members of
+            // `Object.prototype` without a function value here.
             let Some(name) = name.as_deref() else {
                 return Ok(None);
             };
-            let virtual_name =
-                name == "length" || TABLE_METHODS.contains(&name) || self.wasm_shared_name(name);
-            if !virtual_name || self.wasm_is_own(&PropertyKey::string(key))? {
+            if !self.wasm_shared_name(name)
+                || is_conversion_name(name)
+                || self.wasm_is_own(&PropertyKey::string(key))?
+            {
                 return Ok(None);
-            }
-            if name == "length" {
-                return Ok(Some(
-                    Word::from_number_purified(f64::from(table.table.len())).into(),
-                ));
             }
             return Err(unsupported_read());
         }
@@ -888,35 +882,15 @@ impl ObjectRef {
         Ok(R::Object(buffer))
     }
 
-    /// A write the object answers itself. `buffer` of a memory has no setter,
-    /// so a write to it (when the script gave the object no property of that
-    /// name) does nothing, or throws in strict code. `value` of a global is an
+    /// A write the object answers itself. `value` of a global is an
     /// accessor: the write converts the value for the global's type or throws
     /// for an immutable global, in any mode. True when handled.
-    pub(super) fn wasm_put(
-        &self,
-        key: &PropertyKey,
-        value: &R,
-        strict: bool,
-    ) -> Result<bool, Error> {
+    pub(super) fn wasm_put(&self, key: &PropertyKey, value: &R) -> Result<bool, Error> {
         let Some(slot) = self.wasm_slot() else {
             return Ok(false);
         };
         let name = key.as_string().and_then(|u| String::from_utf16(u).ok());
         match (&slot, name.as_deref()) {
-            (Slot::Table(_), Some("length")) => {
-                // An accessor with no setter, like `buffer`.
-                if self.wasm_is_own(key)? {
-                    return Ok(false);
-                }
-                if strict {
-                    self.0
-                        .realm
-                        .refuse("TypeError", "Attempted to assign to readonly property.");
-                    return Err(Error::Property);
-                }
-                Ok(true)
-            }
             (Slot::Global(data), Some("value")) => {
                 if self.wasm_is_own(key)? {
                     return Ok(false);
@@ -968,10 +942,9 @@ impl ObjectRef {
             Slot::Namespace | Slot::Prototype(_) => {
                 Self::wasm_modelled_has(&slot, name).then_some(true)
             }
-            Slot::Table(_) => (name == "length"
-                || TABLE_METHODS.contains(&name)
-                || (self.wasm_shared_name(name) && !is_conversion_name(name)))
-            .then_some(true),
+            Slot::Table(_) => {
+                (self.wasm_shared_name(name) && !is_conversion_name(name)).then_some(true)
+            }
             _ => None,
         }
     }
@@ -1015,13 +988,7 @@ impl ObjectRef {
     pub(crate) fn wasm_enumerates_prototype(&self) -> bool {
         matches!(
             self.wasm_slot(),
-            Some(
-                Slot::Global(_)
-                    | Slot::Table(_)
-                    | Slot::Instance(_)
-                    | Slot::Namespace
-                    | Slot::Prototype(_)
-            )
+            Some(Slot::Global(_) | Slot::Instance(_) | Slot::Namespace | Slot::Prototype(_))
         )
     }
 

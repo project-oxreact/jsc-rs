@@ -1,0 +1,93 @@
+grow table this !! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value
+length on proto !! TypeError: expected |this| value to be an instance of WebAssembly.Table
+length getter bad !! TypeError: expected |this| value to be an instance of WebAssembly.Table
+length getter ok => 2
+table get bad !! TypeError: expected |this| value to be an instance of WebAssembly.Table
+table get ok => undefined
+table get oob !! RangeError: WebAssembly.Table.prototype.get expects an integer less than the length of the table
+table set => x
+table grow => 2:3:f
+foreign table get oob => true:false:WebAssembly.Table.prototype.get expects an integer less than the length of the table
+subclass table => x5:L1
+table length set strict !! TypeError: Attempted to assign to readonly property.
+typeof => functionfunctionfunctionnumber
+length => 3:3:3
+get set extracted => a
+extracted unbound !! TypeError: expected |this| value to be an instance of WebAssembly.Table
+extracted other this !! TypeError: expected |this| value to be an instance of WebAssembly.Table
+apply => a:undefined:b
+reflect apply => b
+get default => undefined
+get default null => null
+anyfunc get => null
+anyfunc set bad !! TypeError: Argument value did not match the reference type
+anyfunc set null => null
+anyfunc set none => null
+externref set none => undefined
+anyfunc set export => true:7:null
+grow => 1:3:f:undefined
+grow no fill => undefined
+grow anyfunc => 1:null
+grow over max !! RangeError: WebAssembly.Table.prototype.grow could not grow the table
+grow zero => 1
+grow bad arg !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+grow no args !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+get oob !! RangeError: WebAssembly.Table.prototype.get expects an integer less than the length of the table
+get neg !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+get nan !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+get str => b
+get none !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+get frac => b
+get big !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+set oob !! RangeError: WebAssembly.Table.prototype.set expects an integer less than the length of the table
+set ret => undefined
+set extra => undefined
+bad this !! TypeError: expected |this| value to be an instance of WebAssembly.Table
+bad this undefined !! TypeError: expected |this| value to be an instance of WebAssembly.Table
+bad this memory !! TypeError: expected |this| value to be an instance of WebAssembly.Table
+bad this length !! TypeError: expected |this| value to be an instance of WebAssembly.Table
+bad this proto !! TypeError: expected |this| value to be an instance of WebAssembly.Table
+bad this order => TypeError
+length set => 3
+length set strict !! TypeError: Attempted to assign to readonly property.
+method set own => own0:undefined
+proto override => p1
+proto delete => undefined
+subclass => xSq:101:xG:L2:true:true
+subclass plain => v:2
+reflect construct => hi:1:true
+setPrototypeOf null => undefinedundefinedundefined
+setPrototypeOf obj => P:undefined
+create !! TypeError: expected |this| value to be an instance of WebAssembly.Table
+create from table !! TypeError: expected |this| value to be an instance of WebAssembly.Table
+getter define !! TypeError: expected |this| value to be an instance of WebAssembly.Table
+getter define ok => 3
+getter override => own:3
+getter proto replace => r:3
+getPrototypeOf => true:true:true
+descr length => function,,true,true,get length,0
+descr methods => true/true/true/grow/1/undefined,true/true/true/get/1/undefined,true/true/true/set/1/undefined
+new method !! TypeError: function is not a constructor (evaluating 'new tb.get(0)')
+new getter !! TypeError: function is not a constructor (evaluating 'new tl()')
+foreign get => fv:fv:1
+foreign identity => true:false:true
+foreign range error => true:false
+foreign type error => true:false
+foreign type error implicit => true:false
+foreign getter type error => true:false
+foreign set type error => true:false:Argument value did not match the reference type
+foreign grow range => true:false:WebAssembly.Table.prototype.grow could not grow the table
+foreign arg type error => true:false
+foreign function value => true:7:true
+foreign class => true:k:1
+foreign reflect construct => true:1
+foreign proto fn => true:true
+keys of cell => 0:0
+in => true:true:false:false
+names => get,1,set,1,grow,1,get length,0
+toString => [object WebAssembly.Table]:[object WebAssembly.Table]
+identity => true:true
+grow stress => 40:39:0
+set many => 190
+for in count => 4
+typeof members => functionfunctiontrue

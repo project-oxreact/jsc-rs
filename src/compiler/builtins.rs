@@ -48,8 +48,6 @@ pub(super) struct Builtin {
 #[derive(Clone, Copy)]
 pub(super) enum Host {
     WebAssembly(super::wasm_builtins::WasmHost),
-    /// `memory.grow(delta)`, a method of `WebAssembly.Memory` objects.
-    WasmGrow,
     Print,
     CollectGarbage(crate::heap::CollectionScope),
     Shell(super::shell::Intrinsic),
@@ -406,8 +404,7 @@ impl Host {
             | Self::TypedToHex
             | Self::TypedSetFromHex
             | Self::TypedToBase64
-            | Self::TypedSetFromBase64
-            | Self::WasmGrow => true,
+            | Self::TypedSetFromBase64 => true,
             Self::Date(date) => date.takes_receiver(),
             _ => false,
         }
@@ -761,9 +758,6 @@ impl Compiler<'_> {
                 fixed: key == "transferToFixedLength",
             });
         }
-        if key == "grow" {
-            return Some(Host::WasmGrow);
-        }
         if key == "subarray" {
             return Some(Host::TypedSubarray);
         }
@@ -899,18 +893,13 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
             receiver.is_array() || (typed && method != Iteration::FlatMap)
         }
         Host::NumberMethod(_) => receiver.as_scalar().is_some_and(Word::is_number),
-        Host::CollectionMethod(method) => {
-            (method == CollectionMethod::Set && typed)
-                || (matches!(method, CollectionMethod::Get | CollectionMethod::Set)
-                    && object.is_some_and(|o| o.is_wasm_table()))
-        }
+        Host::CollectionMethod(method) => method == CollectionMethod::Set && typed,
         Host::CollectionIterator(method) => {
             receiver.collection_kind().is_none()
                 && matches!(method.receiver(receiver), Receiver::Valid)
         }
         Host::Date(_) => false,
         Host::RegExpMethod(_) => object.is_some_and(|o| o.is_regexp()),
-        Host::WasmGrow => object.is_some_and(|o| o.is_wasm_table()),
         Host::BufferResize | Host::BufferTransfer { .. } => {
             object.is_some_and(|o| o.is_array_buffer())
         }
@@ -2801,17 +2790,6 @@ impl Builtin {
                 return runtime.set_has_value(first, argument(args, 1), site);
             }
             Host::CollectionMethod(method) => {
-                // `get` and `set` of a `WebAssembly.Table`.
-                if let RuntimeValue::Object(table) = first
-                    && table.is_wasm_table()
-                    && matches!(method, CollectionMethod::Get | CollectionMethod::Set)
-                {
-                    return if method == CollectionMethod::Get {
-                        runtime.wasm_table_get(table, &args[1..], site)
-                    } else {
-                        runtime.wasm_table_set(table, &args[1..], site)
-                    };
-                }
                 // A method of the other collection, or of anything else, is
                 // not a function there.
                 if !first
@@ -2824,17 +2802,6 @@ impl Builtin {
             }
             Host::WebAssembly(host) => {
                 return super::wasm_builtins::call(host, args, self.construct, &runtime, site);
-            }
-            Host::WasmGrow => {
-                // Only a memory or a table has the method; elsewhere it is not
-                // a function.
-                let RuntimeValue::Object(object) = first else {
-                    return Err(number_receiver_error(first, &runtime, site));
-                };
-                if !object.is_wasm_table() {
-                    return Err(number_receiver_error(first, &runtime, site));
-                }
-                return runtime.wasm_table_grow(object, &args[1..], site);
             }
             Host::WellKnownSymbol(kind) => return runtime.well_known_symbol(kind),
             Host::SymbolObject => return runtime.symbol_object(),

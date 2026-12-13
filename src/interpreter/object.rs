@@ -644,9 +644,7 @@ impl ObjectRef {
             }
             return self.proxy_set(key, value, strict);
         }
-        if !direct
-            && (self.typed_put(&key, &value, strict)? || self.wasm_put(&key, &value, strict)?)
-        {
+        if !direct && (self.typed_put(&key, &value, strict)? || self.wasm_put(&key, &value)?) {
             return Ok(());
         }
         let Root { realm, id, .. } = &*self.0;

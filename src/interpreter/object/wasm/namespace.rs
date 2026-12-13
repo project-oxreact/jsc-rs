@@ -60,10 +60,13 @@
 //!
 //! The modules, instances, memories, tables and globals the constructors make
 //! take the prototype of their constructor (or of `new.target`), so
-//! `instanceof` and `constructor` work. What the engine's prototypes and
-//! namespace have that this engine does not model is listed in [`ABSENT`] and
-//! [`PROTOTYPE_MEMBERS`]: reading one is refused rather than answered as
-//! missing, as the same names of a memory, table or global are.
+//! `instanceof` and `constructor` work. The prototypes of memories and tables
+//! hold the engine's members as properties, in its order: methods are function
+//! objects, `buffer` and `length` are accessors whose getters the interpreter
+//! runs with the object the property was read from. What the namespace and the
+//! other prototypes have that this engine does not model is listed in
+//! [`ABSENT`] and [`prototype_members`]: reading one is refused rather than
+//! answered as missing.
 
 use super::*;
 use crate::interpreter::object::prototypes::Prototypes;
@@ -91,6 +94,11 @@ pub(crate) enum WasmFunction {
     MemoryBuffer,
     MemoryToFixedLengthBuffer,
     MemoryToResizableBuffer,
+    /// The `get length` accessor of `WebAssembly.Table.prototype`.
+    TableLength,
+    TableGrow,
+    TableGet,
+    TableSet,
 }
 
 impl WasmFunction {
@@ -100,7 +108,8 @@ impl WasmFunction {
             Self::ModuleCustomSections | Self::ModuleCheck => 2,
             Self::MemoryBuffer
             | Self::MemoryToFixedLengthBuffer
-            | Self::MemoryToResizableBuffer => 0,
+            | Self::MemoryToResizableBuffer
+            | Self::TableLength => 0,
             _ => 1,
         }
     }
@@ -108,7 +117,7 @@ impl WasmFunction {
     /// Whether this is the function of an accessor property, which the
     /// interpreter runs when the property is read.
     pub(crate) fn is_getter(self) -> bool {
-        matches!(self, Self::MemoryBuffer)
+        matches!(self, Self::MemoryBuffer | Self::TableLength)
     }
 
     pub(crate) fn name(self) -> &'static str {
@@ -128,6 +137,10 @@ impl WasmFunction {
             Self::MemoryBuffer => "get buffer",
             Self::MemoryToFixedLengthBuffer => "toFixedLengthBuffer",
             Self::MemoryToResizableBuffer => "toResizableBuffer",
+            Self::TableLength => "get length",
+            Self::TableGrow => "grow",
+            Self::TableGet => "get",
+            Self::TableSet => "set",
         }
     }
 
@@ -173,7 +186,6 @@ const ABSENT: [&str; 6] = [
 fn prototype_members(kind: Prototype) -> &'static [&'static str] {
     match kind {
         Prototype::Instance => &["exports"],
-        Prototype::Table => &["length", "grow", "get", "set"],
         Prototype::Global => &["valueOf", "value"],
     }
 }
@@ -183,7 +195,6 @@ fn prototype_members(kind: Prototype) -> &'static [&'static str] {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::interpreter::object) enum Prototype {
     Instance,
-    Table,
     Global,
 }
 
@@ -361,12 +372,16 @@ impl Realm {
         }
         let memory_prototype = prototype(memory, "WebAssembly.Memory", None, memory_object)?;
         let table = function(WasmFunction::Table)?;
-        let table_prototype = prototype(
-            table,
-            "WebAssembly.Table",
-            Some(Prototype::Table),
-            space.new_object(Some(roots.object))?,
-        )?;
+        let table_object = space.new_object(Some(roots.object))?;
+        accessor(table_object, "length", function(WasmFunction::TableLength)?)?;
+        for kind in [
+            WasmFunction::TableGrow,
+            WasmFunction::TableGet,
+            WasmFunction::TableSet,
+        ] {
+            define(table_object, kind.name(), function(kind)?, true)?;
+        }
+        let table_prototype = prototype(table, "WebAssembly.Table", None, table_object)?;
         let global = function(WasmFunction::Global)?;
         let global_prototype = prototype(
             global,
@@ -570,6 +585,12 @@ impl Runtime<'_> {
             | WasmFunction::MemoryToFixedLengthBuffer
             | WasmFunction::MemoryToResizableBuffer => {
                 self.wasm_memory_function(function, this, args, construct, site)?
+            }
+            WasmFunction::TableLength
+            | WasmFunction::TableGrow
+            | WasmFunction::TableGet
+            | WasmFunction::TableSet => {
+                self.wasm_table_function(function, this, args, construct, site)?
             }
         };
         if let (Some(prototype), R::Object(cell)) = (derived, &value) {

@@ -94,3 +94,4 @@ exported instanceof Function => true,function 0() {
 }
 table get => true,true,true
 Reflect.construct nt => true
+Table.prototype.length !! TypeError: expected |this| value to be an instance of WebAssembly.Table

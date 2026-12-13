@@ -1,0 +1,16 @@
+length,grow,get,set,constructor,Symbol(Symbol.toStringTag)
+length,grow,get,set
+length,grow,get,set,constructor
+length,grow,get,set
+length v:undefined w:undefined e:true c:true get:get length/0
+grow v:function w:true e:true c:true
+get v:function w:true e:true c:true
+set v:function w:true e:true c:true
+constructor v:function w:true e:false c:true
+v:string w:false e:false c:true
+function grow 1 v:number w:false e:false c:true v:string w:false e:false c:true length,name
+function get 1 v:number w:false e:false c:true v:string w:false e:false c:true length,name
+function set 1 v:number w:false e:false c:true v:string w:false e:false c:true length,name
+function get length 0 v:number w:false e:false c:true v:string w:false e:false c:true length,name
+false true false
+false false 0

@@ -719,34 +719,32 @@ impl Runtime<'_> {
         Ok(R::Object(cell))
     }
 
-    /// `table.get(index)`: `args` follows the receiver.
-    pub(crate) fn wasm_table_get(
+    /// The members of `WebAssembly.Table.prototype`, called with `this` as
+    /// the receiver. Every one of them brands the receiver first, in the
+    /// engine's words.
+    pub(crate) fn wasm_table_function(
         &self,
-        receiver: &ObjectRef,
+        function: WasmFunction,
+        this: &R,
         args: &[R],
+        construct: bool,
         site: Site<'_>,
     ) -> Result<R, Error> {
-        self.wasm_table_method(TableMethod::Get, receiver, args, site)
-    }
-
-    /// `table.set(index, value)`: `args` follows the receiver.
-    pub(crate) fn wasm_table_set(
-        &self,
-        receiver: &ObjectRef,
-        args: &[R],
-        site: Site<'_>,
-    ) -> Result<R, Error> {
-        self.wasm_table_method(TableMethod::Set, receiver, args, site)
-    }
-
-    /// `table.grow(delta, value)`: `args` follows the receiver.
-    pub(crate) fn wasm_table_grow(
-        &self,
-        receiver: &ObjectRef,
-        args: &[R],
-        site: Site<'_>,
-    ) -> Result<R, Error> {
-        self.wasm_table_method(TableMethod::Grow, receiver, args, site)
+        self.wasm_not_constructor(construct, site)?;
+        let Some(receiver) = this.object().ok().filter(|object| object.is_wasm_table()) else {
+            return Err(self.throw_type_error(NOT_A_TABLE, site));
+        };
+        let method = match function {
+            WasmFunction::TableLength => {
+                let table = receiver.wasm_table_data().ok_or(Error::Heap)?;
+                return Ok(Word::from_number_purified(f64::from(table.table.len())).into());
+            }
+            WasmFunction::TableGet => TableMethod::Get,
+            WasmFunction::TableSet => TableMethod::Set,
+            WasmFunction::TableGrow => TableMethod::Grow,
+            _ => return Err(self.wasm_refuse(site)),
+        };
+        self.wasm_table_method(method, receiver, args, site)
     }
 
     fn wasm_table_method(
@@ -771,16 +769,6 @@ impl Runtime<'_> {
         let Some(data) = receiver.wasm_table_data() else {
             return Err(self.throw_type_error(NOT_A_TABLE, site));
         };
-        // A property the script gave the table under the method's name would
-        // run instead, which the call here cannot do.
-        let name = match method {
-            TableMethod::Get => "get",
-            TableMethod::Set => "set",
-            TableMethod::Grow => "grow",
-        };
-        if receiver.wasm_is_own(&PropertyKey::string(units(name)))? {
-            return Err(self.wasm_refuse(site));
-        }
         let table = &data.table;
         let realm = self.realm();
         let first = args.first().unwrap_or(&UNDEFINED);
