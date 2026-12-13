@@ -1,0 +1,41 @@
+function show(l, f) { try { var r = f(); print(l, '=>', typeof r === 'string' ? r : JSON.stringify(r)); } catch (e) { print(l, '!!', e.name + ': ' + e.message); } }
+function evil(f, v) { return { valueOf() { f(); return v === undefined ? 1 : v; } }; }
+function grow(n, m) { return new SharedArrayBuffer(n, { maxByteLength: m }); }
+show('add idx conv grows', () => { var s = grow(8, 64), a = new Int32Array(s); return [Atomics.add(a, evil(() => s.grow(16), 3), 1), a.length]; });
+show('add value conv ok', () => { var s = grow(8, 64), a = new Int32Array(s); return [Atomics.add(a, 0, evil(() => s.grow(16), 5)), Atomics.load(a, 0)]; });
+show('add oob', () => Atomics.add(new Int32Array(grow(8, 64)), 2, 1));
+show('add oob then grow', () => { var s = grow(8, 64), a = new Int32Array(s); s.grow(16); return Atomics.add(a, 3, 2); });
+show('tracking length after grow', () => { var s = grow(8, 64), a = new Int32Array(s); s.grow(32); return [a.length, a.byteLength]; });
+show('fixed view length after grow', () => { var s = grow(8, 64), a = new Int32Array(s, 0, 2); s.grow(32); return [a.length]; });
+show('offset view tracking', () => { var s = grow(8, 64), a = new Int32Array(s, 4); s.grow(20); return [a.length]; });
+show('grow shrink refused', () => { var s = grow(8, 64); return s.grow(4); });
+show('grow past max', () => { var s = grow(8, 16); return s.grow(17); });
+show('grow same', () => { var s = grow(8, 16); s.grow(8); return s.byteLength; });
+show('notify tracking', () => { var s = grow(8, 64), a = new Int32Array(s); return [Atomics.notify(a, 0, 1), Atomics.notify(a, 1)]; });
+show('wait not equal', () => { var a = new Int32Array(grow(8, 64)); return Atomics.wait(a, 0, 1, 0); });
+show('wait timeout', () => { var a = new Int32Array(grow(8, 64)); return Atomics.wait(a, 0, 0, 0); });
+show('wait non-shared', () => Atomics.wait(new Int32Array(8), 0, 0, 0));
+show('wait idx conv grows', () => { var s = grow(8, 64), a = new Int32Array(s); return Atomics.wait(a, evil(() => s.grow(16), 3), 0, 0); });
+show('wait value conv', () => { var s = grow(8, 64), a = new Int32Array(s); return Atomics.wait(a, 0, evil(() => s.grow(16), 0), 0); });
+show('wait timeout conv', () => { var s = grow(8, 64), a = new Int32Array(s); return Atomics.wait(a, 0, 0, evil(() => s.grow(16), 0)); });
+show('waitAsync timeout', () => { var a = new Int32Array(grow(8, 64)); var r = Atomics.waitAsync(a, 0, 0, 0); return [r.async, r.value]; });
+show('waitAsync not equal', () => { var a = new Int32Array(grow(8, 64)); var r = Atomics.waitAsync(a, 0, 1); return [r.async, r.value]; });
+show('waitAsync pending notify', () => { var a = new Int32Array(grow(8, 64)); var r = Atomics.waitAsync(a, 0, 0, 1000); return [r.async, typeof r.value, Atomics.notify(a, 0), Atomics.notify(a, 0)]; });
+show('waitAsync idx conv grows', () => { var s = grow(8, 64), a = new Int32Array(s); var r = Atomics.waitAsync(a, evil(() => s.grow(16), 3), 0, 0); return [r.async, r.value]; });
+show('notify count conv', () => { var s = grow(8, 64), a = new Int32Array(s); return Atomics.notify(a, 0, evil(() => s.grow(16), 1)); });
+show('bigint add', () => { var s = grow(16, 64), a = new BigInt64Array(s); return [String(Atomics.add(a, 0, 5n)), a.length]; });
+show('bigint wait', () => { var a = new BigInt64Array(grow(16, 64)); return Atomics.wait(a, 0, 0n, 0); });
+show('compareExchange conv', () => { var s = grow(8, 64), a = new Int32Array(s); return Atomics.compareExchange(a, 0, evil(() => s.grow(16), 0), evil(() => s.grow(32), 9)); });
+show('store returns', () => { var a = new Int32Array(grow(8, 64)); return [Atomics.store(a, 0, 3.7), Atomics.store(a, 1, -0)]; });
+show('store conv', () => { var s = grow(8, 64), a = new Int32Array(s); return Atomics.store(a, 0, evil(() => s.grow(16), 6)); });
+show('isLockFree', () => [Atomics.isLockFree(1), Atomics.isLockFree(2), Atomics.isLockFree(4), Atomics.isLockFree(8), Atomics.isLockFree(3)]);
+show('resizable AB atomics', () => { var b = new ArrayBuffer(8, { maxByteLength: 16 }), a = new Int32Array(b); return [Atomics.add(a, 0, 1), Atomics.load(a, 1)]; });
+show('resizable AB atomics shrink', () => { var b = new ArrayBuffer(8, { maxByteLength: 16 }), a = new Int32Array(b); return Atomics.add(a, evil(() => b.resize(0), 0), 1); });
+show('detached atomics', () => { var b = new ArrayBuffer(8), a = new Int32Array(b); b.transfer(); return Atomics.load(a, 0); });
+show('atomics non-integer array', () => Atomics.add(new Float32Array(2), 0, 1));
+show('atomics uint8clamped', () => Atomics.add(new Uint8ClampedArray(2), 0, 1));
+show('sab slice', () => { var s = grow(8, 64); return [s.slice(2, 6).byteLength, s.slice(2, 6).growable]; });
+show('sab slice after grow', () => { var s = grow(8, 64); s.grow(32); return s.slice(10).byteLength; });
+show('sab growable props', () => { var s = grow(8, 64); return [s.growable, s.maxByteLength, s.byteLength, new SharedArrayBuffer(4).growable, new SharedArrayBuffer(4).maxByteLength]; });
+show('sab fixed grow', () => new SharedArrayBuffer(4).grow(5));
+show('sab views share', () => { var s = grow(8, 64), a = new Uint8Array(s), b = new Uint8Array(s); a[0] = 9; return [b[0], Atomics.load(b, 0)]; });

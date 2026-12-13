@@ -835,6 +835,9 @@ fn storage_is_bounded_and_reclaimed() {
         "new Float64Array(1 << 22)",
         "new ArrayBuffer(8, {maxByteLength: 1 << 30})",
         "new Uint8Array({length: 1 << 30})",
+        // The pinned engine allocates these lazily; this one reserves what it is asked for.
+        "new ArrayBuffer(2 ** 33).byteLength",
+        "new SharedArrayBuffer(8, {maxByteLength: 2 ** 33}).growable",
         // More than the realm may hold at once.
         "let kept = []; for (let i = 0; i < 9; ++i) kept.push(new ArrayBuffer(1 << 24)); kept.length",
     ] {
@@ -859,6 +862,17 @@ fn unsupported_paths_fail_explicitly() {
             CompileError::Unsupported { .. } | CompileError::Binding { .. } => {}
             other => panic!("{source}: {other:?}"),
         }
+    }
+    for source in [
+        // The object space does not see the elements of a typed array in a prototype chain.
+        "Object.create(new Uint8Array(1))[0]",
+        "Object.setPrototypeOf({}, new Uint8Array(1))",
+    ] {
+        let result = script(source).execute_value(10_000);
+        assert!(
+            matches!(result, Err(Error::Unsupported { .. })),
+            "{source}: {result:?}"
+        );
     }
     {
         // The typed array prototypes have functions this engine cannot hold.

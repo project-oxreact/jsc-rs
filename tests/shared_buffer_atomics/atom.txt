@@ -1,0 +1,38 @@
+add idx conv grows !! RangeError: Access index out of bounds for atomic access.
+add value conv ok => [0,5]
+add oob !! RangeError: Access index out of bounds for atomic access.
+add oob then grow => 0
+tracking length after grow => [8,32]
+fixed view length after grow => [2]
+offset view tracking => [4]
+grow shrink refused !! RangeError: grow failed with new byte length 4
+grow past max !! RangeError: grow failed with new byte length 17
+grow same => 8
+notify tracking => [0,0]
+wait not equal => not-equal
+wait timeout => timed-out
+wait non-shared !! TypeError: Typed array for wait/waitAsync/notify must wrap a SharedArrayBuffer.
+wait idx conv grows !! RangeError: Access index out of bounds for atomic access.
+wait value conv => timed-out
+wait timeout conv => timed-out
+waitAsync timeout => [false,"timed-out"]
+waitAsync not equal => [false,"not-equal"]
+waitAsync pending notify => [true,"object",1,0]
+waitAsync idx conv grows !! RangeError: Access index out of bounds for atomic access.
+notify count conv => 0
+bigint add => ["0",2]
+bigint wait => timed-out
+compareExchange conv => 0
+store returns => [3,0]
+store conv => 6
+isLockFree => [true,true,true,true,false]
+resizable AB atomics => [0,0]
+resizable AB atomics shrink !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+detached atomics !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+atomics non-integer array !! TypeError: Typed array argument must be an Int8Array, Int16Array, Int32Array, Uint8Array, Uint16Array, Uint32Array, BigInt64Array, or BigUint64Array.
+atomics uint8clamped !! TypeError: Typed array argument must be an Int8Array, Int16Array, Int32Array, Uint8Array, Uint16Array, Uint32Array, BigInt64Array, or BigUint64Array.
+sab slice => [4,false]
+sab slice after grow => 22
+sab growable props => [true,64,8,false,4]
+sab fixed grow !! TypeError: SharedArrayBuffer is not growable
+sab views share => [9,9]
