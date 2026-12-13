@@ -165,6 +165,8 @@ pub(crate) enum BuiltinFrame {
     SymbolFor,
     FromCharCode,
     FromCodePoint,
+    RegExpMatch,
+    StringMatch,
     RegExpSearch,
     StringSearch,
     RegExpReplace,
@@ -568,6 +570,7 @@ impl Realm {
             BuiltinFrame::StringReplace(true),
         )?;
         method(roots.regexp, "exec", BuiltinFrame::RegExpExec)?;
+        method(roots.string, "match", BuiltinFrame::StringMatch)?;
         method(roots.string, "search", BuiltinFrame::StringSearch)?;
         let protocol = |key, name, frame| {
             let value = self.dynamic_intrinsic(
@@ -581,6 +584,11 @@ impl Realm {
                 &Descriptor::data(Some(value), Some(true), Some(false), Some(true)),
             )
         };
+        protocol(
+            WellKnown::Match,
+            "[Symbol.match]",
+            BuiltinFrame::RegExpMatch,
+        )?;
         let replace = self.dynamic_intrinsic(
             roots.function_prototype,
             "[Symbol.replace]",
@@ -685,6 +693,8 @@ impl HostConstructor {
             Self::Builtin(BuiltinFrame::Atomic(method)) => method.name(),
             Self::Builtin(BuiltinFrame::Agent(method)) => method.name(),
             Self::Builtin(BuiltinFrame::Buffer(method)) => method.name(),
+            Self::Builtin(BuiltinFrame::StringMatch) => "match",
+            Self::Builtin(BuiltinFrame::RegExpMatch) => "[Symbol.match]",
             Self::Builtin(BuiltinFrame::StringSearch) => "search",
             Self::Builtin(BuiltinFrame::RegExpSearch) => "[Symbol.search]",
             Self::Builtin(BuiltinFrame::RegExpReplace) => "[Symbol.replace]",
@@ -742,6 +752,8 @@ impl HostConstructor {
                         | Disposable(..)
                         | IsError
                         | CaptureStackTrace
+                        | RegExpMatch
+                        | StringMatch
                         | RegExpSearch
                         | StringSearch
                         | RegExpReplace

@@ -531,12 +531,15 @@ impl Compiler<'_> {
         if let Host::StringMethod(StringMethod::MatchAll) = host {
             return self.match_all_protocol_call(function, &inputs, found, call);
         }
-        if let Host::StringMethod(method @ (StringMethod::Match | StringMethod::Split)) = host {
-            let (protocol, internal) = match method {
-                StringMethod::Match => (WellKnown::Match, Host::StringMethod(StringMethod::Match)),
-                _ => (WellKnown::Split, Host::StringMethod(StringMethod::Split)),
-            };
-            return self.symbol_protocol_call(protocol, internal, function, &inputs, found, call);
+        if let Host::StringMethod(StringMethod::Split) = host {
+            return self.symbol_protocol_call(
+                WellKnown::Split,
+                Host::StringMethod(StringMethod::Split),
+                function,
+                &inputs,
+                found,
+                call,
+            );
         }
         let script = self.out.new_label();
         let done = self.out.new_label();
@@ -1959,7 +1962,7 @@ impl Compiler<'_> {
             ExprKind::String(_)
                 if matches!(
                     Self::spelled_key(p, property).as_deref(),
-                    Some("replace" | "replaceAll" | "search")
+                    Some("replace" | "replaceAll" | "search" | "match")
                 ) =>
             {
                 false

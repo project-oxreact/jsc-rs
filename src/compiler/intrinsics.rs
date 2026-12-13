@@ -831,6 +831,13 @@ impl Compiler<'_> {
             RegExpFlagsGetter => {
                 return Ok((self.regexp_flags_getter(&[first - 1], call)?, 0));
             }
+            RegExpMatch => return Ok((self.regexp_match_frame(first)?, 1)),
+            StringMatch => {
+                return Ok((
+                    self.string_pattern_frame(first, interpreter::WellKnown::Match)?,
+                    1,
+                ));
+            }
             RegExpSearch => return Ok((self.regexp_search_frame(first)?, 1)),
             StringSearch => {
                 return Ok((
@@ -847,7 +854,7 @@ impl Compiler<'_> {
                     call,
                     false,
                 )?;
-                return Ok((self.regexp_exec(&[receiver, first], call)?, 1));
+                return Ok((self.builtin_exec_frame(first)?, 1));
             }
             BigIntAsN { signed } => {
                 let host = if signed {

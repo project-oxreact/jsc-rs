@@ -7,9 +7,19 @@
 //! borrow while calling user code or coercing a value returned by a getter.
 
 use super::*;
-use interpreter::{ObjectMethod, WellKnown};
+use interpreter::{ObjectMethod, RegexStep, WellKnown};
 
 impl Compiler<'_> {
+    fn regex_step(&mut self, step: RegexStep, args: &[i32]) -> Result<i32> {
+        self.emit_call(Callee::Host(Host::RegexStep(step)), args, (0, 0), false)
+    }
+
+    fn protocol_flags(&mut self, rx: i32) -> Result<i32> {
+        let key = self.constant(RuntimeValue::text("flags"))?;
+        let flags = self.regexp_flags_member((rx, key), (0, 0))?;
+        self.protocol_text(flags)
+    }
+
     fn protocol_text(&mut self, value: i32) -> Result<i32> {
         let primitive = self.primitive(value, (0, 0), conversion::Hint::Source)?;
         self.emit_call(
@@ -47,7 +57,11 @@ impl Compiler<'_> {
         )?;
         self.throw_error(
             "TypeError",
-            "String.prototype.search requires that |this| not be null or undefined",
+            if kind == WellKnown::Match {
+                "String.prototype.match requires that |this| not be null or undefined"
+            } else {
+                "String.prototype.search requires that |this| not be null or undefined"
+            },
         )?;
         self.out.bind(valid)?;
         let default = self.out.new_label();
@@ -122,7 +136,7 @@ impl Compiler<'_> {
         self.out.branch(opcode("op_jmp"), &[], validate)?;
         self.out.bind(builtin)?;
         self.emit_call(Callee::Host(Host::RegExpExecReceiver), &[rx], (0, 0), false)?;
-        let value = self.regexp_exec(&[rx, input], (0, 0))?;
+        let value = self.protocol_builtin(rx, input)?;
         self.mov(result, value)?;
         self.out.bind(validate)?;
         let found = self.emit_call(
@@ -132,6 +146,19 @@ impl Compiler<'_> {
             false,
         )?;
         Ok((result, found))
+    }
+
+    // ToLength can call script and even recompile the receiver. Only
+    // borrow the active matcher once all such conversions have completed.
+    pub(super) fn protocol_builtin(&mut self, rx: i32, input: i32) -> Result<i32> {
+        let index = self.iterator_member(rx, "lastIndex")?;
+        let index = self.numeric_input(index)?;
+        self.regex_step(RegexStep::Exec, &[rx, input, index])
+    }
+
+    pub(super) fn builtin_exec_frame(&mut self, first: i32) -> Result<i32> {
+        let input = self.protocol_text(first)?;
+        self.protocol_builtin(first - 1, input)
     }
 
     fn restore_index(&mut self, rx: i32, key: i32, current: i32, wanted: i32) -> Result<()> {
@@ -171,6 +198,55 @@ impl Compiler<'_> {
             .branch(opcode("op_jfalse"), &[Register(found)], done)?;
         let index = self.iterator_member(result, "index")?;
         self.mov(answer, index)?;
+        self.out.bind(done)?;
+        Ok(answer)
+    }
+
+    pub(super) fn regexp_match_frame(&mut self, first: i32) -> Result<i32> {
+        let rx = first - 1;
+        let input = self.protocol_input(
+            first,
+            "RegExp.prototype.@@match requires that |this| be an Object",
+        )?;
+        let flags = self.protocol_flags(rx)?;
+        let global = self.emit_call(Callee::Host(Host::HasGlobalFlag), &[flags], (0, 0), false)?;
+        let all = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(global)], all)?;
+        let (answer, _) = self.protocol_exec(rx, input)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(all)?;
+        let unicode = self.regex_step(RegexStep::Unicode, &[flags])?;
+        let key = self.constant(RuntimeValue::text("lastIndex"))?;
+        let zero = self.constant(Word::from_u32(0))?;
+        self.set_member((rx, key), zero, false)?;
+        let count = self.snapshot(zero)?;
+        let array = self.local()?;
+        self.emit("op_new_array_with_size", &[Register(array), Register(zero)])?;
+        let next = self.out.new_label();
+        let finish = self.out.new_label();
+        self.out.bind(next)?;
+        let (result, found) = self.protocol_exec(rx, input)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(found)], finish)?;
+        let item = self.get_member((result, zero))?;
+        let text = self.protocol_text(item)?;
+        self.set_member((array, count), text, true)?;
+        self.emit("op_inc", &[Register(count), Unsigned(0)])?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(text)], next)?;
+        let index = self.get_member((rx, key))?;
+        let index = self.numeric_input(index)?;
+        let advanced = self.regex_step(RegexStep::Advance, &[input, index, unicode])?;
+        self.set_member((rx, key), advanced, false)?;
+        self.out.branch(opcode("op_jmp"), &[], next)?;
+        self.out.bind(finish)?;
+        let null = self.constant(Word::NULL)?;
+        self.mov(answer, null)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(count)], done)?;
+        self.mov(answer, array)?;
         self.out.bind(done)?;
         Ok(answer)
     }

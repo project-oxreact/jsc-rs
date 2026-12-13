@@ -207,7 +207,7 @@ impl Realm {
         match next {
             None => Ok(None),
             Some(Ok(matched)) => self
-                .regex_exec_result(&matched, input.as_ref(), offset, named_groups.as_ref())
+                .regex_exec_result(&matched, &input, offset, named_groups.as_ref())
                 .map(Some),
             Some(Err(_)) => Err(unsupported(offset)),
         }

@@ -44,7 +44,7 @@
 //! is no longer live.
 
 use super::*;
-use crate::regex_exec::{RegExp, advance_string_index};
+use crate::regex_exec::RegExp;
 use crate::regexp::{Flags, flags_string};
 use crate::yarr::{CompileError, NamedGroup};
 use std::cell::RefCell;
@@ -123,7 +123,7 @@ fn unsupported(offset: usize) -> Error {
     }
 }
 
-fn to_length(value: f64) -> usize {
+pub(super) fn to_length(value: f64) -> usize {
     if value.is_nan() || value <= 0.0 {
         0
     } else {
@@ -477,57 +477,6 @@ impl ObjectRef {
         Ok(self.identity() == self.0.realm.prototypes()?.regexp_flags_getter)
     }
 
-    pub(crate) fn regex_match(&self, input: &[u16], offset: usize) -> Result<R, Error> {
-        let Some(regex) = self.0.realm.regexes.get(self.0.id) else {
-            return Err(unsupported(offset));
-        };
-        if !regex.borrow().global() {
-            return self.regex_exec(input, offset);
-        }
-        let mut regex = regex.borrow_mut();
-        regex.last_index = 0;
-        let full_unicode = {
-            let flags = regex.flags();
-            flags.contains(Flags::UNICODE) || flags.contains(Flags::UNICODE_SETS)
-        };
-        let mut matches = Vec::new();
-        let mut last_match = None;
-        while let Some(matched) = regex.exec(input).map_err(|_| unsupported(offset))? {
-            let empty = matched.index == matched.end;
-            matches.push(input[matched.index..matched.end].to_vec());
-            last_match = Some(matched);
-            if matches.len() > input.len().saturating_add(1) {
-                return Err(Error::StringLimit);
-            }
-            if empty {
-                let next = advance_string_index(input, regex.last_index, full_unicode);
-                regex.last_index = next;
-            }
-        }
-        let end = regex.last_index;
-        drop(regex);
-        self.set_last_index(end)?;
-        if let Some(matched) = &last_match {
-            self.0.realm.record_legacy_match(input, matched);
-        }
-        if matches.is_empty() {
-            return Ok(Word::NULL.into());
-        }
-        let count = u32::try_from(matches.len()).map_err(|_| Error::StringLimit)?;
-        let R::Object(array) = self.0.realm.create(Some(count))? else {
-            return Err(unsupported(offset));
-        };
-        for (index, units) in matches.into_iter().enumerate() {
-            array.put(
-                PropertyKey::from(index.to_string()),
-                R::String(units.into()),
-                true,
-                false,
-            )?;
-        }
-        Ok(R::Object(array))
-    }
-
     pub(crate) fn regex_parts(&self) -> Option<(Vec<u16>, Flags)> {
         let regex = self.0.realm.regexes.get(self.0.id)?;
         let regex = regex.borrow();
@@ -572,15 +521,25 @@ impl ObjectRef {
     }
 
     fn regex_exec(&self, input: &[u16], offset: usize) -> Result<R, Error> {
+        let index = self.last_index(offset)?;
+        self.regex_exec_at(&input.into(), index, offset)
+    }
+
+    pub(super) fn regex_exec_at(
+        &self,
+        input: &Arc<[u16]>,
+        index: usize,
+        offset: usize,
+    ) -> Result<R, Error> {
         let Some(regex_cell) = self.0.realm.regexes.get(self.0.id) else {
             return Err(unsupported(offset));
         };
         let mut regex = regex_cell.borrow_mut();
         let uses_last_index = regex.uses_last_index();
         if uses_last_index {
-            regex.last_index = self.last_index(offset)?;
+            regex.last_index = index;
         }
-        let matched = regex.exec(input).map_err(|_| unsupported(offset))?;
+        let matched = regex.exec_utf16(input).map_err(|_| unsupported(offset))?;
         let end = regex.last_index;
         drop(regex);
         if uses_last_index {
@@ -589,7 +548,9 @@ impl ObjectRef {
         match matched {
             None => Ok(R::Scalar(Word::NULL)),
             Some(matched) => {
-                self.0.realm.record_legacy_match(input, &matched);
+                self.0
+                    .realm
+                    .record_shared_legacy_match(input.clone(), &matched);
                 let regex = regex_cell.borrow();
                 self.0
                     .realm
@@ -638,7 +599,7 @@ impl Realm {
     pub(super) fn regex_exec_result(
         self: &Rc<Self>,
         matched: &crate::regex_exec::ExecResult,
-        input: &[u16],
+        input: &Arc<[u16]>,
         offset: usize,
         named_groups: &[NamedGroup],
     ) -> Result<R, Error> {
@@ -660,7 +621,7 @@ impl Realm {
             true,
             false,
         )?;
-        array.put(property(INPUT), R::String(input.into()), true, false)?;
+        array.put(property(INPUT), R::String(input.clone()), true, false)?;
         if let Some(indices) = &matched.indices {
             let count = u32::try_from(indices.len()).map_err(|_| unsupported(offset))?;
             let R::Object(indices_array) = self.create(Some(count))? else {

@@ -1,0 +1,11 @@
+[Symbol.match] 1 false true true
+match 1 false true true
+a|a null
+3 0 4
+1 xa a undefined 1-2
+coerce
+1 2
+2 input|flags|flags text|get exec|0|3|get 0|text|get exec|2|3|get 0|text|get exec|3|3
+true
+TypeError
+nested:1|a

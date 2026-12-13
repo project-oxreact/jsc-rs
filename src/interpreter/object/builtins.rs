@@ -405,18 +405,6 @@ impl Runtime<'_> {
         self.realm().regexp_constructor_value()
     }
 
-    pub(crate) fn string_match(
-        &self,
-        string: &[u16],
-        pattern: Option<&R>,
-        site: Site<'_>,
-    ) -> Result<R, Error> {
-        let R::Object(regex) = self.regexp_argument(pattern, site)? else {
-            unreachable!("regex construction returns an object")
-        };
-        regex.regex_match(string, site.offset)
-    }
-
     pub(crate) fn string_match_all(
         &self,
         string: &[u16],

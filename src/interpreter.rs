@@ -42,9 +42,10 @@ pub(crate) use object::{
     BufferOp, BuiltinFrame, CollectionConstructor, CollectionMethod, DataViewStep,
     ERROR_KIND_COUNT, ERROR_NAMES, GroupByKind, HexMethod, IteratorBuiltin, IteratorMethod,
     IteratorOp, JsonMethod, ObjectMethod, ObjectPrototypeMethod, PrimitiveMethod, Receiver,
-    ReflectMethod, ReplaceStep, Runtime, SUPPRESSED_ERROR, Site, SortMode, StackMethod, StackOp,
-    SymbolMethod, TypedMethod, TypedOp, TypedStep, WasmFunction, WeakMethod, WeakOp, WellKnown,
-    error_kinds, is_error_global, reflect_call, symbol_number_error, symbol_string_error,
+    ReflectMethod, RegexStep, ReplaceStep, Runtime, SUPPRESSED_ERROR, Site, SortMode, StackMethod,
+    StackOp, SymbolMethod, TypedMethod, TypedOp, TypedStep, WasmFunction, WeakMethod, WeakOp,
+    WellKnown, error_kinds, is_error_global, reflect_call, symbol_number_error,
+    symbol_string_error,
 };
 use std::rc::Rc;
 mod stack;

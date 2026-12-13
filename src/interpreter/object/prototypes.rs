@@ -1484,6 +1484,13 @@ impl ObjectRef {
             .is_ok_and(|symbol| symbol == *key)
         {
             HostConstructor::Builtin(BuiltinFrame::RegExpSearch)
+        } else if self
+            .0
+            .realm
+            .well_known_key(WellKnown::Match)
+            .is_ok_and(|symbol| symbol == *key)
+        {
+            HostConstructor::Builtin(BuiltinFrame::RegExpMatch)
         } else if key == &PropertyKey::from("constructor") {
             HostConstructor::RegExp
         } else {

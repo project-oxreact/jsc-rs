@@ -147,6 +147,7 @@ pub(super) enum Host {
     FinishNamespace,
     NumberMethod(NumberMethod),
     Json(JsonMethod),
+    RegexStep(crate::interpreter::RegexStep),
     Replace(crate::interpreter::ReplaceStep),
     StringMethod(StringMethod),
     /// The concise non-callable error for a custom protocol method.
@@ -510,7 +511,6 @@ pub(super) enum StringMethod {
     IndexOf,
     LastIndexOf,
     Includes,
-    Match,
     MatchAll,
     StartsWith,
     EndsWith,
@@ -534,7 +534,6 @@ impl StringMethod {
     /// first argument before it converts that argument to a string.
     const fn protocol(self) -> Option<WellKnown> {
         match self {
-            Self::Match => Some(WellKnown::Match),
             Self::MatchAll => Some(WellKnown::MatchAll),
             Self::Split => Some(WellKnown::Split),
             Self::Includes | Self::StartsWith | Self::EndsWith => Some(WellKnown::Match),
@@ -863,7 +862,6 @@ impl Compiler<'_> {
             "indexOf" => StringMethod::IndexOf,
             "lastIndexOf" => StringMethod::LastIndexOf,
             "includes" => StringMethod::Includes,
-            "match" => StringMethod::Match,
             "matchAll" => StringMethod::MatchAll,
             "startsWith" => StringMethod::StartsWith,
             "endsWith" => StringMethod::EndsWith,
@@ -1198,6 +1196,9 @@ impl Builtin {
         // Observe the original tags, before any string or object conversion.
         if let Host::Shell(op) = self.host {
             return Ok(op.call(args));
+        }
+        if let Host::RegexStep(step) = self.host {
+            return runtime.regex_protocol_step(step, args, site);
         }
         if let Host::Replace(step) = self.host {
             // Replacement bypasses the generic rope flattener. Preserve
@@ -1978,6 +1979,7 @@ impl Builtin {
             Host::ArrayIteration(_)
             | Host::HasMethod { .. }
             | Host::CheckMethod
+            | Host::RegexStep(_)
             | Host::Replace(_)
             | Host::Agent(_)
             | Host::FunctionString
@@ -3611,7 +3613,6 @@ impl StringMethod {
             Self::IndexOf => found(strings::index_of(s, &text(first), position()?)),
             Self::LastIndexOf => found(strings::last_index_of(s, &text(first), position()?)),
             Self::Includes => boolean(strings::includes(s, &text(first), position()?)),
-            Self::Match => runtime.string_match(s, args.first(), site)?,
             Self::MatchAll => runtime.string_match_all(s, args.first(), site)?,
             Self::StartsWith => boolean(strings::starts_with(s, &text(first), position()?)),
             Self::EndsWith => boolean(strings::ends_with(s, &text(first), position()?)),

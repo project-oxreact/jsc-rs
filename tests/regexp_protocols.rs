@@ -2,10 +2,16 @@
 use jsc_rs::{compiler::compile, interpreter::Error};
 use std::process::Command;
 
-const CASES: &[(&str, &str)] = &[(
-    include_str!("regexp_protocols/search.js"),
-    include_str!("regexp_protocols/search.txt"),
-)];
+const CASES: &[(&str, &str)] = &[
+    (
+        include_str!("regexp_protocols/match.js"),
+        include_str!("regexp_protocols/match.txt"),
+    ),
+    (
+        include_str!("regexp_protocols/search.js"),
+        include_str!("regexp_protocols/search.txt"),
+    ),
+];
 
 fn run(source: &str, budget: usize) -> Result<String, Error> {
     let program = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
@@ -48,4 +54,11 @@ fn protocols_match_native() {
         assert_eq!(native.stdout, expected.as_bytes());
         assert_eq!(run(source, 500_000).unwrap().as_bytes(), native.stdout);
     }
+}
+
+#[test]
+fn repeated_exec_uses_the_callers_budget() {
+    let source = "let n=0,r={flags:'g',exec(){return ++n < 32 ? ['x'] : null}};print(RegExp.prototype[Symbol.match].call(r,'a').length)";
+    assert!(matches!(run(source, 450), Err(Error::BudgetExceeded(_))));
+    assert_eq!(run(source, 500_000).unwrap(), "31\n");
 }
