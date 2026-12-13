@@ -10,11 +10,13 @@ use std::ptr;
 
 mod names;
 mod objects;
+mod private;
 mod scripts;
 mod typed;
 mod values;
 pub use names::*;
 pub use objects::*;
+pub use private::*;
 pub use scripts::*;
 pub use typed::*;
 pub use values::*;

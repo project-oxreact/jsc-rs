@@ -154,6 +154,7 @@ impl Cost {
             }
             self.objects += 1;
             self.properties += props.lookup.len() + props.symbols.len();
+            self.properties += props.private.as_ref().map_or(0, |p| p.entries.len());
             self.units += props.units;
             if let Some((owner, target)) = removed
                 && owner == id

@@ -131,20 +131,26 @@ pub unsafe extern "C" fn JSObjectGetPropertyAtIndex(
     value_ref(unsafe { finish(&ctx, exception, result) })
 }
 
-/// Create an ordinary object. Default objects ignore private data. Custom
-/// classes are unsupported. Neither pointer argument is dereferenced.
+/// Default objects ignore private data. Empty classes support private
+/// properties only, so reject raw private data for those objects. No
+/// argument is dereferenced.
 // SAFETY: This is the unique JSObjectRef.h export with this name and signature.
 #[unsafe(no_mangle)]
 pub extern "C" fn JSObjectMake(
     ctx: JSContextRef,
     class: super::JSClassRef,
-    _data: *mut std::ffi::c_void,
+    data: *mut std::ffi::c_void,
 ) -> JSObjectRef {
-    if !class.is_null() {
-        return ptr::null_mut();
-    }
-    value_ref(OpaqueJSContext::lookup(ctx.addr()).and_then(|ctx| ctx.make_object(None).ok()))
-        .cast_mut()
+    value_ref(OpaqueJSContext::lookup(ctx.addr()).and_then(|ctx| {
+        if class.is_null() {
+            ctx.make_object(None).ok()
+        } else if data.is_null() {
+            ctx.make_class_object(class.addr())
+        } else {
+            None
+        }
+    }))
+    .cast_mut()
 }
 
 /// Create an array containing each supplied value, even a single number.

@@ -17,6 +17,7 @@ mod date;
 mod error;
 mod json;
 mod mutation;
+pub(in crate::embedding) mod private;
 mod prototypes;
 mod regexp;
 pub(in crate::embedding) mod typed;
@@ -43,6 +44,7 @@ pub(in crate::embedding) struct Properties {
     lookup: HashMap<Arc<[u16]>, Slot>,
     // Symbols are never included in string enumeration or JSON.
     symbols: HashMap<usize, Slot>,
+    private: Option<Box<private::PrivateProperties>>,
     units: usize,
     // Count links in both directions to budget a whole connected graph.
     links: HashMap<usize, usize>,

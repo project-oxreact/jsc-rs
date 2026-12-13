@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 mod group;
 mod objects;
 pub use group::OpaqueJSContextGroup;
-pub(super) use objects::{MAX_PROPERTIES, Object, PropertyNames, typed};
+pub(super) use objects::{MAX_PROPERTIES, Object, PropertyNames, private, typed};
 
 // Reserve cell-shaped words outside the immediate scalar encodings. Never
 // recycle an ID, even after the owning group has been released.
@@ -40,6 +40,8 @@ struct Entry {
 #[derive(Default)]
 struct Values {
     entries: HashMap<usize, Entry>,
+    // (global's Object.prototype, class) -> automatic class prototype.
+    class_prototypes: HashMap<(usize, usize), usize>,
     buffer_bytes: usize,
     typed_objects: usize,
 }

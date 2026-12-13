@@ -35,6 +35,17 @@
 //! interpreter prototypes. Context edits are visible to subsequent C calls,
 //! while each script runs in an independent realm.
 //!
+//! JSClassCreate accepts the empty version-zero definition with or without
+//! kJSClassAttributeNoAutomaticPrototype. JSObjectMake accepts those classes
+//! with null private data. Their instances and automatic prototypes have
+//! independent private slots. Keys are copied as UTF-16, and values must
+//! belong to the receiver's group. C null clears a slot. JavaScript null
+//! and undefined are stored values. Private edges count toward graph limits
+//! but do not affect public lookup, inheritance, enumeration or JSON.
+//! Default objects reject private writes and deletes and return C null on
+//! reads. Names, parents, callbacks, static members, raw private data and
+//! custom global classes are outside this class subset.
+//!
 //! The four JSObject property operations ending in ForKey accept primitive
 //! keys and their C-created wrappers. Strings keep their exact UTF-16 units.
 //! Symbols created by JSValueMakeSymbol keep their identity even when boxed.
@@ -116,7 +127,7 @@
 //! and emits at most 8 MiB of UTF-8 before conversion to JSStringRef. Both
 //! directions allow 512 levels of nesting.
 //! This subset does not maintain a global environment across evaluations or
-//! implement custom classes, host functions or debugger metadata. Syntax checking
+//! implement host functions or debugger metadata. Syntax checking
 //! uses the Rust parser's grammar, which is broader than the compiler's.
 //!
 //! JSScriptRefPrivate.h scripts own their UTF-16 source and parsed program.

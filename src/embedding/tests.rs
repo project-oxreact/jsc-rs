@@ -563,6 +563,19 @@ fn native_scripts() {
     );
 }
 
+#[test]
+#[ignore = "requires WEBKIT_RELEASE private headers and libJavaScriptCore, cc and timeout"]
+fn native_private_properties() {
+    live_clients(
+        "private",
+        &["src/embedding/private.c"],
+        |reference, actual, tz| {
+            assert_eq!(reference.lines().count(), 13);
+            assert_eq!(actual, reference, "private properties in {tz}");
+        },
+    );
+}
+
 fn live_clients(name: &str, sources: &[&str], compare: impl Fn(&str, &str, &str)) {
     use std::path::{Path, PathBuf};
     use std::process::Command;
