@@ -252,6 +252,25 @@ fn a_fractional_power_of_two_radix_formats_exactly() {
 }
 
 #[test]
+fn decimal_fast_paths_are_visible_in_scripts() {
+    // Ordinary script conversions exercise the checked decimal fast paths
+    // through the real interpreter while keeping the exact results.
+    assert_eq!(text("String(1234567)"), "1234567");
+    assert_eq!(text("(1234567).toFixed(2)"), "1234567.00");
+    assert_eq!(text("(0.1).toFixed(2)"), "0.10");
+    assert_eq!(text("(1.005).toFixed(2)"), "1.00");
+    assert_eq!(text("(123.456).toPrecision(4)"), "123.5");
+    assert_eq!(text("(1.5).toExponential(2)"), "1.50e+0");
+    assert_eq!(text("(0.5).toExponential()"), "5e-1");
+    assert_eq!(text("(1e21).toString()"), "1e+21");
+    assert_eq!(text("(5e-324).toString()"), "5e-324");
+    assert_eq!(
+        text("[1.5, 0.1, 1e20, -2.25].map(String).join('|')"),
+        "1.5|0.1|100000000000000000000|-2.25"
+    );
+}
+
+#[test]
 fn a_large_integer_radix_formats_exactly() {
     assert_eq!(
         text("(2 ** 128).toString(16)"),

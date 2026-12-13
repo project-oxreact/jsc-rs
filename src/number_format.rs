@@ -694,15 +694,66 @@ pub fn to_fixed(value: f64, fraction_digits: usize) -> Result<String, NumberForm
     }
 
     let negative = value < 0.0;
-    let decimal = exact_decimal(value.abs());
-    let unit_exponent = -(fraction_digits as i32);
-    let rounded = round_scaled(&decimal, unit_exponent);
+    let magnitude = value.abs();
+    let rounded = fast_fixed_coefficient(magnitude, fraction_digits)
+        .unwrap_or_else(|| round_scaled(&exact_decimal(magnitude), -(fraction_digits as i32)));
+    Ok(place_fixed_digits(&rounded, fraction_digits, negative))
+}
 
+/// Returns the exact scaled coefficient `round(value * 10^fraction_digits)` as
+/// a decimal digit string, when it fits checked `u128` arithmetic.
+///
+/// The result is identical to [`round_scaled`] on the exact expansion. Ties
+/// round away from zero, and an oversized coefficient returns `None` so the
+/// caller falls back to the big-integer path.
+fn fast_fixed_coefficient(magnitude: f64, fraction_digits: usize) -> Option<String> {
+    if magnitude == 0.0 {
+        return Some(zeros(fraction_digits + 1));
+    }
+    if magnitude.fract() == 0.0 && magnitude < 1e21 {
+        // An integral value needs no rounding: append the requested zeros.
+        let integer = integral_u128(magnitude)?;
+        let mut digits = integer.to_string();
+        push_zeros(&mut digits, fraction_digits);
+        return Some(digits);
+    }
+    Some(fixed_coefficient_u128(magnitude, fraction_digits)?.to_string())
+}
+
+/// Computes `round(magnitude * 10^fraction_digits)` exactly in `u128`.
+fn fixed_coefficient_u128(magnitude: f64, fraction_digits: usize) -> Option<u128> {
+    let (significand, exponent) = decompose_normalized(magnitude);
+    if significand == 0 {
+        return None;
+    }
+    let power5 = 5_u128.checked_pow(fraction_digits as u32)?;
+    let mut coefficient = u128::from(significand).checked_mul(power5)?;
+
+    let shift = exponent + fraction_digits as i32;
+    if shift >= 0 {
+        let factor = 1_u128.checked_shl(shift as u32)?;
+        coefficient = coefficient.checked_mul(factor)?;
+        Some(coefficient)
+    } else {
+        let shift = (-shift) as u32;
+        if shift > 128 {
+            return Some(0);
+        }
+        if shift == 128 {
+            return Some(u128::from(coefficient >= (1_u128 << 127)));
+        }
+        let half = 1_u128 << (shift - 1);
+        let rounded = coefficient.checked_add(half)?;
+        Some(rounded >> shift)
+    }
+}
+
+/// Places a decimal coefficient at `fraction_digits` fractional places.
+fn place_fixed_digits(digits: &str, fraction_digits: usize, negative: bool) -> String {
     let mut result = String::new();
     if negative {
         result.push('-');
     }
-    let digits = rounded.as_str();
     if digits.len() <= fraction_digits {
         result.push('0');
         if fraction_digits > 0 {
@@ -718,7 +769,7 @@ pub fn to_fixed(value: f64, fraction_digits: usize) -> Result<String, NumberForm
             result.push_str(&digits[split..]);
         }
     }
-    Ok(result)
+    result
 }
 
 /// Formats `value` like `Number.prototype.toExponential(fraction_digits)`.
@@ -737,27 +788,21 @@ pub fn to_exponential(
     if !value.is_finite() {
         return Ok(to_string(value));
     }
+    if value == 0.0 {
+        let digits = match fraction_digits {
+            None => String::from("0"),
+            Some(fraction_digits) => zeros(fraction_digits + 1),
+        };
+        return Ok(format_exponential(&digits, 0));
+    }
 
     let negative = value < 0.0;
     let magnitude = value.abs();
-    let decimal = exact_decimal(magnitude);
+    let decimal = compact_exact_decimal(magnitude).unwrap_or_else(|| exact_decimal(magnitude));
 
     let (digits, exponent) = match fraction_digits {
-        None => {
-            if magnitude == 0.0 {
-                (String::from("0"), 0)
-            } else {
-                shortest_components(&decimal, magnitude)
-            }
-        }
-        Some(fraction_digits) => {
-            let precision = fraction_digits + 1;
-            if magnitude == 0.0 {
-                (zeros(precision), 0)
-            } else {
-                round_to_significant(&decimal, precision)
-            }
-        }
+        None => shortest_components(&decimal, magnitude),
+        Some(fraction_digits) => round_to_significant(&decimal, fraction_digits + 1),
     };
 
     let mut result = String::new();
@@ -784,15 +829,14 @@ pub fn to_precision(value: f64, precision: Option<usize>) -> Result<String, Numb
     if !value.is_finite() {
         return Ok(to_string(value));
     }
+    if value == 0.0 {
+        return Ok(format_fixed(&zeros(precision), 0));
+    }
 
     let negative = value < 0.0;
     let magnitude = value.abs();
-    let decimal = exact_decimal(magnitude);
-    let (digits, exponent) = if magnitude == 0.0 {
-        (zeros(precision), 0)
-    } else {
-        round_to_significant(&decimal, precision)
-    };
+    let decimal = compact_exact_decimal(magnitude).unwrap_or_else(|| exact_decimal(magnitude));
+    let (digits, exponent) = round_to_significant(&decimal, precision);
 
     let mut result = String::new();
     if negative {
@@ -1401,6 +1445,19 @@ mod tests {
 
     /// The pre-fast-path shortest formatter, kept as the exact oracle.
     fn to_string_exact(value: f64) -> String {
+        if value.is_nan() {
+            return String::from("NaN");
+        }
+        if value.is_infinite() {
+            return if value.is_sign_negative() {
+                String::from("-Infinity")
+            } else {
+                String::from("Infinity")
+            };
+        }
+        if value == 0.0 {
+            return String::from("0");
+        }
         let negative = value.is_sign_negative();
         let magnitude = value.abs();
         let decimal = exact_decimal(magnitude);
@@ -1506,6 +1563,204 @@ mod tests {
         assert_eq!(shortest_integer_parts(2f64.powi(53)), None);
         assert_eq!(shortest_integer_parts(1.5), None);
         assert_eq!(shortest_integer_parts(0.0), None);
+    }
+
+    /// Exact oracle for `to_fixed`, always using the big-integer expansion.
+    fn to_fixed_exact(value: f64, fraction_digits: usize) -> String {
+        if !value.is_finite() || value.abs() >= 1e21 {
+            return to_string_exact(value);
+        }
+        let negative = value < 0.0;
+        let rounded = round_scaled(&exact_decimal(value.abs()), -(fraction_digits as i32));
+        place_fixed_digits(&rounded, fraction_digits, negative)
+    }
+
+    /// Exact oracle for `to_exponential`, always using the big-integer expansion.
+    fn to_exponential_exact(value: f64, fraction_digits: Option<usize>) -> String {
+        let negative = value < 0.0;
+        let magnitude = value.abs();
+        let decimal = exact_decimal(magnitude);
+        let (digits, exponent) = match fraction_digits {
+            None => {
+                if magnitude == 0.0 {
+                    (String::from("0"), 0)
+                } else {
+                    shortest_components(&decimal, magnitude)
+                }
+            }
+            Some(fraction_digits) => {
+                if magnitude == 0.0 {
+                    (zeros(fraction_digits + 1), 0)
+                } else {
+                    round_to_significant(&decimal, fraction_digits + 1)
+                }
+            }
+        };
+        let mut result = String::new();
+        if negative {
+            result.push('-');
+        }
+        result.push_str(&format_exponential(&digits, exponent));
+        result
+    }
+
+    /// Exact oracle for `to_precision`, always using the big-integer expansion.
+    fn to_precision_exact(value: f64, precision: Option<usize>) -> String {
+        let Some(precision) = precision else {
+            return to_string_exact(value);
+        };
+        let negative = value < 0.0;
+        let magnitude = value.abs();
+        let decimal = exact_decimal(magnitude);
+        let (digits, exponent) = if magnitude == 0.0 {
+            (zeros(precision), 0)
+        } else {
+            round_to_significant(&decimal, precision)
+        };
+        let mut result = String::new();
+        if negative {
+            result.push('-');
+        }
+        if exponent < -6 || exponent >= precision as i32 {
+            result.push_str(&format_exponential(&digits, exponent));
+        } else {
+            result.push_str(&format_fixed(&digits, exponent));
+        }
+        result
+    }
+
+    const DECIMAL_SAMPLES: [f64; 18] = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        5.0,
+        1.5,
+        -1.5,
+        0.1,
+        1.005,
+        2.55,
+        123.456,
+        1e20,
+        -1e20,
+        9.999,
+        0.00009999,
+        1e-7,
+        9_007_199_254_740_992.0,
+        4_503_599_627_370_495.5, // 2^52 - 0.5
+    ];
+
+    #[test]
+    fn fixed_fast_paths_match_the_exact_formatter() {
+        for value in DECIMAL_SAMPLES {
+            for fraction_digits in [0, 1, 2, 5, 20, 100] {
+                assert_eq!(
+                    to_fixed(value, fraction_digits).unwrap(),
+                    to_fixed_exact(value, fraction_digits),
+                    "value {value:?} digits {fraction_digits}"
+                );
+            }
+        }
+        assert_eq!(to_fixed(f64::NAN, 2).unwrap(), "NaN");
+        assert_eq!(to_fixed(f64::NEG_INFINITY, 2).unwrap(), "-Infinity");
+        assert_eq!(to_fixed(1e21, 2).unwrap(), "1e+21");
+    }
+
+    #[test]
+    fn exponential_and_precision_fast_paths_match_the_exact_formatter() {
+        for value in DECIMAL_SAMPLES {
+            for fraction_digits in [None, Some(0), Some(1), Some(2), Some(5), Some(20)] {
+                assert_eq!(
+                    to_exponential(value, fraction_digits).unwrap(),
+                    to_exponential_exact(value, fraction_digits),
+                    "exponential value {value:?} digits {fraction_digits:?}"
+                );
+            }
+            for precision in [None, Some(1), Some(2), Some(5), Some(20), Some(100)] {
+                assert_eq!(
+                    to_precision(value, precision).unwrap(),
+                    to_precision_exact(value, precision),
+                    "precision value {value:?} digits {precision:?}"
+                );
+            }
+        }
+        assert_eq!(to_exponential(f64::NAN, Some(2)).unwrap(), "NaN");
+        assert_eq!(
+            to_precision(f64::NEG_INFINITY, Some(2)).unwrap(),
+            "-Infinity"
+        );
+    }
+
+    #[test]
+    fn fixed_scaled_fast_path_is_exact() {
+        // The checked u128 coefficient must equal the big-integer rounding for
+        // every input where the fast path applies.
+        for value in [0.1, 0.5, 1.5, 1.005, 2.55, 123.456, 0.00009999, 9.999] {
+            for fraction_digits in [0, 1, 2, 5, 20] {
+                let fast = fixed_coefficient_u128(value, fraction_digits)
+                    .unwrap_or_else(|| panic!("value {value} digits {fraction_digits}"));
+                let exact = round_scaled(&exact_decimal(value), -(fraction_digits as i32));
+                assert_eq!(
+                    fast.to_string(),
+                    exact,
+                    "value {value} digits {fraction_digits}"
+                );
+            }
+        }
+        assert!(fixed_coefficient_u128(0.0, 2).is_none());
+    }
+
+    #[test]
+    fn compact_exact_expansion_matches_the_big_integer_one() {
+        for value in [
+            1.0,
+            1.5,
+            0.5,
+            2.25,
+            0.125,
+            255.5,
+            1e20,
+            2f64.powi(-30),
+            0.75,
+        ] {
+            let compact = compact_exact_decimal(value).expect("compact expansion");
+            let exact = exact_decimal(value);
+            // The expansions are not canonical, so compare after removing
+            // trailing zeros (which preserves the represented value).
+            let (compact_digits, compact_exponent) = normalize(compact.digits, compact.exponent);
+            let (exact_digits, exact_exponent) = normalize(exact.digits, exact.exponent);
+            assert_eq!(compact_digits, exact_digits, "value {value}");
+            assert_eq!(compact_exponent, exact_exponent, "value {value}");
+        }
+        // 0.1 has a 55-digit exact expansion that does not fit a u128.
+        assert!(compact_exact_decimal(0.1).is_none());
+        // Its fixed rounding still fits the scaled checked path.
+        assert_eq!(
+            fast_fixed_coefficient(0.1, 2).as_deref(),
+            Some("10"),
+            "0.1 to two places"
+        );
+    }
+
+    #[test]
+    fn decimal_fast_path_coverage() {
+        let values = [0.0, 1.0, 42.0, 1e20, 1.5, 0.5, 255.5, 0.75, 2.25, 0.125];
+        for value in values {
+            assert!(
+                fast_fixed_coefficient(value, 2).is_some(),
+                "fixed fast path for {value}"
+            );
+            if value != 0.0 {
+                assert!(
+                    compact_exact_decimal(value).is_some(),
+                    "expansion fast path for {value}"
+                );
+            }
+        }
+        assert_eq!(to_fixed(-0.0, 0).unwrap(), "0");
+        assert_eq!(to_fixed(-0.0, 2).unwrap(), "0.00");
+        assert_eq!(to_exponential(-0.0, None).unwrap(), "0e+0");
+        assert_eq!(to_precision(-0.0, Some(3)).unwrap(), "0.00");
     }
 
     #[test]
