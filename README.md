@@ -47,6 +47,24 @@ printf '%s\n' 'let n = 6; n * 7' | target/release/jsc -d --print-result -
 # 42
 ```
 
+Use `-m` or `--module-file=FILE` to run an ECMAScript module. Supply each
+dependency with `--module-source ID=FILE`. The entry ID is the filename
+without its directory, or `main.js` for inline source and standard input.
+Both static and dynamic imports resolve against this in-memory map.
+The shell never opens a file in response to an import.
+
+```sh
+target/release/jsc -m -e 'print(await Promise.resolve(42))'
+target/release/jsc --module-source answer.js=tests/shell_modules/answer.js \
+  --module-file=tests/shell_modules/entry.js
+# dependency
+# 42 42 entry.js
+```
+
+The shell exits after the runnable jobs finish. A rejected entry module
+reports its exception. A pending entry with no runnable jobs produces no
+completion value.
+
 The shell compiles the entire script before execution. Its default budget is
 10 million instructions per script. Change it with `--max-instructions N`.
 Loop branches count toward the budget. Compiler-generated profiling hints do
@@ -109,7 +127,8 @@ reads, writes and brand checks with `#field in object`. Each evaluation of
 a class creates distinct private names. Private methods and accessors
 check the receiver before running. Classes can also extend
 [`Number`, `Boolean` and `String`](tests/boxed_subclasses.rs),
-[`Promise`](tests/promises.rs) and [`Array`](tests/array_subclasses.rs).
+[`Promise`](tests/promises.rs), [`Array`](tests/array_subclasses.rs) and
+[`Map` and `Set`](tests/collection_subclasses.rs).
 An array subclass can override `Symbol.species` to choose the constructor
 that `slice`, `map`, `filter`, `splice` and `concat` use for their results.
 Other native bases remain limited.
