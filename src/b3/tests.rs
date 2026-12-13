@@ -3030,7 +3030,7 @@ fn mul_high_folds_signed_and_unsigned_halves() {
     assert_eq!(proc.fold_binary(id), None);
 }
 
-// ---- Ctz and Popcount through the SSA representation ----
+// ---- Ctz and Popcount (local extensions; pinned B3 has only Clz) ----
 
 #[test]
 fn ctz_popcount_validate_arity_int_type_and_origin() {
@@ -3124,5 +3124,81 @@ fn ctz_popcount_fold_32_and_64_including_zero() {
     let id = proc.add_ctz(Origin::NONE, arg).unwrap();
     assert_eq!(proc.fold_binary(id), None);
     let id = proc.add_popcount(Origin::NONE, arg).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+}
+
+// ---- SExt8To64 / SExt16To64 through the SSA representation ----
+
+#[test]
+fn sext_to64_validate_int32_child_int64_result_and_origin() {
+    let mut proc = Procedure::new();
+    let a = proc.add_const32(Origin::bytecode(1300), -1);
+    for op in [Opcode::SExt8To64, Opcode::SExt16To64] {
+        let id = proc.add_sext_to64(op, Origin::bytecode(1301), a).unwrap();
+        let v = proc.value(id);
+        assert_eq!(v.opcode(), op);
+        assert_eq!(v.num_children(), 1);
+        assert_eq!(v.ty(), Type::Int64, "SExt*To64 result is Int64");
+        assert_eq!(v.origin().bytecode_index(), Some(1301));
+    }
+    // Convenience constructors agree.
+    let id = proc.add_sext8_to64(Origin::NONE, a).unwrap();
+    assert_eq!(proc.value(id).opcode(), Opcode::SExt8To64);
+    let id = proc.add_sext16_to64(Origin::NONE, a).unwrap();
+    assert_eq!(proc.value(id).opcode(), Opcode::SExt16To64);
+    // Wrong child types rejected (B3Validate: child must be Int32).
+    let a64 = proc.add_const64(Origin::NONE, 1);
+    let f = proc.add_const_float(Origin::NONE, 1.0);
+    for child in [a64, f] {
+        assert!(matches!(
+            proc.add_sext8_to64(Origin::NONE, child),
+            Err(ValueError::BadType {
+                opcode: Opcode::SExt8To64,
+                ..
+            })
+        ));
+        assert!(matches!(
+            proc.add_sext16_to64(Origin::NONE, child),
+            Err(ValueError::BadType {
+                opcode: Opcode::SExt16To64,
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn sext_to64_folds_sign_extension_of_const32() {
+    let mut proc = Procedure::new();
+    // (int32 input, sext8->int64, sext16->int64)
+    let cases: [(i32, i64, i64); 8] = [
+        (0, 0, 0),
+        (0x7f, 0x7f, 0x7f),          // max positive 8/16-bit
+        (0x80u32 as i32, -128, 128), // 8-bit sign bit set, 16-bit positive
+        (0xffu32 as i32, -1, 255),
+        (0x7fff, -1, 0x7fff),          // low byte 0xff sign-extends to -1
+        (0x8000u32 as i32, 0, -32768), // low byte 0x00 -> 0; low 16 bits 0x8000 -> -32768
+        (0xffffu32 as i32, -1, -1),
+        (i32::MIN, 0, 0), // only low 8/16 bits matter
+    ];
+    for (v, e8, e16) in cases {
+        let c = proc.add_const32(Origin::NONE, v);
+        let i8 = proc.add_sext8_to64(Origin::NONE, c).unwrap();
+        let i16 = proc.add_sext16_to64(Origin::NONE, c).unwrap();
+        assert_eq!(
+            proc.fold_binary(i8),
+            Some(Folded::I64(e8)),
+            "SExt8To64({v:#x})"
+        );
+        assert_eq!(
+            proc.fold_binary(i16),
+            Some(Folded::I64(e16)),
+            "SExt16To64({v:#x})"
+        );
+    }
+    // Non-constant child: no fold.
+    let c = proc.add_const32(Origin::NONE, 5);
+    let arg = proc.add_identity(Origin::NONE, c);
+    let id = proc.add_sext8_to64(Origin::NONE, arg).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }

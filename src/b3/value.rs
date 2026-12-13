@@ -133,6 +133,8 @@ pub enum Opcode {
     PurifyNaN,
     SExt8,
     SExt16,
+    SExt8To64,
+    SExt16To64,
     Return,
 }
 
@@ -489,11 +491,16 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         // Select takes three children (pinned `case Select: return Three`).
         Opcode::Select => num_args == 3,
         // Conversions take exactly one child (pinned `case Trunc: ... return One`).
-        Opcode::Trunc | Opcode::ZExt32 | Opcode::SExt32 => num_args == 1,
+        Opcode::Trunc
+        | Opcode::ZExt32
+        | Opcode::SExt32
+        | Opcode::SExt8To64
+        | Opcode::SExt16To64 => num_args == 1,
         // Bitwise ops are binary like arithmetic (pinned `return Two`).
         Opcode::BitAnd | Opcode::BitOr | Opcode::BitXor => num_args == 2,
-        // Clz, Ctz, Popcount, Neg, Abs, Sqrt, Ceil, Floor, FTrunc,
-        // FloatToDouble, DoubleToFloat are unary (pinned `return One`).
+        // Clz (pinned), plus the local Ctz/Popcount extensions, and Neg, Abs,
+        // Sqrt, Ceil, Floor, FTrunc, FloatToDouble, DoubleToFloat are unary
+        // (pinned `return One`).
         Opcode::Clz
         | Opcode::Ctz
         | Opcode::Popcount
@@ -694,14 +701,16 @@ pub(crate) fn type_for(
                 }
             }
         }
-        Opcode::ZExt32 | Opcode::SExt32 => {
+        Opcode::ZExt32 | Opcode::SExt32 | Opcode::SExt8To64 | Opcode::SExt16To64 => {
             let child = children[0].ty;
             if child != Type::Int32 {
                 return Err(ValueError::BadType {
                     opcode,
-                    detail: "ZExt32/SExt32 require an Int32 child",
+                    detail: "ZExt32/SExt32/SExt8To64/SExt16To64 require an Int32 child",
                 });
             }
+            // B3Validate pins child Int32 and result Int64 for the To64
+            // conversions (grouped with ZExt32/SExt32).
             Type::Int64
         }
         // Bitwise ops: integer-only in this port, same-type operands, result
@@ -717,9 +726,10 @@ pub(crate) fn type_for(
             }
             first
         }
-        // Clz, Ctz, Popcount: pinned typeFor returns firstChild->type();
-        // B3Validate's Clz case requires an Int child and Int result, and
-        // the bit-count family shares that shape.
+        // Clz is the only bit-count opcode in the pinned B3Opcode.h; Ctz and
+        // Popcount are local extensions sharing its shape (unary, Int child,
+        // Int result per B3Validate's Clz case, typeFor returns the child
+        // type).
         Opcode::Clz | Opcode::Ctz | Opcode::Popcount => {
             let child = children[0].ty;
             if !child.is_int() {

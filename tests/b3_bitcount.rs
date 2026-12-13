@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Bounded differential check of B3 Ctz/Popcount values (Int32/Int64)
-//! through the SSA representation against the pinned native jsc.
+//! Bounded differential check of the local Ctz/Popcount SSA extensions
+//! (Int32/Int64; pinned B3 only has Clz, so there is no native B3 opcode to
+//! compare against — the oracle reconstructs the semantics) against the
+//! pinned native jsc.
 //! JS has no native ctz/popcount, so the oracle uses bounded BigInt loops
 //! (at most 32/64 iterations per value). Bounded input tables, fixed case
 //! count, bounded output lines; the native shell is only ever invoked

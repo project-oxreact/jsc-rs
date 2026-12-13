@@ -452,14 +452,16 @@ impl Procedure {
         self.add(Kind::new(Opcode::Clz), origin, vec![child], Payload::None)
     }
 
-    /// Ctz (count trailing zeros): one Int child, result keeps the Int type.
-    /// Same validation shape as the pinned Clz case (Int child, Int result).
+    /// Ctz (count trailing zeros): local extension, not a pinned B3 opcode
+    /// (pinned B3Opcode.h has only Clz). One Int child, result keeps the Int
+    /// type, same validation shape as the pinned Clz case.
     pub fn add_ctz(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
         self.add(Kind::new(Opcode::Ctz), origin, vec![child], Payload::None)
     }
 
-    /// Popcount (population count): one Int child, result keeps the Int type.
-    /// Same validation shape as the pinned Clz case (Int child, Int result).
+    /// Popcount (population count): local extension, not a pinned B3 opcode
+    /// (pinned B3Opcode.h has only Clz). One Int child, result keeps the Int
+    /// type, same validation shape as the pinned Clz case.
     pub fn add_popcount(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
         self.add(
             Kind::new(Opcode::Popcount),
@@ -686,6 +688,34 @@ impl Procedure {
 
     pub fn add_sext16(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
         self.add_sext(Opcode::SExt16, origin, child)
+    }
+
+    /// SExt8To64/SExt16To64: one Int32 child, Int64 result (pinned B3Validate
+    /// groups them with ZExt32/SExt32), origin preserved.
+    pub fn add_sext_to64(
+        &mut self,
+        opcode: Opcode,
+        origin: Origin,
+        child: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        debug_assert!(matches!(opcode, Opcode::SExt8To64 | Opcode::SExt16To64));
+        self.add(Kind::new(opcode), origin, vec![child], Payload::None)
+    }
+
+    pub fn add_sext8_to64(
+        &mut self,
+        origin: Origin,
+        child: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_sext_to64(Opcode::SExt8To64, origin, child)
+    }
+
+    pub fn add_sext16_to64(
+        &mut self,
+        origin: Origin,
+        child: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_sext_to64(Opcode::SExt16To64, origin, child)
     }
 
     /// `Opaque`: one non-Void child (B3Validate), result type equals the
@@ -1009,19 +1039,31 @@ impl Procedure {
             }
             // Conversions fold constant children (pinned ReduceStrength:
             // Trunc(int64Constant) -> (int32_t)v; ZExt32/SExt32(int32Constant)
-            // -> (uint64_t)(uint32_t)v / (int64_t)v).
-            Opcode::Trunc | Opcode::ZExt32 | Opcode::SExt32 => {
+            // -> (uint64_t)(uint32_t)v / (int64_t)v; SExt8To64/SExt16To64
+            // -> static_cast<int8_t/int16_t>(v) widened to Int64).
+            Opcode::Trunc
+            | Opcode::ZExt32
+            | Opcode::SExt32
+            | Opcode::SExt8To64
+            | Opcode::SExt16To64 => {
                 let child = self.value(value.child(0));
                 match (value.opcode(), child.payload()) {
                     (Opcode::Trunc, Payload::Const64(a)) => Some(Folded::I32(a as i32)),
                     (Opcode::ZExt32, Payload::Const32(a)) => Some(Folded::I64((a as u32) as i64)),
                     (Opcode::SExt32, Payload::Const32(a)) => Some(Folded::I64(a as i64)),
+                    (Opcode::SExt8To64, Payload::Const32(a)) => {
+                        Some(Folded::I64(i64::from(a as i8)))
+                    }
+                    (Opcode::SExt16To64, Payload::Const32(a)) => {
+                        Some(Folded::I64(i64::from(a as i16)))
+                    }
                     _ => None,
                 }
             }
-            // Clz/Ctz/Popcount fold a constant child over the unsigned bit
-            // pattern (32 for Int32, 64 for Int64; zero input gives the width
-            // for Clz/Ctz, matching hardware CountLeading/TrailingZeros).
+            // Clz (pinned) and the local Ctz/Popcount extensions fold a
+            // constant child over the unsigned bit pattern (32 for Int32, 64
+            // for Int64; zero input gives the width for Clz/Ctz, matching
+            // hardware CountLeading/TrailingZeros).
             Opcode::Clz | Opcode::Ctz | Opcode::Popcount => {
                 let child = self.value(value.child(0));
                 match (child.payload(), value.ty()) {
