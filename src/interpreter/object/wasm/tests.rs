@@ -706,3 +706,34 @@ fn native_typed_local_initialization() {
         TYPED_LOCAL_INITIALIZATION_RESULT,
     );
 }
+
+const PRECISE_TAG_CONTRACTS: &str = r#"function T(ts){return sec(1,vec(ts.map(function(t){return [96].concat(vec(t[0]),vec(t[1]))})))}
+var neg=[[[I32]],[[I32]]],nul=[99,0],nn=[100,0],f=p().neg,wrong=p().seven;
+function show(q){try{print(q())}catch(e){print(e.name,e.message.split(' (evaluating')[0])}}
+
+function M(ty){return mod(T([neg,[[ty],[]],[[ty],[ty]]]),funcs([2]),sec(13,[1,0,1]),exports([exp('tag',4,0),exp('x',0,0)]),code([body([6,ty[0],ty[1],32,0,8,0,7,0,11])]))}
+var q=inst(M(nn)).exports;print(q.x(f)===f);
+show(()=>new WebAssembly.Exception(q.tag,[wrong]).getArg(q.tag,0)===wrong);
+show(()=>new WebAssembly.Exception(q.tag,[null]).getArg(q.tag,0));
+show(()=>new WebAssembly.Exception(q.tag,[f]).getArg(q.tag,0)===f);
+function pass(t,ty){var b=mod(T([[[],[]],neg,[[ty],[]]]),sec(2,vec([imp('env','t',[4,0,2])])),exports([exp('t',4,0)]));return inst(b,{env:{t:t}}).exports.t===t}
+show(()=>pass(q.tag,[100,1]));show(()=>pass(q.tag,[99,1]));show(()=>pass(q.tag,[100,0]));show(()=>pass(new WebAssembly.Tag({parameters:['funcref']}),[99,1]));"#;
+const PRECISE_TAG_CONTRACTS_RESULT: &str = "true
+TypeError Argument value did not match the reference type
+TypeError Argument value did not match the reference type
+true
+true
+LinkError imported Tag env:t signature doesn't match the imported WebAssembly Tag's signature
+LinkError imported Tag env:t signature doesn't match the imported WebAssembly Tag's signature
+LinkError imported Tag env:t signature doesn't match the imported WebAssembly Tag's signature";
+
+#[test]
+fn precise_tag_contracts() {
+    validated_fixture(PRECISE_TAG_CONTRACTS, PRECISE_TAG_CONTRACTS_RESULT);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_precise_tag_contracts() {
+    native_fixture(PRECISE_TAG_CONTRACTS, PRECISE_TAG_CONTRACTS_RESULT);
+}

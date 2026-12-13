@@ -35,6 +35,7 @@ use super::*;
 
 const MAX_PARAMS: usize = 1000;
 pub(in crate::interpreter::object) struct TagData {
+    pub(super) signature: Option<wasm_exec::Signature>,
     pub(super) params: Vec<ValueType>,
     pub(super) js: bool,
 }
@@ -179,10 +180,18 @@ impl Runtime<'_> {
         Ok(object)
     }
 
-    pub(super) fn tag_cell(&self, params: Vec<ValueType>) -> Result<ObjectRef, Error> {
+    pub(super) fn tag_cell(
+        &self,
+        params: Vec<ValueType>,
+        signature: Option<wasm_exec::Signature>,
+    ) -> Result<ObjectRef, Error> {
         let realm = self.realm();
         realm.new_wasm_cell(
-            Some(Slot::Tag(Rc::new(TagData { params, js: false }))),
+            Some(Slot::Tag(Rc::new(TagData {
+                params,
+                signature,
+                js: false,
+            }))),
             Some(realm.prototypes()?.wasm_prototype(CellKind::Tag)),
         )
     }
@@ -254,7 +263,7 @@ impl ExceptionWork {
                 let params = (0..len)
                     .map(|i| runtime.tag_type(&array.array_get(i)?, site))
                     .collect::<Result<_, _>>()?;
-                return self.finish(runtime.tag_cell(params)?);
+                return self.finish(runtime.tag_cell(params, None)?);
             }
             Operation::Collect => {
                 let limit = self.tag.as_ref().ok_or(Error::Heap)?.params.len() + 1;
@@ -309,9 +318,17 @@ impl ExceptionWork {
                 while let Some(&ty) = tag.params.get(self.converted) {
                     let item = &mut self.items[self.converted];
                     match ty {
-                        ValueType::Ref(RefType::ExternRef) => {}
-                        ValueType::Ref(RefType::FuncRef) => {
-                            if !item.as_scalar().is_some_and(Word::is_null)
+                        ValueType::Ref(element) => {
+                            if let Some(signature) = &tag.signature {
+                                runtime.check_reference(
+                                    signature,
+                                    false,
+                                    self.converted,
+                                    item,
+                                    site,
+                                )?;
+                            } else if element == RefType::FuncRef
+                                && !item.as_scalar().is_some_and(Word::is_null)
                                 && !item.object().is_ok_and(ObjectRef::is_wasm_function)
                             {
                                 return Err(runtime.throw_type_error(MISMATCH, site));

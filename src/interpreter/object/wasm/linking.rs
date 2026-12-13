@@ -230,7 +230,18 @@ impl Reads {
                             site,
                         ));
                     };
-                    if tag.params != ty.params {
+                    let expected = plan.signatures.get(index).ok_or(Error::Heap)?;
+                    let same = match &tag.signature {
+                        Some(actual) => expected.matches(actual),
+                        None => {
+                            tag.params == ty.params
+                                && tag.params.iter().enumerate().all(|(i, &ty)| {
+                                    expected.slot(false, i)
+                                        == Some(wasm_module::ValType::from_value(ty))
+                                })
+                        }
+                    };
+                    if !same {
                         return Err(runtime.wasm_error("LinkError",&format!("imported Tag {}:{} signature doesn't match the imported WebAssembly Tag's signature",read.module,read.name),site));
                     }
                 }

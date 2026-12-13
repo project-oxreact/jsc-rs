@@ -2509,6 +2509,7 @@ impl Runtime<'_> {
                         .ok_or(Error::Heap)?
                         .params
                         .clone(),
+                    Some(plan.signatures.get(index).ok_or(Error::Heap)?),
                 )?,
             );
         }

@@ -454,28 +454,13 @@ impl Invocation {
             if matches!(ty, ValueType::Ref(_)) && (self.call.is_none() || self.returning.is_some())
             {
                 let signature = self.returning.as_ref().unwrap_or(&self.function.signature);
-                let expected = signature
-                    .slot(self.returning.is_some(), self.converted.len())
-                    .ok_or(Error::Heap)?;
-                if input.as_scalar().is_some_and(Word::is_null) {
-                    if !expected.is_nullable() {
-                        let message = if self.returning.is_some() {
-                            wasm_exec::NULL_HOST_RESULT
-                        } else if expected.is_func() {
-                            MISMATCH
-                        } else {
-                            "Non-null Externref cannot be null"
-                        };
-                        return Err(runtime.throw_type_error(message, site));
-                    }
-                } else if expected.is_func() {
-                    let target = runtime
-                        .wasm_func_value(input, site, MISMATCH)?
-                        .ok_or(Error::Heap)?;
-                    if !signature.accepts(expected, &target.signature) {
-                        return Err(runtime.throw_type_error(MISMATCH, site));
-                    }
-                }
+                runtime.check_reference(
+                    signature,
+                    self.returning.is_some(),
+                    self.converted.len(),
+                    input,
+                    site,
+                )?;
             }
             let converted = match ty {
                 ValueType::Ref(RefType::ExternRef) => {
@@ -778,6 +763,38 @@ impl Invocation {
 }
 
 impl Runtime<'_> {
+    pub(super) fn check_reference(
+        &self,
+        signature: &wasm_exec::Signature,
+        result: bool,
+        index: usize,
+        input: &R,
+        site: Site<'_>,
+    ) -> Result<(), Error> {
+        let expected = signature.slot(result, index).ok_or(Error::Heap)?;
+        if input.as_scalar().is_some_and(Word::is_null) {
+            if !expected.is_nullable() {
+                let message = if result {
+                    wasm_exec::NULL_HOST_RESULT
+                } else if expected.is_func() {
+                    MISMATCH
+                } else {
+                    "Non-null Externref cannot be null"
+                };
+                return Err(self.throw_type_error(message, site));
+            }
+        } else if expected.is_func() {
+            let target = self
+                .wasm_func_value(input, site, MISMATCH)?
+                .ok_or(Error::Heap)?;
+            if !signature.accepts(expected, &target.signature) {
+                return Err(self.throw_type_error(MISMATCH, site));
+            }
+        }
+
+        Ok(())
+    }
+
     pub(super) fn encode_function(
         &self,
         value: &R,

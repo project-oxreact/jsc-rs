@@ -446,6 +446,7 @@ impl Realm {
         self.wasm.insert(
             js_tag,
             Slot::Tag(Rc::new(TagData {
+                signature: None,
                 params: vec![ValueType::Ref(RefType::ExternRef)],
                 js: true,
             })),
