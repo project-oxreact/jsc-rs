@@ -28,6 +28,7 @@ pub(super) enum Step {
     GenericConcat,
     BoxReceiver,
     CopyWithinReceiver,
+    FillReceiver,
     DeleteCount,
     Count,
 }
@@ -77,6 +78,18 @@ impl Step {
                 if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
                     return Err(runtime.throw_type_error(
                         "Array.prototype.copyWithin requires that |this| not be null or undefined",
+                        site,
+                    ));
+                }
+                if matches!(first, RuntimeValue::Object(_)) {
+                    return Ok(first.clone());
+                }
+                return runtime.construct_object(Some(first), site.offset);
+            }
+            Self::FillReceiver => {
+                if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                    return Err(runtime.throw_type_error(
+                        "Array.prototype.fill requires that |this| not be null or undefined",
                         site,
                     ));
                 }

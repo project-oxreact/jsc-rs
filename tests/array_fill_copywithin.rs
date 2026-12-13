@@ -96,6 +96,65 @@ const CALL_EXPECTED: &[&str] = &[
     "delete-fail:TypeError|Unable to delete property.",
 ];
 
+const FILL_CALL_SCRIPT: &str = r#"
+function show(name, f) { try { print(name + ':' + f()); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+show('array', function () { var a = [1,2,3,4]; var r = Array.prototype.fill.call(a, 9, 1, 3); return [r === a, a.join(',')].join('|'); });
+show('object', function () { var o = {0:'a',1:'b',2:'c',length:3}; var r = Array.prototype.fill.call(o, 'z', 1); return [r === o, o[0],o[1],o[2],o.length].join('|'); });
+show('hole', function () { var a = [1,,3,4]; Array.prototype.fill.call(a, 9, 0, 2); return [0 in a, 1 in a, 2 in a, 3 in a, a.length, a.join(',')].join('|'); });
+show('negative', function () { var a = [1,2,3,4,5]; Array.prototype.fill.call(a, 9, -2); return a.join(','); });
+show('infinity', function () { var a = [1,2,3,4,5]; Array.prototype.fill.call(a, 9, -Infinity, Infinity); return a.join(','); });
+show('nan', function () { var a = [1,2,3,4,5]; Array.prototype.fill.call(a, 9, NaN, NaN); return a.join(','); });
+show('noop', function () { var a = [1,2,3,4,5]; Array.prototype.fill.call(a, 9, 4, 1); return a.join(','); });
+show('bigint', function () { var a = new BigInt64Array([1n,2n,3n,4n]); var r = Array.prototype.fill.call(a, 7n, 1, 3); return [r === a, a[0],a[1],a[2],a[3]].join(','); });
+show('bigint-number', function () { var a = new BigInt64Array([1n,2n]); Array.prototype.fill.call(a, 7, 0, 1); return a.join(','); });
+show('rab-bigint', function () { var rab = new ArrayBuffer(4*BigInt64Array.BYTES_PER_ELEMENT,{maxByteLength:8*BigInt64Array.BYTES_PER_ELEMENT}); var a = new BigInt64Array(rab,0,4); Array.prototype.fill.call(a, 5n, 0, 2); return [a[0],a[1],a[2],a[3]].join(','); });
+show('typed-number', function () { var a = new Uint8Array([1,2,3,4]); Array.prototype.fill.call(a, 9, 1, 3); return a.join(','); });
+show('typed-truncate', function () { var a = new Uint8Array([1,2,3]); Array.prototype.fill.call(a, 300, 0, 2); return a.join(','); });
+show('effect-offset', function () { var log = [], a = [1,2,3,4]; var s = {valueOf: function(){log.push('s'); return 1;}}; var e = {valueOf: function(){log.push('e'); return 3;}}; var v = {valueOf: function(){log.push('v'); return 9;}}; Array.prototype.fill.call(a,v,s,e); return [a.join(','),log.join(',')].join('|'); });
+show('effect-skip', function () { var log = [], a = [1,2,3]; var s = {valueOf: function(){log.push('s'); return 2;}}; var e = {valueOf: function(){log.push('e'); return 1;}}; var v = {valueOf: function(){log.push('v'); return 9;}}; Array.prototype.fill.call(a,v,s,e); return [a.join(','),log.join(',')].join('|'); });
+show('shrink-end', function () { var b = new ArrayBuffer(16,{maxByteLength:32}); var a = new BigInt64Array(b); a[0]=1n;a[1]=2n;a[2]=3n;a[3]=4n; var e = {valueOf:function(){b.resize(8);return 4;}}; Array.prototype.fill.call(a,9n,0,e); return [a.length,a[0],a[1],a[2],a[3]].join(','); });
+show('detach-end', function () { var b = new ArrayBuffer(16); var a = new BigInt64Array(b); a[0]=1n;a[1]=2n; var e = {valueOf:function(){b.transfer();return 2;}}; Array.prototype.fill.call(a,9n,0,e); return [a.length,a[0],a[1]].join(','); });
+show('grow-end', function () { var b = new ArrayBuffer(8,{maxByteLength:32}); var a = new BigInt64Array(b); a[0]=1n; var e = {valueOf:function(){b.resize(24);return 3;}}; Array.prototype.fill.call(a,9n,0,e); return [a.length,a[0],a[1],a[2]].join(','); });
+show('typed-number-end', function () { var b = new ArrayBuffer(2,{maxByteLength:8}); var a = new Uint8Array(b); a[0]=1; var e = {valueOf:function(){b.resize(4);return 4;}}; Array.prototype.fill.call(a,9,0,e); return [a.length,a[0],a[1],a[2],a[3]].join(','); });
+show('length-order', function () { var log = []; var o = {get length(){log.push('l'); return 3;}}; Object.defineProperty(o,'0',{set:function(v){log.push('0:'+v);},configurable:true}); Object.defineProperty(o,'1',{set:function(v){log.push('1:'+v);},configurable:true}); Object.defineProperty(o,'2',{set:function(v){log.push('2:'+v);},configurable:true}); var s={valueOf:function(){log.push('s');return 0;}}; var e={valueOf:function(){log.push('e');return 3;}}; Array.prototype.fill.call(o,7,s,e); return log.join(','); });
+show('null-this', function () { try { Array.prototype.fill.call(null,0); return 'no'; } catch(e){ return [e.name,e.message].join('|'); } });
+show('readonly', function () { var o={length:2}; Object.defineProperty(o,'0',{value:1,writable:false,configurable:true}); o[1]=2; Array.prototype.fill.call(o,9,0,2); return 'no'; });
+show('frozen', function () { var f=[1,2]; Object.freeze(f); Array.prototype.fill.call(f,0); return 'no'; });
+show('string', function () { try { Array.prototype.fill.call('abc', 'x', 0, 1); return 'no'; } catch(e){ return [e.name,e.message].join('|'); } });
+show('setter', function () { var a=[1,2,3,4,5,6]; var count=0; Object.defineProperty(a,2,{set:function(v){count++;}}); Array.prototype.fill.call(a,12,1,4); return [count,a[0],a[1],a[2],a[3],a[4],a[5]].join('|'); });
+show('undefined-args', function () { var a=[1,2,3]; Array.prototype.fill.call(a,9,undefined,undefined); return a.join(','); });
+show('zero-length', function () { var o={}; Object.defineProperty(o,'length',{get:function(){return 0;}}); return Array.prototype.fill.call(o,9) === o; });
+"#;
+
+const FILL_CALL_EXPECTED: &[&str] = &[
+    "array:true|1,9,9,4",
+    "object:true|a|z|z|3",
+    "hole:true|true|true|true|4|9,9,3,4",
+    "negative:1,2,3,9,9",
+    "infinity:9,9,9,9,9",
+    "nan:1,2,3,4,5",
+    "noop:1,2,3,4,5",
+    "bigint:true,1,7,7,4",
+    "bigint-number:TypeError|Invalid argument type in ToBigInt operation",
+    "rab-bigint:5,5,0,0",
+    "typed-number:1,9,9,4",
+    "typed-truncate:44,44,3",
+    "effect-offset:1,[object Object],[object Object],4|s,e",
+    "effect-skip:1,2,3|s,e",
+    "shrink-end:1,9,,,",
+    "detach-end:0,,",
+    "grow-end:3,9,0,0",
+    "typed-number-end:4,9,9,0,0",
+    "length-order:l,s,e,0:7,1:7,2:7",
+    "null-this:TypeError|Array.prototype.fill requires that |this| not be null or undefined",
+    "readonly:TypeError|Attempted to assign to readonly property.",
+    "frozen:TypeError|Attempted to assign to readonly property.",
+    "string:TypeError|Attempted to assign to readonly property.",
+    "setter:1|1|12||12|5|6",
+    "undefined-args:9,9,9",
+    "zero-length:true",
+];
+
 fn run_script(shell: &OsStr, native_lib: Option<&Path>, source: &str) -> Output {
     let mut command = Command::new("timeout");
     command.arg(TIMEOUT).arg(shell);
@@ -149,6 +208,25 @@ fn borrowed_copy_within_covers_array_likes_and_bigint_views() {
     assert_success("rust", &output);
     let actual = String::from_utf8(output.stdout).unwrap();
     assert_eq!(actual.lines().collect::<Vec<_>>(), CALL_EXPECTED);
+}
+
+#[test]
+fn borrowed_fill_covers_array_likes_and_typed_views() {
+    let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, FILL_CALL_SCRIPT);
+    assert_success("rust", &output);
+    let actual = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(actual.lines().collect::<Vec<_>>(), FILL_CALL_EXPECTED);
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn borrowed_fill_matches_native() {
+    let (native, lib) = native_shell();
+    let expected = run_script(&native, Some(&lib), FILL_CALL_SCRIPT);
+    let actual = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, FILL_CALL_SCRIPT);
+    assert_success("native", &expected);
+    assert_success("rust", &actual);
+    assert_eq!(actual.stdout, expected.stdout);
 }
 
 #[test]
@@ -215,6 +293,7 @@ fn pinned_fill_and_copy_within_stress_files() {
     let (native, lib) = native_shell();
     for name in [
         "array-prototype-fill-fast.js",
+        "array-prototype-fill-side-effects.js",
         "array-prototype-copyWithin-contiguous.js",
         "array-prototype-copyWithin-int32.js",
     ] {

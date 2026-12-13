@@ -135,6 +135,10 @@ pub(super) enum Host {
     SymbolHasMethod(WellKnown),
     IsArray,
     NeedsGenericSearch,
+    /// Whether a direct `Array.prototype.fill` call must run through the
+    /// generic bytecode loop because an indexed accessor or inherited index
+    /// keeps the intrinsic fast path from calling script.
+    NeedsGenericFill,
     ArrayIteration(Iteration),
     BorrowedSlice(super::array_slice::Step),
     FunctionString,
@@ -1458,6 +1462,7 @@ impl Builtin {
                     | Host::ApplyArgumentPresent
                     | Host::ArraySearchLimit
                     | Host::NeedsGenericSearch
+                    | Host::NeedsGenericFill
                     | Host::ArrayPredicateReceiver(_)
                     | Host::PredicateCallbackCheck(_)
                     | Host::DynamicStringMethodCheck
@@ -1828,6 +1833,14 @@ impl Builtin {
                     RuntimeValue::Object(obj) if obj.is_array()? => {
                         !obj.plain_search(args.get(2))?
                     }
+                    _ => false,
+                };
+                Word::from_bool(generic)
+            }
+            Host::NeedsGenericFill => {
+                let generic = match first {
+                    RuntimeValue::Object(obj) if obj.is_proxy() => obj.proxy_is_array()?,
+                    RuntimeValue::Object(obj) if obj.is_array()? => !obj.plain_search(None)?,
                     _ => false,
                 };
                 Word::from_bool(generic)

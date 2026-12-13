@@ -22,6 +22,7 @@ enum Borrowed {
     Splice,
     Concat,
     CopyWithin,
+    Fill,
     Transform(array_iteration::Iteration),
     At,
     Includes,
@@ -172,6 +173,10 @@ impl Compiler<'_> {
                 self.object_prototype_keyed_shadow(p, *object, depth, call, "propertyIsEnumerable")?
             {
                 Some((Borrowed::PropertyIsEnumerable, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.array_method_shadow(p, *object, depth, call, "fill")?
+            {
+                Some((Borrowed::Fill, shadow, args))
             } else if let Some((shadow, args)) =
                 self.array_method_shadow(p, *object, depth, call, "copyWithin")?
             {
@@ -604,6 +609,30 @@ impl Compiler<'_> {
                 self.out.bind(done)?;
                 value
             }
+            Host::ArrayMethod(ArrayMethod::Fill) => {
+                // Indexed accessors and inherited indices need script calls,
+                // which the host fast path cannot make. Keep its bounded,
+                // mutation-counted loop for plain data arrays.
+                let needs_script = self.emit_call(
+                    Callee::Host(Host::NeedsGenericFill),
+                    &inputs[..1],
+                    call,
+                    false,
+                )?;
+                let generic = self.out.new_label();
+                let done = self.out.new_label();
+                let value = self.local()?;
+                self.out
+                    .branch(opcode("op_jtrue"), &[Register(needs_script)], generic)?;
+                let intrinsic = self.emit_call(Callee::Host(host), &inputs, call, false)?;
+                self.mov(value, intrinsic)?;
+                self.out.branch(opcode("op_jmp"), &[], done)?;
+                self.out.bind(generic)?;
+                let result = self.borrowed_fill(&inputs, call)?;
+                self.mov(value, result)?;
+                self.out.bind(done)?;
+                value
+            }
             Host::ArrayMethod(ArrayMethod::Join) => self.array_join(&inputs, call)?,
             Host::ArrayMethod(method @ (ArrayMethod::Sort | ArrayMethod::ToSorted))
                 if inputs.len() > 1 =>
@@ -638,6 +667,7 @@ impl Compiler<'_> {
                 Some((Borrowed::CopyWithin, _, _)) => {
                     self.borrowed_copy_within(&inputs[1..], call)?
                 }
+                Some((Borrowed::Fill, _, _)) => self.borrowed_fill(&inputs[1..], call)?,
                 Some((Borrowed::Slice, _, _)) => self.borrowed_slice(&inputs[1..], call)?,
                 Some((Borrowed::At, _, _)) => {
                     self.borrowed_at(&inputs[1..], matches!(host, Host::Forward(true)), call)?
