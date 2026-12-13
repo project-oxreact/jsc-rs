@@ -16,6 +16,8 @@ pub struct Program {
     pub body: Vec<StmtId>,
     pub labelled_statements: std::collections::HashSet<StmtId>,
     pub expressions: Vec<Expr>,
+    /// Additional syntax for import calls. Plain imports require no entry.
+    pub import_options: std::collections::HashMap<ExprId, ImportOptions>,
     pub statements: Vec<Stmt>,
     pub functions: Vec<Function>,
     /// Grouping preserves a writable reference but suppresses name
@@ -30,6 +32,12 @@ pub struct Program {
     /// statement position, grouped by enclosing function (None for script).
     pub sloppy_hoists: std::collections::HashMap<Option<FunctionId>, Vec<FunctionId>>,
     pub strict: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImportOptions {
+    pub deferred: bool,
+    pub options: Option<ExprId>,
 }
 
 impl Program {

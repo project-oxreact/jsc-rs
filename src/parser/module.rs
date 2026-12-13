@@ -191,7 +191,7 @@ impl Parser<'_> {
             return Err(self.error("expected a module string"));
         };
         let name = String::from_utf16(units).map_err(|_| {
-            self.module_expected(
+            self.syntax_expected(
                 "Expected a well-formed-unicode string for the module export name.",
             )
         })?;
@@ -215,7 +215,7 @@ impl Parser<'_> {
         self.bump();
         if !self.eat("{") {
             return Err(
-                self.module_expected("Expected opening '{' at the start of import attribute.")
+                self.syntax_expected("Expected opening '{' at the start of import attribute.")
             );
         }
         let mut keys = HashSet::new();
@@ -225,18 +225,18 @@ impl Parser<'_> {
                 TokenKind::Identifier(k) => k.clone(),
                 TokenKind::Keyword(k) => k.to_string(),
                 TokenKind::String(k) => String::from_utf16_lossy(k),
-                _ => return Err(self.module_expected("Expected an attribute key.")),
+                _ => return Err(self.syntax_expected("Expected an attribute key.")),
             };
             if !keys.insert(key.clone()) {
                 return Err(self
-                    .module_expected(&format!("A duplicate key for import attributes '{key}'.")));
+                    .syntax_expected(&format!("A duplicate key for import attributes '{key}'.")));
             }
             self.bump();
             if !self.eat(":") {
-                return Err(self.module_expected("Expected ':' after attribute key."));
+                return Err(self.syntax_expected("Expected ':' after attribute key."));
             }
             let TokenKind::String(value) = &self.token.kind else {
-                return Err(self.module_expected("Expected an attribute value."));
+                return Err(self.syntax_expected("Expected an attribute value."));
             };
             let value = String::from_utf16_lossy(value);
             self.bump();
@@ -250,7 +250,7 @@ impl Parser<'_> {
             }
         }
         if !self.eat("}") {
-            return Err(self.module_expected("Expected '}' at the end of import attribute."));
+            return Err(self.syntax_expected("Expected '}' at the end of import attribute."));
         }
         Ok(attributes)
     }
@@ -259,7 +259,7 @@ impl Parser<'_> {
         if !matches!(kind, RequestKind::SideEffect) {
             if !self.contextual("from") {
                 return Err(
-                    self.module_expected(if matches!(kind, RequestKind::Export) {
+                    self.syntax_expected(if matches!(kind, RequestKind::Export) {
                         "Expected 'from' before exported module name."
                     } else {
                         "Expected 'from' before imported module name."
@@ -271,7 +271,7 @@ impl Parser<'_> {
         let index = record.requests.len();
         let span = self.token.span;
         if !matches!(self.token.kind, TokenKind::String(_)) {
-            return Err(self.module_expected("Imported modules names must be string literals."));
+            return Err(self.syntax_expected("Imported modules names must be string literals."));
         }
         record.requests.push(self.module_string()?);
         let attributes = self.attributes()?;
@@ -281,7 +281,7 @@ impl Parser<'_> {
             attributes,
         });
         self.semicolon().map_err(|_| {
-            self.module_expected(if matches!(kind, RequestKind::Export) {
+            self.syntax_expected(if matches!(kind, RequestKind::Export) {
                 "Expected a ';' following a targeted export declaration."
             } else {
                 "Expected a ';' following a targeted import declaration."
@@ -295,7 +295,7 @@ impl Parser<'_> {
             return Err(self.error("Cannot use 'await' as an imported binding name."));
         }
         self.identifier().map_err(|_| {
-            self.module_expected("Expected a variable name for the import declaration.")
+            self.syntax_expected("Expected a variable name for the import declaration.")
         })
     }
 
@@ -338,7 +338,7 @@ impl Parser<'_> {
                 self.token.kind,
                 TokenKind::Identifier(_) | TokenKind::Keyword("await")
             ) {
-                return Err(self.module_expected("Expected namespace import or import list."));
+                return Err(self.syntax_expected("Expected namespace import or import list."));
             }
             let span = self.token.span;
             let local = self.import_identifier()?;
@@ -350,7 +350,7 @@ impl Parser<'_> {
         }
         if self.eat("*") {
             if !self.contextual("as") {
-                return Err(self.module_expected("Expected 'as' before imported binding name."));
+                return Err(self.syntax_expected("Expected 'as' before imported binding name."));
             }
             self.bump();
             let span = self.token.span;
@@ -358,14 +358,14 @@ impl Parser<'_> {
             self.import_binding(record, ImportName::Namespace, local, span)?;
         } else {
             if !self.eat("{") {
-                return Err(self.module_expected("Expected namespace import or import list."));
+                return Err(self.syntax_expected("Expected namespace import or import list."));
             }
             while !self.at("}") {
                 let span = self.token.span;
                 let shorthand = matches!(self.token.kind, TokenKind::Identifier(_));
                 let string = matches!(self.token.kind, TokenKind::String(_));
                 if !(shorthand || string || matches!(self.token.kind, TokenKind::Keyword(_))) {
-                    return Err(self.module_expected("Expected an imported name or a module export name string for the import declaration."));
+                    return Err(self.syntax_expected("Expected an imported name or a module export name string for the import declaration."));
                 }
                 let name = self.export_name()?;
                 let (local, span) = if self.contextual("as") {
@@ -376,7 +376,7 @@ impl Parser<'_> {
                     (name.clone(), span)
                 } else {
                     return Err(if string {
-                        self.module_expected("Expected 'as' after the module export name string.")
+                        self.syntax_expected("Expected 'as' after the module export name string.")
                     } else if name == "await" {
                         self.error("Cannot use 'await' as an imported binding name.")
                     } else {
@@ -414,7 +414,7 @@ impl Parser<'_> {
                     self.token.kind,
                     TokenKind::String(_) | TokenKind::Identifier(_) | TokenKind::Keyword(_)
                 ) {
-                    return Err(self.module_expected("Expected an exported name or a module export name string for the export declaration."));
+                    return Err(self.syntax_expected("Expected an exported name or a module export name string for the export declaration."));
                 }
                 Some(self.export_name()?)
             } else {
@@ -442,7 +442,7 @@ impl Parser<'_> {
                 let local = matches!(self.token.kind, TokenKind::Identifier(_));
                 let string = matches!(self.token.kind, TokenKind::String(_));
                 if !(string || local || matches!(self.token.kind, TokenKind::Keyword(_))) {
-                    return Err(self.module_expected("Expected a variable name or a module export name string for the export declaration."));
+                    return Err(self.syntax_expected("Expected a variable name or a module export name string for the export declaration."));
                 }
                 let original = self.export_name()?;
                 let local = local
@@ -508,7 +508,7 @@ impl Parser<'_> {
             && !self.word("class")
         {
             return Err(
-                self.module_expected("Expected either a declaration or a variable statement.")
+                self.syntax_expected("Expected either a declaration or a variable statement.")
             );
         }
         if self.word("function")
@@ -585,7 +585,7 @@ impl Parser<'_> {
         } else {
             let value = self.expression(expression::ASSIGN, true)?;
             self.semicolon().map_err(|_| {
-                self.module_expected("Expected a ';' following a targeted export declaration.")
+                self.syntax_expected("Expected a ';' following a targeted export declaration.")
             })?;
             let binding = Binding {
                 name: DEFAULT_BINDING.into(),

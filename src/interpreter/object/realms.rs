@@ -219,7 +219,14 @@ impl Realm {
             }
             for (name, frame) in [
                 ("runString", BuiltinFrame::RunString),
-                ("checkModuleSyntax", BuiltinFrame::CheckModuleSyntax),
+                (
+                    "checkModuleSyntax",
+                    BuiltinFrame::CheckSourceSyntax(crate::parser::ParseGoal::Module),
+                ),
+                (
+                    "checkScriptSyntax",
+                    BuiltinFrame::CheckSourceSyntax(crate::parser::ParseGoal::Script),
+                ),
             ] {
                 let method = self.dynamic_intrinsic(
                     roots.function_prototype,

@@ -297,7 +297,7 @@ impl<'a> Parser<'a> {
                     && kind == DeclKind::Const
                     && let BindingPattern::Identifier(name) = &binding.pattern
                 {
-                    return Err(self.module_expected(&format!(
+                    return Err(self.syntax_expected(&format!(
                         "const declared variable '{name}' must have an initializer."
                     )));
                 }

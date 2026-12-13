@@ -37,14 +37,12 @@ mod class;
 mod dynamic;
 mod expression;
 mod module;
-pub(crate) fn check_module_syntax(source: &[u16]) -> Result<(), ParseError> {
-    module::parse(source, true).map(drop)
-}
 
-mod module_diagnostic;
+mod syntax_diagnostic;
 pub use module::{
     Export, ExportSource, Import, ImportAttribute, ImportName, Module, RequestInfo, parse_module,
 };
+pub(crate) use syntax_diagnostic::ParseGoal;
 mod pattern;
 mod statement;
 #[cfg(test)]
@@ -371,14 +369,13 @@ impl Parser<'_> {
             TokenKind::Keyword("yield") if self.yield_mode != KeywordMode::Identifier => {
                 Err(self.error("cannot use yield as an identifier in a generator"))
             }
+            TokenKind::Keyword("await") if self.context == Context::StaticBlock => Err(self
+                .error("Unexpected identifier 'await'. Cannot use 'await' within static block.")),
             TokenKind::Keyword("await") if self.lexer.mode == Mode::Module => {
                 Err(self.error("Cannot use 'await' as an identifier in a module."))
             }
             TokenKind::Keyword("await") if self.await_mode != KeywordMode::Identifier => {
                 Err(self.error("cannot use await as an identifier in an async function"))
-            }
-            TokenKind::Keyword("await") if self.context == Context::StaticBlock => {
-                Err(self.error("cannot use await in a static block"))
             }
             TokenKind::Identifier(_) => {
                 let TokenKind::Identifier(name) = self.bump() else {

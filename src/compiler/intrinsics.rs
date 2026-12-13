@@ -585,10 +585,10 @@ impl Compiler<'_> {
         let first = FIRST_ARGUMENT as i32;
         let call = (0, 0);
         let (host, inputs) = match method {
-            CheckModuleSyntax => {
+            CheckSourceSyntax(goal) => {
                 let text = self.source_text(first)?;
                 return Ok((
-                    self.emit_call(Callee::CheckModuleSyntax, &[text], call, false)?,
+                    self.emit_call(Callee::CheckSourceSyntax(goal), &[text], call, false)?,
                     1,
                 ));
             }

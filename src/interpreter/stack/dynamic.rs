@@ -378,7 +378,8 @@ impl<B> Dynamic<B> {
 
 /// Shell syntax check. There is no compilation, resolution or evaluation
 /// capability here. Use the same bounded source conversion as script entry.
-pub(super) fn check_module_syntax(
+pub(super) fn check_source_syntax(
+    goal: crate::parser::ParseGoal,
     input: &RuntimeValue,
     runtime: Runtime<'_>,
     offset: usize,
@@ -386,7 +387,7 @@ pub(super) fn check_module_syntax(
 ) -> Result<RuntimeValue, Error> {
     let source = Input::Script(input).prepare(&runtime, offset, budget)?.text;
     let start = std::time::Instant::now();
-    match crate::parser::check_module_syntax(&source) {
+    match goal.check(&source) {
         Ok(_) => Ok(Word::from_number_purified(start.elapsed().as_secs_f64() * 1000.0).into()),
         Err(error)
             if error.message == "nesting limit exceeded"
@@ -394,12 +395,12 @@ pub(super) fn check_module_syntax(
         {
             Err(Error::Unsupported {
                 offset,
-                opcode: "module syntax",
+                opcode: goal.shell_name(),
             })
         }
         Err(error) => Err(Error::Thrown {
             offset,
-            value: RuntimeValue::text(&error.module_diagnostic(&source)),
+            value: RuntimeValue::text(&error.syntax_diagnostic(&source)),
         }),
     }
 }

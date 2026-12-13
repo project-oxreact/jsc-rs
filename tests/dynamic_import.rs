@@ -62,8 +62,36 @@ fn invalid_import_expressions() {
         assert!(parser::parse_module(&units(source)).is_err(), "{source}");
         assert!(parser::parse(&units(source)).is_err(), "{source}");
     }
-    let error = parser::parse_module(&units("import('a',{with:{type:'json'}})")).unwrap_err();
-    assert!(error.message.contains("unsupported"));
+}
+
+#[test]
+fn import_options_and_phase_require_loader_support() {
+    for (src, deferred, options) in [
+        ("import('a',{with:{type:'json'}})", false, true),
+        ("import.defer('a')", true, false),
+        ("import.defer('a',opts,)", true, true),
+    ] {
+        let text = units(src);
+        for tree in [
+            parser::parse_module(&text).unwrap().program,
+            parser::parse(&text).unwrap(),
+        ] {
+            assert_eq!(tree.import_options.len(), 1);
+            let (&id, info) = tree.import_options.iter().next().unwrap();
+            assert!(matches!(
+                tree.expressions[id.0].kind,
+                ExprKind::DynamicImport(_)
+            ));
+            assert_eq!((info.deferred, info.options.is_some()), (deferred, options));
+        }
+        assert!(matches!(
+            jsc_rs::compiler::compile(&text),
+            Err(jsc_rs::compiler::Error::Unsupported {
+                feature: "dynamic import options or deferred phase",
+                ..
+            })
+        ));
+    }
 }
 
 type Files = &'static [(&'static str, &'static str)];

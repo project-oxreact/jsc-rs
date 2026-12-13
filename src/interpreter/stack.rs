@@ -316,7 +316,7 @@ const MAX_STACK_WORDS: usize = 1 << 20;
 pub(crate) enum Callee<B> {
     Template(usize),
     RunStringGlobal,
-    CheckModuleSyntax,
+    CheckSourceSyntax(crate::parser::ParseGoal),
     Import { rejected: bool },
     CaptureStack { explicit: bool },
     Array(ArrayBuiltin),
@@ -2947,9 +2947,10 @@ fn drive_in_place<B: ScriptHost>(
                 }
                 let active = stack.frames[id].as_mut().ok_or(Error::Heap)?;
                 active.pc = resume;
-                if let Callee::CheckModuleSyntax = target {
+                if let Callee::CheckSourceSyntax(goal) = target {
                     let input = args.first().ok_or(Error::Heap)?;
-                    match dynamic::check_module_syntax(
+                    match dynamic::check_source_syntax(
+                        goal,
                         input,
                         Runtime::new(&realm),
                         offset,
@@ -3620,7 +3621,7 @@ fn drive_in_place<B: ScriptHost>(
                             }
                             Callee::Array(_)
                             | Callee::CaptureStack { .. }
-                            | Callee::CheckModuleSyntax
+                            | Callee::CheckSourceSyntax(_)
                             | Callee::RunStringGlobal
                             | Callee::Template(_)
                             | Callee::Import { .. }
@@ -3686,7 +3687,7 @@ fn drive_in_place<B: ScriptHost>(
                         None,
                         Callee::Array(_)
                         | Callee::CaptureStack { .. }
-                        | Callee::CheckModuleSyntax
+                        | Callee::CheckSourceSyntax(_)
                         | Callee::RunStringGlobal
                         | Callee::Template(_)
                         | Callee::Import { .. }

@@ -89,7 +89,7 @@ fn no_execution_or_loading() {
             panic!("syntax check accessed loader")
         }
     }
-    let source = "checkModuleSyntax('import \"missing\"; load(\"file\"); import(\"x\"); throw 0; Promise.resolve().then(()=>print(1))')";
+    let source = "checkScriptSyntax('load(1); throw 2; import(3); runString(4)'); checkModuleSyntax('import \"missing\"; load(\"file\"); import(\"x\"); throw 0; Promise.resolve().then(()=>print(1))')";
     let script = compile_with_loader(&units(source), Rc::new(Never)).unwrap();
     script
         .execute_value_with_output(10_000, |_| panic!("syntax check ran code"))
@@ -101,6 +101,7 @@ fn no_execution_or_loading() {
         Err(Error::BudgetExceeded(_))
     ));
     for s in [
+        "checkScriptSyntax(' '.repeat(16385))",
         "checkModuleSyntax(' '.repeat(16385))",
         "checkModuleSyntax('('.repeat(80)+'x'+')'.repeat(80))",
     ] {
@@ -177,4 +178,60 @@ fn pinned_module_diagnostics() {
         eprintln!("{name}");
         pinned(name);
     }
+}
+
+const GOALS: &str = r#"
+const script=checkScriptSyntax, module=checkModuleSyntax;
+print(script.name,script.length,script===globalThis.checkScriptSyntax);
+let g=runString('');
+print(g.checkScriptSyntax!==script,g.checkScriptSyntax instanceof g.Function);
+let x=0;
+print(typeof script({toString(){return 'x=1;throw 1'}}),x);
+for(let src of ['import.meta','import "missing"','export default 1','await 1','let await;','function f(){var await=1}','class C{static{await 1}}','import.defer("x")','import("x", {with:{type:"json"}},)','import("x",{},1)','import.other','import.meta = 0','let x=']){
+    for(let check of [script,module]){
+        try{print(typeof check(src))}catch(e){print(e)}
+    }
+}
+"#;
+
+#[test]
+fn separate_text_goals() {
+    assert_eq!(
+        output(GOALS),
+        r#"checkScriptSyntax 1 true
+true true
+number 0
+SyntaxError: import.meta is only valid inside modules.:1
+number
+SyntaxError: Unexpected string literal "missing". import call expects one or two arguments.:1
+number
+SyntaxError: Unexpected keyword 'export':1
+number
+SyntaxError: Unexpected number '1':1
+number
+number
+SyntaxError: Cannot use 'await' as a lexical variable name in a module.:1
+number
+SyntaxError: Cannot use 'await' as a variable name in a module.:1
+SyntaxError: Unexpected identifier 'await'. Cannot use 'await' within static block.:1
+SyntaxError: Unexpected identifier 'await'. Cannot use 'await' within static block.:1
+number
+number
+number
+number
+SyntaxError: Unexpected number '1'. import call expects one or two arguments.:1
+SyntaxError: Unexpected number '1'. import call expects one or two arguments.:1
+SyntaxError: Unexpected identifier 'other'. "import." can only be followed with meta or defer.:1
+SyntaxError: Unexpected identifier 'other'. "import." can only be followed with meta or defer.:1
+SyntaxError: import.meta is only valid inside modules.:1
+SyntaxError: import.meta can't be the left hand side of an assignment expression.:1
+SyntaxError: Unexpected end of script:1
+SyntaxError: Unexpected end of script:1"#
+    );
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_text_goals() {
+    assert_eq!(output(GOALS), native(GOALS));
 }

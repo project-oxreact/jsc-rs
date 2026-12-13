@@ -1,7 +1,29 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Shell module errors are thrown strings. Keep parser spans independent
+//! Shell syntax errors are thrown strings. Keep parser spans independent
 //! of the line where a later validation pass reports an error.
 use super::*;
+
+/// The two shell checks accept source text only. Neither goal performs
+/// code generation, loading or module instantiation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ParseGoal {
+    Script,
+    Module,
+}
+impl ParseGoal {
+    pub(crate) fn shell_name(self) -> &'static str {
+        match self {
+            Self::Script => "checkScriptSyntax",
+            Self::Module => "checkModuleSyntax",
+        }
+    }
+    pub(crate) fn check(self, source: &[u16]) -> Parsed<()> {
+        match self {
+            Self::Script => parse(source).map(drop),
+            Self::Module => module::parse(source, true).map(drop),
+        }
+    }
+}
 
 fn unexpected(token: &TokenKind) -> String {
     match token {
@@ -27,7 +49,7 @@ fn unexpected(token: &TokenKind) -> String {
 }
 
 impl Parser<'_> {
-    pub(super) fn module_expected(&self, detail: &str) -> ParseError {
+    pub(super) fn syntax_expected(&self, detail: &str) -> ParseError {
         let mut message = unexpected(&self.token.kind);
         if !detail.is_empty() && self.token.kind != TokenKind::Eof {
             message.push_str(". ");
@@ -41,7 +63,7 @@ impl Parser<'_> {
 }
 
 impl ParseError {
-    pub(crate) fn module_diagnostic(&self, source: &[u16]) -> String {
+    pub(crate) fn syntax_diagnostic(&self, source: &[u16]) -> String {
         let mut line = self.span.start.line;
         let token = || {
             Lexer::utf16(&source[self.span.start.offset..])

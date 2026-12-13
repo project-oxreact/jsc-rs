@@ -87,8 +87,9 @@
 //! Mutating them does not change the module ID used for resolution.
 //! Only JavaScript sources are supported. Static import attributes and
 //! deferred namespaces are parsed, but non-JavaScript requests and deferred
-//! evaluation fail at link time. Dynamic import options remain unsupported. Conversion uses the interpreter's existing subset
-//! of object hooks and intrinsic string conversions.
+//! evaluation fail at link time. Dynamic import options and `import.defer`
+//! are valid syntax but rejected by the bytecode compiler. Conversion uses
+//! the interpreter's existing subset of object hooks and string conversions.
 //! Source text and module identifiers must be representable in UTF-8.
 //! Linking bounds the reachable graph to 1,024 modules, 4 MiB of source,
 //! 16,384 requests and 4 KiB per ID. Re-export propagation and materialized

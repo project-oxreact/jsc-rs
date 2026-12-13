@@ -159,6 +159,9 @@ impl Parser<'_> {
                 "invalid strict-mode assignment target"
             }
             ExprKind::Identifier(_) | ExprKind::Member { .. } => return Ok(()),
+            ExprKind::ImportMeta => {
+                "import.meta can't be the left hand side of an assignment expression."
+            }
             _ => "invalid assignment or update target",
         };
         Err(ParseError {
@@ -428,26 +431,46 @@ impl Parser<'_> {
             base_start = self.token.span.start;
             if self.word("import") {
                 self.bump();
-                if self.eat(".") {
-                    if self.lexer.mode != Mode::Module || !self.contextual("meta") {
-                        return Err(self.error("expected import.meta in module code"));
+                let deferred = self.eat(".");
+                if deferred && self.contextual("meta") {
+                    if self.lexer.mode != Mode::Module {
+                        return Err(self.error("import.meta is only valid inside modules."));
                     }
                     self.bump();
                     break self.add_expr(base_start, ExprKind::ImportMeta);
                 }
+                if deferred {
+                    if !self.contextual("defer") {
+                        return Err(self.syntax_expected(
+                            r#""import." can only be followed with meta or defer."#,
+                        ));
+                    }
+                    self.bump();
+                }
                 if !constructors.is_empty() {
                     return Err(self.error("cannot construct import directly"));
                 }
-                if self.lexer.mode == Mode::Module && !self.at("(") {
-                    return Err(self.module_expected("import call expects one or two arguments."));
+                if !self.eat("(") {
+                    return Err(self.syntax_expected("import call expects one or two arguments."));
                 }
-                self.expect("(")?;
                 let specifier = self.expression(ASSIGN, true)?;
-                if self.eat(",") && !self.at(")") {
-                    return Err(self.error("dynamic import options are unsupported"));
+                let options = if self.eat(",") && !self.at(")") {
+                    let options = self.expression(ASSIGN, true)?;
+                    self.eat(",");
+                    Some(options)
+                } else {
+                    None
+                };
+                if !self.eat(")") {
+                    return Err(self.syntax_expected("import call expects one or two arguments."));
                 }
-                self.expect(")")?;
-                break self.add_expr(base_start, ExprKind::DynamicImport(specifier));
+                let call = self.add_expr(base_start, ExprKind::DynamicImport(specifier));
+                if deferred || options.is_some() {
+                    self.program
+                        .import_options
+                        .insert(call, ImportOptions { deferred, options });
+                }
+                break call;
             }
             if !self.word("new") {
                 break self.primary(base_start)?;

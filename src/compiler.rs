@@ -1356,6 +1356,7 @@ impl<'a> Compiler<'a> {
                     "createGlobalObject"
                         | "runString"
                         | "checkModuleSyntax"
+                        | "checkScriptSyntax"
                         | "setTimeout"
                         | "quit"
                         | "Math"
@@ -1640,7 +1641,7 @@ impl<'a> Compiler<'a> {
                             "Math" | "globalThis" | "WebAssembly" | "JSON" => Some("object"),
                             "Date" | "Promise" => Some("function"),
                             "drainMicrotasks" | "createGlobalObject" | "runString"
-                            | "checkModuleSyntax" | "setTimeout" | "quit"
+                            | "checkModuleSyntax" | "checkScriptSyntax" | "setTimeout" | "quit"
                                 if self.shell =>
                             {
                                 Some("function")
@@ -1849,6 +1850,7 @@ impl<'a> Compiler<'a> {
                             | "createGlobalObject"
                             | "runString"
                             | "checkModuleSyntax"
+                            | "checkScriptSyntax"
                             | "setTimeout"
                             | "quit"
                             | "Promise"
@@ -1899,6 +1901,12 @@ impl<'a> Compiler<'a> {
             ExprKind::This => self.identifier("this", offset),
             ExprKind::NewTarget => self.identifier("new.target", offset),
             ExprKind::ImportMeta => self.static_identifier("import.meta", offset),
+            ExprKind::DynamicImport(_) if p.import_options.contains_key(&id) => {
+                Err(Error::Unsupported {
+                    offset,
+                    feature: "dynamic import options or deferred phase",
+                })
+            }
             ExprKind::DynamicImport(specifier) => {
                 self.dynamic_import(p, *specifier, next, (offset, e.span.end.offset))
             }

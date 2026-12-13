@@ -127,6 +127,7 @@ impl Compiler<'_> {
                         | "createGlobalObject"
                         | "runString"
                         | "checkModuleSyntax"
+                        | "checkScriptSyntax"
                         | "setTimeout"
                         | "quit"
                         | "testLoopCount"
