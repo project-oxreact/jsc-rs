@@ -329,8 +329,10 @@ fn upstream_symbol_scripts_in_both_shells() {
             "{file} natively: {}",
             reference.output
         );
-        // The mixed-key stress loop alone makes 360,000 script calls.
-        let args: &[&str] = if *file == "megamorphic-ic-symbol.js" {
+        // Include the bytecode that checks for custom indexOf methods.
+        let args: &[&str] = if *file == "array-indexof-symbol.js" {
+            &["--max-instructions", "60000000"]
+        } else if *file == "megamorphic-ic-symbol.js" {
             &["--max-instructions", "30000000"]
         } else {
             &[]
