@@ -421,6 +421,123 @@ const CASES: &[DifferentialCase] = &[
         expect_slow_exit: true,
         expect_refusal: false,
     },
+    DifferentialCase {
+        name: "mul_div_mod_hot_loops_and_osr",
+        source: "
+            function lcgLoop(seed, steps) {
+                var x = seed;
+                var acc = 0;
+                for (var i = 0; i < steps; i++) {
+                    x = (x * 75 + 74) % 65537;
+                    var q = (x * 6) / 3;
+                    var p2 = x % 16;
+                    var p7 = x % 7;
+                    acc = (acc + (q % 97) + p2 + p7) % 1000003;
+                }
+                return acc;
+            }
+            function exactOps(a, b) {
+                var m = (a * 3) * (b * 1);
+                var d = (m * 4) / 2;
+                var r = (d % 8) + (d % 5);
+                return r;
+            }
+            __emit('lcg_osr', lcgLoop(17, 700));
+            __emit('lcg_entry', lcgLoop(123, 60));
+            var total = 0;
+            for (var k = 1; k <= 50; k++) {
+                total = (total + exactOps(k, k + 2)) % 10007;
+            }
+            __emit('exact_total', total);
+            total;
+        ",
+        budget: 1_000_000,
+        expect_osr: true,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "mul_div_mod_edge_cases_signed_zero_limits_and_slow_exits",
+        source: "
+            function m(a, b) { return a * b; }
+            function d(a, b) { return a / b; }
+            function r(a, b) { return a % b; }
+            function mConstNeg(x) { return x * -3; }
+            function mConstZero(x) { return x * 0; }
+            function dConstNeg(x) { return x / -2; }
+            function rPow2(x) { return x % 4; }
+            function rPow1(x) { return x % 1; }
+            function rNeg1(x) { return x % -1; }
+            function osrMulOverflow(start, steps) {
+                var v = start;
+                for (var i = 0; i < steps; i++) {
+                    if (i === 620) {
+                        v = v * 100000;
+                    } else {
+                        v = (v + 1) % 1000;
+                    }
+                }
+                return v;
+            }
+            for (var i = 1; i <= 45; i++) {
+                m(i, 3);
+                d(i * 2, 2);
+                r(i, 5);
+                mConstNeg(i);
+                mConstZero(i);
+                dConstNeg(i * 2);
+                rPow2(i);
+                rPow1(i);
+                rNeg1(i);
+            }
+            __emit('m_0_neg', m(0, -5));
+            __emit('m_neg_0', m(-5, 0));
+            __emit('m_0_pos', m(0, 5));
+            __emit('m_min_neg1', m(-2147483648, -1));
+            __emit('m_ovf', m(65536, 65536));
+            __emit('m_cneg_0', mConstNeg(0));
+            __emit('m_c0_neg', mConstZero(-7));
+            __emit('m_c0_pos', mConstZero(7));
+            __emit('m_dbl', m(1.5, 4));
+            __emit('m_str', m('6', '7'));
+            __emit('m_bi', m(6n, 7n));
+            __emit('d_exact', d(-42, 7));
+            __emit('d_inexact', d(7, 2));
+            __emit('d_0_neg', d(0, -5));
+            __emit('d_0_pos', d(0, 5));
+            __emit('d_pos_0', d(5, 0));
+            __emit('d_neg_0', d(-5, 0));
+            __emit('d_0_0', d(0, 0));
+            __emit('d_min_neg1', d(-2147483648, -1));
+            __emit('d_cneg_0', dConstNeg(0));
+            __emit('d_cneg_inexact', dConstNeg(3));
+            __emit('d_bi', d(20n, 3n));
+            __emit('r_neg_0', r(-4, 2));
+            __emit('r_neg_neg_0', r(-4, -2));
+            __emit('r_0_neg', r(0, -5));
+            __emit('r_neg_rem', r(-5, 2));
+            __emit('r_min_neg1', r(-2147483648, -1));
+            __emit('r_0', r(5, 0));
+            __emit('r_p2_neg0', rPow2(-8));
+            __emit('r_p2_neg', rPow2(-9));
+            __emit('r_p2_min', rPow2(-2147483648));
+            __emit('r_p2_min1', rPow2(-2147483647));
+            __emit('r_p1_neg', rPow1(-3));
+            __emit('r_p1_pos', rPow1(3));
+            __emit('r_n1_neg', rNeg1(-3));
+            __emit('r_n1_pos', rNeg1(3));
+            __emit('r_dbl', r(5.5, 2));
+            var biDivErr = 'none';
+            try { d(1n, 0n); } catch (e) { biDivErr = e.name; }
+            __emit('bi_div0', biDivErr);
+            __emit('osr_mul_ovf', osrMulOverflow(10, 650));
+            rPow2(-8);
+        ",
+        budget: 1_000_000,
+        expect_osr: true,
+        expect_slow_exit: true,
+        expect_refusal: false,
+    },
 ];
 
 fn full_source(case: &DifferentialCase) -> String {

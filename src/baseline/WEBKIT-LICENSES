@@ -91,6 +91,8 @@ Source/JavaScriptCore/jit/JITBitOrGenerator.cpp
 Source/JavaScriptCore/jit/JITBitXorGenerator.cpp
 Source/JavaScriptCore/jit/JITLeftShiftGenerator.cpp
 Source/JavaScriptCore/jit/JITRightShiftGenerator.cpp
+Source/JavaScriptCore/jit/JITMulGenerator.cpp
+Source/JavaScriptCore/jit/JITDivGenerator.cpp
 /*
  * Copyright (C) 2015-2019 Apple Inc. All rights reserved.
  *

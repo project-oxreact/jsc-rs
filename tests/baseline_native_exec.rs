@@ -814,6 +814,252 @@ fn native_executes_bitwise_and_shift_ops_with_exact_js_semantics_and_slow_exits(
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_executes_mul_div_mod_with_exact_js_semantics_and_slow_exits() {
+    let source = "
+        function mulVar(a, b) { return a * b; }
+        function mulConsts(x) {
+            let a = x * 1;
+            let b = a * 3;
+            let c = b * (0 - 2);
+            let d = (x * 0) + (0 * 5);
+            return c + d;
+        }
+        function divVar(a, b) { return a / b; }
+        function divConsts(x) {
+            let a = x / 1;
+            let b = a / 2;
+            let c = b / (0 - 3);
+            return c;
+        }
+        function modVar(a, b) { return a % b; }
+        function modConsts(x) {
+            let a = x % 4;
+            let b = x % 7;
+            let c = x % 1;
+            let d = 100 % (x + 10);
+            return a + b + c + d;
+        }
+        function aliasMul(a) {
+            let x = a;
+            x = x * x;
+            return x;
+        }
+        function divByConstZero(x) { return x / 0; }
+        function modByConstZero(x) { return x % 0; }
+    ";
+    let script = compile_js(source);
+    let mul_var = compile_script_function(&script, 0).expect("compile mulVar");
+    let mul_consts = compile_script_function(&script, 1).expect("compile mulConsts");
+    let div_var = compile_script_function(&script, 2).expect("compile divVar");
+    let div_consts = compile_script_function(&script, 3).expect("compile divConsts");
+    let mod_var = compile_script_function(&script, 4).expect("compile modVar");
+    let mod_consts = compile_script_function(&script, 5).expect("compile modConsts");
+    let alias_mul = compile_script_function(&script, 6).expect("compile aliasMul");
+    let div_zero = compile_script_function(&script, 7).expect("compile divByConstZero");
+    let mod_zero = compile_script_function(&script, 8).expect("compile modByConstZero");
+
+    for compiled in [
+        &mul_var,
+        &mul_consts,
+        &div_var,
+        &div_consts,
+        &mod_var,
+        &mod_consts,
+        &alias_mul,
+        &div_zero,
+        &mod_zero,
+    ] {
+        verify_objdump_decodes_all(compiled.code_bytes());
+    }
+
+    // op_mul fast paths (including +0 * +0, 0 * pos, pos * 0, negative * negative).
+    for (a, b, expect) in [
+        (0, 0, 0),
+        (0, 9, 0),
+        (9, 0, 0),
+        (6, 7, 42),
+        (-6, 7, -42),
+        (-6, -7, 42),
+        (i32::MAX, 1, i32::MAX),
+        (i32::MIN, 1, i32::MIN),
+        (46340, 46340, 2_147_395_600),
+    ] {
+        let NativeExecution::Return { value, .. } = mul_var
+            .execute_entry(&[i32_val(a), i32_val(b)], 10_000)
+            .unwrap()
+        else {
+            panic!("expected fast native return for mulVar({a}, {b})");
+        };
+        assert_eq!(value, i32_val(expect));
+    }
+
+    // op_mul slow exits: signed zero and i32 overflow.
+    for (a, b) in [
+        (0, -5),
+        (-5, 0),
+        (0, -1),
+        (-1, 0),
+        (i32::MIN, -1),
+        (i32::MAX, 2),
+        (65536, 65536),
+        (46341, 46341),
+    ] {
+        let NativeExecution::SlowExit { pc, reason, .. } = mul_var
+            .execute_entry(&[i32_val(a), i32_val(b)], 10_000)
+            .unwrap()
+        else {
+            panic!("expected Int32Overflow slow exit for mulVar({a}, {b})");
+        };
+        assert_eq!(reason, SlowExitReason::Int32Overflow);
+        let inst = decode_at(&script.function_block(0).unwrap().bytecode().bytes, pc).unwrap();
+        assert_eq!(inst.opcode().name, "op_mul");
+    }
+
+    // Constant mul fast path & negative * 0 slow exit.
+    let NativeExecution::Return { value, .. } =
+        mul_consts.execute_entry(&[i32_val(5)], 10_000).unwrap()
+    else {
+        panic!("expected fast return for mulConsts(5)");
+    };
+    assert_eq!(value, i32_val(-30));
+    let NativeExecution::SlowExit { reason, .. } =
+        mul_consts.execute_entry(&[i32_val(-5)], 10_000).unwrap()
+    else {
+        panic!("expected signed-zero slow exit for mulConsts(-5) on x * 0");
+    };
+    assert_eq!(reason, SlowExitReason::Int32Overflow);
+
+    // op_div fast paths (exact integer quotients only, including 0 / pos and i32::MIN / 2).
+    for (a, b, expect) in [
+        (0, 5, 0),
+        (0, 1, 0),
+        (42, 7, 6),
+        (-42, 7, -6),
+        (-42, -7, 6),
+        (i32::MIN, 2, -1_073_741_824),
+        (i32::MIN, 1, i32::MIN),
+        (i32::MIN, i32::MIN, 1),
+    ] {
+        let NativeExecution::Return { value, .. } = div_var
+            .execute_entry(&[i32_val(a), i32_val(b)], 10_000)
+            .unwrap()
+        else {
+            panic!("expected fast return for divVar({a}, {b})");
+        };
+        assert_eq!(value, i32_val(expect));
+    }
+
+    // op_div slow exits: div-by-zero, i32::MIN / -1, inexact quotient, 0 / neg (-0.0).
+    for (a, b) in [
+        (5, 0),
+        (-5, 0),
+        (0, 0),
+        (i32::MIN, -1),
+        (7, 3),
+        (1, -2),
+        (0, -5),
+        (0, -1),
+    ] {
+        let NativeExecution::SlowExit { pc, reason, .. } = div_var
+            .execute_entry(&[i32_val(a), i32_val(b)], 10_000)
+            .unwrap()
+        else {
+            panic!("expected slow exit for divVar({a}, {b})");
+        };
+        assert_eq!(reason, SlowExitReason::Int32Overflow);
+        let inst = decode_at(&script.function_block(2).unwrap().bytecode().bytes, pc).unwrap();
+        assert_eq!(inst.opcode().name, "op_div");
+    }
+
+    let NativeExecution::Return { value, .. } =
+        div_consts.execute_entry(&[i32_val(12)], 10_000).unwrap()
+    else {
+        panic!("expected fast return for divConsts(12)");
+    };
+    assert_eq!(value, i32_val(-2));
+    assert!(matches!(
+        div_zero.execute_entry(&[i32_val(5)], 10_000).unwrap(),
+        NativeExecution::SlowExit {
+            reason: SlowExitReason::Int32Overflow,
+            ..
+        }
+    ));
+
+    // op_mod fast paths (including 0 % neg -> +0, neg % pos/neg with non-zero rem).
+    for (a, b, expect) in [
+        (0, 5, 0),
+        (0, -5, 0),
+        (17, 5, 2),
+        (-17, 5, -2),
+        (17, -5, 2),
+        (-17, -5, -2),
+        (i32::MIN + 1, 4, -3),
+        (-1, i32::MIN, -1),
+        (1, i32::MIN, 1),
+    ] {
+        let NativeExecution::Return { value, .. } = mod_var
+            .execute_entry(&[i32_val(a), i32_val(b)], 10_000)
+            .unwrap()
+        else {
+            panic!("expected fast return for modVar({a}, {b})");
+        };
+        assert_eq!(value, i32_val(expect));
+    }
+
+    // op_mod slow exits: mod-by-zero, i32::MIN % -1, negative dividend with zero remainder (-0.0).
+    for (a, b) in [
+        (5, 0),
+        (0, 0),
+        (i32::MIN, -1),
+        (-4, 2),
+        (-4, -2),
+        (-6, 3),
+        (-1, 1),
+        (-1, -1),
+        (i32::MIN, 2),
+        (i32::MIN, i32::MIN),
+    ] {
+        let NativeExecution::SlowExit { pc, reason, .. } = mod_var
+            .execute_entry(&[i32_val(a), i32_val(b)], 10_000)
+            .unwrap()
+        else {
+            panic!("expected slow exit for modVar({a}, {b})");
+        };
+        assert_eq!(reason, SlowExitReason::Int32Overflow);
+        let inst = decode_at(&script.function_block(4).unwrap().bytecode().bytes, pc).unwrap();
+        assert_eq!(inst.opcode().name, "op_mod");
+    }
+
+    let NativeExecution::Return { value, .. } =
+        mod_consts.execute_entry(&[i32_val(15)], 10_000).unwrap()
+    else {
+        panic!("expected fast return for modConsts(15)");
+    };
+    assert_eq!(value, i32_val(4)); // (15 % 4) + (15 % 7) + (15 % 1) + (100 % 25)
+    assert!(matches!(
+        mod_zero.execute_entry(&[i32_val(5)], 10_000).unwrap(),
+        NativeExecution::SlowExit {
+            reason: SlowExitReason::Int32Overflow,
+            ..
+        }
+    ));
+
+    // Register aliasing: `x = x * x` overflowing must leave `x` untouched at slow exit.
+    let mut locals = vec![RuntimeValue::Scalar(ValueBits::UNDEFINED); alias_mul.locals()];
+    let NativeExecution::SlowExit { pc, reason, .. } = alias_mul
+        .execute_entry_with_locals(&mut locals, &[i32_val(50_000)], 10_000)
+        .unwrap()
+    else {
+        panic!("expected overflow slow exit for aliasMul(50000)");
+    };
+    assert_eq!(reason, SlowExitReason::Int32Overflow);
+    let inst = decode_at(&script.function_block(6).unwrap().bytecode().bytes, pc).unwrap();
+    assert_eq!(inst.opcode().name, "op_mul");
+    assert!(locals.contains(&i32_val(50_000)));
+}
+
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 #[test]
 fn unsupported_platform_returns_explicit_platform_error() {

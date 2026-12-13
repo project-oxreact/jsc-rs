@@ -2,9 +2,10 @@
 // Original Rust code is BSD-3-Clause (see LICENSE).
 // Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
 //   Source/JavaScriptCore/jit/{JIT.h,JITInlines.h,JITArithmetic.cpp,JITAddGenerator.cpp,
-//     JITSubGenerator.cpp,JITBitBinaryOpGenerator.h,JITBitAndGenerator.cpp,
-//     JITBitOrGenerator.cpp,JITBitXorGenerator.cpp,JITLeftShiftGenerator.cpp,
-//     JITRightShiftGenerator.cpp,AssemblyHelpers.h,GPRInfo.h}
+//     JITSubGenerator.cpp,JITMulGenerator.cpp,JITDivGenerator.cpp,
+//     JITBitBinaryOpGenerator.h,JITBitAndGenerator.cpp,JITBitOrGenerator.cpp,
+//     JITBitXorGenerator.cpp,JITLeftShiftGenerator.cpp,JITRightShiftGenerator.cpp,
+//     AssemblyHelpers.h,GPRInfo.h}
 //   Source/JavaScriptCore/assembler/{X86Assembler.h,MacroAssemblerX86_64.h}
 // See src/baseline/WEBKIT-LICENSES for complete original notices and terms.
 
@@ -808,6 +809,565 @@ fn compile_validated_block(
                         },
                     ))?;
                     emit_store_local(&mut enc, Gpr::Rax, dst_local)?;
+                }
+            }
+            "op_mul" => {
+                let dst = expect_local(inst, 0, locals)?;
+                let lhs = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let rhs = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
+                validate_binary_profile(inst, pc, sites)?;
+
+                let lhs_const = const_int32(lhs, block.constants());
+                let rhs_const = const_int32(rhs, block.constants());
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+
+                match (lhs_const, rhs_const) {
+                    (Some(lc), Some(rc)) => {
+                        let neg_zero = (lc == 0 && rc < 0) || (rc == 0 && lc < 0);
+                        if !neg_zero && let Some(prod) = lc.checked_mul(rc) {
+                            enc.decq_r(Gpr::R13);
+                            enc.movl_i32r(prod, Gpr::Rax);
+                            enc.orq_rr(Gpr::R14, Gpr::Rax);
+                            emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                        } else {
+                            let slow = enc.jmp_rel32();
+                            pending_slows.push(PendingSlow {
+                                site: slow,
+                                pc,
+                                reason: SlowExitReason::Int32Overflow,
+                            });
+                        }
+                    }
+                    (Some(c), None) | (None, Some(c)) => {
+                        let (var, tag_reason) = if lhs_const.is_some() {
+                            (rhs, SlowExitReason::RhsNotInt32)
+                        } else {
+                            (lhs, SlowExitReason::LhsNotInt32)
+                        };
+                        emit_load_vreg(&mut enc, var, Gpr::Rsi)?;
+                        let bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: bad,
+                            pc,
+                            reason: tag_reason,
+                        });
+                        match c {
+                            0 => {
+                                // `negative * 0` must slow-exit to produce `-0.0`.
+                                enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
+                                let neg = enc.js_rel32();
+                                pending_slows.push(PendingSlow {
+                                    site: neg,
+                                    pc,
+                                    reason: SlowExitReason::Int32Overflow,
+                                });
+                                enc.decq_r(Gpr::R13);
+                                enc.movq_rr(Gpr::R14, Gpr::Rax);
+                            }
+                            1 => {
+                                enc.decq_r(Gpr::R13);
+                                enc.movq_rr(Gpr::Rsi, Gpr::Rax);
+                            }
+                            -1 => {
+                                enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
+                                let is_zero = enc.je_rel32();
+                                pending_slows.push(PendingSlow {
+                                    site: is_zero,
+                                    pc,
+                                    reason: SlowExitReason::Int32Overflow,
+                                });
+                                enc.movl_rr(Gpr::Rsi, Gpr::Rax);
+                                enc.negl_r(Gpr::Rax);
+                                let ovf = enc.jo_rel32();
+                                pending_slows.push(PendingSlow {
+                                    site: ovf,
+                                    pc,
+                                    reason: SlowExitReason::Int32Overflow,
+                                });
+                                enc.decq_r(Gpr::R13);
+                                enc.orq_rr(Gpr::R14, Gpr::Rax);
+                            }
+                            pos if pos > 0 => {
+                                enc.imull_i32r(Gpr::Rsi, pos, Gpr::Rax);
+                                let ovf = enc.jo_rel32();
+                                pending_slows.push(PendingSlow {
+                                    site: ovf,
+                                    pc,
+                                    reason: SlowExitReason::Int32Overflow,
+                                });
+                                enc.decq_r(Gpr::R13);
+                                enc.orq_rr(Gpr::R14, Gpr::Rax);
+                            }
+                            neg => {
+                                // `0 * negative` must slow-exit to produce `-0.0`.
+                                enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
+                                let is_zero = enc.je_rel32();
+                                pending_slows.push(PendingSlow {
+                                    site: is_zero,
+                                    pc,
+                                    reason: SlowExitReason::Int32Overflow,
+                                });
+                                enc.imull_i32r(Gpr::Rsi, neg, Gpr::Rax);
+                                let ovf = enc.jo_rel32();
+                                pending_slows.push(PendingSlow {
+                                    site: ovf,
+                                    pc,
+                                    reason: SlowExitReason::Int32Overflow,
+                                });
+                                enc.decq_r(Gpr::R13);
+                                enc.orq_rr(Gpr::R14, Gpr::Rax);
+                            }
+                        }
+                        emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                    }
+                    (None, None) => {
+                        emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                        emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                        let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: lhs_bad,
+                            pc,
+                            reason: SlowExitReason::LhsNotInt32,
+                        });
+                        let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: rhs_bad,
+                            pc,
+                            reason: SlowExitReason::RhsNotInt32,
+                        });
+                        enc.movl_rr(Gpr::Rsi, Gpr::Rax);
+                        enc.imull_rr(Gpr::Rdx, Gpr::Rax);
+                        let ovf = enc.jo_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: ovf,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                        // If product == 0 and either factor is negative, result is `-0.0`.
+                        enc.testl_rr(Gpr::Rax, Gpr::Rax);
+                        let non_zero = enc.jne_rel32();
+                        enc.movl_rr(Gpr::Rsi, Gpr::Rcx);
+                        enc.orl_rr(Gpr::Rdx, Gpr::Rcx);
+                        enc.testl_rr(Gpr::Rcx, Gpr::Rcx);
+                        let neg_zero = enc.js_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: neg_zero,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                        let mul_ok = enc.len();
+                        enc.patch_rel32(non_zero, mul_ok)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                        enc.decq_r(Gpr::R13);
+                        enc.orq_rr(Gpr::R14, Gpr::Rax);
+                        emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                    }
+                }
+            }
+            "op_div" => {
+                let dst = expect_local(inst, 0, locals)?;
+                let lhs = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let rhs = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
+                validate_binary_profile(inst, pc, sites)?;
+
+                let lhs_const = const_int32(lhs, block.constants());
+                let rhs_const = const_int32(rhs, block.constants());
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+
+                match (lhs_const, rhs_const) {
+                    (Some(lc), Some(rc)) => {
+                        let exact_int = rc != 0
+                            && !(lc == i32::MIN && rc == -1)
+                            && lc % rc == 0
+                            && !(lc == 0 && rc < 0);
+                        if exact_int {
+                            enc.decq_r(Gpr::R13);
+                            enc.movl_i32r(lc / rc, Gpr::Rax);
+                            enc.orq_rr(Gpr::R14, Gpr::Rax);
+                            emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                        } else {
+                            let slow = enc.jmp_rel32();
+                            pending_slows.push(PendingSlow {
+                                site: slow,
+                                pc,
+                                reason: SlowExitReason::Int32Overflow,
+                            });
+                        }
+                    }
+                    (None, Some(0)) => {
+                        emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                        let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: lhs_bad,
+                            pc,
+                            reason: SlowExitReason::LhsNotInt32,
+                        });
+                        let div_zero = enc.jmp_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: div_zero,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                    }
+                    (None, Some(1)) => {
+                        emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                        let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: lhs_bad,
+                            pc,
+                            reason: SlowExitReason::LhsNotInt32,
+                        });
+                        enc.decq_r(Gpr::R13);
+                        enc.movq_rr(Gpr::Rsi, Gpr::Rax);
+                        emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                    }
+                    (None, Some(-1)) => {
+                        emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                        let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: lhs_bad,
+                            pc,
+                            reason: SlowExitReason::LhsNotInt32,
+                        });
+                        enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
+                        let is_zero = enc.je_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: is_zero,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                        enc.movl_rr(Gpr::Rsi, Gpr::Rax);
+                        enc.negl_r(Gpr::Rax);
+                        let ovf = enc.jo_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: ovf,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                        enc.decq_r(Gpr::R13);
+                        enc.orq_rr(Gpr::R14, Gpr::Rax);
+                        emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                    }
+                    (None, Some(rc)) => {
+                        emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                        let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: lhs_bad,
+                            pc,
+                            reason: SlowExitReason::LhsNotInt32,
+                        });
+                        // `rc != 0` and `rc != -1`, so `idivl` cannot trap with #DE.
+                        enc.movl_i32r(rc, Gpr::Rcx);
+                        enc.movl_rr(Gpr::Rsi, Gpr::Rax);
+                        enc.cdq();
+                        enc.idivl_r(Gpr::Rcx);
+                        enc.testl_rr(Gpr::Rdx, Gpr::Rdx);
+                        let inexact = enc.jne_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: inexact,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                        if rc < 0 {
+                            // `0 / negative` must slow-exit to produce `-0.0`.
+                            enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
+                            let neg_zero = enc.je_rel32();
+                            pending_slows.push(PendingSlow {
+                                site: neg_zero,
+                                pc,
+                                reason: SlowExitReason::Int32Overflow,
+                            });
+                        }
+                        enc.decq_r(Gpr::R13);
+                        enc.orq_rr(Gpr::R14, Gpr::Rax);
+                        emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                    }
+                    (lhs_opt, None) => {
+                        if let Some(lc) = lhs_opt {
+                            enc.movl_i32r(lc, Gpr::Rsi);
+                        } else {
+                            emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                            let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                            pending_slows.push(PendingSlow {
+                                site: lhs_bad,
+                                pc,
+                                reason: SlowExitReason::LhsNotInt32,
+                            });
+                        }
+                        emit_load_vreg(&mut enc, rhs, Gpr::Rcx)?;
+                        let rhs_bad = enc.branch_if_not_int32(Gpr::Rcx, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: rhs_bad,
+                            pc,
+                            reason: SlowExitReason::RhsNotInt32,
+                        });
+                        // Guard divisor == 0 and (i32::MIN, -1) before `idivl` to prevent #DE.
+                        enc.testl_rr(Gpr::Rcx, Gpr::Rcx);
+                        let div_zero = enc.je_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: div_zero,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                        if lhs_opt.is_none() || lhs_opt == Some(i32::MIN) {
+                            enc.cmpl_ir(-1, Gpr::Rcx);
+                            let not_neg1 = enc.jne_rel32();
+                            enc.cmpl_ir(i32::MIN, Gpr::Rsi);
+                            let min_ovf = enc.je_rel32();
+                            pending_slows.push(PendingSlow {
+                                site: min_ovf,
+                                pc,
+                                reason: SlowExitReason::Int32Overflow,
+                            });
+                            let safe_div = enc.len();
+                            enc.patch_rel32(not_neg1, safe_div)
+                                .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                        }
+                        enc.movl_rr(Gpr::Rsi, Gpr::Rax);
+                        enc.cdq();
+                        enc.idivl_r(Gpr::Rcx);
+                        enc.testl_rr(Gpr::Rdx, Gpr::Rdx);
+                        let inexact = enc.jne_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: inexact,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                        // `0 / negative` must slow-exit to produce `-0.0`.
+                        match lhs_opt {
+                            Some(0) => {
+                                enc.testl_rr(Gpr::Rcx, Gpr::Rcx);
+                                let neg_zero = enc.js_rel32();
+                                pending_slows.push(PendingSlow {
+                                    site: neg_zero,
+                                    pc,
+                                    reason: SlowExitReason::Int32Overflow,
+                                });
+                            }
+                            Some(_) => {}
+                            None => {
+                                enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
+                                let lhs_nz = enc.jne_rel32();
+                                enc.testl_rr(Gpr::Rcx, Gpr::Rcx);
+                                let neg_zero = enc.js_rel32();
+                                pending_slows.push(PendingSlow {
+                                    site: neg_zero,
+                                    pc,
+                                    reason: SlowExitReason::Int32Overflow,
+                                });
+                                let div_ok = enc.len();
+                                enc.patch_rel32(lhs_nz, div_ok)
+                                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                            }
+                        }
+                        enc.decq_r(Gpr::R13);
+                        enc.orq_rr(Gpr::R14, Gpr::Rax);
+                        emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                    }
+                }
+            }
+            "op_mod" => {
+                let dst = expect_local(inst, 0, locals)?;
+                let lhs = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let rhs = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
+
+                let lhs_const = const_int32(lhs, block.constants());
+                let rhs_const = const_int32(rhs, block.constants());
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+
+                match (lhs_const, rhs_const) {
+                    (Some(lc), Some(rc)) => {
+                        let valid_int =
+                            rc != 0 && !(lc == i32::MIN && rc == -1) && !(lc < 0 && (lc % rc) == 0);
+                        if valid_int {
+                            enc.decq_r(Gpr::R13);
+                            enc.movl_i32r(lc % rc, Gpr::Rax);
+                            enc.orq_rr(Gpr::R14, Gpr::Rax);
+                            emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                        } else {
+                            let slow = enc.jmp_rel32();
+                            pending_slows.push(PendingSlow {
+                                site: slow,
+                                pc,
+                                reason: SlowExitReason::Int32Overflow,
+                            });
+                        }
+                    }
+                    (None, Some(0)) => {
+                        emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                        let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: lhs_bad,
+                            pc,
+                            reason: SlowExitReason::LhsNotInt32,
+                        });
+                        let mod_zero = enc.jmp_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: mod_zero,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                    }
+                    (None, Some(1 | -1)) => {
+                        emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                        let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: lhs_bad,
+                            pc,
+                            reason: SlowExitReason::LhsNotInt32,
+                        });
+                        // `negative % ±1` is `-0.0`; `non-negative % ±1` is `+0`.
+                        enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
+                        let neg = enc.js_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: neg,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                        enc.decq_r(Gpr::R13);
+                        enc.movq_rr(Gpr::R14, Gpr::Rax);
+                        emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                    }
+                    (None, Some(rc)) if rc > 1 && (rc & (rc - 1)) == 0 => {
+                        // Power-of-two constant divisor (JITArithmetic.cpp::emitModByPowerOfTwoConstant):
+                        // branchless bias avoids `idivl` while preserving truncated-toward-zero sign.
+                        let mask = rc - 1;
+                        emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                        let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: lhs_bad,
+                            pc,
+                            reason: SlowExitReason::LhsNotInt32,
+                        });
+                        enc.movl_rr(Gpr::Rsi, Gpr::Rcx);
+                        enc.sarl_i8r(31, Gpr::Rcx);
+                        enc.andl_ir(mask, Gpr::Rcx);
+                        enc.movl_rr(Gpr::Rsi, Gpr::Rax);
+                        enc.addl_rr(Gpr::Rcx, Gpr::Rax);
+                        enc.andl_ir(mask, Gpr::Rax);
+                        enc.subl_rr(Gpr::Rcx, Gpr::Rax);
+                        // Negative dividend with zero remainder must slow-exit for `-0.0`.
+                        enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
+                        let nonneg = enc.jns_rel32();
+                        enc.testl_rr(Gpr::Rax, Gpr::Rax);
+                        let neg_zero = enc.je_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: neg_zero,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                        let mod_ok = enc.len();
+                        enc.patch_rel32(nonneg, mod_ok)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                        enc.decq_r(Gpr::R13);
+                        enc.orq_rr(Gpr::R14, Gpr::Rax);
+                        emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                    }
+                    (None, Some(rc)) => {
+                        emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                        let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: lhs_bad,
+                            pc,
+                            reason: SlowExitReason::LhsNotInt32,
+                        });
+                        // `rc != 0` and `rc != -1`, so `idivl` cannot trap with #DE.
+                        enc.movl_i32r(rc, Gpr::Rcx);
+                        enc.movl_rr(Gpr::Rsi, Gpr::Rax);
+                        enc.cdq();
+                        enc.idivl_r(Gpr::Rcx);
+                        enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
+                        let nonneg = enc.jns_rel32();
+                        enc.testl_rr(Gpr::Rdx, Gpr::Rdx);
+                        let neg_zero = enc.je_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: neg_zero,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                        let mod_ok = enc.len();
+                        enc.patch_rel32(nonneg, mod_ok)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                        enc.decq_r(Gpr::R13);
+                        enc.movl_rr(Gpr::Rdx, Gpr::Rax);
+                        enc.orq_rr(Gpr::R14, Gpr::Rax);
+                        emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                    }
+                    (lhs_opt, None) => {
+                        if let Some(lc) = lhs_opt {
+                            enc.movl_i32r(lc, Gpr::Rsi);
+                        } else {
+                            emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                            let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                            pending_slows.push(PendingSlow {
+                                site: lhs_bad,
+                                pc,
+                                reason: SlowExitReason::LhsNotInt32,
+                            });
+                        }
+                        emit_load_vreg(&mut enc, rhs, Gpr::Rcx)?;
+                        let rhs_bad = enc.branch_if_not_int32(Gpr::Rcx, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: rhs_bad,
+                            pc,
+                            reason: SlowExitReason::RhsNotInt32,
+                        });
+                        // Guard divisor == 0 and (i32::MIN, -1) before `idivl` to prevent #DE.
+                        enc.testl_rr(Gpr::Rcx, Gpr::Rcx);
+                        let mod_zero = enc.je_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: mod_zero,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                        if lhs_opt.is_none() || lhs_opt == Some(i32::MIN) {
+                            enc.cmpl_ir(-1, Gpr::Rcx);
+                            let not_neg1 = enc.jne_rel32();
+                            enc.cmpl_ir(i32::MIN, Gpr::Rsi);
+                            let min_ovf = enc.je_rel32();
+                            pending_slows.push(PendingSlow {
+                                site: min_ovf,
+                                pc,
+                                reason: SlowExitReason::Int32Overflow,
+                            });
+                            let safe_mod = enc.len();
+                            enc.patch_rel32(not_neg1, safe_mod)
+                                .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                        }
+                        enc.movl_rr(Gpr::Rsi, Gpr::Rax);
+                        enc.cdq();
+                        enc.idivl_r(Gpr::Rcx);
+                        match lhs_opt {
+                            Some(lc) if lc >= 0 => {}
+                            Some(_) => {
+                                enc.testl_rr(Gpr::Rdx, Gpr::Rdx);
+                                let neg_zero = enc.je_rel32();
+                                pending_slows.push(PendingSlow {
+                                    site: neg_zero,
+                                    pc,
+                                    reason: SlowExitReason::Int32Overflow,
+                                });
+                            }
+                            None => {
+                                enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
+                                let nonneg = enc.jns_rel32();
+                                enc.testl_rr(Gpr::Rdx, Gpr::Rdx);
+                                let neg_zero = enc.je_rel32();
+                                pending_slows.push(PendingSlow {
+                                    site: neg_zero,
+                                    pc,
+                                    reason: SlowExitReason::Int32Overflow,
+                                });
+                                let mod_ok = enc.len();
+                                enc.patch_rel32(nonneg, mod_ok)
+                                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                            }
+                        }
+                        enc.decq_r(Gpr::R13);
+                        enc.movl_rr(Gpr::Rdx, Gpr::Rax);
+                        enc.orq_rr(Gpr::R14, Gpr::Rax);
+                        emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                    }
                 }
             }
             "op_bitand" | "op_bitor" | "op_bitxor" => {
