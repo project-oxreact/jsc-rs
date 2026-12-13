@@ -7,6 +7,14 @@ use jsc_rs::{
 use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
+    ("function f(x=eval('var y=2'),g=()=>y){var y=4;return [y,g(),eval('y')].join()}print(f(),typeof y)", "4,2,4 number"),
+    ("function f(x=eval('var y=2'),z=eval('++y')){return z+y}print(f())","6"),
+    ("function f(x=eval('var y=2'),y){}try{f()}catch(e){print(e.name)}", "SyntaxError"),
+    ("function f(){try{throw 7}catch(x){eval('function x(){return x}');print(x)} print(x())}f()", "7\n7"),
+    ("function f(){let a;try{throw 1}catch(x){eval('var x=3');a=x}print(a,x)}f()", "3 undefined"),
+    ("let x=1;try{eval('var before;function x(){}')}catch(e){print(e.name,'before' in this)}
+      print(eval('\"use strict\";var Number;typeof Number'),typeof Number)", "SyntaxError false\nundefined function"),
+    ("let n=4,f=function(){};print(f.constructor('return eval(\\\'n+1\\\')')())", "5"),
     ("let S=Array.isArray;print(Object.prototype.toString.call(S),Function.prototype.toString.call(S).length>0);
        print(Object.prototype.hasOwnProperty.call({x:1},'x'),Array.prototype.slice.call('abc',1).join(),
        Array.prototype.join.call([1,2],'-'),String.prototype.charAt.call('hi',1))",
@@ -252,10 +260,6 @@ fn dynamic_execution_limits() {
             "Function(['return 2'])",
             "Function intrinsic object conversion",
         ),
-        (
-            "function f(x=eval('var y')){}f()",
-            "eval declaration in parameter scope",
-        ),
     ] {
         assert!(
             matches!(script(source).execute_value(100_000),Err(Error::Unsupported{opcode,..}) if opcode==expected),
@@ -280,6 +284,11 @@ fn pinned_eval_stress() {
     for file in [
         "eval-func-decl-in-block-scope-and-bind-to-top-eval-scope.js",
         "eval-func-decl-block-scoping-reassign.js",
+        "eval-func-decl-in-global.js",
+        "eval-func-decl-in-frozen-global.js",
+        "eval-func-decl-by-the-same-name-as-callee.js",
+        "eval-func-decl-within-eval-duplicate-declaration.js",
+        "eval-func-decl-with-let-const-class.js",
         "regress-88440831.js",
         "hashbang.js",
         "private-identifier-syntax-error.js",
@@ -290,6 +299,13 @@ fn pinned_eval_stress() {
     }
     // Bound the stress harness on both sides. Preserve each script body.
     for file in [
+        "eval-func-decl-in-global-of-eval.js",
+        "eval-func-decl-in-eval-within-block-with-let.js",
+        "eval-func-decl-within-eval-with-reassign-to-var.js",
+        "eval-func-decl-within-eval-without-reassign-to-let.js",
+        "eval-func-decl-block-with-remove.js",
+        "eval-func-decl-block-with-var-and-remove.js",
+        "eval-func-decl-block-with-var-sinthesize.js",
         "direct-eval-set-to-42.js",
         "eval-that-is-not-eval.js",
         "eval-script-contains-null-character.js",

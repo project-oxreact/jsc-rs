@@ -30,32 +30,37 @@ pub(super) fn declarations<'p>(p: &'p Program, body: &[StmtId]) -> Vec<&'p str> 
 }
 
 impl Compiler<'_> {
-    // Only code containing possible direct eval needs extensible function
-    // scopes. Global property resolution is also needed for indirect calls.
+    // The pinned engine creates a function variable object after parameter
+    // evaluation. Default expressions still see the enclosing variable object.
+    pub(super) fn enter_var_object(&mut self) -> Result<()> {
+        let object = if self.base == 0 {
+            self.global_object()?
+        } else {
+            let dst = self.local()?;
+            self.emit("op_new_object", &[Register(dst), Unsigned(0)])?;
+            let null = self.constant(Word::NULL)?;
+            self.emit_call(
+                Callee::Host(Host::LiteralPrototype),
+                &[dst, null],
+                (0, 0),
+                false,
+            )?;
+            dst
+        };
+        self.scopes
+            .last_mut()
+            .unwrap()
+            .insert(VAR_OBJECT.into(), Entry::local(self.level, object, false));
+        Ok(())
+    }
+
     pub(super) fn prepare_vars(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
         if !self.eval
             && ((self.base == 0
                 && (self.functions.dynamic_globals || !self.block_names.mutable_names.is_empty()))
                 || (!self.strict && self.argument_references.direct_eval))
         {
-            let object = if self.base == 0 {
-                self.static_identifier("globalThis", 0)?
-            } else {
-                let dst = self.local()?;
-                self.emit("op_new_object", &[Register(dst), Unsigned(0)])?;
-                let null = self.constant(Word::NULL)?;
-                self.emit_call(
-                    Callee::Host(Host::LiteralPrototype),
-                    &[dst, null],
-                    (0, 0),
-                    false,
-                )?;
-                dst
-            };
-            self.scopes
-                .last_mut()
-                .unwrap()
-                .insert(VAR_OBJECT.into(), Entry::local(self.level, object, false));
+            self.enter_var_object()?;
         }
         if !self.object_vars() {
             return self.hoist_vars(p, body);
@@ -131,6 +136,40 @@ impl Compiler<'_> {
             self.out.bind(skip)?;
         }
         Ok(())
+    }
+
+    // Function declaration instantiation targets the variable environment
+    // itself. Catch parameters and object environments affect reads in the
+    // function body, never the destination of the hoisted function.
+    pub(super) fn initialize_function(
+        &mut self,
+        name: &str,
+        offset: usize,
+        value: i32,
+    ) -> Result<()> {
+        if !self.object_vars() {
+            return self.initialize_name(DeclKind::Var, name, offset, value);
+        }
+        let index = var_scope(self.scopes).expect("prepared variable scope");
+        let scope = &self.scopes[index];
+        if let Some(entry) = scope.get(name) {
+            return match entry.binding {
+                Binding::Local {
+                    slot,
+                    mutable: true,
+                } => self.store(slot, value),
+                _ => Err(Error::Binding {
+                    offset,
+                    name: name.into(),
+                }),
+            };
+        }
+        let Binding::Local { slot, .. } = scope[VAR_OBJECT].binding else {
+            unreachable!()
+        };
+        let object = self.load(slot)?;
+        let key = self.constant(RuntimeValue::text(name))?;
+        self.set_member((object, key), value, false)
     }
 
     pub(super) fn annex_blocked(&self, scope: usize, name: &str) -> bool {
@@ -221,6 +260,7 @@ impl Compiler<'_> {
         }
         (self.functions.base.is_some()
             || self.functions.dynamic_globals
+            || self.argument_references.dynamic
             || self.block_names.mutable_names.contains(name))
             && name != "this"
             && !name.contains('.')

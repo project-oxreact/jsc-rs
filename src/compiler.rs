@@ -778,6 +778,9 @@ impl<'a> Compiler<'a> {
         {
             // Capture script lexical addresses before any initializer can
             // run. Global code may be invoked on either side of the TDZ.
+            if !self.scopes[0].contains_key(eval_bindings::VAR_OBJECT) {
+                self.enter_var_object()?;
+            }
             self.global_eval = Some(self.eval_compiler(false)?);
         }
         // A function has no statement completion value. Its string directives
@@ -915,7 +918,7 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             if self.scopes[scope].contains_key(name)
-                || (self.is_script()
+                || (self.base == 0
                     && ((init.is_none()
                         && (self.builtin(name).is_some() || matches!(name, "Math" | "Date")))
                         || matches!(name, "undefined" | "NaN" | "Infinity")))
@@ -1301,6 +1304,9 @@ impl<'a> Compiler<'a> {
                 ExprKind::Identifier(ref name) if !self.strict && self.dynamic_name(name) => {
                     self.delete_object_name(name)
                 }
+                ExprKind::Identifier(ref name) if !self.strict => self.constant(Word::from_bool(
+                    self.binding(name).is_none() && !self.host_global(name),
+                )),
                 _ => Err(Error::Unsupported {
                     offset,
                     feature: "unary operator",

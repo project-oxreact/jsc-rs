@@ -63,7 +63,7 @@ impl Compiler<'_> {
             let name = function.name.as_deref().unwrap();
             if aliases.contains(name) {
                 let value = self.function_value(slot, true)?;
-                self.initialize_name(DeclKind::Var, name, function.span.start.offset, value)?;
+                self.initialize_function(name, function.span.start.offset, value)?;
             }
         }
         Ok(())

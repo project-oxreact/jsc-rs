@@ -17,7 +17,6 @@ struct Context {
     strict: bool,
     shell: bool,
     cost: usize,
-    in_default: bool,
 }
 
 // Other globals have their own object environment and no access to the
@@ -30,7 +29,6 @@ pub(super) fn shell_compiler() -> interpreter::EvalCompiler<Builtin> {
         strict: false,
         shell: true,
         cost: 1,
-        in_default: false,
     };
     std::rc::Rc::new(move |source, runtime, offset, budget, base| {
         context.compile(source, runtime, offset, budget, base)
@@ -112,7 +110,6 @@ impl Compiler<'_> {
             strict,
             shell: self.shell,
             cost,
-            in_default: self.hidden_body_names.is_some(),
         };
         Ok(std::rc::Rc::new(
             move |source, runtime, offset, budget, base| {
@@ -198,19 +195,11 @@ impl Context {
                 opcode: "eval variable environment",
             })?;
             for name in eval_bindings::declarations(&tree, &tree.body) {
-                if self.in_default {
-                    return Err(VmError::Unsupported {
-                        offset,
-                        opcode: "eval declaration in parameter scope",
-                    });
-                }
                 if self.scopes[scope..]
                     .iter()
                     .any(|s| s.get(name).is_some_and(|entry| entry.lexical))
                 {
-                    let message = format!(
-                        "Cannot declare a var variable that shadows a let/const/class variable: '{name}'."
-                    );
+                    let message = format!("Can't create duplicate variable in eval: '{name}'");
                     return Err(runtime.throw_error(
                         "SyntaxError",
                         &message,
@@ -219,15 +208,6 @@ impl Context {
                             text: source,
                         },
                     ));
-                }
-                if self.scopes[scope + 1..]
-                    .iter()
-                    .any(|s| s.contains_key(name))
-                {
-                    return Err(VmError::Unsupported {
-                        offset,
-                        opcode: "eval intervening binding",
-                    });
                 }
             }
         }

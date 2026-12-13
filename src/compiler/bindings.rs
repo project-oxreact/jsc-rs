@@ -319,6 +319,9 @@ impl Compiler<'_> {
     pub(super) fn reserve_parameter(&mut self, name: &str) -> Result<()> {
         let reg = self.local()?;
         let mut entry = Entry::parameter(self.level, reg);
+        // Eval in the parameter list cannot redeclare a formal. A body
+        // var with the same name gets a copy in its own scope below it.
+        entry.lexical = true;
         entry.ready = Some(Slot {
             level: self.level,
             reg: self.local()?,
