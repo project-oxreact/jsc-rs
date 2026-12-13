@@ -4,6 +4,10 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "function r(n){return {[Symbol.dispose](){print(n)}}}let i=0;outer:for(using a=r('a');i<3;i++){for(using b of [r('b')]){using c=r('c');switch(i){case 0:continue outer;default:break outer}}}print(i)",
+        "c\nb\nc\nb\na\n1",
+    ),
+    (
         "{using a={get [Symbol.dispose](){print('get',this===a);return function(){print(this===a)}}},b=null,c=undefined;gc();print('body')}",
         "get true\nbody\ntrue",
     ),
@@ -124,6 +128,7 @@ fn stress(names: &[&str], run: impl Fn(&str)) {
 }
 
 const SYNC: &[&str] = &[
+    "for-using-initializer-dispose-on-false-condition",
     "using-declaration-basic",
     "using-declaration-error-suppression",
     "using-declaration-error",

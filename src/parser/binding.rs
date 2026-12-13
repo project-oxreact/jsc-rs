@@ -77,6 +77,7 @@ impl<'a> Parser<'a> {
             in_field_initializer: self.in_field_initializer,
             function_scope: 0,
             loops: 0,
+            loop_labels: Vec::new(),
             depth: self.depth,
             cover: Box::default(),
             arrow_heads: std::mem::take(&mut self.arrow_heads),

@@ -44,6 +44,28 @@ impl Parser<'_> {
 
     pub(super) fn statement(&mut self, list_item: bool) -> Parsed<StmtId> {
         self.enter()?;
+        if matches!(self.token.kind, TokenKind::Identifier(_))
+            && self.lexer.clone().next_token().kind == TokenKind::Punctuator(":")
+        {
+            let name = self.identifier()?;
+            self.expect(":")?;
+            if !(self.word("for") || self.word("while") || self.word("do")) {
+                return Err(self.error("only loop labels are supported"));
+            }
+            if self
+                .loop_labels
+                .iter()
+                .any(|(label, scope, _)| *scope == self.function_scope && *label == name)
+            {
+                return Err(self.error("duplicate loop label"));
+            }
+            self.loop_labels
+                .push((name, self.function_scope, self.loops));
+            let body = self.statement(false)?;
+            self.loop_labels.pop();
+            self.depth -= 1;
+            return Ok(body);
+        }
         if self.at("{") {
             let block = self.required_block(None)?;
             self.depth -= 1;
@@ -135,8 +157,25 @@ impl Parser<'_> {
                 }
             }
             self.bump();
+            let jump = if !self.can_end() {
+                let name = self.identifier()?;
+                let (_, _, depth) = self
+                    .loop_labels
+                    .iter()
+                    .rev()
+                    .find(|(label, scope, _)| *scope == self.function_scope && *label == name)
+                    .ok_or_else(|| self.error("unknown loop label"))?;
+                Some(StmtKind::LoopJump {
+                    is_break,
+                    skip: self.loops - depth - 1,
+                })
+            } else {
+                None
+            };
             self.semicolon()?;
-            if is_break {
+            if let Some(jump) = jump {
+                jump
+            } else if is_break {
                 StmtKind::Break
             } else {
                 StmtKind::Continue

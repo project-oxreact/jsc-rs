@@ -339,6 +339,7 @@ fn switch_clause_spans_and_tests() {
 }
 
 const VALID: &[&str] = &[
+    "label: while (true) break label;",
     "({a}=b)",
     "([a] = x)",
     "for ([a] of xs) {}",
@@ -572,6 +573,9 @@ const VALID: &[&str] = &[
 ];
 
 const INVALID: &[&str] = &[
+    "label: while (true) break other;",
+    "label: while(true){label:for(;;){}}",
+    "outer: for(;;){function f(){while(true)break outer;}}",
     "a?.",
     "a?..b",
     "a?.[]",
@@ -934,7 +938,6 @@ const INVALID: &[&str] = &[
 
 const UNSUPPORTED: &[&str] = &[
     "@dec class C{}",
-    "label: while (true) break label;",
     "with(x){}",
     "import x from 'm'",
     "export const x=1",

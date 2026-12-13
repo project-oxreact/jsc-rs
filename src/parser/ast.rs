@@ -388,6 +388,10 @@ pub enum StmtKind {
     },
     Break,
     Continue,
+    LoopJump {
+        is_break: bool,
+        skip: usize,
+    },
     Throw(ExprId),
     Try {
         body: StmtId,

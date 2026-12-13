@@ -1800,8 +1800,11 @@ impl<'a> Compiler<'a> {
             } => {
                 self.switch(p, *discriminant, cases, next)?;
             }
-            StmtKind::Break | StmtKind::Continue => {
-                let is_break = matches!(stmt.kind, StmtKind::Break);
+            StmtKind::Break | StmtKind::Continue | StmtKind::LoopJump { .. } => {
+                let (is_break, mut skip) = match stmt.kind {
+                    StmtKind::LoopJump { is_break, skip } => (is_break, Some(skip)),
+                    _ => (matches!(stmt.kind, StmtKind::Break), None),
+                };
                 let (index, target) = self
                     .controls
                     .iter()
@@ -1810,13 +1813,15 @@ impl<'a> Compiler<'a> {
                     .find_map(|(index, control)| {
                         let label = match control {
                             Control::Loop { stop, step } => {
-                                if is_break {
-                                    *stop
-                                } else {
-                                    *step
+                                if let Some(remaining) = skip.as_mut()
+                                    && *remaining > 0
+                                {
+                                    *remaining -= 1;
+                                    return None;
                                 }
+                                if is_break { *stop } else { *step }
                             }
-                            Control::Switch { stop, .. } if is_break => *stop,
+                            Control::Switch { stop, .. } if is_break && skip.is_none() => *stop,
                             Control::Switch { .. } => return None,
                         };
                         Some((index, label))
