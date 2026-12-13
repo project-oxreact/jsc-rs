@@ -678,6 +678,12 @@ impl Runtime<'_> {
         Ok(Self::subject(value))
     }
 
+    /// `Object.hasOwn`'s `ToObject(target)` step, before `ToPropertyKey(key)`.
+    pub(crate) fn object_has_own_target(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
+        self.check_object_receiver(value, site)?;
+        Ok(UNDEFINED)
+    }
+
     pub(super) fn check_object_receiver(&self, value: &R, site: Site<'_>) -> Result<(), Error> {
         if is_nullish(value) {
             let text = String::from_utf16_lossy(site.text);

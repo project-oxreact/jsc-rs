@@ -449,6 +449,28 @@ impl Compiler<'_> {
             }
             return self.object_from_entries(&inputs, call);
         }
+        if let Callee::Host(Host::Object(ObjectMethod::HasOwn)) = callee
+            && !construct
+        {
+            let undefined = self.constant(Word::UNDEFINED)?;
+            let target = inputs.first().copied().unwrap_or(undefined);
+            self.emit_call(
+                Callee::Host(Host::ObjectHasOwnTarget),
+                &[target],
+                call,
+                false,
+            )?;
+            let key_input = inputs.get(1).copied().unwrap_or(undefined);
+            let key = self.property_key_with_hooks(key_input, call)?;
+            let args = if inputs.get(1).is_some() {
+                let mut args = inputs.clone();
+                args[1] = key;
+                args
+            } else {
+                vec![target, key]
+            };
+            return self.emit_call(callee, &args, call, false);
+        }
         if let Callee::Host(Host::Object(method)) = callee {
             if !inputs.is_empty()
                 && matches!(

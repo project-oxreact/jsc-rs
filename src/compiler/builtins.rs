@@ -294,6 +294,8 @@ pub(super) enum Host {
     /// The `Object.prototype.toString` fallback for `Symbol.for`'s ToString,
     /// which is absent on a null-prototype or shadowed object.
     SymbolForDefault,
+    /// Validate `Object.hasOwn`'s target before converting its key.
+    ObjectHasOwnTarget,
     /// `Symbol.iterator` and the other well-known symbols.
     WellKnownSymbol(WellKnown),
     /// `Symbol` read as a value.
@@ -2546,6 +2548,7 @@ impl Builtin {
             Host::WellKnownSymbol(kind) => return runtime.well_known_symbol(kind),
             Host::SymbolObject => return runtime.symbol_object(),
             Host::SymbolForDefault => return runtime.symbol_for_default(first, site),
+            Host::ObjectHasOwnTarget => return runtime.object_has_own_target(first, site),
             Host::Symbol(method) => {
                 if self.construct {
                     return Err(runtime.throw_type_error(

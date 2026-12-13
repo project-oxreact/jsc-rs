@@ -946,6 +946,57 @@ fn native_object_get_own_property_descriptors_proxies() {
     differential(OBJECT_DESCRIPTORS);
 }
 
+const OBJECT_HAS_OWN: &[(&str, &str)] = &[(
+    r#"
+    function show(name, f) { try { print(name + ':' + f()); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+    show('plain-custom', function () { var log = [], key = {toString: function () { log.push('key'); return 'a'; }}; return [Object.hasOwn({a: 1}, key), log.join(',')].join('|'); });
+    show('plain-valueof', function () { var log = [], key = {toString: function () { log.push('toString'); return {}; }, valueOf: function () { log.push('valueOf'); return 7; }}; return [Object.hasOwn({7: 1}, key), log.join(',')].join('|'); });
+    show('live-trap', function () { var log = [], p = new Proxy({a: 1}, {getOwnPropertyDescriptor: function (t, k) { log.push('desc:' + String(k)); return {value: t[k], writable: true, enumerable: true, configurable: true}; }}); var key = {toString: function () { log.push('key'); return 'a'; }}; return [Object.hasOwn(p, key), log.join(',')].join('|'); });
+    show('live-symbol', function () { var log = [], k = Symbol('k'), p = new Proxy({[k]: 1}, {getOwnPropertyDescriptor: function (t, key) { log.push('desc:' + String(key)); return {value: 1, writable: true, enumerable: true, configurable: true}; }}); var key = {}; key[Symbol.toPrimitive] = function (hint) { log.push('hook:' + hint); return k; }; return [Object.hasOwn(p, key), log.join(',')].join('|'); });
+    show('missing', function () { var log = [], p = new Proxy({}, {getOwnPropertyDescriptor: function (t, k) { log.push('desc:' + String(k)); return undefined; }}); var key = {toString: function () { log.push('key'); return 'x'; }}; return [Object.hasOwn(p, key), log.join(',')].join('|'); });
+    show('revoked', function () { var p = Proxy.revocable({a: 1}, {}); p.revoke(); var log = [], key = {toString: function () { log.push('key'); return 'a'; }}; try { Object.hasOwn(p.proxy, key); return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+    show('null-target', function () { var log = [], key = {toString: function () { log.push('key'); return 'a'; }}; try { Object.hasOwn(null, key); return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+    show('undefined-target', function () { var log = [], key = {toString: function () { log.push('key'); return 'a'; }}; try { Object.hasOwn(undefined, key); return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+    show('key-throws', function () { var log = [], key = {toString: function () { log.push('toString'); throw new RangeError('key'); }}; var p = new Proxy({}, {getOwnPropertyDescriptor: function () { log.push('desc'); return true; }}); try { Object.hasOwn(p, key); return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+    show('hook-revokes', function () { var log = [], p = Proxy.revocable({a: 1}, {getOwnPropertyDescriptor: function () { log.push('desc'); return true; }}); var key = {toString: function () { log.push('key'); p.revoke(); return 'a'; }}; try { Object.hasOwn(p.proxy, key); return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+    show('trap-revokes', function () { var log = [], p = Proxy.revocable({a: 1}, {getOwnPropertyDescriptor: function () { log.push('desc'); p.revoke(); return true; }}); var key = {toString: function () { log.push('key'); return 'a'; }}; try { return [Object.hasOwn(p.proxy, key), log.join(',')].join('|'); } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+    show('symbol-result', function () { var k = Symbol('k'), key = {}; key[Symbol.toPrimitive] = function () { return k; }; var p = new Proxy({[k]: 1}, {}); return Object.hasOwn(p, key); });
+    show('object-result', function () { var key = {}; key[Symbol.toPrimitive] = function () { return {}; }; try { Object.hasOwn({}, key); return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+    show('no-default', function () { try { Object.hasOwn({}, Object.create(null)); return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+    show('shadowed', function () { try { Object.hasOwn({'[object Object]': 1}, {toString: 1}); return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+    show('shadowed-valueof', function () { var o = {}; o['[object Object]'] = 1; return Object.hasOwn(o, {valueOf: 1}); });
+    show('extra', function () { var log = []; function second() { log.push('second'); return 'ignored'; } return [Object.hasOwn({a: 1}, 'a', second()), log.join(',')].join('|'); });
+    "#,
+    "plain-custom:true|key\n\
+     plain-valueof:true|toString,valueOf\n\
+     live-trap:true|key,desc:a\n\
+     live-symbol:true|hook:string,desc:Symbol(k)\n\
+     missing:false|key,desc:x\n\
+     revoked:TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it|key\n\
+     null-target:TypeError|null is not an object (evaluating 'Object.hasOwn(null, key)')|\n\
+     undefined-target:TypeError|undefined is not an object (evaluating 'Object.hasOwn(undefined, key)')|\n\
+     key-throws:RangeError|key|toString\n\
+     hook-revokes:TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it|key\n\
+     trap-revokes:TypeError|result of 'getOwnPropertyDescriptor' call should either be an Object or undefined|key,desc\n\
+     symbol-result:true\n\
+     object-result:TypeError|Symbol.toPrimitive returned an object\n\
+     no-default:TypeError|No default value\n\
+     shadowed:TypeError|No default value\n\
+     shadowed-valueof:true\n\
+     extra:true|second",
+)];
+
+#[test]
+fn object_has_own_proxies() {
+    check(OBJECT_HAS_OWN);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_object_has_own_proxies() {
+    differential(OBJECT_HAS_OWN);
+}
+
 const QUERIES: &[(&str, &str)] = &[
     (
         r#"

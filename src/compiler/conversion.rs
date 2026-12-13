@@ -12,6 +12,9 @@ use interpreter::{PrototypeKind, WellKnown};
 pub(super) enum Hint {
     Number,
     String,
+    /// String hint for `ToPropertyKey`, with the virtual object tag fallback
+    /// that a property key needs.
+    PropertyKey,
     Specifier,
 }
 
@@ -97,7 +100,9 @@ impl Compiler<'_> {
         self.out.bind(invoke)?;
         let (label, methods) = match hint {
             Hint::Number => ("number", ["valueOf", "toString"]),
-            Hint::String | Hint::Specifier => ("string", ["toString", "valueOf"]),
+            Hint::String | Hint::PropertyKey | Hint::Specifier => {
+                ("string", ["toString", "valueOf"])
+            }
         };
         let hint_value = self.constant(RuntimeValue::text(label))?;
         let value = self.emit_call_with_receiver(
@@ -116,7 +121,9 @@ impl Compiler<'_> {
         self.out.bind(ordinary)?;
         for name in methods {
             let key = self.constant(RuntimeValue::text(name))?;
-            if matches!(hint, Hint::String | Hint::Specifier) && name == "toString" {
+            if matches!(hint, Hint::String | Hint::PropertyKey | Hint::Specifier)
+                && name == "toString"
+            {
                 // A virtual default toString takes precedence over valueOf.
                 let concrete = self.emit_call(
                     Callee::Host(Host::HasMethod {
@@ -130,14 +137,31 @@ impl Compiler<'_> {
                 let read = self.out.new_label();
                 self.out
                     .branch(opcode("op_jtrue"), &[Register(concrete)], read)?;
-                if matches!(hint, Hint::Specifier) {
-                    let text =
-                        self.emit_call(Callee::Host(Host::ToStringValue), &[input], call, false)?;
-                    self.mov(result, text)?;
-                    self.out.branch(opcode("op_jmp"), &[], done)?;
-                } else {
-                    // Function source arguments reject virtual defaults.
-                    self.emit_call(Callee::Host(Host::FunctionString), &[input], call, false)?;
+                match hint {
+                    Hint::Specifier => {
+                        let text = self.emit_call(
+                            Callee::Host(Host::ToStringValue),
+                            &[input],
+                            call,
+                            false,
+                        )?;
+                        self.mov(result, text)?;
+                        self.out.branch(opcode("op_jmp"), &[], done)?;
+                    }
+                    Hint::PropertyKey => {
+                        let text = self.emit_call(
+                            Callee::Host(Host::SymbolForDefault),
+                            &[input],
+                            call,
+                            false,
+                        )?;
+                        self.mov(result, text)?;
+                        self.out.branch(opcode("op_jmp"), &[], done)?;
+                    }
+                    _ => {
+                        // Function source arguments reject virtual defaults.
+                        self.emit_call(Callee::Host(Host::FunctionString), &[input], call, false)?;
+                    }
                 }
                 self.out.bind(read)?;
             }
@@ -169,7 +193,9 @@ impl Compiler<'_> {
                 )?;
                 self.mov(result, value)?;
             }
-            Hint::String | Hint::Specifier => self.throw_error("TypeError", "No default value")?,
+            Hint::String | Hint::PropertyKey | Hint::Specifier => {
+                self.throw_error("TypeError", "No default value")?
+            }
         }
         self.out.bind(done)?;
         Ok(result)

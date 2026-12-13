@@ -142,6 +142,18 @@ impl Compiler<'_> {
         Ok(dst)
     }
 
+    /// `ToPropertyKey` with observable object conversion. `ToPrimitive` uses
+    /// the string hint and may run `Symbol.toPrimitive`, `toString` or
+    /// `valueOf`; the resulting primitive keeps a symbol identity.
+    pub(super) fn property_key_with_hooks(
+        &mut self,
+        raw: i32,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let primitive = self.primitive(raw, call, super::conversion::Hint::PropertyKey)?;
+        self.property_key(primitive)
+    }
+
     pub(super) fn literal_key(&mut self, p: &Program, key: &ObjectKey, depth: u16) -> Result<i32> {
         match key {
             ObjectKey::Named(name) => self.constant(RuntimeValue::String(name.as_slice().into())),
