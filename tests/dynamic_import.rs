@@ -255,6 +255,28 @@ const RETRY: Files = &[
     ("after", "print('later');export const value=7"),
 ];
 
+const BAD_DEPENDENCY: Files = &[
+    (
+        "main",
+        "for (const name of ['syntax','binding']) {
+            let first;
+            for(const key of ['left','right','']) {
+                try { await import('./'+key+name) } catch(e) {
+                    if(key==='left') first=e;
+                    gc(); print(name,key,e===first)
+                }
+            }
+        }",
+    ),
+    ("leftsyntax", "import './syntax'"),
+    ("rightsyntax", "import './syntax'"),
+    ("syntax", "export const = 1"),
+    ("leftbinding", "import './binding'"),
+    ("rightbinding", "import './binding'"),
+    ("binding", "import {missing} from './ok'"),
+    ("ok", "export const present = 1"),
+];
+
 const CYCLE: Files = &[
     (
         "main",
@@ -374,6 +396,10 @@ fn cycles_nested_requests_and_shared_static_dependencies() {
         (
             RETRY,
             "invalid true\nbroken true\nonce\nfailed true\nlater\n7",
+        ),
+        (
+            BAD_DEPENDENCY,
+            "syntax left true\nsyntax right true\nsyntax  true\nbinding left true\nbinding right false\nbinding  false",
         ),
         (ORDER, "convert\nsync\ntick\ndep\n42"),
         (COERCION, "string\n3\nfirst\nnext\n3\n3\n19\nTypeError"),
@@ -501,6 +527,7 @@ fn native_dynamic_modules() {
         ("order", ORDER),
         ("retry", RETRY),
         ("errors", ERRORS),
+        ("bad_dependency", BAD_DEPENDENCY),
     ]
     .into_iter()
     .enumerate()

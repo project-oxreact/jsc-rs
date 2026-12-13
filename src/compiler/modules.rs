@@ -31,21 +31,21 @@ impl Graph {
                 module: unit.id.clone(),
             });
         }
-        self.compile_graph(false, None, &Registry::new())
+        self.compile_graph(false, None, &Registry::default())
     }
 
     /// Compile a graph (including synchronous graphs) for promise-based
     /// evaluation. One interpreter checkpoint drains all ready branches.
     pub fn compile_async(&self) -> std::result::Result<AsyncGraph, ModuleError> {
-        self.compile_graph(true, None, &Registry::new())
+        self.compile_graph(true, None, &Registry::default())
             .map(AsyncGraph)
     }
 
     fn loader(&self) -> Option<Loader<Builtin>> {
         let sources = self.sources.clone()?;
-        Some(std::rc::Rc::new(move |entry, instances, base, budget| {
-            let graph = crate::modules::link_static(entry, &sources, instances, budget)?;
-            let script = graph.compile_graph(true, Some(base), instances)?;
+        Some(std::rc::Rc::new(move |entry, registry, base, budget| {
+            let graph = crate::modules::link_static(entry, &sources, registry, budget)?;
+            let script = graph.compile_graph(true, Some(base), registry)?;
             Ok(LoadedCode {
                 source: std::rc::Rc::from(script.source.as_ref()),
                 main: script.main,
@@ -58,8 +58,9 @@ impl Graph {
         &self,
         asynchronous: bool,
         base: Option<usize>,
-        instances: &Registry,
+        registry: &Registry,
     ) -> std::result::Result<Script, ModuleError> {
+        let instances = &registry.instances;
         let scheduled = asynchronous || self.sources.is_some();
         let order: Vec<_> = self
             .order

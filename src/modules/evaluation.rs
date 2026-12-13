@@ -60,7 +60,16 @@ pub(crate) struct Instance {
     pub namespace: RuntimeValue,
     pub cells: std::collections::HashMap<String, RuntimeValue>,
 }
-pub(crate) type Registry = std::collections::HashMap<String, Instance>;
+
+#[derive(Default)]
+pub(crate) struct Registry {
+    pub instances: std::collections::HashMap<String, Instance>,
+    // Parsing fails for the source itself, independently of the importing
+    // graph. Other link failures are specific to a request.
+    pub syntax_errors: std::collections::HashMap<String, RuntimeValue>,
+    pub failures: std::collections::HashMap<String, RuntimeValue>,
+}
+
 pub(crate) struct LoadedCode<B> {
     pub source: std::rc::Rc<[u16]>,
     pub main: crate::interpreter::Block<B>,
@@ -69,6 +78,7 @@ pub(crate) struct LoadedCode<B> {
 
 pub(crate) enum LoadError {
     Link(super::Error),
+    Cached(RuntimeValue),
     Budget,
 }
 

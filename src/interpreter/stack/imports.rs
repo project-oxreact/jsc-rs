@@ -29,8 +29,12 @@ impl<'a, B: Copy> Stack<'a, B> {
             .and_then(|p| p.loader.as_ref())
             .ok_or(Error::Heap)?;
         let graph = self.tasks.modules.as_mut().ok_or(Error::Heap)?;
-        let loaded = match loader(&key, &graph.instances, functions.len(), budget) {
+        let loaded = match loader(&key, &graph.registry, functions.len(), budget) {
             Ok(unit) => unit,
+            Err(LoadError::Cached(reason)) => {
+                graph.registry.failures.insert(key, reason.clone());
+                return self.tasks.settle(realm, target, true, reason);
+            }
             Err(LoadError::Budget) => return Err(Error::BudgetExceeded(0)),
             Err(LoadError::Link(LinkError::Limit)) => {
                 return Err(Error::Unsupported {
@@ -51,10 +55,16 @@ impl<'a, B: Copy> Stack<'a, B> {
                     _ => "SyntaxError",
                 };
                 let reason = realm.exception(class, RuntimeValue::text(&error.to_string()))?;
+                if let LinkError::Parse { module, .. } = &error {
+                    graph
+                        .registry
+                        .syntax_errors
+                        .insert(module.clone(), reason.clone());
+                }
                 // A missing entry is an arbitrary user-supplied key. Only
                 // retain failures for IDs in the bounded source map.
                 if !matches!(error, LinkError::MissingModule { referrer: None, .. }) {
-                    graph.remember_failure(key, reason.clone());
+                    graph.registry.failures.insert(key, reason.clone());
                 }
                 return self.tasks.settle(realm, target, true, reason);
             }

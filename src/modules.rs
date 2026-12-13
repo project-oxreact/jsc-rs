@@ -304,9 +304,10 @@ where
 {
     let mut unlimited = usize::MAX;
     let mut graph =
-        link_static(entry, sources, &Registry::new(), &mut unlimited).map_err(|e| match e {
+        link_static(entry, sources, &Registry::default(), &mut unlimited).map_err(|e| match e {
             LoadError::Link(error) => error,
             LoadError::Budget => Error::Limit,
+            LoadError::Cached(_) => unreachable!("empty registry"),
         })?;
     // Unrequested sources stay text until the loader runs.
     if graph.units.iter().any(Unit::needs_loader) {
@@ -331,7 +332,7 @@ where
 pub(crate) fn link_static<K, V>(
     entry: &str,
     sources: &HashMap<K, V>,
-    instances: &Registry,
+    registry: &Registry,
     budget: &mut usize,
 ) -> Result<Graph, LoadError>
 where
@@ -356,7 +357,10 @@ where
         remaining_source = remaining_source
             .checked_sub(text.len())
             .ok_or(Error::Limit)?;
-        let (source, syntax) = if let Some(old) = instances.get(id) {
+        if let Some(reason) = registry.syntax_errors.get(id) {
+            return Err(LoadError::Cached(reason.clone()));
+        }
+        let (source, syntax) = if let Some(old) = registry.instances.get(id) {
             let record = &old.linkage;
             let cost = 1 + record.requests.len() + record.imports.len() + record.exports.len();
             *budget = budget.checked_sub(cost).ok_or(LoadError::Budget)?;

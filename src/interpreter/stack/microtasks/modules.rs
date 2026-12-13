@@ -31,8 +31,7 @@ pub(in crate::interpreter::stack) struct Modules {
     capability: R,
     namespace: R,
     entry: usize,
-    pub(in crate::interpreter::stack) instances: Registry,
-    failures: std::collections::HashMap<String, R>,
+    pub(in crate::interpreter::stack) registry: Registry,
     bodies: Vec<Body>,
     ready: BinaryHeap<Reverse<usize>>,
     // Explicit DFS cursor. A synchronous failure aborts this path only.
@@ -49,8 +48,7 @@ impl Modules {
             capability: realm.new_promise()?,
             namespace,
             entry: count - 1,
-            instances: Registry::new(),
-            failures: Default::default(),
+            registry: Registry::default(),
             bodies: Vec::new(),
             ready: BinaryHeap::new(),
             walk: Vec::new(),
@@ -77,7 +75,7 @@ impl Modules {
                 .iter()
                 .map(|(name, reg)| Ok((name.clone(), frame.read(*reg)?)))
                 .collect::<Result<_, Error>>()?;
-            self.instances.insert(
+            self.registry.instances.insert(
                 module.name.clone(),
                 Instance {
                     linkage: module.linkage.clone(),
@@ -101,7 +99,7 @@ impl Modules {
         for (index, module) in plan.iter().enumerate() {
             let id = base + index;
             for dep in &module.dependencies {
-                let target = self.instances[dep].body;
+                let target = self.registry.instances[dep].body;
                 let root = self.bodies[target].cycle_root;
                 let wait = if self.bodies[id].cycle_root == root {
                     target
@@ -120,10 +118,15 @@ impl Modules {
     pub(super) fn trace(&self, mark: &mut impl FnMut(&R)) {
         mark(&self.capability);
         mark(&self.namespace);
-        for reason in self.failures.values() {
+        for reason in self
+            .registry
+            .failures
+            .values()
+            .chain(self.registry.syntax_errors.values())
+        {
             mark(reason);
         }
-        for instance in self.instances.values() {
+        for instance in self.registry.instances.values() {
             mark(&instance.namespace);
             for cell in instance.cells.values() {
                 mark(cell);
@@ -142,10 +145,6 @@ impl Modules {
                 mark(ns);
             }
         }
-    }
-
-    pub(in crate::interpreter::stack) fn remember_failure(&mut self, key: String, reason: R) {
-        self.failures.insert(key, reason);
     }
 
     fn observe(&mut self, id: usize, target: R, namespace: R, queue: &mut VecDeque<Job>) {
@@ -317,7 +316,7 @@ impl Tasks {
         promise: R,
     ) -> Result<(), Error> {
         let graph = self.modules.as_mut().ok_or(Error::Heap)?;
-        if let Some(instance) = graph.instances.get(&key) {
+        if let Some(instance) = graph.registry.instances.get(&key) {
             graph.observe(
                 instance.body,
                 promise,
@@ -325,7 +324,13 @@ impl Tasks {
                 &mut self.queue,
             );
             self.run_modules(realm)
-        } else if let Some(reason) = graph.failures.get(&key).cloned() {
+        } else if let Some(reason) = graph
+            .registry
+            .failures
+            .get(&key)
+            .or_else(|| graph.registry.syntax_errors.get(&key))
+            .cloned()
+        {
             self.settle(realm, promise, true, reason)
         } else {
             self.loading = Some((key, promise));
