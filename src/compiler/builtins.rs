@@ -235,6 +235,11 @@ pub(super) enum Host {
     ArrayToSplicedFast,
     ArrayFlatFast,
     ArrayFlatAppend,
+    /// `[array, arguments...]`: `toSpliced` of a plain array, or `undefined`.
+    ArrayToSplicedArgs,
+    /// `[array, callback]`: the length of a plain array that a `flatMap` may run over inline, or
+    /// `undefined`.
+    ArrayFlatMapPlain,
     /// Steps used by the bytecode lowering of `Array.prototype.toLocaleString`.
     ArrayLocaleLength,
     ArrayLocaleDefault,
@@ -2445,6 +2450,23 @@ impl Builtin {
             }
             Host::ArrayToSplicedFast => {
                 return first.array_to_spliced_fast(argument(args, 1));
+            }
+            Host::ArrayToSplicedArgs => {
+                return first.array_to_spliced_fast_args(&args[1..]);
+            }
+            Host::ArrayFlatMapPlain => {
+                // The length of a plain array of the realm with the default species, when the
+                // callback can be called; anything else is `undefined`, and the function runs.
+                if let RuntimeValue::Object(array) = first
+                    && array.has_array_storage()
+                    && !array.is_proxy()
+                    && matches!(argument(args, 1), RuntimeValue::Object(f) if f.is_callback())
+                    && array.plain_search_array()?
+                    && runtime.plain_array_copy(array)?
+                {
+                    return Ok(Word::from_number_purified(f64::from(array.array_length()?)).into());
+                }
+                Word::UNDEFINED
             }
             Host::ArrayFlatAppend => {
                 return first.array_flat_append(argument(args, 1), argument(args, 2));

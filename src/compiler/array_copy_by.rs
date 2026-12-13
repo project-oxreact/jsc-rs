@@ -48,6 +48,43 @@ use super::*;
 use crate::interpreter::TypedStep;
 
 impl Compiler<'_> {
+    /// `with`, `toSpliced` or `flat` of a plain array run inline: the call whose property is the
+    /// original function asks the host for the answer, which it gives only for an array that
+    /// nothing can observe now that the arguments have run, and otherwise calls the function.
+    pub(super) fn copy_fast_call(
+        &mut self,
+        method: ArrayMethod,
+        inputs: &[i32],
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let (host, builtin) = match method {
+            ArrayMethod::With => (Host::ArrayWithFast, interpreter::ArrayBuiltin::With),
+            ArrayMethod::ToSpliced => (
+                Host::ArrayToSplicedArgs,
+                interpreter::ArrayBuiltin::ToSpliced,
+            ),
+            _ => (Host::ArrayFlatFast, interpreter::ArrayBuiltin::Flat),
+        };
+        let result = self.emit_call(Callee::Host(host), inputs, call, false)?;
+        let done = self.out.new_label();
+        self.out.branch(
+            opcode("op_jnstricteq"),
+            &[Register(result), Register(undefined)],
+            done,
+        )?;
+        let slow = self.emit_call_with_receiver(
+            Callee::Array(builtin),
+            &inputs[1..],
+            call,
+            false,
+            Some(inputs[0]),
+        )?;
+        self.mov(result, slow)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
     /// The frame of `Array.prototype.with`, with `this` in its first register, then the index and
     /// the value. The length is read first, then the index is converted, and the range and the
     /// length of the copy are checked before anything is read from the receiver.

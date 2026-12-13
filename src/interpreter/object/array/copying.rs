@@ -193,21 +193,32 @@ impl R {
         let passed = rest.array_length()?;
         let mut args = Vec::new();
         for index in 0..passed {
-            let value = rest.array_get(index)?;
-            if index < 2
-                && !value
-                    .as_scalar()
-                    .is_some_and(|word| word.is_number() || word.is_undefined())
-            {
-                return Ok(none);
-            }
-            args.push(value);
+            args.push(rest.array_get(index)?);
         }
-        let length = array.array_length()?;
-        if u64::from(length) + u64::from(passed) > u64::from(MAX_COPY_ELEMENTS) {
+        self.array_to_spliced_fast_args(&args)
+    }
+
+    /// The same, with the arguments in a slice.
+    pub(crate) fn array_to_spliced_fast_args(&self, args: &[R]) -> Result<R, Error> {
+        let none = R::Scalar(Word::UNDEFINED);
+        let R::Object(array) = self else {
+            return Ok(none);
+        };
+        if array.is_proxy() || !array.is_array()? || !array.plain_search(None)? {
             return Ok(none);
         }
-        self.array_to_spliced(&args)
+        if args.iter().take(2).any(|value| {
+            !value
+                .as_scalar()
+                .is_some_and(|word| word.is_number() || word.is_undefined())
+        }) {
+            return Ok(none);
+        }
+        let length = array.array_length()?;
+        if u64::from(length) + args.len() as u64 > u64::from(MAX_COPY_ELEMENTS) {
+            return Ok(none);
+        }
+        self.array_to_spliced(args)
     }
 
     /// `toSpliced` of a plain array whose start and count the frame has converted, with the items

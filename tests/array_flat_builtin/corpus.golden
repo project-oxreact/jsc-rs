@@ -464,3 +464,26 @@ new Map().flat is not a function. (In 'new Map().flat()', 'new Map().flat' is un
 TypeError: Attempted to assign to readonly property.
 1
 TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+[1|1],[2|1],[3|1]|3 G1
+TypeError: Array.prototype.flatMap callback must be a function
+TypeError: Array.prototype.flatMap callback must be a function
+1|1
+1,2|2
+1,2,3|3[1,2|2],3|2[1,2|2],3|2[1,2|2],3|2
+true1,2|2
+true1,2|2

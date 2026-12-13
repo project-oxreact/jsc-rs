@@ -266,6 +266,10 @@ impl Runtime<'_> {
             ("lastIndexOf", ArrayBuiltin::LastIndexOf),
             ("includes", ArrayBuiltin::Includes),
             ("toLocaleString", ArrayBuiltin::ToLocaleString),
+            ("with", ArrayBuiltin::With),
+            ("toSpliced", ArrayBuiltin::ToSpliced),
+            ("flat", ArrayBuiltin::Flat),
+            ("flatMap", ArrayBuiltin::FlatMap),
         ]
         .into_iter()
         .find(|(name, _)| key == PropertyKey::from(*name))
@@ -280,18 +284,26 @@ impl Runtime<'_> {
                 .get_own_property(step, &key)
                 .map_err(|_| Error::Property)?
             {
+                // `with`, `toSpliced`, `flat` and `flatMap` fall back to the function itself, so
+                // it must be the one of this realm; the searches run the same code anywhere.
+                let this_realm = self.realm.prototypes()?.array_original(builtin);
                 let original = match property.value() {
-                    Some(value) => matches!(
-                        self.realm.load(*value)?,
-                        R::Object(function) if matches!(
-                            function.host_constructor(),
-                            Some(HostConstructor::Builtin(BuiltinFrame::Array(found)))
-                                if found == builtin
-                        )
-                    ),
+                    Some(value) => match this_realm {
+                        Some(function) => *value == function,
+                        None => matches!(
+                            self.realm.load(*value)?,
+                            R::Object(function) if matches!(
+                                function.host_constructor(),
+                                Some(HostConstructor::Builtin(BuiltinFrame::Array(found)))
+                                    if found == builtin
+                            )
+                        ),
+                    },
                     None => false,
                 };
-                return Ok(original && array.plain_search_array()?);
+                // A `flatMap` that runs inline also has the species of a plain array.
+                let species = builtin != ArrayBuiltin::FlatMap || self.plain_array_copy(array)?;
+                return Ok(original && species && array.plain_search_array()?);
             }
             cursor = space.get_prototype_of(step).map_err(|_| Error::Property)?;
         }

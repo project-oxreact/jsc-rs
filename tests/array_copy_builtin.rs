@@ -301,29 +301,29 @@ fn the_plain_copy_and_the_generic_algorithm_agree() {
     assert_eq!(lines(source), ["0"]);
 }
 
-/// A call on a plain array is one host step inside the frame, after a single check that nothing
-/// can observe: these programs end under exactly these budgets and not under one instruction
-/// fewer. The method used to be a host call without a function, which cost fewer instructions
-/// (a loop of 60 `with` calls ended under 1334) but did not run the conversions of its
-/// arguments.
+/// A call on a plain array whose method is the original function stays inline: one host step
+/// answers it once the arguments have run, and only an array that something changed in the
+/// meantime calls the function. These programs end under exactly these budgets and not under one
+/// instruction fewer, which is one instruction per call more than before the method became a
+/// function (a loop of 60 `with` calls ended under 1334, and now ends under 1394).
 #[test]
 fn the_plain_calls_keep_their_instruction_budget() {
     for (source, budget) in [
         (
             "var a = [1,2,3,4,5]; for (var i = 0; i < 60; ++i) { a.with(i % 5, i); a.toSpliced(1, 2, i, i) }",
-            3854,
+            2354,
         ),
         (
             "var a = [1,2,3,4,5]; for (var i = 0; i < 60; ++i) { a.with(i % 5, i) }",
-            2054,
+            1394,
         ),
         (
             "var a = [1,2,3,4,5]; for (var i = 0; i < 60; ++i) { a.toSpliced(1, 2, i, i) }",
-            2294,
+            1454,
         ),
         (
             "var a = [1,2,3,4,5]; a.toSpliced(); a.toSpliced(1); a.toSpliced(1,1); a.with(-1, 0); [].toSpliced(0,0,1); var h=[1,,3]; h.with(0,1); h.toSpliced(0,1); class A extends Array {} var b = new A(); b.push(1, 2); b.with(0, 5); b.toSpliced(0,1)",
-            270,
+            176,
         ),
     ] {
         let ended = outcome(source, budget);

@@ -115,3 +115,19 @@ TypeError: function is not a constructor (evaluating 'new Ts()')
 undefined
 1,7,8,9,3,2,3
 undefined,undefined,undefined|3 undefined,undefined,undefined,undefined,undefined|5
+5,9,3|3 g1
+1,5,3|3
+1,5,3|3
+5,inh,3|3
+undefined,5,undefined|3 v
+RangeError: Array index out of range
+RangeError: Array index out of range
+undefined,2,3|3
+1,x,9|3 g2
+x,2,3|3
+undefined,undefined|2 s,c
+1,7,8,9,3|5
+|0
+1,x,2,3|4
+1,inh,3|3
+0,1,2,3|4

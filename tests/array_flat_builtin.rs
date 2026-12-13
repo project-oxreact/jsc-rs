@@ -338,30 +338,32 @@ fn the_plain_flat_and_the_generic_algorithm_agree() {
     assert_eq!(lines(source), ["0"]);
 }
 
-/// A call on a plain array is one host step inside the frame, after a single check that nothing
-/// can observe: these programs end under exactly these budgets and not under one instruction
-/// fewer. The method used to be a host call without a function, which cost fewer instructions
-/// (the loop of 60 `flat` calls ended under 1700, 60 `flatMap` calls that return arrays under
-/// 6433, and 60 that return values under 5473) but did not convert the depth in order, skipped
-/// the species and flattened the result of a proxy only as a value.
+/// A call on a plain array whose method is the original function stays inline: `flat` is one
+/// host step that answers it once the arguments have run, and `flatMap` runs its loop in the
+/// caller after one host step that checks the array and the callback. Only an array that
+/// something changed in the meantime calls the function. These programs end under exactly these
+/// budgets and not under one instruction fewer: one instruction per `flat` call and about four
+/// per element of `flatMap` more than before the methods became functions (the loop of 60 `flat`
+/// calls ended under 1700, 60 `flatMap` calls that return arrays under 6433, and 60 that return
+/// values under 5473), in return for the species, the proxies and the order of the conversions.
 #[test]
 fn the_plain_calls_keep_their_instruction_budget() {
     for (source, budget) in [
         (
             "var a=[1,[2,[3]],4,[5]]; for (var i = 0; i < 60; ++i) { a.flat(); a.flat(Infinity) }",
-            2900,
+            1820,
         ),
         (
             "var a=[1,2,3,4]; for (var i = 0; i < 60; ++i) { a.flatMap(function (x) { return [x, x] }) }",
-            10453,
+            7633,
         ),
         (
             "var a=[1,2,3,4]; for (var i = 0; i < 60; ++i) { a.flatMap(function (x) { return x }) }",
-            8773,
+            6673,
         ),
         (
             "var a=[1,[2]]; a.flat(); a.flat(0); a.flat(-1); a.flat(2); [].flat(); [1,,[2,,3]].flat(); [[1],[2]].flatMap(function (x) { return x }); [].flatMap(function () {}); class A extends Array {} var b = new A(); b.push(1, [2]); b.flat(); b.flatMap(function (x) { return [x] })",
-            593,
+            454,
         ),
     ] {
         let ended = outcome(source, budget);

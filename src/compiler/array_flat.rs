@@ -148,28 +148,95 @@ impl Compiler<'_> {
     /// present index is read and passed to the callback; an array it returns is flattened one
     /// level into the result.
     pub(super) fn flat_map_frame(&mut self) -> Result<i32> {
-        let call = (0, 0);
         let first = FIRST_ARGUMENT as i32;
         let begin = self.out.position();
+        let target = self.flat_map_body(&[first - 1, first, first + 1], (0, 0), begin)?;
+        Ok(target)
+    }
+
+    /// `flatMap` run in the frame of its caller, for a plain array whose function is the
+    /// original one. The host asks once the arguments have run whether the array is still a
+    /// plain one and the callback can be called, and gives its length; if not, the function is
+    /// called as any other and finds out what is wrong.
+    pub(super) fn flat_map_inline(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let callback = inputs.get(1).copied().unwrap_or(undefined);
+        let this_arg = inputs.get(2).copied().unwrap_or(undefined);
+        let result = self.local()?;
+        let length = self.emit_call(
+            Callee::Host(Host::ArrayFlatMapPlain),
+            &[inputs[0], callback],
+            call,
+            false,
+        )?;
+        let general = self.out.new_label();
+        let done = self.out.new_label();
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(length), Register(undefined)],
+            general,
+        )?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let target = self.local()?;
+        self.emit(
+            "op_new_array_with_size",
+            &[Register(target), Register(zero)],
+        )?;
+        self.flat_map_loop(inputs[0], length, callback, this_arg, target, call)?;
+        self.mov(result, target)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(general)?;
+        let slow = self.emit_call_with_receiver(
+            Callee::Array(interpreter::ArrayBuiltin::FlatMap),
+            &inputs[1..],
+            call,
+            false,
+            Some(inputs[0]),
+        )?;
+        self.mov(result, slow)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    /// The algorithm of `flatMap` over `inputs = [receiver, callback, thisArg]`: the checks, the
+    /// result of `ArraySpeciesCreate`, and the loop. The pinned engine ends in a tail call, so
+    /// only what comes before the loop shows `flatMap` in a stack.
+    fn flat_map_body(&mut self, inputs: &[i32], call: (usize, usize), begin: usize) -> Result<i32> {
+        let (callback, this_arg) = (inputs[1], inputs[2]);
         let (receiver, length) =
-            self.prepare_callback(Iteration::FlatMap, first - 1, first, call)?;
+            self.prepare_callback(Iteration::FlatMap, inputs[0], callback, call)?;
         let zero = self.constant(Word::from_i32(0))?;
         let target = self.local()?;
         self.array_species_create(receiver, zero, target, call)?;
-        let index = self.snapshot(zero)?;
-        let target_index = self.snapshot(zero)?;
-        // The pinned engine's `flatMap` ends in a tail call: what the loop calls and reads shows
-        // no frame of it, only the checks before the loop do.
         self.native_frames
             .push((begin..self.out.position(), "flatMap"));
+        self.flat_map_loop(receiver, length, callback, this_arg, target, call)?;
+        Ok(target)
+    }
+
+    /// The loop of `flatMap` over the first `length` indices of `receiver`, into `target`.
+    fn flat_map_loop(
+        &mut self,
+        receiver: i32,
+        length: i32,
+        callback: i32,
+        this_arg: i32,
+        target: i32,
+        call: (usize, usize),
+    ) -> Result<()> {
+        let zero = self.constant(Word::from_i32(0))?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let index = self.snapshot(zero)?;
+        let target_index = self.snapshot(zero)?;
         let step = self.out.new_label();
         let next = self.out.new_label();
         let done = self.out.new_label();
-        let store = self.out.new_label();
         self.out.bind(step)?;
-        let more = self.binary(BinaryOp::Lt, index, length, call.0)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(more)], done)?;
+        self.out.branch(
+            opcode("op_jnless"),
+            &[Register(index), Register(length)],
+            done,
+        )?;
         let present = self.local()?;
         self.emit(
             "op_in_by_val",
@@ -180,32 +247,35 @@ impl Compiler<'_> {
         let element = self.get_member((receiver, index))?;
         let args = [element, index, receiver];
         let value = self.emit_call_with_receiver(
-            Callee::Register(first),
+            Callee::Register(callback),
             &args,
             call,
             false,
-            Some(first + 1),
+            Some(this_arg),
         )?;
-        let array = self.emit_call(Callee::Host(Host::IsArray), &[value], call, false)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(array)], store)?;
-        // A plain array into a plain result is one step.
-        let undefined = self.constant(Word::UNDEFINED)?;
+        // A plain result and a plain value are stored by one step; a proxy, an array that
+        // is not plain and everything else the host cannot do goes the general way, out of line.
         let appended = self.emit_call(
             Callee::Host(Host::ArrayFlatAppend),
             &[target, value, target_index],
             call,
             false,
         )?;
-        let general = self.out.new_label();
+        let store = self.out.new_label();
         self.out.branch(
             opcode("op_jstricteq"),
             &[Register(appended), Register(undefined)],
-            general,
+            store,
         )?;
         self.mov(target_index, appended)?;
-        self.out.branch(opcode("op_jmp"), &[], next)?;
-        self.out.bind(general)?;
+        self.out.bind(next)?;
+        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.out.bind(store)?;
+        let array = self.emit_call(Callee::Host(Host::IsArray), &[value], call, false)?;
+        let single = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(array)], single)?;
         let inner = self.array_like_length(value, call)?;
         let end = self.emit_call(
             Callee::Array(interpreter::ArrayBuiltin::FlatInto),
@@ -215,13 +285,11 @@ impl Compiler<'_> {
         )?;
         self.mov(target_index, end)?;
         self.out.branch(opcode("op_jmp"), &[], next)?;
-        self.out.bind(store)?;
+        self.out.bind(single)?;
         self.flat_store(target, target_index, value)?;
-        self.out.bind(next)?;
-        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
-        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.out.branch(opcode("op_jmp"), &[], next)?;
         self.out.bind(done)?;
-        Ok(target)
+        Ok(())
     }
 
     /// The helper `flatIntoArray(target, source, sourceLength, targetIndex, depth)`, which
@@ -242,9 +310,11 @@ impl Compiler<'_> {
         let done = self.out.new_label();
         let store = self.out.new_label();
         self.out.bind(step)?;
-        let more = self.binary(BinaryOp::Lt, index, length, call.0)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(more)], done)?;
+        self.out.branch(
+            opcode("op_jnless"),
+            &[Register(index), Register(length)],
+            done,
+        )?;
         let present = self.local()?;
         self.emit(
             "op_in_by_val",

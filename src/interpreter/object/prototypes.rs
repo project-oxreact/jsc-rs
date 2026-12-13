@@ -158,6 +158,18 @@ pub(super) struct Prototypes {
 }
 
 impl Prototypes {
+    /// The function of this realm that is the original of `builtin`, for the few that a call
+    /// may run inline while the property it finds is that very function.
+    pub(super) fn array_original(self, builtin: ArrayBuiltin) -> Option<Value> {
+        match builtin {
+            ArrayBuiltin::With => Some(self.array_with),
+            ArrayBuiltin::ToSpliced => Some(self.array_to_spliced),
+            ArrayBuiltin::Flat => Some(self.array_iteration[11]),
+            ArrayBuiltin::FlatMap => Some(self.array_iteration[12]),
+            _ => None,
+        }
+    }
+
     /// The internal script-goal evaluator of this global.
     pub(super) fn eval_script_function(self) -> Value {
         self.eval_script

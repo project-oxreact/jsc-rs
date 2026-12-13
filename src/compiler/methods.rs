@@ -199,7 +199,12 @@ impl Compiler<'_> {
                 host,
                 Host::StringMethod(
                     StringMethod::IndexOf | StringMethod::LastIndexOf | StringMethod::Includes
-                ) | Host::ArrayMethod(ArrayMethod::ToLocaleString)
+                ) | Host::ArrayMethod(
+                    ArrayMethod::ToLocaleString
+                        | ArrayMethod::With
+                        | ArrayMethod::ToSpliced
+                        | ArrayMethod::Flat
+                ) | Host::ArrayIteration(array_iteration::Iteration::FlatMap)
             );
             let found = self.emit_call(
                 Callee::Host(if searching {
@@ -358,6 +363,12 @@ impl Compiler<'_> {
             .branch(opcode("op_jtrue"), &[Register(found)], script)?;
         let result = match host {
             Host::Forward(apply) => self.forward_call(receiver, &inputs[1..], call, apply)?,
+            Host::ArrayIteration(array_iteration::Iteration::FlatMap) => {
+                self.flat_map_inline(&inputs, call)?
+            }
+            Host::ArrayMethod(
+                method @ (ArrayMethod::With | ArrayMethod::ToSpliced | ArrayMethod::Flat),
+            ) => self.copy_fast_call(method, &inputs, call)?,
             Host::ArrayIteration(method) => self.array_iteration(method, &inputs, call)?,
             Host::RegExpMethod(RegExpMethod::Test) => self.regexp_test(&inputs, call)?,
             Host::RegExpMethod(RegExpMethod::Exec) => self.regexp_exec(&inputs, call)?,

@@ -117,26 +117,40 @@ impl R {
         self.array_flat(std::slice::from_ref(depth))
     }
 
-    /// `flatMap` of a callback result that is a plain array, into a plain array that ends at
-    /// `at`: the elements are defined one after the other and the index after the last is
-    /// returned. Anything else, which can run script or fail, is `undefined` and the frame calls
-    /// the general helper.
+    /// One result of a `flatMap` callback stored into a plain array that ends at `at`: a plain
+    /// array has its elements defined one after the other, any other value that is not an array
+    /// (a proxy of one is) is defined as it is, and the index after the last is returned.
+    /// Anything that can run script or fail is `undefined`, and the frame takes the general way.
     pub(crate) fn array_flat_append(&self, child: &R, at: &R) -> Result<R, Error> {
         let none = R::Scalar(Word::UNDEFINED);
-        let (R::Object(target), R::Object(source)) = (self, child) else {
+        let R::Object(target) = self else {
             return Ok(none);
         };
         let Some(at) = at.as_scalar().and_then(Word::as_number) else {
             return Ok(none);
         };
-        if source.is_proxy()
-            || !source.plain_search_array()?
+        if !target.has_array_storage()
+            || target.is_proxy()
             || !target.plain_push_pop(true)?
             || f64::from(target.array_length()?) != at
         {
             return Ok(none);
         }
         let mut length = target.array_length()?;
+        let source = match child {
+            R::Object(source) if source.is_proxy() => return Ok(none),
+            R::Object(source) if source.has_array_storage() => source,
+            other => {
+                if length as usize >= MAX_FLAT_ELEMENTS {
+                    return Ok(none);
+                }
+                put_data(target, length, other.clone())?;
+                return Ok(R::Scalar(Word::from_number_purified(f64::from(length + 1))));
+            }
+        };
+        if !source.plain_search_array()? {
+            return Ok(none);
+        }
         let headroom = MAX_FLAT_ELEMENTS.saturating_sub(length as usize);
         let indices = present_indices_bounded(source, headroom).or(Err(Error::StringLimit))?;
         for index in indices {
