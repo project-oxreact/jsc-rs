@@ -33,10 +33,10 @@
 //! accesses (because it leaves at every call, say) stops getting windows for a while, backing off
 //! longer each time it is still not worth it.
 
-use crate::buffers::ElementType;
+use crate::buffers::{BlockShape, ElementType};
 use crate::interpreter::RuntimeValue;
 use crate::interpreter::typed_access::{
-    BufferImage, Typed, ViewMember, WindowView, view_member_load, window_view,
+    BufferImage, MAX_SPARSE_BYTES, Typed, ViewMember, WindowView, view_member_load, window_view,
 };
 use std::cell::{Cell, RefCell};
 
@@ -49,7 +49,7 @@ pub(super) const COUNTER_MEMBERS: i32 = 16;
 pub(super) const DESCRIPTOR_COUNT: i32 = 24;
 
 /// Words of one descriptor, and what each holds.
-const DESCRIPTOR_WORDS: usize = 13;
+const DESCRIPTOR_WORDS: usize = 15;
 /// The cell word of the view.
 pub(super) const D_CELL: i32 = 0;
 /// The address of the element at `D_FIRST`.
@@ -70,6 +70,13 @@ pub(super) const D_DIRTY_HI: i32 = 80;
 pub(super) const D_HINT: i32 = 88;
 /// How many accesses passed the window check, which is the work the window did.
 pub(super) const D_USES: i32 = 96;
+/// Zero for a window of consecutive elements. Otherwise the window holds one element of every
+/// this many, from `D_FIRST` on: element `D_FIRST + q * D_PITCH` is slot `q`, and an index that
+/// is between two of them is outside the window.
+pub(super) const D_PITCH: i32 = 104;
+/// The index the access before the last one tried, or [`NO_HINT`]: the last two say how far a
+/// loop steps, which is how the next entry knows to ask for a window of every so many.
+pub(super) const D_PREV: i32 = 112;
 
 /// The byte offset of the first descriptor and the bytes between descriptors.
 pub(super) const FIRST_DESCRIPTOR: i32 = (HEADER_WORDS * 8) as i32;
@@ -89,6 +96,29 @@ const MAX_SPAN_BYTES: u32 = 1 << 15;
 /// Window starts are multiples of this many elements, so a window begins on a cache line.
 const ALIGN_ELEMENTS: usize = 64;
 
+/// The farthest apart two accesses of a stride may be, in elements, for a window of runs: the
+/// division generated code makes is 32 bits wide, and a stride this far has too few runs in any
+/// view a window could cover to pay for one.
+const MAX_PITCH: u64 = 1 << 20;
+/// The fewest runs a window of runs has. Fewer answer too few accesses for the handoff that
+/// ends them, and the host does those loads itself.
+const MIN_RUNS: usize = 16;
+/// What the tier's measured costs are, in nanoseconds: an entry (leaving to the host and
+/// coming back), a byte of a dense copy, one run of a gather (a copy of its own and the loop
+/// around it), and the division a window of runs makes at each access. They only choose between
+/// windows, which cannot change what code computes, and `bytes_copied` and the window counters
+/// show what a choice cost.
+const COST_ENTRY_NS: f64 = 4000.0;
+const COST_COPY_BYTE_NS: f64 = 0.017;
+const COST_RUN_NS: f64 = 1.8;
+const COST_DIVISION_NS: f64 = 4.0;
+/// A window of runs must be this much cheaper per access than the dense one to be chosen, so
+/// that an estimate off by a little keeps the window that has the simpler guard.
+const RUNS_MARGIN: f64 = 1.25;
+/// What one run of a gather costs, in bytes of a dense copy, for the judge that weighs the bytes
+/// a window read against the accesses it answered.
+const RUN_COST_BYTES: u64 = 104;
+
 /// Entries in a row that find no view before the plan stops looking for a while.
 const EMPTY_AFTER: u32 = 4;
 /// Entries watched before the plan judges what its windows earn, and before one view's window
@@ -97,6 +127,39 @@ const JUDGE_AFTER: u32 = 16;
 const JUDGE_VIEW_AFTER: u32 = 8;
 /// The longest a plan goes without windows before it tries again.
 const MAX_BACKOFF: u32 = 4096;
+
+/// Whether a window of `runs` runs, each `pitch` elements of `size` bytes after the one before,
+/// answers an access for less than a dense window of `dense` elements does, at the sizes the two
+/// windows come to: what an entry costs, and what the copy costs, shared among the accesses the
+/// window answers, and for the runs the division at each access. A window whose bytes the last
+/// entry kept costs no copy. The windows are priced each as they would be filled: it is the
+/// plan's `uses >= entries + bytes / 1024` judge that mutes a window that does not pay in fact.
+fn runs_pay(
+    pitch: usize,
+    size: usize,
+    dense: usize,
+    runs: usize,
+    dense_kept: bool,
+    runs_kept: bool,
+) -> bool {
+    if runs < MIN_RUNS || pitch < 2 {
+        return false;
+    }
+    let dense_copy = if dense_kept {
+        0.0
+    } else {
+        (dense * size) as f64 * COST_COPY_BYTE_NS
+    };
+    let dense_uses = (dense / pitch).max(1) as f64;
+    let dense_cost = (COST_ENTRY_NS + dense_copy) / dense_uses;
+    let runs_copy = if runs_kept {
+        0.0
+    } else {
+        runs as f64 * (COST_RUN_NS + size as f64 * COST_COPY_BYTE_NS)
+    };
+    let runs_cost = (COST_ENTRY_NS + runs_copy) / runs as f64 + COST_DIVISION_NS;
+    runs_cost * RUNS_MARGIN < dense_cost
+}
 
 /// The code generated code switches on for an element type, or `None` for one it leaves to the
 /// host.
@@ -158,6 +221,12 @@ pub struct NativeTypedStats {
     /// part of an image beyond what was kept is counted in `bytes_copied`.
     pub images_reused: usize,
     pub bytes_reused: usize,
+    /// Windows of every so many elements instead of consecutive ones, the images they were
+    /// read into by one gather each, and the times such a window gave way to a dense one because
+    /// another window of its buffer reached its bytes.
+    pub runs_windows: usize,
+    pub runs_images: usize,
+    pub runs_demoted: usize,
 }
 
 impl NativeTypedStats {
@@ -171,6 +240,9 @@ impl NativeTypedStats {
         self.write_failures += other.write_failures;
         self.images += other.images;
         self.bytes_copied += other.bytes_copied;
+        self.runs_windows += other.runs_windows;
+        self.runs_images += other.runs_images;
+        self.runs_demoted += other.runs_demoted;
         self.write_backs += other.write_backs;
         self.bytes_written += other.bytes_written;
         self.descriptors += other.descriptors;
@@ -213,6 +285,14 @@ struct Stream {
     /// -1, 0 or 1: whether the last index moved down, stayed or moved up between the last two
     /// entries. A window is placed mostly ahead of a sweep, so one fill serves the longest run.
     direction: Cell<i8>,
+    /// How far apart the last two accesses of an entry were, and the distance two entries in a
+    /// row saw, which is taken to be the stride of the loop: zero until two agree, and again
+    /// once an entry sees the accesses adjacent, the same or too far apart.
+    gap_seen: Cell<u32>,
+    pitch: Cell<u32>,
+    /// When the stream last placed a window, by the plan's clock, which says which of a view's
+    /// words is the one the loop is using now.
+    stamp: Cell<u64>,
 }
 
 /// Whether the windows of the view at one position of the frame pay: what they have cost and
@@ -242,6 +322,7 @@ pub(super) struct TypedPlan {
     retained: RefCell<Vec<Retained>>,
     health: Health,
     pending: Cell<NativeTypedStats>,
+    clock: Cell<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -264,6 +345,31 @@ struct Retained {
     epoch: u64,
     start: usize,
     bytes: Vec<u8>,
+    /// The runs the bytes are of, for the image of a strided window, which is kept only to be
+    /// used again for the same runs.
+    runs: Option<BlockShape>,
+}
+
+/// The elements a strided window holds: one of every `pitch`, `shape.blocks` of them, the first
+/// at the index the window starts at. The shape is the same in bytes, which is what a buffer
+/// gathers by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Runs {
+    pitch: usize,
+    shape: BlockShape,
+}
+
+impl Runs {
+    /// The bytes from the first run to the end of the last, which no other window of the same
+    /// buffer may overlap.
+    fn bounds(&self) -> Option<std::ops::Range<usize>> {
+        let shape = self.shape;
+        let end = (shape.blocks - 1)
+            .checked_mul(shape.pitch)?
+            .checked_add(shape.start)?
+            .checked_add(shape.width)?;
+        Some(shape.start..end)
+    }
 }
 
 /// A view found in the frame and the part of it a window covers.
@@ -275,10 +381,26 @@ struct Candidate {
     ordinal: usize,
     view: WindowView,
     members: u64,
-    /// The elements `first..first + count`, and the bytes of the buffer they occupy.
+    /// The elements `first..first + count`, and the bytes of the buffer they occupy. For a
+    /// window of runs, the first index, the number of runs, and the bytes from the first to the
+    /// end of the last, which lie between the runs as well.
     first: usize,
     count: usize,
     bytes: std::ops::Range<usize>,
+    /// The window of consecutive elements this one would be if it had no runs.
+    dense: (usize, usize, std::ops::Range<usize>),
+    runs: Option<Runs>,
+}
+
+impl Candidate {
+    /// Gives up the runs for the window of consecutive elements.
+    fn densify(&mut self) {
+        let (first, count, bytes) = self.dense.clone();
+        self.first = first;
+        self.count = count;
+        self.bytes = bytes;
+        self.runs = None;
+    }
 }
 
 /// The ranges of bytes of buffers that are to be imaged. Ranges of one buffer that overlap or
@@ -326,6 +448,11 @@ impl Hulls {
         true
     }
 
+    /// The bytes all the ranges hold.
+    fn total(&self) -> usize {
+        self.ranges.iter().map(|(_, range)| range.len()).sum()
+    }
+
     /// The position of the range that holds `bytes` of `buffer`.
     fn image_of(
         &self,
@@ -354,6 +481,113 @@ impl TypedPlan {
         let mut stats = self.pending.get();
         change(&mut stats);
         self.pending.set(stats);
+    }
+
+    /// The window of runs for the stream at `pos`, when it has a stride and a window of every
+    /// that many elements would answer its accesses for less than the dense window does:
+    /// the elements of the view that the stream's last accesses, its direction and its span
+    /// place, one of every `pitch`, as many as fit the view and the cap on a gather.
+    ///
+    /// Nothing here is checked by generated code except by its guards: whatever the stream does
+    /// next, an index that is not on the runs leaves for the host.
+    fn runs_of(&self, pos: usize, candidate: &Candidate, pool: &[Retained]) -> Option<Runs> {
+        let state = &self.streams[pos];
+        let pitch = state.pitch.get() as usize;
+        let view = &candidate.view;
+        if pitch < 2 || !state.placed.get() || view.length == 0 {
+            return None;
+        }
+        let size = view.element.size();
+        let center = usize::try_from(state.center.get())
+            .ok()?
+            .min(view.length - 1);
+        let behind_of = |wanted: usize, direction: i8| match direction {
+            1 => wanted / 16,
+            -1 => wanted - 1 - wanted / 16,
+            _ => wanted / 2,
+        };
+        let span = match state.span_bytes.get() {
+            0 => START_SPAN_BYTES,
+            span => span,
+        } as usize;
+        let wanted = (span / size)
+            .max(ALIGN_ELEMENTS)
+            .min(MAX_SPARSE_BYTES / size);
+        // Runs behind the last index and ahead of it, as a dense window places its elements.
+        let behind = behind_of(wanted, state.direction.get());
+        let epoch = view.buffer.mutation_epoch()?;
+        let direction = state.direction.get();
+        // The runs the last entry kept, while the stream is still on them with room ahead: the
+        // same runs are the same bytes, which the buffer has not changed since if its epoch is
+        // the one they were kept at, so nothing is read for them. A window placed afresh from
+        // each entry's last index would never be the same one twice.
+        let sticky = pool
+            .iter()
+            .filter(|kept| kept.epoch == epoch)
+            .filter_map(|kept| kept.runs)
+            .find(|shape| {
+                let Some(in_view) = shape.start.checked_sub(view.byte_offset) else {
+                    return false;
+                };
+                if shape.pitch != pitch * size || shape.width != size || in_view % size != 0 {
+                    return false;
+                }
+                let first = in_view / size;
+                let Some(from) = center.checked_sub(first) else {
+                    return false;
+                };
+                let run = from / pitch;
+                let room = if direction < 0 {
+                    run + 1
+                } else {
+                    shape.blocks.saturating_sub(run)
+                };
+                from % pitch == 0
+                    && run < shape.blocks
+                    && room >= MIN_RUNS
+                    && first + (shape.blocks - 1) * pitch < view.length
+            });
+        let runs = match sticky {
+            Some(shape) => Runs { pitch, shape },
+            None => {
+                let first = (center / pitch)
+                    .saturating_sub(behind)
+                    .checked_mul(pitch)?
+                    .checked_add(center % pitch)?;
+                let blocks = wanted.min((view.length - 1 - first) / pitch + 1);
+                Runs {
+                    pitch,
+                    shape: BlockShape {
+                        start: view.byte_offset.checked_add(first.checked_mul(size)?)?,
+                        pitch: pitch.checked_mul(size)?,
+                        width: size,
+                        blocks,
+                    },
+                }
+            }
+        };
+        let shape = runs.shape;
+        runs.bounds()?;
+        // What a window is worth is judged at the size each would grow to, not the size it starts
+        // at, since both grow when accesses miss them.
+        let dense_kept = pool.iter().any(|kept| {
+            kept.epoch == epoch
+                && kept.runs.is_none()
+                && kept.start <= candidate.dense.2.start
+                && candidate.dense.2.end <= kept.start + kept.bytes.len()
+        });
+        let runs_kept = pool
+            .iter()
+            .any(|kept| kept.epoch == epoch && kept.runs == Some(shape));
+        runs_pay(
+            pitch,
+            size,
+            (MAX_IMAGE_BYTES / size).min(view.length),
+            (MAX_SPARSE_BYTES / size).min(view.length / pitch),
+            dense_kept,
+            runs_kept,
+        )
+        .then_some(runs)
     }
 
     /// The elements of a view of `length` elements of `size` bytes that the window of the stream
@@ -432,14 +666,14 @@ impl TypedPlan {
             return None;
         }
 
-        // The window of each view, and the one image per buffer that holds them all.
+        // The window of each view's words, and the images that hold them.
         let mut hulls = Hulls { ranges: Vec::new() };
-        let mut admitted: Vec<Candidate> = Vec::new();
+        let mut candidates: Vec<Candidate> = Vec::new();
         let mut left_out = 0usize;
         let mut muted = 0usize;
         // The same view is often in the frame under several cell words, a local, an argument and
-        // the temporaries a computed access copies it to. What is learned about a view, where its
-        // window goes, whether its windows pay, is learned once for all of them.
+        // the temporaries a computed access copies it to. What is learned about a view, whether
+        // its windows pay, is learned once for all of them.
         let mut ordinals: Vec<usize> = Vec::with_capacity(views.len());
         let mut distinct = 0usize;
         for (at, (_, view, _)) in views.iter().enumerate() {
@@ -477,34 +711,168 @@ impl TypedPlan {
             let (first, count) = self.window_of(at, view.length, size);
             let start = view.byte_offset + first * size;
             let bytes = start..start + count * size;
-            if hulls.admit(&view.buffer, &bytes) {
-                admitted.push(Candidate {
-                    word,
-                    pos: at,
-                    ordinal,
-                    view,
-                    members,
-                    first,
-                    count,
-                    bytes,
+            let candidate = Candidate {
+                word,
+                pos: at,
+                ordinal,
+                view,
+                members,
+                first,
+                count,
+                dense: (first, count, bytes.clone()),
+                bytes,
+                runs: None,
+            };
+            candidates.push(candidate);
+        }
+
+        // The runs of a view are decided once, from the word of it the loop used last, and given
+        // to every word of the view: they are then one window, one image and one set of bytes,
+        // however many words name it.
+        let mut led: Vec<Option<Option<Runs>>> = vec![None; distinct];
+        for at in 0..candidates.len() {
+            let ordinal = candidates[at].ordinal;
+            if led[ordinal].is_none() {
+                let lead = candidates
+                    .iter()
+                    .filter(|other| other.ordinal == ordinal)
+                    .filter(|other| {
+                        let stream = &self.streams[other.pos];
+                        stream.placed.get() && stream.pitch.get() >= 2
+                    })
+                    .max_by_key(|other| self.streams[other.pos].stamp.get());
+                led[ordinal] = Some(lead.and_then(|lead| self.runs_of(lead.pos, lead, &pool)));
+            }
+            let Some(Some(runs)) = led[ordinal] else {
+                continue;
+            };
+            let candidate = &mut candidates[at];
+            if let Some(bounds) = runs.bounds() {
+                let size = candidate.view.element.size();
+                candidate.first = (runs.shape.start - candidate.view.byte_offset) / size;
+                candidate.count = runs.shape.blocks;
+                candidate.bytes = bounds;
+                candidate.runs = Some(runs);
+            }
+        }
+
+        // A window of runs stands only where no other window of its buffer reaches: two copies of
+        // one byte are each right until one of them is stored to. Where one does reach, the
+        // window of runs gives way to a dense window, which merges with what it meets, unless
+        // what it meets is a word nothing has used yet, which then gives way instead.
+        let mut dropped = vec![false; candidates.len()];
+        let mut demoted = 0usize;
+        loop {
+            let mut changed = false;
+            for i in 0..candidates.len() {
+                if dropped[i] || candidates[i].runs.is_none() {
+                    continue;
+                }
+                let conflicts: Vec<usize> = (0..candidates.len())
+                    .filter(|&j| {
+                        j != i
+                            && !dropped[j]
+                            && candidates[j]
+                                .view
+                                .buffer
+                                .is_same_buffer(&candidates[i].view.buffer)
+                            && candidates[i].bytes.start < candidates[j].bytes.end
+                            && candidates[j].bytes.start < candidates[i].bytes.end
+                            && candidates[i].runs != candidates[j].runs
+                    })
+                    .collect();
+                if conflicts.is_empty() {
+                    continue;
+                }
+                changed = true;
+                let idle = conflicts.iter().all(|&j| {
+                    candidates[j].runs.is_none() && !self.streams[candidates[j].pos].placed.get()
                 });
+                if idle {
+                    for j in conflicts {
+                        dropped[j] = true;
+                        left_out += 1;
+                    }
+                } else {
+                    candidates[i].densify();
+                    demoted += 1;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        let mut admitted: Vec<Candidate> = Vec::new();
+        let mut strided: Vec<Candidate> = Vec::new();
+        for (candidate, dropped) in candidates.into_iter().zip(dropped) {
+            if dropped {
+                continue;
+            }
+            if candidate.runs.is_some() {
+                strided.push(candidate);
+            } else if hulls.admit(&candidate.view.buffer, &candidate.bytes) {
+                admitted.push(candidate);
             } else {
                 left_out += 1;
             }
         }
+        // The images of runs, one for each shape of a buffer, in the room the ranges left.
+        let mut sparse: Vec<(crate::buffers::ArrayBuffer, BlockShape)> = Vec::new();
+        for candidate in strided {
+            let Some(runs) = candidate.runs else {
+                continue;
+            };
+            let known = sparse.iter().any(|(buffer, shape)| {
+                buffer.is_same_buffer(&candidate.view.buffer) && *shape == runs.shape
+            });
+            if !known {
+                let staged: usize = sparse
+                    .iter()
+                    .map(|(_, shape)| shape.blocks * shape.width)
+                    .sum();
+                if hulls.ranges.len() + sparse.len() >= MAX_IMAGES
+                    || hulls.total() + staged + runs.shape.blocks * runs.shape.width
+                        > MAX_TOTAL_BYTES
+                {
+                    left_out += 1;
+                    continue;
+                }
+                sparse.push((candidate.view.buffer.clone(), runs.shape));
+            }
+            admitted.push(candidate);
+        }
+
         // An image starts from the bytes the last entry kept for the buffer when the buffer's
         // epoch is the one they were kept at and they meet the range wanted, so that only the
-        // part beyond them is read. Otherwise the range is read whole.
-        let mut images: Vec<Option<BufferImage>> = Vec::with_capacity(hulls.ranges.len());
-        let mut entered: Vec<Option<u64>> = Vec::with_capacity(hulls.ranges.len());
-        let mut read_bytes: Vec<usize> = Vec::with_capacity(hulls.ranges.len());
+        // part beyond them is read. Otherwise the range is read whole. An image of runs is kept
+        // only whole, for the same runs.
+        let wanted = hulls.ranges.len() + sparse.len();
+        let mut images: Vec<Option<BufferImage>> = Vec::with_capacity(wanted);
+        let mut entered: Vec<Option<u64>> = Vec::with_capacity(wanted);
+        let mut read_bytes: Vec<usize> = Vec::with_capacity(wanted);
         let (mut reused, mut bytes_reused) = (0usize, 0usize);
         for (buffer, range) in &hulls.ranges {
             let epoch = buffer.mutation_epoch();
             entered.push(epoch);
-            let kept = epoch
-                .and_then(|epoch| pool.iter().position(|kept| kept.epoch == epoch))
-                .map(|at| pool.swap_remove(at));
+            // Of the bytes kept at this epoch, those that overlap the range most.
+            let best = epoch.and_then(|epoch| {
+                pool.iter()
+                    .enumerate()
+                    .filter(|(_, kept)| kept.epoch == epoch && kept.runs.is_none())
+                    .map(|(at, kept)| {
+                        let end = kept.start + kept.bytes.len();
+                        let overlap = range
+                            .end
+                            .min(end)
+                            .saturating_sub(range.start.max(kept.start));
+                        (overlap, at)
+                    })
+                    .filter(|(overlap, _)| *overlap > 0)
+                    .max()
+                    .map(|(_, at)| at)
+            });
+            let kept = best.map(|at| pool.swap_remove(at));
             let started = kept.and_then(|kept| {
                 let kept_end = kept.start + kept.bytes.len();
                 // The bytes kept that lie in the range wanted: all of the range when the kept
@@ -537,13 +905,55 @@ impl TypedPlan {
                 }
             }
         }
+        for (buffer, shape) in &sparse {
+            let epoch = buffer.mutation_epoch();
+            entered.push(epoch);
+            let kept = epoch
+                .and_then(|epoch| {
+                    pool.iter()
+                        .position(|kept| kept.epoch == epoch && kept.runs == Some(*shape))
+                })
+                .map(|at| pool.swap_remove(at));
+            match kept.and_then(|kept| BufferImage::adopt_runs(buffer, *shape, kept.bytes)) {
+                Some(image) => {
+                    reused += 1;
+                    bytes_reused += image.len();
+                    read_bytes.push(0);
+                    images.push(Some(image));
+                }
+                None => {
+                    read_bytes.push(shape.blocks * shape.width);
+                    images.push(BufferImage::read_runs(buffer, *shape));
+                }
+            }
+        }
 
         let mut table = vec![0u64; HEADER_WORDS + admitted.len() * DESCRIPTOR_WORDS];
         let mut described = Vec::with_capacity(admitted.len());
         for candidate in admitted {
-            let Some(image_index) = hulls.image_of(&candidate.view.buffer, &candidate.bytes) else {
-                left_out += 1;
-                continue;
+            let (image_index, offset, pitch) = match candidate.runs {
+                None => {
+                    let Some(image_index) =
+                        hulls.image_of(&candidate.view.buffer, &candidate.bytes)
+                    else {
+                        left_out += 1;
+                        continue;
+                    };
+                    let Some(image) = images[image_index].as_ref() else {
+                        left_out += 1;
+                        continue;
+                    };
+                    (image_index, candidate.bytes.start - image.start(), 0)
+                }
+                Some(runs) => {
+                    let Some(at) = sparse.iter().position(|(buffer, shape)| {
+                        buffer.is_same_buffer(&candidate.view.buffer) && *shape == runs.shape
+                    }) else {
+                        left_out += 1;
+                        continue;
+                    };
+                    (hulls.ranges.len() + at, 0, runs.pitch)
+                }
             };
             let (Some(kind), Some(image)) = (
                 kind_code(candidate.view.element),
@@ -552,7 +962,6 @@ impl TypedPlan {
                 left_out += 1;
                 continue;
             };
-            let offset = candidate.bytes.start - image.start();
             let Some(address) = (image.bytes_mut().as_mut_ptr() as usize).checked_add(offset)
             else {
                 left_out += 1;
@@ -573,6 +982,8 @@ impl TypedPlan {
             table[base + 10] = 0;
             table[base + 11] = NO_HINT;
             table[base + 12] = 0;
+            table[base + 13] = pitch as u64;
+            table[base + 14] = NO_HINT;
             described.push(Described {
                 pos: candidate.pos,
                 ordinal: candidate.ordinal,
@@ -582,6 +993,7 @@ impl TypedPlan {
                 first: candidate.first,
                 count: candidate.count,
                 length: view.length,
+                pitch,
             });
         }
         if described.is_empty() {
@@ -608,6 +1020,9 @@ impl TypedPlan {
             stats.descriptors += described.len();
             stats.left_out += left_out;
             stats.muted += muted;
+            stats.runs_windows += described.iter().filter(|window| window.pitch != 0).count();
+            stats.runs_images += sparse.len();
+            stats.runs_demoted += demoted;
         });
         Some(Windows {
             table,
@@ -667,13 +1082,32 @@ impl TypedPlan {
         }
     }
 
-    /// Places the next window of the stream at `pos` from the last index its accesses tried and
-    /// the window they tried it in: where it was working, which way it is moving, and a larger
-    /// span when it was working outside the window.
-    fn place(&self, pos: usize, tried: u64, window: &Described) {
+    /// Places the next window of the stream at `pos` from the last two indices its accesses
+    /// tried and the window they tried them in: where it was working, which way it is moving,
+    /// how far apart its accesses are, and a larger span when it was working outside the window.
+    fn place(&self, pos: usize, tried: u64, before: u64, window: &Described) {
         let state = &self.streams[pos];
         if tried == NO_HINT || tried >= window.length as u64 {
             return;
+        }
+        // A stride is what two entries in a row saw between the last two accesses of each.
+        if before != NO_HINT && before < window.length as u64 {
+            // The same index twice, as a read and then a write of one element, says nothing of
+            // the stride. Neighbours, or accesses too far apart to have runs, say there is none.
+            match tried.abs_diff(before) {
+                0 => {}
+                gap @ 2..=MAX_PITCH => {
+                    let gap = gap as u32;
+                    if state.gap_seen.get() == gap {
+                        state.pitch.set(gap);
+                    }
+                    state.gap_seen.set(gap);
+                }
+                _ => {
+                    state.gap_seen.set(0);
+                    state.pitch.set(0);
+                }
+            }
         }
         if state.placed.get() {
             let direction = match tried.cmp(&state.center.get()) {
@@ -685,8 +1119,9 @@ impl TypedPlan {
         }
         state.placed.set(true);
         state.center.set(tried);
-        let inside = (window.first as u64..(window.first + window.count) as u64).contains(&tried);
-        if !inside {
+        self.clock.set(self.clock.get() + 1);
+        state.stamp.set(self.clock.get());
+        if !window.holds(tried) {
             let span = state.span_bytes.get().max(START_SPAN_BYTES);
             state.span_bytes.set((span * 2).min(MAX_SPAN_BYTES));
             self.note(|stats| stats.window_moves += 1);
@@ -736,6 +1171,31 @@ struct Described {
     first: usize,
     count: usize,
     length: usize,
+    /// How far apart the elements of a strided window are, or zero for a dense one.
+    pitch: usize,
+}
+
+impl Described {
+    /// Whether `index` is one an access of the window would have answered.
+    fn holds(&self, index: u64) -> bool {
+        let Some(from_first) = index.checked_sub(self.first as u64) else {
+            return false;
+        };
+        if self.pitch == 0 {
+            return from_first < self.count as u64;
+        }
+        from_first % self.pitch as u64 == 0 && from_first / (self.pitch as u64) < self.count as u64
+    }
+
+    /// What the window cost to read, in the bytes of a dense copy that cost as much.
+    fn cost(&self) -> u64 {
+        let slots = self.count as u64;
+        if self.pitch == 0 {
+            slots * self.size as u64
+        } else {
+            slots * (self.size as u64 + RUN_COST_BYTES)
+        }
+    }
 }
 
 /// The table and images of one native entry.
@@ -793,9 +1253,14 @@ impl Windows {
         let mut judged: [Option<(u64, u64)>; MAX_DESCRIPTORS] = [None; MAX_DESCRIPTORS];
         for (slot, window) in self.described.iter().enumerate() {
             let base = HEADER_WORDS + slot * DESCRIPTOR_WORDS;
-            plan.place(window.pos, self.table[base + 11], window);
+            plan.place(
+                window.pos,
+                self.table[base + 11],
+                self.table[base + 14],
+                window,
+            );
             let cost = if self.read_bytes[window.image] > 0 {
-                (window.count * window.size) as u64
+                window.cost()
             } else {
                 0
             };
@@ -833,11 +1298,13 @@ impl Windows {
                 }
             }
             if let (true, Some(epoch)) = (untouched, image.epoch()) {
+                let runs = image.runs();
                 let (start, bytes) = image.into_bytes();
                 kept.push(Retained {
                     epoch,
                     start,
                     bytes,
+                    runs,
                 });
             }
         }
@@ -851,12 +1318,8 @@ impl Windows {
 impl TypedPlan {
     /// Places a stream and judges its view as one, for the tests of both.
     fn learn(&self, ordinal: usize, tried: u64, uses: u64, copied: bool, window: &Described) {
-        self.place(ordinal, tried, window);
-        let cost = if copied {
-            (window.count * window.size) as u64
-        } else {
-            0
-        };
+        self.place(ordinal, tried, NO_HINT, window);
+        let cost = if copied { window.cost() } else { 0 };
         self.judge(ordinal, uses, cost);
     }
 }
@@ -875,6 +1338,7 @@ mod tests {
             first,
             count,
             length,
+            pitch: 0,
         }
     }
 
@@ -1013,5 +1477,308 @@ mod tests {
             0,
             "eight accesses on eight free entries do"
         );
+    }
+
+    #[test]
+    fn a_window_of_runs_is_chosen_only_where_the_dense_window_would_answer_far_fewer_accesses() {
+        // Doubles, with what each window grows to: 32 KiB dense, 16 KiB of runs.
+        let (dense, runs) = (4096, 2048);
+        // A stride of a few elements wastes little of a dense window, which has no division to
+        // make at each access.
+        for pitch in [2, 3, 4, 7] {
+            assert!(!runs_pay(pitch, 8, dense, runs, false, false), "{pitch}");
+        }
+        // A stride a dense window is mostly waste for is runs.
+        for pitch in [16, 33, 64, 256, 4096] {
+            assert!(runs_pay(pitch, 8, dense, runs, false, false), "{pitch}");
+        }
+        // The cutover is a stride, not a size: once it is crossed it stays crossed.
+        let first = (2..4096)
+            .find(|&pitch| runs_pay(pitch, 8, dense, runs, false, false))
+            .unwrap();
+        assert!((8..=16).contains(&first), "{first}");
+        assert!((first..4096).all(|pitch| runs_pay(pitch, 8, dense, runs, false, false)));
+        // Bytes are smaller, so a dense copy of them costs less per element and the cutover is
+        // a longer stride.
+        let bytes = (2..4096)
+            .find(|&pitch| runs_pay(pitch, 1, 1 << 15, 1 << 14, false, false))
+            .unwrap();
+        assert!(bytes > first, "{bytes} {first}");
+    }
+
+    #[test]
+    fn what_the_last_entry_kept_moves_the_cutover_toward_the_window_it_kept() {
+        let (dense, runs) = (4096, 2048);
+        // Where the kept bytes are dense, the dense window costs no copy, so the stride that
+        // makes runs worth it is longer, and the other way round.
+        let plain = (2..4096)
+            .find(|&pitch| runs_pay(pitch, 8, dense, runs, false, false))
+            .unwrap();
+        let dense_kept = (2..4096)
+            .find(|&pitch| runs_pay(pitch, 8, dense, runs, true, false))
+            .unwrap();
+        let runs_kept = (2..4096)
+            .find(|&pitch| runs_pay(pitch, 8, dense, runs, false, true))
+            .unwrap();
+        assert!(dense_kept >= plain, "{dense_kept} {plain}");
+        assert!(runs_kept <= plain, "{runs_kept} {plain}");
+        // What the model cannot be moved by: too few runs is the host's, and a stride of one
+        // or none is not a stride.
+        assert!(!runs_pay(2048, 8, dense, MIN_RUNS - 1, false, true));
+        assert!(runs_pay(2048, 8, dense, MIN_RUNS, false, true));
+        assert!(!runs_pay(1, 8, dense, runs, false, false));
+        assert!(!runs_pay(0, 8, dense, runs, false, false));
+    }
+
+    #[test]
+    fn a_window_of_runs_holds_the_lattice_and_nothing_between_or_outside_it() {
+        let window = Described {
+            first: 100,
+            count: 20,
+            pitch: 33,
+            ..described(0, 0, 10_000, 8)
+        };
+        let held: Vec<u64> = (0..2000u64).filter(|&index| window.holds(index)).collect();
+        let expected: Vec<u64> = (0..20u64).map(|run| 100 + run * 33).collect();
+        assert_eq!(held, expected);
+        assert!(!window.holds(u64::MAX));
+        assert!(!window.holds(99));
+        assert!(!window.holds(100 + 20 * 33));
+        let dense = described(100, 20, 10_000, 8);
+        assert!(
+            (0..2000u64)
+                .filter(|&index| dense.holds(index))
+                .eq(100..120)
+        );
+        assert!(!dense.holds(u64::MAX));
+        // A run costs more to read than a dense element, by the gather's overhead.
+        assert!(window.cost() > dense.cost());
+        assert_eq!(dense.cost(), 20 * 8);
+    }
+
+    #[test]
+    fn a_stride_is_what_two_entries_in_a_row_saw_and_neighbours_or_a_far_jump_end_it() {
+        let plan = plan();
+        let window = described(0, 128, 4_000_000, 8);
+        let stream = &plan.streams[0];
+        // Entries end at (tried, before): the same index twice says nothing, one gap alone is
+        // not a stride, two of the same are.
+        plan.place(0, 500, 500, &window);
+        assert_eq!((stream.gap_seen.get(), stream.pitch.get()), (0, 0));
+        plan.place(0, 533, 500, &window);
+        assert_eq!((stream.gap_seen.get(), stream.pitch.get()), (33, 0));
+        plan.place(0, 533, 533, &window);
+        assert_eq!((stream.gap_seen.get(), stream.pitch.get()), (33, 0));
+        plan.place(0, 1000, 967, &window);
+        assert_eq!(stream.pitch.get(), 33);
+        // Going down is the same stride.
+        plan.place(0, 900, 933, &window);
+        assert_eq!(stream.pitch.get(), 33);
+        // A different gap is not confirmed until it is seen twice, and the old one stands.
+        plan.place(0, 900, 840, &window);
+        assert_eq!((stream.gap_seen.get(), stream.pitch.get()), (60, 33));
+        plan.place(0, 900, 840, &window);
+        assert_eq!(stream.pitch.get(), 60);
+        // Neighbours end it, and so does a jump too far to have runs.
+        plan.place(0, 901, 900, &window);
+        assert_eq!((stream.gap_seen.get(), stream.pitch.get()), (0, 0));
+        plan.place(0, 5000, 4000, &window);
+        plan.place(0, 6000, 5000, &window);
+        assert_eq!(stream.pitch.get(), 1000);
+        plan.place(0, 6000 + MAX_PITCH + 1, 6000, &window);
+        assert_eq!((stream.gap_seen.get(), stream.pitch.get()), (0, 0));
+    }
+
+    fn strided_candidate(plan: &TypedPlan, length: usize, size: usize) -> Candidate {
+        let buffer = crate::buffers::ArrayBuffer::new(length * size);
+        let view = WindowView {
+            buffer,
+            element: ElementType::Float64,
+            byte_offset: 0,
+            length,
+        };
+        let (first, count) = plan.window_of(0, length, size);
+        let bytes = first * size..(first + count) * size;
+        Candidate {
+            word: 8,
+            pos: 0,
+            ordinal: 0,
+            view,
+            members: 0,
+            first,
+            count,
+            dense: (first, count, bytes.clone()),
+            bytes,
+            runs: None,
+        }
+    }
+
+    fn strided_stream(plan: &TypedPlan, center: u64, pitch: u32, direction: i8) {
+        let stream = &plan.streams[0];
+        stream.placed.set(true);
+        stream.center.set(center);
+        stream.pitch.set(pitch);
+        stream.direction.set(direction);
+    }
+
+    #[test]
+    fn runs_are_placed_on_the_lattice_of_the_last_index_ahead_of_a_sweep_and_inside_the_view() {
+        let plan = plan();
+        let candidate = strided_candidate(&plan, 40_000, 8);
+        strided_stream(&plan, 33 * 500 + 7, 33, 1);
+        let runs = plan.runs_of(0, &candidate, &[]).expect("runs pay at 33");
+        let first = runs.shape.start / 8;
+        assert_eq!(first % 33, 7);
+        assert_eq!(
+            (runs.pitch, runs.shape.pitch, runs.shape.width),
+            (33, 264, 8)
+        );
+        // Mostly ahead of a forward sweep, and the last index is one of the runs.
+        assert!(first <= 33 * 500 + 7 && (33 * 500 + 7 - first).is_multiple_of(33));
+        assert!((33 * 500 + 7 - first) / 33 <= runs.shape.blocks / 8);
+        let last = first + (runs.shape.blocks - 1) * 33;
+        assert!(last < 40_000);
+        assert!(runs.bounds().unwrap().end <= 40_000 * 8);
+        // Backward: mostly behind.
+        strided_stream(&plan, 33 * 900 + 7, 33, -1);
+        let back = plan.runs_of(0, &candidate, &[]).unwrap();
+        let first = back.shape.start / 8;
+        let at = (33 * 900 + 7 - first) / 33;
+        assert!(at >= back.shape.blocks - 1 - back.shape.blocks / 8, "{at}");
+        // Near the start of the view the runs begin at the lattice's first element.
+        strided_stream(&plan, 40, 33, 0);
+        let near = plan.runs_of(0, &candidate, &[]).unwrap();
+        assert_eq!(near.shape.start / 8, 7);
+    }
+
+    #[test]
+    fn a_stream_with_no_stride_a_short_view_or_a_stride_too_long_for_the_view_gets_no_runs() {
+        let plan = plan();
+        let candidate = strided_candidate(&plan, 40_000, 8);
+        assert!(plan.runs_of(0, &candidate, &[]).is_none());
+        strided_stream(&plan, 500, 0, 1);
+        assert!(plan.runs_of(0, &candidate, &[]).is_none());
+        strided_stream(&plan, 500, 1, 1);
+        assert!(plan.runs_of(0, &candidate, &[]).is_none());
+        // A stride below the cutover.
+        strided_stream(&plan, 500, 3, 1);
+        assert!(plan.runs_of(0, &candidate, &[]).is_none());
+        // Fewer runs than the least in the view.
+        strided_stream(&plan, 500, 3000, 1);
+        assert!(plan.runs_of(0, &candidate, &[]).is_none());
+        let short = strided_candidate(&plan, 200, 8);
+        strided_stream(&plan, 50, 33, 1);
+        assert!(plan.runs_of(0, &short, &[]).is_none());
+        // A stream that was never placed has no last index.
+        let fresh = TypedPlan::default();
+        fresh.streams[0].pitch.set(64);
+        assert!(fresh.runs_of(0, &candidate, &[]).is_none());
+    }
+
+    #[test]
+    fn the_runs_the_last_entry_kept_are_kept_while_the_stream_is_on_them_and_have_room_ahead() {
+        let plan = plan();
+        let candidate = strided_candidate(&plan, 40_000, 8);
+        let epoch = candidate.view.buffer.mutation_epoch().unwrap();
+        strided_stream(&plan, 33 * 100, 33, 1);
+        let shape = BlockShape {
+            start: 33 * 90 * 8,
+            pitch: 33 * 8,
+            width: 8,
+            blocks: 256,
+        };
+        let kept = |shape: BlockShape| {
+            vec![Retained {
+                epoch,
+                start: shape.start,
+                bytes: vec![0; shape.blocks * shape.width],
+                runs: Some(shape),
+            }]
+        };
+        // Still on the lattice, with room: the same runs, not ones placed afresh.
+        let runs = plan.runs_of(0, &candidate, &kept(shape)).unwrap();
+        assert_eq!(runs.shape, shape);
+        // On a different lattice, past the end of the kept runs, or too near the end: placed
+        // afresh.
+        strided_stream(&plan, 33 * 100 + 1, 33, 1);
+        assert_ne!(
+            plan.runs_of(0, &candidate, &kept(shape)).unwrap().shape,
+            shape
+        );
+        strided_stream(&plan, 33 * 400, 33, 1);
+        assert_ne!(
+            plan.runs_of(0, &candidate, &kept(shape)).unwrap().shape,
+            shape
+        );
+        strided_stream(&plan, 33 * (90 + 250), 33, 1);
+        assert_ne!(
+            plan.runs_of(0, &candidate, &kept(shape)).unwrap().shape,
+            shape
+        );
+        // Another stride's runs are not this one's, and nor are those of another buffer state.
+        strided_stream(&plan, 33 * 100, 33, 1);
+        let other = BlockShape {
+            pitch: 40 * 8,
+            ..shape
+        };
+        assert_ne!(
+            plan.runs_of(0, &candidate, &kept(other)).unwrap().shape,
+            other
+        );
+        let mut stale = kept(shape);
+        stale[0].epoch = epoch.wrapping_add(1);
+        assert_ne!(plan.runs_of(0, &candidate, &stale).unwrap().shape, shape);
+        // Going down, the room that counts is behind.
+        strided_stream(&plan, 33 * (90 + 100), 33, -1);
+        assert_eq!(
+            plan.runs_of(0, &candidate, &kept(shape)).unwrap().shape,
+            shape
+        );
+        strided_stream(&plan, 33 * (90 + 5), 33, -1);
+        assert_ne!(
+            plan.runs_of(0, &candidate, &kept(shape)).unwrap().shape,
+            shape
+        );
+    }
+
+    #[test]
+    fn ranges_of_a_buffer_merge_where_they_meet_and_stay_apart_where_they_do_not() {
+        let buffer = crate::buffers::ArrayBuffer::new(1 << 16);
+        let other = crate::buffers::ArrayBuffer::new(1 << 16);
+        let mut hulls = Hulls { ranges: Vec::new() };
+        assert!(hulls.admit(&buffer, &(0..100)));
+        assert!(hulls.admit(&buffer, &(200..300)));
+        assert!(hulls.admit(&other, &(50..150)));
+        assert_eq!(hulls.ranges.len(), 3);
+        // Touching or overlapping merges; one that bridges two merges all three.
+        assert!(hulls.admit(&buffer, &(100..120)));
+        assert_eq!(hulls.ranges.len(), 3);
+        assert!(hulls.admit(&buffer, &(110..210)));
+        assert_eq!(hulls.ranges.len(), 2);
+        let merged = hulls
+            .ranges
+            .iter()
+            .find(|(known, _)| known.is_same_buffer(&buffer))
+            .unwrap();
+        assert_eq!(merged.1, 0..300);
+        let at = hulls.image_of(&buffer, &(10..290)).unwrap();
+        assert!(hulls.ranges[at].0.is_same_buffer(&buffer));
+        assert_eq!(hulls.image_of(&buffer, &(10..301)), None);
+        let at = hulls.image_of(&other, &(60..70)).unwrap();
+        assert!(hulls.ranges[at].0.is_same_buffer(&other));
+        // A refusal changes nothing.
+        let before: Vec<_> = hulls
+            .ranges
+            .iter()
+            .map(|(_, range)| range.clone())
+            .collect();
+        assert!(!hulls.admit(&buffer, &(0..MAX_IMAGE_BYTES + 1)));
+        let after: Vec<_> = hulls
+            .ranges
+            .iter()
+            .map(|(_, range)| range.clone())
+            .collect();
+        assert_eq!(after, before);
+        assert_eq!(hulls.total(), 300 + 100);
     }
 }

@@ -124,7 +124,6 @@ impl BufferImage {
 
     /// Copies the runs of `shape` of `buffer`, one after another, or `None` when the shape is
     /// not one the buffer gives runs of or the copy is too large to image.
-    #[allow(dead_code)] // Used by the typed windows of the baseline tier, which come after.
     pub(crate) fn read_runs(buffer: &ArrayBuffer, shape: BlockShape) -> Option<Self> {
         let bytes = buffer.read_blocks(shape, MAX_SPARSE_BYTES)?;
         Some(Self {
@@ -138,7 +137,6 @@ impl BufferImage {
     /// An image of the runs of `shape` of `buffer` that is `bytes`, which the caller knows to be
     /// what the buffer holds there, as [`Self::adopt`] has it for a range. The shape must be the
     /// one the bytes were read for, and be good for the buffer.
-    #[allow(dead_code)] // Used by the typed windows of the baseline tier, which come after.
     pub(crate) fn adopt_runs(
         buffer: &ArrayBuffer,
         shape: BlockShape,
@@ -156,7 +154,6 @@ impl BufferImage {
     }
 
     /// The runs the image is of, or `None` for an image of a range.
-    #[allow(dead_code)] // Used by the typed windows of the baseline tier, which come after.
     pub(crate) fn runs(&self) -> Option<BlockShape> {
         self.runs
     }

@@ -1165,6 +1165,24 @@ fn range_programs<'a>(slices: &'a str, edges: &'a str) -> Vec<(&'static str, &'a
         ("mixed_overlap", SRC_MIXED_VIEWS_OVER_ONE_RANGE),
         ("window_edges", edges),
         ("callbacks", SRC_RANGES_UNDER_CALLBACKS),
+        ("column_walk", SRC_COLUMN_WALK),
+        ("stride_forward_and_writes", SRC_STRIDE_FORWARD_AND_WRITES),
+        (
+            "stride_reverse_zero_and_unit",
+            SRC_STRIDE_REVERSE_ZERO_AND_UNIT,
+        ),
+        (
+            "stride_wrapped_and_negative",
+            SRC_STRIDE_WRAPPED_AND_NEGATIVE_KEYS,
+        ),
+        ("stride_overflowing_int32", SRC_STRIDE_THAT_OVERFLOWS_INT32),
+        ("stride_neighbours", SRC_STRIDE_NEIGHBOURS),
+        ("stride_past_the_end", SRC_STRIDE_PAST_THE_END),
+        ("strided_aliases", SRC_STRIDED_ALIASES),
+        ("strided_narrow_types", SRC_STRIDED_NARROW_TYPES),
+        ("strided_integer_types", SRC_STRIDED_INTEGER_TYPES),
+        ("strided_thrown_conversion", SRC_STRIDED_THROWN_CONVERSION),
+        ("strided_transfer", SRC_STRIDED_TRANSFER),
     ]
 }
 
@@ -1524,4 +1542,323 @@ fn a_budget_that_runs_out_during_reuse_ends_where_the_interpreter_ends() {
     let b = baseline(source, below).err().map(|e| format!("{e:?}"));
     assert_eq!(a, b);
     assert!(a.is_some());
+}
+
+// ---- strided windows ------------------------------------------------------------------------------
+
+const SRC_COLUMN_WALK: &str = "
+    function fill(m, c, n) { for (let r = 0; r < n; r++) m[r * 256 + c] = r + c * 0.25; return 0; }
+    function col(m, c, n) { let s = 0; for (let r = 0; r < n; r++) s += m[r * 256 + c]; return s; }
+    const m = new Float64Array(256 * 256);
+    for (let c = 0; c < 3; c++) fill(m, c, 256);
+    let t = 0;
+    for (let c = 0; c < 3; c++) t += col(m, c, 256);
+    print(t, m[0], m[1], m[3], m[256], m[257], m[256 * 255 + 2], m[256 * 255 + 3], m[256 * 200 + 1]);
+";
+
+#[test]
+fn a_column_of_a_large_matrix_is_gathered_as_runs_and_stored_back_as_runs() {
+    let run = both(SRC_COLUMN_WALK);
+    let stats = &run.stats.typed_native;
+    assert!(stats.runs_windows > 0 && stats.runs_images > 0, "{stats:?}");
+    assert!(native(&run.stats) > 400, "{:?}", run.stats);
+    assert!(
+        stats.write_backs > 0 && stats.bytes_written > 0,
+        "{stats:?}"
+    );
+    // Runs of one element out of 256: whatever was staged was a fraction of the 512 KiB.
+    assert!(stats.bytes_copied < 200_000, "{stats:?}");
+    assert_eq!(stats.write_failures, 0);
+}
+
+// Each program is under 2,048 loop iterations in all, counting the one that fills the view with a
+// value for each block of it, and each hot function has the 600 or more the tier needs to
+// compile it.
+const SRC_STRIDE_FORWARD_AND_WRITES: &str = "
+    function fwd(a, n) { let s = 0; for (let i = 0; i < n; i++) s += a[i * 33]; return s; }
+    function put(a, n) { for (let i = 0; i < n; i++) a[i * 33 + 1] = i + 0.5; return 0; }
+    const a = new Float64Array(40000);
+    for (let b = 0; b < 100; b++) a.fill(b + 0.5, b * 400, (b + 1) * 400);
+    print(fwd(a, 650), put(a, 650), a[1], a[34], a[1 + 33 * 649], a[0], a[2], fwd(a, 600));
+";
+
+const SRC_STRIDE_REVERSE_ZERO_AND_UNIT: &str = "
+    function rev(a, n) { let s = 0; for (let i = 0; i < n; i++) s += a[39999 - i * 33]; return s; }
+    function zero(a, n) { let s = 0; for (let i = 0; i < n; i++) s += a[(i * 0) + 5]; return s; }
+    function unit(a, n) { let s = 0; for (let i = 0; i < n; i++) s += a[i + 5]; return s; }
+    const a = new Float64Array(40000);
+    for (let b = 0; b < 100; b++) a.fill(b * 0.25, b * 400, (b + 1) * 400);
+    print(rev(a, 650), zero(a, 600), unit(a, 600), rev(a, 40) - 1);
+";
+
+const SRC_STRIDE_WRAPPED_AND_NEGATIVE_KEYS: &str = "
+    function wrapped(a, n) { let s = 0; for (let i = 0; i < n; i++) s += a[(i * 33) % 40000]; return s; }
+    function negative(a, n) { let s = 0; for (let i = 0; i < n; i++) s += a[-(i * 33)] === undefined ? 1 : 0; return s; }
+    const a = new Float64Array(40000);
+    for (let b = 0; b < 100; b++) a.fill(b * 0.5 + 1, b * 400, (b + 1) * 400);
+    print(wrapped(a, 650), negative(a, 650), wrapped(a, 40) + negative(a, 8));
+";
+
+const SRC_STRIDE_THAT_OVERFLOWS_INT32: &str = "
+    function wide(a, n) { let s = 0; for (let i = 0; i < n; i++) s += a[(i * 1048576) | 0] === undefined ? 1 : 0; return s; }
+    function huge(a, n) { let s = 0; for (let i = 0; i < n; i++) s += a[i * 134217728] === undefined ? 1 : 0; return s; }
+    const a = new Uint8Array(1 << 21);
+    for (let i = 0; i < 2; i++) a[i * 1048576] = 9;
+    print(wide(a, 900), huge(a, 900), a[0], a[1048576], wide(a, 3));
+";
+
+const SRC_STRIDE_NEIGHBOURS: &str = "
+    function walk(a, n) {
+        let s = 0;
+        for (let i = 0; i < n; i++) {
+            s += a[i * 33];
+            if (i % 5 === 4) { s += a[i * 33 + 1] + a[i * 33 - 1] + a[i * 33 + 32] + a[i * 33 + 34]; a[i * 33 + 16] = i; }
+        }
+        return s;
+    }
+    const a = new Float64Array(40000);
+    for (let b = 0; b < 100; b++) a.fill(b * 0.125 + 1, b * 400, (b + 1) * 400);
+    print(walk(a, 900), a[16], a[33 + 16], a[33 * 899 + 16], a[33 * 4 + 16], walk(a, 900));
+";
+
+const SRC_STRIDE_PAST_THE_END: &str = "
+    function beyond(a, n) { let s = 0; for (let i = 0; i < n; i++) s += a[i * 33] === undefined ? 1 : 0; return s; }
+    function put(a, n) { for (let i = 0; i < n; i++) a[i * 33] = i + 1; return 0; }
+    const small = new Float64Array(8000);
+    print(beyond(small, 950), put(small, 950), small[0], small[33], small[33 * 242], small[33 * 243],
+        small[7999], beyond(small, 20));
+";
+
+/// The strided programs, and for each the accesses generated code must have answered and whether
+/// windows of runs must have: a window that is read wrongly misses, and the host answers right,
+/// so only a count of what generated code did shows a window that is not working.
+fn stride_programs() -> Vec<(&'static str, &'static str, usize, bool)> {
+    vec![
+        (
+            "stride_forward_and_writes",
+            SRC_STRIDE_FORWARD_AND_WRITES,
+            600,
+            true,
+        ),
+        (
+            "stride_reverse_zero_and_unit",
+            SRC_STRIDE_REVERSE_ZERO_AND_UNIT,
+            250,
+            true,
+        ),
+        (
+            "stride_wrapped_and_negative",
+            SRC_STRIDE_WRAPPED_AND_NEGATIVE_KEYS,
+            100,
+            true,
+        ),
+        (
+            "stride_overflowing_int32",
+            SRC_STRIDE_THAT_OVERFLOWS_INT32,
+            0,
+            false,
+        ),
+        ("stride_neighbours", SRC_STRIDE_NEIGHBOURS, 300, true),
+        ("stride_past_the_end", SRC_STRIDE_PAST_THE_END, 0, false),
+    ]
+}
+
+#[test]
+fn strides_of_every_kind_read_and_write_as_the_interpreter_does() {
+    for (name, source, least, runs) in stride_programs() {
+        let run = both(source);
+        let stats = &run.stats.typed_native;
+        assert_eq!(stats.write_failures, 0, "{name}");
+        assert!(native(&run.stats) >= least, "{name}: {:?}", run.stats);
+        assert_eq!(stats.runs_windows > 0, runs, "{name}: {stats:?}");
+    }
+}
+
+const SRC_STRIDED_ALIASES: &str = "
+    const buf = new ArrayBuffer(1 << 18);
+    const f = new Float64Array(buf), u8 = new Uint8Array(buf), u16 = new Uint16Array(buf);
+    const skew = new Float64Array(buf, 8, 32000);
+    function run(f, u8, u16, n) {
+        let s = 0;
+        for (let i = 0; i < n; i++) {
+            f[i * 33] = i + 0.5;
+            u8[i * 264 + 3] = i;
+            s += f[i * 33] + u8[i * 264 + 1] + u16[i * 132 + 1];
+        }
+        return s;
+    }
+    function two(f, skew, n) {
+        let s = 0;
+        for (let i = 0; i < n; i++) { skew[i * 33] = i; s += f[i * 33 + 1] + skew[i * 33]; }
+        return s;
+    }
+    const s1 = run(f, u8, u16, 900);
+    const s2 = two(f, skew, 900);
+    print(s1, s2, f[0], f[33], f[66], f[1], f[34], u8[3], u8[267], u16[1], skew[0], skew[33]);
+";
+
+#[test]
+fn views_of_other_types_over_the_bytes_of_a_strided_window_are_never_stale() {
+    let run = both(SRC_STRIDED_ALIASES);
+    let stats = &run.stats.typed_native;
+    assert!(native(&run.stats) > 500, "{:?}", run.stats);
+    // Two views that reach the same bytes cannot each hold a copy of them in runs.
+    assert!(
+        stats.runs_demoted > 0 || stats.runs_windows == 0,
+        "{stats:?}"
+    );
+    assert_eq!(stats.write_failures, 0);
+}
+
+// One function for each element type, so that no site meets more than one.
+const SRC_STRIDED_NARROW_TYPES: &str = "
+    function k0(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i * 40] = i * 0.25; s += a[i * 40]; } return s; }
+    function k1(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i * 40] = i * 0.5; s += a[i * 40]; } return s; }
+    function k2(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i * 40] = i * 3 - 200; s += a[i * 40]; } return s; }
+    const out = [];
+    { const a = new Float32Array(28000); out.push(k0(a, 650), a[40], a[41], a[40 * 649]); }
+    { const a = new Float16Array(28000); out.push(k1(a, 650), a[40], a[41], a[40 * 649]); }
+    { const a = new Uint8ClampedArray(28000); out.push(k2(a, 650), a[40], a[41], a[40 * 649]); }
+    print(out.join(' '));
+";
+
+const SRC_STRIDED_INTEGER_TYPES: &str = "
+    function k0(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i * 40] = 4000000000 + i; s += a[i * 40]; } return s; }
+    function k1(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i * 40] = i * 77 - 20000; s += a[i * 40]; } return s; }
+    function k2(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[i * 40] = i * 5 - 300; s += a[i * 40]; } return s; }
+    const out = [];
+    { const a = new Uint32Array(28000); out.push(k0(a, 650), a[40], a[41], a[40 * 649]); }
+    { const a = new Int16Array(28000); out.push(k1(a, 650), a[40], a[41], a[40 * 649]); }
+    { const a = new Int8Array(28000); out.push(k2(a, 650), a[40], a[41], a[40 * 649]); }
+    print(out.join(' '));
+";
+
+#[test]
+fn every_element_type_reads_and_writes_through_runs_as_the_interpreter_does() {
+    for source in [SRC_STRIDED_NARROW_TYPES, SRC_STRIDED_INTEGER_TYPES] {
+        let run = both(source);
+        assert!(
+            run.stats.typed_native.runs_windows > 0,
+            "{:?}",
+            run.stats.typed_native
+        );
+        assert_eq!(run.stats.typed_native.write_failures, 0);
+    }
+}
+
+const SRC_STRIDED_THROWN_CONVERSION: &str = "
+    const f = new Float64Array(24000);
+    const bad = { valueOf() { throw new Error('no number'); } };
+    const sly = { n: 0, valueOf() { f[(this.n++ * 33) % 19000] = -1; return 2.5; } };
+    function run(f, n, trip, v) {
+        let s = 0;
+        for (let i = 0; i < n; i++) {
+            f[i * 33] = i === trip ? v : i + 0.25;
+            s += f[i * 33];
+        }
+        return s;
+    }
+    let caught = '';
+    let total = run(f, 640, -1, 0);
+    try { run(f, 640, 500, bad); } catch (e) { caught = e.message; }
+    total += run(f, 640, 100, sly);
+    print(total, caught, f[0], f[33], f[33 * 499], f[33 * 500], f[33 * 501], f[0] + f[33 * 100] + f[33 * 101]);
+";
+
+#[test]
+fn a_conversion_that_throws_or_writes_in_the_middle_of_a_strided_sweep_changes_nothing_else() {
+    let run = both(SRC_STRIDED_THROWN_CONVERSION);
+    assert!(native(&run.stats) > 300, "{:?}", run.stats);
+    assert_eq!(run.stats.typed_native.write_failures, 0);
+}
+
+const SRC_STRIDED_TRANSFER: &str = "
+    let buf = new ArrayBuffer(40000 * 8);
+    let f = new Float64Array(buf);
+    let moved = null;
+    function mid(i) {
+        if (i === 700) moved = buf.transfer();
+        if (i === 900) { const g = new Float64Array(moved); g[33 * 10] = 123; }
+        return i;
+    }
+    function run(f, n) {
+        let s = 0;
+        for (let i = 0; i < n; i++) {
+            f[i * 33] = mid(i) + 0.5;
+            s += f[i * 33 + 1] + f[i * 33];
+        }
+        return s;
+    }
+    let out = '';
+    try { out = String(run(f, 1200)); } catch (e) { out = e.constructor.name; }
+    print(out, f.length, new Float64Array(moved)[330], new Float64Array(moved)[33 * 699], new Float64Array(moved)[33 * 701]);
+";
+
+#[test]
+fn a_transfer_in_the_middle_of_a_strided_sweep_is_seen_at_the_next_access() {
+    let run = both(SRC_STRIDED_TRANSFER);
+    assert_eq!(run.stats.typed_native.write_failures, 0);
+}
+
+fn strided_between_entries(poke: &str) -> String {
+    // One load an iteration, so that entries span iterations and the stride shows; a call every
+    // eighth, which writes the buffer through the path under test and ends the entry.
+    format!(
+        "
+        const buf = new ArrayBuffer(1 << 18);
+        const f = new Float64Array(buf), u8 = new Uint8Array(buf), dv = new DataView(buf);
+        const f32 = new Float32Array(buf, 0, 8), u16 = new Uint16Array(buf);
+        const word = {{ valueOf() {{ u8[(this.n++ * 11) & 255] = 77; return 4.5; }}, n: 0 }};
+        for (let b = 0; b < 100; b++) f.fill(b * 0.25 + 1, b * 327, (b + 1) * 327);
+        function poke(i) {{ {poke} return i; }}
+        function run(f, n) {{
+            let s = 0;
+            for (let i = 0; i < n; i++) {{
+                s += f[i * 33];
+                if ((i & 7) === 7) f[i * 33 + 2] = poke(i) + s;
+            }}
+            return s;
+        }}
+        print(run(f, 960), u8[0], u8[7], u8[40], f[3], f[5], f[16], f[31], f[33], f[35]);
+        "
+    )
+}
+
+#[test]
+fn bytes_staged_as_runs_are_never_used_after_anything_writes_the_buffer_in_between() {
+    // Every entry here follows a write, so a window of runs is a gather for the eight accesses
+    // before the next one, which the host answers for less: what is asserted is that the
+    // answers are the interpreter's however the plan chose, that windows of runs were tried,
+    // and that the plan did not go on paying for them.
+    let (mut windows, mut copied, mut accesses) = (0, 0, 0);
+    for (path, poke) in write_paths() {
+        let source = strided_between_entries(&poke);
+        let run = both(&source);
+        assert_eq!(run.stats.typed_native.write_failures, 0, "{path}");
+        windows += run.stats.typed_native.runs_windows;
+        copied += run.stats.typed_native.bytes_copied;
+        accesses += loads(&run.stats) + stores(&run.stats);
+    }
+    assert!(windows > 0, "{windows}");
+    assert!(accesses > 2000, "{accesses}");
+    assert!(copied < 600_000, "{copied}");
+}
+
+#[test]
+fn a_budget_that_runs_out_during_strided_windows_ends_where_the_interpreter_ends() {
+    let source = "
+        function bump(x) { return x + 1; }
+        function run(f, n) {
+            let s = 0;
+            for (let i = 0; i < n; i++) { f[i * 33] = bump(i); s += f[i * 33 + 1] + f[i * 33]; }
+            return s;
+        }
+        print(run(new Float64Array(20000), 400));
+    ";
+    let interp = least_budget(source, |source, budget| interpreted(source, budget).is_ok());
+    let tier = least_budget(source, |source, budget| baseline(source, budget).is_ok());
+    assert_eq!(tier, interp);
+    let (value, printed) = interpreted(source, interp).unwrap();
+    let run = baseline(source, interp).unwrap();
+    assert_eq!((run.value, run.printed), (value, printed));
 }

@@ -35,8 +35,8 @@
 use super::platform::CTX_TYPED_PTR_OFFSET;
 use super::typed_window::{
     COUNTER_LOADS, COUNTER_MEMBERS, COUNTER_STORES, D_BYTE_LENGTH, D_BYTE_OFFSET, D_CELL, D_COUNT,
-    D_DATA, D_DIRTY_HI, D_DIRTY_LO, D_FIRST, D_HINT, D_KIND, D_LENGTH, D_MEMBERS, D_USES,
-    DESCRIPTOR_COUNT, DESCRIPTOR_STRIDE, FIRST_DESCRIPTOR, TypedPlan, member_bit,
+    D_DATA, D_DIRTY_HI, D_DIRTY_LO, D_FIRST, D_HINT, D_KIND, D_LENGTH, D_MEMBERS, D_PITCH, D_PREV,
+    D_USES, DESCRIPTOR_COUNT, DESCRIPTOR_STRIDE, FIRST_DESCRIPTOR, TypedPlan, member_bit,
 };
 use super::x86_64::{BranchSite, Gpr, X86_64Encoder, Xmm};
 use super::{CompileError, RefusalReason, VirtualRegister};
@@ -304,22 +304,56 @@ fn emit_half_to_double(enc: &mut X86_64Encoder) -> Result<()> {
         .map_err(link_err)
 }
 
-/// Takes the key in `rdx` (an Int32, already known) to its index in the window, or leaves when
-/// it is not inside the window: the window is a copy of part of the view, so an index outside it
-/// is the host's. The absolute index is recorded first, as the descriptor's hint, which is how
-/// the next entry learns where the loop is working and how far it reaches. Leaves the
-/// window-relative index in `rdx`.
-fn guard_window(enc: &mut X86_64Encoder, guards: &mut Vec<BranchSite>) {
+/// Takes the key in `rdx` (an Int32, already known) to its slot in the window, or leaves when it
+/// is not inside the window: the window is a copy of part of the view, so an index outside it is
+/// the host's. The absolute index is recorded first, as the descriptor's hint, and the one it
+/// replaces as the one before, which is how the next entry learns where the loop is working, how
+/// far it reaches and how far it steps. Leaves the slot in `rdx`.
+///
+/// A dense window's slot is the index less the first index. A window of runs holds one element of
+/// every `D_PITCH` from `D_FIRST`, so the slot is the quotient of that distance by the pitch, and
+/// an index that is not a whole number of pitches from the first, or is before it, or is past the
+/// last run, is outside. The division is 32 bits wide, and a distance that does not fit 32 bits
+/// is outside before it is made. Uses `rax`, `rcx` and `rdx`.
+fn guard_window(enc: &mut X86_64Encoder, guards: &mut Vec<BranchSite>) -> Result<()> {
     enc.movl_rr(Gpr::Rdx, Gpr::Rdx);
+    enc.movq_mr(D_HINT, Gpr::R8, Gpr::Rax);
+    enc.movq_rm(Gpr::Rax, D_PREV, Gpr::R8);
     enc.movq_rm(Gpr::Rdx, D_HINT, Gpr::R8);
     enc.movq_mr(D_FIRST, Gpr::R8, Gpr::Rax);
     enc.subq_rr(Gpr::Rax, Gpr::Rdx);
+    enc.movq_mr(D_PITCH, Gpr::R8, Gpr::Rcx);
+    enc.testq_rr(Gpr::Rcx, Gpr::Rcx);
+    let runs = enc.jne_rel32();
     enc.movq_mr(D_COUNT, Gpr::R8, Gpr::Rax);
     enc.cmpq_rr(Gpr::Rax, Gpr::Rdx);
     guards.push(enc.jae_rel32());
+    let counted = enc.jmp_rel32();
+
+    let strided = enc.len();
+    link(enc, runs, strided)?;
+    // shr rax, 32 after a copy of the distance: anything left is a distance 32 bits do not hold,
+    // which includes an index before the first, the subtraction having wrapped.
+    enc.movq_rr(Gpr::Rdx, Gpr::Rax);
+    enc.append_raw_verified_fast_path(&[0x48, 0xC1, 0xE8, 32]);
+    guards.push(enc.jne_rel32());
+    // eax = distance, edx = 0, div ecx: eax = the run, edx = how far past it.
+    enc.movl_rr(Gpr::Rdx, Gpr::Rax);
+    enc.xorl_rr(Gpr::Rdx, Gpr::Rdx);
+    enc.append_raw_verified_fast_path(&[0xF7, 0xF1]);
+    enc.testl_rr(Gpr::Rdx, Gpr::Rdx);
+    guards.push(enc.jne_rel32());
+    enc.movl_rr(Gpr::Rax, Gpr::Rdx);
+    enc.movq_mr(D_COUNT, Gpr::R8, Gpr::Rax);
+    enc.cmpq_rr(Gpr::Rax, Gpr::Rdx);
+    guards.push(enc.jae_rel32());
+
+    let inside = enc.len();
+    link(enc, counted, inside)?;
     // inc qword [r8 + D_USES]: the window answered one more access.
     let [a, b, c, d] = D_USES.to_le_bytes();
     enc.append_raw_verified_fast_path(&[0x49, 0xFF, 0x80, a, b, c, d]);
+    Ok(())
 }
 
 /// Widens the range of window-relative indices stored to, `[lo, hi)`, to take in the index in
@@ -416,7 +450,7 @@ pub(super) fn emit_load(
     load_vreg(enc, key, Gpr::Rdx)?;
     guard_cell(enc, base, &mut guards)?;
     guards.push(enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14));
-    guard_window(enc, &mut guards);
+    guard_window(enc, &mut guards)?;
     enc.movq_mr(D_DATA, Gpr::R8, Gpr::Rsi);
     enc.movq_mr(D_KIND, Gpr::R8, Gpr::Rcx);
 
@@ -494,7 +528,7 @@ pub(super) fn emit_store(
     load_vreg(enc, value, Gpr::R9)?;
     guard_cell(enc, base, &mut guards)?;
     guards.push(enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14));
-    guard_window(enc, &mut guards);
+    guard_window(enc, &mut guards)?;
     note_store(enc)?;
     enc.movq_mr(D_DATA, Gpr::R8, Gpr::Rsi);
     enc.movq_mr(D_KIND, Gpr::R8, Gpr::Rcx);

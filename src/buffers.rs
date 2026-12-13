@@ -887,7 +887,6 @@ const UNKNOWN_EPOCH: u64 = u64::MAX;
 /// The shape of runs of bytes of a buffer: `blocks` runs of `width` bytes, the first at `start`
 /// and each `pitch` bytes after the one before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Used by the typed windows of the baseline tier, which come after.
 pub(crate) struct BlockShape {
     pub(crate) start: usize,
     pub(crate) pitch: usize,
@@ -898,7 +897,7 @@ pub(crate) struct BlockShape {
 impl BlockShape {
     /// The bytes the runs cover if the shape is good for a buffer in its present state, as
     /// [`ArrayBuffer::read_blocks`] says, and `None` if it is not.
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "baseline-jit"), allow(dead_code))]
     fn extent(self, inner: &BufferInner, limit: usize) -> Option<usize> {
         if !matches!(inner.data, Storage::Owned(_))
             || inner.detached
@@ -1208,8 +1207,8 @@ impl ArrayBuffer {
     /// buffers [`Self::mutation_epoch`] names), the shape is one (`0 < width <= pitch`,
     /// `0 < blocks`), no run passes the end of the buffer, and the copy is at most `limit` bytes.
     /// Every sum and product is checked, so a shape that would wrap is no shape.
-    #[allow(dead_code)] // Used by the typed windows of the baseline tier, which come after.
     #[must_use]
+    #[cfg_attr(not(feature = "baseline-jit"), allow(dead_code))]
     pub(crate) fn read_blocks(&self, shape: BlockShape, limit: usize) -> Option<Vec<u8>> {
         let inner = self.inner.borrow();
         let total = shape.extent(&inner, limit)?;
@@ -1224,8 +1223,8 @@ impl ArrayBuffer {
 
     /// Whether `shape` is one this buffer would give runs of in its present state, within
     /// `limit` bytes.
-    #[allow(dead_code)] // Used by the typed windows of the baseline tier, which come after.
     #[must_use]
+    #[cfg_attr(not(feature = "baseline-jit"), allow(dead_code))]
     pub(crate) fn has_blocks(&self, shape: BlockShape, limit: usize) -> bool {
         shape.extent(&self.inner.borrow(), limit).is_some()
     }
@@ -1234,7 +1233,7 @@ impl ArrayBuffer {
     /// one borrow that is one change to the buffer. Returns whether it did: nothing is written
     /// unless all of it can be, and a `bytes` that is not a whole number of runs, or runs past
     /// the last, is refused.
-    #[allow(dead_code)] // Used by the typed windows of the baseline tier, which come after.
+    #[cfg_attr(not(feature = "baseline-jit"), allow(dead_code))]
     pub(crate) fn write_blocks(
         &self,
         shape: BlockShape,
