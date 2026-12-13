@@ -151,6 +151,51 @@ fn regexp_input_setters_update_the_aliases_and_realms_are_independent() {
     assert_eq!(second.as_utf16().unwrap(), utf16(""));
 }
 
+#[test]
+fn regexp_statics_handle_high_overlap_unicode_and_lookbehind() {
+    assert_eq!(
+        text(
+            r#"
+            var input = "aaaaaaaaaaaaaaaa";
+            var regexp = /(a)(a)?/g;
+            var last;
+            while ((last = regexp.exec(input)) !== null) {
+                if (last[0] === "") break;
+            }
+            [
+                RegExp.input, RegExp.leftContext, RegExp.rightContext,
+                RegExp.lastMatch, RegExp.lastParen, RegExp.$1, RegExp.$2
+            ].join("|")
+            "#
+        ),
+        utf16("aaaaaaaaaaaaaaaa|aaaaaaaaaaaaaa||aa|a|a|a")
+    );
+    assert_eq!(
+        text(
+            r#"
+            /(?<=(😀))b/u.exec("x😀by");
+            [
+                RegExp.input, RegExp.leftContext, RegExp.rightContext,
+                RegExp.lastMatch, RegExp.lastParen, RegExp.$1
+            ].join("|")
+            "#
+        ),
+        utf16("x😀by|x😀|y|b|😀|😀")
+    );
+    assert_eq!(
+        text(
+            r#"
+            /(?<=(a+))b/.exec("aaab");
+            [
+                RegExp.leftContext, RegExp.rightContext, RegExp.lastMatch,
+                RegExp.lastParen, RegExp.$1
+            ].join("|")
+            "#
+        ),
+        utf16("aaa||b|aaa|aaa")
+    );
+}
+
 fn native_jsc(source: &str) -> String {
     let native =
         std::env::var_os("NATIVE_JSC").expect("NATIVE_JSC must name the bounded jsc shell");

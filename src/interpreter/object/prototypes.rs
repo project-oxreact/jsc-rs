@@ -472,7 +472,7 @@ impl Realm {
             let getter = space.new_function(
                 Rc::new(move |_space, _call| {
                     let realm = getter_weak.upgrade().ok_or(ObjError::NotAnObject)?;
-                    realm.legacy_string(realm.legacy_field(field))
+                    realm.legacy_value(field)
                 }),
                 vec![],
             )?;

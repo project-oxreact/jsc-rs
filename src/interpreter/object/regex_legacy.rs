@@ -4,40 +4,18 @@
 //! The observable state follows WebKit `runtime/RegExpConstructor.cpp` at the
 //! pinned revision. See the notices in `regex.rs` and COPYING.LIB.
 //!
-//! The state is updated only after a completed successful match. The value
-//! strings are shared with the regex input and capture slices; a new state
-//! replaces the old one rather than accumulating history.
+//! The state is updated only after a completed successful match. It owns one
+//! UTF-16 input buffer and keeps code-unit ranges for the whole match, its
+//! left/right context, the last declared capture and the first nine capture
+//! groups. Strings are materialized only when a static accessor is read.
+//! `RegExp.input` keeps a separate optional override, because assigning it
+//! changes the input value without disturbing the previous match ranges.
 
 use super::*;
 use crate::regex_exec::ExecResult;
-use std::sync::Arc;
 
-fn empty() -> Arc<[u16]> {
-    Arc::from([])
-}
-
-/// The last successful match's legacy static state for one realm.
-pub(super) struct LegacyRegExpState {
-    input: Arc<[u16]>,
-    left_context: Arc<[u16]>,
-    right_context: Arc<[u16]>,
-    last_match: Arc<[u16]>,
-    last_paren: Arc<[u16]>,
-    captures: [Arc<[u16]>; 9],
-}
-
-impl Default for LegacyRegExpState {
-    fn default() -> Self {
-        Self {
-            input: empty(),
-            left_context: empty(),
-            right_context: empty(),
-            last_match: empty(),
-            last_paren: empty(),
-            captures: std::array::from_fn(|_| empty()),
-        }
-    }
-}
+/// A code-unit range in the owned match input.
+type Span = (usize, usize);
 
 #[derive(Clone, Copy)]
 pub(super) enum LegacyField {
@@ -49,52 +27,155 @@ pub(super) enum LegacyField {
     Capture(usize),
 }
 
+/// The last successful match's legacy static state for one realm.
+#[derive(Default)]
+pub(super) struct LegacyRegExpState {
+    input: Vec<u16>,
+    /// The value assigned through `RegExp.input` / `$_`, independent of the
+    /// previous match's ranges until the next successful match replaces it.
+    input_override: Option<Vec<u16>>,
+    last_match: Option<Span>,
+    last_paren: Option<Span>,
+    captures: [Option<Span>; 9],
+}
+
 impl Realm {
     pub(super) fn record_legacy_match(&self, input: &[u16], matched: &ExecResult) {
         let mut state = self.legacy_regexp.borrow_mut();
-        state.input = Arc::from(input);
-        state.left_context = Arc::from(&input[..matched.index]);
-        state.right_context = Arc::from(&input[matched.end..]);
-        state.last_match = Arc::from(&input[matched.index..matched.end]);
+        state.input.clear();
+        state.input.extend_from_slice(input);
+        state.input_override = None;
+        state.last_match = Some((matched.index, matched.end));
         state.last_paren = if matched.captures.len() > 1 {
-            matched
-                .captures
-                .last()
-                .and_then(|slot| *slot)
-                .map(|(start, end)| Arc::from(&input[start..end]))
-                .unwrap_or_else(empty)
+            matched.captures.last().copied().flatten()
         } else {
-            empty()
+            None
         };
         for index in 0..9 {
-            state.captures[index] = matched
-                .capture_text(input, index + 1)
-                .map(Arc::from)
-                .unwrap_or_else(empty);
-        }
-    }
-
-    pub(super) fn legacy_field(&self, field: LegacyField) -> Arc<[u16]> {
-        let state = self.legacy_regexp.borrow();
-        match field {
-            LegacyField::Input => state.input.clone(),
-            LegacyField::LeftContext => state.left_context.clone(),
-            LegacyField::RightContext => state.right_context.clone(),
-            LegacyField::LastMatch => state.last_match.clone(),
-            LegacyField::LastParen => state.last_paren.clone(),
-            LegacyField::Capture(index) => state.captures.get(index).cloned().unwrap_or_else(empty),
+            state.captures[index] = matched.capture(index + 1);
         }
     }
 
     pub(super) fn set_legacy_input(&self, units: Vec<u16>) {
-        self.legacy_regexp.borrow_mut().input = Arc::from(units);
+        self.legacy_regexp.borrow_mut().input_override = Some(units);
     }
 
-    pub(super) fn legacy_string(&self, units: Arc<[u16]>) -> Result<Value, ObjError> {
+    /// Materializes one legacy static string from the stored input and ranges.
+    pub(super) fn legacy_value(&self, field: LegacyField) -> Result<Value, ObjError> {
+        let state = self.legacy_regexp.borrow();
+        let input = &state.input;
+        let units: &[u16] = match field {
+            LegacyField::Input => state.input_override.as_deref().unwrap_or(input),
+            LegacyField::LeftContext => state
+                .last_match
+                .map_or(&[][..], |(start, _)| &input[..start]),
+            LegacyField::RightContext => state.last_match.map_or(&[][..], |(_, end)| &input[end..]),
+            LegacyField::LastMatch => state
+                .last_match
+                .map_or(&[][..], |(start, end)| &input[start..end]),
+            LegacyField::LastParen => state
+                .last_paren
+                .map_or(&[][..], |(start, end)| &input[start..end]),
+            LegacyField::Capture(index) => state
+                .captures
+                .get(index)
+                .copied()
+                .flatten()
+                .map_or(&[][..], |(start, end)| &input[start..end]),
+        };
         let id = self.space.new_object(None)?;
         self.strings
             .borrow_mut()
-            .insert(id, StoredString::Flat(units));
+            .insert(id, StoredString::Flat(Arc::from(units)));
         Ok(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::regex_exec::RegExp;
+
+    fn legacy_realm() -> Rc<Realm> {
+        Rc::new(Realm::default())
+    }
+
+    fn string(value: Value, realm: &Rc<Realm>) -> String {
+        let R::String(units) = realm.load(value).unwrap() else {
+            panic!("legacy getter returns a string")
+        };
+        String::from_utf16(&units).unwrap()
+    }
+
+    fn value(realm: &Rc<Realm>, field: LegacyField) -> String {
+        string(realm.legacy_value(field).unwrap(), realm)
+    }
+
+    #[test]
+    fn state_keeps_one_input_and_materializes_ranges_on_read() {
+        let realm = legacy_realm();
+        let mut regex = RegExp::new("(a)(b)?", "").unwrap();
+        let matched = regex.exec_utf16(&"xaby".encode_utf16().collect::<Vec<_>>());
+        let matched = matched.unwrap().unwrap();
+        realm.record_legacy_match(&"xaby".encode_utf16().collect::<Vec<_>>(), &matched);
+        assert_eq!(value(&realm, LegacyField::Input), "xaby");
+        assert_eq!(value(&realm, LegacyField::LeftContext), "x");
+        assert_eq!(value(&realm, LegacyField::RightContext), "y");
+        assert_eq!(value(&realm, LegacyField::LastMatch), "ab");
+        assert_eq!(value(&realm, LegacyField::LastParen), "b");
+        assert_eq!(value(&realm, LegacyField::Capture(0)), "a");
+        assert_eq!(value(&realm, LegacyField::Capture(1)), "b");
+        assert_eq!(value(&realm, LegacyField::Capture(2)), "");
+        {
+            let state = realm.legacy_regexp.borrow();
+            assert_eq!(state.input.len(), 4);
+            assert!(state.input_override.is_none());
+            for span in state
+                .last_match
+                .into_iter()
+                .chain(state.last_paren)
+                .chain(state.captures.into_iter().flatten())
+            {
+                assert!(span.0 <= span.1 && span.1 <= state.input.len());
+            }
+        }
+
+        // The setter changes only the exposed input, not the match ranges.
+        realm.set_legacy_input("NEW".encode_utf16().collect());
+        assert_eq!(value(&realm, LegacyField::Input), "NEW");
+        assert_eq!(
+            realm.legacy_regexp.borrow().input_override.as_deref(),
+            Some(&[78, 69, 87][..])
+        );
+        assert_eq!(value(&realm, LegacyField::LeftContext), "x");
+        assert_eq!(value(&realm, LegacyField::LastMatch), "ab");
+        assert_eq!(value(&realm, LegacyField::Capture(0)), "a");
+
+        // A new match replaces the single owned input and clears the override.
+        let input = "qabz".encode_utf16().collect::<Vec<_>>();
+        let matched = regex.exec_utf16(&input).unwrap().unwrap();
+        realm.record_legacy_match(&input, &matched);
+        assert_eq!(value(&realm, LegacyField::Input), "qabz");
+        assert_eq!(value(&realm, LegacyField::LeftContext), "q");
+        assert_eq!(value(&realm, LegacyField::RightContext), "z");
+        assert_eq!(value(&realm, LegacyField::LastMatch), "ab");
+        assert_eq!(value(&realm, LegacyField::LastParen), "b");
+        assert_eq!(value(&realm, LegacyField::Capture(0)), "a");
+        assert_eq!(value(&realm, LegacyField::Capture(1)), "b");
+        assert!(realm.legacy_regexp.borrow().input_override.is_none());
+    }
+
+    #[test]
+    fn unicode_ranges_are_code_units_not_scalar_values() {
+        let realm = legacy_realm();
+        let input: Vec<u16> = "a😀b".encode_utf16().collect();
+        let mut regex = RegExp::new("(😀)", "u").unwrap();
+        let matched = regex.exec_utf16(&input).unwrap().unwrap();
+        realm.record_legacy_match(&input, &matched);
+        assert_eq!(value(&realm, LegacyField::LastMatch), "😀");
+        assert_eq!(value(&realm, LegacyField::LeftContext), "a");
+        assert_eq!(value(&realm, LegacyField::RightContext), "b");
+        assert_eq!(value(&realm, LegacyField::Capture(0)), "😀");
+        assert_eq!(value(&realm, LegacyField::LastParen), "😀");
     }
 }
