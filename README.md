@@ -103,18 +103,27 @@ reads, writes and brand checks with `#field in object`. Each evaluation of
 a class creates distinct private names. Private methods and accessors
 check the receiver before running. Subclassing builtins remains unsupported.
 
-Direct `eval` can read and update the caller's bindings, run statements
-and create closures. The evaluated code shares the caller's execution
-limits and exception handlers. Strict declarations stay local to the
-evaluation. Non-strict `var` and function declarations that introduce
-bindings into the caller remain unsupported.
+Direct [`eval`](tests/eval.rs) can read and update the caller's bindings,
+create closures and introduce non-strict `var` and function declarations.
+Strict declarations stay local to the evaluation. Indirect `eval` and
+the `Function` constructor resolve names in global scope. Dynamically
+compiled code shares the script's execution budget. Source length and
+scope depth are bounded, and some host global declarations are unsupported.
 
-`new Proxy(target, handler)` supports ordinary object targets and scripted
-traps for property reads and writes, membership, deletion, key enumeration,
-prototypes and extensibility. The interpreter checks invariants against
-the target after a trap returns. `Proxy.revocable` also provides a function
-that disconnects the proxy. Callable targets and descriptor operations
-are incomplete.
+[Async functions and arrows](tests/async_execution.rs) can suspend at
+`await`. The interpreter keeps the local bindings alive until a promise
+reaction resumes the function. A rejection can enter a surrounding
+`catch` or `finally` block. The [promise tests](tests/promises.rs) cover
+construction, thenables, `resolve`, `reject`, `then`, `catch` and `finally`.
+Microtasks run in queue order and share the script's instruction budget.
+Promise combinators and custom constructors remain incomplete.
+
+[Proxies](tests/proxy.rs) support scripted traps for property reads and
+writes, descriptors, membership, deletion, key enumeration, prototypes
+and extensibility. Callable targets support `apply` and constructible
+targets support `construct`. The interpreter checks target invariants
+after a trap returns. `Proxy.revocable` provides a function that
+disconnects the proxy. Some operations on nested proxies remain unsupported.
 
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
@@ -141,7 +150,9 @@ through typed arrays and `DataView`. Typed arrays support `set`, `fill`,
 four `find` variants. `BigInt64Array` and `BigUint64Array` support construction,
 shared buffer views, indexed reads and writes, `at`, `includes`, `indexOf`,
 `lastIndexOf` and `reverse`. Their callback methods remain unsupported.
-UTC date operations work in the default build. Local time requires the `system-icu` feature.
+Scripts can sum an iterable of numbers with `Math.sumPrecise`.
+UTC date operations work in the default build. Local time and
+`String.prototype.normalize` require the `system-icu` feature.
 
 Scripts can escape literal pattern text with `RegExp.escape` and inspect
 `source`, `flags` and individual flag getters on `RegExp.prototype`.
@@ -178,7 +189,9 @@ can expose mutable state shared between a script and an instance.
 Scripts can construct and grow a `WebAssembly.Table`, read its `length`
 and use `get` and `set` on its elements. Imported and exported `externref`
 tables preserve JavaScript object identity across the module boundary.
-Support for function references is incomplete.
+An exported function keeps its identity across table reads and calls.
+A table owned by an instance cannot yet accept a function from a
+different instance.
 `WebAssembly.Module.imports`, `.exports` and `.customSections` expose module
 metadata and custom section contents. Shared memory, 64-bit
 memory, asynchronous compilation and JavaScript function imports remain
@@ -209,20 +222,23 @@ for guarded 32-bit integer addition and subtraction, with exits for
 unexpected types and overflow. The engine still executes all JavaScript
 in the interpreter.
 
-The [DFG](src/dfg.rs) uses arithmetic profiles to predict addition and subtraction results.
-[B3](src/b3.rs) can fold integer and floating-point constants. [Air](src/air.rs) computes
-temporary liveness and identifies which values need separate registers.
+The [DFG](src/dfg.rs) discovers basic blocks and control-flow edges in
+bytecode and uses profiles to predict addition and subtraction results.
+[B3](src/b3.rs) builds scalar SSA values and folds integer and floating-point
+constants. Checked integer operations retain an exit for overflow.
+[Air](src/air.rs) computes temporary liveness, builds an interference
+graph and assigns registers within a register bank.
 
 ### What the complete port includes
 
 | Area | Current implementation | Remaining scope |
 | --- | --- | --- |
 | Language and bytecode | Tokenization, syntax trees, bytecode emission, decoding and liveness analysis | Full ECMAScript grammar and semantics, scope analysis, lazy compilation, modules, linking and code caches |
-| VM and runtime | Call frames, exceptions, tagged values, property descriptors, shared prototypes and selected builtins | Full call and construction semantics, realms, host callbacks, builtins, promises, microtasks and module loading |
+| VM and runtime | Call frames, exceptions, tagged values, property descriptors, shared prototypes, promises, microtasks and async suspension | Full call and construction semantics, realms, host callbacks, builtins, promise combinators and module loading |
 | Memory management | Handles, roots, tracing and object storage | Production allocation, write barriers, generational and concurrent collection, weak references, finalization and external storage lifetimes |
 | Standard library | Rust components for BigInt, JSON, collections, dates, typed buffers, array methods and jobs | Complete script integration, shared memory, Atomics, internationalization, locale and time-zone behavior |
 | JavaScript execution | Rust interpreter, inline caches, arithmetic profiles, hot block selection and DFG arithmetic predictions | Low-level interpreter parity, full profiling, Baseline JIT, DFG and FTL optimization, on-stack replacement and deoptimization |
-| Machine code | Baseline x86-64 integer arithmetic encoding, B3 constant folding and Air register interference | B3 and Air lowering, register allocation, assemblers, relocation, executable memory, disassembly and DOMJIT integration |
+| Machine code | Baseline x86-64 integer arithmetic encoding, B3 constant folding and Air register coloring | B3 and Air lowering, register allocation, assemblers, relocation, executable memory, disassembly and DOMJIT integration |
 | Regular expressions | Pattern parsing, Yarr matching, literal execution and replacement components | Full Unicode and capture semantics, string method integration and regular expression JIT |
 | WebAssembly | Decoding, validation, interpretation and synchronous calls from JavaScript | Full import support, shared memory, advanced reference types, full JavaScript interoperation, IPInt interpretation and the BBQ and OMG compiler tiers |
 | Embedding and tools | Rust library, `jsc` shell, Linux shared library and a C API subset | Public ABI and platform bindings, shell options and workers, debugger, inspector protocol, profiling, diagnostics, generators and offline tools |
@@ -254,8 +270,8 @@ fn main() {
 ```
 
 Run `cargo doc --no-deps` for the public APIs and their limits. On Linux,
-`cargo build --release --features system-icu` enables local time-zone
-support through the system ICU library.
+`cargo build --release --features system-icu` enables local time zones and
+Unicode normalization through the system ICU library.
 
 ### C
 
