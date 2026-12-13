@@ -191,6 +191,10 @@ pub(super) enum Host {
     RegExpCompileReceiver,
     RegExpCompileFrom,
     RegExpCompileNew,
+    /// Steps used by the bytecode lowering of `RegExp.prototype.toString`.
+    InheritsRegExpPrototype,
+    RegExpToStringReceiver,
+    RegExpToStringJoin,
     IsCallable,
     PromiseValue,
     ShellFunction(bool),
@@ -2100,6 +2104,42 @@ impl Builtin {
                 let flags = runtime.regexp_string(argument(args, 2), site)?;
                 let flags = flags.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
                 return object.regex_compile_new(&source, &flags, self.offset);
+            }
+            Host::InheritsRegExpPrototype => {
+                let inherits = match first {
+                    RuntimeValue::Object(object) => object.inherits_regexp_prototype()?,
+                    _ => false,
+                };
+                return Ok(Word::from_bool(inherits).into());
+            }
+            Host::RegExpToStringReceiver => {
+                if matches!(first, RuntimeValue::Object(_)) {
+                    return Ok(Word::UNDEFINED.into());
+                }
+                return Err(runtime.throw_type_error("Type error", site));
+            }
+            Host::RegExpToStringJoin => {
+                let source =
+                    argument(args, 0).try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+                let flags =
+                    argument(args, 1).try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+                let length = source
+                    .len()
+                    .checked_add(flags.len())
+                    .and_then(|length| length.checked_add(2))
+                    .ok_or(Error::StringLimit)?;
+                if length > crate::interpreter::HOST_STRING_LIMIT {
+                    return Err(Error::StringLimit);
+                }
+                let mut units = Vec::new();
+                units
+                    .try_reserve_exact(length)
+                    .map_err(|_| Error::StringLimit)?;
+                units.push(u16::from(b'/'));
+                units.extend_from_slice(&source);
+                units.push(u16::from(b'/'));
+                units.extend_from_slice(&flags);
+                return Ok(RuntimeValue::String(units.into()));
             }
             Host::IsCallable => {
                 let callable = match first {

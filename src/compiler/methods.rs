@@ -19,6 +19,7 @@ enum Borrowed {
     LastIndexOf,
     Some,
     Every,
+    RegExpToString,
 }
 
 impl Compiler<'_> {
@@ -115,9 +116,11 @@ impl Compiler<'_> {
                 Some((Borrowed::LastIndexOf, shadow, args))
             } else if let Some((shadow, args)) = self.some_shadow(p, *object, depth, call)? {
                 Some((Borrowed::Some, shadow, args))
+            } else if let Some((shadow, args)) = self.every_shadow(p, *object, depth, call)? {
+                Some((Borrowed::Every, shadow, args))
             } else {
-                self.every_shadow(p, *object, depth, call)?
-                    .map(|(shadow, args)| (Borrowed::Every, shadow, args))
+                self.regexp_to_string_shadow(p, *object, depth, call)?
+                    .map(|(shadow, args)| (Borrowed::RegExpToString, shadow, args))
             }
         } else if matches!(host, Some(Host::Forward(true))) {
             if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
@@ -285,6 +288,9 @@ impl Compiler<'_> {
             Host::RegExpMethod(RegExpMethod::Test) => self.regexp_test(&inputs, call)?,
             Host::RegExpMethod(RegExpMethod::Exec) => self.regexp_exec(&inputs, call)?,
             Host::RegExpMethod(RegExpMethod::Compile) => self.regexp_compile(&inputs, call)?,
+            Host::StringMethod(StringMethod::ToString) => {
+                self.regexp_to_string_call(&inputs, call)?
+            }
             Host::StringMethod(StringMethod::At) => {
                 // Arrays use the generic algorithm so a length getter or an
                 // object index conversion stays observable. Other receivers
@@ -371,6 +377,9 @@ impl Compiler<'_> {
                 }
                 Some((Borrowed::Every, _, _)) => {
                     self.borrowed_every(&inputs[1..], matches!(host, Host::Forward(true)), call)?
+                }
+                Some((Borrowed::RegExpToString, _, _)) => {
+                    self.regexp_to_string_generic(&inputs[1..], call)?
                 }
                 None => unreachable!("intrinsic path has a borrowed method"),
             };

@@ -116,6 +116,7 @@ mod proxy;
 mod regex_compile;
 mod regex_literal;
 mod regex_test;
+mod regex_to_string;
 mod shell;
 mod spread;
 mod sum_precise;
