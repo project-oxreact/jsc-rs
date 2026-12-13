@@ -70,7 +70,7 @@ show("quit in optional call", function () { quit?.(); print("after"); });
 show("quit in spread call", function () { quit(...[1, 2]); print("after"); });
 show("quit in a conditional", function () { var n = 3; n > 2 && quit(); print("after"); });
 show("quit as the last statement", function () { print("last"); quit(); });
-show("output before quit is complete", function () { for (var i = 0; i < 200; i++) print("line " + i + " " + "x".repeat(i % 50)); quit(); });
+show("output before quit is complete", function () { for (var i = 0; i < 200; i++) print("line " + i + "-" + "x".repeat(i % 50)); quit(); });
 show("quit with pending wasm work", function () { var bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]); WebAssembly.compile(bytes).then(p("compiled")); quit(); });
 show("quit with many pending timers", function () { for (var i = 0; i < 300; i++) setTimeout(p("t" + i), i % 9); setTimeout(function () { print("quit"); quit(); }, 4); });
 show("quit with many pending jobs", function () { for (var i = 0; i < 300; i++) Promise.resolve(i).then(function (v) { if (v == 150) { print("quit"); quit(); } }); print("main"); });
