@@ -1012,6 +1012,27 @@ impl Compiler<'_> {
                             vec![text]
                         }
                     }
+                    Broadcast => vec![first, self.numeric_input(first + 1)?],
+                    ReceiveBroadcast => {
+                        let callback = self.snapshot(first)?;
+                        let pair = self.emit_call(
+                            Callee::Host(Host::Agent(method)),
+                            &[callback],
+                            call,
+                            false,
+                        )?;
+                        let value = self.iterator_member(pair, "0")?;
+                        let index = self.iterator_member(pair, "1")?;
+                        let receiver = self.constant(Word::NULL)?;
+                        let result = self.emit_call_with_receiver(
+                            Callee::Register(callback),
+                            &[value, index],
+                            call,
+                            false,
+                            Some(receiver),
+                        )?;
+                        return Ok((result, 1));
+                    }
                     Sleep => vec![self.numeric_input(first)?],
                     Leaving | GetReport | MonotonicNow => vec![],
                 };

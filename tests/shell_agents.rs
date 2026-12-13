@@ -19,6 +19,26 @@ const CASES: &[(&str, &str)] = &[
         "let a=$.agent;let order=\"\";a.start({toString(){order+=\"s\";return \"$.agent.report('ready')\"}},{toString(){order+=\"p\";return \"virtual\"}});let r=null;for(let i=0;i<250&&r===null;i++){r=a.getReport();if(r===null)a.sleep(1)}print(order,r)",
         "sp ready",
     ),
+    (
+        "let a=$262.agent;print(a.receiveBroadcast.name,a.receiveBroadcast.length,a.broadcast.length);try{a.receiveBroadcast(3)}catch(e){print(e.name,e.message)}try{a.broadcast(1,{valueOf(){throw 9}})}catch(e){print(e)}",
+        "receiveBroadcast 1 1\nError Expected callback\n9",
+    ),
+    (
+        "let a=$.agent;a.start(`let a=$262.agent;let v=a.receiveBroadcast(function(b,i){\"use strict\";gc();return [this===null,b instanceof SharedArrayBuffer,b.tag,i,new Uint8Array(b)[0]].join()});let s=a.receiveBroadcast((v,i)=>v+i);a.report(v+\":\"+s);a.leaving()`);let b=new SharedArrayBuffer(4);b.tag=7;new Uint8Array(b)[0]=42;a.broadcast(b,{valueOf(){return 4294967294}});b=null;gc();a.broadcast('ok');let r=null;for(let i=0;i<250&&r===null;i++){r=a.getReport();if(r===null)a.sleep(1)}print(r)",
+        "true,true,,-2,42:ok0",
+    ),
+    (
+        "let a=$.agent;let buf=new SharedArrayBuffer(8,{maxByteLength:16}),v=new Int32Array(buf);a.start(`let a=$.agent;a.receiveBroadcast((b,i)=>{b.grow(16);new Int32Array(b)[3]=i;gc();a.broadcast(b,33);a.report('sent')})`);a.broadcast(buf,21);let status=null;for(let i=0;i<250&&status===null;i++){status=a.getReport();if(status===null)a.sleep(1)}if(status!=='sent')throw 1;gc();let r=a.receiveBroadcast(function(b,i){'use strict';print(this===null,b!==buf,b.byteLength,i);new Int32Array(b)[0]=17;return i+1});print(v.length,v[0],v[3],r)",
+        "true true 16 33\n4 17 21 34",
+    ),
+    (
+        "let a=$.agent;a.start(`let a=$.agent;try{a.receiveBroadcast(()=>{throw 6})}catch(e){a.report(e+a.receiveBroadcast(x=>x))}`);a.broadcast(null);a.broadcast(3);let r=null;for(let i=0;i<250&&r===null;i++){r=a.getReport();if(r===null)a.sleep(1)}print(r)",
+        "9",
+    ),
+    (
+        "let a=$.agent;let b=new SharedArrayBuffer(8);let v=new BigInt64Array(b);for(let i=0;i<3;i++)a.start(`$.agent.receiveBroadcast(b=>{let x=new BigInt64Array(b);for(let j=0;j<12;j++)Atomics.add(x,0,1n);$.agent.report(0)})`);a.broadcast(b);gc();let n=0;for(let i=0;i<250&&n<3;i++){if(a.getReport()!==null)n++;else a.sleep(1)}print(n,v[0])",
+        "3 36",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {
@@ -131,4 +151,97 @@ fn bounded_failures() {
             .execute_value(400),
         Err(Error::BudgetExceeded(_))
     ));
+}
+
+#[test]
+fn cancelled_workers_and_queue_limits() {
+    use jsc_rs::interpreter::Error;
+    for (source, expected) in [
+        ("$.agent.broadcast({})", "agent broadcast payload"),
+        (
+            "$.agent.broadcast(new ArrayBuffer(4))",
+            "agent broadcast payload",
+        ),
+        (
+            "$.agent.start('$.agent.receiveBroadcast(()=>{})');$.agent.start('throw 3')",
+            "uncaught agent exception",
+        ),
+        (
+            "for(let i=0;i<5;i++)$.agent.start('$.agent.receiveBroadcast(()=>{})')",
+            "agent worker limit",
+        ),
+        (
+            "$.agent.start('$.agent.sleep(1000)');for(let i=0;i<17;i++)$.agent.broadcast(i)",
+            "agent inbox limit",
+        ),
+        (
+            "let a=$.agent;a.start('a => a');let b=new SharedArrayBuffer(1,{maxByteLength:16777216});for(let i=0;i<3;i++)a.broadcast(b)",
+            "agent shared storage limit",
+        ),
+    ] {
+        let result = script(source).execute_value(100_000);
+        assert!(
+            matches!(result, Err(Error::Unsupported { opcode, .. }) if opcode == expected),
+            "{source}: {result:?}"
+        );
+    }
+    assert!(matches!(
+        script("$.agent.start('$.agent.receiveBroadcast(()=>{})');throw 12").execute_value(100_000),
+        Err(Error::Thrown { .. })
+    ));
+}
+
+// Bound every polling loop in the source itself before invoking either VM.
+// Check each edit so a changed fixture cannot silently restore a stress load.
+fn small_stress(name: &str, edits: &[(&str, &str)]) -> String {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"));
+    let mut source =
+        std::fs::read_to_string(root.join("JSTests/stress").join(format!("{name}.js"))).unwrap();
+    for &(old, new) in edits {
+        assert_eq!(source.matches(old).count(), 1, "{name}: {old}");
+        source = source.replace(old, new);
+    }
+    assert!(!source.contains("while (") && !source.contains("for (;;)"));
+    source
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_SOURCE"]
+fn native_bounded_stress() {
+    let increments = small_stress(
+        "atomic-increment-bigint64",
+        &[
+            ("count = 1e5", "count = 8"),
+            ("while (true)", "for (let wait=0; wait<250; ++wait)"),
+            ("shouldBe(array[0]", "shouldBe(done,num);shouldBe(array[0]"),
+        ],
+    );
+    compare(&increments, "");
+
+    let grow = small_stress("growable-sharedarraybuffer-parallel-grow-during-prototype-methods", &[
+        ("ROUNDS = 10", "ROUNDS = 2"),
+        ("ITERATIONS_PER_ROUND = 5000", "ITERATIONS_PER_ROUND = 2"),
+        ("i < 50000", "i < 2"),
+        ("$.agent.sleep(50);\n    $.agent.getReport();",
+         "let r=null;for(let i=0;i<250&&r===null;++i){r=$.agent.getReport();if(r===null)$.agent.sleep(1)}
+          if(r!=='done'||ta.length!==N+32)throw new Error('growth not observed');"),
+    ]);
+    compare(&grow, "");
+
+    let search = small_stress("typedarray-indexOf-shared-while-different-thread-is-modifying", &[
+        ("length = 1024", "length = 32"),
+        ("firstIndex = 512", "firstIndex = 16"),
+        ("indexCount = 64", "indexCount = 3"),
+        ("Math.min(testLoopCount, 1000)", "3"),
+        ("for (;;) {", "for (let turn=0; turn<250; ++turn) { $.agent.sleep(1);"),
+        ("i < 1000", "i < 8"),
+        ("while (Atomics.load(control, acknowledged) !== index) { }",
+         "for(let wait=0;wait<250&&Atomics.load(control,acknowledged)!==index;++wait)$.agent.sleep(1);
+          if(Atomics.load(control,acknowledged)!==index)throw new Error('no acknowledgement');"),
+        ("while ($262.agent.getReport() === null)\n    $262.agent.sleep(1);",
+         "let r=null;for(let i=0;i<250&&r===null;++i){r=$262.agent.getReport();if(r===null)$262.agent.sleep(1)}
+          if(r!=='done')throw new Error('worker did not report');"),
+    ]);
+    compare(&search, "");
 }

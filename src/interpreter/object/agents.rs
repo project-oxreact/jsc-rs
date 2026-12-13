@@ -3,7 +3,8 @@
 //! and creates its own realm. Only bounded data and join handles enter the
 //! group. Never run JS, acquire a buffer guard or join while holding its lock.
 
-use super::{Error, R, Runtime, Site, Word};
+use super::{Error, R, Runtime, Site, Word, typed::Slot};
+use crate::buffers::{ArrayBuffer, SharedBacking};
 use std::cell::{Cell, OnceCell};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,12 +17,18 @@ const MAX_STARTS: usize = 16;
 const MAX_SOURCE: usize = 16 * 1024;
 const MAX_TEXT: usize = 1024;
 const MAX_REPORTS: usize = 64;
+const MAX_MESSAGES: usize = 16;
+// Charge each broadcast once at maximum extent. An alias may survive
+// dequeue and even the sender; the group allowance is never replenished.
+const MAX_TRANSFERRED: usize = 32 * 1024 * 1024;
 const WORKER_BUDGET: usize = 2_000_000;
 const DEADLINE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum Method {
     Start,
+    Broadcast,
+    ReceiveBroadcast,
     Report,
     GetReport,
     Leaving,
@@ -32,6 +39,8 @@ pub(crate) enum Method {
 impl Method {
     pub(super) const ALL: &[Self] = &[
         Self::Start,
+        Self::Broadcast,
+        Self::ReceiveBroadcast,
         Self::Report,
         Self::Sleep,
         Self::GetReport,
@@ -42,6 +51,8 @@ impl Method {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Start => "start",
+            Self::Broadcast => "broadcast",
+            Self::ReceiveBroadcast => "receiveBroadcast",
             Self::Report => "report",
             Self::GetReport => "getReport",
             Self::Leaving => "leaving",
@@ -52,7 +63,9 @@ impl Method {
 
     pub(super) fn length(self) -> u32 {
         match self {
-            Self::Start | Self::Report | Self::Sleep => 1,
+            Self::Start | Self::Report | Self::Sleep | Self::Broadcast | Self::ReceiveBroadcast => {
+                1
+            }
             _ => 0,
         }
     }
@@ -73,10 +86,70 @@ impl Failure {
     }
 }
 
+// This is the entire cross-VM value boundary. No ObjectRef, VM-owned
+// memory, symbol or scalar cell identifier can enter an inbox.
+#[derive(Clone)]
+enum Payload {
+    Buffer(SharedBacking, usize),
+    Scalar(Word),
+    Text(Arc<[u16]>),
+}
+
+impl Payload {
+    fn encode(value: &R, offset: usize) -> Result<Self, Error> {
+        match value {
+            R::Scalar(w) if w.is_number() || w.is_boolean() || w.is_undefined_or_null() => {
+                return Ok(Self::Scalar(*w));
+            }
+            R::String(_) | R::Rope(_) => {
+                return Ok(Self::Text(Arc::from(
+                    value.try_string_units(MAX_TEXT)?.as_ref(),
+                )));
+            }
+            R::Object(object) => {
+                if let Some(Slot::Buffer { buffer, .. }) = object.typed_slot()
+                    && let Some(bytes) = buffer.shared_backing()
+                {
+                    let cost = buffer
+                        .max_byte_length()
+                        .unwrap_or_else(|| buffer.byte_length());
+                    return Ok(Self::Buffer(bytes, cost));
+                }
+            }
+            _ => {}
+        }
+        Err(Error::Unsupported {
+            offset,
+            opcode: "agent broadcast payload",
+        })
+    }
+
+    fn decode(self, runtime: &Runtime<'_>, offset: usize) -> Result<R, Error> {
+        Ok(match self {
+            Self::Scalar(w) => w.into(),
+            Self::Text(text) => R::String(text),
+            Self::Buffer(bytes, cost) => {
+                let realm = runtime.realm();
+                if !realm.reserve(cost)? {
+                    return Err(Error::Unsupported {
+                        offset,
+                        opcode: "agent buffer reservation",
+                    });
+                }
+                R::Object(realm.new_buffer_object(ArrayBuffer::from_shared(bytes), cost)?)
+            }
+        })
+    }
+}
+
+type Inbox = VecDeque<(Payload, i32)>;
+
 #[derive(Default)]
 struct State {
+    // Slot zero is the initiating VM. Never reuse a departed agent's slot.
+    inboxes: Vec<Option<Inbox>>,
+    transferred: usize,
     live: usize,
-    starts: usize,
     threads: Vec<JoinHandle<()>>,
     reports: VecDeque<Arc<[u16]>>,
     failure: Option<Failure>,
@@ -139,10 +212,61 @@ impl Group {
         }
     }
 
+    fn broadcast(
+        &self,
+        sender: usize,
+        message: Payload,
+        index: i32,
+        offset: usize,
+    ) -> Result<(), Error> {
+        let mut state = self.lock();
+        self.check(&state, offset)?;
+        // Validate all destinations first. Overflow must not partially
+        // publish a message or reorder concurrent broadcasts.
+        for (id, inbox) in state.inboxes.iter().enumerate() {
+            if id != sender && inbox.as_ref().is_some_and(|q| q.len() == MAX_MESSAGES) {
+                return Err(Error::Unsupported {
+                    offset,
+                    opcode: "agent inbox limit",
+                });
+            }
+        }
+        if let Payload::Buffer(_, cost) = &message {
+            if *cost > MAX_TRANSFERRED - state.transferred {
+                return Err(Error::Unsupported {
+                    offset,
+                    opcode: "agent shared storage limit",
+                });
+            }
+            state.transferred += cost;
+        }
+        for (id, inbox) in state.inboxes.iter_mut().enumerate() {
+            if id != sender
+                && let Some(queue) = inbox
+            {
+                queue.push_back((message.clone(), index));
+            }
+        }
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    fn receive(&self, id: usize, offset: usize) -> Result<(Payload, i32), Error> {
+        let mut state = self.lock();
+        loop {
+            self.check(&state, offset)?;
+            if let Some(message) = state.inboxes[id].as_mut().ok_or(Error::Heap)?.pop_front() {
+                return Ok(message);
+            }
+            state = self.wait(state, self.start + DEADLINE);
+        }
+    }
+
     fn spawn(self: &Arc<Self>, source: Vec<u16>, path: String, offset: usize) -> Result<(), Error> {
         let mut state = self.lock();
         self.check(&state, offset)?;
-        if state.live == MAX_LIVE || state.starts == MAX_STARTS {
+        let id = state.inboxes.len();
+        if state.live == MAX_LIVE || id > MAX_STARTS {
             return Err(Error::Unsupported {
                 offset,
                 opcode: "agent worker limit",
@@ -150,7 +274,7 @@ impl Group {
         }
         let group = self.clone();
         let worker = Agent {
-            worker: true,
+            id,
             group: OnceCell::from(group.clone()),
             ..Agent::default()
         };
@@ -164,6 +288,7 @@ impl Group {
                     .unwrap_or(Err(Failure::Refused("agent worker panicked")));
                 let mut state = group.lock();
                 state.live -= 1;
+                state.inboxes[id] = None;
                 if let Err(failure) = result {
                     group.fail(&mut state, failure);
                 }
@@ -173,7 +298,7 @@ impl Group {
                 opcode: "agent thread creation",
             })?;
         state.live += 1;
-        state.starts += 1;
+        state.inboxes.push(Some(Inbox::new()));
         state.threads.push(handle);
         Ok(())
     }
@@ -217,7 +342,7 @@ fn run_worker(worker: Agent, source: &[u16], path: &str) -> Result<(), Failure> 
 #[derive(Default)]
 pub(crate) struct Agent {
     group: OnceCell<Arc<Group>>,
-    worker: bool,
+    id: usize,
     ticks: Cell<u8>,
 }
 
@@ -226,7 +351,10 @@ impl Agent {
         self.group.get_or_init(|| {
             Arc::new(Group {
                 start: Instant::now(),
-                state: Mutex::default(),
+                state: Mutex::new(State {
+                    inboxes: vec![Some(Inbox::new())],
+                    ..State::default()
+                }),
                 changed: Condvar::new(),
                 stopped: AtomicBool::new(false),
             })
@@ -249,7 +377,7 @@ impl Agent {
     }
 
     pub(in crate::interpreter) fn guard(&self) -> Guard<'_> {
-        Guard((!self.worker).then_some(self))
+        Guard((self.id == 0).then_some(self))
     }
 }
 
@@ -288,6 +416,25 @@ impl Runtime<'_> {
                     String::from_utf16_lossy(&args[1].try_string_units(MAX_TEXT)?)
                 };
                 group.spawn(source, path, offset)?;
+            }
+            Method::Broadcast => {
+                let index = crate::numeric::to_int32(args[1].try_to_number()?);
+                let payload = Payload::encode(&args[0], offset)?;
+                group.broadcast(self.realm().agent.id, payload, index, offset)?;
+            }
+            Method::ReceiveBroadcast => {
+                if !matches!(&args[0], R::Object(o) if o.is_callable()?) {
+                    return Err(self.throw_error("Error", "Expected callback", site));
+                }
+                let (payload, index) = group.receive(self.realm().agent.id, offset)?;
+                let value = payload.decode(self, offset)?;
+                // Publish both values to a rooted, private argument pair.
+                // The builtin frame then invokes the callback in this VM.
+                let pair = self.realm().create_dense_array(2)?;
+                pair.object()?.put("0".into(), value, true, true)?;
+                pair.object()?
+                    .put("1".into(), Word::from_i32(index).into(), true, true)?;
+                return Ok(pair);
             }
             Method::Report => {
                 let text = args[0].try_string_units(MAX_TEXT)?;
