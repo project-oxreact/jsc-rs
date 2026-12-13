@@ -108,8 +108,11 @@ and an optional new target. Instance and static private data fields support
 reads, writes and brand checks with `#field in object`. Each evaluation of
 a class creates distinct private names. Private methods and accessors
 check the receiver before running. Classes can also extend
-[`Number`, `Boolean` and `String`](tests/boxed_subclasses.rs) and
-[`Promise`](tests/promises.rs). Other native bases remain limited.
+[`Number`, `Boolean` and `String`](tests/boxed_subclasses.rs),
+[`Promise`](tests/promises.rs) and [`Array`](tests/array_subclasses.rs).
+An array subclass can override `Symbol.species` to choose the constructor
+that `slice`, `map`, `filter`, `splice` and `concat` use for their results.
+Other native bases remain limited.
 
 Direct [`eval`](tests/eval.rs) can read and update the caller's bindings,
 create closures and introduce non-strict `var` and function declarations.
@@ -117,6 +120,13 @@ Strict declarations stay local to the evaluation. Indirect `eval` and
 the `Function` constructor resolve names in global scope. Dynamically
 compiled code shares the script's execution budget. Source length and
 scope depth are bounded, and some host global declarations are unsupported.
+
+In the shell, [`createGlobalObject()`](tests/realms.rs) creates a realm
+with its own global bindings and built-in prototypes. Calling `other.eval`
+on the returned object runs code in that realm. Functions retain their
+original realm when called from another one. The realms share an execution
+budget, a job queue and a symbol registry. Some built-ins are still missing
+from the new global object.
 
 [Synchronous generators](tests/generators.rs) suspend at `yield` and delegate
 with `yield*`. The interpreter keeps local bindings and pending `finally`
@@ -175,6 +185,8 @@ methods. [Custom iterators](tests/script_iterators.rs) can supply values to
 `for...of`, `Array.from`, the Map and Set constructors, and the grouping
 methods. `Object.fromEntries` builds objects from iterable key-value pairs,
 including symbol keys. Maps and Sets distinguish BigInt keys from numbers.
+[Destructuring assignments](tests/assignment_patterns.rs) support nested
+patterns, default values, rest elements and assignments to object properties.
 `Object.groupBy` and `Map.groupBy` group iterable values by callback result.
 Arrays, numeric typed arrays, Maps and Sets have live
 iterators that work with `for...of` and `Array.from`, including its mapping
@@ -233,7 +245,10 @@ memory.
 
 The [JavaScript interface](src/interpreter/object/wasm.rs) supports
 `WebAssembly.validate`, `new WebAssembly.Module` and
-`new WebAssembly.Instance`. Scripts can call numeric exports, including
+`new WebAssembly.Instance`. [`WebAssembly.compile` and
+`WebAssembly.instantiate`](tests/wasm_async_vm.rs) return promises. The
+interpreter runs deferred work after draining the microtask queue.
+Scripts can call numeric exports, including
 `i64` functions that take and return BigInts. Scripts can construct,
 import, export and grow a `WebAssembly.Memory`. Its buffer shares bytes
 with the running module. Growth detaches the old buffer, so scripts must
@@ -249,9 +264,8 @@ from another instance. Calls across instances share an execution budget.
 A [table owned by one instance](tests/wasm_table_foreign_vm.rs) can hold
 an exported function from another instance and call it indirectly.
 `WebAssembly.Module.imports`, `.exports` and `.customSections` expose module
-metadata and custom section contents. Shared memory, 64-bit
-memory, asynchronous compilation and JavaScript function imports remain
-unsupported.
+metadata and custom section contents. Shared memory, 64-bit memory and
+JavaScript function imports remain unsupported.
 
 The parser accepts more syntax than the compiler can execute. General
 closures, classes, coercion, prototype dispatch and iterator protocols
@@ -295,13 +309,15 @@ from writable to executable before calling the generated code.
 
 The [DFG](src/dfg.rs) discovers basic blocks and control-flow edges in
 bytecode, finds natural loops, computes dominance frontiers for phi
-placement, identifies the definitions reaching each phi input and predicts
-addition, subtraction, multiplication and division results.
+placement and identifies the definitions reaching each phi input.
+Its [straight-line graphs](tests/dfg_graph.rs) predict result types for
+arithmetic, bitwise operations, shifts and logical negation.
 [B3](src/b3.rs) builds scalar SSA values and folds integer and floating-point
 constants. Checked integer operations retain an exit for overflow.
 [Air](src/air.rs) computes temporary liveness, builds an interference
 graph, assigns registers and allocates stack slots for spilled values.
-It plans spill and reload operations and orders parallel copies between registers and stack slots.
+It assigns scratch registers for spills and reloads and orders parallel
+copies between registers and stack slots.
 
 ### What the complete port includes
 
@@ -314,7 +330,7 @@ It plans spill and reload operations and orders parallel copies between register
 | JavaScript execution | Rust interpreter, inline caches, arithmetic profiles, opt-in Linux x86-64 Baseline execution and DFG analysis | Low-level interpreter parity, full profiling, broader Baseline coverage, DFG and FTL optimization, on-stack replacement and deoptimization across tiers |
 | Machine code | Linux x86-64 executable memory, B3 constant folding and Air register coloring | B3 and Air lowering, register allocation, assemblers, relocation, other platforms, disassembly and DOMJIT integration |
 | Regular expressions | Pattern parsing, Yarr matching, literal execution and replacement components | Full Unicode and capture semantics, string method integration and regular expression JIT |
-| WebAssembly | Decoding, validation, interpretation and synchronous calls from JavaScript | Full import support, shared memory, advanced reference types, full JavaScript interoperation, IPInt interpretation and the BBQ and OMG compiler tiers |
+| WebAssembly | Decoding, validation, interpretation, promise-based compilation and instantiation, and calls from JavaScript | Full import support, shared memory, advanced reference types, full JavaScript interoperation, IPInt interpretation and the BBQ and OMG compiler tiers |
 | Embedding and tools | Rust library, `jsc` shell, Linux shared library and a C API subset | Public ABI and platform bindings, shell options and workers, debugger, inspector protocol, profiling, diagnostics, generators and offline tools |
 
 The target is to run the complete engine without a native JavaScriptCore
