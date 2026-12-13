@@ -3,9 +3,12 @@
 // Source/JavaScriptCore/runtime/{ProxyObject,ProxyConstructor}.cpp.
 // See ../WEBKIT-LICENSES.
 
-//! Direct construction and [[Get]] / [[Set]] for ordinary targets. A trap
+//! Construction and internal methods for ordinary proxy targets. A trap
 //! suspends the property instruction just like a script accessor. Its return
 //! is checked against the *current* target descriptor on the VM stack.
+
+mod keys;
+use keys::Keys;
 
 use super::{
     ClosureTrace, Error, ObjError, ObjectRef, PropertyKey, R, ReflectMethod, Runtime, Site, Value,
@@ -143,6 +146,14 @@ impl ObjectRef {
     }
 
     pub(super) fn reflect_proxy(&self, method: ReflectMethod, args: &[R]) -> Result<R, Error> {
+        match method {
+            ReflectMethod::Has | ReflectMethod::DeleteProperty => {
+                let key = args.get(1).unwrap_or(&R::Scalar(Word::UNDEFINED)).key()?;
+                return self.proxy_query(key, method == ReflectMethod::DeleteProperty, false, true);
+            }
+            ReflectMethod::OwnKeys => return self.proxy_keys(Keys::All),
+            _ => {}
+        }
         let (write, index) = match method {
             ReflectMethod::Get => (None, 2),
             ReflectMethod::Set => (
@@ -169,126 +180,220 @@ impl ObjectRef {
     ) -> Result<R, Error> {
         let realm = &self.0.realm;
         let space = &realm.space;
+        let mut args = vec![self.key_value(key.clone())?];
+        args.extend(write.iter().cloned());
+        args.push(receiver.clone());
+        let kind = if write.is_some() {
+            Kind::Set(strict)
+        } else {
+            Kind::Get
+        };
+        let target = self.prepare(kind, args, reflect)?.identity();
+        let error = |error| match error {
+            ObjError::ScriptAccessor { .. } => realm.accessor_call(error, reflect),
+            ObjError::TypeError(message) => {
+                realm.refuse("TypeError", message);
+                Error::Property
+            }
+            ObjError::UnsupportedProxy => unsupported(),
+            _ => Error::Heap,
+        };
+        // String, symbol and BigInt values use cells too. Only a
+        // setter can accept a primitive receiver, never a data write.
+        if write.is_some() && !matches!(receiver, R::Object(_)) {
+            let mut cursor = Some(target);
+            loop {
+                let Some(id) = cursor else {
+                    return Ok(Word::FALSE.into());
+                };
+                match space.get_own_property(id, &key).map_err(error)? {
+                    Some(Property::Accessor { .. }) => break,
+                    Some(_) => return Ok(Word::FALSE.into()),
+                    None => cursor = space.get_prototype_of(id).map_err(error)?,
+                }
+            }
+        }
+        // Converting a second primitive must not collect the first
+        // temporary cell before the operation has consumed both.
+        let this = realm.store(receiver)?;
+        if let Some(input) = write {
+            let value = realm.store_with(input, false)?;
+            let ok = if strict {
+                space
+                    .set_or_throw(target, &key, value, this)
+                    .map_err(error)?;
+                true
+            } else {
+                space.set(target, &key, value, this).map_err(error)?
+            };
+            return Ok(Word::from_bool(ok).into());
+        }
+        realm.load(space.get(target, &key, this).map_err(error)?)
+    }
+
+    fn key_value(&self, key: PropertyKey) -> Result<R, Error> {
+        match key {
+            PropertyKey::String(s) => Ok(R::String(s.into())),
+            PropertyKey::Symbol(s) => self.0.realm.symbol_value(s)?.ok_or_else(unsupported),
+        }
+    }
+
+    pub(in crate::interpreter) fn proxy_query(
+        &self,
+        key: PropertyKey,
+        delete: bool,
+        strict: bool,
+        reflect: bool,
+    ) -> Result<R, Error> {
+        let kind = if delete {
+            Kind::Delete(strict)
+        } else {
+            Kind::Has
+        };
+        let target = self.prepare(kind, vec![self.key_value(key.clone())?], reflect)?;
+        let ok = if delete {
+            target.delete(key)?
+        } else {
+            target.has(key)?
+        };
+        Ok(Word::from_bool(ok).into())
+    }
+
+    /// Return the forwarding target or suspend the caller for a script trap.
+    fn prepare(&self, kind: Kind, args: Vec<R>, reflect: bool) -> Result<ObjectRef, Error> {
         let (target, handler) = self.live_slots()?;
-        let name = if write.is_some() { "set" } else { "get" };
-        // Look up the method anew, including inherited data properties.
-        // Suspending an accessor on the handler would require a second
-        // continuation before the trap itself, outside this slice.
-        let method = space
+        let realm = &self.0.realm;
+        let (name, invalid) = kind.method();
+        // Handler accessors need a separate continuation before the trap.
+        let method = realm
+            .space
             .get(handler, &name.into(), handler)
             .map_err(|_| unsupported())?;
+        let target = realm.root(target)?;
         if method == Value::UNDEFINED || method == Value::NULL {
-            let error = |error| match error {
-                ObjError::ScriptAccessor { .. } => realm.accessor_call(error, reflect),
-                ObjError::TypeError(message) => {
-                    realm.refuse("TypeError", message);
-                    Error::Property
-                }
-                ObjError::UnsupportedProxy => unsupported(),
-                _ => Error::Heap,
-            };
-            // String, symbol and BigInt values use cells too. Only a
-            // setter can accept a primitive receiver, never a data write.
-            if write.is_some() && !matches!(receiver, R::Object(_)) {
-                let mut cursor = Some(target);
-                loop {
-                    let Some(id) = cursor else {
-                        return Ok(Word::FALSE.into());
-                    };
-                    match space.get_own_property(id, &key).map_err(error)? {
-                        Some(Property::Accessor { .. }) => break,
-                        Some(_) => return Ok(Word::FALSE.into()),
-                        None => cursor = space.get_prototype_of(id).map_err(error)?,
-                    }
-                }
-            }
-            // Converting a second primitive must not collect the first
-            // temporary cell before the operation has consumed both.
-            let this = realm.store(receiver)?;
-            if let Some(input) = write {
-                let value = realm.store_with(input, false)?;
-                let ok = if strict {
-                    space
-                        .set_or_throw(target, &key, value, this)
-                        .map_err(error)?;
-                    true
-                } else {
-                    space.set(target, &key, value, this).map_err(error)?
-                };
-                return Ok(Word::from_bool(ok).into());
-            }
-            return realm.load(space.get(target, &key, this).map_err(error)?);
+            return Ok(target);
         }
         let function = match realm.load(method)? {
             R::Object(object) if object.callback_info().is_some() => object,
             R::Object(object) if object.is_callback() => return Err(unsupported()),
             _ => {
-                realm.refuse(
-                    "TypeError",
-                    if write.is_some() {
-                        "'set' property of a Proxy's handler should be callable"
-                    } else {
-                        "'get' property of a Proxy's handler should be callable"
-                    },
-                );
+                realm.refuse("TypeError", invalid);
                 return Err(Error::Property);
             }
         };
-        let key = match key {
-            PropertyKey::String(s) => R::String(s.into()),
-            PropertyKey::Symbol(s) => realm.symbol_value(s)?.ok_or_else(unsupported)?,
-        };
-        let trap = Trap {
-            target: realm.root(target)?,
-            key,
-            receiver,
-            write: write.clone(),
-            strict,
+        let argument = if matches!(kind, Kind::Set(_)) {
+            Some(args[1].clone())
+        } else {
+            None
         };
         Err(Error::Accessor(Box::new(AccessorCall {
             function,
             receiver: realm.load(handler)?,
-            argument: write,
+            argument,
             reflect,
-            proxy: Some(Box::new(trap)),
+            proxy: Some(Box::new(Trap {
+                proxy: self.clone(),
+                target,
+                kind,
+                args,
+            })),
         })))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Get,
+    Set(bool),
+    Has,
+    Delete(bool),
+    OwnKeys(Keys),
+}
+
+impl Kind {
+    fn method(self) -> (&'static str, &'static str) {
+        macro_rules! trap {
+            ($name:literal) => {
+                (
+                    $name,
+                    concat!(
+                        "'",
+                        $name,
+                        "' property of a Proxy's handler should be callable"
+                    ),
+                )
+            };
+        }
+        match self {
+            Self::Get => trap!("get"),
+            Self::Set(_) => trap!("set"),
+            Self::Has => trap!("has"),
+            Self::Delete(_) => trap!("deleteProperty"),
+            Self::OwnKeys(_) => trap!("ownKeys"),
+        }
     }
 }
 
 /// Retain independent values because trap parameters can be reassigned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::interpreter) struct Trap {
+    proxy: ObjectRef,
     target: ObjectRef,
-    key: R,
-    receiver: R,
-    write: Option<R>,
-    strict: bool,
+    kind: Kind,
+    args: Vec<R>,
 }
+
+type Completion = Result<Result<R, R>, Error>;
 
 impl Trap {
     pub(in crate::interpreter) fn arguments(&self) -> Vec<R> {
-        let mut args = vec![R::Object(self.target.clone()), self.key.clone()];
-        args.extend(self.write.iter().cloned());
-        args.push(self.receiver.clone());
-        args
+        std::iter::once(R::Object(self.target.clone()))
+            .chain(self.args.iter().cloned())
+            .collect()
     }
 
     pub(in crate::interpreter) fn trace(&self, trace: &mut ClosureTrace<'_>) {
+        trace.register(&R::Object(self.proxy.clone()));
         trace.register(&R::Object(self.target.clone()));
-        trace.register(&self.receiver);
-        if let Some(value) = &self.write {
+        for value in &self.args {
             trace.register(value);
         }
     }
 
+    fn fail(&self, msg: &str) -> Completion {
+        Ok(Err(self
+            .target
+            .0
+            .realm
+            .exception("TypeError", R::text(msg))?))
+    }
+
+    fn extensible(&self) -> Result<bool, Error> {
+        self.target
+            .0
+            .realm
+            .space
+            .is_extensible(self.target.identity())
+            .map_err(|_| Error::Heap)
+    }
+
     // The inner result is the normal or throwing completion consumed by
     // op_ret. The outer result carries failures of the interpreter itself.
-    pub(in crate::interpreter) fn finish(&self, result: R) -> Result<Result<R, R>, Error> {
+    pub(in crate::interpreter) fn finish(
+        &self,
+        result: R,
+        budget: &mut usize,
+        offset: usize,
+    ) -> Completion {
+        if let Kind::OwnKeys(keys) = self.kind {
+            return self.finish_keys(keys, result, budget, offset);
+        }
+        let write = matches!(self.kind, Kind::Set(_)).then(|| &self.args[1]);
         let realm = &self.target.0.realm;
         let fail = |msg: &str| Ok(Err(realm.exception("TypeError", R::text(msg))?));
-        if self.write.is_some() && !result.truthy() {
-            if self.strict {
-                let key = match &self.key {
+        if write.is_some() && !result.truthy() {
+            if self.kind == Kind::Set(true) {
+                let key = match &self.args[0] {
                     R::Symbol(symbol) => symbol.symbol_description().unwrap_or_default(),
                     R::String(text) => text.clone(),
                     _ => return Err(Error::Heap),
@@ -302,8 +407,34 @@ impl Trap {
         }
         let own = realm
             .space
-            .get_own_property(self.target.identity(), &self.key.key()?)
+            .get_own_property(self.target.identity(), &self.args[0].key()?)
             .map_err(|_| Error::Heap)?;
+        if matches!(self.kind, Kind::Has | Kind::Delete(_)) {
+            let success = result.truthy();
+            let delete = self.kind != Kind::Has;
+            if !success && self.kind == Kind::Delete(true) {
+                return fail("Unable to delete property.");
+            }
+            if delete == success
+                && let Some(property) = own
+            {
+                if !property.configurable() {
+                    return fail(if delete {
+                        "Proxy handler's 'deleteProperty' method should return false when the target's property is not configurable"
+                    } else {
+                        "Proxy 'has' must return 'true' for non-configurable properties"
+                    });
+                }
+                if !self.extensible()? {
+                    return fail(if delete {
+                        "Proxy handler's 'deleteProperty' method should return false when the target has property and is not extensible"
+                    } else {
+                        "Proxy 'has' must return 'true' for a non-extensible 'target' object with a configurable property"
+                    });
+                }
+            }
+            return Ok(Ok(Word::from_bool(success).into()));
+        }
         match own {
             Some(Property::Data {
                 value,
@@ -311,12 +442,12 @@ impl Trap {
                 configurable: false,
                 ..
             }) => {
-                let actual = self.write.as_ref().unwrap_or(&result);
+                let actual = write.unwrap_or(&result);
                 let expected = realm.load(value)?;
                 if !(builtins::same_value(&expected, actual)
                     || (expected.is_string_like() && expected == *actual))
                 {
-                    return fail(if self.write.is_some() {
+                    return fail(if write.is_some() {
                         "Proxy handler's 'set' on a non-configurable and non-writable property on 'target' should either return false or be the same value already on the 'target'"
                     } else {
                         "Proxy handler's 'get' result of a non-configurable and non-writable property should be the same value as the target's property"
@@ -329,12 +460,12 @@ impl Trap {
                 configurable: false,
                 ..
             }) => {
-                if self.write.is_some() && set == Value::UNDEFINED {
+                if write.is_some() && set == Value::UNDEFINED {
                     return fail(
                         "Proxy handler's 'set' method on a non-configurable accessor property without a setter should return false",
                     );
                 }
-                if self.write.is_none()
+                if write.is_none()
                     && get == Value::UNDEFINED
                     && !result.as_scalar().is_some_and(Word::is_undefined)
                 {
@@ -345,7 +476,7 @@ impl Trap {
             }
             _ => {}
         }
-        Ok(Ok(if self.write.is_some() {
+        Ok(Ok(if write.is_some() {
             Word::TRUE.into()
         } else {
             result

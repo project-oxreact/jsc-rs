@@ -398,6 +398,12 @@ impl Runtime<'_> {
     ) -> Result<R, Error> {
         let arg = |index: usize| args.get(index).unwrap_or(&UNDEFINED);
         if method != ObjectMethod::Is
+            && let R::Object(proxy) = arg(0)
+            && proxy.is_proxy()
+        {
+            return proxy.proxy_object_method(method);
+        }
+        if method != ObjectMethod::Is
             && args
                 .iter()
                 .any(|v| matches!(v, R::Object(o) if o.is_proxy()))

@@ -892,35 +892,38 @@ where
                 | "put_by_val"
                 | "del_by_val"
                 | "in_by_val" => {
-                    if op == "in_by_val" {
-                        let base = read(1)?;
-                        let RuntimeValue::Object(object) = &base else {
-                            let span = source
-                                .expression_spans
-                                .and_then(|spans| spans.get(&inst.offset()))
-                                .copied();
-                            let message = in_error_message(&base, source.text, span)?;
-                            let value = realm
-                                .exception("TypeError", RuntimeValue::String(message.into()))?;
-                            return Err(Error::Thrown {
-                                offset: inst.offset(),
-                                value,
-                            });
-                        };
-                        let key = read(2)?.in_key().map_err(|error| match error {
-                            Error::Unsupported { .. } => Error::Unsupported {
-                                offset: inst.offset(),
-                                opcode: "op_in_by_val",
-                            },
-                            error => error,
-                        })?;
-                        let result = object.has(key)?;
-                        self.write(reg(0)?, Word::from_bool(result).into())?;
-                        continue;
-                    }
                     let property_result = (|| -> Result<Option<RuntimeValue>, Error> {
                         let strict = || inst.operands().nth(3).is_some_and(|x| x.raw == 0);
                         match op {
+                            "in_by_val" => {
+                                let base = read(1)?;
+                                let RuntimeValue::Object(object) = &base else {
+                                    let span = source
+                                        .expression_spans
+                                        .and_then(|spans| spans.get(&inst.offset()))
+                                        .copied();
+                                    let message = in_error_message(&base, source.text, span)?;
+                                    let value = realm.exception(
+                                        "TypeError",
+                                        RuntimeValue::String(message.into()),
+                                    )?;
+                                    return Err(Error::Thrown {
+                                        offset: inst.offset(),
+                                        value,
+                                    });
+                                };
+                                let key = read(2)?.in_key().map_err(|error| match error {
+                                    Error::Unsupported { .. } => Error::Unsupported {
+                                        offset: inst.offset(),
+                                        opcode: "op_in_by_val",
+                                    },
+                                    error => error,
+                                })?;
+                                if object.is_proxy() {
+                                    return object.proxy_query(key, false, false, false).map(Some);
+                                }
+                                Ok(Some(Word::from_bool(object.has(key)?).into()))
+                            }
                             "get_by_val_with_this" => realm
                                 .super_property(&read(1)?, read(2)?, &read(3)?)
                                 .map(Some),
@@ -962,7 +965,17 @@ where
                             _ => {
                                 let base = read(1)?;
                                 let key = read(2)?.key()?;
-                                let removed = base.delete_key(key)?;
+                                let removed = if let RuntimeValue::Object(object) = &base
+                                    && object.is_proxy()
+                                {
+                                    object
+                                        .proxy_query(key, true, strict(), false)?
+                                        .as_scalar()
+                                        .and_then(Word::as_bool)
+                                        .ok_or(Error::Heap)?
+                                } else {
+                                    base.delete_key(key)?
+                                };
                                 if !removed && strict() {
                                     realm.refuse("TypeError", "Unable to delete property.");
                                     return Err(Error::Property);

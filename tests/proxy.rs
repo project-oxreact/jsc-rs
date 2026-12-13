@@ -143,10 +143,6 @@ fn unimplemented_internal_methods_are_not_ordinary_operations() {
         "new Proxy(function(){}, {})",
         "new Proxy(p, {})",
         "new Proxy({}, {get get(){return null}}).x",
-        "delete p.x",
-        "'x' in p",
-        "Object.keys(p)",
-        "Reflect.ownKeys(p)",
         "Object.defineProperty(p,'x',{value:1})",
         "Object.getPrototypeOf(p)",
         "JSON.stringify({p})",
@@ -226,4 +222,74 @@ fn revocation() {
 #[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_revocation() {
     differential(REVOCATION);
+}
+
+const QUERIES: &[(&str, &str)] = &[
+    (
+        r#"
+        let s=Symbol(),t=Object.create({x:2}); t[s]=4;
+        let p=new Proxy(t,{});
+        print('x' in p,Reflect.has(p,s),delete p[s],s in p,Reflect.deleteProperty(p,'x'),p.x);
+        let h={has(o,k){print(o===t,this===h,k===s);return k===s},
+               deleteProperty(o,k){print(o===t,this===h,k);return 0}};
+        p=new Proxy(t,h);
+        print(Reflect.has(p,s),'x' in p,delete p.x,Reflect.deleteProperty(p,2));
+        function strict(){'use strict';delete p.x}
+        try{strict()}catch(e){print(e.name)}
+"#,
+        "true true true false true 2\ntrue true true\ntrue true false\ntrue true x\ntrue true 2\ntrue false false false\ntrue true x\nTypeError",
+    ),
+    (
+        r#"
+        let t=Object.preventExtensions({x:1,y:2});
+        let h={has(){return false},deleteProperty(){return true}};
+        let p=new Proxy(t,h);
+        try{print('x' in p)}catch(e){print(e.name)}
+        try{Reflect.deleteProperty(p,'x')}catch(e){print(e.name)}
+        h.deleteProperty=function(o,k){return delete o[k]};
+        print(delete p.x,'x' in p);
+        h.has=function(){throw 7};try{Reflect.has(p,'y')}catch(e){print(e)}
+        let q=new Proxy(Object.freeze({a:1}),{has(){return 0},deleteProperty(){return 1}});
+        try{Reflect.has(q,'a')}catch(e){print(e.name)}
+        try{delete q.a}catch(e){print(e.name)}
+"#,
+        "TypeError\nTypeError\ntrue false\n7\nTypeError\nTypeError",
+    ),
+    (
+        r#"
+        let s=Symbol(), t={a:1,b:2,[s]:3};
+        Object.defineProperty(t,'hidden',{value:4});
+        let h={ownKeys(o){return {length:5,0:s,1:'hidden',2:'b',3:'extra',4:'a'}}};
+        let p=new Proxy(t,h);
+        let keys=Reflect.ownKeys(p);
+        print(keys.length,keys[0]===s, Object.keys(p).join(),Object.getOwnPropertyNames(p).join());
+        print(Object.getOwnPropertySymbols(p)[0]===s);
+        h.ownKeys=null;
+        print(Object.keys(p).join(), Reflect.ownKeys(p)[3]===s);
+"#,
+        "5 true b,a hidden,b,extra,a\ntrue\na,b true",
+    ),
+    (
+        r#"
+        function check(t,list){try {print(Reflect.ownKeys(new Proxy(t,{ownKeys(){return list}})).length)}catch(e){print(e.name)}}
+        let s=Symbol('s');
+        check({},['a','a']); check({},[s,s]); check({},[s,Symbol('s')]);check({},[3]);check({},null);
+        check(Object.freeze({x:1}),[]);check(Object.preventExtensions({x:1}),['x','y']);
+        check(Object.preventExtensions({x:1}),[]);
+        let p=new Proxy({x:1},{ownKeys(o){delete o.x; Object.preventExtensions(o);return []}});
+        print(Reflect.ownKeys(p).length);
+"#,
+        "TypeError\nTypeError\n2\nTypeError\nTypeError\nTypeError\nTypeError\nTypeError\n0",
+    ),
+];
+
+#[test]
+fn queries() {
+    check(QUERIES);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_queries() {
+    differential(QUERIES);
 }
