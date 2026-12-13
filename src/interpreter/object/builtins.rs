@@ -18,11 +18,11 @@
 //! # Limits
 //!
 //! Object.assign boxes Number, Boolean, String and Symbol primitive targets
-//! into the existing wrapper objects, but cannot box other primitive targets
-//! and cannot write a typed-array target. Typed-array sources contribute their
-//! virtual indices and any ordinary own properties the script added. String
-//! subjects expose indexed properties and length. Prototype objects lack
-//! general methods.
+//! into the existing wrapper objects, but cannot box other primitive targets.
+//! Typed array targets take their strict integer-indexed writes, and both
+//! typed array sources and targets contribute or accept their virtual indices
+//! plus any ordinary own properties the script added. String subjects expose
+//! indexed properties and length. Prototype objects lack general methods.
 
 use super::{ObjectRef, Realm};
 use crate::interpreter::{Error, PrototypeKind, RuntimeValue as R, Word};
@@ -786,34 +786,17 @@ impl Runtime<'_> {
     }
 
     fn assign(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
-        let mut target = args.first().unwrap_or(&UNDEFINED).clone();
-        let message = "Object.assign requires that input parameter not be null or undefined";
-        if let R::Symbol(symbol) = &target {
-            target = symbol.to_wrapper()?;
-        }
+        let target = args.first().unwrap_or(&UNDEFINED);
+        let target = self.object_assign_prepare(target, site)?;
         let R::Object(object) = &target else {
-            if is_nullish(&target) {
-                return Err(self.throw("TypeError", message, site));
-            }
-            // The result would be a wrapper object around the primitive.
-            return Err(self.unsupported(site));
+            return Err(Error::Property);
         };
-        // Writing through the target's virtual elements is a separate,
-        // unsupported operation for now.
-        if object.is_typed() {
-            return Err(self.unsupported(site));
-        }
-        let space = &self.realm.space;
         for source in args.iter().skip(1) {
             match source {
                 R::Object(source) if source.is_typed_array() => {
-                    self.assign_typed_array(object, source, site)?;
+                    self.assign_typed_array(&target, source, site)?;
                 }
-                R::Object(source) => {
-                    space
-                        .assign(object.0.id, &[source.0.id])
-                        .map_err(|error| self.fail(error, site))?;
-                }
+                R::Object(source) => self.assign_own_properties(object, source, site)?,
                 R::String(text) => self.assign_string(object, text, site)?,
                 R::Rope(_) => {
                     let units = source.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
@@ -832,12 +815,39 @@ impl Runtime<'_> {
         units: &[u16],
         site: Site<'_>,
     ) -> Result<(), Error> {
-        let space = &self.realm.space;
         for (index, unit) in units.iter().enumerate() {
-            let value = self.realm.store(R::String(Arc::from([*unit])))?;
-            space
-                .assign_key(target.0.id, &index_key(index), value)
+            let value = R::String(Arc::from([*unit]));
+            self.object_assign_write_key(target, &index_key(index), &value, site)?;
+        }
+        Ok(())
+    }
+
+    /// The ordinary enumerable own properties of a source object, in key order.
+    /// A typed array's virtual indices are handled before this by
+    /// [`Self::assign_typed_array`].
+    fn assign_own_properties(
+        &self,
+        target: &ObjectRef,
+        source: &ObjectRef,
+        site: Site<'_>,
+    ) -> Result<(), Error> {
+        let space = &self.realm.space;
+        let keys = space
+            .own_keys(source.0.id)
+            .map_err(|error| self.fail(error, site))?;
+        for key in keys {
+            let enumerable = space
+                .get_own_property(source.0.id, &key)
+                .map_err(|error| self.fail(error, site))?
+                .is_some_and(|property| property.enumerable());
+            if !enumerable {
+                continue;
+            }
+            let value = space
+                .get(source.0.id, &key, source.0.id)
                 .map_err(|error| self.fail(error, site))?;
+            let value = self.realm.load(value)?;
+            self.object_assign_write_key(target, &key, &value, site)?;
         }
         Ok(())
     }
@@ -846,25 +856,20 @@ impl Runtime<'_> {
     /// any ordinary own properties the script added.
     fn assign_typed_array(
         &self,
-        target: &ObjectRef,
+        target: &R,
         source: &ObjectRef,
         site: Site<'_>,
     ) -> Result<(), Error> {
         let length = source.typed_array_length().ok_or(Error::Property)?;
-        let space = &self.realm.space;
+        let R::Object(object) = target else {
+            return Err(Error::Property);
+        };
         for index in 0..length {
             let key = PropertyKey::from(index.to_string());
             let value = source.typed_array_element(index)?;
-            let value = self.realm.store(value)?;
-            space
-                .assign_key(target.0.id, &key, value)
-                .map_err(|error| self.fail(error, site))?;
+            self.object_assign_write_key(object, &key, &value, site)?;
         }
-        self.realm
-            .space
-            .assign(target.0.id, &[source.0.id])
-            .map(|_| ())
-            .map_err(|error| self.fail(error, site))
+        self.assign_own_properties(object, source, site)
     }
 
     fn set_prototype_of(&self, target: &R, proto: &R, site: Site<'_>) -> Result<R, Error> {

@@ -10,15 +10,20 @@
 //! `Source/JavaScriptCore/runtime/ObjectConstructor.cpp`, but no WebKit text is
 //! copied, so only the repository BSD-3-Clause license applies. Number,
 //! Boolean, String and Symbol primitive targets use the existing wrapper
-//! objects; BigInt and other primitive targets remain unsupported.
+//! objects; BigInt and other primitive targets remain unsupported. A typed
+//! array target takes the strict integer-indexed path for canonical numeric
+//! keys, which converts the value even for an out-of-bounds index and leaves
+//! invalid indices as no own property. Named and symbol keys use the ordinary
+//! write path.
 
 use super::*;
 
 impl Runtime<'_> {
     /// Validate the target before any source is processed and return it as the
     /// write receiver. Nullish targets throw, Number, Boolean, String and
-    /// Symbol primitives are boxed with the existing wrapper objects, and
-    /// other primitive or typed targets remain unsupported.
+    /// Symbol primitives are boxed with the existing wrapper objects, typed
+    /// array targets write their virtual elements, and other primitive or
+    /// typed targets remain unsupported.
     pub(crate) fn object_assign_prepare(&self, target: &R, site: Site<'_>) -> Result<R, Error> {
         let R::Object(object) = target else {
             match target {
@@ -36,7 +41,7 @@ impl Runtime<'_> {
                 _ => return Err(self.unsupported(site)),
             }
         };
-        if object.is_typed() {
+        if object.is_typed() && !object.is_typed_array() {
             return Err(self.unsupported(site));
         }
         Ok(target.clone())
@@ -46,6 +51,12 @@ impl Runtime<'_> {
     /// same path as a strict assignment, including inherited and own accessors.
     /// A script setter becomes an accessor suspension with the target as its
     /// receiver; the setter's return value is discarded by the VM.
+    ///
+    /// A typed array handles canonical numeric keys itself. Its element
+    /// conversion runs first, so a BigInt element rejects a Number and a Number
+    /// element rejects a BigInt even when the index is out of bounds, and an
+    /// invalid index then writes nothing. Named and symbol keys fall through to
+    /// the ordinary store, where the read-only accessors keep their errors.
     pub(crate) fn object_assign_write(
         &self,
         target: &R,
@@ -57,14 +68,29 @@ impl Runtime<'_> {
             return Err(Error::Property);
         };
         let key = key.key().map_err(|_| self.unsupported(site))?;
+        self.object_assign_write_key(object, &key, value, site)
+    }
+
+    /// One `Object.assign` write with the key already converted to a property
+    /// key. Shared by the lowered write and the host fallback.
+    pub(crate) fn object_assign_write_key(
+        &self,
+        target: &ObjectRef,
+        key: &PropertyKey,
+        value: &R,
+        site: Site<'_>,
+    ) -> Result<(), Error> {
+        if target.typed_put(key, value, true)? {
+            return Ok(());
+        }
         let value = self.realm.store(value.clone())?;
-        if object
-            .set_past_string_characters(&key, value, true)?
+        if target
+            .set_past_string_characters(key, value, true)?
             .is_some()
         {
             return Ok(());
         }
-        match self.realm.space.assign_key(object.0.id, &key, value) {
+        match self.realm.space.assign_key(target.0.id, key, value) {
             Ok(()) => Ok(()),
             Err(error @ ObjError::ScriptAccessor { .. }) => {
                 Err(self.realm.accessor_call(error, true))

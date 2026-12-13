@@ -55,6 +55,113 @@ const STRICT_CODE: &str = r"function strictly() {
           let s = new Uint8Array(3); s.length = 9; s.byteOffset = 1; s[0] = 4;
           print(s.length, s.byteOffset, s);";
 
+const ASSIGN: &str = r"function show(name, f) {
+              try { print(name, f()); }
+              catch (e) { print(name, e.name + ': ' + e.message); }
+          }
+          show('basic', function () {
+              var a = new Uint8Array([1, 2, 3]);
+              var r = Object.assign(a, {0: 9, 1: 300, 2: -1});
+              return [r === a, a[0], a[1], a[2], a.length, a[3]].join(' ');
+          });
+          show('named-symbol', function () {
+              var a = new Uint8Array(2), k = Symbol('k'), src = {x: 1};
+              src[k] = 2;
+              var r = Object.assign(a, src);
+              var dx = Object.getOwnPropertyDescriptor(a, 'x');
+              var dk = Object.getOwnPropertyDescriptor(a, k);
+              return [r === a, a.x, a[k], 'x' in a, k in a, dx.writable, dx.enumerable, dx.configurable,
+                  dk.value === 2, dk.writable, dk.enumerable, dk.configurable].join(' ');
+          });
+          show('out-of-bounds', function () {
+              var a = new Uint8Array([1, 2]);
+              var r = Object.assign(a, {2: 9, 3: 'x'});
+              return [r === a, a[1], a[2], a[3], '2' in a, '3' in a,
+                  Object.getOwnPropertyDescriptor(a, '2') === undefined].join(' ');
+          });
+          show('canonical', function () {
+              var a = new Uint8Array([1, 2]);
+              Object.assign(a, {'1.5': 5, '-0': 6, 'NaN': 7, '01': 8, '-1': 9});
+              return [a['1.5'], a['-0'], a['NaN'], a['01'], a['-1'],
+                  '1.5' in a, '-0' in a, 'NaN' in a, '01' in a, '-1' in a].join(' ');
+          });
+          show('readonly-length', function () {
+              var a = new Uint8Array(2);
+              try { Object.assign(a, {length: 5}); return 'no'; }
+              catch (e) { return [e.name, e.message, a.length].join(' '); }
+          });
+          show('typed-source', function () {
+              var a = new Uint8Array(3);
+              var r = Object.assign(a, new Uint8Array([4, 5]));
+              return [r === a, a[0], a[1], a[2]].join(' ');
+          });
+          show('typed-source-oob', function () {
+              var a = new Uint8Array(2);
+              Object.assign(a, new Uint8Array([4, 5, 6]));
+              return [a[0], a[1], a[2], '2' in a].join(' ');
+          });
+          show('u8-bigint', function () {
+              var a = new Uint8Array(2);
+              try { Object.assign(a, {0: 5n}); return 'no'; }
+              catch (e) { return [e.name, e.message, a[0]].join(' '); }
+          });
+          show('u8-bigint-oob', function () {
+              var a = new Uint8Array(1);
+              try { Object.assign(a, {1: 5n}); return 'no'; }
+              catch (e) { return [e.name, e.message, a[0]].join(' '); }
+          });
+          show('bigint-basic', function () {
+              var a = new BigInt64Array([1n, 2n]);
+              var r = Object.assign(a, {0: 5n, 1: -1n});
+              return [r === a, a[0], a[1]].join(' ');
+          });
+          show('biguint-basic', function () {
+              var a = new BigUint64Array([1n, 2n]);
+              Object.assign(a, {0: -1n, 1: 5n});
+              return [a[0], a[1]].join(' ');
+          });
+          show('bigint-number', function () {
+              var a = new BigInt64Array(2);
+              try { Object.assign(a, {0: 5}); return 'no'; }
+              catch (e) { return [e.name, e.message, a[0]].join(' '); }
+          });
+          show('bigint-oob-number', function () {
+              var a = new BigInt64Array([1n]);
+              try { Object.assign(a, {1: 5}); return 'no'; }
+              catch (e) { return [e.name, e.message, a[0]].join(' '); }
+          });
+          show('bigint-oob-bigint', function () {
+              var a = new BigInt64Array([1n]);
+              var r = Object.assign(a, {1: 5n});
+              return [r === a, a[0], a[1], '1' in a].join(' ');
+          });
+          show('bigint-named-symbol', function () {
+              var a = new BigInt64Array([1n]), k = Symbol('k'), src = {x: 2};
+              src[k] = 3n;
+              Object.assign(a, src);
+              return [a[0], a.x, a[k], 'x' in a, k in a,
+                  Object.getOwnPropertyDescriptor(a, k).value === 3n].join(' ');
+          });
+          show('resized-shrink', function () {
+              var b = new ArrayBuffer(4, {maxByteLength: 8});
+              var a = new Uint8Array(b, 0, 4);
+              b.resize(2);
+              var r = Object.assign(a, {0: 9, 4: 8});
+              return [r === a, a[0], a.length, '0' in a, '4' in a].join(' ');
+          });
+          show('detached', function () {
+              var b = new ArrayBuffer(4), a = new Uint8Array(b);
+              b.transfer();
+              var r = Object.assign(a, {0: 9, x: 1});
+              return [r === a, a[0], a.length, '0' in a, a.x, 'x' in a].join(' ');
+          });
+          show('detached-bigint', function () {
+              var b = new ArrayBuffer(8), a = new BigInt64Array(b);
+              b.transfer();
+              try { Object.assign(a, {0: 5}); return 'no'; }
+              catch (e) { return [e.name, e.message, a[0]].join(' '); }
+          });";
+
 const RESIZABLE: &str = r"let r = new ArrayBuffer(4, {maxByteLength: 16});
           let t = new Uint8Array(r), f = new Uint8Array(r, 0, 4), o = new Uint8Array(r, 2);
           let w = new Uint16Array(r);
@@ -204,6 +311,43 @@ fn strict_code_throws_where_the_native_shell_throws() {
 }
 
 #[test]
+fn object_assign_writes_typed_array_targets() {
+    let out = lines(ASSIGN);
+    assert_eq!(
+        out,
+        [
+            "basic true 9 44 255 3 ",
+            "named-symbol true 1 2 true true true true true true true true true",
+            "out-of-bounds true 2   false false true",
+            "canonical    8  false false false true false",
+            "readonly-length TypeError Attempted to assign to readonly property. 2",
+            "typed-source true 4 5 0",
+            "typed-source-oob 4 5  false",
+            "u8-bigint TypeError Conversion from 'BigInt' to 'number' is not allowed. 0",
+            "u8-bigint-oob TypeError Conversion from 'BigInt' to 'number' is not allowed. 0",
+            "bigint-basic true 5 -1",
+            "biguint-basic 18446744073709551615 5",
+            "bigint-number TypeError Invalid argument type in ToBigInt operation 0",
+            "bigint-oob-number TypeError Invalid argument type in ToBigInt operation 1",
+            "bigint-oob-bigint true 1  false",
+            "bigint-named-symbol 1 2 3 true true true",
+            "resized-shrink true  0 false false",
+            "detached true  0 false 1 true",
+            "detached-bigint TypeError Invalid argument type in ToBigInt operation ",
+        ]
+    );
+}
+
+/// The pinned shell prints the same assigned elements, named properties, symbol
+/// keys, conversions and out-of-bounds results.
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn object_assign_matches_native() {
+    let expected = compare_with_native("assign", ASSIGN);
+    assert_eq!(expected.lines().count(), 18);
+}
+
+#[test]
 fn views_follow_a_resizable_buffer() {
     let out = lines(RESIZABLE);
     assert_eq!(
@@ -326,8 +470,6 @@ fn unsupported_paths_fail_explicitly() {
         "Object.keys(new Uint8Array(2))",
         "Object.getPrototypeOf(new Uint8Array(2))",
         "Object.freeze(new Uint8Array(2))",
-        // Typed array targets would write their virtual elements.
-        "Object.assign(new Uint8Array(2), {0: 7})",
         // Converting an object needs user code.
         "new Uint8Array(2).indexOf(0, {valueOf: 1})",
         "new Uint8Array(1)[0] = {valueOf: 1}",
@@ -464,7 +606,6 @@ fn native_runs_what_this_engine_refuses() {
         "print(new Uint8Array(2).constructor === Uint8Array)",
         "let r = 0; for (let k in new Uint8Array(2)) r += 1; print(r)",
         "print(Object.keys(new Uint8Array(2)))",
-        "let a = new Uint8Array(2); Object.assign(a, {0: 7}); print(a[0])",
         "print(new ArrayBuffer(4).slice(1).byteLength)",
     ]
     .into_iter()
