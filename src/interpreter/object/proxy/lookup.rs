@@ -91,6 +91,9 @@ impl Trap {
                 Word::from_bool(ok).into()
             }
             Kind::OwnKeys(keys) => keys.filter(&self.target, self.target.visible_keys()?)?,
+            Kind::AccessDescriptor(ref check) => {
+                return self.check_access(check, self.current(None)?);
+            }
             Kind::Descriptor(Query::Descriptor) => reflect(Reflect::GetOwnPropertyDescriptor)?,
             Kind::Descriptor(query) => {
                 let prop = realm

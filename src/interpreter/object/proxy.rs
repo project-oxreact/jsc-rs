@@ -429,6 +429,8 @@ enum Kind {
     Delete(bool),
     OwnKeys(Keys),
     Descriptor(descriptor::Query),
+    // Validate the completed outer get/set against a proxy target.
+    AccessDescriptor(Box<AccessCheck>),
     /// Continue `getOwnPropertyDescriptor` validation after the target proxy's
     /// `isExtensible` trap has run.
     DescriptorExtensible(descriptor::Query),
@@ -459,6 +461,12 @@ enum Kind {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AccessCheck {
+    result: R,
+    write: Option<R>,
+}
+
 impl Kind {
     fn method(&self) -> (&'static str, &'static str) {
         macro_rules! trap {
@@ -474,7 +482,9 @@ impl Kind {
             };
         }
         match self {
-            Self::Descriptor(_) | Self::Receiver { .. } => trap!("getOwnPropertyDescriptor"),
+            Self::Descriptor(_) | Self::AccessDescriptor(_) | Self::Receiver { .. } => {
+                trap!("getOwnPropertyDescriptor")
+            }
             Self::DescriptorExtensible(_) => trap!("isExtensible"),
             Self::Define(..) | Self::DefineNested { .. } => trap!("defineProperty"),
             Self::Get => trap!("get"),
@@ -521,6 +531,12 @@ impl Trap {
     pub(in crate::interpreter) fn trace(&self, trace: &mut ClosureTrace<'_>) {
         match self.kind {
             Kind::Define(_, ref desc) | Kind::DefineNested { ref desc, .. } => desc.trace(trace),
+            Kind::AccessDescriptor(ref check) => {
+                trace.register(&check.result);
+                if let Some(value) = &check.write {
+                    trace.register(value);
+                }
+            }
             _ => {}
         }
         if let Kind::Receiver { ref value, .. } = self.kind {
@@ -583,6 +599,14 @@ impl Trap {
                 return self.finish_receiver(result, value, strict);
             }
             Kind::Descriptor(query) => return self.finish_descriptor(result, query),
+            Kind::AccessDescriptor(ref check) => {
+                let absent = result.as_scalar().is_some_and(Word::is_undefined);
+                let completion = self.finish_descriptor(result, descriptor::Query::Descriptor)?;
+                if absent && completion.is_ok() {
+                    return self.check_access(check, None);
+                }
+                return Ok(completion);
+            }
             Kind::DescriptorExtensible(query) => {
                 return self.finish_descriptor_extensible(result, query);
             }
@@ -620,19 +644,16 @@ impl Trap {
             }
             return Ok(Ok(Word::FALSE.into()));
         }
-        let own = realm
-            .space
-            .get_own_property(self.target.identity(), &self.args[0].key()?)
-            .map_err(|_| Error::Heap)?;
         if matches!(self.kind, Kind::Has | Kind::Delete(_)) {
             let success = result.truthy();
             let delete = self.kind != Kind::Has;
             if !success && self.kind == Kind::Delete(true) {
                 return fail("Unable to delete property.");
             }
-            if delete == success
-                && let Some(property) = own
-            {
+            if delete != success {
+                return Ok(Ok(Word::from_bool(success).into()));
+            }
+            if let Some(property) = self.current(None)? {
                 if !property.configurable() {
                     return fail(if delete {
                         "Proxy handler's 'deleteProperty' method should return false when the target's property is not configurable"
@@ -650,6 +671,18 @@ impl Trap {
             }
             return Ok(Ok(Word::from_bool(success).into()));
         }
+        let check = AccessCheck {
+            write: write.cloned(),
+            result,
+        };
+        let own = self.current(Some(&check))?;
+        self.check_access(&check, own)
+    }
+
+    fn check_access(&self, check: &AccessCheck, own: Option<Property<R>>) -> Completion {
+        let result = &check.result;
+        let write = check.write.as_ref();
+        let fail = |msg: &str| self.fail(msg);
         match own {
             Some(Property::Data {
                 value,
@@ -657,8 +690,8 @@ impl Trap {
                 configurable: false,
                 ..
             }) => {
-                let actual = write.unwrap_or(&result);
-                let expected = realm.load(value)?;
+                let actual = write.unwrap_or(result);
+                let expected = value;
                 if !(builtins::same_value(&expected, actual)
                     || (expected.is_string_like() && expected == *actual))
                 {
@@ -675,13 +708,13 @@ impl Trap {
                 configurable: false,
                 ..
             }) => {
-                if write.is_some() && set == Value::UNDEFINED {
+                if write.is_some() && set.as_scalar().is_some_and(Word::is_undefined) {
                     return fail(
                         "Proxy handler's 'set' method on a non-configurable accessor property without a setter should return false",
                     );
                 }
                 if write.is_none()
-                    && get == Value::UNDEFINED
+                    && get.as_scalar().is_some_and(Word::is_undefined)
                     && !result.as_scalar().is_some_and(Word::is_undefined)
                 {
                     return fail(
@@ -694,7 +727,7 @@ impl Trap {
         Ok(Ok(if write.is_some() {
             Word::TRUE.into()
         } else {
-            result
+            result.clone()
         }))
     }
 }

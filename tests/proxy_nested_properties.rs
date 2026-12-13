@@ -16,6 +16,26 @@ function show(label, f) {
     catch (e) { print(label + ":" + e.name + "|" + e.message); }
 }
 var log = [];
+show("access-descriptor", function () {
+    let trace = [];
+    let t = Object.defineProperty({}, "x", {value: 7});
+    let p = new Proxy(t, {getOwnPropertyDescriptor(t,k) {
+        trace.push(k); gc(); return Reflect.getOwnPropertyDescriptor(t,k);
+    }});
+    let o = new Proxy(p, {get(t,k){return k==="x"?8:{n:3}},set(){return true},has(){return true}});
+    let a = o.y.n;
+    try {o.x;} catch (e) {trace.push(e.name)}
+    try {o.x=1;} catch (e) {trace.push(e.name)}
+    return [a, "x" in o, trace.join(",")].join("|");
+});
+show("descriptor-error", function () {
+    let p = new Proxy({}, {getOwnPropertyDescriptor(){throw Error("inner")}});
+    return new Proxy(p,{get(){return 42}}).x;
+});
+show("getter-absent", function () {
+    let p = new Proxy({}, {get getOwnPropertyDescriptor(){return undefined}});
+    return new Proxy(p,{get(){return 42}}).x;
+});
 var inner = new Proxy({x:1,y:2}, {
     get(t,k,r) { log.push("ig:"+k+":"+(r===outer)); return t[k]; },
     set(t,k,v,r) { log.push("is:"+k+":"+v+":"+(r===outer)); t[k]=v; return true; }
@@ -88,6 +108,9 @@ show("outer-revoked", function () {
 "#;
 
 const EXPECTED: &str = "\
+access-descriptor:3|true|y,x,TypeError,x,TypeError
+descriptor-error:Error|inner
+getter-absent:42
 get:1|ig:x:true
 set:9|is:y:9:true,ig:y:true
 two-level:1|ig:x:false

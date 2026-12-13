@@ -296,14 +296,14 @@ impl ObjectRef {
 }
 
 impl Trap {
-    fn current(&self) -> Result<Option<Property<R>>, Error> {
+    pub(super) fn current(
+        &self,
+        access: Option<&super::AccessCheck>,
+    ) -> Result<Option<Property<R>>, Error> {
         let realm = &self.target.0.realm;
         let key = self.args[0].key()?;
         if self.target.is_proxy() {
-            // A nested target's descriptor goes through its own gOPD trap
-            // when one exists; the synchronous forwarding path covers an
-            // absent trap. A script trap needs a continuation this validation
-            // does not yet provide, so keep that shape explicitly unsupported.
+            // Keep the outer result alive while a nested descriptor trap runs.
             let key_value = self.args[0].clone();
             let result = match self.target.proxy_descriptor(
                 &[R::Object(self.target.clone()), key_value],
@@ -314,7 +314,13 @@ impl Trap {
                 },
             ) {
                 Ok(result) => result,
-                Err(Error::Accessor(_)) => return Err(unsupported()),
+                Err(Error::Accessor(mut call)) => {
+                    let (Some(check), Some(trap)) = (access, call.proxy.as_mut()) else {
+                        return Err(unsupported());
+                    };
+                    trap.kind = Kind::AccessDescriptor(Box::new(check.clone()));
+                    return Err(Error::Accessor(call));
+                }
                 Err(error) => return Err(error),
             };
             if result.as_scalar().is_some_and(Word::is_undefined) {
@@ -366,7 +372,7 @@ impl Trap {
     }
 
     pub(super) fn finish_descriptor(&self, result: R, query: Query) -> Completion {
-        let current = self.current()?;
+        let current = self.current(None)?;
         if result.as_scalar().is_some_and(Word::is_undefined) {
             if let Some(p) = current {
                 if !p.configurable() {
@@ -404,6 +410,9 @@ impl Trap {
             if desc.0.writable_state() == Some(false) && p.writable() == Some(true) {
                 return self.fail("Result from 'getOwnPropertyDescriptor' can't be non-configurable and non-writable when the target's property is writable");
             }
+        }
+        if let Kind::AccessDescriptor(check) = &self.kind {
+            return self.check_access(check, Some(desc.property()));
         }
         Ok(Ok(match query {
             Query::Writable => Word::from_bool(desc.0.writable()).into(),
@@ -479,7 +488,7 @@ impl Trap {
         }
         let locked = desc.0.configurable_state() == Some(false);
         let extensible = self.extensible()?;
-        if let Some(current) = self.current()? {
+        if let Some(current) = self.current(None)? {
             if !desc.compatible(Some(&current), extensible) {
                 return self.fail("Proxy's 'defineProperty' trap did not define a property on its target that is compatible with the trap's input descriptor");
             }
