@@ -137,6 +137,23 @@ impl Realm {
             Some((_, CollectionFunction::ArrayNext))
         ))
     }
+
+    /// Whether `%StringIteratorPrototype%.next` is still the intrinsic string
+    /// iterator `next`.
+    pub(super) fn string_iterator_protocol_is_fast(self: &Rc<Self>) -> Result<bool, Error> {
+        let prototype = self.prototypes()?.string_iterator;
+        let Some(Property::Data { value, .. }) = self
+            .space
+            .get_own_property(prototype, &"next".into())
+            .map_err(|_| Error::Heap)?
+        else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            self.collection_functions.borrow().get(&value).copied(),
+            Some((_, CollectionFunction::StringNext))
+        ))
+    }
 }
 
 fn not_iterable_message(items: &R) -> &'static str {
@@ -295,6 +312,7 @@ impl super::Runtime<'_> {
                 }
                 false
             }
+            Some((_, CollectionFunction::StringNext)) if it.is_string_iterator() => false,
             _ => return Ok(absent),
         };
         Ok(Word::from_bool(entries).into())
@@ -489,16 +507,25 @@ impl Realm {
             R::String(_) | R::Rope(_) => {
                 let string = self.prototypes()?.string;
                 if gate(string, STRING_ITERATOR, false)? {
+                    if !self.string_iterator_protocol_is_fast()? {
+                        return Err(unsupported());
+                    }
                     return Ok(source.clone());
                 }
             }
             // A String object iterates the string it holds, unless the
-            // iterator method was replaced.
+            // iterator method, %StringIteratorPrototype%.next, or its own
+            // ToString conversion was replaced.
             R::Object(object) if object.is_string_wrapper() => {
-                if gate(object.identity(), STRING_ITERATOR, false)?
-                    && let Some(text) = object.wrapped_text()
-                {
-                    return Ok(text);
+                if gate(object.identity(), STRING_ITERATOR, false)? {
+                    if !self.string_iterator_protocol_is_fast()? {
+                        return Err(unsupported());
+                    }
+                    return match object.boxed_primitive() {
+                        Ok(Some(text)) => Ok(text),
+                        Ok(None) | Err(Error::Unsupported { .. }) => Err(unsupported()),
+                        Err(error) => Err(error),
+                    };
                 }
             }
             // Arguments has its own iterator even when the prototype is null.
@@ -574,6 +601,21 @@ impl Realm {
                         let next = object.get(&"next".encode_utf16().collect::<Vec<_>>())?;
                         if !matches!(next, R::Object(ref function) if function.collection_function()
                             == Some((CollectionKind::Map, CollectionFunction::ArrayNext)))
+                        {
+                            return Err(unsupported());
+                        }
+                        if !gate(object.identity(), IDENTITY, false)? {
+                            break;
+                        }
+                        return Ok(source.clone());
+                    }
+                    if id == roots.string_iterator {
+                        if !object.is_string_iterator() {
+                            break;
+                        }
+                        let next = object.get(&"next".encode_utf16().collect::<Vec<_>>())?;
+                        if !matches!(next, R::Object(ref function) if function.collection_function()
+                            == Some((CollectionKind::Map, CollectionFunction::StringNext)))
                         {
                             return Err(unsupported());
                         }
@@ -734,6 +776,7 @@ impl R {
             R::Object(iterator)
                 if iterator.is_collection_iterator()
                     || iterator.is_array_iterator()
+                    || iterator.is_string_iterator()
                     || iterator.is_regexp_string_iterator() =>
             {
                 Ok(iterator.iterator_step_at(offset)?.map(|item| (index, item)))

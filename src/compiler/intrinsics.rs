@@ -1113,6 +1113,25 @@ impl Compiler<'_> {
                 )?;
                 return Ok((self.forward_intrinsic(first - 1, &[value], construct)?, 1));
             }
+            DerivedString { has_arg } => {
+                let start_of_region = self.out.position();
+                let target = first - 1;
+                let text = if has_arg {
+                    self.string_coerce(first, call)?
+                } else {
+                    self.constant(RuntimeValue::text(""))?
+                };
+                let prototype = self.iterator_member(target, "prototype")?;
+                let result = self.emit_call(
+                    Callee::Host(Host::DerivedString),
+                    &[text, target, prototype],
+                    call,
+                    false,
+                )?;
+                self.native_frames
+                    .push((start_of_region..self.out.position(), "String"));
+                return Ok((result, usize::from(has_arg)));
+            }
             StringRaw => return self.string_raw(first),
             StringReplace(all) => return Ok((self.string_replace_frame(first, all)?, 2)),
             StringAt => return self.string_at_frame(StringMethod::At),
@@ -1139,6 +1158,7 @@ impl Compiler<'_> {
             StringToLowerCase => return self.string_no_args_frame(StringMethod::ToLowerCase),
             StringToUpperCase => return self.string_no_args_frame(StringMethod::ToUpperCase),
             StringNormalize => return self.string_normalize_frame(),
+            StringIterator => return self.string_iterator_frame(),
             ObjectDefineGetter | ObjectDefineSetter => {
                 let (method, message) = if method == ObjectDefineGetter {
                     (ObjectPrototypeMethod::DefineGetter, "invalid getter usage")

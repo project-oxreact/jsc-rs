@@ -1271,9 +1271,17 @@ fn native_executes_broadened_comparison_branches_nullish_not_and_switch() {
         };
         assert_eq!(value, RuntimeValue::Scalar(ValueBits::from_bool(expect)));
     }
+    // Two flat primitive strings compare natively; mixed string vs number still slow-exits.
+    let NativeExecution::Return { value, .. } = strict_pair
+        .execute_entry(&[str_val("a"), str_val("a")], 10_000)
+        .unwrap()
+    else {
+        panic!("expected native string strict equality return");
+    };
+    assert_eq!(value, RuntimeValue::Scalar(ValueBits::from_bool(true)));
     assert!(matches!(
         strict_pair
-            .execute_entry(&[str_val("a"), str_val("a")], 10_000)
+            .execute_entry(&[str_val("1"), i32_val(1)], 10_000)
             .unwrap(),
         NativeExecution::SlowExit {
             reason: SlowExitReason::LhsNotInt32,
@@ -2374,12 +2382,10 @@ fn native_indexed_array_loops_keep_integer_keys_in_the_compiled_frame() {
         .expect("indexed array loop with op_is_object + op_to_property_key must compile");
     let bytes = &script.function_block(0).unwrap().bytecode().bytes;
 
-    // Drive `sum_and_bump(arr, 3)` natively with a synthetic non-scalar array marker and
-    // verify numeric keys stay in native code through the get and put handoffs.
+    // Drive `sum_and_bump(arr, 3)` natively with a synthetic non-string, non-scalar
+    // array marker and verify numeric keys stay in native code through the get and put handoffs.
     let mut backing = vec![10i32, 20, 30];
-    let arr_marker = RuntimeValue::String(std::sync::Arc::from(
-        "synthetic-array".encode_utf16().collect::<Vec<u16>>(),
-    ));
+    let arr_marker = RuntimeValue::BigInt(std::sync::Arc::new(jsc_rs::bigint::BigInt::from(1i64)));
     let args = [arr_marker, i32_val(3)];
     let mut locals = vec![RuntimeValue::Scalar(ValueBits::UNDEFINED); compiled.locals()];
     let mut get_val_handoffs = 0usize;

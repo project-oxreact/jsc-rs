@@ -216,6 +216,9 @@ pub(crate) enum BuiltinFrame {
     String {
         construct: bool,
     },
+    DerivedString {
+        has_arg: bool,
+    },
     StringAt,
     StringReplace(bool),
     StringCharAt,
@@ -241,6 +244,7 @@ pub(crate) enum BuiltinFrame {
     StringToLowerCase,
     StringToUpperCase,
     StringNormalize,
+    StringIterator,
     StringRaw,
     ObjectDefineGetter,
     ObjectDefineSetter,
@@ -344,6 +348,7 @@ impl BuiltinFrame {
             | Self::StringToLowerCase
             | Self::StringToUpperCase
             | Self::StringNormalize
+            | Self::StringIterator
             | Self::CaptureStackTrace
             | Self::RegExpToString
             | Self::ObjectToString
@@ -455,6 +460,14 @@ impl BuiltinFrame {
             Some(HostConstructor::BigInt) if !construct && input_object => {
                 return Some(Self::BigInt);
             }
+            Some(HostConstructor::String)
+                if construct
+                    && matches!(new_target, Some(R::Object(target)) if target.identity() != object.identity()) =>
+            {
+                return Some(Self::DerivedString {
+                    has_arg: !args.is_empty(),
+                });
+            }
             Some(HostConstructor::String) if input_object => {
                 return Some(Self::String { construct });
             }
@@ -529,6 +542,7 @@ impl BuiltinFrame {
         }
         match object.collection_function()?.1 {
             CollectionFunction::BuiltinFrame(method) => Some(method),
+            CollectionFunction::StringIterator if !construct => Some(Self::StringIterator),
             CollectionFunction::RegExpStringNext if !construct => Some(Self::RegExpStringNext),
             CollectionFunction::RegExpProtoFlags if !construct => Some(Self::RegExpFlagsGetter),
             CollectionFunction::Symbol(SymbolMethod::Create) => Some(Self::SymbolCreate),
@@ -888,6 +902,7 @@ impl HostConstructor {
             Self::Builtin(BuiltinFrame::StringReplace(false)) => "replace",
             Self::Builtin(BuiltinFrame::StringReplace(true)) => "replaceAll",
             Self::Builtin(BuiltinFrame::StringRaw) => "raw",
+            Self::Builtin(BuiltinFrame::DerivedString { .. }) => "String",
             Self::Builtin(BuiltinFrame::StringAt) => "at",
             Self::Builtin(BuiltinFrame::StringCharAt) => "charAt",
             Self::Builtin(BuiltinFrame::StringCharCodeAt) => "charCodeAt",
@@ -1140,6 +1155,26 @@ impl HostConstructor {
                     kind == CallKind::SuperConstruct,
                 )?,
             }),
+        }
+    }
+}
+
+impl ObjectRef {
+    /// Descriptor kind tag (`3..=11`) when this object is one of the pristine
+    /// `String.prototype` builtins specialized by Baseline JIT, or `None`.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn baseline_string_builtin_kind(&self) -> Option<u64> {
+        match self.host_constructor()? {
+            HostConstructor::Builtin(BuiltinFrame::StringCharCodeAt) => Some(3),
+            HostConstructor::Builtin(BuiltinFrame::StringCharAt) => Some(4),
+            HostConstructor::Builtin(BuiltinFrame::StringCodePointAt) => Some(5),
+            HostConstructor::Builtin(BuiltinFrame::StringStartsWith) => Some(6),
+            HostConstructor::Builtin(BuiltinFrame::StringEndsWith) => Some(7),
+            HostConstructor::Builtin(BuiltinFrame::StringIncludes) => Some(8),
+            HostConstructor::Builtin(BuiltinFrame::StringIndexOf) => Some(9),
+            HostConstructor::Builtin(BuiltinFrame::StringSubstring) => Some(10),
+            HostConstructor::Builtin(BuiltinFrame::StringSubstr) => Some(11),
+            _ => None,
         }
     }
 }

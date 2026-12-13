@@ -182,6 +182,34 @@ impl FrameScratch {
         Ok(source.clone())
     }
 
+    /// Resolve a marshaled non-scalar source back to its live `RuntimeValue`
+    /// without cloning.
+    pub(in crate::baseline) fn source_value<'a>(
+        source: &'a Source,
+        locals: &'a [RuntimeValue],
+        args: &'a [RuntimeValue],
+        constants: &'a [RuntimeValue],
+    ) -> &'a RuntimeValue {
+        match source {
+            Source::Moved(value) => value,
+            Source::Slot(i) if *i < locals.len() => &locals[*i],
+            Source::Slot(i) if *i < locals.len() + args.len() => &args[*i - locals.len()],
+            Source::Slot(i) => &constants[*i - locals.len() - args.len()],
+        }
+    }
+
+    /// Append a synthetic cell handle (e.g. pre-allocated ASCII/UTF-16 single-unit
+    /// string or pristine `String.prototype` builtin) after `marshal`, returning
+    /// its synthetic JSVALUE64 cell word.
+    pub(in crate::baseline) fn push_synthetic(&mut self, value: RuntimeValue) -> Option<u64> {
+        let handle = (self.non_scalars.len() as u64)
+            .checked_add(2)
+            .and_then(|n| n.checked_mul(8))
+            .filter(|w| w & NOT_CELL_MASK == 0 && *w >= 16)?;
+        self.non_scalars.push(Source::Moved(value));
+        Some(handle)
+    }
+
     pub(in crate::baseline) fn materialize(
         &mut self,
         locals: &mut [RuntimeValue],
@@ -208,7 +236,7 @@ impl FrameScratch {
         // An unchanged source continues to own its original root guard.
         for (k, source) in self.non_scalars.iter_mut().enumerate() {
             let Source::Slot(i) = *source else {
-                unreachable!()
+                break;
             };
             if i >= locals.len() {
                 break;

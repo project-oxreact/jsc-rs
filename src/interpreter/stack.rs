@@ -1804,6 +1804,12 @@ pub(crate) trait BaselineHook {
     fn slow_resume_offset(&self, block_id: Option<usize>, slow_pc: usize) -> Option<usize>;
 
     fn on_abrupt_completion(&mut self, block_id: Option<usize>, site: usize, caught: bool);
+
+    fn needs_string_methods(&mut self, _block_id: Option<usize>) -> bool {
+        false
+    }
+
+    fn set_pristine_string_methods(&mut self, _methods: [Option<RuntimeValue>; 9]) {}
 }
 
 /// Generate the immutable implementation on first use in a script. This
@@ -2706,6 +2712,9 @@ fn drive_in_place<B: ScriptHost>(
                 && let Some(hook) = baseline.as_deref_mut()
             {
                 let (locals, arguments) = active.registers.split_at_mut(block.locals);
+                if hook.needs_string_methods(block_id) {
+                    hook.set_pristine_string_methods(realm.pristine_string_methods());
+                }
                 match hook.try_execute(
                     block_id,
                     entry_kind,
@@ -3010,6 +3019,9 @@ fn drive_in_place<B: ScriptHost>(
                 {
                     active.osr_attempted.push(offset);
                     let (locals, arguments) = active.registers.split_at_mut(block.locals);
+                    if hook.needs_string_methods(block_id) {
+                        hook.set_pristine_string_methods(realm.pristine_string_methods());
+                    }
                     match hook.try_execute(
                         block_id,
                         crate::baseline::EntryKind::OsrLoop(offset),
@@ -3905,6 +3917,14 @@ fn drive_in_place<B: ScriptHost>(
                     })
                 };
                 if let Some(method) = builtin {
+                    if !construct
+                        && let Some(result) = super::string_fast_path::try_string_method_call(
+                            method, &receiver, &args,
+                        )?
+                    {
+                        active.frame().0.write(dst, result)?;
+                        continue;
+                    }
                     active.call_site = offset;
                     active.dst = Destination::Register(dst);
                     stack.enter_builtin(

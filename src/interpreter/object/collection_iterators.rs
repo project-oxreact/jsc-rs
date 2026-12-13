@@ -126,6 +126,9 @@ impl ObjectRef {
         if self.is_array_iterator() {
             return self.array_iterator_step(Some(offset));
         }
+        if self.is_string_iterator() {
+            return self.string_iterator_step();
+        }
         if self.is_regexp_string_iterator() {
             return self.regexp_string_iterator_step_at(offset);
         }
@@ -353,6 +356,7 @@ impl Realm {
         };
         if object.is_collection_iterator()
             || object.is_array_iterator()
+            || object.is_string_iterator()
             || object.is_regexp_string_iterator()
         {
             return Ok(gate(IDENTITY, false)?.then(|| source.clone()));

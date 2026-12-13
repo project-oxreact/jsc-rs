@@ -131,7 +131,10 @@ impl MapKey for CollectionKey {
                 };
                 (3_u8, bits).hash(&mut hasher);
             }
-            Self::String(units) => (4_u8, &**units).hash(&mut hasher),
+            Self::String(units) => {
+                4_u8.hash(&mut hasher);
+                crate::rope::hash_utf16_into(units, &mut hasher);
+            }
             Self::BigInt(value) => (5_u8, value).hash(&mut hasher),
             Self::Cell(handle) => (6_u8, handle).hash(&mut hasher),
         }

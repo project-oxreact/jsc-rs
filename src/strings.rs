@@ -352,31 +352,120 @@ fn clamp_to_length(value: f64, length: usize) -> usize {
 }
 
 /// Finds `needle` in `haystack` at or after `start`, allowing an empty match.
+///
+/// Specializes single-unit searches, uses first/last-unit filtering on short
+/// needles, and applies a 256-entry low-byte Horspool skip table on longer
+/// needles across Latin-1 and UTF-16 mixed strings with zero heap allocation.
 pub(crate) fn find_from(haystack: &[u16], needle: &[u16], start: usize) -> Option<usize> {
-    if needle.is_empty() {
+    let n = needle.len();
+    if n == 0 {
         return (start <= haystack.len()).then_some(start);
     }
-    if start > haystack.len() || haystack.len() - start < needle.len() {
+    if start > haystack.len() || haystack.len() - start < n {
         return None;
     }
 
-    let last_start = haystack.len() - needle.len();
-    (start..=last_start).find(|&index| haystack[index..index + needle.len()] == *needle)
+    let first = needle[0];
+    if n == 1 {
+        return haystack[start..]
+            .iter()
+            .position(|&unit| unit == first)
+            .map(|offset| start + offset);
+    }
+
+    let last = n - 1;
+    let last_unit = needle[last];
+    let middle = &needle[1..last];
+    let last_start = haystack.len() - n;
+
+    if n >= 8 && n <= u16::MAX as usize && last_start - start >= 64 {
+        let mut skip = [n as u16; 256];
+        for (i, &unit) in needle[..last].iter().enumerate() {
+            // Multiple UTF-16 code units sharing a low byte keep the minimum
+            // conservative shift, so valid alignments are never skipped.
+            skip[(unit & 0xFF) as usize] = (last - i) as u16;
+        }
+        let mut pos = start;
+        while pos <= last_start {
+            let tail = haystack[pos + last];
+            if tail == last_unit
+                && haystack[pos] == first
+                && haystack[pos + 1..pos + last] == *middle
+            {
+                return Some(pos);
+            }
+            pos += usize::from(skip[(tail & 0xFF) as usize]);
+        }
+        return None;
+    }
+
+    let mut pos = start;
+    while pos <= last_start {
+        let delta = haystack[pos..=last_start]
+            .iter()
+            .position(|&unit| unit == first)?;
+        let hit = pos + delta;
+        if haystack[hit + last] == last_unit && haystack[hit + 1..hit + last] == *middle {
+            return Some(hit);
+        }
+        pos = hit + 1;
+    }
+    None
 }
 
 /// Finds the last occurrence of `needle` whose start is at most `max_start`.
 fn rfind_from(haystack: &[u16], needle: &[u16], max_start: usize) -> Option<usize> {
-    if needle.is_empty() {
+    let n = needle.len();
+    if n == 0 {
         return Some(max_start.min(haystack.len()));
     }
-    if needle.len() > haystack.len() {
+    if n > haystack.len() {
         return None;
     }
 
-    let highest = max_start.min(haystack.len() - needle.len());
-    (0..=highest)
-        .rev()
-        .find(|&index| haystack[index..index + needle.len()] == *needle)
+    let highest = max_start.min(haystack.len() - n);
+    let first = needle[0];
+    if n == 1 {
+        return haystack[..=highest].iter().rposition(|&unit| unit == first);
+    }
+
+    let last = n - 1;
+    let last_unit = needle[last];
+    let middle = &needle[1..last];
+
+    if n >= 8 && n <= u16::MAX as usize && highest >= 64 {
+        let mut skip = [n as u16; 256];
+        for i in (1..n).rev() {
+            skip[(needle[i] & 0xFF) as usize] = i as u16;
+        }
+        let mut pos = highest;
+        loop {
+            let head = haystack[pos];
+            if head == first
+                && haystack[pos + last] == last_unit
+                && haystack[pos + 1..pos + last] == *middle
+            {
+                return Some(pos);
+            }
+            let step = usize::from(skip[(head & 0xFF) as usize]);
+            if pos < step {
+                return None;
+            }
+            pos -= step;
+        }
+    }
+
+    let mut limit = highest;
+    loop {
+        let hit = haystack[..=limit].iter().rposition(|&unit| unit == first)?;
+        if haystack[hit + last] == last_unit && haystack[hit + 1..hit + last] == *middle {
+            return Some(hit);
+        }
+        if hit == 0 {
+            return None;
+        }
+        limit = hit - 1;
+    }
 }
 
 /// `String.prototype.charAt`: the code unit at `index`, or `None` for the
@@ -2552,6 +2641,103 @@ for (let index = 0; index < count; index++) {
         assert_eq!(actual.lines().count(), cases.len());
         for (index, (line, expected)) in actual.lines().zip(expected.lines()).enumerate() {
             assert_eq!(line, expected, "case {index}: {:?}", cases[index]);
+        }
+    }
+
+    #[test]
+    fn optimized_find_and_rfind_match_naive_across_latin1_and_utf16() {
+        fn naive_find(h: &[u16], n: &[u16], start: usize) -> Option<usize> {
+            if n.is_empty() {
+                return (start <= h.len()).then_some(start);
+            }
+            if start > h.len() || h.len() - start < n.len() {
+                return None;
+            }
+            (start..=h.len() - n.len()).find(|&i| h[i..i + n.len()] == *n)
+        }
+        fn naive_rfind(h: &[u16], n: &[u16], max_start: usize) -> Option<usize> {
+            if n.is_empty() {
+                return Some(max_start.min(h.len()));
+            }
+            if n.len() > h.len() {
+                return None;
+            }
+            let hi = max_start.min(h.len() - n.len());
+            (0..=hi).rev().find(|&i| h[i..i + n.len()] == *n)
+        }
+
+        // Mix Latin-1, BMP sharing low bytes (0x0141 vs 'A'=0x0041), surrogates, and repeats.
+        let mut hay: Vec<u16> = Vec::new();
+        for i in 0..160u16 {
+            hay.push(match i % 9 {
+                0 => b'A' as u16,
+                1 => 0x0141, // same low byte 0x41 as 'A'
+                2 => 0xD83D,
+                3 => 0xDE00,
+                4 => 0x03B1,
+                5 => b'a' as u16,
+                6 => 0x0161, // same low byte 0x61 as 'a'
+                7 => 0xD800,
+                _ => b'-' as u16,
+            });
+        }
+        let target: Vec<u16> = vec![
+            0x0141,
+            0xD83D,
+            0xDE00,
+            b'A' as u16,
+            0x0161,
+            0xD800,
+            0x03B1,
+            b'Z' as u16,
+            0x0241,
+        ];
+        hay.extend_from_slice(&target);
+        hay.extend_from_slice(&[b'A' as u16, 0x0141, 0x0241, 0xD83D, 0xDE00]);
+
+        let needles: Vec<&[u16]> = vec![
+            &[],
+            &[b'A' as u16],
+            &[0x0141],
+            &[0xD83D, 0xDE00],
+            &[0x0141, 0xD83D, 0xDE00],
+            &target,
+            &hay[18..31],
+            &[b'Z' as u16; 10],
+            &[
+                b'A' as u16,
+                0x0141,
+                0x0241,
+                0xD83D,
+                0xDE00,
+                b'X' as u16,
+                b'Y' as u16,
+                b'Z' as u16,
+            ],
+        ];
+
+        for needle in needles {
+            for pos in [
+                0,
+                1,
+                7,
+                35,
+                90,
+                hay.len().saturating_sub(15),
+                hay.len(),
+                hay.len() + 5,
+            ] {
+                assert_eq!(
+                    super::find_from(&hay, needle, pos),
+                    naive_find(&hay, needle, pos),
+                    "find_from mismatch at pos={pos}, needle={needle:?}"
+                );
+                assert_eq!(
+                    super::rfind_from(&hay, needle, pos),
+                    naive_rfind(&hay, needle, pos),
+                    "rfind_from mismatch at pos={pos}, needle={needle:?}"
+                );
+            }
         }
     }
 }

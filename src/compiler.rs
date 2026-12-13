@@ -267,13 +267,27 @@ pub struct Script {
 /// Read-only view of one compiled bytecode block (entry script or nested
 /// function), exposing its bytecode, constant pool, frame bounds and
 /// arithmetic profile table.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct BlockView<'a> {
     code: &'a Bytecode,
     constants: &'a [RuntimeValue],
     locals: usize,
     parameters: usize,
     arithmetic_profiles: &'a [interpreter::BinaryArithProfile],
+    #[cfg(feature = "baseline-jit")]
+    calls: Option<&'a HashMap<usize, (i32, Callee<Builtin>)>>,
+}
+
+impl std::fmt::Debug for BlockView<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BlockView")
+            .field("code", &self.code)
+            .field("constants", &self.constants)
+            .field("locals", &self.locals)
+            .field("parameters", &self.parameters)
+            .field("arithmetic_profiles", &self.arithmetic_profiles)
+            .finish()
+    }
 }
 
 impl<'a> BlockView<'a> {
@@ -292,6 +306,8 @@ impl<'a> BlockView<'a> {
             locals,
             parameters,
             arithmetic_profiles,
+            #[cfg(feature = "baseline-jit")]
+            calls: None,
         }
     }
 
@@ -302,6 +318,73 @@ impl<'a> BlockView<'a> {
             locals: block.locals,
             parameters: block.parameters,
             arithmetic_profiles: &block.arithmetic_profiles,
+            #[cfg(feature = "baseline-jit")]
+            calls: Some(&block.calls),
+        }
+    }
+
+    /// Whether the `op_call` at `pc` is the compiler's `Host::CheckMethod`
+    /// callability guard.
+    #[cfg(feature = "baseline-jit")]
+    #[must_use]
+    pub(crate) fn is_check_method_call(&self, pc: usize) -> bool {
+        matches!(
+            self.calls.and_then(|map| map.get(&pc)),
+            Some((
+                _,
+                Callee::Host(Builtin {
+                    host: Host::CheckMethod,
+                    ..
+                })
+            ))
+        )
+    }
+
+    /// Whether the `op_call` at `pc` is `Host::HasMethod { home: Some(Array), optional: false }`
+    /// preceding a shared Array/String method call (`includes`, `indexOf`, etc.).
+    #[cfg(feature = "baseline-jit")]
+    #[must_use]
+    pub(crate) fn is_shared_has_method_call(&self, pc: usize) -> bool {
+        matches!(
+            self.calls.and_then(|map| map.get(&pc)),
+            Some((
+                _,
+                Callee::Host(Builtin {
+                    host: Host::HasMethod {
+                        home: Some(interpreter::PrototypeKind::Array),
+                        optional: false,
+                    } | Host::HasSearchMethod { optional: false },
+                    ..
+                })
+            ))
+        )
+    }
+
+    /// Whether the `op_call` at `pc` is `Host::TypedMethodNeedsScript(_)`
+    /// guarding a TypedArray/String shared method (`includes`, `indexOf`, etc.).
+    #[cfg(feature = "baseline-jit")]
+    #[must_use]
+    pub(crate) fn is_typed_method_needs_script_call(&self, pc: usize) -> bool {
+        matches!(
+            self.calls.and_then(|map| map.get(&pc)),
+            Some((
+                _,
+                Callee::Host(Builtin {
+                    host: Host::TypedMethodNeedsScript(_),
+                    ..
+                })
+            ))
+        )
+    }
+
+    /// Whether the `op_call` at `pc` dispatches a register callee (rather than
+    /// a static host side-table entry).
+    #[cfg(feature = "baseline-jit")]
+    #[must_use]
+    pub(crate) fn is_register_call(&self, pc: usize) -> bool {
+        match self.calls.and_then(|map| map.get(&pc)) {
+            None | Some((_, Callee::Register(_))) => true,
+            Some(_) => false,
         }
     }
 

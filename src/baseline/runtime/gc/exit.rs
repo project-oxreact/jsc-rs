@@ -71,7 +71,15 @@ impl BaselineTier<'_> {
         );
         let scratch = &mut self.scratch;
         scratch.phase = Phase::Native;
-        let result = compiled.execute_incoming(entry, frame.locals, incoming, budget, scratch);
+        let pristine = self.pristine_string_methods.take();
+        let result = compiled.execute_incoming_with_methods(
+            entry,
+            frame.locals,
+            incoming,
+            budget,
+            scratch,
+            pristine.as_ref(),
+        );
         if scratch.phase != Phase::Pending {
             return result;
         }

@@ -503,6 +503,14 @@ impl Leaf {
             exit_pc: 0,
             exit_reason: 0,
             typed_ptr: std::ptr::null_mut(),
+            cells_ptr: std::ptr::null(),
+            cells_len: 0,
+            cell_data_ptr: std::ptr::null(),
+            rope_nodes_ptr: std::ptr::null(),
+            utf16_cache_ptr: std::ptr::null(),
+            ascii_base: 0,
+            empty_string_word: 0,
+            string_methods_ptr: std::ptr::null(),
         };
         let status = self
             .buffer
@@ -642,6 +650,14 @@ impl Leaf {
             exit_pc: 0,
             exit_reason: 0,
             typed_ptr: std::ptr::null_mut(),
+            cells_ptr: std::ptr::null(),
+            cells_len: 0,
+            cell_data_ptr: std::ptr::null(),
+            rope_nodes_ptr: std::ptr::null(),
+            utf16_cache_ptr: std::ptr::null(),
+            ascii_base: 0,
+            empty_string_word: 0,
+            string_methods_ptr: std::ptr::null(),
         };
         let bits = self
             .buffer

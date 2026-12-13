@@ -33,6 +33,7 @@ pub use arithmetic_profile::BinaryArithProfile;
 pub(crate) mod bigint;
 mod date;
 mod object;
+pub(crate) mod string_fast_path;
 pub use object::ObjectRef;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use object::Realm;
@@ -50,6 +51,9 @@ pub(crate) use object::{
     symbol_string_error,
 };
 use std::rc::Rc;
+pub use string_fast_path::{
+    StringFastPathCounters, reset_string_fast_path_counters, string_fast_path_counters,
+};
 mod stack;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use crate::objects::array_native::Snapshot;

@@ -82,6 +82,10 @@ mod profile;
 mod runtime;
 pub mod safepoint;
 #[cfg(feature = "baseline-jit")]
+mod string_emit;
+#[cfg(feature = "baseline-jit")]
+mod string_fast_path;
+#[cfg(feature = "baseline-jit")]
 pub(crate) use runtime::{FrameLease, NativeFrame};
 #[cfg(feature = "baseline-jit")]
 mod typed_code;

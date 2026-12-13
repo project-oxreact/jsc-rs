@@ -173,6 +173,8 @@ pub(super) enum Host {
     Prototype(PrototypeKind),
     ObjectValue,
     DerivedObject,
+    DerivedString,
+    CreateStringIterator,
     LiteralPrototype,
     FinishNamespace(bool),
     NumberMethod(NumberMethod),
@@ -1671,15 +1673,8 @@ impl Builtin {
                             .into_rope()?
                             .slice(start, start + search_len)
                             .ok_or(Error::StringLimit)?;
-                        let matched = if let RuntimeValue::Rope(other) = search
-                            && slice.shares_storage(other)
-                        {
-                            true
-                        } else if search_len > crate::interpreter::HOST_STRING_LIMIT {
-                            return Err(Error::StringLimit);
-                        } else {
-                            RuntimeValue::Rope(slice) == *search
-                        };
+                        let matched = RuntimeValue::Rope(slice)
+                            .eq_strings_bounded(search, crate::interpreter::HOST_STRING_LIMIT)?;
                         return Ok(Word::from_bool(matched).into());
                     }
                     StringMethod::EndsWith => {
@@ -1697,15 +1692,8 @@ impl Builtin {
                             .into_rope()?
                             .slice(end - search_len, end)
                             .ok_or(Error::StringLimit)?;
-                        let matched = if let RuntimeValue::Rope(other) = search
-                            && slice.shares_storage(other)
-                        {
-                            true
-                        } else if search_len > crate::interpreter::HOST_STRING_LIMIT {
-                            return Err(Error::StringLimit);
-                        } else {
-                            RuntimeValue::Rope(slice) == *search
-                        };
+                        let matched = RuntimeValue::Rope(slice)
+                            .eq_strings_bounded(search, crate::interpreter::HOST_STRING_LIMIT)?;
                         return Ok(Word::from_bool(matched).into());
                     }
                     StringMethod::IndexOf => {
@@ -1854,6 +1842,7 @@ impl Builtin {
                     | Host::ArrayIndexOfReceiver
                     | Host::ArrayLastIndexFrom
                     | Host::SameValueZero
+                    | Host::Object(ObjectMethod::Is)
                     | Host::ApplyArgument
                     | Host::ApplyArgumentPresent
                     | Host::ArraySearchLimit
@@ -1863,6 +1852,8 @@ impl Builtin {
                     | Host::StringMethodReceiver
                     | Host::PadReceiver(_)
                     | Host::ConcatReceiver
+                    | Host::DerivedString
+                    | Host::CreateStringIterator
                     | Host::StringRepeatReceiver
                     | Host::ToNumber
                     | Host::WeakMethod(..)
@@ -2302,6 +2293,15 @@ impl Builtin {
             Host::IntlLocaleCreate => return runtime.intl_locale_create(args, site),
             Host::IntlLocaleGet(name) => return runtime.intl_locale_get(name, first, site),
             Host::DerivedObject => return runtime.derived_object(first, argument(args, 1)),
+            Host::DerivedString => {
+                return runtime.derived_string(
+                    first,
+                    argument(args, 1),
+                    argument(args, 2),
+                    self.offset,
+                );
+            }
+            Host::CreateStringIterator => return runtime.string_iterator(first, site),
             Host::FinishNamespace(deferred) => return runtime.finish_namespace(first, deferred),
             Host::ScriptBinding => return runtime.script_binding(first),
             Host::CheckScriptBinding(write) => {
@@ -2708,7 +2708,7 @@ impl Builtin {
                 Word::from_number_purified(start)
             }
             Host::SameValueZero => {
-                Word::from_bool(same_value_zero(argument(args, 0), argument(args, 1)))
+                Word::from_bool(same_value_zero(argument(args, 0), argument(args, 1))?)
             }
             Host::ApplyArgument => {
                 let list = argument(args, 0);
@@ -4052,10 +4052,13 @@ pub(super) fn to_length(value: f64) -> f64 {
 
 /// SameValueZero for the values the compiler can compare without user code.
 /// Numbers compare by value, so `NaN` matches `NaN` and either zero matches
-/// the other. Strings compare by content, BigInts by value, and objects and
-/// symbols by identity, which is also their strict equality.
-fn same_value_zero(left: &RuntimeValue, right: &RuntimeValue) -> bool {
-    match (left, right) {
+/// the other. Strings compare by bounded content, BigInts by value, and
+/// objects and symbols by identity, which is also their strict equality.
+fn same_value_zero(left: &RuntimeValue, right: &RuntimeValue) -> Result<bool, Error> {
+    if left.is_string_like() && right.is_string_like() {
+        return left.eq_strings_bounded(right, crate::interpreter::HOST_STRING_LIMIT);
+    }
+    Ok(match (left, right) {
         (RuntimeValue::Scalar(left), RuntimeValue::Scalar(right)) => {
             match (left.as_number(), right.as_number()) {
                 (Some(left), Some(right)) => left == right || (left.is_nan() && right.is_nan()),
@@ -4063,7 +4066,7 @@ fn same_value_zero(left: &RuntimeValue, right: &RuntimeValue) -> bool {
             }
         }
         _ => left == right,
-    }
+    })
 }
 
 impl StringMethod {

@@ -1763,6 +1763,11 @@ impl Realm {
     }
 
     pub(crate) fn read_property(self: &Rc<Self>, base: &R, property: &R) -> Result<R, Error> {
+        if let Some(fast) =
+            crate::interpreter::string_fast_path::try_read_string_property(base, property)
+        {
+            return Ok(fast);
+        }
         // A nullish base rejects the reference before ToPropertyKey.
         if base.as_scalar().is_some_and(Word::is_undefined_or_null) {
             return Err(Error::Property);
@@ -1780,6 +1785,41 @@ impl Realm {
             return Ok(own);
         }
         self.read_primitive(base, &property.key()?)
+    }
+
+    /// Snapshot the nine hot `String.prototype` builtins (`charCodeAt`,
+    /// `charAt`, `codePointAt`, `startsWith`, `endsWith`, `includes`,
+    /// `indexOf`, `substring`, `substr`) when each own property on the active
+    /// global's `String.prototype` is still its pristine realm builtin data
+    /// property. Any overridden, deleted, or accessor slot returns `None`,
+    /// forcing Baseline native sites to fall back.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn pristine_string_methods(self: &Rc<Self>) -> [Option<R>; 9] {
+        let Ok(roots) = self.prototypes() else {
+            return std::array::from_fn(|_| None);
+        };
+        const SPECS: [(&str, u64); 9] = [
+            ("charCodeAt", 3),
+            ("charAt", 4),
+            ("codePointAt", 5),
+            ("startsWith", 6),
+            ("endsWith", 7),
+            ("includes", 8),
+            ("indexOf", 9),
+            ("substring", 10),
+            ("substr", 11),
+        ];
+        let mut methods: [Option<R>; 9] = std::array::from_fn(|_| None);
+        for (slot, (name, expected_kind)) in SPECS.iter().enumerate() {
+            if let Ok(Some(Property::Data { value, .. })) =
+                self.space.get_own_property(roots.string, &(*name).into())
+                && let Ok(R::Object(object)) = self.load(value)
+                && object.baseline_string_builtin_kind() == Some(*expected_kind)
+            {
+                methods[slot] = Some(R::Object(object));
+            }
+        }
+        methods
     }
 }
 

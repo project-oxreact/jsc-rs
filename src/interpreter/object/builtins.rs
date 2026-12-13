@@ -675,7 +675,7 @@ impl Runtime<'_> {
                 };
                 Ok(Word::from_bool(found).into())
             }
-            ObjectMethod::Is => Ok(Word::from_bool(same_value(arg(0), arg(1))).into()),
+            ObjectMethod::Is => Ok(Word::from_bool(try_same_value(arg(0), arg(1))?).into()),
             ObjectMethod::GetPrototypeOf => match self.subject_or_not_an_object(arg(0), site)? {
                 Subject::Object(object) => {
                     match self
@@ -1051,19 +1051,27 @@ fn key_text(key: &PropertyKey) -> R {
 }
 
 /// `SameValue`: like strict equality except that `NaN` equals itself and `+0`
-/// differs from `-0`.
-pub(super) fn same_value(a: &R, b: &R) -> bool {
-    match (a, b) {
+/// differs from `-0`. Bounded for unshared ropes via `HOST_STRING_LIMIT`.
+pub(super) fn try_same_value(a: &R, b: &R) -> Result<bool, Error> {
+    if a.is_string_like() && b.is_string_like() {
+        return a.eq_strings_bounded(b, crate::interpreter::HOST_STRING_LIMIT);
+    }
+    Ok(match (a, b) {
         (R::Scalar(a), R::Scalar(b)) => match (a.as_number(), b.as_number()) {
             (Some(x), Some(y)) => (x.is_nan() && y.is_nan()) || x.to_bits() == y.to_bits(),
             (None, None) => a == b,
             _ => false,
         },
-        (R::String(a), R::String(b)) => a == b,
         (R::BigInt(a), R::BigInt(b)) => a == b,
         (R::Object(a), R::Object(b)) | (R::Symbol(a), R::Symbol(b)) => a == b,
         _ => false,
-    }
+    })
+}
+
+/// Non-fallible `SameValue` wrapper for contexts that cannot propagate
+/// `Error::StringLimit`.
+pub(super) fn same_value(a: &R, b: &R) -> bool {
+    try_same_value(a, b).unwrap_or(false)
 }
 
 fn normalize_regex_source(source: Vec<u16>) -> Vec<u16> {

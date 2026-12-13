@@ -397,6 +397,26 @@ impl Runtime<'_> {
         }
     }
 
+    /// `new String(value)` / derived `super(value)` / `Reflect.construct`
+    /// after `text` has been converted and `newTarget.prototype` has been read
+    /// observably in a VM frame.
+    pub(crate) fn derived_string(
+        &self,
+        text: &R,
+        target: &R,
+        prototype: &R,
+        offset: usize,
+    ) -> Result<R, Error> {
+        let derived = match prototype {
+            R::Object(object) if object.is_proxy() => return Err(super::proxy::unsupported()),
+            R::Object(object) => object.clone(),
+            _ => self
+                .realm()
+                .root(self.realm().constructor_roots(target)?.string)?,
+        };
+        self.realm().box_text(text, offset, Some(&derived))
+    }
+
     /// `ToObject` of a string.
     pub(crate) fn box_string(&self, text: &R, offset: usize) -> Result<R, Error> {
         self.realm().box_text(text, offset, None)

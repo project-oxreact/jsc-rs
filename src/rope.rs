@@ -122,7 +122,12 @@
 //! argument coercion. Callers supply UTF-16 code units and convert their own
 //! indices and lengths.
 
+use std::cmp::Ordering;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::hash::Hasher;
+use std::iter::FusedIterator;
 use std::rc::Rc;
 
 /// The maximum number of UTF-16 code units in a JavaScript string.
@@ -349,6 +354,131 @@ impl Rope {
         })
     }
 
+    /// Exports this rope's immutable DAG into compact 16-byte descriptors for
+    /// read-only native Baseline indexing without flattening or copying code
+    /// units.
+    ///
+    /// Each entry in `out` is `[word0, word1]`:
+    /// - Leaf: `word0 = (len << 1) | 1`, `word1 = slice_ptr as u64`
+    /// - Concat: `word0 = (left_len << 1)`, `word1 = left_idx | (right_idx << 32)`
+    ///
+    /// Shared `Rc<Node>` subtrees are deduplicated via `visited`, so a doubled
+    /// `2^30`-unit rope exports in ~31 nodes. Returns `None` if the rope is
+    /// empty, exceeds `i32::MAX`, or would grow `out` past `max_nodes`.
+    /// Callers must keep `self` rooted for the lifetime of any pointer read
+    /// from `out`.
+    pub fn export_native_nodes(
+        &self,
+        out: &mut Vec<[u64; 2]>,
+        visited: &mut HashMap<*const u8, u32>,
+        max_nodes: usize,
+    ) -> Option<u32> {
+        if self.is_empty() || i32::try_from(self.length).is_err() {
+            return None;
+        }
+        let root = self.root.as_ref()?;
+        let root_key = Rc::as_ptr(root).cast::<u8>();
+        if let Some(&idx) = visited.get(&root_key) {
+            return Some(idx);
+        }
+
+        // Iterative post-order traversal so deeply skewed trees never recurse.
+        let mut stack: Vec<(&Rc<Node>, bool)> = vec![(root, false)];
+        while let Some((node, children_done)) = stack.pop() {
+            let key = Rc::as_ptr(node).cast::<u8>();
+            if visited.contains_key(&key) {
+                continue;
+            }
+            match &**node {
+                Node::Leaf(units) => {
+                    if out.len() >= max_nodes {
+                        return None;
+                    }
+                    let idx = u32::try_from(out.len()).ok()?;
+                    let word0 = ((units.len() as u64) << 1) | 1;
+                    let word1 = units.as_ptr() as u64;
+                    out.push([word0, word1]);
+                    visited.insert(key, idx);
+                }
+                Node::Concat { left, right, .. } => {
+                    if !children_done {
+                        stack.push((node, true));
+                        let right_key = Rc::as_ptr(right).cast::<u8>();
+                        if !visited.contains_key(&right_key) {
+                            stack.push((right, false));
+                        }
+                        let left_key = Rc::as_ptr(left).cast::<u8>();
+                        if !visited.contains_key(&left_key) {
+                            stack.push((left, false));
+                        }
+                    } else {
+                        if out.len() >= max_nodes {
+                            return None;
+                        }
+                        let left_idx = *visited.get(&Rc::as_ptr(left).cast::<u8>())?;
+                        let right_idx = *visited.get(&Rc::as_ptr(right).cast::<u8>())?;
+                        let left_len = node_length(left);
+                        let idx = u32::try_from(out.len()).ok()?;
+                        let word0 = (left_len as u64) << 1;
+                        let word1 = u64::from(left_idx) | (u64::from(right_idx) << 32);
+                        out.push([word0, word1]);
+                        visited.insert(key, idx);
+                    }
+                }
+            }
+        }
+        visited.get(&root_key).copied()
+    }
+
+    /// Scans up to `max_scan` unshared code units of this rope (deduplicating
+    /// shared subtrees) and appends distinct non-ASCII (`>= 128`) UTF-16 code
+    /// units to `out` up to `max_units`.
+    pub fn collect_non_ascii_units(&self, out: &mut Vec<u16>, max_units: usize, max_scan: usize) {
+        if out.len() >= max_units {
+            return;
+        }
+        let Some(root) = self.root.as_ref() else {
+            return;
+        };
+        let mut stack = vec![root];
+        let mut visited: HashSet<*const Node> = HashSet::new();
+        let mut scanned = 0usize;
+        while let Some(node) = stack.pop() {
+            if scanned >= max_scan || out.len() >= max_units {
+                break;
+            }
+            if Rc::strong_count(node) > 1 && !visited.insert(Rc::as_ptr(node)) {
+                continue;
+            }
+            match &**node {
+                Node::Leaf(units) => {
+                    for &unit in units.iter() {
+                        if scanned >= max_scan || out.len() >= max_units {
+                            break;
+                        }
+                        scanned += 1;
+                        if unit >= 128 && !out.contains(&unit) {
+                            out.push(unit);
+                        }
+                    }
+                }
+                Node::Concat { left, right, .. } => {
+                    stack.push(right);
+                    stack.push(left);
+                }
+            }
+        }
+    }
+
+    /// Iterates over the leaf UTF-16 slices of this rope in order using an
+    /// explicit stack (no recursion).
+    #[must_use]
+    pub fn chunks(&self) -> RopeChunks<'_> {
+        RopeChunks {
+            stack: self.root.as_deref().into_iter().collect(),
+        }
+    }
+
     /// Flattens the rope into code units, failing when it is longer than
     /// `limit`.
     ///
@@ -360,24 +490,298 @@ impl Rope {
         }
         let mut output = Vec::new();
         output
-            .try_reserve(self.length)
+            .try_reserve_exact(self.length)
             .map_err(|_| RopeError::AllocationFailed)?;
-        let Some(root) = self.root.as_deref() else {
-            return Ok(output);
-        };
+        for chunk in self.chunks() {
+            output.extend_from_slice(chunk);
+        }
+        Ok(output)
+    }
 
+    /// Compares two ropes in UTF-16 code-unit order without flattening either
+    /// operand.
+    ///
+    /// Shared subtrees (`Rc::ptr_eq`) at aligned offsets are skipped in O(1)
+    /// without charging `limit`. Unshared code-unit comparisons are bounded by
+    /// `limit`, returning [`RopeError::LimitExceeded`] if more than `limit`
+    /// unshared code units would need to be inspected.
+    pub fn compare_bounded(&self, other: &Self, limit: usize) -> Result<Ordering, RopeError> {
+        if self.shares_storage(other) {
+            return Ok(Ordering::Equal);
+        }
+
+        let mut left_stack: Vec<&Rc<Node>> = self.root.iter().collect();
+        let mut right_stack: Vec<&Rc<Node>> = other.root.iter().collect();
+        let mut left_slice: &[u16] = &[];
+        let mut right_slice: &[u16] = &[];
+        let mut remaining = limit;
+
+        loop {
+            if left_slice.is_empty() && right_slice.is_empty() {
+                match (left_stack.last().copied(), right_stack.last().copied()) {
+                    (None, None) => return Ok(Ordering::Equal),
+                    (None, Some(_)) => return Ok(Ordering::Less),
+                    (Some(_), None) => return Ok(Ordering::Greater),
+                    (Some(left_node), Some(right_node)) => {
+                        if Rc::ptr_eq(left_node, right_node) {
+                            left_stack.pop();
+                            right_stack.pop();
+                            continue;
+                        }
+                        match (&**left_node, &**right_node) {
+                            (Node::Leaf(left_units), Node::Leaf(right_units)) => {
+                                left_stack.pop();
+                                right_stack.pop();
+                                left_slice = left_units;
+                                right_slice = right_units;
+                            }
+                            (Node::Concat { .. }, Node::Leaf(_)) => {
+                                expand_top(&mut left_stack);
+                                continue;
+                            }
+                            (Node::Leaf(_), Node::Concat { .. }) => {
+                                expand_top(&mut right_stack);
+                                continue;
+                            }
+                            (Node::Concat { .. }, Node::Concat { .. }) => {
+                                let left_len = node_length(left_node);
+                                let right_len = node_length(right_node);
+                                if left_len >= right_len {
+                                    expand_top(&mut left_stack);
+                                }
+                                if right_len >= left_len {
+                                    expand_top(&mut right_stack);
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if left_slice.is_empty() {
+                let Some(next) = next_leaf(&mut left_stack) else {
+                    return Ok(Ordering::Less);
+                };
+                left_slice = next;
+            }
+            if right_slice.is_empty() {
+                let Some(next) = next_leaf(&mut right_stack) else {
+                    return Ok(Ordering::Greater);
+                };
+                right_slice = next;
+            }
+
+            if remaining == 0 {
+                return Err(RopeError::LimitExceeded);
+            }
+            let step = left_slice.len().min(right_slice.len()).min(remaining);
+            match left_slice[..step].cmp(&right_slice[..step]) {
+                Ordering::Equal => {
+                    remaining -= step;
+                    left_slice = &left_slice[step..];
+                    right_slice = &right_slice[step..];
+                }
+                ordering => return Ok(ordering),
+            }
+        }
+    }
+
+    /// Checks whether two ropes contain identical UTF-16 code units, bounded by
+    /// `limit` unshared code-unit comparisons.
+    pub fn eq_bounded(&self, other: &Self, limit: usize) -> Result<bool, RopeError> {
+        if self.length != other.length {
+            return Ok(false);
+        }
+        Ok(self.compare_bounded(other, limit)? == Ordering::Equal)
+    }
+
+    /// Compares this rope against a flat UTF-16 slice in code-unit order
+    /// without flattening the rope, bounded by `limit` code-unit comparisons.
+    pub fn compare_units_bounded(
+        &self,
+        other: &[u16],
+        limit: usize,
+    ) -> Result<Ordering, RopeError> {
+        let mut chunks = self.chunks();
+        let mut right = other;
+        let mut remaining = limit;
+
+        for mut left in &mut chunks {
+            while !left.is_empty() {
+                if right.is_empty() {
+                    return Ok(Ordering::Greater);
+                }
+                if remaining == 0 {
+                    return Err(RopeError::LimitExceeded);
+                }
+                let step = left.len().min(right.len()).min(remaining);
+                match left[..step].cmp(&right[..step]) {
+                    Ordering::Equal => {
+                        remaining -= step;
+                        left = &left[step..];
+                        right = &right[step..];
+                    }
+                    ordering => return Ok(ordering),
+                }
+            }
+        }
+
+        Ok(if right.is_empty() {
+            Ordering::Equal
+        } else {
+            Ordering::Less
+        })
+    }
+
+    /// Checks whether this rope contains the same UTF-16 code units as `other`,
+    /// bounded by `limit` code-unit comparisons.
+    pub fn eq_units_bounded(&self, other: &[u16], limit: usize) -> Result<bool, RopeError> {
+        if self.length != other.len() {
+            return Ok(false);
+        }
+        Ok(self.compare_units_bounded(other, limit)? == Ordering::Equal)
+    }
+
+    /// Returns whether every UTF-16 code unit in this rope is Latin-1
+    /// (`<= 0x00FF`).
+    ///
+    /// Shared subtrees are verified at most once, so a repeated doubled rope
+    /// is checked in O(distinct nodes). Unshared code units are bounded by
+    /// `limit`.
+    pub fn is_latin1_bounded(&self, limit: usize) -> Result<bool, RopeError> {
+        let Some(root) = self.root.as_ref() else {
+            return Ok(true);
+        };
         let mut stack = vec![root];
+        let mut visited: HashSet<*const Node> = HashSet::new();
+        let mut remaining = limit;
+
         while let Some(node) = stack.pop() {
-            match node {
-                Node::Leaf(units) => output.extend_from_slice(units),
+            if Rc::strong_count(node) > 1 && !visited.insert(Rc::as_ptr(node)) {
+                continue;
+            }
+            match &**node {
+                Node::Leaf(units) => {
+                    let check = units.len().min(remaining);
+                    if !units_are_latin1(&units[..check]) {
+                        return Ok(false);
+                    }
+                    if units.len() > remaining {
+                        return Err(RopeError::LimitExceeded);
+                    }
+                    remaining -= units.len();
+                }
                 Node::Concat { left, right, .. } => {
                     stack.push(right);
                     stack.push(left);
                 }
             }
         }
-        Ok(output)
+        Ok(true)
     }
+
+    /// Feeds this rope's UTF-16 code units into `hasher` using the canonical
+    /// encoding of [`hash_utf16_into`], without flattening the rope.
+    ///
+    /// Fails with [`RopeError::LimitExceeded`] before touching `hasher` when
+    /// `self.len() > limit`.
+    pub fn hash_into_bounded<H: Hasher>(
+        &self,
+        hasher: &mut H,
+        limit: usize,
+    ) -> Result<(), RopeError> {
+        if self.length > limit {
+            return Err(RopeError::LimitExceeded);
+        }
+        hasher.write_usize(self.length);
+        for chunk in self.chunks() {
+            for &unit in chunk {
+                hasher.write_u16(unit);
+            }
+        }
+        Ok(())
+    }
+
+    /// Computes the canonical 64-bit hash of this rope without flattening it,
+    /// matching [`hash_utf16`] on the flattened UTF-16 code units.
+    pub fn hash_bounded(&self, limit: usize) -> Result<u64, RopeError> {
+        let mut hasher = DefaultHasher::new();
+        self.hash_into_bounded(&mut hasher, limit)?;
+        Ok(hasher.finish())
+    }
+}
+
+/// Returns whether every UTF-16 code unit in `units` is Latin-1 (`<= 0x00FF`).
+#[must_use]
+pub fn units_are_latin1(units: &[u16]) -> bool {
+    units.iter().all(|&unit| unit <= 0x00FF)
+}
+
+/// Feeds a UTF-16 code unit slice into `hasher` using the canonical encoding
+/// shared with [`Rope::hash_into_bounded`].
+pub fn hash_utf16_into<H: Hasher>(units: &[u16], hasher: &mut H) {
+    hasher.write_usize(units.len());
+    for &unit in units {
+        hasher.write_u16(unit);
+    }
+}
+
+/// Computes the canonical 64-bit hash of a UTF-16 code unit slice, matching
+/// [`Rope::hash_bounded`] across Latin-1, UTF-16, and ill-formed lone
+/// surrogates.
+#[must_use]
+pub fn hash_utf16(units: &[u16]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hash_utf16_into(units, &mut hasher);
+    hasher.finish()
+}
+
+/// Explicit-stack iterator over the flat leaf slices of a [`Rope`].
+pub struct RopeChunks<'a> {
+    stack: Vec<&'a Node>,
+}
+
+impl<'a> Iterator for RopeChunks<'a> {
+    type Item = &'a [u16];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(node) = self.stack.pop() {
+            match node {
+                Node::Leaf(units) => return Some(units),
+                Node::Concat { left, right, .. } => {
+                    self.stack.push(right);
+                    self.stack.push(left);
+                }
+            }
+        }
+        None
+    }
+}
+
+impl FusedIterator for RopeChunks<'_> {}
+
+fn expand_top(stack: &mut Vec<&Rc<Node>>) {
+    let Some(node) = stack.pop() else {
+        return;
+    };
+    if let Node::Concat { left, right, .. } = &**node {
+        stack.push(right);
+        stack.push(left);
+    }
+}
+
+fn next_leaf<'a>(stack: &mut Vec<&'a Rc<Node>>) -> Option<&'a [u16]> {
+    while let Some(node) = stack.pop() {
+        match &**node {
+            Node::Leaf(units) => return Some(units),
+            Node::Concat { left, right, .. } => {
+                stack.push(right);
+                stack.push(left);
+            }
+        }
+    }
+    None
 }
 
 impl Default for Rope {
@@ -523,27 +927,33 @@ fn build_balanced(leaves: &[Rc<Node>]) -> Rc<Node> {
     join(left, right)
 }
 
-fn slice_node(node: &Rc<Node>, start: usize, end: usize) -> Option<Rc<Node>> {
-    debug_assert!(start < end);
-    let length = node_length(node);
-    if start == 0 && end == length {
-        return Some(Rc::clone(node));
-    }
+fn slice_node(mut node: &Rc<Node>, mut start: usize, mut end: usize) -> Option<Rc<Node>> {
+    loop {
+        debug_assert!(start < end);
+        let length = node_length(node);
+        if start == 0 && end == length {
+            return Some(Rc::clone(node));
+        }
 
-    match &**node {
-        Node::Leaf(units) => Some(Rc::new(Node::Leaf(
-            units[start..end].to_vec().into_boxed_slice(),
-        ))),
-        Node::Concat { left, right, .. } => {
-            let left_length = node_length(left);
-            if end <= left_length {
-                slice_node(left, start, end)
-            } else if start >= left_length {
-                slice_node(right, start - left_length, end - left_length)
-            } else {
-                let left_part = slice_node(left, start, left_length)?;
-                let right_part = slice_node(right, 0, end - left_length)?;
-                Some(concat_nodes(left_part, right_part))
+        match &**node {
+            Node::Leaf(units) => {
+                return Some(Rc::new(Node::Leaf(
+                    units[start..end].to_vec().into_boxed_slice(),
+                )));
+            }
+            Node::Concat { left, right, .. } => {
+                let left_length = node_length(left);
+                if end <= left_length {
+                    node = left;
+                } else if start >= left_length {
+                    node = right;
+                    start -= left_length;
+                    end -= left_length;
+                } else {
+                    let left_part = slice_node(left, start, left_length)?;
+                    let right_part = slice_node(right, 0, end - left_length)?;
+                    return Some(concat_nodes(left_part, right_part));
+                }
             }
         }
     }
@@ -1149,5 +1559,180 @@ for (let index = 0; index < count; index++) {
             rope.slice(0, 10).unwrap().flatten(10),
             Ok(vec![b'a' as u16; 10])
         );
+    }
+
+    #[test]
+    fn chunks_matches_flatten_on_balanced_sliced_and_skewed_ropes() {
+        assert_eq!(Rope::empty().chunks().count(), 0);
+        let units: Vec<u16> = (0..300)
+            .map(|i| match i % 4 {
+                0 => (i & 0xFF) as u16,
+                1 => 0x0100 + (i as u16),
+                2 => 0xD800 + (i % 0x400) as u16,
+                _ => 0xDC00 + (i % 0x400) as u16,
+            })
+            .collect();
+        let rope = Rope::from_units(&units).unwrap();
+        let collected: Vec<u16> = rope.chunks().flat_map(|s| s.iter().copied()).collect();
+        assert_eq!(collected, units);
+
+        let sliced = rope.slice(17, 283).unwrap();
+        let sliced_collected: Vec<u16> = sliced.chunks().flat_map(|s| s.iter().copied()).collect();
+        assert_eq!(sliced_collected, units[17..283]);
+
+        let skewed = skewed_rope(20_000);
+        let skewed_len: usize = skewed.chunks().map(<[u16]>::len).sum();
+        assert_eq!(skewed_len, skewed.len());
+    }
+
+    #[test]
+    fn compare_bounded_skips_shared_subtrees_and_enforces_unshared_limits() {
+        use std::cmp::Ordering;
+        use std::collections::hash_map::DefaultHasher;
+
+        // Build a 2^28-unit shared rope by doubling.
+        let mut big = Rope::from_text("a").unwrap();
+        for _ in 0..28 {
+            big = big.try_concat(&big).unwrap();
+        }
+        let bx = big.try_concat(&Rope::from_text("x").unwrap()).unwrap();
+        let by = big.try_concat(&Rope::from_text("y").unwrap()).unwrap();
+        let bx2 = big.try_concat(&Rope::from_text("x").unwrap()).unwrap();
+        let px = Rope::from_text("p").unwrap().try_concat(&big).unwrap();
+        let px2 = Rope::from_text("p").unwrap().try_concat(&big).unwrap();
+
+        // Shared subtrees along the AVL spine are skipped in O(1), so a tiny
+        // unshared limit suffices even for 2^28+1 code-unit strings.
+        assert_eq!(bx.compare_bounded(&by, 4), Ok(Ordering::Less));
+        assert_eq!(by.compare_bounded(&bx, 4), Ok(Ordering::Greater));
+        assert_eq!(bx.compare_bounded(&bx2, 4), Ok(Ordering::Equal));
+        assert_eq!(bx.eq_bounded(&bx2, 4), Ok(true));
+        assert_eq!(bx.eq_bounded(&by, 4), Ok(false));
+        assert_eq!(px.compare_bounded(&px2, 4), Ok(Ordering::Equal));
+
+        // Different lengths short-circuit equality with limit 0.
+        assert_eq!(big.eq_bounded(&bx, 0), Ok(false));
+        assert_eq!(big.compare_bounded(&bx, 0), Ok(Ordering::Less));
+        assert_eq!(bx.compare_bounded(&big, 0), Ok(Ordering::Greater));
+
+        // Two unshared ropes with distinct leaf allocations hit LimitExceeded.
+        let mut unshared_a = Rope::from_units(&[b'a' as u16; 64]).unwrap();
+        let mut unshared_b = Rope::from_units(&[b'a' as u16; 64]).unwrap();
+        for _ in 0..10 {
+            unshared_a = unshared_a.try_concat(&unshared_a).unwrap();
+            unshared_b = unshared_b.try_concat(&unshared_b).unwrap();
+        }
+        assert_eq!(unshared_a.len(), 65_536);
+        assert_eq!(
+            unshared_a.compare_bounded(&unshared_b, 1_000),
+            Err(RopeError::LimitExceeded)
+        );
+        assert_eq!(
+            unshared_a.eq_bounded(&unshared_b, 1_000),
+            Err(RopeError::LimitExceeded)
+        );
+        assert_eq!(unshared_a.eq_bounded(&unshared_b, 65_536), Ok(true));
+
+        // Exact boundary checks on flat vs rope and rope vs rope.
+        let flat = vec![b'z' as u16; 10];
+        let mut diff = flat.clone();
+        diff[9] = b'y' as u16;
+        let rope_flat = Rope::from_units(&flat).unwrap();
+        let rope_diff = Rope::from_units(&diff).unwrap();
+        assert_eq!(
+            rope_flat.compare_units_bounded(&flat, 10),
+            Ok(Ordering::Equal)
+        );
+        assert_eq!(
+            rope_flat.compare_units_bounded(&flat, 9),
+            Err(RopeError::LimitExceeded)
+        );
+        assert_eq!(
+            rope_flat.compare_units_bounded(&diff, 10),
+            Ok(Ordering::Greater)
+        );
+        assert_eq!(
+            rope_flat.compare_units_bounded(&diff, 9),
+            Err(RopeError::LimitExceeded)
+        );
+        assert_eq!(
+            rope_flat.compare_bounded(&rope_diff, 10),
+            Ok(Ordering::Greater)
+        );
+        assert_eq!(
+            rope_flat.compare_bounded(&rope_diff, 9),
+            Err(RopeError::LimitExceeded)
+        );
+
+        // Latin-1 check deduplicates shared subtrees and respects bounds.
+        // The first 6 doublings coalesce into one 64-unit leaf (MAX_LEAF_LENGTH).
+        assert_eq!(big.is_latin1_bounded(MAX_LEAF_LENGTH), Ok(true));
+        let non_latin1 = big
+            .try_concat(&Rope::from_units(&[0x0100]).unwrap())
+            .unwrap();
+        assert_eq!(non_latin1.is_latin1_bounded(MAX_LEAF_LENGTH + 1), Ok(false));
+        let lone_surrogate = big
+            .try_concat(&Rope::from_units(&[0xD800]).unwrap())
+            .unwrap();
+        assert_eq!(
+            lone_surrogate.is_latin1_bounded(MAX_LEAF_LENGTH + 1),
+            Ok(false)
+        );
+        let unshared_many = Rope::from_units(&vec![b'a' as u16; 2_000]).unwrap();
+        assert_eq!(
+            unshared_many.is_latin1_bounded(500),
+            Err(RopeError::LimitExceeded)
+        );
+        assert_eq!(unshared_many.is_latin1_bounded(2_000), Ok(true));
+
+        // Hashing matches flat slices bit-for-bit across Latin-1, UTF-16,
+        // ill-formed surrogates, split concats, and slices, and enforces limits.
+        let samples: &[Vec<u16>] = &[
+            vec![],
+            utf16("hello Latin-1 \u{00ff}\u{0000}"),
+            utf16("bmp \u{0100}\u{2603} pair \u{1f600}"),
+            vec![0xD800, 0x0061, 0xDC00, 0xD83D, 0xDE00, 0xDFFF],
+            (0..200).map(|i| (i * 37) as u16).collect(),
+        ];
+        for sample in samples {
+            let expected_hash = super::hash_utf16(sample);
+            let whole = Rope::from_units(sample).unwrap();
+            assert_eq!(whole.hash_bounded(sample.len()), Ok(expected_hash));
+
+            // Build the same units via single-unit concats and slicing.
+            let mut split = Rope::empty();
+            for &u in sample {
+                split = split.try_concat(&Rope::from_units(&[u]).unwrap()).unwrap();
+            }
+            assert_eq!(split.hash_bounded(sample.len()), Ok(expected_hash));
+            assert_eq!(
+                whole.compare_bounded(&split, sample.len()),
+                Ok(Ordering::Equal)
+            );
+            assert_eq!(
+                split.compare_units_bounded(sample, sample.len()),
+                Ok(Ordering::Equal)
+            );
+
+            let padded = Rope::from_text("PAD")
+                .unwrap()
+                .try_concat(&split)
+                .unwrap()
+                .try_concat(&Rope::from_text("END").unwrap())
+                .unwrap();
+            let sliced = padded.slice(3, 3 + sample.len()).unwrap();
+            assert_eq!(sliced.hash_bounded(sample.len()), Ok(expected_hash));
+            assert_eq!(
+                sliced.compare_bounded(&whole, sample.len()),
+                Ok(Ordering::Equal)
+            );
+        }
+
+        let mut untouched = DefaultHasher::new();
+        assert_eq!(
+            big.hash_into_bounded(&mut untouched, 1024),
+            Err(RopeError::LimitExceeded)
+        );
+        assert_eq!(big.hash_bounded(1024), Err(RopeError::LimitExceeded));
     }
 }

@@ -53,6 +53,28 @@ pub(super) struct NativeFrameContext {
     pub exit_reason: u64,
     /// The table of typed array windows for this entry, or null when it has none.
     pub typed_ptr: *mut u64,
+    /// Read-only per-cell descriptors parallel to the activation's non-scalar
+    /// table: low 32 bits hold UTF-16 length, high 32 bits hold the kind
+    /// (`1` flat string, `2` rope, `3..=7` pristine `String.prototype` builtins,
+    /// `0` other).
+    pub cells_ptr: *const u64,
+    pub cells_len: usize,
+    /// Read-only UTF-16 payload pointers (flat) or rope root indices parallel
+    /// to `cells_ptr`.
+    pub cell_data_ptr: *const u64,
+    /// Read-only compact 16-byte rope DAG nodes (`[word0, word1]`) for ropes
+    /// live in this activation, or null when no ropes were indexed.
+    pub rope_nodes_ptr: *const u64,
+    /// Read-only 64-entry direct-mapped cache of non-ASCII single-code-unit
+    /// synthetic cells, or null when empty.
+    pub utf16_cache_ptr: *const u64,
+    /// Base non-scalar index for pre-allocated ASCII single-unit cells `0..128`.
+    pub ascii_base: u64,
+    /// Synthetic cell word for the shared empty string `""`, or `0` when unused.
+    pub empty_string_word: u64,
+    /// Pointer to `[u64; 5]` pristine `String.prototype` method handles
+    /// (`charCodeAt`, `charAt`, `codePointAt`, `startsWith`, `endsWith`), or null.
+    pub string_methods_ptr: *const u64,
 }
 
 pub(super) const CTX_LOCALS_PTR_OFFSET: i32 = offset_of!(NativeFrameContext, locals_ptr) as i32;
@@ -64,6 +86,19 @@ pub(super) const CTX_EXIT_KIND_OFFSET: i32 = offset_of!(NativeFrameContext, exit
 pub(super) const CTX_EXIT_PC_OFFSET: i32 = offset_of!(NativeFrameContext, exit_pc) as i32;
 pub(super) const CTX_EXIT_REASON_OFFSET: i32 = offset_of!(NativeFrameContext, exit_reason) as i32;
 pub(super) const CTX_TYPED_PTR_OFFSET: i32 = offset_of!(NativeFrameContext, typed_ptr) as i32;
+pub(super) const CTX_CELLS_PTR_OFFSET: i32 = offset_of!(NativeFrameContext, cells_ptr) as i32;
+pub(super) const CTX_CELLS_LEN_OFFSET: i32 = offset_of!(NativeFrameContext, cells_len) as i32;
+pub(super) const CTX_CELL_DATA_PTR_OFFSET: i32 =
+    offset_of!(NativeFrameContext, cell_data_ptr) as i32;
+pub(super) const CTX_ROPE_NODES_PTR_OFFSET: i32 =
+    offset_of!(NativeFrameContext, rope_nodes_ptr) as i32;
+pub(super) const CTX_UTF16_CACHE_PTR_OFFSET: i32 =
+    offset_of!(NativeFrameContext, utf16_cache_ptr) as i32;
+pub(super) const CTX_ASCII_BASE_OFFSET: i32 = offset_of!(NativeFrameContext, ascii_base) as i32;
+pub(super) const CTX_EMPTY_STRING_WORD_OFFSET: i32 =
+    offset_of!(NativeFrameContext, empty_string_word) as i32;
+pub(super) const CTX_STRING_METHODS_PTR_OFFSET: i32 =
+    offset_of!(NativeFrameContext, string_methods_ptr) as i32;
 
 /// Sealed machine-code package constructible only inside `src/baseline`.
 pub(super) struct VerifiedCode {

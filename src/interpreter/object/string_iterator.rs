@@ -79,9 +79,14 @@ impl ObjectRef {
 }
 
 impl super::Runtime<'_> {
-    pub(super) fn string_iterator(&self, receiver: &R, site: super::Site<'_>) -> Result<R, Error> {
+    pub(crate) fn string_iterator(&self, receiver: &R, site: super::Site<'_>) -> Result<R, Error> {
         use super::StoredString;
-        self.check_object_receiver(receiver, site)?;
+        if receiver
+            .as_scalar()
+            .is_some_and(super::Word::is_undefined_or_null)
+        {
+            return Err(self.throw_type_error("Type error", site));
+        }
         let text = match receiver.intrinsic_string()? {
             Some(R::String(s)) => StoredString::Flat(s),
             Some(R::Rope(s)) => StoredString::Rope(s),

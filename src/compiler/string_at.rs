@@ -484,4 +484,24 @@ impl Compiler<'_> {
             .push((start_of_region..self.out.position(), "normalize"));
         Ok((result, 1))
     }
+
+    /// Frame of `String.prototype[Symbol.iterator]`: rejects nullish `this`,
+    /// converts generic receivers and overridden String wrappers with
+    /// observable ToString, and allocates a `%StringIteratorPrototype%`
+    /// instance in the callee realm without flattening ropes.
+    pub(super) fn string_iterator_frame(&mut self) -> Result<(i32, usize)> {
+        let call = (0, 0);
+        let first = FIRST_ARGUMENT as i32;
+        let start_of_region = self.out.position();
+        let receiver = self.string_receiver_coerce(first - 1, call)?;
+        let result = self.emit_call(
+            Callee::Host(Host::CreateStringIterator),
+            &[receiver],
+            call,
+            false,
+        )?;
+        self.native_frames
+            .push((start_of_region..self.out.position(), "[Symbol.iterator]"));
+        Ok((result, 0))
+    }
 }

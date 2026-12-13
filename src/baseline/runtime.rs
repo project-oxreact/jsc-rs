@@ -106,6 +106,8 @@ pub struct BlockTransitionCounters {
     pub array_index_hits: usize,
     pub array_index_misses: usize,
     pub array_index_invalidations: usize,
+    /// Primitive string `length` and index reads answered by the guarded host fast path.
+    pub string_fast_hits: usize,
     pub scope_handoffs: usize,
     pub scope_resumes: usize,
     pub scope_cache_hits: usize,
@@ -147,6 +149,8 @@ pub struct BaselineStats {
     pub array_index_hits: usize,
     pub array_index_misses: usize,
     pub array_index_invalidations: usize,
+    /// Primitive string `length` and index reads answered by the guarded host fast path.
+    pub string_fast_hits: usize,
     /// `op_to_property_key` conversions the host did without leaving the compiled block.
     pub property_key_conversions: usize,
     /// Typed array element loads and stores the host answered at `op_get_by_val` and
@@ -275,6 +279,7 @@ pub struct BaselineTier<'a> {
     recovery: super::deopt::Mode,
     writes: super::deopt::WriteStats,
     weak: super::weak::CodeRoots,
+    pristine_string_methods: Option<[Option<RuntimeValue>; 9]>,
 }
 
 impl<'a> BaselineTier<'a> {
@@ -310,6 +315,7 @@ impl<'a> BaselineTier<'a> {
             recovery: Default::default(),
             writes: Default::default(),
             weak: super::weak::CodeRoots::default(),
+            pristine_string_methods: None,
         }
     }
 
@@ -1176,6 +1182,15 @@ impl BaselineHook for BaselineTier<'_> {
         {
             return Ok(true);
         }
+        if site.kind == PropertyAccessKind::GetByVal
+            && let (Some(dst), Some(key_vreg)) = (site.dst_local, site.key_vreg)
+            && super::string_fast_path::try_string_read(
+                dst, site.base, key_vreg, locals, arguments, constants,
+            )
+        {
+            self.stats.string_fast_hits += 1;
+            return Ok(true);
+        }
         if site.kind == PropertyAccessKind::ToPropertyKey {
             let Some(dst) = site.dst_local else {
                 return Ok(false);
@@ -1595,6 +1610,15 @@ impl BaselineHook for BaselineTier<'_> {
             self.stats.abrupt_completions += 1;
             self.counters_mut(block_id).abrupt_completions += 1;
         }
+    }
+
+    fn needs_string_methods(&mut self, block_id: Option<usize>) -> bool {
+        self.compiled_block(block_id)
+            .is_none_or(CompiledBaselineBlock::needs_string_methods)
+    }
+
+    fn set_pristine_string_methods(&mut self, methods: [Option<RuntimeValue>; 9]) {
+        self.pristine_string_methods = Some(methods);
     }
 }
 

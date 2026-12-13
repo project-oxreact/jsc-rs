@@ -22,6 +22,16 @@ use super::platform::{
 };
 use super::profile::BinaryArithProfile;
 use super::runtime::{FrameScratch, Incoming};
+use super::string_emit::{
+    StringCompareKind, const_string_length_key, const_string_method_slot,
+    emit_check_method_fast_path, emit_shared_has_method_fast_path, emit_string_call_fast_path,
+    emit_string_compare_branch, emit_string_compare_value, emit_string_index_fast_path,
+    emit_string_length_fast_path, emit_string_method_load_fast_path,
+    emit_typed_needs_script_fast_path, native_index_key,
+};
+use super::string_fast_path::{
+    ActivationStringTables, PRISTINE_STRING_METHOD_COUNT, StringMethodSlot,
+};
 use super::typed_window::{NativeTypedStats, TypedPlan};
 use super::x86_64::{
     BranchSite, Condition, EncodeError, Gpr, LinkError, NUMBER_TAG, X86_64Encoder, Xmm,
@@ -429,6 +439,12 @@ pub struct CompiledBaselineBlock {
     buffer: ExecutableBuffer,
     /// The arrays the typed sites of this block index, and how well their windows pay.
     typed: TypedPlan,
+    /// Whether this block uses native string descriptor tables (`length`, indexing, comparisons, methods).
+    needs_string_tables: bool,
+    /// Whether this block requires pre-allocated single-unit ASCII/UTF-16 cells.
+    needs_ascii_cells: bool,
+    /// Whether this block loads pristine `String.prototype` method handles.
+    needs_string_methods: bool,
     /// The arrays the sites of this block read natively, and how well their copies pay.
     arrays: ArrayPlan,
 }
@@ -483,6 +499,12 @@ impl CompiledBaselineBlock {
     #[must_use]
     pub const fn has_exception_handlers(&self) -> bool {
         self.has_exception_handlers
+    }
+
+    /// Whether this block requires active-realm pristine `String.prototype` method handles.
+    #[must_use]
+    pub(crate) const fn needs_string_methods(&self) -> bool {
+        self.needs_string_methods
     }
 
     /// Bytecode offset of the primary compiled OSR `op_loop_hint` entry, if present.
@@ -783,10 +805,29 @@ impl CompiledBaselineBlock {
         budget: usize,
         scratch: &mut FrameScratch,
     ) -> Result<NativeExecution, ExecError> {
+        self.execute_incoming_with_methods(entry, locals, arguments, budget, scratch, None)
+    }
+
+    pub(super) fn execute_incoming_with_methods(
+        &self,
+        entry: EntryKind,
+        locals: &mut [RuntimeValue],
+        arguments: Incoming<'_>,
+        budget: usize,
+        scratch: &mut FrameScratch,
+        pristine_methods: Option<&[Option<RuntimeValue>; PRISTINE_STRING_METHOD_COUNT]>,
+    ) -> Result<NativeExecution, ExecError> {
         // A sealed thunk cannot reenter the VM. Release all cell handles
         // before the caller processes any handoff, including a failed one.
         let mut words = std::mem::take(scratch);
-        let result = self.run_marshaled(entry, locals, arguments, budget, &mut words);
+        let result = self.run_marshaled(
+            entry,
+            locals,
+            arguments,
+            budget,
+            &mut words,
+            pristine_methods,
+        );
         words.recycle();
         *scratch = words;
         result
@@ -799,6 +840,7 @@ impl CompiledBaselineBlock {
         incoming: Incoming<'_>,
         budget: usize,
         scratch: &mut FrameScratch,
+        pristine_methods: Option<&[Option<RuntimeValue>; PRISTINE_STRING_METHOD_COUNT]>,
     ) -> Result<NativeExecution, ExecError> {
         let arguments = incoming.values();
         self.verify_frame_layout(locals.len(), arguments.len())?;
@@ -830,6 +872,21 @@ impl CompiledBaselineBlock {
         // Finish growing the allocation before deriving any bank pointer.
         scratch.marshal(locals, arguments, &self.constants)?;
         let arguments = incoming.recover(locals, scratch);
+        let string_tables = if self.needs_string_tables {
+            Some(
+                ActivationStringTables::build_from_scratch(
+                    scratch,
+                    locals,
+                    arguments,
+                    &self.constants,
+                    self.needs_ascii_cells,
+                    pristine_methods,
+                )
+                .ok_or(ExecError::NonScalarTableOverflow)?,
+            )
+        } else {
+            None
+        };
         // The copies of the arrays native reads take follow the constants, so the words native
         // code finds there are at a distance it knows from the constants base.
         let admission = if self.arrays.reads() {
@@ -853,6 +910,26 @@ impl CompiledBaselineBlock {
             exit_pc: 0,
             exit_reason: 0,
             typed_ptr: std::ptr::null_mut(),
+            cells_ptr: string_tables
+                .as_ref()
+                .map_or(std::ptr::null(), |t| t.cell_descriptors.as_ptr()),
+            cells_len: string_tables
+                .as_ref()
+                .map_or(0, |t| t.cell_descriptors.len()),
+            cell_data_ptr: string_tables
+                .as_ref()
+                .map_or(std::ptr::null(), |t| t.cell_data.as_ptr()),
+            rope_nodes_ptr: string_tables
+                .as_ref()
+                .map_or(std::ptr::null(), ActivationStringTables::rope_nodes_ptr),
+            utf16_cache_ptr: string_tables
+                .as_ref()
+                .map_or(std::ptr::null(), ActivationStringTables::utf16_cache_ptr),
+            ascii_base: string_tables.as_ref().map_or(0, |t| t.ascii_base),
+            empty_string_word: string_tables.as_ref().map_or(0, |t| t.empty_string_word),
+            string_methods_ptr: string_tables
+                .as_ref()
+                .map_or(std::ptr::null(), ActivationStringTables::string_methods_ptr),
         };
         // Typed array windows live exactly as long as the native run and are given back to
         // their buffers before anything else can look at them, on every exit.
@@ -1098,9 +1175,9 @@ pub fn compile_baseline_candidate(
     )
 }
 
-struct PendingJump {
-    site: BranchSite,
-    target_bc: usize,
+pub(super) struct PendingJump {
+    pub site: BranchSite,
+    pub target_bc: usize,
 }
 
 struct PendingSlow {
@@ -1109,16 +1186,16 @@ struct PendingSlow {
     reason: SlowExitReason,
 }
 
-struct PendingCall {
-    site: BranchSite,
-    pc: usize,
-    resume_pc: usize,
+pub(super) struct PendingCall {
+    pub site: BranchSite,
+    pub pc: usize,
+    pub resume_pc: usize,
 }
 
-struct PendingProperty {
-    site: BranchSite,
-    pc: usize,
-    resume_pc: usize,
+pub(super) struct PendingProperty {
+    pub site: BranchSite,
+    pub pc: usize,
+    pub resume_pc: usize,
 }
 
 struct PendingScope {
@@ -1127,9 +1204,9 @@ struct PendingScope {
     resume_pc: usize,
 }
 
-struct PendingBudget {
-    site: BranchSite,
-    pc: usize,
+pub(super) struct PendingBudget {
+    pub site: BranchSite,
+    pub pc: usize,
 }
 
 /// A computed member copies the converted key into the temporary for
@@ -1252,6 +1329,9 @@ fn compile_validated_block(
     let mut property_sites: BTreeMap<usize, PropertySite> = BTreeMap::new();
     let mut pending_scopes: Vec<PendingScope> = Vec::new();
     let mut scope_sites: BTreeMap<usize, ScopeSite> = BTreeMap::new();
+    let mut needs_string_tables = false;
+    let mut needs_ascii_cells = false;
+    let mut needs_string_methods = false;
     let mut pending_budgets: Vec<PendingBudget> = Vec::new();
     let mut pending_returns: Vec<BranchSite> = Vec::new();
     let mut typed_plan = TypedPlan::default();
@@ -2772,6 +2852,21 @@ fn compile_validated_block(
                             .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                         enc.patch_rel32(rhs_not_int, double_path)
                             .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                        needs_string_tables = true;
+                        let mut not_strings = Vec::new();
+                        emit_string_compare_value(
+                            &mut enc,
+                            StringCompareKind::from_opcode_name(opcode.name),
+                            lhs,
+                            rhs,
+                            &mut not_strings,
+                        )?;
+                        let done_str = enc.jmp_rel32();
+                        let double_fallback = enc.len();
+                        for site in not_strings {
+                            enc.patch_rel32(site, double_fallback)
+                                .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                        }
                         emit_double_compare_value(
                             &mut enc,
                             double_cond,
@@ -2782,7 +2877,7 @@ fn compile_validated_block(
                             &mut pending_slows,
                         )?;
                         let done_double = enc.jmp_rel32();
-                        vec![done_int, done_double]
+                        vec![done_int, done_str, done_double]
                     };
 
                     let misc_cmp = enc.len();
@@ -2860,6 +2955,21 @@ fn compile_validated_block(
                         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                     enc.patch_rel32(rhs_not_int, double_path)
                         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    needs_string_tables = true;
+                    let mut not_strings = Vec::new();
+                    emit_string_compare_value(
+                        &mut enc,
+                        StringCompareKind::from_opcode_name(opcode.name),
+                        lhs,
+                        rhs,
+                        &mut not_strings,
+                    )?;
+                    let done_str = enc.jmp_rel32();
+                    let double_fallback = enc.len();
+                    for site in not_strings {
+                        enc.patch_rel32(site, double_fallback)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    }
                     emit_double_compare_value(
                         &mut enc,
                         double_cond,
@@ -2872,6 +2982,8 @@ fn compile_validated_block(
 
                     let done_cmp = enc.len();
                     enc.patch_rel32(done_int, done_cmp)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    enc.patch_rel32(done_str, done_cmp)
                         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 }
                 enc.movzbl_rr(Gpr::Rax, Gpr::Rax);
@@ -3196,6 +3308,23 @@ fn compile_validated_block(
                             .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                         enc.patch_rel32(rhs_not_int, double_path)
                             .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                        needs_string_tables = true;
+                        let mut not_strings = Vec::new();
+                        emit_string_compare_branch(
+                            &mut enc,
+                            StringCompareKind::from_opcode_name(opcode.name),
+                            lhs,
+                            rhs,
+                            target_bc,
+                            &mut pending_jumps,
+                            &mut not_strings,
+                        )?;
+                        let fallthrough_str = enc.jmp_rel32();
+                        let double_fallback = enc.len();
+                        for site in not_strings {
+                            enc.patch_rel32(site, double_fallback)
+                                .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                        }
                         emit_double_compare_branch(
                             &mut enc,
                             double_cond,
@@ -3208,7 +3337,7 @@ fn compile_validated_block(
                             &mut pending_jumps,
                         )?;
                         let fallthrough_double = enc.jmp_rel32();
-                        vec![fallthrough_int, fallthrough_double]
+                        vec![fallthrough_int, fallthrough_str, fallthrough_double]
                     };
 
                     let misc_cmp = enc.len();
@@ -3308,6 +3437,23 @@ fn compile_validated_block(
                         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                     enc.patch_rel32(rhs_not_int, double_path)
                         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    needs_string_tables = true;
+                    let mut not_strings = Vec::new();
+                    emit_string_compare_branch(
+                        &mut enc,
+                        StringCompareKind::from_opcode_name(opcode.name),
+                        lhs,
+                        rhs,
+                        target_bc,
+                        &mut pending_jumps,
+                        &mut not_strings,
+                    )?;
+                    let fallthrough_str = enc.jmp_rel32();
+                    let double_fallback = enc.len();
+                    for site in not_strings {
+                        enc.patch_rel32(site, double_fallback)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    }
                     emit_double_compare_branch(
                         &mut enc,
                         double_cond,
@@ -3322,6 +3468,8 @@ fn compile_validated_block(
 
                     let after = enc.len();
                     enc.patch_rel32(fallthrough, after)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    enc.patch_rel32(fallthrough_str, after)
                         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 }
             }
@@ -3498,7 +3646,91 @@ fn compile_validated_block(
                         dst,
                     )?
                 };
-                if sites.is_empty() {
+                let is_get = opcode.name == "op_get_by_val";
+                let string_handled = if is_get && const_string_length_key(key, block.constants()) {
+                    needs_string_tables = true;
+                    let typed_done = (!sites.is_empty()).then(|| enc.jmp_rel32());
+                    let string_entry = enc.len();
+                    for site in sites.drain(..) {
+                        enc.patch_rel32(site, string_entry)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    }
+                    emit_string_length_fast_path(
+                        &mut enc,
+                        base,
+                        dst,
+                        pc,
+                        resume_pc,
+                        &mut pending_properties,
+                    )?;
+                    if let Some(done) = typed_done {
+                        let after = enc.len();
+                        enc.patch_rel32(done, after)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    }
+                    true
+                } else if is_get
+                    && let Some(slot) = const_string_method_slot(key, block.constants())
+                {
+                    needs_string_tables = true;
+                    needs_string_methods = true;
+                    if matches!(
+                        slot,
+                        StringMethodSlot::CharAt
+                            | StringMethodSlot::Substring
+                            | StringMethodSlot::Substr
+                    ) {
+                        needs_ascii_cells = true;
+                    }
+                    let typed_done = (!sites.is_empty()).then(|| enc.jmp_rel32());
+                    let string_entry = enc.len();
+                    for site in sites.drain(..) {
+                        enc.patch_rel32(site, string_entry)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    }
+                    emit_string_method_load_fast_path(
+                        &mut enc,
+                        base,
+                        dst,
+                        slot,
+                        pc,
+                        resume_pc,
+                        &mut pending_properties,
+                    )?;
+                    if let Some(done) = typed_done {
+                        let after = enc.len();
+                        enc.patch_rel32(done, after)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    }
+                    true
+                } else if is_get && let Some(index_key) = native_index_key(key, block.constants()) {
+                    needs_string_tables = true;
+                    needs_ascii_cells = true;
+                    let typed_done = (!sites.is_empty()).then(|| enc.jmp_rel32());
+                    let string_entry = enc.len();
+                    for site in sites.drain(..) {
+                        enc.patch_rel32(site, string_entry)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    }
+                    emit_string_index_fast_path(
+                        &mut enc,
+                        base,
+                        dst,
+                        index_key,
+                        pc,
+                        resume_pc,
+                        &mut pending_properties,
+                    )?;
+                    if let Some(done) = typed_done {
+                        let after = enc.len();
+                        enc.patch_rel32(done, after)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    }
+                    true
+                } else {
+                    false
+                };
+                if !string_handled && sites.is_empty() {
                     sites.push(enc.jmp_rel32());
                 }
                 if let Some(array) = array {
@@ -3885,8 +4117,6 @@ fn compile_validated_block(
                     }));
                 }
                 let resume_pc = pc + inst.size();
-                emit_budget_check(&mut enc, pc, &mut pending_budgets);
-                let site = enc.jmp_rel32();
                 call_sites.insert(
                     pc,
                     CallSite {
@@ -3901,11 +4131,80 @@ fn compile_validated_block(
                         resume_pc,
                     },
                 );
-                pending_calls.push(PendingCall {
-                    site,
-                    pc,
-                    resume_pc,
-                });
+                if kind == CallSiteKind::Call && block.is_check_method_call(pc) && count_usize >= 2
+                {
+                    needs_string_tables = true;
+                    let fn_arg_local = (end - 1) as u32;
+                    emit_check_method_fast_path(
+                        &mut enc,
+                        dst,
+                        fn_arg_local,
+                        pc,
+                        resume_pc,
+                        &mut pending_budgets,
+                        &mut pending_calls,
+                    )?;
+                } else if kind == CallSiteKind::Call
+                    && block.is_shared_has_method_call(pc)
+                    && count_usize >= 3
+                {
+                    needs_string_tables = true;
+                    let key_local = (end - 1) as u32;
+                    let receiver_local = (end - 2) as u32;
+                    emit_shared_has_method_fast_path(
+                        &mut enc,
+                        dst,
+                        key_local,
+                        receiver_local,
+                        pc,
+                        resume_pc,
+                        &mut pending_budgets,
+                        &mut pending_calls,
+                    )?;
+                } else if kind == CallSiteKind::Call
+                    && block.is_typed_method_needs_script_call(pc)
+                    && count_usize >= 2
+                {
+                    needs_string_tables = true;
+                    let receiver_local = (end - 1) as u32;
+                    emit_typed_needs_script_fast_path(
+                        &mut enc,
+                        dst,
+                        receiver_local,
+                        pc,
+                        resume_pc,
+                        &mut pending_budgets,
+                        &mut pending_calls,
+                    )?;
+                } else if kind == CallSiteKind::Call
+                    && block.is_register_call(pc)
+                    && (1..=3).contains(&count_usize)
+                {
+                    needs_string_tables = true;
+                    let receiver_local = end as u32;
+                    let arg0_local = (count_usize >= 2).then_some((end - 1) as u32);
+                    let arg1_local = (count_usize >= 3).then_some((end - 2) as u32);
+                    emit_string_call_fast_path(
+                        &mut enc,
+                        dst,
+                        callee,
+                        receiver_local,
+                        arg0_local,
+                        arg1_local,
+                        pc,
+                        resume_pc,
+                        &mut pending_budgets,
+                        &mut pending_calls,
+                    )?;
+                } else {
+                    emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                    let site = enc.jmp_rel32();
+                    pending_calls.push(PendingCall {
+                        site,
+                        pc,
+                        resume_pc,
+                    });
+                }
             }
             "op_call_varargs" | "op_construct_varargs" => {
                 // Validate destination, callee, receiver/new.target, arguments list, and
@@ -4340,6 +4639,9 @@ fn compile_validated_block(
         code_bytes: snapshot,
         buffer,
         typed: typed_plan,
+        needs_string_tables,
+        needs_ascii_cells,
+        needs_string_methods,
         arrays: array_plan,
     })
 }
@@ -4418,7 +4720,11 @@ fn emit_epilogue(enc: &mut X86_64Encoder) {
     enc.ret();
 }
 
-fn emit_budget_check(enc: &mut X86_64Encoder, pc: usize, pending: &mut Vec<PendingBudget>) {
+pub(super) fn emit_budget_check(
+    enc: &mut X86_64Encoder,
+    pc: usize,
+    pending: &mut Vec<PendingBudget>,
+) {
     enc.testq_rr(Gpr::R13, Gpr::R13);
     let site = enc.je_rel32();
     pending.push(PendingBudget { site, pc });
@@ -4450,7 +4756,7 @@ fn emit_init_locals_undefined(enc: &mut X86_64Encoder, locals: usize) -> Result<
     Ok(())
 }
 
-fn emit_load_vreg(
+pub(super) fn emit_load_vreg(
     enc: &mut X86_64Encoder,
     vreg: VirtualRegister,
     dst: Gpr,
@@ -4469,7 +4775,7 @@ fn emit_load_vreg(
     Ok(())
 }
 
-fn emit_store_local(
+pub(super) fn emit_store_local(
     enc: &mut X86_64Encoder,
     src: Gpr,
     local_index: u32,

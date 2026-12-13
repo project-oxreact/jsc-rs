@@ -3784,3 +3784,203 @@ fn guarded_bound_calls_and_bound_constructs_chains_gc_limits_and_exact_budgets()
         );
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_rope_affixes_index_of_includes_and_zero_copy_slicing_stay_native() {
+    // 1. Native rope prefix/suffix (`startsWith`/`endsWith`) across leaf boundaries.
+    let rope_affix_source = r#"
+        function scanRopeAffix(r, pre, mid, suf, endPos, undef) {
+            var hits = 0;
+            if (r.startsWith(pre)) hits = hits + 1;
+            if (r.startsWith(mid, 6)) hits = hits + 2;
+            if (r.startsWith(mid, 14)) hits = hits + 4;
+            if (r.startsWith("miss", 6)) hits = hits + 8;
+            if (r.endsWith(suf)) hits = hits + 16;
+            if (r.endsWith(suf, undef)) hits = hits + 32;
+            if (r.endsWith(mid, endPos)) hits = hits + 64;
+            if (r.endsWith(suf, null)) hits = hits + 128;
+            if (r.endsWith("", null)) hits = hits + 256;
+            return hits;
+        }
+        var partA = "012345\uD83D";
+        var partB = "\uDE0089abcd";
+        var rope = partA + partB;
+        for (var d = 0; d < 12; d++) rope = rope + rope;
+        rope = rope + "-TAIL!";
+        var total = 0;
+        for (var k = 0; k < 80; k++) {
+            total = total + scanRopeAffix(rope, "012345\uD83D\uDE0089", "\uD83D\uDE0089ab", "abcd-TAIL!", 12, undefined);
+        }
+        total;
+    "#;
+    let expected_rope = compile_js(rope_affix_source)
+        .execute_value(2_500_000)
+        .unwrap();
+    let run_rope = execute_script_with_baseline(&compile_js(rope_affix_source), 2_500_000).unwrap();
+    assert_eq!(run_rope.value, expected_rope);
+    assert!(run_rope.stats.compiled_blocks >= 1, "{:?}", run_rope.stats);
+    assert_eq!(
+        run_rope.stats.native_call_handoffs, 0,
+        "{:?}",
+        run_rope.stats
+    );
+    assert_eq!(
+        run_rope.stats.native_property_handoffs, 0,
+        "{:?}",
+        run_rope.stats
+    );
+    assert_eq!(run_rope.stats.slow_exits, 0, "{:?}", run_rope.stats);
+
+    // 2. Direct `.indexOf(...)`, `.includes(...)`, `.substring(...)`, and `.substr(...)`.
+    let hot_source = r#"
+        function scanFind(hay, single, two, multi, uni, pos, undef) {
+            var acc = 0;
+            acc = acc + hay.indexOf(single);
+            acc = acc + hay.indexOf(single, pos);
+            acc = acc + hay.indexOf(two, pos);
+            acc = acc + hay.indexOf(multi);
+            acc = acc + hay.indexOf(multi, pos);
+            acc = acc + hay.indexOf(uni, undef);
+            acc = acc + hay.indexOf(uni, null);
+            acc = acc + hay.indexOf("", 999);
+            acc = acc + hay.indexOf("missing", 0);
+            if (hay.includes(single)) acc = acc + 100;
+            if (hay.includes(multi, pos)) acc = acc + 200;
+            if (hay.includes(uni, -5)) acc = acc + 400;
+            if (hay.includes("", 999)) acc = acc + 800;
+            if (hay.includes("missing")) acc = acc + 1600;
+            return acc;
+        }
+        function scanZeroCopySlice(flat, rope, i, undef) {
+            var a = flat.substring(0, undef);
+            var b = flat.substring(i, i);
+            var c = flat.substring(i, i + 1);
+            var d = flat.substring(i + 1, i);
+            var e = flat.substr(0, undef);
+            var f = flat.substr(2, null);
+            var g = flat.substr(-1, 1);
+            var r1 = rope.substring(0, rope.length);
+            var r2 = rope.substring(i, i + 1);
+            var r3 = rope.substr(-1, 1);
+            return a.length + b.length + c.length + d.length + e.length + f.length + g.length
+                + r1.length + r2.length + r3.length;
+        }
+        var hay = "alpha-beta-\u03B1\uD83D\uDE00-gamma-alpha";
+        var rope = "0123\u03B1\uD83D\uDE00!";
+        for (var r = 0; r < 12; r++) rope = rope + rope;
+        var total = 0;
+        for (var k = 0; k < 80; k++) {
+            total = total + scanFind(hay, "-", "ga", "gamma", "\uD83D\uDE00", 6, undefined);
+            total = total + scanZeroCopySlice(hay, rope, k & 7, undefined);
+        }
+        total;
+    "#;
+    let jit_script = compile_js(hot_source);
+    let expected = compile_js(hot_source).execute_value(4_000_000).unwrap();
+    let run = execute_script_with_baseline(&jit_script, 4_000_000).unwrap();
+    assert_eq!(run.value, expected);
+    assert!(run.stats.compiled_blocks >= 2, "{:?}", run.stats);
+    assert_eq!(run.stats.native_call_handoffs, 0, "{:?}", run.stats);
+    assert_eq!(run.stats.native_property_handoffs, 0, "{:?}", run.stats);
+    assert_eq!(run.stats.slow_exits, 0, "{:?}", run.stats);
+
+    // 3. Polymorphic Array/TypedArray, RegExp, observable hooks, prototype mutations & detached aliases.
+    let fallback_source = r##"
+        function doIndexOf(x, a, b) { return x.indexOf(a, b); }
+        function doIncludes(x, a, b) { return x.includes(a, b); }
+        function doSub(x, a, b) { return x.substring(a, b); }
+        function doSubstr(x, a, b) { return x.substr(a, b); }
+
+        var warm = 0;
+        for (var k = 0; k < 70; k++) {
+            warm = warm + doIndexOf("abcdef", "cd", 0);
+            if (doIncludes("abcdef", "de", 1)) warm = warm + 1;
+            warm = warm + doSub("abcdef", 1, 2).length + doSubstr("abcdef", -1, 1).length;
+        }
+        var arrIdx = doIndexOf([10, 20, 30], 20, 0);
+        var arrInc = doIncludes([10, NaN, 30], NaN, 0);
+        var taInc = doIncludes(new Uint8Array([4, 5, 6]), 5, 0);
+        var log = "";
+        try { doIncludes("a/a/", /a/, 0); log = log + "no;"; } catch (e) { log = log + e.name + ";"; }
+        var rxIdx = doIndexOf("x/a/y", /a/, 0);
+        var obsNeedle = { toString() { var g = { k: [1, 2, 3] }; log = log + "N;"; return "cd"; } };
+        obsNeedle[Symbol.match] = false;
+        var obsPos = { valueOf() { var g = new String("tmp"); log = log + "P;"; return 1; } };
+        var obsRes = doIndexOf("abcdef", obsNeedle, obsPos) + ":" + doIncludes("abcdef", obsNeedle, obsPos);
+
+        var detachedIdx = String.prototype.indexOf;
+        var detachedInc = String.prototype.includes;
+        var detachedSub = String.prototype.substring;
+        var origIdx = String.prototype.indexOf;
+        var origInc = String.prototype.includes;
+        var origSub = String.prototype.substring;
+        String.prototype.indexOf = function () { return 999; };
+        delete String.prototype.includes;
+        Object.prototype.includes = function () { return "proto-inc"; };
+        String.prototype.substring = function () { return "over-sub"; };
+
+        var mutated = doIndexOf("abc", "b", 0) + ":" + doIncludes("abc", "b", 0) + ":" + doSub("abc", 0, 1);
+        var detached = detachedIdx.call("abcdef", "de", 1)
+            + ":" + detachedInc.call("abcdef", "ef", 2)
+            + ":" + detachedSub.call("abcdef", 1, 4);
+
+        delete Object.prototype.includes;
+        String.prototype.indexOf = origIdx;
+        Object.defineProperty(String.prototype, "includes", {
+            value: origInc, writable: true, enumerable: false, configurable: true
+        });
+        String.prototype.substring = origSub;
+
+        var multiSlice = doSub("abcdef", 1, 4) + ":" + doSubstr("abcdef", 2, 3);
+        var restored = doIndexOf("abcdef", "cd", 0) + ":" + doIncludes("abcdef", "cd", 0);
+
+        warm + "|" + arrIdx + ":" + arrInc + ":" + taInc + "|" + log + rxIdx + "|" + obsRes
+            + "|" + mutated + "|" + detached + "|" + multiSlice + "|" + restored;
+    "##;
+    let expected_fb = compile_js(fallback_source)
+        .execute_value(3_000_000)
+        .unwrap();
+    let run_fb = execute_script_with_baseline(&compile_js(fallback_source), 3_000_000).unwrap();
+    assert_eq!(run_fb.value, expected_fb);
+    assert!(run_fb.stats.compiled_blocks >= 4, "{:?}", run_fb.stats);
+
+    // 4. Exact instruction-budget sweep.
+    let budget_source = r#"
+        function probe(s, i) {
+            var n = s.indexOf("cd", 1);
+            if (s.includes("ef", 2)) n = n + 1;
+            n = n + s.substring(i, i + 1).length + s.substr(-1, 1).length;
+            return n;
+        }
+        var acc = 0;
+        for (var k = 0; k < 65; k++) acc = acc + probe("abcdef", k & 3);
+        acc;
+    "#;
+    let mut low = 0usize;
+    let mut high = 350_000usize;
+    let expected_b = compile_js(budget_source).execute_value(high).unwrap();
+    while high - low > 1 {
+        let mid = (low + high) / 2;
+        match compile_js(budget_source).execute_value(mid) {
+            Ok(_) => high = mid,
+            Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
+            Err(error) => panic!("{error:?}"),
+        }
+    }
+    for budget in high.saturating_sub(35)..=high {
+        let interp = compile_js(budget_source).execute_value(budget);
+        let jit = execute_script_with_baseline(&compile_js(budget_source), budget);
+        match (interp, jit) {
+            (
+                Err(interpreter::Error::BudgetExceeded(a)),
+                Err(interpreter::Error::BudgetExceeded(b)),
+            ) => assert_eq!(a, b, "budget {budget}"),
+            (Ok(a), Ok(run)) => {
+                assert_eq!(run.value, a, "budget {budget}");
+                assert_eq!(a, expected_b, "budget {budget}");
+            }
+            (e, a) => panic!("budget {budget}: interp={e:?}, baseline={a:?}"),
+        }
+    }
+}

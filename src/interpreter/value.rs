@@ -5,7 +5,7 @@
 
 use super::{Error, ObjectRef, Word};
 use crate::regexp::Flags;
-use crate::rope::{MAX_STRING_LENGTH, Rope, RopeError};
+use crate::rope::{MAX_STRING_LENGTH, Rope, RopeError, hash_utf16, units_are_latin1};
 use crate::{number, number_format};
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -60,9 +60,9 @@ impl PartialEq for RuntimeValue {
                     flags: bf,
                 },
             ) => af == bf && (Arc::ptr_eq(a, b) || a == b),
-            _ if self.is_string_like() && other.is_string_like() => {
-                self.compare_strings(other, "eq") == Some(true)
-            }
+            _ if self.is_string_like() && other.is_string_like() => self
+                .eq_strings_bounded(other, HOST_STRING_LIMIT)
+                .unwrap_or(false),
             _ => false,
         }
     }
@@ -128,6 +128,36 @@ impl RuntimeValue {
             Self::Scalar(_)
             | Self::Object(_)
             | Self::Rope(_)
+            | Self::BigInt(_)
+            | Self::Symbol(_)
+            | Self::RegExp { .. } => None,
+        }
+    }
+
+    /// Whether this string value contains only Latin-1 code units (`<= 0x00FF`),
+    /// bounded by `limit` unshared code units for ropes. Returns `None` for
+    /// non-string values.
+    pub fn is_latin1(&self, limit: usize) -> Option<Result<bool, Error>> {
+        match self {
+            Self::String(units) => Some(Ok(units_are_latin1(units))),
+            Self::Rope(rope) => Some(rope.is_latin1_bounded(limit).map_err(rope_error)),
+            Self::Scalar(_)
+            | Self::Object(_)
+            | Self::BigInt(_)
+            | Self::Symbol(_)
+            | Self::RegExp { .. } => None,
+        }
+    }
+
+    /// Canonical 64-bit UTF-16 string hash matching across flat and rope
+    /// storage, bounded by `limit` code units for ropes. Returns `None` for
+    /// non-string values.
+    pub fn string_hash(&self, limit: usize) -> Option<Result<u64, Error>> {
+        match self {
+            Self::String(units) => Some(Ok(hash_utf16(units))),
+            Self::Rope(rope) => Some(rope.hash_bounded(limit).map_err(rope_error)),
+            Self::Scalar(_)
+            | Self::Object(_)
             | Self::BigInt(_)
             | Self::Symbol(_)
             | Self::RegExp { .. } => None,
@@ -519,31 +549,63 @@ impl RuntimeValue {
         }
     }
 
-    fn compare_strings(&self, other: &Self, op: &str) -> Option<bool> {
+    pub(crate) fn compare_strings_bounded(
+        &self,
+        other: &Self,
+        limit: usize,
+    ) -> Result<Ordering, Error> {
+        match (self, other) {
+            (Self::String(left), Self::String(right)) => Ok(if Arc::ptr_eq(left, right) {
+                Ordering::Equal
+            } else {
+                left.cmp(right)
+            }),
+            (Self::Rope(left), Self::Rope(right)) => {
+                left.compare_bounded(right, limit).map_err(rope_error)
+            }
+            (Self::Rope(left), Self::String(right)) => {
+                left.compare_units_bounded(right, limit).map_err(rope_error)
+            }
+            (Self::String(left), Self::Rope(right)) => Ok(right
+                .compare_units_bounded(left, limit)
+                .map_err(rope_error)?
+                .reverse()),
+            _ => unreachable!("caller checked string storage"),
+        }
+    }
+
+    pub(crate) fn eq_strings_bounded(&self, other: &Self, limit: usize) -> Result<bool, Error> {
+        if self.string_len() != other.string_len() {
+            return Ok(false);
+        }
+        Ok(self.compare_strings_bounded(other, limit)? == Ordering::Equal)
+    }
+
+    fn compare_strings(&self, other: &Self, op: &str) -> Result<Option<bool>, Error> {
         if matches!(op, "eq" | "stricteq" | "neq" | "nstricteq")
             && self.string_len() != other.string_len()
         {
-            return Some(matches!(op, "neq" | "nstricteq"));
+            return Ok(Some(matches!(op, "neq" | "nstricteq")));
         }
         if let (Self::Rope(left), Self::Rope(right)) = (self, other)
             && left.shares_storage(right)
         {
-            return match op {
+            return Ok(match op {
                 "eq" | "stricteq" | "lesseq" | "ngreater" | "greatereq" | "nless" => Some(true),
                 "neq" | "nstricteq" | "less" | "ngreatereq" | "greater" | "nlesseq" => Some(false),
                 _ => None,
-            };
+            });
         }
-        let ordering = || string_units(self).cmp(string_units(other));
-        match op {
-            "eq" | "stricteq" => Some(string_units(self).eq(string_units(other))),
-            "neq" | "nstricteq" => Some(!string_units(self).eq(string_units(other))),
-            "less" | "ngreatereq" => Some(ordering() == Ordering::Less),
-            "lesseq" | "ngreater" => Some(ordering() != Ordering::Greater),
-            "greater" | "nlesseq" => Some(ordering() == Ordering::Greater),
-            "greatereq" | "nless" => Some(ordering() != Ordering::Less),
+        let ordering = self.compare_strings_bounded(other, HOST_STRING_LIMIT)?;
+        Ok(match op {
+            "eq" | "stricteq" => Some(ordering == Ordering::Equal),
+            "neq" | "nstricteq" => Some(ordering != Ordering::Equal),
+            "less" | "ngreatereq" => Some(ordering == Ordering::Less),
+            "lesseq" | "ngreater" => Some(ordering != Ordering::Greater),
+            "greater" | "nlesseq" => Some(ordering == Ordering::Greater),
+            "greatereq" | "nless" => Some(ordering != Ordering::Less),
             _ => None,
-        }
+        })
     }
 
     // Preserve the original type of null, undefined and booleans for
@@ -648,7 +710,7 @@ impl RuntimeValue {
             return Ok(Some(result));
         }
         if self.is_string_like() && other.is_string_like() {
-            return Ok(self.compare_strings(other, op));
+            return self.compare_strings(other, op);
         }
         match (self, other) {
             (Self::Object(a), Self::Object(b)) => Ok(Some(match op {
@@ -781,40 +843,6 @@ fn rope_error(error: RopeError) -> Error {
     match error {
         RopeError::LengthOverflow => Error::StringOverflow,
         RopeError::LimitExceeded | RopeError::AllocationFailed => Error::StringLimit,
-    }
-}
-
-enum StringUnits<'a> {
-    Flat(std::slice::Iter<'a, u16>),
-    Rope { rope: &'a Rope, index: usize },
-}
-
-impl Iterator for StringUnits<'_> {
-    type Item = u16;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Self::Flat(units) => units.next().copied(),
-            Self::Rope { rope, index } => {
-                let unit = rope.get(*index)?;
-                *index += 1;
-                Some(unit)
-            }
-        }
-    }
-}
-
-fn string_units(value: &RuntimeValue) -> StringUnits<'_> {
-    match value {
-        RuntimeValue::String(units) => StringUnits::Flat(units.iter()),
-        RuntimeValue::Rope(rope) => StringUnits::Rope { rope, index: 0 },
-        RuntimeValue::Scalar(_)
-        | RuntimeValue::Object(_)
-        | RuntimeValue::BigInt(_)
-        | RuntimeValue::Symbol(_)
-        | RuntimeValue::RegExp { .. } => {
-            unreachable!("caller checked string storage")
-        }
     }
 }
 
