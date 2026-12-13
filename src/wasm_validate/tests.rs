@@ -2223,7 +2223,7 @@ fn unsupported_cases() -> Vec<Case> {
             invalid("exception index 0 is invalid, limit is 0"),
         ),
         void("ref.eq", &[0xd3], Expect::Unsupported),
-        void("br_on_null", &[0xd5, 0], Expect::Unsupported),
+        void("br_on_null", &[0xd0, 0x70, 0xd5, 0, 0x1a], Expect::Ok),
         void("gc prefix", &[0xfb, 0], Expect::Unsupported),
         void("simd prefix", &[0xfd, 0], Expect::Unsupported),
         void("atomic prefix", &[0xfe, 0], Expect::Unsupported),

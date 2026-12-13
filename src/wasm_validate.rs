@@ -75,11 +75,10 @@
 //! The engine accepts these, so rejecting them would be wrong, but this port
 //! does not model them. A body that reaches one of them fails with
 //! [`ErrorKind::Unsupported`], which says nothing about whether the body is
-//! valid:
-//! `br_on_null`, `br_on_non_null`, `ref.as_non_null`, `ref.eq`, the garbage
-//! collection prefix `0xfb`, SIMD (`0xfd` and `v128` values), threads (`0xfe`),
+//! valid: `ref.eq`, GC instructions other than tests and casts to indexed
+//! function types, SIMD (`0xfd` and `v128` values), threads (`0xfe`),
 //! and wide arithmetic (`0xfc 19` to `0xfc 22`).
-//! GC and exception heap types, and declared non-null reference locals (which
+//! GC aggregate types, and declared non-null reference locals (which
 //! need initialization tracking), are unsupported for the same reason.
 //!
 //! # Limits

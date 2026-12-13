@@ -903,6 +903,8 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             0xd0 => self.ref_null()?,
             0xd1 => self.ref_is_null()?,
             0xd2 => self.ref_func()?,
+            0xd4..=0xd6 => self.refine_reference(op)?,
+            0xfb => self.function_cast(false)?,
             0xfc => self.extended()?,
             _ => {
                 if let Some(numeric) = opcodes::numeric(op) {
@@ -1716,6 +1718,77 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         }
     }
 
+    fn refine_reference(&mut self, op: u8) -> Res<()> {
+        let name = match op {
+            0xd4 => "ref.as_non_null",
+            0xd5 => "br_on_null",
+            _ => "br_on_non_null",
+        };
+        let dest = if op == 0xd4 {
+            None
+        } else {
+            Some(self.controls.len() - 1 - self.branch_target(0)? as usize)
+        };
+        let original = self.pop(name)?;
+        let refined = match original {
+            Ty::NullableFuncRef(i) => Ty::NonNullFuncRef(i),
+            Ty::FuncRef => Ty::NonNullAbstractFuncRef,
+            Ty::ExternRef => Ty::NonNullExternRef,
+            Ty::ExnRef | Ty::NoExnRef => Ty::NonNullExnRef,
+            other if other.is_ref() => other,
+            other => {
+                return Err(self.invalid(format!(
+                    "{name} ref to type {} expected a reference type",
+                    other.describe()
+                )));
+            }
+        };
+        if let Some(target) = dest {
+            // br_on_non_null carries the refined value only on the taken edge.
+            if op == 0xd6 {
+                self.push(refined);
+            }
+            self.check_branch_target(target, true)?;
+            if op == 0xd6 {
+                self.stack.pop();
+                return Ok(());
+            }
+        }
+        self.push(refined);
+        Ok(())
+    }
+
+    fn function_cast(&mut self, dead: bool) -> Res<()> {
+        let sub = self.var_u32("can't parse GC opcode")?;
+        if !(20..=23).contains(&sub) {
+            return Err(self.unsupported("garbage collection instructions are not supported"));
+        }
+        let heap = self
+            .reader
+            .parse_var_int32()
+            .ok_or_else(|| self.malformed("can't parse cast heap type"))?;
+        let Ok(index) = usize::try_from(heap) else {
+            return Err(self.unsupported("abstract heap casts"));
+        };
+        if index >= self.module.types.len() {
+            return Err(self.malformed("cast type out of bounds"));
+        }
+        if dead {
+            return Ok(());
+        }
+        let operand = self.pop("function reference cast")?;
+        if !operand.is_func() {
+            return Err(self.invalid("cast operand is not a function reference"));
+        }
+        let canonical = self.canonical_type(index);
+        self.push(match sub {
+            20 | 21 => Ty::I32,
+            22 => Ty::NonNullFuncRef(canonical),
+            _ => Ty::NullableFuncRef(canonical),
+        });
+        Ok(())
+    }
+
     fn ref_is_null(&mut self) -> Res<()> {
         let value = self.peek(1, "ref.is_null")?;
         if !value.is_ref() {
@@ -1946,7 +2019,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             return Err(self.malformed("can't decode opcode"));
         };
         match op {
-            0x00 | 0x01 | 0x0a | 0x0f | 0x1a | 0x1b | 0xd1 => {}
+            0x00 | 0x01 | 0x0a | 0x0f | 0x1a | 0x1b | 0xd1 | 0xd4 => {}
             0x05 => self.else_unreachable()?,
             0x18 => {
                 self.delegate()?;
@@ -1977,7 +2050,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                     });
                 }
             }
-            0x0c | 0x0d => {
+            0x0c | 0x0d | 0xd5 | 0xd6 => {
                 self.branch_target(self.unreachable_blocks)?;
             }
             0x0e => self.br_table_unreachable()?,
@@ -2056,6 +2129,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                     return Err(self.invalid(format!("ref.func index {index} isn't declared")));
                 }
             }
+            0xfb => self.function_cast(true)?,
             0xfc => self.extended_unreachable()?,
             _ => {
                 if opcodes::numeric(op).is_some() {
@@ -2187,13 +2261,12 @@ fn is_other_heap_kind(heap: i32) -> bool {
 
 /// Opcodes the engine decodes that this validator does not model.
 fn is_unsupported_opcode(op: u8) -> bool {
-    matches!(op, 0xd3..=0xd6 | 0xfb | 0xfd | 0xfe)
+    matches!(op, 0xd3 | 0xfd | 0xfe)
 }
 
 fn unsupported_message(op: u8) -> &'static str {
     match op {
-        0xd3..=0xd6 => "typed function references are not supported",
-        0xfb => "garbage collection instructions are not supported",
+        0xd3 => "ref.eq is not supported",
         0xfd => "SIMD instructions are not supported",
         _ => "atomic instructions are not supported",
     }

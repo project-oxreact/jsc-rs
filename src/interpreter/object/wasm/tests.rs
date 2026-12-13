@@ -247,8 +247,7 @@ fn a_cancelled_callback_releases_the_suspended_operand_and_instance() {
     assert_eq!(LIVE_INSTANCES.with(Cell::get), live);
 }
 
-// Binary bodies for instructions gated in the validator. Run the very same
-// fixture on JSC, and in the VM replace only the stub body after linking.
+// Load identical binary fixtures through the JS WebAssembly API in both shells.
 fn fixture_script(loader: &str, body: &str) -> String {
     let helpers = include_str!("../../../../tests/wasm_function_import_vm/corpus.js")
         .split_once("\nt('")
@@ -263,59 +262,6 @@ fn validated_fixture(body: &str, expected: &str) {
         body,
     );
     assert_eq!(run_source(&source), expected);
-}
-
-fn translated_fixture(body: &str, expected: &str) {
-    let mut output = vec![];
-    drive_fixture(body, |line| {
-        output.push(line);
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(output.join("\n"), expected);
-}
-
-fn drive_fixture(
-    body: &str,
-    mut observe: impl FnMut(String) -> Result<(), crate::interpreter::Error>,
-) -> Result<(), crate::interpreter::Error> {
-    let source = fixture_script(
-        r#"function loadFixture(f,op,i){
-        var q=inst(f([0],true),i).exports;
-        print(q.x,Array.from(f(op)).join(','));
-        return q
-    }"#,
-        body,
-    );
-    compile(&source.encode_utf16().collect::<Vec<_>>())
-        .unwrap()
-        .execute_value_with_output_result(2_000_000, |args| {
-            if let Some(function) = args[0]
-                .object()
-                .ok()
-                .and_then(super::ObjectRef::wasm_function)
-            {
-                let bytes = args[1]
-                    .to_string()
-                    .split(',')
-                    .map(|b| b.parse::<u8>().unwrap())
-                    .collect::<Vec<_>>();
-                function
-                    .instance
-                    .instance
-                    .borrow_mut()
-                    .install_fixture_body(&bytes);
-            } else {
-                observe(
-                    args.iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                )?;
-            }
-            Ok(())
-        })?;
-    Ok(())
 }
 
 fn drive_real_fixture(
@@ -507,7 +453,7 @@ const TYPED_TABLE_TARGETS_RESULT:&str="0 access to a null reference ref.as_non_n
 
 #[test]
 fn typed_table_targets() {
-    translated_fixture(TYPED_TABLE_TARGETS, TYPED_TABLE_TARGETS_RESULT);
+    validated_fixture(TYPED_TABLE_TARGETS, TYPED_TABLE_TARGETS_RESULT);
 }
 
 #[test]
