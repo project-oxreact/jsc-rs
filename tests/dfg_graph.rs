@@ -871,3 +871,62 @@ fn graph_declines_unsupported_opcode_still() {
         "{err:?}"
     );
 }
+
+#[test]
+fn graph_stricteq_is_boolean_with_two_children() {
+    // a === b over numbers, strings, BigInt, null: always SpecBoolean.
+    for expression in [
+        "1 === 1",
+        "'a' === 'b'",
+        "1n === 2n",
+        "null === null",
+        "1 === '1'",
+    ] {
+        let program = script(&format!("let x = {expression}; x"));
+        program.execute(100).unwrap();
+        let graph = build_script_graph(&program).unwrap();
+        let node = graph
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::StrictEq)
+            .expect("StrictEq node");
+        assert_eq!(node.children.len(), 2, "{expression}");
+        assert!(node.def.is_some(), "{expression}");
+        let Prediction::StrictEq(pred) = node.prediction.unwrap() else {
+            panic!("stricteq prediction")
+        };
+        assert_eq!(pred.kind, ResultKind::Boolean, "{expression}");
+        assert_eq!(pred.result.bits(), SpeculatedType::BOOLEAN, "{expression}");
+    }
+}
+
+#[test]
+fn graph_stricteq_def_use_chain_and_origin() {
+    let program = script("function f(a,b){ return a === b } f(1,2)");
+    program.execute(1_000).unwrap();
+    let graph = build_function_graph(&program, 0).unwrap();
+    let idx = graph
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::StrictEq)
+        .expect("StrictEq present");
+    let node = &graph.nodes[idx];
+    // return reads the stricteq definition
+    assert_eq!(graph.nodes[graph.return_node].children[0], idx);
+    assert!(graph.uses_of(idx).contains(&graph.return_node));
+    // origin points at the op_stricteq instruction offset
+    let (code, _) = program.function_arithmetic_profiles().next().unwrap();
+    let inst = jsc_rs::bytecode::decode_at(&code.bytes, node.origin.offset).unwrap();
+    assert_eq!(inst.opcode().name, "op_stricteq");
+}
+
+#[test]
+fn graph_still_declines_unsupported_ops() {
+    // op_call / branches remain refused — no silent skips.
+    let program = script("function f(){ if (1) return 1; return 2 } f()");
+    let err = build_function_graph(&program, 0).unwrap_err();
+    assert!(
+        matches!(err, GraphError::UnsupportedOpcode { .. }),
+        "{err:?}"
+    );
+}

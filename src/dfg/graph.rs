@@ -8,7 +8,7 @@
 
 //! Minimal straight-line DFG graph built from interpreter bytecode.
 //!
-//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`) and `op_ret` are supported,
+//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) and `op_ret` are supported,
 //! which covers a function body of moves, arithmetic over arguments/constants
 //! and a single return value. Everything else is a structured
 //! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
@@ -34,7 +34,8 @@
 //! No executable memory is allocated and nothing is executed; the graph is a
 //! pure, inspectable structure.
 
-use super::predict::{AddResultPrediction, SubResultPrediction};
+use super::predict::{AddOperandSpeculation, AddResultPrediction, ResultKind, SubResultPrediction};
+use super::{ArithMode, SpeculatedType};
 use crate::baseline::{BinaryArithProfile, VirtualRegister};
 use crate::bytecode::{FIRST_CONSTANT_REGISTER, Value, instructions};
 use crate::compiler::BlockView;
@@ -58,6 +59,7 @@ pub const OP_URSHIFT: u8 = 160;
 pub const OP_UNSIGNED: u8 = 194;
 pub const OP_BITNOT: u8 = 193;
 pub const OP_NOT: u8 = 186;
+pub const OP_STRICTEQ: u8 = 150;
 pub const OP_RET: u8 = 107;
 
 /// `CodeOrigin` for a node: the bytecode offset of the instruction that
@@ -109,6 +111,8 @@ pub enum NodeKind {
     ValueBitNot,
     /// `LogicalNot` (op_not); result is always boolean.
     LogicalNot,
+    /// `CompareStrictEq` (op_stricteq); result is always boolean.
+    StrictEq,
     /// Terminal `Return` (`DFGNodeType.h` `Return`).
     Return,
 }
@@ -141,6 +145,7 @@ pub enum Prediction {
     Shift(AddResultPrediction),
     BitNot(AddResultPrediction),
     LogicalNot(AddResultPrediction),
+    StrictEq(AddResultPrediction),
 }
 
 /// The built graph: nodes in creation order plus the definition map
@@ -385,6 +390,54 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     children: vec![src_node],
                     def: Some(dst_reg),
                     prediction: None,
+                });
+            }
+            OP_STRICTEQ => {
+                // op_stricteq schema: dst, lhs, rhs — no profile operands.
+                let mut operands = inst.operands();
+                let mismatch = || GraphError::SchemaMismatch {
+                    offset,
+                    opcode: inst.opcode(),
+                };
+                let Value::Register(dst) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(lhs) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(rhs) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                if operands.next().is_some() {
+                    return Err(mismatch());
+                }
+                let lhs_reg =
+                    VirtualRegister::from_offset(lhs).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let rhs_reg =
+                    VirtualRegister::from_offset(rhs).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let lhs_node = builder.get(offset, lhs_reg)?;
+                let rhs_node = builder.get(offset, rhs_reg)?;
+                // CompareStrictEq has NodeResultBoolean — always SpecBoolean.
+                let prediction = Prediction::StrictEq(AddResultPrediction {
+                    kind: ResultKind::Boolean,
+                    arith_mode: ArithMode::NotSet,
+                    result: SpeculatedType::from_bits(SpeculatedType::BOOLEAN),
+                    flags: super::NodeFlags::empty(),
+                    operand_speculation: AddOperandSpeculation::DontSpeculateInt32,
+                });
+                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
+                builder.push(Node {
+                    kind: NodeKind::StrictEq,
+                    origin: CodeOrigin::new(offset),
+                    children: vec![lhs_node, rhs_node],
+                    def: Some(dst_reg),
+                    prediction: Some(prediction),
                 });
             }
             OP_NOT => {
