@@ -268,6 +268,12 @@ impl Compiler<'_> {
                     )
                     && let [arg] = arguments.as_slice()
                     && match &p.expr(*arg).kind {
+                        ExprKind::Identifier(id) if self.dynamic_name(id) => {
+                            // Eval-visible functions can live on the global object.
+                            // Preserve lookup effects even for a no-op hint.
+                            self.identifier(id, p.expr(*arg).span.start.offset)?;
+                            true
+                        }
                         ExprKind::Identifier(id) => matches!(
                             self.resolve(id)?,
                             Some(Binding::Function(_) | Binding::Local { .. })

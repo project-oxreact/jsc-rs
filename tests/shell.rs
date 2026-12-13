@@ -165,6 +165,11 @@ fn shell_optimization_controls_respect_shadowing() {
     let out = run("function noInline(x){return x+3} print(noInline(4))");
     assert_eq!(out.stdout, b"7\n");
     assert!(!run("noInline(missing)").status.success());
+    let out = run("function f(){return eval('6 * 7')} noInline(f);noDFG(f);
+        noFTL(f);neverInlineFunction(f);print(f());
+        try{noInline(missing)}catch(e){print(e.name)}");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"42\nReferenceError\n");
 }
 
 #[test]
