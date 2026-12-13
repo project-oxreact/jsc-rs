@@ -4,10 +4,13 @@
 //! No instance, callee address or borrowed host state enters generated code.
 
 use super::*;
+#[path = "graph.rs"]
+mod graph;
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
 
 pub(crate) struct Site {
+    graph: graph::GraphSite,
     start: usize,
     call: usize,
     function: usize,
@@ -58,6 +61,7 @@ impl Site {
                         function: function as usize,
                         peak_before: b.outputs.len(),
                         cache: OnceCell::new(),
+                        graph: Default::default(),
                     },
                 ))
             })
@@ -66,6 +70,7 @@ impl Site {
     }
 
     pub(crate) fn report(&self, out: &mut Report) {
+        self.graph.report(out);
         if let Some(Some(code)) = self.cache.get() {
             out.direct_sites += 1;
             out.direct_calls = out.direct_calls.saturating_add(code.calls.get());
@@ -285,6 +290,7 @@ impl Hot {
 
 pub(crate) enum Guard<'a> {
     Direct(Direct<'a>),
+    Graph(graph::Guarded<'a>),
     Indirect(indirect::Dispatch<'a>),
 }
 
@@ -316,10 +322,13 @@ impl Plan {
             return None;
         }
         let hot = caller.hot.as_ref()?;
-        let code = site
+        let Some(code) = site
             .cache
             .get_or_init(|| hot.specialize(site, caller, callee))
-            .as_ref()?;
+            .as_ref()
+        else {
+            return site.graph(self, caller, funcs, space, capacity);
+        };
         if callee.generation.get() != code.generation
             || callee.type_id != code.type_id
             || site
@@ -350,6 +359,7 @@ impl Guard<'_> {
         fuel: &mut u64,
     ) -> Result<(usize, Op, u64), crate::wasm_exec::Trap> {
         match self {
+            Self::Graph(g) => g.run(pc, base, stack, scratch, site, fuel),
             Self::Direct(g) => g.run(pc, base, stack, scratch, site, fuel),
             Self::Indirect(g) => g.run(pc, base, stack, scratch, site, fuel),
         }

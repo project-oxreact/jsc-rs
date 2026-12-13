@@ -14,7 +14,7 @@ use crate::wasm_exec::Trap;
 use std::cell::Cell;
 #[path = "region.rs"]
 mod region;
-pub(crate) use region::{Bridge, Region, Route};
+pub(crate) use region::{Arm, Bridge, LoopCode, Region, Route, Schedule};
 // A value can live in a volatile register through its final use. Outputs
 // are always stored as well so an exit needs no live machine registers.
 #[derive(Clone, Copy, Default)]

@@ -16,6 +16,15 @@ use super::host::{Caller, HostError, HostFunction, Linked};
 use super::shared::{Memory, Table};
 use super::{Trap, Value, numeric};
 
+// Test-only counts of dispatcher visits and physical stack slides.
+// They exclude native scratch traffic, reported by the compiler separately.
+#[cfg(all(
+    test,
+    feature = "baseline-jit",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+thread_local! {pub(super) static WORK: Cell<(u64,u64)> = const {Cell::new((0,0))};}
 pub(crate) struct Caught {
     pub by_ref: bool,
     pub slot: Option<usize>,
@@ -347,6 +356,16 @@ impl State {
             return Err(Trap::Inconsistent);
         }
         if from != to {
+            #[cfg(all(
+                test,
+                feature = "baseline-jit",
+                target_os = "linux",
+                target_arch = "x86_64"
+            ))]
+            WORK.with(|w| {
+                let (n, c) = w.get();
+                w.set((n, c.saturating_add(keep as u64)));
+            });
             self.stack.copy_within(from..len, to);
             self.stack.truncate(to + keep);
         }
@@ -1014,6 +1033,16 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
 
     loop {
         native = false;
+        #[cfg(all(
+            test,
+            feature = "baseline-jit",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ))]
+        WORK.with(|w| {
+            let (n, c) = w.get();
+            w.set((n.saturating_add(1), c));
+        });
         state.site = pc;
         let op = if tier.is_some() {
             let published = func.plan.borrow();
@@ -1028,7 +1057,7 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
                     pc,
                     funcs,
                     func,
-                    super::transition::Space(linked),
+                    super::transition::Space(linked, &state.globals),
                     (
                         state
                             .max_slots
@@ -1071,11 +1100,11 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
                 result
             } else {
                 let (next, op) = plan
-                    .execute(
+                    .execute_bound(
                         pc,
                         base,
                         &mut state.stack,
-                        &mut scratch,
+                        (&mut scratch, &state.globals),
                         &mut state.site,
                         &mut state.fuel,
                     )

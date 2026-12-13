@@ -56,7 +56,10 @@ impl Recipe {
 // Imports are immutable for the lifetime of this instance. Foreign
 // ordinals are append-only until release_functions changes their epoch.
 #[derive(Clone, Copy)]
-pub(crate) struct Space<'a>(pub(super) &'a Linked);
+pub(crate) struct Space<'a>(
+    pub(super) &'a Linked,
+    pub(crate) &'a [std::rc::Rc<std::cell::Cell<u64>>],
+);
 impl Space<'_> {
     pub(crate) fn imported(self) -> usize {
         self.0.slots.len()

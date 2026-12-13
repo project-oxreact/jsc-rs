@@ -18,11 +18,24 @@ impl Plan {
         site: &mut usize,
         _fuel: &mut u64,
     ) -> Result<(usize, Op), Trap> {
+        self.execute_bound(pc, base, stack, (scratch, &[]), site, _fuel)
+    }
+    #[inline(never)]
+    pub(crate) fn execute_bound(
+        &self,
+        pc: usize,
+        base: usize,
+        stack: &mut Vec<u64>,
+        storage: (&mut super::Scratch, &[std::rc::Rc<std::cell::Cell<u64>>]),
+        site: &mut usize,
+        _fuel: &mut u64,
+    ) -> Result<(usize, Op), Trap> {
+        let (scratch, _globals) = storage;
         #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
         if let Some(region) = &self.region
             && region.covers(pc)
         {
-            return region.execute(pc, base, stack, &mut scratch.words, site, _fuel);
+            return region.execute(pc, base, stack, (&mut scratch.words, _globals), site, _fuel);
         }
         let block = self.blocks.get(&pc).ok_or(Trap::Inconsistent)?;
         if stack.len().checked_sub(base) != Some(block.inputs) {

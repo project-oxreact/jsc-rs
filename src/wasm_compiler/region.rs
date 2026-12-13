@@ -5,15 +5,21 @@
 
 use super::super::platform::CTX_EXIT_REASON_OFFSET;
 use super::*;
+#[path = "cells.rs"]
+mod cells;
 #[path = "window.rs"]
 mod window;
 use crate::wasm_compiler::{Block, Report, transfer::Edge};
 use crate::wasm_exec::compile::Op;
+use cells::Cells;
 use std::collections::{BTreeMap, BTreeSet};
 use window::{Span, Window};
 #[path = "bridge.rs"]
 mod bridge;
 pub(crate) use bridge::{Bridge, Route};
+#[path = "profile_loop.rs"]
+mod profile_loop;
+pub(crate) use profile_loop::{Arm, LoopCode, Schedule};
 
 struct Entry {
     offset: usize,
@@ -28,6 +34,10 @@ struct Exit {
 }
 
 pub(crate) struct Region {
+    cells: Cells,
+    cell_base: usize,
+    cell_entries: Cell<u64>,
+    alias_exits: Cell<u64>,
     code: ExecutableBuffer,
     window: Option<Window>,
     entries: BTreeMap<usize, Entry>,
@@ -59,7 +69,10 @@ fn bounded(blocks: &BTreeMap<usize, Block>) -> Option<()> {
             .iter()
             .find(|&&pc| {
                 let block = &blocks[&pc];
-                if matches!(block.exit, Op::Load { .. } | Op::Store { .. }) {
+                if matches!(
+                    block.exit,
+                    Op::Load { .. } | Op::Store { .. } | Op::GlobalGet(..) | Op::GlobalSet(..)
+                ) {
                     return !remaining.contains(&block.next);
                 }
                 let Some(edges) = &block.transfers else {
@@ -210,12 +223,21 @@ impl Region {
         let mut bodies = BTreeMap::new();
         let mut span = None;
         let mut accesses = BTreeMap::new();
+        let mut cells = Cells::default();
+        let mut bindings = BTreeMap::new();
         for (&pc, block) in blocks {
             let ids = proc.get_block_values(block.id)?;
             let Some(body) = Leaf::body(proc, ids, block.inputs, &block.outputs) else {
                 continue;
             };
-            if block.transfers.is_none() && !matches!(block.exit, Op::Return | Op::Unreachable) {
+            if matches!(block.exit, Op::GlobalGet(..) | Op::GlobalSet(..)) {
+                let Some(slot) = cells.include(block.exit) else {
+                    continue;
+                };
+                bindings.insert(pc, slot);
+            } else if block.transfers.is_none()
+                && !matches!(block.exit, Op::Return | Op::Unreachable)
+            {
                 if memory.is_shared() {
                     continue;
                 }
@@ -232,9 +254,14 @@ impl Region {
         let diamond = bodies.len() == blocks.len()
             && accesses.is_empty()
             && blocks.values().any(|b| matches!(b.exit, Op::IfFalse(_)));
-        if !diamond && bodies.values().filter(|body| body.branch).count() + accesses.len() < 2 {
+        if !diamond
+            && bodies.values().filter(|body| body.branch).count() + accesses.len() + bindings.len()
+                < 2
+        {
             return None;
         }
+        let cell_base = scratch;
+        let scratch = scratch + 2;
         let mut linker = Linker {
             covered: bodies.keys().copied().collect(),
             enc: X86_64Encoder::new(),
@@ -254,7 +281,7 @@ impl Region {
                 .iter()
                 .map(|v| (v.index() - start) as usize)
                 .collect::<Vec<_>>();
-            let cold = if span.is_some() {
+            let cold = if span.is_some() || !cells.is_empty() {
                 Some(linker.cold_entry(block, &body, &sources)?)
             } else {
                 None
@@ -274,6 +301,8 @@ impl Region {
             linker.enc.append_raw_verified_fast_path(body.enc.bytes());
             if let Some(edges) = &block.transfers {
                 linker.transfer(edges, block, body.slots, body.branch, blocks)?;
+            } else if let Some(slot) = bindings.get(&pc) {
+                linker.global_edge(cell_base + slot, block, sources, body.slots, blocks)?;
             } else if matches!(block.exit, Op::Load { .. } | Op::Store { .. }) {
                 linker.memory_edge(
                     span?,
@@ -302,6 +331,10 @@ impl Region {
         );
         Some(Self {
             code: ExecutableBuffer::map(&bytes).ok()?,
+            cells,
+            cell_base,
+            cell_entries: Cell::new(0),
+            alias_exits: Cell::new(0),
             entries,
             exits: linker.exits,
             words: scratch + 16 + span.map_or(0, Span::words),
@@ -319,6 +352,7 @@ impl Region {
     // leaves an exit other than Return. Such a callee needs real frames.
     pub(crate) fn returns_only(&self) -> bool {
         self.window.is_none()
+            && self.cells.is_empty()
             && self.covers(0)
             && !self.exits.is_empty()
             && self
@@ -337,6 +371,8 @@ impl Region {
             window.report(r);
         }
         r.native_blocks += self.entries.len();
+        r.cell_entries = r.cell_entries.saturating_add(self.cell_entries.get());
+        r.cell_exits = r.cell_exits.saturating_add(self.alias_exits.get());
         r.native_bytes += self.code.code_len();
         r.register_reuses += self.reuses;
         r.regions += 1;
@@ -353,10 +389,11 @@ impl Region {
         pc: usize,
         base: usize,
         stack: &mut Vec<u64>,
-        words: &mut Vec<u64>,
+        storage: (&mut Vec<u64>, &[std::rc::Rc<Cell<u64>>]),
         site: &mut usize,
         fuel: &mut u64,
     ) -> Result<(usize, Op), Trap> {
+        let (words, globals) = storage;
         let entry = self.entries.get(&pc).ok_or(Trap::Inconsistent)?;
         let inputs = stack.get(base..).ok_or(Trap::Inconsistent)?;
         if inputs.len() != entry.inputs {
@@ -364,12 +401,35 @@ impl Region {
         }
         words.resize(self.words, 0);
         let allowance = (*fuel).min(MAX_REPEATS);
+        let publication = self.cells.stage(globals, words, self.cell_base);
+        // On an alias or unavailable cell the cold entry executes just
+        // this block and publishes its original operation to dispatch.
+        let cold;
+        let (entry, window) = if publication.is_some() {
+            if !self.cells.is_empty() {
+                self.cell_entries
+                    .set(self.cell_entries.get().saturating_add(1));
+            }
+            (entry, self.window.as_ref())
+        } else {
+            self.alias_exits
+                .set(self.alias_exits.get().saturating_add(1));
+            cold = Entry {
+                offset: entry.cold.ok_or(Trap::Inconsistent)?,
+                cold: None,
+                inputs: entry.inputs,
+            };
+            (&cold, None)
+        };
         let (status, left, branches) = Mapping {
             code: &self.code,
-            window: self.window.as_ref(),
+            window,
         }
         .invoke(entry, inputs, words, allowance)?
         .ok_or(Trap::Inconsistent)?;
+        if let Some(p) = publication {
+            p.commit(words);
+        }
         let used = allowance.checked_sub(left).ok_or(Trap::Inconsistent)?;
         *fuel -= used;
         self.calls.set(self.calls.get().saturating_add(1));

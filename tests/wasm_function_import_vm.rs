@@ -185,6 +185,50 @@ fn the_budget_bounds_a_callee_through_importers() {
 }
 
 #[test]
+fn javascript_profiled_loops() {
+    // Pinned shell results for changing selectors, growth, collecting
+    // reentry through an import and a subsequent foreign table target.
+    let globals = r#"var ty=typesec([[[I32],[I32]],[[I32,I32],[I32]]]);
+var b=mod(ty,sec(2,vec([imp("env","cb",[0,0]),imp("env","g",[3,I32,1])])),funcs([0,0,1]),tabs([[FUN,4,5]]),exports([exp("t",1,0),exp("run",0,3),exp("read",0,1),exp("inc",0,2)]),sec(9,vec([[0,65,0,11,4,1,2,1,0]])),code([body([35,0]),body([35,0,65,1,106,36,0,35,0]),body([3,64,32,0,32,0,32,1,113,17,0,0,33,2,32,0,65,1,107,34,0,13,0,11,32,2],[1,1,I32])]));
+var g=new WebAssembly.Global({value:"i32",mutable:true},0),n=0,token={};
+var q=inst(b,{env:{g:g,cb:function(x){print(x,g.value);if(++n===2)throw token;g.value=20;gc();print(q.run(4,1));q.t.set(1,q.read);gc();return 33}}}).exports;
+print(q.run(48,1));g.value=100;print(q.run(48,1));print(q.run(5,3),g.value);
+q.t.set(1,q.inc);q.run(48,1);try{q.run(5,3)}catch(e){print(e===token,n,g.value)}
+q.t.set(1,p().neg);gc();print(q.run(5,1));q.t.set(1,null);try{q.run(4,1)}catch(e){print(e.name)}"#;
+    assert_eq!(
+        lines(&program(globals)),
+        [
+            "24",
+            "124",
+            "3 125",
+            "22",
+            "22 22",
+            "3 47",
+            "true 2 47",
+            "-1",
+            "RuntimeError"
+        ]
+    );
+    let graphs = r#"function loop(expr){return body([3,64].concat(expr,[33,2,32,0,65,1,107,34,0,13,0,11,32,2]),[1,1,I32])}
+var b=mod(typesec([[[I32],[I32]],[[I32,I32],[I32]]]),funcs([0,0,0,0,1,1,0,1,1,1]),tabs([[FUN,6,9]]),sec(5,vec([lim(1,2)])),exports([exp("t",1,0),exp("m",2,0),exp("a",0,0),exp("branch",0,2),exp("rot",0,7),exp("bytes",0,8),exp("graph",0,9)]),sec(9,vec([[0,65,0,11,6,0,1,2,3,4,5]])),code([body([32,0,65,3,106]),body([32,0,65,1,107]),body([32,0,65,1,113,4,I32,65,5,5,65,7,11,32,0,106]),body([32,0,65,3,108]),body([32,0,45,0,0,32,1,106]),body([32,0,32,1,58,0,0,32,1]),body([32,0,16,2,16,0]),loop([32,2,32,0,32,1,113,17,0,0]),loop([32,1,32,0,32,0,65,1,113,65,4,106,17,1,0]),loop([32,2,16,6])]));
+var q=inst(b).exports;
+print(q.rot(48,1),q.rot(48,3),q.graph(48,0));print(q.bytes(48,3),new Uint8Array(q.m.buffer)[3]);
+q.t.set(1,q.branch);gc();print(q.rot(48,3));q.t.set(2,q.t.get(4));try{q.rot(4,3)}catch(e){print(e.name)}
+try{q.bytes(8,65536)}catch(e){print(e.name)}q.m.grow(1);print(q.bytes(48,65536),new Uint8Array(q.m.buffer)[65536])"#;
+    assert_eq!(
+        lines(&program(graphs)),
+        [
+            "48 3587220 480",
+            "1 1",
+            "5580120",
+            "RuntimeError",
+            "RuntimeError",
+            "1 1"
+        ]
+    );
+}
+
+#[test]
 fn javascript_fused_effects() {
     // Signed byte reads, wrapping i32 indices, and the last published
     // stores before the first invalid address, as printed by pinned JSC.

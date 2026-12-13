@@ -40,7 +40,7 @@ pub(crate) struct Bridge {
     faults: Cell<u64>,
 }
 
-fn body(proc: &Procedure, b: &Block) -> Option<(Body, Vec<usize>)> {
+pub(super) fn body(proc: &Procedure, b: &Block) -> Option<(Body, Vec<usize>)> {
     let ids = proc.get_block_values(b.id)?;
     let first = ids.first()?.index();
     let body = Leaf::body(proc, ids, b.inputs, &b.outputs)?;

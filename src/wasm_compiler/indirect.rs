@@ -5,6 +5,8 @@ use super::*;
 use crate::baseline::wasm_native::{Bridge, Route};
 use std::cell::{OnceCell, RefCell};
 const WAYS: usize = 4;
+#[path = "profile_site.rs"]
+mod profile_site;
 use crate::wasm_exec::transition::{Recipe, Space};
 #[derive(Clone, Copy)]
 struct Binding {
@@ -65,6 +67,7 @@ struct Stamp {
 }
 #[derive(Default)]
 pub(crate) struct Site {
+    profile: profile_site::ProfileSite,
     table: usize,
     selector: OnceCell<Option<Selector>>,
     links: RefCell<[Option<Linked>; WAYS]>,
@@ -113,6 +116,7 @@ impl Site {
             .collect()
     }
     pub(crate) fn report(&self, r: &mut Report) {
+        self.profile.report(r);
         for code in self
             .links
             .borrow()
@@ -351,10 +355,12 @@ impl<'a> Dispatch<'a> {
             return None;
         }
         stamp.bridge_only = wrapper.is_some()
-            || callee
-                .code
-                .iter()
-                .any(|op| matches!(op, Op::Load { .. } | Op::Store { .. }));
+            || callee.code.iter().any(|op| {
+                matches!(
+                    op,
+                    Op::Load { .. } | Op::Store { .. } | Op::GlobalGet(..) | Op::GlobalSet(..)
+                )
+            });
         if !(leaf || full || stamp.bridge_only)
             || !callee.code.iter().all(|&op| {
                 direct::infallible(op)
@@ -363,6 +369,8 @@ impl<'a> Dispatch<'a> {
                         Op::Return
                             | Op::Load { .. }
                             | Op::Store { .. }
+                            | Op::GlobalGet(..)
+                            | Op::GlobalSet(..)
                             | Op::Numeric(0x6d..=0x70 | 0x80 | 0x82)
                             | Op::Br(_)
                             | Op::BrIf(_)
@@ -505,6 +513,11 @@ impl<'a> Dispatch<'a> {
             }
             None => None,
         };
+        if early.is_none()
+            && let Some(result) = self.run_selected(pc, base, stack, scratch, origin, fuel)?
+        {
+            return Ok(result);
+        }
         let guarded = if let Some(value) = early {
             let peak = self.plan.blocks[&pc]
                 .outputs
@@ -553,6 +566,9 @@ impl<'a> Dispatch<'a> {
             }
             return Ok((next, exit, 0));
         };
+        if early.is_none() {
+            self.site.profile.observe(stamp);
+        }
         if stamp.bridge_only {
             bump(&self.site.misses);
             return Ok((next, exit, 0));
