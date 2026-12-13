@@ -50,6 +50,7 @@ mod arith_mode;
 mod cfg;
 mod dominators;
 mod graph;
+mod loops;
 mod node_flags;
 mod predict;
 mod speculated_type;
@@ -69,6 +70,7 @@ pub use graph::{
     CodeOrigin, DfgGraph, GraphError, Node, NodeKind, Prediction, build_function_graph,
     build_graph, build_script_graph,
 };
+pub use loops::{NO_LOOP, NaturalLoop, NaturalLoops};
 pub use node_flags::{NodeFlags, RareCaseProfilingSource};
 pub use predict::{
     AddOperandSpeculation, AddResultPrediction, DfgAddPlan, DfgAddSite, DfgError, ResultKind,

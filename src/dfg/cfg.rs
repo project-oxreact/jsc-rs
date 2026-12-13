@@ -55,11 +55,9 @@ pub struct CfgBlock {
 /// A control-flow graph over a compiled block.
 #[derive(Debug, Clone)]
 pub struct Cfg {
-    /// Real blocks in stream order. The synthetic entry/exit of
-    /// [`liveness::Analysis`] are not materialized as `CfgBlock`s; the entry
-    /// block is `blocks[0]` and returns/fallthrough to the end map to
-    /// [`Cfg::exit_successors`] semantics via `reachable` + empty successor
-    /// sets on terminal blocks.
+    /// Real blocks in stream order, excluding the synthetic entry and
+    /// exit from [`liveness::Analysis`]. The first block is the entry.
+    /// A return or fallthrough at the end has no real successor.
     pub blocks: Vec<CfgBlock>,
 }
 
