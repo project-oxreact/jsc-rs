@@ -1030,3 +1030,99 @@ fn graph_nullish_check_node_shape_via_ret_only_stream() {
     }
     let _ = NullishKind::JundefinedOrNull;
 }
+
+#[test]
+fn graph_type_tests_are_boolean_with_def_use_chain() {
+    use jsc_rs::dfg::{TypeTestKind, build_graph};
+    // Synthetic streams: enter, mov (define local -2 from argument 6), one
+    // type-test op, ret of that local — full def/use chain + Boolean result.
+    use jsc_rs::bytecode::{Value, Width, decode_at};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    for (name, kind) in [
+        ("op_is_undefined_or_null", TypeTestKind::IsUndefinedOrNull),
+        ("op_is_boolean", TypeTestKind::IsBoolean),
+        ("op_is_number", TypeTestKind::IsNumber),
+        ("op_is_object", TypeTestKind::IsObject),
+    ] {
+        let enter = encode(opcode_id("op_enter").unwrap(), &[], Width::Narrow).unwrap();
+        let mov = encode(
+            opcode_id("op_mov").unwrap(),
+            &[Value::Register(-2), Value::Register(6)],
+            Width::Narrow,
+        )
+        .unwrap();
+        let test_off_start = enter.len() + mov.len();
+        let test = encode(
+            opcode_id(name).unwrap(),
+            &[Value::Register(-3), Value::Register(-2)],
+            Width::Narrow,
+        )
+        .unwrap();
+        let ret = encode(
+            opcode_id("op_ret").unwrap(),
+            &[Value::Register(-3)],
+            Width::Narrow,
+        )
+        .unwrap();
+        let code = Bytecode {
+            bytes: [enter, mov, test, ret].concat(),
+            out_of_line: Default::default(),
+            metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+        };
+        let block = BlockView::new(&code, &[], 4, 0, &[]);
+        let graph = build_graph(&block).unwrap();
+        let idx = graph
+            .nodes
+            .iter()
+            .position(|n| matches!(n.kind, NodeKind::TypeTest(k) if k == kind))
+            .expect("type test node");
+        let node = &graph.nodes[idx];
+        assert_eq!(node.children.len(), 1, "{name}");
+        // origin is the type-test instruction
+        let inst = decode_at(&code.bytes, test_off_start).unwrap();
+        assert_eq!(inst.opcode().name, name);
+        assert_eq!(node.origin.offset, test_off_start);
+        // def/use: ret reads the test's def
+        assert_eq!(graph.nodes[graph.return_node].children[0], idx, "{name}");
+        assert!(graph.uses_of(idx).contains(&graph.return_node), "{name}");
+        let Prediction::TypeTest(pred) = node.prediction.unwrap() else {
+            panic!("type test prediction")
+        };
+        assert_eq!(pred.kind, ResultKind::Boolean, "{name}");
+        assert_eq!(pred.result.bits(), SpeculatedType::BOOLEAN, "{name}");
+    }
+}
+
+#[test]
+fn graph_type_test_rejects_undefined_operand() {
+    // Type test reading a local never defined (after op_enter it resolves to
+    // the implicit undefined input); reading before op_enter is refused.
+    use jsc_rs::bytecode::{Value, Width};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    let test = encode(
+        opcode_id("op_is_number").unwrap(),
+        &[Value::Register(-3), Value::Register(-9)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ret = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(-3)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = Bytecode {
+        bytes: [test, ret].concat(), // no op_enter
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 4, 0, &[]);
+    let err = build_graph(&block).unwrap_err();
+    assert!(
+        matches!(err, GraphError::UndefinedRegister { .. }),
+        "{err:?}"
+    );
+}

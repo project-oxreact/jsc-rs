@@ -8,7 +8,7 @@
 
 //! Minimal straight-line DFG graph built from interpreter bytecode.
 //!
-//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) plus the nullish check bytecodes, and `op_ret` are supported,
+//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), and `op_ret` are supported,
 //! which covers a function body of moves, arithmetic over arguments/constants
 //! and a single return value. Everything else is a structured
 //! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
@@ -63,7 +63,24 @@ pub const OP_STRICTEQ: u8 = 150;
 pub const OP_JEQ_NULL: u8 = 75;
 pub const OP_JNEQ_NULL: u8 = 76;
 pub const OP_JUNDEFINED_OR_NULL: u8 = 77;
+pub const OP_IS_UNDEFINED_OR_NULL: u8 = 177;
+pub const OP_IS_BOOLEAN: u8 = 178;
+pub const OP_IS_NUMBER: u8 = 179;
+pub const OP_IS_OBJECT: u8 = 180;
 pub const OP_RET: u8 = 107;
+
+/// Which type-test bytecode produced the node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TypeTestKind {
+    /// `op_is_undefined_or_null` -> `IsUndefinedOrNull`.
+    IsUndefinedOrNull,
+    /// `op_is_boolean` -> `IsBoolean`.
+    IsBoolean,
+    /// `op_is_number` -> `IsNumber`.
+    IsNumber,
+    /// `op_is_object` -> `IsObject`.
+    IsObject,
+}
 
 /// Which null/undefined check bytecode produced the node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -132,6 +149,9 @@ pub enum NodeKind {
     /// op_jeq_null/op_jneq_null, `IsUndefinedOrNull` for op_jundefined_or_null);
     /// all produce `NodeResultBoolean`.
     NullishCheck(NullishKind),
+    /// Type-test predicates (`IsUndefinedOrNull`/`IsBoolean`/`IsNumber`/
+    /// `IsObject` from op_is_*); all produce `NodeResultBoolean`.
+    TypeTest(TypeTestKind),
     /// Terminal `Return` (`DFGNodeType.h` `Return`).
     Return,
 }
@@ -166,6 +186,7 @@ pub enum Prediction {
     LogicalNot(AddResultPrediction),
     StrictEq(AddResultPrediction),
     Nullish(AddResultPrediction),
+    TypeTest(AddResultPrediction),
 }
 
 /// The built graph: nodes in creation order plus the definition map
@@ -902,6 +923,51 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                 return Err(GraphError::UnsupportedOpcode {
                     offset,
                     opcode: inst.opcode(),
+                });
+            }
+            OP_IS_UNDEFINED_OR_NULL | OP_IS_BOOLEAN | OP_IS_NUMBER | OP_IS_OBJECT => {
+                // Type-test predicates: dst, operand — both IsXxx nodes are
+                // NodeResultBoolean, so the prediction is always SpecBoolean.
+                let kind = match id {
+                    OP_IS_UNDEFINED_OR_NULL => TypeTestKind::IsUndefinedOrNull,
+                    OP_IS_BOOLEAN => TypeTestKind::IsBoolean,
+                    OP_IS_NUMBER => TypeTestKind::IsNumber,
+                    _ => TypeTestKind::IsObject,
+                };
+                let mut operands = inst.operands();
+                let mismatch = || GraphError::SchemaMismatch {
+                    offset,
+                    opcode: inst.opcode(),
+                };
+                let Value::Register(dst) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(operand) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                if operands.next().is_some() {
+                    return Err(mismatch());
+                }
+                let operand_reg =
+                    VirtualRegister::from_offset(operand).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let operand_node = builder.get(offset, operand_reg)?;
+                let prediction = Prediction::TypeTest(AddResultPrediction {
+                    kind: ResultKind::Boolean,
+                    arith_mode: ArithMode::NotSet,
+                    result: SpeculatedType::from_bits(SpeculatedType::BOOLEAN),
+                    flags: super::NodeFlags::empty(),
+                    operand_speculation: AddOperandSpeculation::DontSpeculateInt32,
+                });
+                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
+                builder.push(Node {
+                    kind: NodeKind::TypeTest(kind),
+                    origin: CodeOrigin::new(offset),
+                    children: vec![operand_node],
+                    def: Some(dst_reg),
+                    prediction: Some(prediction),
                 });
             }
             OP_RET => {
