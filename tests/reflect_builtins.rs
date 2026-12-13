@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 use jsc_rs::compiler::{RuntimeValue, Script, compile};
-use jsc_rs::interpreter::Error;
 use jsc_rs::values::ValueBits as Word;
 use std::process::Command;
 
@@ -207,14 +206,31 @@ fn invalid_accessor_redefinitions_never_call_the_callback() {
 }
 
 #[test]
-fn reflect_accessor_descriptors_are_rejected_explicitly() {
-    assert!(matches!(
-        script("Reflect.defineProperty({}, 'x', {get: undefined})").execute_value(10_000),
-        Err(Error::Unsupported {
-            opcode: "op_call",
-            ..
-        })
-    ));
+fn reflect_define_property_installs_script_accessors_and_reports_rejections() {
+    assert_eq!(
+        script(
+            r"
+            var getter = function () { return this.value }, setter = function (v) { this.value = v };
+            var o = {value: 1};
+            var defined = Reflect.defineProperty(o, 'x', {
+                get: getter, set: setter, enumerable: true, configurable: true
+            });
+            var d = Reflect.getOwnPropertyDescriptor(o, 'x');
+            var same = Reflect.defineProperty(o, 'x', {get: getter});
+            var fixed = {};
+            Object.defineProperty(fixed, 'x', {get: getter});
+            var replaced = Reflect.defineProperty(fixed, 'x', {get: setter});
+            var halves = Reflect.defineProperty({}, 'y', {get: undefined, set: undefined});
+            defined === true && d.get === getter && d.set === setter &&
+                d.enumerable === true && d.configurable === true &&
+                o.x === 1 && (o.x = 5, o.value === 5) &&
+                same === true && replaced === false && halves === true &&
+                Reflect.defineProperty(Object.preventExtensions({}), 'z', {get: getter}) === false
+            "
+        )
+        .execute(10_000),
+        Ok(Word::TRUE)
+    );
 }
 
 #[test]
@@ -273,6 +289,18 @@ fn native_reflect() -> String {
         try { Reflect.defineProperty([], 'length', {value: -1}); } catch (e) { print(e.name + ':' + e.message); }
         try { Reflect.defineProperty({}, 'x', 1); } catch (e) { print(e.name + ':' + e.message); }
         try { Reflect.setPrototypeOf({}, 1); } catch (e) { print(e.name + ':' + e.message); }
+        var getter = function () { return this.value }, setter = function (v) { this.value = v };
+        var accessor = {value: 2};
+        print(Reflect.defineProperty(accessor, 'x', {get: getter, set: setter, enumerable: true, configurable: true}),
+              accessor.x, accessor.x = 6, accessor.value);
+        var ad = Reflect.getOwnPropertyDescriptor(accessor, 'x');
+        print(ad.get === getter, ad.set === setter, ad.enumerable, ad.configurable);
+        var halves = {};
+        print(Reflect.defineProperty(halves, 'g', {get: undefined, set: undefined}),
+              Reflect.getOwnPropertyDescriptor(halves, 'g').get === undefined);
+        var fixed = {};
+        Object.defineProperty(fixed, 'f', {get: getter});
+        print(Reflect.defineProperty(fixed, 'f', {get: getter}), Reflect.defineProperty(fixed, 'f', {get: setter}));
     "#;
 
     let run = |shell: &std::ffi::OsStr, native: bool| {

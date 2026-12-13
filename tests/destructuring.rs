@@ -246,11 +246,15 @@ fn unsupported_protocols_do_not_fall_back_to_plain_data() {
             "{source}"
         );
     }
-    let descriptor = script("let o={};Object.defineProperty(o,'x',{get:undefined});let {x}=o");
-    assert!(matches!(
-        descriptor.execute_value(100),
-        Err(Error::Unsupported { .. })
-    ));
+    let descriptor = script("let o={};Object.defineProperty(o,'x',{get:undefined});let {x}=o;x");
+    assert!(
+        descriptor
+            .execute_value(100)
+            .unwrap()
+            .as_scalar()
+            .unwrap()
+            .is_undefined()
+    );
     let bad = script("let k={};let {[k]:v,...r}={}");
     assert!(matches!(
         bad.execute_value(100),

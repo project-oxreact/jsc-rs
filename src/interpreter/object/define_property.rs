@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Data property definitions and inspection of own data and script accessor descriptors.
+//! Data and accessor property definitions and inspection of own descriptors.
 //!
 //! Descriptor conversion follows `ToPropertyDescriptor`: fields are read with
 //! ordinary `HasProperty`/`Get` so inherited descriptor fields and getters are
 //! observable, and writable/enumerable/configurable use `ToBoolean`. The actual
 //! definition and array length rules live in `ObjectSpace` and `crate::array`.
 //!
-//! Accessor definitions that would succeed remain unsupported. Check for
-//! ordinary rejections first, since refusing a definition needs no callback.
-//! Own descriptor reads include a typed array's virtual indices as ordinary
+//! A script getter or setter keeps its function identity in the accessor
+//! property. The object model cannot see the interpreter's callback table, so
+//! validated script callbacks are installed through
+//! `ObjectSpace::define_own_property_validated`; reading or writing the property
+//! then hands the callback back to the interpreter for a normal VM frame. Own
+//! descriptor reads include a typed array's virtual indices as ordinary
 //! writable, enumerable and configurable data properties.
 
 use super::{Runtime, Site};
@@ -117,7 +120,7 @@ pub(super) fn to_descriptor(
         |value| *value == Value::UNDEFINED,
         |value| {
             space.is_callable(*value).unwrap_or(false)
-                || matches!(realm.load(*value), Ok(R::Object(f)) if f.is_callback())
+                || matches!(realm.load(*value), Ok(R::Object(f)) if f.callback_info().is_some())
         },
     )
     .map_err(|error| descriptor_error(runtime, error, site))
@@ -204,31 +207,13 @@ fn define_one(
 ) -> Result<bool, Error> {
     let space = &runtime.realm().space;
     let result = if descriptor.is_accessor() {
-        // General script functions have no ObjectSpace callback. Keep
-        // descriptor-based definitions separate from literal accessors.
-        let current = space
-            .get_own_property(target, property)
-            .map_err(|e| fail(runtime, e, site))?;
-        crate::property::validate_and_apply(
-            current.as_ref(),
-            space
-                .is_extensible(target)
-                .map_err(|e| fail(runtime, e, site))?,
-            descriptor,
-            &Value::UNDEFINED,
-            PartialEq::eq,
-            PartialEq::eq,
-        )
-        .map_err(ObjError::Define)
-        .map(|_| ())
+        // ToPropertyDescriptor has already checked that each present half is
+        // undefined or a callable script value, which ObjectSpace cannot see.
+        space.define_own_property_validated(target, property, descriptor)
     } else {
         space.define_own_property(target, property, descriptor)
     };
     match result {
-        Ok(()) if descriptor.is_accessor() => Err(Error::Unsupported {
-            offset: site.offset,
-            opcode: "op_call",
-        }),
         Ok(()) => Ok(true),
         Err(error) if reflect && error.is_rejection() => Ok(false),
         Err(error) => Err(fail(runtime, error, site)),

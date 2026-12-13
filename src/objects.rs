@@ -585,6 +585,30 @@ impl ObjectSpace {
         })
     }
 
+    /// Runs an accessor callback. A script function is a live cell without a
+    /// native body here, so hand it back to the interpreter, which owns the
+    /// callback table, as the accessor placeholder does.
+    fn call_accessor(
+        &self,
+        callee: Value,
+        receiver: Value,
+        args: &[Value],
+    ) -> Result<Value, ObjError> {
+        // A native body runs here, including one that refuses the access.
+        if self.is_callable(callee)? {
+            return self.call(callee, receiver, args);
+        }
+        // A live cell without a native body is a script callback.
+        if callee.is_cell() {
+            return Err(ObjError::ScriptAccessor {
+                callee,
+                receiver,
+                argument: args.first().copied(),
+            });
+        }
+        Err(ObjError::NotCallable)
+    }
+
     fn own(&self, object: Handle, key: &PropertyKey) -> Result<Option<Property<Value>>, ObjError> {
         Ok(self.vm.read(Value::Cell(object), |o| {
             o.observe_key(key);
@@ -696,6 +720,28 @@ impl ObjectSpace {
         if !callable_or_undefined(descriptor.setter())? {
             return Err(ObjError::Descriptor(DescriptorError::SetterNotCallable));
         }
+        self.define_own_property_validated(object, key, descriptor)
+    }
+
+    /// `[[DefineOwnProperty]]` for a descriptor whose accessor halves the
+    /// caller has already validated. The interpreter's `ToPropertyDescriptor`
+    /// accepts script callbacks, which live in the interpreter's callback table
+    /// rather than this object model's native function slot, so repeating
+    /// [`ObjectSpace::is_callable`] here would reject them. Descriptor rules,
+    /// liveness and exotic behaviour are still enforced.
+    pub(crate) fn define_own_property_validated(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+        descriptor: &Descriptor<Value>,
+    ) -> Result<(), ObjError> {
+        self.object(object)?;
+        for value in [descriptor.value(), descriptor.getter(), descriptor.setter()]
+            .into_iter()
+            .flatten()
+        {
+            self.require_live(*value)?;
+        }
         self.vm.write(object, |o| {
             o.observe_key(key);
             o.define_own(key, descriptor)
@@ -750,7 +796,7 @@ impl ObjectSpace {
                     return if get == Value::UNDEFINED {
                         Ok(Value::UNDEFINED)
                     } else {
-                        self.call(get, receiver, &[])
+                        self.call_accessor(get, receiver, &[])
                     };
                 }
                 None => cursor = self.proto_of(step)?,
@@ -799,7 +845,7 @@ impl ObjectSpace {
                 if set == Value::UNDEFINED {
                     return refused(SetRefusal::ReadOnly);
                 }
-                self.call(set, receiver, &[value])?;
+                self.call_accessor(set, receiver, &[value])?;
                 Ok(Ok(()))
             }
             Some(Property::Data {

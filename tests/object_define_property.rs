@@ -159,6 +159,26 @@ fn define_property_throws_catchable_type_and_range_errors() {
             "TypeError:Invalid property.  'value' present on property with getter or setter.",
         ),
         (
+            "var e; try { Object.defineProperty({}, 'x', {get:1}) } catch (x) { e=x.name+':'+x.message } e",
+            "TypeError:Getter must be a function.",
+        ),
+        (
+            "var e; try { Object.defineProperty({}, 'x', {set:1}) } catch (x) { e=x.name+':'+x.message } e",
+            "TypeError:Setter must be a function.",
+        ),
+        (
+            "var e; try { Object.defineProperty({}, 'x', {get:null}) } catch (x) { e=x.name+':'+x.message } e",
+            "TypeError:Getter must be a function.",
+        ),
+        (
+            "var e; try { Object.defineProperty({}, 'x', {get:function(){}, value:1}) } catch (x) { e=x.name+':'+x.message } e",
+            "TypeError:Invalid property.  'value' present on property with getter or setter.",
+        ),
+        (
+            "var e; try { Object.defineProperty({}, 'x', {set:function(){}, writable:true}) } catch (x) { e=x.name+':'+x.message } e",
+            "TypeError:Invalid property.  'writable' present on property with getter or setter.",
+        ),
+        (
             "var e; try { Object.defineProperty([], 'length', {value:-1}) } catch (x) { e=x.name+':'+x.message } e",
             "RangeError:Invalid array length",
         ),
@@ -180,23 +200,165 @@ fn define_property_throws_catchable_type_and_range_errors() {
 }
 
 #[test]
-fn accessor_descriptors_and_accessor_properties_are_rejected_explicitly() {
-    for source in [
-        "Object.defineProperty({}, 'x', {get: undefined})",
-        "Object.defineProperty({}, 'x', {set: undefined})",
-        "Object.getOwnPropertyDescriptor(Object.getPrototypeOf({}), '__proto__')",
-    ] {
-        assert!(
-            matches!(
-                script(source).execute_value(10_000),
-                Err(Error::Unsupported {
-                    opcode: "op_call",
-                    ..
-                })
-            ),
-            "{source}"
-        );
-    }
+fn accessor_descriptors_keep_function_identity_and_undefined_halves() {
+    assert_eq!(
+        script(
+            r"
+            var calls = 0;
+            var getter = function () { calls++; return this.base + 1 };
+            var setter = function (value) { this.base = value - 1 };
+            var o = {base: 1};
+            var returned = Object.defineProperty(o, 'x', {
+                get: getter, set: setter, enumerable: true, configurable: true
+            });
+            var d = Object.getOwnPropertyDescriptor(o, 'x');
+            var halves = {};
+            Object.defineProperty(halves, 'read', {get: function () { return 5 }});
+            Object.defineProperty(halves, 'write', {set: function (v) { this.seen = v }});
+            Object.defineProperty(halves, 'empty', {get: undefined, set: undefined});
+            var r = Object.getOwnPropertyDescriptor(halves, 'read');
+            var w = Object.getOwnPropertyDescriptor(halves, 'write');
+            var e = Object.getOwnPropertyDescriptor(halves, 'empty');
+            returned === o && d.get === getter && d.set === setter &&
+                d.enumerable === true && d.configurable === true &&
+                Object.getOwnPropertyNames(d).join(',') === 'get,set,enumerable,configurable' &&
+                !Object.hasOwn(d, 'value') && !Object.hasOwn(d, 'writable') &&
+                o.x === 2 && calls === 1 && (o.x = 9, o.base === 8) &&
+                r.get !== undefined && r.set === undefined &&
+                w.get === undefined && w.set !== undefined &&
+                e.get === undefined && e.set === undefined &&
+                halves.read === 5 && (halves.write = 6, halves.seen === 6) &&
+                halves.empty === undefined
+            "
+        )
+        .execute(10_000),
+        Ok(Word::TRUE)
+    );
+}
+
+#[test]
+fn invalid_accessor_descriptors_do_not_touch_the_target() {
+    assert_eq!(
+        script(
+            r"
+            var o = {}, caught = 0;
+            function bad(d) {
+                try { Object.defineProperty(o, 'x', d) }
+                catch (e) { if (e.name === 'TypeError') caught++ }
+            }
+            bad({get: 1});
+            bad({set: 1});
+            bad({get: function () {}, value: 1});
+            bad({set: function () {}, writable: true});
+            bad({get: null});
+            caught === 5 && Object.getOwnPropertyNames(o).length === 0 && !Object.hasOwn(o, 'x')
+            "
+        )
+        .execute(10_000),
+        Ok(Word::TRUE)
+    );
+}
+
+#[test]
+fn accessor_redefinition_and_rejections_follow_descriptor_rules() {
+    assert_eq!(
+        script(
+            r"
+            var g1 = function () { return 1 }, g2 = function () { return 2 };
+            var o = {};
+            Object.defineProperty(o, 'x', {get: g1, configurable: true});
+            Object.defineProperty(o, 'x', {set: g2});
+            var d = Object.getOwnPropertyDescriptor(o, 'x');
+            var combined = o.x === 1 && d.get === g1 && d.set === g2;
+            Object.defineProperty(o, 'x', {value: 7});
+            var data = o.x === 7 && Object.getOwnPropertyDescriptor(o, 'x').value === 7;
+            Object.defineProperty(o, 'x', {get: g1});
+            var accessorAgain = o.x === 1;
+            var fixed = {};
+            Object.defineProperty(fixed, 'x', {get: g1});
+            var same = Reflect.defineProperty(fixed, 'x', {get: g1});
+            var different = Reflect.defineProperty(fixed, 'x', {get: g2});
+            var threwGetter = false, threwKind = false, threwExtensions = false;
+            try { Object.defineProperty(fixed, 'x', {get: g2}) }
+            catch (e) { threwGetter = e.name === 'TypeError' }
+            try { Object.defineProperty(fixed, 'x', {value: 1}) }
+            catch (e) { threwKind = e.name === 'TypeError' }
+            try { Object.defineProperty(Object.preventExtensions({}), 'x', {get: g1}) }
+            catch (e) { threwExtensions = e.name === 'TypeError' }
+            combined && data && accessorAgain && same === true && different === false &&
+                threwGetter && threwKind && threwExtensions &&
+                Reflect.defineProperty(Object.preventExtensions({}), 'x', {get: g1}) === false &&
+                fixed.x === 1 && Object.getOwnPropertyDescriptor(fixed, 'x').get === g1
+            "
+        )
+        .execute(10_000),
+        Ok(Word::TRUE)
+    );
+}
+
+#[test]
+fn accessor_dispatch_handles_inherited_receivers_throws_gc_arrays_and_symbols() {
+    assert_eq!(
+        script(
+            r"
+            var log = '';
+            var proto = {};
+            Object.defineProperty(proto, 'p', {
+                get: function () { log += 'g'; return this.v },
+                set: function (n) { log += 's' + n; this.v = n }
+            });
+            var child = Object.create(proto);
+            child.v = 3;
+            var inherited = child.p === 3 && (child.p = 8, child.v === 8) &&
+                proto.v === undefined && log === 'gs8';
+            var throwing = {};
+            Object.defineProperty(throwing, 'bad', {get: function () { throw new Error('getter') }});
+            Object.defineProperty(throwing, 'worse', {set: function (v) { throw new Error('setter' + v) }});
+            var got = false, put = false;
+            try { throwing.bad } catch (e) { got = e.name === 'Error' && e.message === 'getter' }
+            try { throwing.worse = 4 } catch (e) { put = e.name === 'Error' && e.message === 'setter4' }
+            var array = [1, 2], arrayGetter = function () { return 9 };
+            Object.defineProperty(array, 0, {get: arrayGetter, configurable: true});
+            var arrayOkay = array[0] === 9 &&
+                Object.getOwnPropertyDescriptor(array, 0).get === arrayGetter &&
+                Object.getOwnPropertyDescriptor(array, 0).writable === undefined;
+            var symbol = Symbol('s'), symbolObject = {v: 1};
+            Object.defineProperty(symbolObject, symbol, {
+                get: function () { return this.v },
+                set: function (n) { this.v = n }
+            });
+            symbolObject.v = 4;
+            var symbolOkay = symbolObject[symbol] === 4 &&
+                (symbolObject[symbol] = 6, symbolObject.v === 6) &&
+                Object.getOwnPropertyDescriptor(symbolObject, symbol).get !== undefined;
+            function make() {
+                var token = {v: 7}, out = {};
+                Object.defineProperty(out, 'kept', {get: function () { return token.v }});
+                return out;
+            }
+            var kept = make();
+            gc();
+            var keptGetter = Object.getOwnPropertyDescriptor(kept, 'kept').get;
+            gc();
+            inherited && got && put && arrayOkay && symbolOkay && kept.kept === 7 &&
+                keptGetter === Object.getOwnPropertyDescriptor(kept, 'kept').get
+            "
+        )
+        .execute(10_000),
+        Ok(Word::TRUE)
+    );
+}
+
+#[test]
+fn intrinsic_proto_descriptor_is_still_unsupported() {
+    assert!(matches!(
+        script("Object.getOwnPropertyDescriptor(Object.getPrototypeOf({}), '__proto__')")
+            .execute_value(10_000),
+        Err(Error::Unsupported {
+            opcode: "op_call",
+            ..
+        })
+    ));
 }
 
 fn native_define_property() -> String {
@@ -239,6 +401,44 @@ fn native_define_property() -> String {
         var bare = Object.create(null, {['__proto__']: {value: 5, enumerable: true}, x: {value: 6}});
         print(Object.getPrototypeOf(bare) === null, bare.__proto__, Object.getOwnPropertyNames(bare).join(','));
         print(Object.getOwnPropertyNames([1,,3]).join(','), Object.getOwnPropertyNames('ab').join(','));
+        var getter = function () { return this.base + 1 };
+        var setter = function (v) { this.base = v - 1 };
+        var accessor = {base: 1};
+        Object.defineProperty(accessor, 'x', {get: getter, set: setter, enumerable: true, configurable: true});
+        var ad = Object.getOwnPropertyDescriptor(accessor, 'x');
+        print(ad.get === getter, ad.set === setter, ad.enumerable, ad.configurable, Object.getOwnPropertyNames(ad).join(','));
+        print(accessor.x, accessor.x = 9, accessor.base);
+        var halves = {};
+        Object.defineProperty(halves, 'g', {get: undefined});
+        Object.defineProperty(halves, 's', {set: undefined});
+        var hg = Object.getOwnPropertyDescriptor(halves, 'g');
+        var hs = Object.getOwnPropertyDescriptor(halves, 's');
+        print(hg.get === undefined, hg.set === undefined, hs.get === undefined, hs.set === undefined, halves.g);
+        var proto = {};
+        Object.defineProperty(proto, 'p', {get: function () { return this.v }, set: function (n) { this.v = n * 2 }});
+        var child = Object.create(proto);
+        child.v = 3;
+        print(child.p, child.p = 5, child.v, proto.v);
+        var throwing = {};
+        Object.defineProperty(throwing, 't', {get: function () { throw new Error('boom') }});
+        try { throwing.t } catch (e) { print(e.name, e.message) }
+        var fixed = {};
+        Object.defineProperty(fixed, 'f', {get: getter});
+        print(Reflect.defineProperty(fixed, 'f', {get: getter}), Reflect.defineProperty(fixed, 'f', {set: setter}));
+        try { Object.defineProperty(fixed, 'f', {get: setter}) } catch (e) { print(e.name, e.message) }
+        var indexed = [1, 2];
+        Object.defineProperty(indexed, 0, {get: function () { return 9 }, enumerable: true, configurable: true});
+        print(indexed[0], Object.getOwnPropertyDescriptor(indexed, 0).get === Object.getOwnPropertyDescriptor(indexed, 0).get);
+        function makeKept() {
+            var token = {v: 7}, out = {};
+            Object.defineProperty(out, 'kept', {get: function () { return token.v }});
+            return out;
+        }
+        var kept = makeKept();
+        gc();
+        var keptGetter = Object.getOwnPropertyDescriptor(kept, 'kept').get;
+        gc();
+        print(kept.kept, keptGetter === Object.getOwnPropertyDescriptor(kept, 'kept').get);
     "#;
 
     let run = |shell: &std::ffi::OsStr, native: bool| {
