@@ -54,6 +54,7 @@ mod frontiers;
 mod graph;
 mod loops;
 mod mul;
+mod negate;
 mod node_flags;
 mod phis;
 mod predict;
@@ -79,6 +80,7 @@ pub use graph::{
 };
 pub use loops::{NO_LOOP, NaturalLoop, NaturalLoops};
 pub use mul::{mul_should_speculate_int32, predict_mul};
+pub use negate::{predict_negate, unary_should_speculate_int52};
 pub use node_flags::{NodeFlags, RareCaseProfilingSource};
 pub use phis::{
     DefSource, PhiInput, PhiPlacement, PhiPlan, PhiWithInputs, PlanPhisError, local_def_blocks,

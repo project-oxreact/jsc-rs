@@ -8,7 +8,7 @@
 
 //! Minimal straight-line DFG graph built from interpreter bytecode.
 //!
-//! Only `op_enter`, `op_mov`, `op_add`, `op_sub`, `op_mul`, `op_div`, `op_mod` and `op_ret` are supported,
+//! Only `op_enter`, `op_mov`, `op_add`, `op_sub`, `op_mul`, `op_div`, `op_mod`, `op_negate` and `op_ret` are supported,
 //! which covers a function body of moves, arithmetic over arguments/constants
 //! and a single return value. Everything else is a structured
 //! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
@@ -48,6 +48,7 @@ pub const OP_SUB: u8 = 164;
 pub const OP_MUL: u8 = 162;
 pub const OP_DIV: u8 = 163;
 pub const OP_MOD: u8 = 158;
+pub const OP_NEGATE: u8 = 185;
 pub const OP_RET: u8 = 107;
 
 /// `CodeOrigin` for a node: the bytecode offset of the instruction that
@@ -87,6 +88,8 @@ pub enum NodeKind {
     /// operands in this engine's schema, so the prediction is the
     /// conservative fallback.
     ValueMod,
+    /// `ValueNegate` before fixup; carries the unary negate prediction.
+    ValueNegate,
     /// Terminal `Return` (`DFGNodeType.h` `Return`).
     Return,
 }
@@ -114,6 +117,7 @@ pub enum Prediction {
     Mul(AddResultPrediction),
     Div(AddResultPrediction),
     Mod(AddResultPrediction),
+    Negate(AddResultPrediction),
 }
 
 /// The built graph: nodes in creation order plus the definition map
@@ -491,6 +495,56 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     kind,
                     origin: CodeOrigin::new(offset),
                     children: vec![lhs_node, rhs_node],
+                    def: Some(dst_reg),
+                    prediction: Some(prediction),
+                });
+            }
+            OP_NEGATE => {
+                // op_negate schema: dst, operand, profileIndex, resultType.
+                let mut operands = inst.operands();
+                let mismatch = || GraphError::SchemaMismatch {
+                    offset,
+                    opcode: inst.opcode(),
+                };
+                let Value::Register(dst) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(operand) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Unsigned(profile_index) = operands.next().ok_or_else(mismatch)?.value
+                else {
+                    return Err(mismatch());
+                };
+                let Value::Unsigned(result_type_raw) = operands.next().ok_or_else(mismatch)?.value
+                else {
+                    return Err(mismatch());
+                };
+                if operands.next().is_some() {
+                    return Err(mismatch());
+                }
+                let result_type = crate::baseline::ResultType::from_bits(result_type_raw as u8)
+                    .ok_or_else(mismatch)?;
+                // op_negate's profileIndex is a fixed 0 placeholder in this
+                // engine (no UnaryArithProfile table); with no slot the
+                // prediction is the conservative no-feedback path.
+                let profile = builder.profiles.get(profile_index as usize).copied();
+                let operand_reg =
+                    VirtualRegister::from_offset(operand).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let operand_node = builder.get(offset, operand_reg)?;
+                let prediction = Prediction::Negate(super::negate::predict_negate(
+                    result_type,
+                    profile,
+                    super::NodeFlags::empty(),
+                ));
+                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
+                builder.push(Node {
+                    kind: NodeKind::ValueNegate,
+                    origin: CodeOrigin::new(offset),
+                    children: vec![operand_node],
                     def: Some(dst_reg),
                     prediction: Some(prediction),
                 });

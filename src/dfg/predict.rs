@@ -282,6 +282,14 @@ pub fn operand_predictions(
     }
 }
 
+pub(super) fn operand_prediction_one(
+    result_type: ResultType,
+    profile: Option<BinaryArithProfile>,
+) -> SpeculatedType {
+    let observed = profile.map_or(ObservedType::EMPTY, |p| p.lhs_observed_type());
+    operand_prediction(result_type, observed)
+}
+
 fn operand_prediction(result_type: ResultType, observed: ObservedType) -> SpeculatedType {
     // Definitive static kinds collapse to a single Spec* bit set.
     if result_type.definitely_is_string() {

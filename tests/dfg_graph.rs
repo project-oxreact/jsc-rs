@@ -504,3 +504,99 @@ fn graph_mod_def_use_chain() {
     assert_eq!(graph.nodes[graph.return_node].children[0], rem);
     assert!(graph.uses_of(rem).contains(&graph.return_node));
 }
+
+#[test]
+fn graph_negate_conservative_without_profile_and_structure() {
+    // op_negate's profileIndex is a placeholder with no slot, so the graph
+    // prediction is the conservative generic value — but the node, its def/use
+    // wiring and origin are exact.
+    for expression in ["-(5)", "-(0)", "-(2147483648)", "-(0.5)"] {
+        let program = script(&format!("let x = {expression}; x"));
+        program.execute(100).unwrap();
+        let graph = build_script_graph(&program).unwrap();
+        let neg = graph
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::ValueNegate)
+            .expect("a ValueNegate node");
+        let Prediction::Negate(pred) = neg.prediction.unwrap() else {
+            panic!("negate carries a negate prediction")
+        };
+        assert_eq!(pred.kind, ResultKind::Value, "{expression}");
+        assert!(!pred.speculates_int32(), "{expression}");
+        assert_eq!(
+            pred.arith_mode,
+            jsc_rs::dfg::ArithMode::NotSet,
+            "{expression}"
+        );
+        // One child (the operand), defined register, origin at the op_negate.
+        assert_eq!(neg.children.len(), 1);
+        assert!(neg.def.is_some());
+    }
+}
+
+#[test]
+fn graph_negate_in_function_def_use_chain() {
+    let program = script("function n(a){ return -a } n(3)");
+    program.execute(1_000).unwrap();
+    let graph = build_function_graph(&program, 0).unwrap();
+    let neg = graph
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::ValueNegate)
+        .expect("ValueNegate present");
+    assert_eq!(graph.nodes[graph.return_node].children[0], neg);
+    assert!(graph.uses_of(neg).contains(&graph.return_node));
+}
+
+#[test]
+fn predict_negate_int32_negzero_and_overflow_cases() {
+    use jsc_rs::baseline::{BinaryArithProfile, ObservedResults, ObservedType};
+    use jsc_rs::dfg::predict_negate;
+    // Int32-only operand observations: INT32_MIN negation overflows, +0
+    // negation gives -0 — both need CheckOverflowAndNegativeZero.
+    let int32 = BinaryArithProfile::with_observed_types(ObservedType::INT32, ObservedType::EMPTY);
+    let p = predict_negate(
+        jsc_rs::baseline::ResultType::number_is_int32(),
+        Some(int32),
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(p.kind, ResultKind::Int32Checked);
+    assert_eq!(
+        p.arith_mode,
+        jsc_rs::dfg::ArithMode::CheckOverflowAndNegativeZero
+    );
+    assert!(p.speculates_int32());
+
+    // A double result observed (-0 from -0, or INT32_MIN overflow) widens to
+    // double.
+    let bits = int32.bits()
+        | u16::from(ObservedResults::NEG_ZERO_DOUBLE | ObservedResults::INT32_OVERFLOW);
+    let p2 = BinaryArithProfile::from_bits(bits).unwrap();
+    let p = predict_negate(
+        jsc_rs::baseline::ResultType::number(),
+        Some(p2),
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(p.kind, ResultKind::Double);
+    assert!(!p.speculates_int32());
+
+    // Heap BigInt result: -1n.
+    let bits = int32.bits() | u16::from(ObservedResults::HEAP_BIGINT);
+    let p3 = BinaryArithProfile::from_bits(bits).unwrap();
+    let p = predict_negate(
+        jsc_rs::baseline::ResultType::unknown(),
+        Some(p3),
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(p.kind, ResultKind::HeapBigInt);
+
+    // No feedback: conservative generic value.
+    let p = predict_negate(
+        jsc_rs::baseline::ResultType::unknown(),
+        None,
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(p.kind, ResultKind::Value);
+    assert!(!p.speculates_int32());
+}
