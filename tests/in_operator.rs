@@ -373,10 +373,14 @@ fn upstream_in_operator_stress_matches_native() {
     assert!(lib.is_dir(), "WEBKIT_RELEASE has no lib directory");
     let run = |shell: &std::ffi::OsStr, native: bool| {
         let mut command = Command::new("timeout");
-        command.args(["30s"]).arg(shell).arg(&path);
+        command.args(["30s"]).arg(shell);
         if native {
             command.env("LD_LIBRARY_PATH", &lib);
+        } else {
+            // Each failed membership check captures an exception stack.
+            command.args(["--max-instructions", "30000000"]);
         }
+        command.arg(&path);
         let output = command.output().expect("run in operator test");
         assert!(
             output.status.success() && output.stderr.is_empty(),
