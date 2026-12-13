@@ -178,9 +178,10 @@
 
 use crate::wasm_exec::Memory;
 use core::fmt;
-use std::cell::{Ref, RefCell, RefMut};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::ops::{Deref, DerefMut, Range};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The largest exact integer index accepted by `ToIndex`, 2^53 - 1.
@@ -879,26 +880,64 @@ struct BufferInner {
     of_memory: bool,
 }
 
+/// The last epoch handed out, and the epoch that says "unknown".
+static LAST_EPOCH: AtomicU64 = AtomicU64::new(0);
+const UNKNOWN_EPOCH: u64 = u64::MAX;
+
+/// A number no buffer has had and none will have again, so that a buffer's epoch alone says
+/// which buffer in which state it is. The counter stops at [`UNKNOWN_EPOCH`] instead of
+/// wrapping, and every epoch drawn after that is the unknown one.
+fn next_epoch() -> u64 {
+    draw_epoch(&LAST_EPOCH)
+}
+
+fn draw_epoch(counter: &AtomicU64) -> u64 {
+    counter
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+            Some(last.saturating_add(1))
+        })
+        .map_or(UNKNOWN_EPOCH, |last| last.saturating_add(1))
+}
+
 /// The shared state of a buffer and of the views over it. Every borrow first
 /// notices a memory that has grown since the buffer was made, which detaches
 /// the buffer, as the engine does when it refreshes the `buffer` of a memory.
+///
+/// The bytes of an owned buffer are a `Vec` inside the `RefCell`, so they change only through
+/// [`Self::borrow_mut`] or the refresh in [`Self::borrow`]. Both draw a new `epoch`, which is
+/// how a holder of a copy of the bytes can tell, without holding the buffer, that they have not
+/// changed since it made the copy. A shared buffer and the bytes of a memory change behind the
+/// `RefCell`, and have no epoch.
 #[derive(Debug)]
-struct SharedBuffer(RefCell<BufferInner>);
+struct SharedBuffer {
+    inner: RefCell<BufferInner>,
+    epoch: Cell<u64>,
+}
 
 impl SharedBuffer {
     fn new(inner: BufferInner) -> Rc<Self> {
-        Rc::new(Self(RefCell::new(inner)))
+        Rc::new(Self {
+            inner: RefCell::new(inner),
+            epoch: Cell::new(next_epoch()),
+        })
     }
 
     fn borrow(&self) -> Ref<'_, BufferInner> {
-        if let Ok(mut inner) = self.0.try_borrow_mut() {
+        if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            let was_detached = inner.detached;
             inner.refresh();
+            if inner.detached != was_detached {
+                self.epoch.set(next_epoch());
+            }
         }
-        self.0.borrow()
+        self.inner.borrow()
     }
 
+    /// Every way to change a buffer's bytes, length or detached state passes here, and a
+    /// mutable borrow is taken to be a change whether or not one is made.
     fn borrow_mut(&self) -> RefMut<'_, BufferInner> {
-        let mut inner = self.0.borrow_mut();
+        self.epoch.set(next_epoch());
+        let mut inner = self.inner.borrow_mut();
         inner.refresh();
         inner
     }
@@ -1106,6 +1145,27 @@ impl ArrayBuffer {
                 of_memory: true,
             }),
         }
+    }
+
+    /// A number that names this buffer in its present state: while a buffer reports the same
+    /// epoch, its bytes, its length and whether it is detached are as they were. No other buffer
+    /// ever reports it, so a copy of the bytes can be kept with the epoch alone, without the
+    /// buffer.
+    ///
+    /// `None` for a buffer whose bytes can change without passing through the engine's borrow
+    /// of it (a shared buffer, the bytes of a memory) or that is detached or resizable, and
+    /// once the counter that numbers the epochs has run out.
+    #[cfg_attr(not(feature = "baseline-jit"), allow(dead_code))]
+    #[must_use]
+    pub(crate) fn mutation_epoch(&self) -> Option<u64> {
+        let inner = self.inner.borrow();
+        let epoch = self.inner.epoch.get();
+        (matches!(inner.data, Storage::Owned(_))
+            && !inner.detached
+            && !inner.of_memory
+            && inner.max_byte_length.is_none()
+            && epoch != UNKNOWN_EPOCH)
+            .then_some(epoch)
     }
 
     /// Whether `other` is this very buffer, not an equal one.
@@ -1825,6 +1885,104 @@ mod tests {
                 value.as_number().expect("byte") as u8
             })
             .collect()
+    }
+
+    #[test]
+    fn a_buffers_epoch_names_its_bytes_and_changes_on_every_way_they_can_change() {
+        let buffer = ArrayBuffer::new(32);
+        let other = ArrayBuffer::new(32);
+        let bytes = TypedArray::new(&buffer, ElementType::Uint8, 0, None).unwrap();
+        let wide = TypedArray::new(&buffer, ElementType::Float64, 8, Some(2)).unwrap();
+        let data = DataView::new(&buffer, 3, Some(8)).unwrap();
+        let epoch = |buffer: &ArrayBuffer| buffer.mutation_epoch().expect("an epoch");
+        // No two buffers share one.
+        assert_ne!(epoch(&buffer), epoch(&other));
+        assert_ne!(epoch(&buffer), epoch(&ArrayBuffer::new(32)));
+        // Reads of every kind leave it alone.
+        let first = epoch(&buffer);
+        assert!(bytes.get(3).is_some() && wide.get(1).is_some());
+        assert!(data.get(ElementType::Uint8, 2, true).is_ok());
+        assert!(bytes.raw_bytes(0, 32).is_some());
+        assert_eq!(buffer.byte_length(), 32);
+        assert!(!buffer.is_detached());
+        assert_eq!(epoch(&buffer), first);
+        // Each way to write moves it, through whichever view is used, and moves it for the
+        // views that did not write.
+        let mut last = first;
+        let mut changed = |what: &str| {
+            let now = epoch(&buffer);
+            assert_ne!(now, last, "{what}");
+            last = now;
+        };
+        bytes.set_number(0, 1.0).unwrap();
+        changed("a typed array element");
+        wide.set_number(1, 2.5).unwrap();
+        changed("a wider typed array element");
+        data.set_number(ElementType::Int16, 1, 7.0, false).unwrap();
+        changed("a DataView member");
+        bytes.write_raw_bytes(4, &[9, 9]).unwrap();
+        changed("raw bytes");
+        assert!(bytes.write_view_bytes(0, &mut [5, 6, 7]));
+        changed("view bytes");
+        assert!(other.copy_range_to(0, 4, &buffer));
+        changed("a copy into it");
+        // A copy out of it, which only reads it, leaves it as it is, and moves the target.
+        let before_copy = epoch(&other);
+        assert!(buffer.copy_range_to(0, 4, &other));
+        assert_eq!(epoch(&buffer), last);
+        assert_ne!(epoch(&other), before_copy);
+        buffer.detach();
+        assert_eq!(buffer.mutation_epoch(), None);
+        assert_ne!(other.mutation_epoch(), None);
+    }
+
+    #[test]
+    fn a_buffer_whose_bytes_can_change_unseen_or_whose_length_can_change_has_no_epoch() {
+        let shared = ArrayBuffer::new_shared(8, Some(16)).unwrap();
+        assert_eq!(shared.mutation_epoch(), None);
+        assert_eq!(
+            ArrayBuffer::from_memory(&Memory::new(1, Some(2)).unwrap()).mutation_epoch(),
+            None
+        );
+        assert_eq!(
+            ArrayBuffer::from_memory(&Memory::new_shared(1, 2).unwrap()).mutation_epoch(),
+            None
+        );
+        let growable = ArrayBuffer::new_resizable(8, 16).unwrap();
+        assert_eq!(growable.mutation_epoch(), None);
+        growable.resize(12).unwrap();
+        assert_eq!(growable.mutation_epoch(), None);
+    }
+
+    #[test]
+    fn an_epoch_moves_when_a_memory_growth_detaches_the_buffer_over_it() {
+        let memory = Memory::new(1, Some(3)).expect("memory");
+        let buffer = ArrayBuffer::from_memory(&memory);
+        assert_eq!(buffer.mutation_epoch(), None);
+        memory.grow(1).expect("grows");
+        assert!(buffer.is_detached());
+        assert_eq!(buffer.mutation_epoch(), None);
+    }
+
+    #[test]
+    fn the_epoch_counter_stops_at_unknown_instead_of_wrapping() {
+        let counter = AtomicU64::new(0);
+        assert_eq!(draw_epoch(&counter), 1);
+        assert_eq!(draw_epoch(&counter), 2);
+        counter.store(u64::MAX - 2, Ordering::Relaxed);
+        assert_eq!(draw_epoch(&counter), u64::MAX - 1);
+        assert_eq!(draw_epoch(&counter), UNKNOWN_EPOCH);
+        for _ in 0..4 {
+            assert_eq!(draw_epoch(&counter), UNKNOWN_EPOCH);
+        }
+        assert_eq!(counter.load(Ordering::Relaxed), UNKNOWN_EPOCH);
+    }
+
+    #[test]
+    fn a_buffer_given_the_unknown_epoch_reports_none() {
+        let buffer = ArrayBuffer::new(4);
+        buffer.inner.epoch.set(UNKNOWN_EPOCH);
+        assert_eq!(buffer.mutation_epoch(), None);
     }
 
     #[test]

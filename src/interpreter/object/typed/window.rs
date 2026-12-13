@@ -112,6 +112,63 @@ impl BufferImage {
         })
     }
 
+    /// The buffer's epoch now, which says whether its bytes are still as they were when this
+    /// number was last the same; see [`ArrayBuffer::mutation_epoch`].
+    pub(crate) fn epoch(&self) -> Option<u64> {
+        self.buffer.mutation_epoch()
+    }
+
+    /// An image of `buffer` that is `bytes` from `start`, which the caller knows to be what the
+    /// buffer holds there: the bytes of an earlier image, taken back while the buffer's epoch
+    /// has not changed.
+    pub(crate) fn adopt(buffer: &ArrayBuffer, start: usize, bytes: Vec<u8>) -> Option<Self> {
+        let end = start.checked_add(bytes.len())?;
+        (bytes.len() <= MAX_IMAGE_BYTES && end <= buffer.byte_length()).then(|| Self {
+            buffer: buffer.clone(),
+            start,
+            bytes,
+        })
+    }
+
+    /// Takes the image's start and bytes, and lets go of the buffer.
+    pub(crate) fn into_bytes(self) -> (usize, Vec<u8>) {
+        (self.start, self.bytes)
+    }
+
+    /// Keeps only `start..end` of the image, which must lie inside it and not be empty. Returns
+    /// whether it did.
+    pub(crate) fn trim(&mut self, start: usize, end: usize) -> bool {
+        let image_end = self.start + self.bytes.len();
+        if start >= end || start < self.start || end > image_end {
+            return false;
+        }
+        self.bytes.truncate(end - self.start);
+        self.bytes.drain(..start - self.start);
+        self.start = start;
+        true
+    }
+
+    /// Widens the image to `start..end`, which must contain it, reading from the buffer only
+    /// the bytes the image did not have. Returns the number of bytes read, or `None`, leaving the
+    /// image as it was, when the range is too large or not inside the buffer.
+    pub(crate) fn widen(&mut self, start: usize, end: usize) -> Option<usize> {
+        let image_end = self.start + self.bytes.len();
+        if start > self.start || end < image_end || end - start > MAX_IMAGE_BYTES {
+            return None;
+        }
+        if end > self.buffer.byte_length() {
+            return None;
+        }
+        let whole = TypedArray::new(&self.buffer, ElementType::Uint8, 0, None).ok()?;
+        let mut widened = whole.raw_bytes(start, self.start - start)?;
+        widened.extend_from_slice(&self.bytes);
+        widened.extend_from_slice(&whole.raw_bytes(image_end, end - image_end)?);
+        let read = (self.start - start) + (end - image_end);
+        self.bytes = widened;
+        self.start = start;
+        Some(read)
+    }
+
     /// The image's bytes, which generated code reads and writes through its address.
     pub(crate) fn bytes_mut(&mut self) -> &mut [u8] {
         &mut self.bytes
@@ -176,6 +233,48 @@ mod tests {
         assert_eq!(bytes.raw_bytes(20, 1).unwrap(), vec![2]);
         assert!(image.write_back(5, 5));
         assert!(!image.write_back(0, 17));
+    }
+
+    #[test]
+    fn an_image_taken_back_by_its_bytes_widens_by_reading_only_what_it_lacks() {
+        let buffer = ArrayBuffer::new(64);
+        let bytes = TypedArray::new(&buffer, ElementType::Uint8, 0, None).unwrap();
+        for i in 0..64 {
+            bytes.set_number(i, f64::from(i as u32)).unwrap();
+        }
+        let image = BufferImage::read(&buffer, 16, 16).unwrap();
+        let epoch = image.epoch();
+        assert!(epoch.is_some());
+        let (start, kept) = image.into_bytes();
+        assert_eq!((start, kept.len()), (16, 16));
+        let mut again = BufferImage::adopt(&buffer, start, kept).unwrap();
+        assert_eq!(again.epoch(), epoch);
+        assert_eq!(again.widen(8, 40), Some(8 + 8));
+        assert_eq!((again.start(), again.len()), (8, 32));
+        let expected: Vec<u8> = (8..40).collect();
+        assert_eq!(again.bytes_mut(), expected.as_slice());
+        // Not a widening: a range that does not contain the image, or is not in the buffer.
+        assert_eq!(again.widen(9, 40), None);
+        assert_eq!(again.widen(8, 39), None);
+        assert_eq!(again.widen(0, 65), None);
+        assert_eq!(again.len(), 32);
+        assert_eq!(again.widen(8, 40), Some(0));
+        // Trimmed to the part a new range shares with it, then widened to that range, it holds
+        // the bytes of the buffer there and has read only the part it lacked.
+        assert!(again.trim(20, 30));
+        assert_eq!((again.start(), again.len()), (20, 10));
+        assert_eq!(again.widen(18, 36), Some(2 + 6));
+        let expected: Vec<u8> = (18..36).collect();
+        assert_eq!(again.bytes_mut(), expected.as_slice());
+        assert!(!again.trim(18, 18) && !again.trim(10, 20) && !again.trim(20, 40));
+        assert_eq!((again.start(), again.len()), (18, 18));
+        assert_eq!(again.epoch(), epoch);
+        // An image adopted over bytes that do not fit the buffer is refused.
+        assert!(BufferImage::adopt(&buffer, 60, vec![0; 8]).is_none());
+        assert!(BufferImage::adopt(&buffer, usize::MAX, vec![0; 2]).is_none());
+        // Its epoch moves when anything writes the buffer, and so a holder of the old one knows.
+        bytes.set_number(0, 9.0).unwrap();
+        assert_ne!(again.epoch(), epoch);
     }
 
     #[test]

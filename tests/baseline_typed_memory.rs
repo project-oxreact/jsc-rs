@@ -623,9 +623,23 @@ fn the_tier_prints_what_the_native_shell_prints() {
     // longer runs of these loops to exercise repeated window moves.
     let slices = SRC_HOT_SLICES_OF_LARGE_VIEWS.replace(", 1500)", ", 320)");
     let edges = SRC_WINDOW_EDGES_AND_MISSES.replace(", 1600)", ", 150)");
+    let written: Vec<(String, String)> = write_paths()
+        .into_iter()
+        .map(|(path, poke)| {
+            (
+                format!("writes_through_{path}"),
+                write_between_entries(&poke),
+            )
+        })
+        .collect();
     for (name, source) in hostile_programs()
         .into_iter()
         .chain(range_programs(&slices, &edges))
+        .chain(
+            written
+                .iter()
+                .map(|(name, source)| (name.as_str(), source.as_str())),
+        )
     {
         let output = Command::new(&native)
             .args(["-e", source])
@@ -1139,6 +1153,11 @@ fn range_programs<'a>(slices: &'a str, edges: &'a str) -> Vec<(&'static str, &'a
             "float16_stores_that_run_script",
             SRC_FLOAT16_STORES_THAT_CAN_RUN_SCRIPT,
         ),
+        ("call_heavy_loop", SRC_CALL_HEAVY_LOOP_OVER_ONE_SLICE),
+        (
+            "calls_that_detach_and_transfer",
+            SRC_CALLS_THAT_DETACH_AND_TRANSFER,
+        ),
         ("strided_sweep", SRC_STRIDED_SWEEP),
         ("forward_and_backward_sweeps", SRC_DIRECTIONAL_SWEEPS),
         ("muted_view_beside_an_alias", SRC_MUTED_VIEW_BESIDE_AN_ALIAS),
@@ -1255,12 +1274,11 @@ const SRC_FLOAT16_STORES_THAT_CAN_RUN_SCRIPT: &str = "
 #[test]
 fn float16_stores_of_values_that_are_not_numbers_leave_for_the_host_and_run_their_script_there() {
     let run = both(SRC_FLOAT16_STORES_THAT_CAN_RUN_SCRIPT);
-    // Every eighth store leaves, so the windows are judged not to pay and the view is muted
-    // after a few entries: what is asserted is that generated code did store, and that the
-    // host answered the rest.
-    assert!(run.stats.typed_native.stores > 0, "{:?}", run.stats);
+    // Every eighth store leaves for script, and the host answers it: generated code stores the
+    // rest, and what a conversion wrote is in the buffer before the next entry reads it.
+    assert!(run.stats.typed_native.stores > 400, "{:?}", run.stats);
     assert!(
-        run.stats.typed_store_hits + run.stats.typed_misses > 100,
+        run.stats.typed_store_hits + run.stats.typed_misses > 50,
         "{:?}",
         run.stats
     );
@@ -1334,4 +1352,161 @@ fn a_muted_view_is_answered_by_the_host_from_a_buffer_its_windowed_alias_has_wri
     let run = both(SRC_MUTED_VIEW_BESIDE_AN_ALIAS);
     assert!(native(&run.stats) >= 1000, "{:?}", run.stats);
     assert_eq!(run.stats.typed_native.write_failures, 0);
+}
+
+// ---- images kept across handoffs ------------------------------------------------------------------------
+
+const SRC_CALL_HEAVY_LOOP_OVER_ONE_SLICE: &str = "
+    function bump(x) { return x + 1; }
+    function run(a, n) {
+        let s = 0;
+        for (let i = 0; i < n; i++) {
+            a[i & 31] = bump(i);
+            s += a[(i + 1) & 31] + a[(i * 3) & 31] + a[(i * 5) & 31] + a[(i * 7) & 31];
+        }
+        return s;
+    }
+    const a = new Float64Array(4096);
+    print(run(a, 1800), a[0], a[1], a[31], a[32]);
+";
+
+#[test]
+fn a_loop_that_calls_a_function_every_iteration_starts_each_entry_from_the_bytes_the_last_left() {
+    let run = both(SRC_CALL_HEAVY_LOOP_OVER_ONE_SLICE);
+    let stats = &run.stats.typed_native;
+    // The slice reaches the loop under several cell words, an argument and the copies a
+    // computed access makes, and they are one view: its windows pay, and nearly every access
+    // of the iterations after the loop enters generated code, about 1,300 of 1,800 and five
+    // accesses each, is answered in generated code.
+    assert!(native(&run.stats) >= 6000, "{:?}", run.stats);
+    assert_eq!(stats.muted, 0, "{stats:?}");
+    assert!(stats.fills >= 4, "{stats:?}");
+    // Nothing writes the buffer but the loop itself, whose stores are written back before each
+    // call and are exactly what the kept bytes hold: every fill after the first begins from them.
+    assert!(stats.images_reused + 1 >= stats.images, "{stats:?}");
+    assert!(stats.bytes_copied <= 2 * 1024, "{stats:?}");
+    assert!(stats.bytes_reused > 0, "{stats:?}");
+    assert_eq!(stats.write_failures, 0);
+}
+
+// A loop that calls a function every iteration and reads and writes twelve elements of one slice
+// between the calls, so its windows pay and every entry could start from the bytes the last left.
+// The callee writes the same buffer every third iteration, through one way to write a buffer that
+// is not the loop's own view: another element type, a DataView, a bulk fill, a bulk set, or a store
+// whose conversion runs script that writes. Every native load after one must see what it wrote.
+fn write_between_entries(poke: &str) -> String {
+    format!(
+        "
+        const buf = new ArrayBuffer(1024);
+        const f = new Float64Array(buf), u8 = new Uint8Array(buf), dv = new DataView(buf);
+        const f32 = new Float32Array(buf, 0, 8), u16 = new Uint16Array(buf);
+        const word = {{ valueOf() {{ u8[(this.n++ * 11) & 255] = 77; return 4.5; }}, n: 0 }};
+        function poke(i) {{ {poke} return i; }}
+        function run(f, n) {{
+            let s = 0;
+            for (let i = 0; i < n; i++) {{
+                f[i & 31] = poke(i) + f[(i * 3) & 31];
+                s += f[(i + 1) & 31] + f[(i + 2) & 31] + f[(i + 3) & 31] + f[(i + 4) & 31]
+                   + f[(i + 5) & 31] + f[(i + 6) & 31] + f[(i + 7) & 31] + f[(i * 7) & 31];
+                f[(i + 9) & 31] = s;
+            }}
+            return s;
+        }}
+        print(run(f, 1500), u8[0], u8[7], u8[40], f[3], f[5], f[16], f[31]);
+        "
+    )
+}
+
+fn write_paths() -> Vec<(&'static str, String)> {
+    let every_third = |body: &str| format!("if (i % 3 === 0) {{ {body} }}");
+    vec![
+        (
+            "an element of a view of another type",
+            every_third("u8[(i * 7) & 255] = i;"),
+        ),
+        (
+            "a view of narrower elements",
+            every_third("f32[i & 7] = i * 0.5;"),
+        ),
+        (
+            "a DataView",
+            every_third("dv.setUint16((i * 3) & 255, i * 13, true);"),
+        ),
+        (
+            "a bulk fill",
+            every_third("u8.fill(i & 255, (i & 15) * 8, (i & 15) * 8 + 4);"),
+        ),
+        (
+            "a bulk set",
+            every_third("u16.set([i, i + 1, i + 2], i & 31);"),
+        ),
+        (
+            "a conversion that runs script",
+            every_third("f[(i + 11) & 31] = word;"),
+        ),
+    ]
+}
+
+#[test]
+fn bytes_kept_across_a_handoff_are_never_used_after_anything_writes_the_buffer_in_between() {
+    for (path, poke) in write_paths() {
+        let source = write_between_entries(&poke);
+        let run = both(&source);
+        let stats = &run.stats.typed_native;
+        // Windows that pay are kept, and some entries do start from the kept bytes and some,
+        // right after a write, must not: what is asserted is the print, which `both` compares.
+        assert!(native(&run.stats) > 100, "{path}: {:?}", run.stats);
+        assert!(stats.images_reused > 0, "{path}: {stats:?}");
+        assert!(stats.bytes_copied > stats.images * 8, "{path}: {stats:?}");
+        assert_eq!(stats.write_failures, 0, "{path}");
+    }
+}
+
+const SRC_CALLS_THAT_DETACH_AND_TRANSFER: &str = "
+    let buf = new ArrayBuffer(512);
+    let f = new Float64Array(buf);
+    let moved = null;
+    function mid(i) {
+        if (i === 700) moved = buf.transfer();
+        if (i === 900) { const g = new Float64Array(moved); g[3] = 123; }
+        return i;
+    }
+    function run(f, n) {
+        let s = 0;
+        for (let i = 0; i < n; i++) {
+            f[i & 15] = mid(i);
+            s += f[(i + 1) & 15] + f[(i * 3) & 15] + f[3];
+        }
+        return s;
+    }
+    print(run(f, 1200), f.length, f[3], new Float64Array(moved)[3], new Float64Array(moved)[1]);
+";
+
+#[test]
+fn a_transfer_between_entries_leaves_nothing_to_reuse_and_nothing_stale_in_either_buffer() {
+    let run = both(SRC_CALLS_THAT_DETACH_AND_TRANSFER);
+    assert!(run.stats.typed_native.fills > 0, "{:?}", run.stats);
+    assert_eq!(run.stats.typed_native.write_failures, 0);
+}
+
+#[test]
+fn a_budget_that_runs_out_during_reuse_ends_where_the_interpreter_ends() {
+    let source = "
+        function bump(x) { return x + 1; }
+        function run(a, n) {
+            let s = 0;
+            for (let i = 0; i < n; i++) { a[i & 7] = bump(i); s += a[(i + 1) & 7] + a[(i * 3) & 7] + a[(i * 5) & 7] + a[(i * 7) & 7]; }
+            return s;
+        }
+        print(run(new Float64Array(64), 560));
+    ";
+    let interpreter = least_budget(source, |s, b| interpreted(s, b).is_ok());
+    let tier = least_budget(source, |s, b| baseline(s, b).is_ok());
+    assert_eq!(interpreter, tier);
+    // At a budget just below what it needs, both fail the same way, with the same output.
+    let below = interpreter - 1;
+    let a = interpreted(source, below).err().map(|e| format!("{e:?}"));
+    let b = baseline(source, below).err().map(|e| format!("{e:?}"));
+    assert_eq!(a, b);
+    assert!(a.is_some());
 }

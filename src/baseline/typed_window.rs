@@ -38,7 +38,7 @@ use crate::interpreter::RuntimeValue;
 use crate::interpreter::typed_access::{
     BufferImage, Typed, ViewMember, WindowView, view_member_load, window_view,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 /// Words before the first descriptor: loads, stores and member reads generated code counted,
 /// and the number of descriptors.
@@ -153,6 +153,11 @@ pub struct NativeTypedStats {
     pub window_moves: usize,
     /// View windows left out of an entry because the view's last windows did not pay.
     pub muted: usize,
+    /// Images that began as the bytes the last entry left, because their buffer's epoch said
+    /// nothing had written it since, and the bytes of them that were not read again. Only the
+    /// part of an image beyond what was kept is counted in `bytes_copied`.
+    pub images_reused: usize,
+    pub bytes_reused: usize,
 }
 
 impl NativeTypedStats {
@@ -172,6 +177,8 @@ impl NativeTypedStats {
         self.left_out += other.left_out;
         self.window_moves += other.window_moves;
         self.muted += other.muted;
+        self.images_reused += other.images_reused;
+        self.bytes_reused += other.bytes_reused;
     }
 }
 
@@ -223,6 +230,10 @@ pub(super) struct TypedPlan {
     /// The members those sites read.
     members: u64,
     views: [ViewState; MAX_DESCRIPTORS],
+    /// The bytes the last entry's images held when it left, each with the epoch its buffer had
+    /// then and no handle on the buffer, so that the next entry can start from them when the
+    /// buffer says it has not changed. At most what the images of one entry held.
+    retained: RefCell<Vec<Retained>>,
     health: Health,
     pending: Cell<NativeTypedStats>,
 }
@@ -236,6 +247,17 @@ struct Health {
     backoff: Cell<u32>,
     /// Entries in a row that found no view to window.
     empty: Cell<u32>,
+}
+
+/// The bytes of an image after its entry, as the buffer then held them, and the epoch the
+/// buffer had. Nothing else: a number that no other buffer or state of this one will ever have is
+/// all it takes to know the bytes still describe the buffer, and holding the buffer, or an address
+/// of it, would keep it alive or name a different one.
+#[derive(Debug)]
+struct Retained {
+    epoch: u64,
+    start: usize,
+    bytes: Vec<u8>,
 }
 
 /// A view found in the frame and the part of it a window covers.
@@ -348,6 +370,9 @@ impl TypedPlan {
         if !self.sites {
             return None;
         }
+        // Whatever the last entry kept is for this entry or for none: a plan that skips entries
+        // would otherwise hold the bytes for a long time, for no use.
+        let mut pool = self.retained.take();
         let skip = self.health.skip.get();
         if skip > 0 {
             self.health.skip.set(skip - 1);
@@ -386,10 +411,39 @@ impl TypedPlan {
         let mut admitted: Vec<(Candidate, usize)> = Vec::new();
         let mut left_out = 0usize;
         let mut muted = 0usize;
-        for (ordinal, (word, view, members)) in views.into_iter().enumerate() {
+        // The same view is often in the frame under several cell words, a local, an argument and
+        // the temporaries a computed access copies it to. What is learned about a view, where its
+        // window goes, whether its windows pay, is learned once for all of them.
+        let mut ordinals: Vec<usize> = Vec::with_capacity(views.len());
+        let mut distinct = 0usize;
+        for (at, (_, view, _)) in views.iter().enumerate() {
+            let same = views[..at].iter().position(|(_, other, _)| {
+                other.element == view.element
+                    && other.byte_offset == view.byte_offset
+                    && other.length == view.length
+                    && other.buffer.is_same_buffer(&view.buffer)
+            });
+            ordinals.push(match same {
+                Some(earlier) => ordinals[earlier],
+                None => {
+                    distinct += 1;
+                    distinct - 1
+                }
+            });
+        }
+        // A view that is muted is left out once an entry, however many words it has.
+        let mut turn: Vec<Option<bool>> = vec![None; distinct];
+        for (at, (word, view, members)) in views.into_iter().enumerate() {
+            let ordinal = ordinals[at];
             let state = &self.views[ordinal];
-            if state.skip.get() > 0 {
-                state.skip.set(state.skip.get() - 1);
+            let left_out_now = *turn[ordinal].get_or_insert_with(|| {
+                let skip = state.skip.get();
+                if skip > 0 {
+                    state.skip.set(skip - 1);
+                }
+                skip > 0
+            });
+            if left_out_now {
                 muted += 1;
                 continue;
             }
@@ -413,11 +467,51 @@ impl TypedPlan {
                 None => left_out += 1,
             }
         }
-        let mut images: Vec<Option<BufferImage>> = hulls
-            .buffers
-            .iter()
-            .map(|(buffer, range)| BufferImage::read(buffer, range.start, range.len()))
-            .collect();
+        // An image starts from the bytes the last entry kept for the buffer when the buffer's
+        // epoch is the one they were kept at and they meet the range wanted, so that only the
+        // part beyond them is read. Otherwise the range is read whole.
+        let mut images: Vec<Option<BufferImage>> = Vec::with_capacity(hulls.buffers.len());
+        let mut entered: Vec<Option<u64>> = Vec::with_capacity(hulls.buffers.len());
+        let mut read_bytes: Vec<usize> = Vec::with_capacity(hulls.buffers.len());
+        let (mut reused, mut bytes_reused) = (0usize, 0usize);
+        for (buffer, range) in &hulls.buffers {
+            let epoch = buffer.mutation_epoch();
+            entered.push(epoch);
+            let kept = epoch
+                .and_then(|epoch| pool.iter().position(|kept| kept.epoch == epoch))
+                .map(|at| pool.swap_remove(at));
+            let started = kept.and_then(|kept| {
+                let kept_end = kept.start + kept.bytes.len();
+                // The bytes kept that lie in the range wanted: all of the range when the kept
+                // bytes cover it, which then are the image as they are, and otherwise only the
+                // overlap, with the rest read. No overlap is nothing kept.
+                let (from, to) = (range.start.max(kept.start), range.end.min(kept_end));
+                if from >= to {
+                    return None;
+                }
+                let covers = kept.start <= range.start && range.end <= kept_end;
+                let mut image = BufferImage::adopt(buffer, kept.start, kept.bytes)?;
+                if covers {
+                    let had = image.len();
+                    return Some((image, 0, had));
+                }
+                image.trim(from, to).then_some(())?;
+                let read = image.widen(range.start, range.end)?;
+                Some((image, read, to - from))
+            });
+            match started {
+                Some((image, read, had)) => {
+                    reused += 1;
+                    bytes_reused += had;
+                    read_bytes.push(read);
+                    images.push(Some(image));
+                }
+                None => {
+                    read_bytes.push(range.len());
+                    images.push(BufferImage::read(buffer, range.start, range.len()));
+                }
+            }
+        }
 
         let mut table = vec![0u64; HEADER_WORDS + admitted.len() * DESCRIPTOR_WORDS];
         let mut described = Vec::with_capacity(admitted.len());
@@ -470,10 +564,16 @@ impl TypedPlan {
         }
         self.health.empty.set(0);
         table[3] = described.len() as u64;
-        let image_bytes: usize = images.iter().flatten().map(BufferImage::len).sum();
+        let image_bytes: usize = images
+            .iter()
+            .zip(&read_bytes)
+            .filter_map(|(image, read)| image.as_ref().map(|_| *read))
+            .sum();
         self.note(|stats| {
             stats.fills += 1;
             stats.images += images.iter().flatten().count();
+            stats.images_reused += reused;
+            stats.bytes_reused += bytes_reused;
             stats.bytes_copied += image_bytes;
             stats.descriptors += described.len();
             stats.left_out += left_out;
@@ -483,6 +583,8 @@ impl TypedPlan {
             table,
             images,
             described,
+            entered,
+            read_bytes,
             image_bytes: image_bytes as u64,
         })
     }
@@ -517,9 +619,10 @@ impl TypedPlan {
         if health.entries.get() < JUDGE_AFTER {
             return;
         }
-        // A window pays when the accesses it answers cost more than copying its bytes twice.
+        // A window pays when the accesses it answers are at least one an entry, which is what an
+        // entry costs to set up, and a kilobyte of them for each kilobyte it copied.
         let entries = u64::from(health.entries.get());
-        let wanted = entries * 4 + health.bytes.get() / 1024;
+        let wanted = entries + health.bytes.get() / 1024;
         let paid = health.accesses.get() >= wanted;
         health.entries.set(0);
         health.accesses.set(0);
@@ -539,7 +642,7 @@ impl TypedPlan {
     /// moving, a larger span when they were working outside the window, and whether the window
     /// earned the bytes it cost. A view whose windows do not pay is not windowed for a while,
     /// which is how it was before windows existed, and a longer while each time it fails again.
-    fn learn(&self, ordinal: usize, tried: u64, uses: u64, window: &Described) {
+    fn learn(&self, ordinal: usize, tried: u64, uses: u64, copied: bool, window: &Described) {
         let state = &self.views[ordinal];
         if tried != NO_HINT && tried < window.length as u64 {
             if state.placed.get() {
@@ -562,14 +665,19 @@ impl TypedPlan {
         }
         state.entries.set(state.entries.get() + 1);
         state.uses.set(state.uses.get() + uses);
-        state
-            .bytes
-            .set(state.bytes.get() + (window.count * window.size) as u64);
+        // What the window cost is what was read for it: nothing when its image began as the
+        // bytes the last entry left.
+        let cost = if copied {
+            window.count * window.size
+        } else {
+            0
+        };
+        state.bytes.set(state.bytes.get() + cost as u64);
         if state.entries.get() < JUDGE_VIEW_AFTER {
             return;
         }
         let entries = u64::from(state.entries.get());
-        let paid = state.uses.get() >= entries * 4 + state.bytes.get() / 1024;
+        let paid = state.uses.get() >= entries + state.bytes.get() / 1024;
         state.entries.set(0);
         state.uses.set(0);
         state.bytes.set(0);
@@ -607,6 +715,9 @@ pub(super) struct Windows {
     /// views then have no descriptor.
     images: Vec<Option<BufferImage>>,
     described: Vec<Described>,
+    /// The epoch each image's buffer had before the image was read, and the bytes read for it.
+    entered: Vec<Option<u64>>,
+    read_bytes: Vec<usize>,
     image_bytes: u64,
 }
 
@@ -644,27 +755,81 @@ impl Windows {
                     None => range,
                 });
             }
-            plan.learn(
-                window.ordinal,
-                self.table[base + 11],
-                self.table[base + 12],
-                window,
-            );
         }
-        for (image, range) in self.images.iter_mut().zip(dirty) {
-            let (Some(image), Some((from, to))) = (image.as_mut(), range) else {
-                continue;
-            };
-            if image.write_back(from, to) {
-                plan.note(|stats| {
-                    stats.write_backs += 1;
-                    stats.bytes_written += to - from;
-                });
-            } else {
-                plan.note(|stats| stats.write_failures += 1);
-                return Err(super::ExecError::TypedWriteBack);
+        // What each view learns, once, from all the words it was described under: the sum of
+        // their accesses, and the last index tried by the word that missed, or else the busiest.
+        let mut learned: [Option<(u64, u64, usize)>; MAX_DESCRIPTORS] = [None; MAX_DESCRIPTORS];
+        for (slot, window) in self.described.iter().enumerate() {
+            let base = HEADER_WORDS + slot * DESCRIPTOR_WORDS;
+            let (tried, uses) = (self.table[base + 11], self.table[base + 12]);
+            learned[window.ordinal] = Some(match learned[window.ordinal] {
+                None => (uses, tried, slot),
+                Some((total, kept_tried, kept_slot)) => {
+                    let missed = |tried: u64, window: &Described| {
+                        tried != NO_HINT
+                            && !(window.first as u64..(window.first + window.count) as u64)
+                                .contains(&tried)
+                    };
+                    let better = kept_tried == NO_HINT
+                        || (missed(tried, window) && !missed(kept_tried, window))
+                        || (tried != NO_HINT
+                            && missed(tried, window) == missed(kept_tried, window)
+                            && uses > self.table[HEADER_WORDS + kept_slot * DESCRIPTOR_WORDS + 12]);
+                    if better {
+                        (total + uses, tried, slot)
+                    } else {
+                        (total + uses, kept_tried, kept_slot)
+                    }
+                }
+            });
+        }
+        for (ordinal, learned) in learned.iter().enumerate() {
+            if let Some((uses, tried, slot)) = *learned {
+                let window = &self.described[slot];
+                plan.learn(
+                    ordinal,
+                    tried,
+                    uses,
+                    self.read_bytes[window.image] > 0,
+                    window,
+                );
             }
         }
+        // Each image gives its stores back, and then, if nothing but this run has written its
+        // buffer, keeps its bytes for the next entry under the epoch the buffer has now: after the
+        // write-back the image is the buffer, and the epoch is the number that says so.
+        let mut kept = Vec::new();
+        let entered = std::mem::take(&mut self.entered);
+        for ((image, range), entered) in std::mem::take(&mut self.images)
+            .into_iter()
+            .zip(dirty)
+            .zip(entered)
+        {
+            let Some(mut image) = image else {
+                continue;
+            };
+            let untouched = entered.is_some() && image.epoch() == entered;
+            if let Some((from, to)) = range {
+                if image.write_back(from, to) {
+                    plan.note(|stats| {
+                        stats.write_backs += 1;
+                        stats.bytes_written += to - from;
+                    });
+                } else {
+                    plan.note(|stats| stats.write_failures += 1);
+                    return Err(super::ExecError::TypedWriteBack);
+                }
+            }
+            if let (true, Some(epoch)) = (untouched, image.epoch()) {
+                let (start, bytes) = image.into_bytes();
+                kept.push(Retained {
+                    epoch,
+                    start,
+                    bytes,
+                });
+            }
+        }
+        *plan.retained.borrow_mut() = kept;
         plan.account(&self, counts);
         Ok(())
     }
@@ -738,23 +903,23 @@ mod tests {
     fn a_missed_window_grows_a_hit_one_does_not_and_the_direction_follows_the_last_two_runs() {
         let plan = plan();
         let window = described(0, 128, 16384, 8);
-        plan.learn(0, 10, 100, &window);
+        plan.learn(0, 10, 100, true, &window);
         assert_eq!(plan.views[0].span_bytes.get(), 0);
         assert_eq!(plan.views[0].direction.get(), 0);
-        plan.learn(0, 4000, 100, &window);
+        plan.learn(0, 4000, 100, true, &window);
         assert_eq!(plan.views[0].span_bytes.get(), 2048);
         assert_eq!(plan.views[0].direction.get(), 1);
-        plan.learn(0, 3900, 100, &window);
+        plan.learn(0, 3900, 100, true, &window);
         assert_eq!(plan.views[0].direction.get(), -1);
-        plan.learn(0, 3900, 100, &window);
+        plan.learn(0, 3900, 100, true, &window);
         assert_eq!(plan.views[0].direction.get(), -1);
         // No index tried, or one beyond the view, teaches nothing about where.
-        plan.learn(0, NO_HINT, 100, &window);
-        plan.learn(0, 16384, 100, &window);
+        plan.learn(0, NO_HINT, 100, true, &window);
+        plan.learn(0, 16384, 100, true, &window);
         assert_eq!(plan.views[0].center.get(), 3900);
         // The span stops at the largest window.
         for _ in 0..10 {
-            plan.learn(0, 9000, 100, &window);
+            plan.learn(0, 9000, 100, true, &window);
         }
         assert_eq!(plan.views[0].span_bytes.get(), MAX_SPAN_BYTES);
     }
@@ -763,23 +928,24 @@ mod tests {
     fn a_view_whose_windows_do_not_pay_is_left_out_for_longer_each_time_and_one_that_pays_is_not() {
         let plan = plan();
         let window = described(0, 128, 16384, 8);
-        // Two accesses an entry, 1 KiB a window: eight entries judge it, and it is muted.
+        // One access an entry, 1 KiB a window: eight entries judge it, and it is muted, for it
+        // earned less than the entries it was set up for and the kilobyte it cost.
         for entry in 0..JUDGE_VIEW_AFTER {
             assert_eq!(plan.views[0].skip.get(), 0, "entry {entry}");
-            plan.learn(0, 3, 2, &window);
+            plan.learn(0, 3, 1, true, &window);
         }
         assert_eq!(plan.views[0].skip.get(), 32);
         assert_eq!(plan.take_stats().unprofitable, 1);
         // Muted for 32 entries; the next run that is judged and fails doubles the stretch.
         plan.views[0].skip.set(0);
         for _ in 0..JUDGE_VIEW_AFTER {
-            plan.learn(0, 3, 2, &window);
+            plan.learn(0, 3, 1, true, &window);
         }
         assert_eq!(plan.views[0].skip.get(), 64);
         // A run that earns its bytes clears the back-off.
         plan.views[0].skip.set(0);
         for _ in 0..JUDGE_VIEW_AFTER {
-            plan.learn(0, 3, 1000, &window);
+            plan.learn(0, 3, 1000, true, &window);
         }
         assert_eq!(
             (plan.views[0].skip.get(), plan.views[0].backoff.get()),
@@ -789,7 +955,7 @@ mod tests {
         for _ in 0..20 {
             plan.views[0].skip.set(0);
             for _ in 0..JUDGE_VIEW_AFTER {
-                plan.learn(0, 3, 0, &window);
+                plan.learn(0, 3, 0, true, &window);
             }
         }
         assert_eq!(plan.views[0].skip.get(), MAX_BACKOFF);
@@ -798,16 +964,27 @@ mod tests {
     #[test]
     fn a_larger_window_must_earn_its_extra_bytes() {
         let plan = plan();
-        // 32 KiB windows, 8 entries: 8 * 4 + 8 * 32 = 288 accesses are needed to pay.
+        // 32 KiB windows, 8 entries: 8 + 8 * 32 = 264 accesses are needed to pay.
         let window = described(0, 4096, 16384, 8);
         for _ in 0..JUDGE_VIEW_AFTER {
-            plan.learn(0, 3, 35, &window);
+            plan.learn(0, 3, 32, true, &window);
         }
-        assert_eq!(plan.views[0].skip.get(), 32, "280 accesses do not pay");
+        assert_eq!(plan.views[0].skip.get(), 32, "256 accesses do not pay");
         plan.views[0].skip.set(0);
         for _ in 0..JUDGE_VIEW_AFTER {
-            plan.learn(0, 3, 36, &window);
+            plan.learn(0, 3, 33, true, &window);
         }
-        assert_eq!(plan.views[0].skip.get(), 0, "288 accesses do");
+        assert_eq!(plan.views[0].skip.get(), 0, "264 accesses do");
+        // Windows that began from kept bytes cost nothing to copy, so one access an entry is
+        // as much as they are set up for.
+        plan.views[0].skip.set(0);
+        for _ in 0..JUDGE_VIEW_AFTER {
+            plan.learn(0, 3, 1, false, &window);
+        }
+        assert_eq!(
+            plan.views[0].skip.get(),
+            0,
+            "eight accesses on eight free entries do"
+        );
     }
 }
