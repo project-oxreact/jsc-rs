@@ -368,3 +368,47 @@ fn unsupported_platform_falls_back_transparently_to_interpreter() {
         Some(&CompileError::Platform(PlatformError::UnsupportedPlatform))
     );
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn a_cached_native_exit_charges_the_same_instructions_as_a_cold_call() {
+    // Reuse the compiled function after each interruption. A slow exit must
+    // return control at the arithmetic opcode before charging it a second time.
+    for args in ["2147483647, 1", "'x', 4", "12, 3"] {
+        let source = format!(
+            "function add(a,b) {{ return a+b }}
+             for(let i=0; i<65; i++) add(1,2);
+             add({args})"
+        );
+        let script = compile_js(&source);
+        let compiled = compile_js(&source);
+        let mut tier = BaselineTier::new(&compiled);
+        let mut low = 0;
+        let mut high = 100_000;
+        let expected = script.execute_value(high).unwrap();
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            match script.execute_value(mid) {
+                Ok(_) => high = mid,
+                Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
+                Err(error) => panic!("{args}: {error:?}"),
+            }
+        }
+        for budget in high.saturating_sub(20)..high {
+            match (script.execute_value(budget), tier.execute_value(budget)) {
+                (
+                    Err(interpreter::Error::BudgetExceeded(a)),
+                    Err(interpreter::Error::BudgetExceeded(b)),
+                ) => {
+                    assert_eq!(a, b, "{args}, budget {budget}");
+                }
+                other => panic!("{args}, budget {budget}: {other:?}"),
+            }
+        }
+        assert_eq!(tier.execute_value(high).unwrap(), expected);
+        assert!(tier.stats().native_returns > 0);
+        if args != "12, 3" {
+            assert!(tier.stats().slow_exits > 0);
+        }
+    }
+}
