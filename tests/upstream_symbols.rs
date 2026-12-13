@@ -231,7 +231,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "symbol-enumeration-order.js",
-        Fails("Execution error: Unsupported { offset: 35, opcode: \"op_call\" }"),
+        Fails("Execution error: Unsupported { offset: 0, opcode: \"Proxy operation\" }"),
     ),
     (
         "symbol-hasInstance.js",
