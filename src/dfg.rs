@@ -49,6 +49,7 @@
 mod arith_mode;
 mod cfg;
 mod dominators;
+mod frontiers;
 mod graph;
 mod loops;
 mod node_flags;
@@ -66,6 +67,7 @@ pub use cfg::{Cfg, CfgBlock, CfgError, build_cfg, discover_blocks, from_analysis
 pub use dominators::{
     DominatorError, Dominators, MAX_NODES_FOR_SEMI_NCA, NONE, naive_dominator_sets,
 };
+pub use frontiers::DominanceFrontiers;
 pub use graph::{
     CodeOrigin, DfgGraph, GraphError, Node, NodeKind, Prediction, build_function_graph,
     build_graph, build_script_graph,
