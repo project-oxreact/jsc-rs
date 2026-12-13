@@ -131,7 +131,7 @@ impl std::error::Error for AllocateError {
 
 /// Allocate both banks of `code`.
 ///
-/// The result matches [`color`], locked-slot placement, [`assign_spills`],
+/// The result matches [`color`], locked-slot placement, [`super::assign_spills`],
 /// and [`plan_spill_fills`] in that order. Locked slots are placed once,
 /// against the caller's pinned regions, before either bank's spills. FP sees
 /// the GP slots as extra pins and stays off the locked area. The plan then
