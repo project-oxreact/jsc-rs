@@ -31,7 +31,7 @@ impl Graph {
                 module: unit.id.clone(),
             });
         }
-        self.compile_graph(false, None, &Registry::default(), None, true)
+        self.compile_graph(false, None, &Registry::default(), None, true, None)
     }
 
     /// Compile a graph (including synchronous graphs) for promise-based
@@ -46,7 +46,9 @@ impl Graph {
         &self,
         source_url: &str,
     ) -> std::result::Result<AsyncGraph, ModuleError> {
-        let mut script = self.compile_graph(true, None, &Registry::default(), None, true)?;
+        let origin = (source_url != "[Command Line]").then_some(source_url);
+        let mut script =
+            self.compile_graph(true, None, &Registry::default(), None, true, origin)?;
         script.set_source_url(source_url);
         Ok(AsyncGraph(script))
     }
@@ -68,7 +70,7 @@ impl Graph {
                 .checked_sub(scope_cost)
                 .ok_or(crate::modules::LoadError::Budget)?;
             let script =
-                graph.compile_graph(true, Some(base), registry, globals.as_ref(), shell)?;
+                graph.compile_graph(true, Some(base), registry, globals.as_ref(), shell, None)?;
             Ok(LoadedCode {
                 source: std::rc::Rc::from(script.source.as_ref()),
                 main: script.main,
@@ -84,6 +86,7 @@ impl Graph {
         registry: &Registry,
         globals: Option<&Scope>,
         shell: bool,
+        entry_origin: Option<&str>,
     ) -> std::result::Result<Script, ModuleError> {
         let instances = &registry.instances;
         let scheduled =
@@ -96,7 +99,7 @@ impl Graph {
             .collect();
         let mut source = Vec::new();
         let mut plans = Vec::new();
-        for unit in &self.units {
+        for (index, unit) in self.units.iter().enumerate() {
             // Keep approximate one-line diagnostics within the originating unit.
             if !source.is_empty() {
                 source.push(b'\n' as u16);
@@ -111,7 +114,14 @@ impl Graph {
                 references,
                 names: block_functions::block_names(tree),
                 source: std::rc::Rc::new(interpreter::ModuleSource {
-                    id: unit.id.as_str().into(),
+                    // The shell supplies a path for the entry only. Keep
+                    // virtual ids for dependencies and for import resolution.
+                    id: if index == 0 {
+                        entry_origin.unwrap_or(&unit.id)
+                    } else {
+                        &unit.id
+                    }
+                    .into(),
                     range: source.len()..source.len() + unit.source.len(),
                     lines: Default::default(),
                 }),

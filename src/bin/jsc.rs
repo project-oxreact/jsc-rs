@@ -235,6 +235,7 @@ fn run() -> Result<(), String> {
             Some(arg) if arg.starts_with("--module-file=") => {
                 let file = &arg["--module-file=".len()..];
                 module = true;
+                source_url = Some(file.to_owned());
                 entry = entry_name(file)?.to_owned();
                 break read_file(file)?;
             }
