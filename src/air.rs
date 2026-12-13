@@ -22,9 +22,11 @@
 //! after each spilled def. Early and late roles stay on their own points
 //! unless the memory move has to cross the instruction. GP and FP are planned
 //! separately, and each move uses its slot's byte size.
-//! [`plan_shuffle`] orders a simultaneous set of register copies. Chains run
-//! backwards, and a cycle parks one value in a scratch register of the same
-//! bank. This does not emit code or allocate executable memory.
+//! [`plan_shuffle`] orders a simultaneous set of register and stack-slot
+//! copies. Chains run backwards, and a cycle parks one value in a scratch
+//! register of the same bank. A stack-to-stack copy uses a scratch register,
+//! and a cycle of those copies keeps a second one. This does not emit code
+//! or allocate executable memory.
 //!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
@@ -65,8 +67,8 @@ pub use liveness::{
 };
 pub use role::{Bank, Role, Temperature, Timing};
 pub use shuffle::{
-    MAX_SCRATCHES, MAX_SHUFFLE_COPIES, ParallelCopy, ShuffleError, ShufflePlan, ShuffleScratch,
-    ShuffleStep, StepKind, plan_shuffle,
+    MAX_SCRATCHES, MAX_SHUFFLE_COPIES, ParallelCopy, ShuffleError, ShuffleLoc, ShufflePlan,
+    ShuffleScratch, ShuffleStep, StepKind, plan_shuffle,
 };
 pub use spill::{
     CALLER_FRAME_AND_PC_BYTES, Frame, MAX_PINNED_SLOTS, PinnedSlot, STACK_ADJUSTMENT_FOR_ALIGNMENT,
