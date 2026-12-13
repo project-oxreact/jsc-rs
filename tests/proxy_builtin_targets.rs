@@ -28,6 +28,7 @@ show('apply-trap', function(){ var log=[]; var p=new Proxy(parseInt,{apply(t,th,
 show('construct-trap', function(){ var log=[]; var p=new Proxy(Array,{construct(t,a,nt){log.push(a.length); return Reflect.construct(t,a,nt);}}); var r=new p(1,2); return Array.isArray(r)+','+r.length+'|'+log.join(','); });
 show('nested-call', function(){ var p=new Proxy(parseInt,{}); var q=new Proxy(p,{}); return q('8'); });
 show('nested-new', function(){ var p=new Proxy(Array,{}); var q=new Proxy(p,{}); return new q(5,6).join(','); });
+show('revocable-target', function(){ var p=new Proxy(Proxy.revocable,{construct(){return {};}}); try { new p(); } catch (e) { return e.name; } });
 var r=Proxy.revocable(Array,{}); r.revoke();
 show('revoked-call', function(){ return r.proxy(); });
 show('revoked-new', function(){ return new r.proxy(); });
@@ -62,6 +63,7 @@ apply-trap:7|1
 construct-trap:true,2|2
 nested-call:8
 nested-new:5,6
+revocable-target:TypeError
 revoked-call:TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it
 revoked-new:TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it
 date:1,true,true,true,true,false
