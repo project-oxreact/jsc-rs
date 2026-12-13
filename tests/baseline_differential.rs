@@ -913,6 +913,219 @@ const CASES: &[DifferentialCase] = &[
         expect_slow_exit: false,
         expect_refusal: false,
     },
+    DifferentialCase {
+        name: "property_own_proto_osr_and_inline_cache_hits",
+        source: "
+            function sumPropOsr(obj, n) {
+                var acc = 0;
+                for (var i = 0; i < n; i++) {
+                    var cur = obj.val;
+                    obj.val = cur + obj.step;
+                    var miss = obj.missing;
+                    if (miss === undefined) {
+                        acc = acc + cur;
+                    } else {
+                        acc = acc + cur + miss;
+                    }
+                }
+                return acc;
+            }
+            function readChain(o) {
+                return o.a + o.b;
+            }
+            var proto1 = { step: 2, b: 100 };
+            var proto2 = { step: 3, b: 250, missing: 5 };
+            var state = Object.create(proto1);
+            state.val = 1;
+            state.a = 7;
+
+            var s1 = sumPropOsr(state, 620);
+            proto1.missing = 11;
+            var s2 = sumPropOsr(state, 12);
+            Object.setPrototypeOf(state, proto2);
+            var s3 = sumPropOsr(state, 10);
+
+            for (var k = 0; k < 55; k++) {
+                readChain(state);
+            }
+            var c1 = readChain(state);
+            Object.setPrototypeOf(state, proto1);
+            var c2 = readChain(state);
+
+            __emit('s1', s1);
+            __emit('s2', s2);
+            __emit('s3', s3);
+            __emit('val', state.val);
+            __emit('c1', c1);
+            __emit('c2', c2);
+            s1 + s2 + s3 + c1 + c2;
+        ",
+        budget: 3_000_000,
+        expect_osr: true,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "property_shape_transitions_polymorphic_megamorphic_and_invalidations",
+        source: "
+            function getX(o) { return o.x; }
+            function setXStrict(o, v) { 'use strict'; o.x = v; return o.x; }
+            function setXSloppy(o, v) { o.x = v; return o.x; }
+            function getPoly(o) { return o.k; }
+
+            var seed = { x: 1, k: 1 };
+            for (var i = 0; i < 60; i++) {
+                getX(seed);
+                setXStrict(seed, i);
+                setXSloppy(seed, i);
+                getPoly(seed);
+            }
+
+            // StoreNewProperty transition followed by cached own updates.
+            var fresh = {};
+            var t1 = setXStrict(fresh, 14);
+            var t2 = setXStrict(fresh, 29);
+
+            // Read-only attribute transition.
+            var ro = { x: 5 };
+            setXStrict(ro, 6);
+            Object.defineProperty(ro, 'x', { writable: false });
+            var roSloppy = setXSloppy(ro, 99);
+            var roErr = 'none';
+            try { setXStrict(ro, 99); } catch (e) { roErr = e.name; }
+
+            // Data -> accessor transition.
+            var acc = { x: 10 };
+            var accHits = 0;
+            var accBacking = 40;
+            getX(acc);
+            Object.defineProperty(acc, 'x', {
+                get() { accHits = accHits + 1; return accBacking; },
+                set(v) { accHits = accHits + 10; accBacking = v * 2; },
+                configurable: true
+            });
+            var a1 = getX(acc);
+            var a2 = setXStrict(acc, 21);
+
+            // Delete revealing prototype, and Object.freeze.
+            var delProto = { x: 77 };
+            var delObj = Object.create(delProto);
+            delObj.x = 3;
+            var d1 = getX(delObj);
+            delete delObj.x;
+            var d2 = getX(delObj);
+
+            var frz = { x: 12 };
+            setXStrict(frz, 13);
+            Object.freeze(frz);
+            var frzSloppy = setXSloppy(frz, 88);
+            var frzErr = 'none';
+            try { setXStrict(frz, 88); } catch (e) { frzErr = e.name; }
+
+            // Non-extensible new-property store.
+            var sealed = Object.preventExtensions({});
+            var neSloppy = setXSloppy(sealed, 7);
+            var neErr = 'none';
+            try { setXStrict(sealed, 7); } catch (e) { neErr = e.name; }
+
+            // Polymorphic (4 shapes) -> megamorphic (6 shapes).
+            var polys = [
+                { k: 1 },
+                { p1: 0, k: 2 },
+                { p2: 0, k: 3 },
+                { p3: 0, k: 4 },
+                { p4: 0, k: 5 },
+                { p5: 0, k: 6 }
+            ];
+            var polySum = 0;
+            for (var j = 0; j < polys.length; j++) {
+                polySum = polySum + getPoly(polys[j]);
+            }
+
+            __emit('trans', t1, t2);
+            __emit('ro', roSloppy, roErr);
+            __emit('acc', a1, a2, accHits);
+            __emit('del', d1, d2);
+            __emit('frz', frzSloppy, frzErr);
+            __emit('ne', neSloppy, neErr);
+            __emit('poly', polySum);
+            t2 + a2 + d2 + polySum + accHits;
+        ",
+        budget: 2_500_000,
+        expect_osr: false,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "property_getters_setters_throws_proxies_and_gc_churn",
+        source: "
+            function bump(v) { return v * 3 + 1; }
+            function readWrite(o, delta) {
+                'use strict';
+                var a = o.x;
+                var b = bump(a);
+                o.x = b + delta;
+                return o.x;
+            }
+            function readKey(o, k) {
+                return o[k];
+            }
+
+            var plain = { x: 1 };
+            for (var i = 0; i < 60; i++) {
+                readWrite(plain, 1);
+                readKey(plain, 'x');
+            }
+
+            var log = '';
+            var backing = 4;
+            var obs = {
+                get x() {
+                    log = log + 'G' + backing + ',';
+                    var tmp = { k: backing, list: [1, 2, 3, 4] };
+                    return tmp.k;
+                },
+                set x(v) {
+                    log = log + 'S' + v + ',';
+                    if (v > 50) throw new RangeError('too-big');
+                    backing = v;
+                }
+            };
+
+            var r1 = readWrite(obs, 2);
+            var r2 = readWrite(obs, 1);
+            var setErr = 'none';
+            try {
+                readWrite(obs, 10);
+            } catch (e) {
+                setErr = e.name + ':' + e.message;
+            }
+
+            var proxyLog = 0;
+            var px = new Proxy({ x: 5 }, {
+                get(t, k) { proxyLog = proxyLog + 1; return t[k] + 2; },
+                set(t, k, v) { proxyLog = proxyLog + 10; t[k] = v - 1; return true; }
+            });
+            var pr = readWrite(px, 3);
+
+            var nullErr = 'none';
+            try { readWrite(null, 1); } catch (e) { nullErr = e.name; }
+            var undefErr = 'none';
+            try { readWrite(undefined, 1); } catch (e) { undefErr = e.name; }
+
+            var sw = new String('xyz');
+            var arr = [10, 20, 30];
+            __emit('obs', r1, r2, backing, setErr, log);
+            __emit('proxy', pr, proxyLog);
+            __emit('errs', nullErr, undefErr);
+            __emit('exotic', readKey(sw, 1), readKey(sw, 'length'), readKey('abcd', 'length'), readKey(arr, 'length'), readKey(arr, 2));
+            r1 + r2 + pr + proxyLog;
+        ",
+        budget: 2_500_000,
+        expect_osr: false,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
 ];
 
 fn full_source(case: &DifferentialCase) -> String {
@@ -1023,6 +1236,30 @@ fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, Bas
                 refusals
             );
         }
+        if case.name.starts_with("property_") {
+            assert!(
+                stats.native_property_handoffs >= 20 && stats.native_property_resumes >= 20,
+                "expected native property handoffs and resumes in case {}: {:?}, refusals={:?}",
+                case.name,
+                stats,
+                refusals
+            );
+            assert!(
+                stats.property_cache_hits >= 20,
+                "expected property cache hits in case {}: {:?}, refusals={:?}",
+                case.name,
+                stats,
+                refusals
+            );
+        }
+        if case.name == "property_shape_transitions_polymorphic_megamorphic_and_invalidations" {
+            assert!(
+                stats.property_cache_invalidations >= 1 && stats.property_cache_misses >= 5,
+                "expected property cache invalidations and misses in case {}: {:?}",
+                case.name,
+                stats
+            );
+        }
     }
 
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
@@ -1033,6 +1270,11 @@ fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, Bas
         assert_eq!(stats.native_osr_entries, 0);
         assert_eq!(stats.native_call_handoffs, 0);
         assert_eq!(stats.native_call_resumes, 0);
+        assert_eq!(stats.native_property_handoffs, 0);
+        assert_eq!(stats.native_property_resumes, 0);
+        assert_eq!(stats.property_cache_hits, 0);
+        assert_eq!(stats.property_cache_misses, 0);
+        assert_eq!(stats.property_cache_invalidations, 0);
     }
 
     (interp_out, jit_out, stats)
@@ -1226,5 +1468,112 @@ fn differential_baseline_and_interpreter_match_pinned_native_jsc() {
             "baseline tier diverged from native JSC on case {}",
             case.name
         );
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn differential_exact_budget_sweeps_across_property_access_and_ic() {
+    use jsc_rs::interpreter;
+
+    let scripts = [
+        (
+            "osr_property_loop_ic_hits",
+            "
+            function sumObj(o, n) {
+                var acc = 0;
+                for (var i = 0; i < n; i++) {
+                    o.v = o.v + 1;
+                    acc = acc + o.v + o.k;
+                }
+                return acc;
+            }
+            var p = { k: 3 };
+            var box = Object.create(p);
+            box.v = 0;
+            sumObj(box, 610);
+            ",
+        ),
+        (
+            "property_ic_hits_transitions_and_accessors",
+            "
+            function step(o, d) {
+                o.n = o.n + d;
+                return o.n;
+            }
+            var plain = { n: 1 };
+            var backing = 5;
+            var acc = {
+                get n() { return backing; },
+                set n(v) { backing = v + 1; }
+            };
+            var total = 0;
+            for (var i = 0; i < 65; i++) {
+                total = total + step(i % 12 === 0 ? acc : plain, 2);
+            }
+            total;
+            ",
+        ),
+    ];
+
+    for (name, source) in scripts {
+        let utf16: Vec<u16> = source.encode_utf16().collect();
+        let probe = compile(&utf16).unwrap();
+        let mut low = 0usize;
+        let mut high = 500_000usize;
+        let expected = probe.execute_value(high).unwrap();
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            match probe.execute_value(mid) {
+                Ok(_) => high = mid,
+                Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
+                Err(err) => panic!("{name}: unexpected error {err:?}"),
+            }
+        }
+        let min_budget = high;
+        let mut checkpoints: Vec<usize> = (0..=25).collect();
+        for frac in [4usize, 2, 12] {
+            let center = if frac == 12 {
+                (min_budget * 3) / 4
+            } else {
+                min_budget / frac
+            };
+            checkpoints.extend(center.saturating_sub(10)..=center.saturating_add(10));
+        }
+        checkpoints.extend(min_budget.saturating_sub(30)..=min_budget);
+        checkpoints.sort_unstable();
+        checkpoints.dedup();
+
+        for budget in checkpoints {
+            let interp = compile(&utf16).unwrap().execute_value(budget);
+            let jit_script = compile(&utf16).unwrap();
+            let mut tier = BaselineTier::new(&jit_script);
+            let jit = tier.execute_value(budget);
+            match (interp, jit) {
+                (
+                    Err(interpreter::Error::BudgetExceeded(epc)),
+                    Err(interpreter::Error::BudgetExceeded(apc)),
+                ) => {
+                    assert_eq!(
+                        apc, epc,
+                        "{name}: budget exhaustion pc diverged at budget={budget} (min={min_budget})"
+                    );
+                }
+                (Ok(ev), Ok(av)) => {
+                    assert_values_bit_identical(name, &ev, &av);
+                    assert_values_bit_identical(name, &expected, &av);
+                    let stats = tier.stats();
+                    assert!(
+                        stats.property_cache_hits >= 20,
+                        "{name}: expected property IC hits: {stats:?}"
+                    );
+                    assert_eq!(
+                        stats.native_property_resumes, stats.native_property_handoffs,
+                        "{name}: every property handoff must resume: {stats:?}"
+                    );
+                }
+                (e, a) => panic!("{name}: mismatch at budget={budget}: interp={e:?}, jit={a:?}"),
+            }
+        }
     }
 }
