@@ -1289,6 +1289,11 @@ impl Emitter {
             self.branch_cond(assert_fail, Condition::Lo);
             self.sub_reg64(2, 2, 5);
         }
+        // Offset 16 is unused by assertion frames and records the body start
+        // so overlapping alternatives can restore without a choice frame.
+        let entry_bytes = self.entry_bytes;
+        self.sub_imm64(12, 10, entry_bytes);
+        self.store64(2, 12, 16);
         self.emit_assertion_body(body, assert_fail, exhausted, stack_exhausted, dot_all)?;
         if positive {
             self.emit_assertion_pop_keep(exhausted);
@@ -1393,10 +1398,13 @@ impl Emitter {
         }
     }
 
-    /// Emit a fixed-width alternation inside an assertion body. Only
-    /// deterministically dispatchable alternatives are accepted, because a
-    /// choice frame pushed here would outlive the assertion frame on the
-    /// failure path.
+    /// Emit a fixed-width alternation inside an assertion body.
+    ///
+    /// Disjoint first-unit sets use a direct dispatch. Overlapping sets use
+    /// an ordered, choice-free fallback: a failed branch restores the body
+    /// start and captures from the assertion frame before trying the next
+    /// branch. The assertion subset never pushes a choice frame, so the
+    /// assertion frame stays at the top of the stack.
     fn emit_assertion_alt(
         &mut self,
         alternatives: &[Node],
@@ -1405,38 +1413,78 @@ impl Emitter {
         stack_exhausted: usize,
         dot_all: bool,
     ) -> Option<()> {
-        if alternatives.len() < 2 || alternatives.iter().any(nullable) {
+        if alternatives.len() < 2 {
             return None;
         }
         let mut sets = Vec::with_capacity(alternatives.len());
+        let mut dispatchable = true;
         for alternative in alternatives {
+            if nullable(alternative) {
+                dispatchable = false;
+                break;
+            }
             match first_set(alternative, self.width, self.ignore_case) {
                 FirstSet::Units(units) => sets.push(units),
-                _ => return None,
+                _ => {
+                    dispatchable = false;
+                    break;
+                }
             }
         }
-        if !sets_disjoint(&sets) {
-            return None;
+        if dispatchable && sets_disjoint(&sets) {
+            let after = self.new_label();
+            let labels: Vec<usize> = (0..alternatives.len()).map(|_| self.new_label()).collect();
+            self.bounds_check(fail);
+            self.load_unit();
+            for (label, set) in labels.iter().zip(&sets) {
+                for &unit in set {
+                    self.load_immediate32(6, unit as u16);
+                    self.compare32(5, 6);
+                    self.branch_cond(*label, Condition::Eq);
+                }
+            }
+            self.branch(fail);
+            for (index, alternative) in alternatives.iter().enumerate() {
+                self.bind(labels[index]);
+                self.emit_assertion_body(alternative, fail, exhausted, stack_exhausted, dot_all)?;
+                self.branch(after);
+            }
+            self.bind(after);
+            return Some(());
         }
+
         let after = self.new_label();
-        let labels: Vec<usize> = (0..alternatives.len()).map(|_| self.new_label()).collect();
-        self.bounds_check(fail);
-        self.load_unit();
-        for (label, set) in labels.iter().zip(&sets) {
-            for &unit in set {
-                self.load_immediate32(6, unit as u16);
-                self.compare32(5, 6);
-                self.branch_cond(*label, Condition::Eq);
-            }
-        }
-        self.branch(fail);
-        for (index, alternative) in alternatives.iter().enumerate() {
-            self.bind(labels[index]);
-            self.emit_assertion_body(alternative, fail, exhausted, stack_exhausted, dot_all)?;
+        for alternative in &alternatives[..alternatives.len() - 1] {
+            let next = self.new_label();
+            self.emit_assertion_body(alternative, next, exhausted, stack_exhausted, dot_all)?;
             self.branch(after);
+            self.bind(next);
+            self.emit_assertion_restore(exhausted);
         }
+        self.emit_assertion_body(
+            alternatives.last()?,
+            fail,
+            exhausted,
+            stack_exhausted,
+            dot_all,
+        )?;
         self.bind(after);
         Some(())
+    }
+
+    /// Restore the assertion body start and captures after a failed branch.
+    fn emit_assertion_restore(&mut self, exhausted: usize) {
+        self.charge(exhausted);
+        let entry_bytes = self.entry_bytes;
+        self.sub_imm64(12, 10, entry_bytes);
+        self.load64(2, 12, 16);
+        for slot in 1..=self.group_count {
+            let offset = (slot * 8) as u32;
+            self.load32(13, 12, (24 + (slot - 1) * 8) as u32);
+            self.store32(13, 7, offset);
+            self.load32(13, 12, (24 + (slot - 1) * 8 + 4) as u32);
+            self.store32(13, 7, offset + 4);
+        }
     }
 
     fn emit_assertion_push(&mut self, exhausted: usize, stack_exhausted: usize) {
@@ -2545,6 +2593,11 @@ mod tests {
             ("(?=ab|cd)e", ""),
             ("(?=(a)|(b))c", ""),
             ("(?=a|b)c", "i"),
+            ("(?=ab|ac)ac", ""),
+            ("(?<=ab|ac)e", ""),
+            ("(?=(ab)|(ac))ac", ""),
+            ("(?=^|$)a", ""),
+            ("(?=ab|ac)ac", "i"),
         ] {
             assert!(
                 compile_code_flags(pattern, flags, UnitWidth::Utf16).is_some(),
@@ -2552,9 +2605,7 @@ mod tests {
             );
         }
         for pattern in [
-            "(?=ab|ac)d",
             "(?=a|bc)d",
-            "(?=^|$)a",
             "(?=a|)b",
             "(?=a*)b",
             "(?<=a*)b",
@@ -2649,7 +2700,6 @@ mod tests {
     fn refuses_unsupported_patterns() {
         for pattern in [
             "a{17}",
-            "(?=ab|ac)d",
             "(?=a|bc)d",
             "(?=a*)b",
             "(?<=a*)b",
@@ -2844,6 +2894,12 @@ mod tests {
             ("(?=a|b)c", "", UnitWidth::Utf16),
             ("(?<=a|b)c", "", UnitWidth::Utf16),
             ("(?=(a)|(b))c", "", UnitWidth::Utf16),
+            ("(?=ab|ac)ac", "", UnitWidth::Utf16),
+            ("(?<=ab|ac)e", "", UnitWidth::Utf16),
+            ("(?=(ab)|(ac))ac", "", UnitWidth::Utf16),
+            ("(?=^|$)a", "", UnitWidth::Utf16),
+            ("aa|aab|aac", "", UnitWidth::Utf16),
+            ("(a)|(ab)", "", UnitWidth::Utf16),
             ("cat|car|can", "", UnitWidth::Utf16),
             ("cat|car|can", "", UnitWidth::Latin1),
             ("\\babc\\b", "", UnitWidth::Utf16),

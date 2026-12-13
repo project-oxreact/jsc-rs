@@ -1198,6 +1198,16 @@ mod tests {
             ("(?=ab|cd)cd", "cd", 0, Outcome::Match(2)),
             ("(?<=ab|cd)e", "abe", 2, Outcome::Match(3)),
             ("(?<=ab|cd)e", "cde", 2, Outcome::Match(3)),
+            ("(?=ab|ac)ac", "ac", 0, Outcome::Match(2)),
+            ("(?=ab|ac)ab", "ab", 0, Outcome::Match(2)),
+            ("(?=ab|ac)ad", "ad", 0, Outcome::NoMatch),
+            ("(?<=ab|ac)e", "ace", 2, Outcome::Match(3)),
+            ("(?<=ab|ac)e", "abe", 2, Outcome::Match(3)),
+            ("(?<=ab|ac)e", "ade", 2, Outcome::NoMatch),
+            ("(?!ab|ac)ad", "ad", 0, Outcome::Match(2)),
+            ("(?!ab|ac)ac", "ac", 0, Outcome::NoMatch),
+            ("(?=^|$)a", "a", 0, Outcome::Match(1)),
+            ("(?=^|$)a", "ba", 1, Outcome::NoMatch),
         ] {
             let result = utf16(pattern, &units(input), start, 100);
             assert_eq!(result.outcome, expected, "{pattern} {input} {start}");
@@ -1212,6 +1222,18 @@ mod tests {
         assert_eq!(result.captures, vec![Some((0, 1)), None, None]);
 
         let result = utf16("(?=(a)|(b))[ab]", &units("c"), 0, 100);
+        assert_eq!(result.outcome, Outcome::NoMatch);
+        assert!(result.captures.iter().all(Option::is_none));
+
+        let result = utf16("(?=(ab)|(ac))ac", &units("ac"), 0, 100);
+        assert_eq!(result.outcome, Outcome::Match(2));
+        assert_eq!(result.captures, vec![Some((0, 2)), None, Some((0, 2))]);
+
+        let result = utf16("(?<=(ab)|(ac))e", &units("ace"), 2, 100);
+        assert_eq!(result.outcome, Outcome::Match(3));
+        assert_eq!(result.captures, vec![Some((2, 3)), None, Some((0, 2))]);
+
+        let result = utf16("(?=(ab)|(ac))ad", &units("ad"), 0, 100);
         assert_eq!(result.outcome, Outcome::NoMatch);
         assert!(result.captures.iter().all(Option::is_none));
     }

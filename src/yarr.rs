@@ -3158,13 +3158,13 @@ impl Regex {
                     break Ok((None, steps));
                 };
                 position = candidate;
-                if active {
-                    if steps >= self.limits.max_steps {
-                        break Err(CodegenSearchError::Limit);
-                    }
-                    steps += 1;
-                    candidates += 1;
-                }
+            }
+            if steps >= self.limits.max_steps {
+                break Err(CodegenSearchError::Limit);
+            }
+            steps += 1;
+            if active {
+                candidates += 1;
             }
             let remaining = self.limits.max_steps.saturating_sub(steps);
             match jit_decode::execute_with_options(
@@ -3267,11 +3267,11 @@ impl Regex {
                 break Ok((None, steps));
             };
             position = candidate;
+            if steps >= self.limits.max_steps {
+                break Err(CodegenSearchError::Limit);
+            }
+            steps += 1;
             if active {
-                if steps >= self.limits.max_steps {
-                    break Err(CodegenSearchError::Limit);
-                }
-                steps += 1;
                 candidates += 1;
             }
             let remaining = self.limits.max_steps.saturating_sub(steps);
@@ -6776,9 +6776,11 @@ mod tests {
             ("😀", "u", &["😀", "a"][..]),
             ("(?=😀)😀", "u", &["😀", "a"][..]),
             ("a{17}", "", &["aaaaaaaaaaaaaaaaa", "a"][..]),
-            ("(?=ab|ac)d", "", &["abd", "acd", "ad"][..]),
             ("(?=a|bc)d", "", &["ad", "bcd", "d"][..]),
-            ("(?=^|$)a", "", &["a", ""][..]),
+            ("µ", "i", &["µ", "μ", "m", "M"][..]),
+            ("μ", "i", &["µ", "μ", "m", "M"][..]),
+            ("ÿ", "i", &["ÿ", "Ÿ", "y", "Y"][..]),
+            ("Ÿ", "i", &["ÿ", "Ÿ", "y", "Y"][..]),
             ("(?=a|)b", "", &["b", "ab"][..]),
             ("(?=a*)b", "", &["b", "ab"][..]),
             ("((a)?)?b", "", &["b", "ab"][..]),
@@ -6838,7 +6840,7 @@ mod tests {
         });
         assert_eq!(star.exec_str("aaa", 0), Err(MatchError::StepLimit));
         star.set_limits(Limits {
-            max_steps: 5,
+            max_steps: 6,
             max_stack_depth: 64,
         });
         assert_eq!(span(&star.exec_str("aaa", 0).unwrap()), Some((0, 3)));
@@ -6949,6 +6951,14 @@ mod tests {
             ("(?=(a)|(b))[ab]", "", &["a", "b", "c"]),
             ("(?!(a)|(b))c", "", &["cc", "ac", "bc"]),
             ("(?=a|b)[ab]", "i", &["A", "b", "c"]),
+            ("(?=ab|ac)ac", "", &["ac", "ab", "ad", ""]),
+            ("(?=ab|ac)ab", "", &["ab", "ac", "ad"]),
+            ("(?<=ab|ac)e", "", &["ace", "abe", "ade"]),
+            ("(?=(ab)|(ac))ac", "", &["ac", "ab", "ad"]),
+            ("(?<=(ab)|(ac))e", "", &["ace", "abe", "ade"]),
+            ("(?!ab|ac)ad", "", &["ad", "ac", "ab"]),
+            ("(?=^|$)a", "", &["a", "ba", ""]),
+            ("(?=ab|ac)ac", "i", &["AC", "AB", "AD"]),
         ];
         for (pattern, flags, inputs) in cases {
             let mut codegen = regex(pattern, flags);
@@ -7053,6 +7063,70 @@ mod tests {
         assert!(codegen.codegen_latin1_ready());
         let text = b"xabcbc";
         let units = utf16("xabcbc");
+        for last_index in 0..=text.len() + 1 {
+            assert_eq!(
+                codegen.exec_latin1(text, last_index),
+                codegen.exec(&units, last_index),
+                "latin1 lastIndex {last_index}"
+            );
+        }
+    }
+
+    #[test]
+    fn codegen_prefix_related_alternatives() {
+        let cases: &[(&str, &[&str])] = &[
+            ("aa|aab|aac", &["aa", "aab", "aac", "aad", "a", ""]),
+            ("a|aa|aaa", &["a", "aa", "aaa", "aaaa", ""]),
+            ("abc|ab|a", &["abc", "ab", "a", "x", ""]),
+            ("a|ab|abc", &["a", "ab", "abc", "abcd", ""]),
+            ("(a)|(ab)", &["a", "ab", "b", ""]),
+            ("(ab)|(a)", &["ab", "a", "b", ""]),
+            ("(?:a|ab)?b", &["b", "ab", "aab", "a"]),
+            ("(?:ab|a){0,2}c", &["c", "ac", "abc", "abac", "aabc"]),
+            ("(a|)b", &["b", "ab", "a"]),
+            ("|a", &["", "a"]),
+            ("a|", &["", "a"]),
+        ];
+        for (pattern, inputs) in cases {
+            let mut codegen = regex(pattern, "");
+            codegen.set_codegen_enabled(true);
+            assert!(codegen.codegen_ready(), "{pattern}");
+            let mut reference = regex(pattern, "");
+            reference.set_bytecode_enabled(true);
+            for input in *inputs {
+                let units = utf16(input);
+                for start in 0..=units.len() {
+                    assert_eq!(
+                        codegen.exec_from(&units, start),
+                        reference.exec_from(&units, start),
+                        "{pattern} input {input:?} start {start}"
+                    );
+                }
+            }
+        }
+
+        for flags in ["g", "y"] {
+            for pattern in ["aa|aab|aac", "(a)|(ab)"] {
+                let mut codegen = regex(pattern, flags);
+                codegen.set_codegen_enabled(true);
+                let mut reference = regex(pattern, flags);
+                reference.set_bytecode_enabled(true);
+                let input = utf16("xaabaaacab");
+                for last_index in 0..=input.len() + 1 {
+                    assert_eq!(
+                        codegen.exec(&input, last_index),
+                        reference.exec(&input, last_index),
+                        "{pattern} {flags} lastIndex {last_index}"
+                    );
+                }
+            }
+        }
+
+        let mut codegen = regex("aa|aab|aac", "g");
+        codegen.set_codegen_enabled(true);
+        assert!(codegen.codegen_latin1_ready());
+        let text = b"xaabaaacab";
+        let units = utf16("xaabaaacab");
         for last_index in 0..=text.len() + 1 {
             assert_eq!(
                 codegen.exec_latin1(text, last_index),
@@ -7271,6 +7345,105 @@ mod tests {
     }
 
     #[test]
+    fn codegen_charges_candidate_scans() {
+        // Inactive prefilter: every start position is charged even when the
+        // generated entry bounds check rejects it without atom work.
+        let mut scan = regex("[^x]abc", "");
+        scan.set_codegen_enabled(true);
+        assert!(scan.codegen_ready());
+        assert_eq!(scan.prefilter_kind(), PrefilterKind::None);
+        scan.reset_codegen_stats();
+        scan.reset_prefilter_stats();
+        let (matched, steps) = scan.steps_for(&utf16("abc"), 0).unwrap();
+        assert_eq!(span(&matched), None);
+        assert_eq!(steps, 4);
+        assert_eq!(scan.codegen_stats().work, 0);
+        assert_eq!(scan.prefilter_stats().candidates, 0);
+        assert_eq!(scan.prefilter_stats().skipped, 0);
+
+        // Active literal prefilter: skipped and candidate counts stay
+        // independent from the generated machine work.
+        let mut literal = regex("abc", "");
+        literal.set_codegen_enabled(true);
+        literal.reset_codegen_stats();
+        literal.reset_prefilter_stats();
+        let (matched, steps) = literal.steps_for(&utf16("xxabcxx"), 0).unwrap();
+        assert_eq!(span(&matched), Some((2, 5)));
+        assert_eq!(steps, 6);
+        assert_eq!(literal.codegen_stats().work, 3);
+        assert_eq!(literal.prefilter_stats().skipped, 2);
+        assert_eq!(literal.prefilter_stats().candidates, 1);
+
+        let mut miss = regex("abc", "");
+        miss.set_codegen_enabled(true);
+        miss.reset_codegen_stats();
+        miss.reset_prefilter_stats();
+        let (matched, steps) = miss.steps_for(&utf16("xxxab"), 0).unwrap();
+        assert_eq!(span(&matched), None);
+        assert_eq!(steps, 4);
+        assert_eq!(miss.codegen_stats().work, 0);
+        assert_eq!(miss.prefilter_stats().skipped, 4);
+        assert_eq!(miss.prefilter_stats().candidates, 0);
+    }
+
+    #[test]
+    fn codegen_charges_assertion_backtracks() {
+        // Overlapping assertion alternatives charge each failed branch
+        // before retrying, so the exact budget is the success boundary.
+        let mut assertion = regex("(?=ab|ac)ac", "");
+        assertion.set_codegen_enabled(true);
+        let (matched, steps) = assertion.steps_for(&utf16("ac"), 0).unwrap();
+        assert!(matched.is_some());
+        assert_eq!(assertion.codegen_stats().work, 9);
+        assert_eq!(steps, 10);
+        assertion.set_limits(Limits {
+            max_steps: steps - 1,
+            max_stack_depth: 64,
+        });
+        assert_eq!(assertion.exec_str("ac", 0), Err(MatchError::StepLimit));
+        assertion.set_limits(Limits {
+            max_steps: steps,
+            max_stack_depth: 64,
+        });
+        assert!(assertion.exec_str("ac", 0).unwrap().is_some());
+    }
+
+    #[test]
+    fn codegen_preserves_latin1_fold_boundary() {
+        // Non-ASCII ignore-case declines to the reference matcher. The legacy
+        // folds from Latin-1 to non-Latin-1 stay in the reference, including
+        // micro sign to Greek mu and y-diaeresis to Y-diaeresis.
+        for (pattern, input) in [("µ", "μ"), ("μ", "µ"), ("ÿ", "Ÿ"), ("Ÿ", "ÿ")] {
+            let mut codegen = regex(pattern, "i");
+            codegen.set_codegen_enabled(true);
+            assert!(!codegen.codegen_ready(), "{pattern}");
+            let reference = regex(pattern, "i");
+            let units = utf16(input);
+            assert_eq!(
+                codegen.exec_from(&units, 0),
+                reference.exec_from(&units, 0),
+                "{pattern} {input}"
+            );
+            assert!(
+                reference
+                    .exec_from_without_prefilter(&units, 0)
+                    .unwrap()
+                    .is_some(),
+                "{pattern} {input} fold"
+            );
+        }
+
+        // ASCII ignore-case still uses the generated path.
+        let mut ascii = regex("m", "i");
+        ascii.set_codegen_enabled(true);
+        assert!(ascii.codegen_ready());
+        assert_eq!(
+            span(&ascii.exec_from(&utf16("M"), 0).unwrap()),
+            Some((0, 1))
+        );
+    }
+
+    #[test]
     fn codegen_latin1_matches_utf16() {
         for (pattern, flags) in [
             ("abc", "g"),
@@ -7417,7 +7590,7 @@ mod tests {
             vec![Some((0, 4)), Some((0, 2))]
         );
         let stats = backtracking.codegen_stats();
-        assert_eq!(steps, 12);
+        assert_eq!(steps, 13);
         assert_eq!(stats.work, 12);
         assert_eq!(stats.max_stack_bytes, 96);
         assert_eq!(
@@ -7438,7 +7611,7 @@ mod tests {
         star.set_codegen_enabled(true);
         let (matched, steps) = star.steps_for(&utf16("aaa"), 0).expect("star search");
         assert_eq!(span(&matched), Some((0, 3)));
-        assert_eq!(steps, 5);
+        assert_eq!(steps, 6);
         assert_eq!(star.codegen_stats().work, 5);
         assert_eq!(star.codegen_stats().max_stack_bytes, 24);
 
