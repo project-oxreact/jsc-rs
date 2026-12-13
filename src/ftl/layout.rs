@@ -5,6 +5,9 @@
 use super::*;
 
 pub(super) struct Layout {
+    pub(super) proofs: induction::Proofs,
+    pub(super) overflow: Vec<Option<i32>>,
+    pub(super) motion: motion::Motion,
     pub(super) slots: Vec<usize>,
     pub(super) values: usize,
     pub(super) words: usize,
@@ -15,7 +18,8 @@ impl Layout {
     pub(super) fn disp(&self, id: ValueId) -> Result<i32> {
         slot(self.slots[id.index() as usize])
     }
-    pub(super) fn build(code: &Lowered, stop: &AtomicBool) -> Result<Self> {
+    pub(super) fn build(plan: &Checked, stop: &AtomicBool) -> Result<Self> {
+        let code = plan.program();
         let p = code.procedure();
         let n = p.len();
         let mut owners = Vec::with_capacity(n);
@@ -78,6 +82,29 @@ impl Layout {
             }
         }
 
+        let motion = motion::Motion::analyze(plan, &mut pinned)?;
+        // A block-local copy may share the lifetime of its source.
+        // Extend in reverse definition order to cover chains and
+        // snapshots. Imported, transferred and hoisted definitions
+        // keep independent locations across control flow.
+        let mut copies = Vec::new();
+        for block in p.blocks() {
+            for &id in p.block_values(block) {
+                let i = id.index() as usize;
+                let v = p.value(id);
+                if !pinned[i] && v.opcode() == O::Identity {
+                    let src = v.child(0).index() as usize;
+                    if src < i {
+                        copies.push((i, src));
+                    }
+                }
+            }
+        }
+        let mut alias = vec![None; n];
+        for &(i, src) in copies.iter().rev() {
+            ends[src] = ends[src].max(ends[i]);
+            alias[i] = Some(src);
+        }
         // All reads precede the result store. A failing check branches
         // before that store, so the old bits survive on the failure path.
         let mut free = Vec::new();
@@ -127,6 +154,10 @@ impl Layout {
         let mut values = constants.len();
         for i in 0..n {
             free.append(&mut expire[i]);
+            if let Some(src) = alias[i] {
+                slots.push(slots[src]);
+                continue;
+            }
             if let Some(word) = constant_slots[i] {
                 slots.push(word);
                 continue;
@@ -143,10 +174,26 @@ impl Layout {
         for (i, reg) in direct {
             slots[i] = values + reg;
         }
+        let mut words = values + regs;
+        let mut overflow = vec![None; n];
+        for header in motion.headers.iter().flatten() {
+            for &id in &header.ops {
+                if matches!(
+                    p.value(id).opcode(),
+                    O::CheckAdd | O::CheckSub | O::CheckMul
+                ) {
+                    overflow[id.index() as usize] = Some(slot(words)?);
+                    words += 1;
+                }
+            }
+        }
         Ok(Self {
+            proofs: induction::Proofs::analyze(plan)?,
+            overflow,
+            motion,
             slots,
             values,
-            words: values + regs,
+            words,
             constants,
         })
     }

@@ -19,6 +19,8 @@ pub struct Stats {
     pub cache_hits: usize,
     pub retired: usize,
     pub widened: usize,
+    pub range_versions: usize,
+    pub range_retries: usize,
     pub resident_bytes: usize,
     pub version_limit: usize,
     pub refused: usize,

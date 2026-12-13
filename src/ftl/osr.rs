@@ -102,6 +102,7 @@ impl Sites {
             .ok_or(ErrKind::OsrLocal(index))?;
             slots[layout.slots[value.index() as usize]] = raw;
         }
+        layout.proofs.validate_osr(pc, locals)?;
         Ok(entry.offset)
     }
 }

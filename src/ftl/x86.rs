@@ -25,6 +25,10 @@ use layout::Layout;
 mod edges;
 #[path = "double_x86.rs"]
 mod fp;
+#[path = "induction.rs"]
+mod induction;
+#[path = "motion.rs"]
+mod motion;
 #[path = "osr.rs"]
 mod osr;
 const GUARD: u64 = 6;
@@ -86,7 +90,17 @@ fn guards(a: &mut Asm, code: &Lowered, layout: &Layout) -> Result<()> {
         if *rep == Rep::Boolean {
             a.andl_ir(1, Rax)
         } else {
-            a.movl_rr(Rax, Rax)
+            a.movl_rr(Rax, Rax);
+            if let Some(gate) = layout.proofs.gate.as_ref().filter(|g| g.param == i) {
+                a.cmpl_ir(gate.limit, Rax);
+                let ok = a.jcc_rel32_cond(if gate.upper {
+                    C::LessOrEqual
+                } else {
+                    C::GreaterOrEqual
+                });
+                finish(a, GUARD, i as i32);
+                here(a, ok)?;
+            }
         }
         a.movq_rm(Rax, slot(layout.values + i)?, Rsi);
     }
@@ -157,7 +171,10 @@ fn emit_value(
     {
         a.movq_mr(layout.disp(x)?, Rsi, Rax)
     }
-    if let Some(&y) = v.children().get(1) {
+    let update = &layout.proofs.updates[id.index() as usize];
+    if let Some(&y) = v.children().get(1)
+        && update.is_none()
+    {
         a.movq_mr(layout.disp(y)?, Rsi, Rcx)
     }
     *last = None;
@@ -173,13 +190,22 @@ fn emit_value(
         ),
         _ if copy => (),
         O::Trunc => a.movl_rr(Rax, Rax),
+        O::CheckAdd | O::CheckSub if let Some(proof) = update => a.addl_ir(proof.step, Rax),
         O::CheckAdd | O::CheckSub | O::CheckMul => {
             match op {
                 O::CheckAdd => a.addl_rr(Rcx, Rax),
                 O::CheckSub => a.subl_rr(Rcx, Rax),
                 _ => a.imull_rr(Rcx, Rax),
             }
-            exits.push((a.jo_rel32(), id));
+            if let Some(flag) = layout.overflow[id.index() as usize] {
+                // Capture OF immediately. A speculative preheader never
+                // exits for a skipped iteration or an untaken branch.
+                a.setcc_r(C::Overflow, Rcx);
+                a.movzbl_rr(Rcx, Rcx);
+                a.movq_rm(Rcx, flag, Rsi);
+            } else {
+                exits.push((a.jo_rel32(), id));
+            }
         }
         O::Check => {
             a.testl_rr(Rax, Rax);
@@ -249,6 +275,22 @@ pub(crate) struct Image {
     layout: Layout,
 }
 impl Image {
+    pub(crate) fn has_range_guard(&self) -> bool {
+        self.layout.proofs.gate.is_some()
+    }
+    pub(crate) fn accepts_range(&self, args: &[RuntimeValue]) -> bool {
+        self.layout
+            .proofs
+            .gate
+            .as_ref()
+            .is_none_or(|g| g.accepts(args.get(g.param)))
+    }
+    pub(crate) fn proved(&self) -> usize {
+        self.layout.proofs.count
+    }
+    pub(crate) fn hoisted(&self) -> usize {
+        self.layout.motion.arithmetic
+    }
     pub(crate) fn scratch_slots(&self) -> usize {
         self.layout.words
     }
@@ -261,15 +303,31 @@ impl Image {
     pub(crate) fn compile(plan: Checked, stop: &AtomicBool) -> Result<Self> {
         let code = plan.program();
         let p = code.procedure();
-        let layout = Layout::build(code, stop)?;
+        let layout = Layout::build(&plan, stop)?;
         let mut a = Asm::new();
         let osr = osr::Sites::prologue(&mut a, &plan, &layout)?;
         let mut exits = Vec::new();
         let mut budget_exits = Vec::new();
         let mut loop_sites = Vec::new();
         let mut edges = edges::Edges::default();
+        let mut redirects = vec![None; layout.motion.headers.len()];
         for block in p.blocks() {
-            edges.label(&a, block)?;
+            let index = block.index() as usize;
+            let start = a.len();
+            if let Some(header) = &layout.motion.headers[index] {
+                // Normal entries clear R8. A sealed OSR stub supplies its
+                // nonzero discriminator and jumps directly to this code.
+                // Backedges and poll resumptions bypass the preheader.
+                a.movl_i32r(0, R8);
+                let osr_start = a.len();
+                let mut acc = None;
+                for &id in &header.ops {
+                    emit_value(&mut a, code, id, &layout, &mut exits, &mut acc)?;
+                }
+                a.testl_rr(R8, R8);
+                redirects[header.hint] = Some((osr_start, a.jne_rel32()));
+            }
+            edges.label(&a, block, start)?;
             // Charges touch R9 and flags only. Every external entry
             // and control-flow join forgets the predecessor accumulator.
             let mut last = None;
@@ -283,15 +341,30 @@ impl Image {
                     if !step.consumes {
                         let point = code.block_entry(block).ok_or(ErrKind::InvalidPlan)?;
                         if point.origin.offset == step.pc as usize {
-                            loop_sites.push(a.len());
+                            if let Some((target, branch)) = redirects[index].take() {
+                                here(&mut a, branch)?;
+                                loop_sites.push(target);
+                            } else {
+                                loop_sites.push(a.len());
+                            }
                             last = None;
                         }
                     }
                 }
                 // Materialization is shared across all iterations. The
                 // original charge and optional hint still precede the use.
+                if let Some(flag) = layout.overflow[id.index() as usize] {
+                    // The recovery map, budget and PC still refer to the
+                    // original arithmetic. Preserve a forwarded RAX.
+                    a.movq_mr(flag, Rsi, Rcx);
+                    a.testl_rr(Rcx, Rcx);
+                    exits.push((a.jne_rel32(), id));
+                }
                 let word = layout.slots[id.index() as usize];
-                if word < layout.constants.len() || word >= layout.values {
+                if layout.motion.moved[id.index() as usize]
+                    || word < layout.constants.len()
+                    || word >= layout.values
+                {
                     continue;
                 }
                 if p.value(id).opcode() == O::FMin {
@@ -324,6 +397,9 @@ impl Image {
                 }
             }
         }
+        if redirects.iter().any(Option::is_some) {
+            return Err(ErrKind::InvalidPlan);
+        }
         let resumes = edges.resolve(&mut a)?;
         osr.link(&mut a, &loop_sites)?;
         for (site, pc) in budget_exits {
@@ -331,10 +407,16 @@ impl Image {
             a.movl_i32r(0, R9);
             finish(&mut a, EXIT_KIND_BUDGET_EXCEEDED, pc as i32);
         }
-        if exits.len() != code.exits().len() {
+        // Keep original site numbers for every remaining exit.
+        if exits.len() + layout.proofs.count != code.exits().len() {
             return Err(ErrKind::InvalidPlan);
         }
-        for (i, ((branch, id), site)) in exits.into_iter().zip(code.exits()).enumerate() {
+        let mut emitted = exits.into_iter();
+        for (i, site) in code.exits().iter().enumerate() {
+            if layout.proofs.updates[site.value.index() as usize].is_some() {
+                continue;
+            }
+            let (branch, id) = emitted.next().ok_or(ErrKind::InvalidPlan)?;
             if id != site.value {
                 return Err(ErrKind::InvalidPlan);
             }

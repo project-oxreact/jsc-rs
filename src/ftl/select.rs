@@ -44,7 +44,7 @@ impl Versions {
         &mut self,
         args: &[RuntimeValue],
         stats: &mut Stats,
-        compile: impl FnOnce(&[Rep], Option<usize>) -> Result<NativeFunction, NativeError>,
+        compile: impl FnOnce(&[Rep], native::Specialization<'_>) -> Result<NativeFunction, NativeError>,
         execute: impl FnOnce(&NativeFunction) -> Run,
     ) -> Option<Run> {
         if self.blocked {
@@ -62,7 +62,10 @@ impl Versions {
                 _ => return self.compiled().map(execute),
             };
         }
-        let mut widen = None;
+        let mut spec = native::Specialization {
+            widen: None,
+            observed: args,
+        };
         if let Some(pos) = self
             .cases
             .iter()
@@ -71,13 +74,20 @@ impl Versions {
             stats.cache_hits += 1;
             let v = &self.cases[pos];
             let f = v.result.as_ref().ok()?;
-            if let Some((node, n)) = v.streak
+            if !f.accepts_range(args) {
+                // The old image has not run. Retry once with ordinary
+                // checked arithmetic for all subsequent ranges.
+                stats.range_retries += 1;
+                spec.observed = &[];
+                self.retire(pos, stats);
+            } else if let Some((node, n)) = v.streak
                 && n >= EXIT_LIMIT
             {
                 if v.widened || !f.widening_site(node) {
                     return None;
                 }
-                widen = Some(node);
+                spec.widen = Some(node);
+                spec.observed = &[];
                 self.retire(pos, stats);
             } else {
                 let variant = self.cases.remove(pos);
@@ -93,7 +103,7 @@ impl Versions {
             return None;
         }
         self.attempts += 1;
-        let result = compile(signature, widen).and_then(|f| {
+        let result = compile(signature, spec).and_then(|f| {
             if f.code_size() > MAX_BYTES - stats.code_bytes {
                 Err(NativeError::CodeSize)
             } else {
@@ -107,7 +117,8 @@ impl Versions {
                     self.retire(oldest, stats);
                 }
                 stats.compiled += 1;
-                stats.widened += usize::from(widen.is_some());
+                stats.range_versions += usize::from(f.has_range_guard());
+                stats.widened += usize::from(spec.widen.is_some());
                 stats.code_bytes += f.code_size();
                 stats.resident_bytes += f.code_size();
             }
@@ -127,7 +138,7 @@ impl Versions {
             signature: signature.into(),
             result,
             streak: None,
-            widened: widen.is_some(),
+            widened: spec.widen.is_some(),
         });
         self.execute(execute)
     }
@@ -175,7 +186,7 @@ impl Cache {
         self.entries.entry(index).or_default().run(
             args,
             stats,
-            |sig, node| native::compile_version(script, index, sig, &ACTIVE, node),
+            |sig, spec| native::compile_version(script, index, sig, &ACTIVE, spec),
             execute,
         )
     }

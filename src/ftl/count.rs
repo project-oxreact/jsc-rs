@@ -38,6 +38,7 @@ impl Asm {
         self.encoder.box_int32(src, dst, tag);
     }
     one!(() -> (); cdq,ret);
+    one!((c:Condition) -> BranchSite; jcc_rel32_cond);
     one!(() -> BranchSite; ja_rel32,jae_rel32,jb_rel32,je_rel32,jmp_rel32,jne_rel32,jnp_rel32,jns_rel32,jo_rel32);
     one!((r:Gpr) -> (); decq_r,idivl_r,negl_r,sarl_cl_r,shll_cl_r,shrl_cl_r);
     one!((imm:i32,r:Gpr) -> (); addl_ir,addq_ir,andl_ir,cmpl_ir,movl_i32r,subq_ir);

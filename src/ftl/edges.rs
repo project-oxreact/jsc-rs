@@ -8,15 +8,17 @@ use b3::BlockId;
 #[derive(Default)]
 pub(super) struct Edges {
     labels: Vec<usize>,
+    forward: Vec<usize>,
     jumps: Vec<(BranchSite, BlockId)>,
     resume: std::collections::BTreeSet<BlockId>,
 }
 impl Edges {
-    pub(super) fn label(&mut self, a: &Asm, block: BlockId) -> Result<()> {
+    pub(super) fn label(&mut self, a: &Asm, block: BlockId, start: usize) -> Result<()> {
         if block.index() as usize != self.labels.len() {
             return Err(ErrKind::InvalidPlan);
         }
         self.labels.push(a.len());
+        self.forward.push(start);
         Ok(())
     }
     fn transfer(
@@ -76,7 +78,7 @@ impl Edges {
     pub(super) fn resolve(self, a: &mut Asm) -> Result<Vec<Option<usize>>> {
         let mut resumes = vec![None; self.labels.len()];
         for (site, to) in self.jumps {
-            link(a, site, self.labels[to.index() as usize])?;
+            link(a, site, self.forward[to.index() as usize])?;
         }
         for to in self.resume {
             let index = to.index() as usize;

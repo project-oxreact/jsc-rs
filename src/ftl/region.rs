@@ -67,7 +67,7 @@ impl Loops {
         let result = region.versions.run(
             &inputs,
             stats,
-            |sig, widen| {
+            |sig, spec| {
                 let mut plan = prepare_typed_block(block, sig, &ACTIVE)?;
                 // The root imports and its jump have no JS effect. Every other
                 // origin, including a deopt target, names the original stream.
@@ -89,7 +89,7 @@ impl Loops {
                         n.origin = restore(n.origin)?;
                     }
                 }
-                native::seal(view, index, plan, &ACTIVE, widen, true)
+                native::seal(view, index, plan, &ACTIVE, spec, true)
             },
             |f| f.run(&inputs, budget, &ACTIVE),
         );

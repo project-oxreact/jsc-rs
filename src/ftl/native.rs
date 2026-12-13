@@ -66,6 +66,7 @@ pub(crate) struct Step {
 /// Private proof of provenance. An arbitrary Procedure or BlockView
 /// cannot be used to construct a native entry point.
 pub(crate) struct Checked {
+    pub(crate) observed: Vec<Option<i32>>,
     code: Lowered,
     charges: Vec<Vec<Step>>,
 }
@@ -79,7 +80,12 @@ impl Checked {
     pub(crate) fn charges(&self, id: ValueId) -> &[Step] {
         &self.charges[id.index() as usize]
     }
-    fn new(view: BlockView<'_>, code: Lowered, imports: bool) -> Result<Self, NativeError> {
+    fn new(
+        view: BlockView<'_>,
+        code: Lowered,
+        imports: bool,
+        args: &[RuntimeValue],
+    ) -> Result<Self, NativeError> {
         let p = code.procedure();
         let mut charges = vec![Vec::new(); p.len()];
         for (body, block) in code.source.blocks.iter().zip(p.blocks()) {
@@ -110,7 +116,15 @@ impl Checked {
                 return Err(NativeError::InvalidPlan);
             }
         }
-        Ok(Self { code, charges })
+        let observed = args
+            .iter()
+            .map(|v| v.as_scalar().and_then(|x| x.as_i32()))
+            .collect();
+        Ok(Self {
+            code,
+            charges,
+            observed,
+        })
     }
 }
 
@@ -129,20 +143,25 @@ pub fn compile_function(
     signature: &[Rep],
     stop: &AtomicBool,
 ) -> Result<NativeFunction, NativeError> {
-    compile_version(script, index, signature, stop, None)
+    compile_version(script, index, signature, stop, Specialization::default())
 }
 
+#[derive(Default, Clone, Copy)]
+pub(super) struct Specialization<'a> {
+    pub(super) widen: Option<usize>,
+    pub(super) observed: &'a [RuntimeValue],
+}
 pub(super) fn compile_version(
     script: &Script,
     index: usize,
     signature: &[Rep],
     stop: &AtomicBool,
-    widen: Option<usize>,
+    spec: Specialization<'_>,
 ) -> Result<NativeFunction, NativeError> {
     poll(stop)?;
     let view = eligible_view(script, index)?;
     let plan = prepare_typed_block(view, signature, stop)?;
-    seal(view, index, plan, stop, widen, false)
+    seal(view, index, plan, stop, spec, false)
 }
 pub(super) fn eligible_view(script: &Script, index: usize) -> Result<BlockView<'_>, NativeError> {
     let view = script
@@ -164,10 +183,10 @@ pub(super) fn seal(
     index: usize,
     mut plan: Eligible,
     stop: &AtomicBool,
-    widen: Option<usize>,
+    spec: Specialization<'_>,
     imports: bool,
 ) -> Result<NativeFunction, NativeError> {
-    if let Some(id) = widen {
+    if let Some(id) = spec.widen {
         let source = &mut plan.0;
         if source.reps.get(id) != Some(&Rep::Int32) || !widenable(source.nodes[id].kind) {
             return Err(NativeError::InvalidPlan);
@@ -176,7 +195,7 @@ pub(super) fn seal(
         source.resolve_joins(stop, true)?;
     }
     let code = plan.emit(stop)?;
-    let plan = Checked::new(view, code, imports)?;
+    let plan = Checked::new(view, code, imports, spec.observed)?;
     let image = Image::compile(plan, stop)?;
     poll(stop)?;
     Ok(NativeFunction { index, image })
@@ -189,6 +208,12 @@ fn widenable(kind: K) -> bool {
 }
 
 impl NativeFunction {
+    pub(super) fn accepts_range(&self, args: &[RuntimeValue]) -> bool {
+        self.image.accepts_range(args)
+    }
+    pub fn has_range_guard(&self) -> bool {
+        self.image.has_range_guard()
+    }
     pub(super) fn widening_site(&self, id: usize) -> bool {
         let source = &self.lowered().source;
         source.reps.get(id) == Some(&Rep::Int32) && widenable(source.nodes[id].kind)
@@ -207,6 +232,14 @@ impl NativeFunction {
     /// Eight-byte scratch words per activation.
     pub fn scratch_slots(&self) -> usize {
         self.image.scratch_slots()
+    }
+    /// Arithmetic instructions moved out of loop bodies in this image.
+    pub fn hoisted_arithmetic(&self) -> usize {
+        self.image.hoisted()
+    }
+    /// Checked induction operations replaced by proven updates.
+    pub fn proved_updates(&self) -> usize {
+        self.image.proved()
     }
     pub fn code_size(&self) -> usize {
         self.image.size()
