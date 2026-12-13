@@ -91,7 +91,14 @@ mod weak;
 use crate::array::{ElementAttributes, Error as ArrayError};
 use crate::handles::{Thrown, Vm, VmError};
 use crate::heap::{Handle, Trace, Tracer};
+#[cfg(feature = "baseline-jit")]
+use crate::inline_cache::{
+    ChainSnapshot, Decision, Holder, PropertyInlineCache, PrototypeGuard, ShapeGuard, SlowReason,
+};
 use crate::property::{DefineError, Descriptor, DescriptorError, Property, PropertyKey, SymbolId};
+#[cfg(feature = "baseline-jit")]
+use crate::shapes::PropertyOffset;
+use crate::shapes::{PrototypeId, ShapeGraph, ShapeId};
 pub(crate) use array_exotic::{Elements, Slot};
 use collection::Collection;
 pub use collection::{
@@ -100,7 +107,7 @@ pub use collection::{
 use core::fmt;
 pub use integrity::IntegrityLevel;
 use private_fields::PrivateFields;
-use std::cell::Cell as StdCell;
+use std::cell::{Cell as StdCell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 use storage::PropertyMap;
@@ -262,6 +269,7 @@ pub type EdgeSource = Rc<dyn Fn(&mut dyn FnMut(Value))>;
 /// also be callable. Obtain and inspect objects through [`ObjectSpace`].
 pub struct Object {
     proto: Option<Handle>,
+    shape: ShapeId,
     extensible: bool,
     // The VM installs a placeholder for an anonymous class's name. A
     // computed key can replace it only until script observes that slot.
@@ -412,10 +420,15 @@ pub fn same_value(a: &Value, b: &Value) -> bool {
 /// A VM of ordinary objects.
 pub struct ObjectSpace {
     vm: Vm<Object>,
+    shapes: RefCell<ShapeGraph>,
     next_symbol: StdCell<u64>,
     has_proxies: StdCell<bool>,
     has_namespaces: StdCell<bool>,
     max_call_depth: usize,
+}
+
+const fn prototype_id(handle: Handle) -> PrototypeId {
+    PrototypeId::new(((handle.generation() as u64) << 32) | (handle.index() as u64))
 }
 
 impl Default for ObjectSpace {
@@ -436,6 +449,7 @@ impl ObjectSpace {
     pub fn with_max_call_depth(depth: usize) -> Self {
         Self {
             vm: Vm::new(),
+            shapes: RefCell::new(ShapeGraph::new()),
             next_symbol: StdCell::new(0),
             has_proxies: StdCell::new(false),
             has_namespaces: StdCell::new(false),
@@ -598,8 +612,10 @@ impl ObjectSpace {
                 self.require_live(*capture)?;
             }
         }
+        let shape = self.shapes.borrow_mut().root(proto.map(prototype_id));
         Ok(self.vm.alloc(Object {
             proto,
+            shape,
             extensible: true,
             function_name: StdCell::new(FunctionName::Unset),
             module_namespace: false,
@@ -764,7 +780,13 @@ impl ObjectSpace {
             }
             cursor = self.proto_of(step)?;
         }
-        self.vm.write(object, |o| o.proto = proto)?;
+        self.vm.write(object, |o| {
+            let mut shapes = self.shapes.borrow_mut();
+            if let Ok(transition) = shapes.change_prototype(o.shape, proto.map(prototype_id)) {
+                o.shape = transition.shape;
+            }
+            o.proto = proto;
+        })?;
         Ok(true)
     }
 
@@ -811,7 +833,8 @@ impl ObjectSpace {
                 FunctionName::Reified => return Ok(()),
             };
             let descriptor = Descriptor::data(Some(value), Some(false), Some(false), Some(true));
-            o.define_own(&"name".into(), &descriptor)?;
+            let mut shapes = self.shapes.borrow_mut();
+            o.define_own(&"name".into(), &descriptor, &mut shapes)?;
             o.function_name.set(state);
             Ok(())
         })?
@@ -886,7 +909,8 @@ impl ObjectSpace {
         }
         self.vm.write(object, |o| {
             o.observe_key(key);
-            o.define_own(key, descriptor)
+            let mut shapes = self.shapes.borrow_mut();
+            o.define_own(key, descriptor, &mut shapes)
         })?
     }
 
@@ -1080,7 +1104,119 @@ impl ObjectSpace {
         self.object(object)?;
         Ok(self.vm.write(object, |o| {
             o.observe_key(key);
-            o.delete_own(key)
+            let mut shapes = self.shapes.borrow_mut();
+            o.delete_own(key, &mut shapes)
+        })?)
+    }
+
+    /// Consult `cache` using the live [`ShapeGraph`] and full ordinary prototype chain
+    /// of `receiver`. Never mutates properties or invokes JS callbacks.
+    /// Returns `(decision, holder_handle, invalidated)`.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn property_cache_decide(
+        &self,
+        receiver: Value,
+        key: &PropertyKey,
+        cache: &mut PropertyInlineCache,
+    ) -> Result<(Decision, Option<Handle>, bool), ObjError> {
+        let Some(receiver_handle) = receiver.handle() else {
+            return Ok((Decision::Slow(SlowReason::StaleSnapshot), None, false));
+        };
+        let is_array_exotic_key = key.array_index().is_some() || array_exotic::is_length(key);
+        let (receiver_shape, mut cursor, ordinary) = self.vm.read(receiver, |o| {
+            let ordinary = o.proxy.is_none()
+                && !o.module_namespace
+                && o.function_name.get() != FunctionName::Pending
+                && !(o.array.is_some() && is_array_exotic_key);
+            (o.shape, o.proto, ordinary)
+        })?;
+        if !ordinary {
+            return Ok((Decision::Slow(SlowReason::StaleSnapshot), None, false));
+        }
+
+        let mut proto_handles = Vec::new();
+        let mut proto_shapes = Vec::new();
+        while let Some(step) = cursor {
+            let (shape, next_proto, step_ordinary) = self.vm.read(Value::Cell(step), |o| {
+                let ok = o.proxy.is_none()
+                    && !o.module_namespace
+                    && o.function_name.get() != FunctionName::Pending
+                    && !(o.array.is_some() && is_array_exotic_key);
+                (o.shape, o.proto, ok)
+            })?;
+            if !step_ordinary {
+                return Ok((Decision::Slow(SlowReason::StaleSnapshot), None, false));
+            }
+            proto_handles.push(step);
+            proto_shapes.push(shape);
+            cursor = next_proto;
+        }
+
+        let shapes = self.shapes.borrow();
+        let Some(receiver_guard) = ShapeGuard::snapshot(&shapes, receiver_shape) else {
+            return Ok((Decision::Slow(SlowReason::StaleSnapshot), None, false));
+        };
+        let mut proto_guards = Vec::with_capacity(proto_handles.len());
+        for (&handle, &shape) in proto_handles.iter().zip(&proto_shapes) {
+            let Some(guard) = PrototypeGuard::snapshot(&shapes, prototype_id(handle), shape) else {
+                return Ok((Decision::Slow(SlowReason::StaleSnapshot), None, false));
+            };
+            proto_guards.push(guard);
+        }
+
+        let chain = ChainSnapshot::new(receiver_guard, &proto_guards);
+        let prev_cases = cache.case_count();
+        let prev_mega = cache.is_megamorphic();
+        let decision = cache.decide(&shapes, &chain);
+        let invalidated = matches!(decision, Decision::Slow(SlowReason::StaleSnapshot))
+            || (!prev_mega && cache.is_megamorphic())
+            || cache.case_count() < prev_cases;
+        let holder = match decision {
+            Decision::Hit {
+                holder: Holder::Receiver,
+                ..
+            } => Some(receiver_handle),
+            Decision::Hit {
+                holder: Holder::Prototype { index },
+                ..
+            } => proto_handles.get(index).copied(),
+            Decision::Absent | Decision::Slow(_) => None,
+        };
+        Ok((decision, holder, invalidated))
+    }
+
+    /// Safe cached read of an ordinary data property slot at `offset` via `Vm::read`.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn read_cached_data_property(
+        &self,
+        holder: Handle,
+        offset: PropertyOffset,
+    ) -> Result<Option<Value>, ObjError> {
+        let Ok(index) = usize::try_from(offset) else {
+            return Ok(None);
+        };
+        Ok(self.vm.read(Value::Cell(holder), |o| {
+            match o.props.get_by_offset(index) {
+                Some(Property::Data { value, .. }) => Some(*value),
+                _ => None,
+            }
+        })?)
+    }
+
+    /// Safe cached write of an existing own writable data property at `offset` via `Vm::write`.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn write_cached_data_property(
+        &self,
+        receiver: Handle,
+        offset: PropertyOffset,
+        value: Value,
+    ) -> Result<bool, ObjError> {
+        let Ok(index) = usize::try_from(offset) else {
+            return Ok(false);
+        };
+        self.require_live(value)?;
+        Ok(self.vm.write(Value::Cell(receiver), |o| {
+            o.props.write_data_by_offset(index, value)
         })?)
     }
 

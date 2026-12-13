@@ -925,4 +925,205 @@ fn mixed_mode_property_reads_writes_getters_setters_proxies_and_osr_loops() {
         3,
         "throwing property accesses must unwind without resuming: {stats:?}"
     );
+    assert!(
+        stats.property_cache_hits >= 200,
+        "monomorphic own/proto data accesses must hit the guarded IC: {stats:?}"
+    );
+    assert!(
+        stats.property_cache_misses >= 5,
+        "getters, setters, proxies, read-only and null must miss to VM: {stats:?}"
+    );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn property_inline_cache_hits_transitions_invalidations_and_exact_budgets() {
+    let source = "
+        function getX(o) { return o.x; }
+        function setX(o, v) { 'use strict'; o.x = v; return o.x; }
+        function setXSloppy(o, v) { o.x = v; return o.x; }
+        function getMissing(o) { return o.missing; }
+        function getPoly(o) { return o.k; }
+        function getComputed(o, k) { return o[k]; }
+        function makeObj(a, b) { return { x: a, y: b }; }
+
+        // Warm all functions into Baseline.
+        let p0 = { x: 1, k: 1 };
+        for (var i = 0; i < 60; i++) {
+            getX(p0);
+            setX(p0, i);
+            setXSloppy(p0, i);
+            getMissing(p0);
+            getPoly(p0);
+            getComputed(p0, 'x');
+            makeObj(i, i + 1);
+        }
+
+        // 1. Prototype-chain reads, guarded absences, prototype mutation, and setPrototypeOf.
+        let protoA = { x: 100 };
+        let protoB = { x: 200, missing: 77 };
+        let child = Object.create(protoA);
+        let r1 = getX(child);
+        let m1 = getMissing(child);
+        protoA.missing = 42;
+        let m2 = getMissing(child);
+        Object.setPrototypeOf(child, protoB);
+        let r2 = getX(child);
+        let m3 = getMissing(child);
+        print('proto', r1, m1, m2, r2, m3);
+
+        // 2. StoreNewProperty shape transition then cached own write hits.
+        let fresh = {};
+        let t1 = setX(fresh, 11);
+        let t2 = setX(fresh, 22);
+        let t3 = getX(fresh);
+        print('transition', t1, t2, t3);
+
+        // 3. Attribute transition (writable: false), freeze, data->accessor, delete.
+        let mut = { x: 5 };
+        setX(mut, 6);
+        Object.defineProperty(mut, 'x', { writable: false });
+        let roSloppy = setXSloppy(mut, 99);
+        let roErr = '';
+        try { setX(mut, 99); } catch (e) { roErr = e.name; }
+
+        let accTarget = { x: 10 };
+        getX(accTarget);
+        let accCount = 0;
+        let accStore = 30;
+        Object.defineProperty(accTarget, 'x', {
+            get() { accCount = accCount + 1; return accStore; },
+            set(v) { accCount = accCount + 10; accStore = v + 1; },
+            configurable: true
+        });
+        let a1 = getX(accTarget);
+        let a2 = setX(accTarget, 50);
+        print('attrs', roSloppy, roErr, a1, a2, accCount);
+
+        let delProto = { x: 88 };
+        let delObj = Object.create(delProto);
+        delObj.x = 3;
+        let d1 = getX(delObj);
+        delete delObj.x;
+        let d2 = getX(delObj);
+        let frozen = { x: 17 };
+        setX(frozen, 18);
+        Object.freeze(frozen);
+        let fSloppy = setXSloppy(frozen, 99);
+        let fErr = '';
+        try { setX(frozen, 99); } catch (e) { fErr = e.name; }
+        print('del_freeze', d1, d2, fSloppy, fErr);
+
+        // 4. Polymorphic (4 shapes) -> megamorphic (5+ shapes).
+        let shapes = [
+            { k: 1 },
+            { a: 0, k: 2 },
+            { b: 0, k: 3 },
+            { c: 0, k: 4 },
+            { d: 0, k: 5 },
+            { e: 0, k: 6 }
+        ];
+        let polySum = 0;
+        for (var j = 0; j < shapes.length; j++) {
+            polySum = polySum + getPoly(shapes[j]);
+        }
+        print('poly', polySum);
+
+        // 5. Direct Proxy traps, string wrapper, primitive, array, computed key.
+        let pTraps = 0;
+        let proxyObj = new Proxy({ x: 333 }, {
+            get(t, k) { pTraps = pTraps + 1; return t[k] + 7; },
+            set(t, k, v) { pTraps = pTraps + 10; t[k] = v + 3; return true; }
+        });
+        let px1 = getX(proxyObj);
+        let px2 = setX(proxyObj, 40);
+        let sw = new String('abc');
+        let s0 = getComputed(sw, 0);
+        let sl = getComputed(sw, 'length');
+        let pl = getComputed('hello', 'length');
+        let arr = [10, 20, 30];
+        let al = getComputed(arr, 'length');
+        let a0 = getComputed(arr, 1);
+        let lit = makeObj(7, 8);
+        print('exotic', px1, px2, pTraps, s0, sl, pl, al, a0, lit.x + lit.y);
+
+        polySum + px1 + px2 + pTraps + t2 + d2 + a2;
+    ";
+    let interp_script = compile_js(source);
+    let mut interp_out = Vec::new();
+    let expected = interp_script
+        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier
+        .execute_value_with_output(2_500_000, |args| jit_out.push(args.to_vec()))
+        .unwrap();
+
+    assert_eq!(actual, expected);
+    assert_eq!(jit_out, interp_out);
+
+    let stats = tier.stats();
+    assert!(
+        stats.property_cache_hits >= 100,
+        "own/proto/absent/polymorphic reads and writes must hit IC: {stats:?}"
+    );
+    assert!(
+        stats.property_cache_misses >= 10,
+        "megamorphic, transitions, accessors, proxies, computed/direct must miss: {stats:?}"
+    );
+    assert!(
+        stats.property_cache_invalidations >= 1,
+        "megamorphic overflow must record at least one IC invalidation: {stats:?}"
+    );
+
+    // Exact budget sweep parity across cached IC hits and slow-path getter/setter misses.
+    let budget_source = "
+        function step(o, delta) {
+            o.n = o.n + delta;
+            return o.n;
+        }
+        let plain = { n: 0 };
+        let backing = 10;
+        let acc = {
+            get n() { return backing; },
+            set n(v) { backing = v; }
+        };
+        let total = 0;
+        for (var i = 0; i < 65; i++) {
+            total = total + step(i % 15 === 0 ? acc : plain, 2);
+        }
+        total;
+    ";
+    let budget_script = compile_js(budget_source);
+    let mut low = 0usize;
+    let mut high = 100_000usize;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if budget_script.execute_value(mid).is_ok() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 200 && min_budget < 100_000);
+
+    // Sweep dense windows at start, around promotion threshold, and around completion.
+    let mut budgets: Vec<usize> = (0..=80).collect();
+    let mid_start = min_budget.saturating_sub(250);
+    budgets.extend(mid_start..=min_budget + 5);
+    for step_b in (80..mid_start).step_by(37) {
+        budgets.push(step_b);
+    }
+    for budget in budgets {
+        let interp = budget_script.execute_value(budget);
+        let jit = execute_script_with_baseline(&budget_script, budget).map(|r| r.value);
+        assert_eq!(
+            jit, interp,
+            "exact budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
 }

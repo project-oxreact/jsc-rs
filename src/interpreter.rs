@@ -34,6 +34,8 @@ pub(crate) mod bigint;
 mod date;
 mod object;
 pub use object::ObjectRef;
+#[cfg(feature = "baseline-jit")]
+pub(crate) use object::Realm;
 pub(crate) use object::templates::TemplateSite;
 pub(crate) use object::{
     AGGREGATE_ERROR, ArrayBuiltin, AtomicMethod, AtomicOp, BufferMethod, BufferOp, BuiltinFrame,

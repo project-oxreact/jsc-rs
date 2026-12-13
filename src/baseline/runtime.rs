@@ -10,13 +10,17 @@
 //! function entry (`pc == 0`) or hot-loop OSR (`op_loop_hint`), and fall back
 //! to the interpreter when compilation is refused or a guard fails.
 
+use super::VirtualRegister;
 use super::function::{
-    CompileError, CompiledBaselineBlock, EntryKind, ExecError, NativeExecution, SlowExitReason,
-    compile_baseline_candidate,
+    CompileError, CompiledBaselineBlock, EntryKind, ExecError, NativeExecution, PropertyAccessKind,
+    SlowExitReason, compile_baseline_candidate,
 };
 use crate::compiler::Script;
-use crate::interpreter::{self, BaselineHook, RuntimeValue};
+use crate::inline_cache::{AccessKind, PropertyInlineCache};
+use crate::interpreter::{self, BaselineHook, Realm, RuntimeValue};
+use crate::property::PropertyKey;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Execution and compilation counters recorded by an opt-in [`BaselineTier`] run.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -29,6 +33,9 @@ pub struct BaselineStats {
     pub native_call_resumes: usize,
     pub native_property_handoffs: usize,
     pub native_property_resumes: usize,
+    pub property_cache_hits: usize,
+    pub property_cache_misses: usize,
+    pub property_cache_invalidations: usize,
     pub native_returns: usize,
     pub slow_exits: usize,
     pub budget_exits: usize,
@@ -46,6 +53,7 @@ pub struct BaselineRunResult {
 pub struct BaselineTier<'a> {
     script: &'a Script,
     cache: HashMap<Option<usize>, Result<CompiledBaselineBlock, CompileError>>,
+    property_caches: HashMap<(Option<usize>, usize), PropertyInlineCache>,
     stats: BaselineStats,
 }
 
@@ -56,6 +64,7 @@ impl<'a> BaselineTier<'a> {
         Self {
             script,
             cache: HashMap::new(),
+            property_caches: HashMap::new(),
             stats: BaselineStats::default(),
         }
     }
@@ -182,6 +191,112 @@ impl BaselineHook for BaselineTier<'_> {
             Err(_) => {}
         }
         Some(result)
+    }
+
+    fn try_property_fast_path(
+        &mut self,
+        block_id: Option<usize>,
+        pc: usize,
+        locals: &mut [RuntimeValue],
+        arguments: &[RuntimeValue],
+        constants: &[RuntimeValue],
+        realm: &Rc<Realm>,
+    ) -> Result<bool, interpreter::Error> {
+        let Some(compiled) = self.cache.get(&block_id).and_then(|r| r.as_ref().ok()) else {
+            return Ok(false);
+        };
+        let Some(&site) = compiled.property_site(pc) else {
+            return Ok(false);
+        };
+        if site.direct {
+            self.stats.property_cache_misses += 1;
+            return Ok(false);
+        }
+        let Some(key_const_idx) = site.key_const_index else {
+            self.stats.property_cache_misses += 1;
+            return Ok(false);
+        };
+        let Some(key_units) = constants
+            .get(key_const_idx as usize)
+            .and_then(RuntimeValue::as_utf16)
+        else {
+            self.stats.property_cache_misses += 1;
+            return Ok(false);
+        };
+
+        let access_kind = match site.kind {
+            PropertyAccessKind::GetById | PropertyAccessKind::GetByVal => AccessKind::Get,
+            PropertyAccessKind::PutById | PropertyAccessKind::PutByVal => AccessKind::Put,
+            PropertyAccessKind::PutByValDirect => {
+                self.stats.property_cache_misses += 1;
+                return Ok(false);
+            }
+        };
+        let Some(base) = read_vreg(site.base, locals, arguments, constants) else {
+            return Ok(false);
+        };
+
+        let cache = self
+            .property_caches
+            .entry((block_id, pc))
+            .or_insert_with(|| {
+                PropertyInlineCache::new(access_kind, PropertyKey::string(key_units))
+            });
+
+        match access_kind {
+            AccessKind::Get => {
+                let (hit, invalidated) = realm.try_cached_get(base, cache)?;
+                if invalidated {
+                    self.stats.property_cache_invalidations += 1;
+                }
+                if let Some(value) = hit {
+                    let Some(dst) = site.dst_local else {
+                        return Ok(false);
+                    };
+                    if let Some(slot) = locals.get_mut(dst as usize) {
+                        *slot = value;
+                        self.stats.property_cache_hits += 1;
+                        return Ok(true);
+                    }
+                }
+                self.stats.property_cache_misses += 1;
+                Ok(false)
+            }
+            AccessKind::Put => {
+                let Some(value_vreg) = site.value_vreg else {
+                    return Ok(false);
+                };
+                let Some(value) = read_vreg(value_vreg, locals, arguments, constants).cloned()
+                else {
+                    return Ok(false);
+                };
+                let (wrote, invalidated) = realm.try_cached_put(base, value, cache)?;
+                if invalidated {
+                    self.stats.property_cache_invalidations += 1;
+                }
+                if wrote {
+                    self.stats.property_cache_hits += 1;
+                    Ok(true)
+                } else {
+                    self.stats.property_cache_misses += 1;
+                    Ok(false)
+                }
+            }
+            AccessKind::In => unreachable!(),
+        }
+    }
+}
+
+fn read_vreg<'a>(
+    vreg: VirtualRegister,
+    locals: &'a [RuntimeValue],
+    arguments: &'a [RuntimeValue],
+    constants: &'a [RuntimeValue],
+) -> Option<&'a RuntimeValue> {
+    match vreg {
+        VirtualRegister::Local(index) => locals.get(index as usize),
+        VirtualRegister::Argument(offset) => arguments.get(offset as usize),
+        VirtualRegister::Constant(index) => constants.get(index as usize),
     }
 }
 

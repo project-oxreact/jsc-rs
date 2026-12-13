@@ -1288,6 +1288,16 @@ pub(crate) trait BaselineHook {
         arguments: &[RuntimeValue],
         budget: usize,
     ) -> Option<Result<crate::baseline::NativeExecution, crate::baseline::ExecError>>;
+
+    fn try_property_fast_path(
+        &mut self,
+        block_id: Option<usize>,
+        pc: usize,
+        locals: &mut [RuntimeValue],
+        arguments: &[RuntimeValue],
+        constants: &[RuntimeValue],
+        realm: &std::rc::Rc<Realm>,
+    ) -> Result<bool, Error>;
 }
 
 /// Generate the immutable implementation on first use in a script. This
@@ -1514,14 +1524,33 @@ fn execute_script_inner<B: ScriptHost>(
                         remaining_budget,
                         ..
                     })) => {
-                        stack.budget = remaining_budget;
-                        active.pc = pc;
-                        active.baseline_resume = Some(BaselinePendingResume {
-                            handoff_pc: pc,
-                            resume_pc,
-                            is_property: true,
-                        });
-                        None
+                        if remaining_budget > 0
+                            && hook.try_property_fast_path(
+                                block_id,
+                                pc,
+                                locals,
+                                arguments,
+                                &block.constants,
+                                &realm,
+                            )?
+                        {
+                            stack.budget = remaining_budget - 1;
+                            active.baseline_resume = Some(BaselinePendingResume {
+                                handoff_pc: pc,
+                                resume_pc,
+                                is_property: true,
+                            });
+                            Some(Ok(Exit::BaselineResume { resume: resume_pc }))
+                        } else {
+                            stack.budget = remaining_budget;
+                            active.pc = pc;
+                            active.baseline_resume = Some(BaselinePendingResume {
+                                handoff_pc: pc,
+                                resume_pc,
+                                is_property: true,
+                            });
+                            None
+                        }
                     }
                     Some(Ok(crate::baseline::NativeExecution::SlowExit {
                         pc,
@@ -1641,13 +1670,32 @@ fn execute_script_inner<B: ScriptHost>(
                             remaining_budget,
                             ..
                         })) => {
-                            stack.budget = remaining_budget;
-                            active.pc = pc;
-                            active.baseline_resume = Some(BaselinePendingResume {
-                                handoff_pc: pc,
-                                resume_pc,
-                                is_property: true,
-                            });
+                            if remaining_budget > 0
+                                && hook.try_property_fast_path(
+                                    block_id,
+                                    pc,
+                                    locals,
+                                    arguments,
+                                    &block.constants,
+                                    &realm,
+                                )?
+                            {
+                                stack.budget = remaining_budget - 1;
+                                active.pc = resume_pc;
+                                active.baseline_resume = Some(BaselinePendingResume {
+                                    handoff_pc: pc,
+                                    resume_pc,
+                                    is_property: true,
+                                });
+                            } else {
+                                stack.budget = remaining_budget;
+                                active.pc = pc;
+                                active.baseline_resume = Some(BaselinePendingResume {
+                                    handoff_pc: pc,
+                                    resume_pc,
+                                    is_property: true,
+                                });
+                            }
                             continue;
                         }
                         Some(Ok(crate::baseline::NativeExecution::SlowExit {

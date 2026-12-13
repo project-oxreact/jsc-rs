@@ -16,6 +16,7 @@ use crate::array::{Array, ElementAttributes, Error as ArrayError};
 use crate::property::{
     DefineError, Descriptor, Property, PropertyKey, order_own_keys, validate_and_apply,
 };
+use crate::shapes::{Attributes, ShapeGraph};
 
 /// An array element: a data value or an accessor pair. The writable attribute
 /// is kept in [`ElementAttributes`] and is false for accessors.
@@ -31,9 +32,31 @@ fn length_key() -> PropertyKey {
     PropertyKey::from("length")
 }
 
-fn is_length(key: &PropertyKey) -> bool {
+pub(super) fn is_length(key: &PropertyKey) -> bool {
     key.as_string()
         .is_some_and(|units| units.len() == 6 && units.iter().copied().eq("length".encode_utf16()))
+}
+
+fn property_attributes(property: &Property<Value>) -> Attributes {
+    match property {
+        Property::Data {
+            writable,
+            enumerable,
+            configurable,
+            ..
+        } => Attributes::NONE
+            .set(Attributes::READ_ONLY, !*writable)
+            .set(Attributes::DONT_ENUM, !*enumerable)
+            .set(Attributes::DONT_DELETE, !*configurable),
+        Property::Accessor {
+            enumerable,
+            configurable,
+            ..
+        } => Attributes::NONE
+            .set(Attributes::ACCESSOR, true)
+            .set(Attributes::DONT_ENUM, !*enumerable)
+            .set(Attributes::DONT_DELETE, !*configurable),
+    }
 }
 
 fn property_of(slot: Slot, attributes: ElementAttributes) -> Property<Value> {
@@ -142,6 +165,7 @@ impl Object {
         &mut self,
         key: &PropertyKey,
         descriptor: &Descriptor<Value>,
+        shapes: &mut ShapeGraph,
     ) -> Result<(), ObjError> {
         if self.array.is_some() {
             if let Some(index) = key.array_index() {
@@ -151,6 +175,7 @@ impl Object {
                 return self.define_length(descriptor);
             }
         }
+        let existing_attrs = self.props.get(key).map(property_attributes);
         let applied = validate_and_apply(
             self.props.get(key),
             self.extensible,
@@ -159,7 +184,28 @@ impl Object {
             same_value,
             |a, b| a == b,
         )?;
-        self.props.insert(key.clone(), applied);
+        let new_attrs = property_attributes(&applied);
+        match existing_attrs {
+            None => {
+                let transition = shapes
+                    .add_property(self.shape, key.clone(), new_attrs)
+                    .map_err(|_| ObjError::TypeError("shape transition failed"))?;
+                self.shape = transition.shape;
+                self.props
+                    .insert_at(key.clone(), applied, transition.offset as usize);
+            }
+            Some(old_attrs) if old_attrs == new_attrs => {
+                self.props.update_existing(key, applied);
+            }
+            Some(_) => {
+                let transition = shapes
+                    .change_attributes(self.shape, key, new_attrs)
+                    .map_err(|_| ObjError::TypeError("shape attribute transition failed"))?;
+                self.shape = transition.shape;
+                self.props
+                    .insert_at(key.clone(), applied, transition.offset as usize);
+            }
+        }
         Ok(())
     }
 
@@ -227,7 +273,7 @@ impl Object {
     }
 
     /// `[[Delete]]`: `true` if the property is gone afterwards.
-    pub(super) fn delete_own(&mut self, key: &PropertyKey) -> bool {
+    pub(super) fn delete_own(&mut self, key: &PropertyKey, shapes: &mut ShapeGraph) -> bool {
         if let Some(elements) = &mut self.array {
             if let Some(index) = key.array_index() {
                 // `Array::delete` refuses a non-configurable element.
@@ -240,6 +286,9 @@ impl Object {
         match self.props.get(key) {
             None => true,
             Some(property) if property.configurable() => {
+                if let Ok(transition) = shapes.remove_property(self.shape, key) {
+                    self.shape = transition.shape;
+                }
                 self.props.remove(key);
                 true
             }

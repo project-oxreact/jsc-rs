@@ -146,7 +146,7 @@ pub(crate) use typed::{
 };
 
 #[derive(Default)]
-pub(super) struct Realm {
+pub(crate) struct Realm {
     space: ObjectSpace,
     globals: realms::Globals,
     prototypes: Cell<Option<prototypes::Prototypes>>,
@@ -1148,6 +1148,117 @@ impl ObjectRef {
             f.write_str(&name)
         } else {
             write!(f, "{name}: {message}")
+        }
+    }
+}
+
+#[cfg(feature = "baseline-jit")]
+impl Realm {
+    /// Guarded ordinary-object property read via [`crate::inline_cache::PropertyInlineCache`]
+    /// and [`crate::objects::ObjectSpace`]'s live [`crate::shapes::ShapeGraph`].
+    ///
+    /// Returns `(Some(value), invalidated)` on a sound cache hit or guarded absence, or
+    /// `(None, invalidated)` when the site must fall back to the full VM interpreter.
+    pub(crate) fn try_cached_get(
+        self: &Rc<Self>,
+        base: &R,
+        cache: &mut crate::inline_cache::PropertyInlineCache,
+    ) -> Result<(Option<R>, bool), Error> {
+        use crate::inline_cache::Decision;
+
+        let R::Object(object) = base else {
+            return Ok((None, false));
+        };
+        if object.is_proxy()
+            || object.is_bound()
+            || object.is_callback()
+            || object.is_arguments()
+            || object.is_primitive_wrapper()
+            || object.typed_slot().is_some()
+            || object.is_wasm()
+        {
+            return Ok((None, false));
+        }
+        let key = cache.key().clone();
+        let (decision, holder, invalidated) = self
+            .space
+            .property_cache_decide(object.0.id, &key, cache)
+            .map_err(|_| Error::Heap)?;
+        match decision {
+            Decision::Hit { offset, .. } => {
+                let Some(holder) = holder else {
+                    return Ok((None, invalidated));
+                };
+                let Some(val) = self
+                    .space
+                    .read_cached_data_property(holder, offset)
+                    .map_err(|_| Error::Heap)?
+                else {
+                    return Ok((None, invalidated));
+                };
+                Ok((Some(self.load(val)?), invalidated))
+            }
+            Decision::Absent => {
+                if let Some(units) = key.as_string()
+                    && (object.check_buffer_prototype(units).is_err()
+                        || object.check_iterator_proposal(units).is_err())
+                {
+                    return Ok((None, invalidated));
+                }
+                Ok((Some(R::Scalar(Word::UNDEFINED)), invalidated))
+            }
+            Decision::Slow(_) => Ok((None, invalidated)),
+        }
+    }
+
+    /// Guarded ordinary-object own writable data property write via
+    /// [`crate::inline_cache::PropertyInlineCache`] and `Vm::write`.
+    ///
+    /// Returns `(true, invalidated)` when the write succeeded through the guarded fast path,
+    /// or `(false, invalidated)` when the site must fall back to the full VM interpreter
+    /// (setters, read-only, shape transitions, prototype stores, proxies, megamorphic, etc.).
+    pub(crate) fn try_cached_put(
+        self: &Rc<Self>,
+        base: &R,
+        value: R,
+        cache: &mut crate::inline_cache::PropertyInlineCache,
+    ) -> Result<(bool, bool), Error> {
+        use crate::inline_cache::{Decision, Holder};
+
+        let R::Object(object) = base else {
+            return Ok((false, false));
+        };
+        if object.is_proxy()
+            || object.is_bound()
+            || object.is_callback()
+            || object.is_arguments()
+            || object.is_primitive_wrapper()
+            || object.typed_slot().is_some()
+            || object.is_wasm()
+        {
+            return Ok((false, false));
+        }
+        let key = cache.key().clone();
+        let (decision, holder, invalidated) = self
+            .space
+            .property_cache_decide(object.0.id, &key, cache)
+            .map_err(|_| Error::Heap)?;
+        match decision {
+            Decision::Hit {
+                holder: Holder::Receiver,
+                offset,
+            } => {
+                let Some(holder) = holder else {
+                    return Ok((false, invalidated));
+                };
+                let cell = self.store(value)?;
+                let wrote = self
+                    .space
+                    .write_cached_data_property(holder, offset, cell)
+                    .map_err(|_| Error::Heap)?;
+                Ok((wrote, invalidated))
+            }
+            Decision::Hit { .. } | Decision::Absent | Decision::Slow(_) => Ok((false, invalidated)),
         }
     }
 }

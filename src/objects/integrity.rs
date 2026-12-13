@@ -57,7 +57,11 @@ impl Object {
     /// run user code, so the object stays consistent if a definition is
     /// refused: the keys before it keep their new attributes, as the
     /// specification's loop leaves them.
-    pub(super) fn set_integrity(&mut self, level: IntegrityLevel) -> Result<(), ObjError> {
+    pub(super) fn set_integrity(
+        &mut self,
+        level: IntegrityLevel,
+        shapes: &mut crate::shapes::ShapeGraph,
+    ) -> Result<(), ObjError> {
         self.extensible = false;
         for key in self.own_keys() {
             let Some(current) = self.get_own(&key) else {
@@ -73,7 +77,7 @@ impl Object {
                 }
                 _ => Descriptor::generic(None, Some(false)),
             };
-            self.define_own(&key, &descriptor)?;
+            self.define_own(&key, &descriptor, shapes)?;
         }
         Ok(())
     }
@@ -120,7 +124,10 @@ impl ObjectSpace {
         level: IntegrityLevel,
     ) -> Result<(), ObjError> {
         self.object(object)?;
-        self.vm.write(object, |o| o.set_integrity(level))?
+        self.vm.write(object, |o| {
+            let mut shapes = self.shapes.borrow_mut();
+            o.set_integrity(level, &mut shapes)
+        })?
     }
 
     /// `TestIntegrityLevel(object, level)`.
