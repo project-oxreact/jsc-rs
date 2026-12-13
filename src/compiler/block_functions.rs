@@ -101,6 +101,8 @@ impl Compiler<'_> {
                     | "BigInt"
                     | "Promise"
                     | "Iterator"
+                    | "DisposableStack"
+                    | "AsyncDisposableStack"
                     | "Map"
                     | "Set"
                     | "WeakMap"

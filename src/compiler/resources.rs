@@ -1,4 +1,6 @@
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust code is BSD-3-Clause. Stack method semantics and diagnostics
+// adapted from JavaScriptCore. See DISPOSABLE-LICENSES.
 //! Explicit resource management. Each completed acquisition protects the
 //! rest of its scope, including subsequent acquisitions and their cleanup.
 
@@ -47,7 +49,7 @@ impl Compiler<'_> {
         asynchronous: bool,
     ) -> Result<()> {
         let receiver = self.snapshot(value)?;
-        let method = self.disposal_method(receiver, asynchronous)?;
+        let method = self.disposal_method(receiver, asynchronous, false)?;
         // This register must precede the outermost handler's temporary
         // range so a rethrow won't erase a pending await.
         let scope = self.scopes.len();
@@ -69,7 +71,12 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn disposal_method(&mut self, receiver: i32, asynchronous: bool) -> Result<Method> {
+    fn disposal_method(
+        &mut self,
+        receiver: i32,
+        asynchronous: bool,
+        stack: bool,
+    ) -> Result<Method> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let method = self.snapshot(undefined)?;
         let fallback = if asynchronous {
@@ -87,7 +94,11 @@ impl Compiler<'_> {
             .branch(opcode("op_jtrue"), &[Register(object)], lookup)?;
         self.throw_error(
             "TypeError",
-            "Disposable value must be an object, null, or undefined",
+            if stack {
+                "Disposable value must be an object"
+            } else {
+                "Disposable value must be an object, null, or undefined"
+            },
         )?;
         self.out.bind(lookup)?;
         let missing = if let Some(flag) = fallback {
@@ -241,5 +252,143 @@ impl Compiler<'_> {
         self.emit("op_throw", &[Register(error)])?;
         self.out.bind(normal)?;
         self.await_undefined()
+    }
+}
+
+use crate::interpreter::{StackMethod, StackOp};
+
+impl Compiler<'_> {
+    fn stack_op(&mut self, op: StackOp, args: &[i32]) -> Result<i32> {
+        self.emit_call(Callee::Host(Host::StackOp(op)), args, (0, 0), false)
+    }
+
+    pub(super) fn disposable_frame(
+        &mut self,
+        asynchronous: bool,
+        method: StackMethod,
+    ) -> Result<(i32, usize)> {
+        use StackMethod::*;
+        let first = FIRST_ARGUMENT as i32;
+        let this = first - 1;
+        let access = StackOp::Access(asynchronous, method);
+        if method == Construct {
+            let prototype = self.iterator_member(this, "prototype")?;
+            return Ok((self.stack_op(access, &[this, prototype])?, 0));
+        }
+        let capability = self.stack_op(access, &[this])?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let no = self.constant(Word::FALSE)?;
+        let result = match method {
+            Construct => unreachable!(),
+            Disposed | Move => capability,
+            Dispose => {
+                self.drain_stack(capability, asynchronous)?;
+                undefined
+            }
+            Use => {
+                let record = self.disposal_method(first, asynchronous, true)?;
+                let done = self.out.new_label();
+                if !asynchronous {
+                    self.out
+                        .branch(opcode("op_jundefined_or_null"), &[Register(first)], done)?;
+                }
+                self.stack_op(
+                    StackOp::Push { adopt: false },
+                    &[
+                        capability,
+                        first,
+                        record.function,
+                        record.fallback.unwrap_or(no),
+                    ],
+                )?;
+                self.out.bind(done)?;
+                first
+            }
+            Adopt | Defer => {
+                let adopt = method == Adopt;
+                let callback = if adopt { first + 1 } else { first };
+                let value = if adopt { first } else { undefined };
+                let argument = if asynchronous {
+                    "onAsyncDispose"
+                } else {
+                    "onDispose"
+                };
+                let name = method.name(asynchronous);
+                let class = Construct.name(asynchronous);
+                self.require_iteration_method(
+                    callback,
+                    &format!(
+                        "{class}.prototype.{name} requires that {argument} argument be a callable"
+                    ),
+                )?;
+                self.stack_op(StackOp::Push { adopt }, &[capability, value, callback, no])?;
+                value
+            }
+        };
+        Ok((result, method.length() as usize))
+    }
+
+    // The stack is already marked disposed. Each iteration pops into
+    // rooted frame registers before invoking any user code. Reentry sees
+    // a disposed owner even while an async call is suspended.
+    fn drain_stack(&mut self, capability: i32, asynchronous: bool) -> Result<()> {
+        let done = self.out.new_label();
+        self.out.branch(
+            opcode("op_jundefined_or_null"),
+            &[Register(capability)],
+            done,
+        )?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let kind = self.snapshot(zero)?;
+        let state = self.snapshot(zero)?;
+        let error = self.local()?;
+        let top = self.out.new_label();
+        let finish = self.out.new_label();
+        self.out.bind(top)?;
+        let more = self.stack_op(StackOp::Nonempty, &[capability])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(more)], finish)?;
+        self.emit("op_loop_hint", &[])?;
+        let value = self.stack_op(StackOp::Receiver, &[capability])?;
+        let function = self.stack_op(StackOp::Method, &[capability])?;
+        let adopt = self.stack_op(StackOp::Adopt, &[capability])?;
+        let fallback = self.stack_op(StackOp::Pop, &[capability])?;
+        self.catch_disposal(kind, error, |c| {
+            let ordinary = c.out.new_label();
+            c.out
+                .branch(opcode("op_jfalse"), &[Register(adopt)], ordinary)?;
+            let undefined = c.constant(Word::UNDEFINED)?;
+            let result = c.emit_call_with_receiver(
+                Callee::Register(function),
+                &[value],
+                (0, 0),
+                false,
+                Some(undefined),
+            )?;
+            if asynchronous {
+                c.set_disposal_state(state, AWAITED)?;
+                c.emit_await(result)?;
+            }
+            c.out.branch(opcode("op_jmp"), &[], top)?;
+            c.out.bind(ordinary)?;
+            c.dispose_record(
+                Method {
+                    function,
+                    fallback: asynchronous.then_some(fallback),
+                },
+                value,
+                state,
+            )
+        })?;
+        self.out.branch(opcode("op_jmp"), &[], top)?;
+        self.out.bind(finish)?;
+        if asynchronous {
+            self.flush_async_disposal(state)?;
+        }
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(kind)], done)?;
+        self.emit("op_throw", &[Register(error)])?;
+        self.out.bind(done)?;
+        Ok(())
     }
 }

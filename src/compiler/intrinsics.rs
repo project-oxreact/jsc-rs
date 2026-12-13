@@ -415,6 +415,7 @@ impl Compiler<'_> {
                 ));
             }
             Iterator(method) => return self.iterator_frame(method),
+            Disposable(asynchronous, method) => return self.disposable_frame(asynchronous, method),
             Array(method) => return self.array_frame(method),
             TypedFrom | TypedOf => return self.typed_static(method == TypedFrom),
             TypedPrototype(name, argc) => return self.typed_prototype(name, argc),

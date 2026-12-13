@@ -147,6 +147,7 @@ impl Runtime<'_> {
                                     | HostConstructor::DataView
                                     | HostConstructor::Proxy
                                     | HostConstructor::Iterator
+                                    | HostConstructor::Disposable(_)
                             )
                         )
                 } else {

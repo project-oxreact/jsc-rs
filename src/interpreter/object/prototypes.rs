@@ -89,6 +89,7 @@ pub(super) struct Prototypes {
     pub(super) generator_function: Value,
     pub(super) function_prototype: Value,
     pub(super) iterator_prototype: Value,
+    pub(super) disposable_prototypes: [Value; 2],
     pub(super) iterator: iterator_helpers::Roots,
     pub(super) map_iterator: Value,
     pub(super) set_iterator: Value,
@@ -170,6 +171,7 @@ impl Prototypes {
                 .flat_map(typed::BufferPrototypes::roots),
         )
         .chain(self.wasm.into_iter().flat_map(wasm::Roots::values))
+        .chain(self.disposable_prototypes)
         .chain(self.iterator.values())
         .chain(self.collection_constructors)
         .chain(self.errors)
@@ -261,6 +263,7 @@ impl Realm {
             HostConstructor::Date => 7.0,
             HostConstructor::TypedArray(None)
             | HostConstructor::FunctionPrototype
+            | HostConstructor::Disposable(_)
             | HostConstructor::Iterator
             | HostConstructor::Collection(_)
             | HostConstructor::CreateGlobalObject => 0.0,
@@ -990,6 +993,10 @@ impl Realm {
         }
         let symbol_prototype = space.new_object(Some(object))?;
         self.init_symbol_prototype(symbol_prototype, symbol, object, function_prototype)?;
+        let disposable_prototypes = [
+            self.install_disposable(global, object, function_prototype, false)?,
+            self.install_disposable(global, object, function_prototype, true)?,
+        ];
         let iterator = self.install_iterator(global, iterator_prototype, function_prototype)?;
         let collection_constructors = [
             self.install_collection_constructor(
@@ -1110,6 +1117,7 @@ impl Realm {
             array_to_reversed: to_reversed,
             reflect,
             object_constructor,
+            disposable_prototypes,
             iterator,
             collection_constructors,
             array_constructor,

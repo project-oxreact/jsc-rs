@@ -16,9 +16,11 @@ mod collection_iterators;
 mod collections;
 mod dates;
 mod define_property;
+mod disposables;
 mod function_source;
 mod generator;
 mod intrinsics;
+pub(crate) use disposables::{StackMethod, StackOp};
 mod iterator_helpers;
 pub(crate) use iterator_helpers::{IteratorBuiltin, IteratorOp};
 mod iteration;
@@ -148,6 +150,7 @@ pub(super) struct Realm {
     // can also be shared directly by registers without a heap lookup.
     strings: RefCell<HashMap<Value, StoredString>>,
     bound_functions: RefCell<HashMap<Value, bound::Bound>>,
+    disposable_slots: RefCell<HashMap<Value, disposables::Slot>>,
     iterator_slots: RefCell<HashMap<Value, Rc<RefCell<iterator_helpers::Slot>>>>,
     string_cursors: RefCell<HashMap<Value, string_iterator::StringCursor>>,
     // BigInts are primitives but still need a traced cell when stored on an
@@ -301,6 +304,9 @@ impl Realm {
             .borrow_mut()
             .retain(|id| vm.is_live(*id).unwrap_or(true));
         self.bound_functions
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        self.disposable_slots
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.iterator_slots

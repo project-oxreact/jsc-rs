@@ -206,6 +206,7 @@ impl Runtime<'_> {
                 o.host_constructor(),
                 Some(
                     HostConstructor::Iterator
+                        | HostConstructor::Disposable(_)
                         | HostConstructor::ArrayBuffer
                         | HostConstructor::DataView
                         | HostConstructor::TypedArray(_)

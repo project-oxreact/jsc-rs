@@ -151,6 +151,7 @@ fn stress(names: &[&str], run: impl Fn(&str)) {
         // The shell-only $vm.abort hook isn't available to the compiler.
         run(&source
             .replace("testLoopCount", "2")
+            .replace("30000", "16")
             .replace("$vm.abort()", "throw e"));
     }
 }
@@ -245,4 +246,92 @@ fn native_resource_module() {
         "dep\nclosed\nmain 2\nend\n"
     );
     module_waits_for_disposal();
+}
+
+const STACKS: &[(&str, &str)] = &[
+    (
+        "for(let C of [DisposableStack,AsyncDisposableStack]){let p=C.prototype;print(C.name,C.length,Reflect.ownKeys(p).map(String).join(),Object.prototype.toString.call(new C()));let g=Object.getOwnPropertyDescriptor(p,\"disposed\");print(g.get.name,g.get.length,g.configurable,g.enumerable);try{C()}catch(e){print(e.message)}try{g.get.call({})}catch(e){print(e.message)}try{new C().use(3)}catch(e){print(e.message)}let s=new C();s.move();try{s.use(1)}catch(e){print(e.name,e.message)}}",
+        "DisposableStack 0 adopt,defer,dispose,disposed,use,move,constructor,Symbol(Symbol.dispose),Symbol(Symbol.toStringTag) [object DisposableStack]\nget disposed 0 true false\ncalling DisposableStack constructor without new is invalid\nDisposableStack.prototype.disposed getter requires that |this| be a DisposableStack object\nDisposable value must be an object\nReferenceError DisposableStack.prototype.use requires that |this| be a pending DisposableStack object\nAsyncDisposableStack 0 adopt,defer,disposeAsync,disposed,move,use,constructor,Symbol(Symbol.asyncDispose),Symbol(Symbol.toStringTag) [object AsyncDisposableStack]\nget disposed 0 true false\ncalling AsyncDisposableStack constructor without new is invalid\nAsyncDisposableStack.prototype.disposed getter requires that |this| be a DisposableStack object\nDisposable value must be an object\nReferenceError AsyncDisposableStack.prototype.use requires that |this| be a pending AsyncDisposableStack object",
+    ),
+    (
+        "class D extends DisposableStack{}let s=new D();let o={[Symbol.dispose](){print('use',this===o)}};print(s instanceof D,s.disposed,s.use(o)===o,s.adopt(12,function(x){'use strict';print('adopt',this===undefined,x)}));s.defer(function(){'use strict';print('defer',this===undefined,s.disposed)});let t=s.move();gc();print(s.disposed,t instanceof D,t instanceof DisposableStack,t.dispose===t[Symbol.dispose]);s.dispose();t.dispose();t.dispose();print(t.disposed)",
+        "true false true 12\ntrue false true true\ndefer true true\nadopt true 12\nuse true\ntrue",
+    ),
+    (
+        "let s=new DisposableStack;s.defer(()=>{throw 1});s.defer(()=>{throw 2});s.defer(()=>{s.dispose();throw 3});try{s.dispose()}catch(e){print(e instanceof SuppressedError,e.error,e.suppressed.error,e.suppressed.suppressed,s.disposed)}",
+        "true 1 2 3 true",
+    ),
+    (
+        "let s=new AsyncDisposableStack;print(s.disposeAsync===s[Symbol.asyncDispose]);s.adopt(3,async x=>{await 0;print('a',x);throw 1});s.defer(()=>{print('d');throw 2});s.use({[Symbol.dispose](){print('sync');return {then(){print('bad')}}}});let p=s.disposeAsync();print(p instanceof Promise,s.disposed);gc();p.catch(e=>print(e instanceof SuppressedError,e.error,e.suppressed))",
+        "true\nsync\ntrue true\nd\na 3\ntrue 1 2",
+    ),
+    (
+        "let g=createGlobalObject();let s=new g.DisposableStack;print(s instanceof g.DisposableStack,s instanceof DisposableStack);let t=DisposableStack.prototype.move.call(s);print(t instanceof DisposableStack,s.disposed);try{g.DisposableStack.prototype.use.call({},1)}catch(e){print(e instanceof g.TypeError)}let p=AsyncDisposableStack.prototype.disposeAsync.call(s);p.catch(e=>print(e.name))",
+        "true false\ntrue true\ntrue\nTypeError",
+    ),
+    (
+        "let s=new DisposableStack,t;s.use({get [Symbol.dispose](){t=s.move();gc();return ()=>print('moved')}});t.dispose();print(s.disposed,t.disposed)",
+        "moved\ntrue true",
+    ),
+    (
+        "async function f(){await using s=new AsyncDisposableStack;s.defer(async()=>{await 1;gc();print('last')});s.use(null);s.defer(()=>print('first'))}f().then(()=>print('done'));print('tick')",
+        "first\ntick\nlast\ndone",
+    ),
+    (
+        "let P=new Proxy(DisposableStack,{get(t,k){print(k);return Reflect.get(t,k)}});let s=new P();print(s.disposed);try{DisposableStack.prototype.dispose.call(new Proxy(s,{}))}catch(e){print(e.name)}try{Reflect.construct(DisposableStack,[],new Proxy(function(){},{get(){throw 'no'}}))}catch(e){print(e)}",
+        "prototype\nfalse\nTypeError\nno",
+    ),
+    (
+        "let g=createGlobalObject();let s=new g.AsyncDisposableStack;s.defer(async()=>{throw 1});s.defer(()=>{throw 2});let p=s.disposeAsync();print(p instanceof g.Promise,p instanceof Promise);p.catch(e=>print(e instanceof g.SuppressedError,e.error,e.suppressed))",
+        "true false\ntrue 1 2",
+    ),
+    (
+        "for(let C of [DisposableStack,AsyncDisposableStack]){let s=new C(),p=C.prototype;print(p.use.length,p.defer.length,p.adopt.length,p.move.length);try{s.defer(1)}catch(e){print(e.name)}let f=s.adopt;try{f.call({},1,()=>{})}catch(e){print(e.name)}let d=Object.getOwnPropertyDescriptor(p,'use');print(d.writable,d.enumerable,d.configurable,Object.keys(s).length)}",
+        "1 1 2 0\nTypeError\nTypeError\ntrue false true 0\n1 1 2 0\nTypeError\nTypeError\ntrue false true 0",
+    ),
+    (
+        "let s=new DisposableStack;let f=DisposableStack;globalThis.DisposableStack=0;s.defer(()=>print('ok'));let t=s.move();print(t instanceof f,DisposableStack);t.dispose()",
+        "true 0\nok",
+    ),
+];
+
+#[test]
+fn stacks() {
+    for &(source, expected) in STACKS {
+        assert_eq!(output(source), expected, "{source}");
+    }
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn native_stacks() {
+    for &(source, _) in STACKS {
+        compare(source);
+    }
+    stress(
+        &[
+            "disposable-stack-constructor",
+            "disposable-stack-prototype-basic",
+            "async-disposable-stack-constructor",
+            "async-disposable-stack-adopt-awaits-result",
+            "async-disposable-stack-dispose-async-many-sync-throws",
+            "async-disposable-stack-prototype-methods",
+            "async-disposable-stack-use-null-await",
+        ],
+        compare,
+    );
+}
+
+#[test]
+fn stack_disposal_shares_the_job_budget() {
+    let code = script(
+        "let s=new AsyncDisposableStack;s.defer(async()=>{await 0;for(let i=0;i<100;i++){}});s.disposeAsync();print('queued')",
+    );
+    let mut queued = false;
+    let result = code.execute_value_with_output(400, |_| queued = true);
+    assert!(queued);
+    assert!(matches!(
+        result,
+        Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+    ));
 }

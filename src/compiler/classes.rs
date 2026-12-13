@@ -109,6 +109,8 @@ impl Compiler<'_> {
                         | "Object"
                         | "Date"
                         | "Iterator"
+                        | "DisposableStack"
+                        | "AsyncDisposableStack"
                         | "Map"
                         | "Set"
                 )

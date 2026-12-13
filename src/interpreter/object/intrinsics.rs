@@ -86,6 +86,7 @@ pub(crate) enum BuiltinFrame {
     },
     ReflectApply,
     Iterator(IteratorBuiltin),
+    Disposable(bool, StackMethod),
     Array(ArrayBuiltin),
     DateConstruct(u8),
     DateCall,
@@ -159,7 +160,10 @@ impl BuiltinFrame {
     pub(crate) fn is_async(self) -> bool {
         matches!(
             self,
-            Self::AsyncDispose | Self::AsyncFromSync(..) | Self::Array(ArrayBuiltin::FromAsync)
+            Self::Disposable(true, StackMethod::Dispose)
+                | Self::AsyncDispose
+                | Self::AsyncFromSync(..)
+                | Self::Array(ArrayBuiltin::FromAsync)
         )
     }
 
@@ -171,6 +175,7 @@ impl BuiltinFrame {
             Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
             Self::DateMethod(name, _) => dates::arity(name),
             Self::Iterator(method) => method.length(),
+            Self::Disposable(_, method) => method.length(),
             Self::Object(method) => method.length(),
             Self::FunctionApply | Self::ObjectGroupBy | Self::ReflectConstruct { .. } => 2,
             Self::Reflect(method) | Self::ReflectWithReceiver(method) => method.length(),
@@ -214,6 +219,9 @@ impl BuiltinFrame {
                     name,
                     args.len().min(dates::arity(name) as usize) as u8,
                 ));
+            }
+            Some(HostConstructor::Disposable(asynchronous)) if construct => {
+                return Some(Self::Disposable(asynchronous, StackMethod::Construct));
             }
             Some(HostConstructor::Error(kind)) => {
                 return Some(Self::NativeError { kind, construct });
@@ -543,8 +551,10 @@ impl HostConstructor {
             self,
             Self::Object
                 | Self::Error(_)
+                | Self::Disposable(_)
                 | Self::Builtin(
-                    IsError
+                    Disposable(..)
+                        | IsError
                         | CaptureStackTrace
                         | StringRaw
                         | FunctionToString
@@ -593,6 +603,7 @@ impl HostConstructor {
             )
             .into()),
             Self::Object => runtime.construct_object(args.first(), offset),
+            Self::Disposable(asynchronous) => Err(runtime.stack_call_error(asynchronous, site)),
             Self::Iterator => Err(runtime
                 .throw_type_error("calling Iterator constructor without new is invalid", site)),
             Self::Collection(kind) => Err(runtime.collection_call_error(kind, site)),

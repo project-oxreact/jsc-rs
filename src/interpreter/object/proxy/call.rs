@@ -55,6 +55,7 @@ impl ObjectRef {
                             HostConstructor::Collection(_)
                                 | HostConstructor::Object
                                 | HostConstructor::Error(_)
+                                | HostConstructor::Disposable(_)
                         ) || !construct && kind.is_object_intrinsic()
                     })
                 || (!construct

@@ -172,6 +172,7 @@ impl ObjectRef {
                 self.host_constructor(),
                 Some(
                     HostConstructor::Iterator
+                        | HostConstructor::Disposable(_)
                         | HostConstructor::Array
                         | HostConstructor::ArrayBuffer
                         | HostConstructor::DataView
