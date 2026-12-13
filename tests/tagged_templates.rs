@@ -141,6 +141,17 @@ fn charges_materialization_before_publishing_any_array() {
 
 const RECEIVERS: &[Case] = &[
     (
+        r#"function tag(){'use strict';return this}
+           let o={tag};with(o){print(tag`x${delete o.tag}`===o,tag`y`===undefined)}"#,
+        "true true",
+    ),
+    (
+        r#"function tag(){'use strict';return this}
+           let a={tag},b={tag,[Symbol.unscopables]:{tag:true}},f;
+           with(a)with(b)f=()=>tag`x`;print(f()===a)"#,
+        "true",
+    ),
+    (
         r#"class A{get t(){let r=this;return function(s,x){print(r===this,this.x,s[0],x)}}static tag(){return this}}class B extends A{run(){let k={toString(){print('key');return 't'}};super[k]`q${3}`;eval('super.t`ok`');return (()=>super.t`arrow`)()}static f(){return super.tag``}}let b=new B;b.x=5;b.run();print(B.f()===B)"#,
         "key\ntrue 5 q 3\ntrue 5 ok undefined\ntrue 5 arrow undefined\ntrue",
     ),
@@ -218,6 +229,7 @@ fn live_template_syntax_and_receivers() {
         "tagged-template-call-resolve",
         "tagged-template-super-property-this",
         "tagged-template-tdz",
+        "tagged-templates-this",
         "tagged-templates-syntax",
         "tagged-templates-raw-strings",
         "tagged-templates-template-object",

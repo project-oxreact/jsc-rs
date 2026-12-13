@@ -47,6 +47,13 @@ impl Compiler<'_> {
         tag: ExprId,
         depth: u16,
     ) -> Result<(i32, Option<i32>)> {
+        // A tag resolved through a with environment receives that object.
+        // Resolve both parts before a substitution can change the binding.
+        if let ExprKind::Identifier(name) = &p.expr(tag).kind
+            && self.has_with(name)
+        {
+            return self.identifier_call(name, p.expr(tag).span.start.offset);
+        }
         let (member, grouped_chain) = match p.expr(tag).kind {
             ExprKind::OptionalChain(inner) => (inner, true),
             _ => (tag, false),
