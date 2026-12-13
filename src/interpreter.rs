@@ -191,7 +191,7 @@ impl CallKind {
 // the index of a resume-mode local allocated after the operand local.
 pub(crate) const ASYNC_GENERATOR_AWAIT: u32 = 1;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ResumeMode {
     Next,
     Return,

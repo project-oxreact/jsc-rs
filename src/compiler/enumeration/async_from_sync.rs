@@ -5,63 +5,10 @@
 // See ../WEBKIT-LICENSES.
 
 use super::*;
-use bindings::Slot;
-
-// Parameters of a compiler-private async call, never installed on the
-// source object. The caller retains the iterator and cached next method.
-const ITERATOR: i32 = FIRST_ARGUMENT as i32;
-const NEXT: i32 = ITERATOR + 1;
-const INTRINSIC: i32 = NEXT + 1;
-const CLOSING: i32 = INTRINSIC + 1;
+use crate::interpreter::{IteratorOp, ResumeMode};
 
 impl Compiler<'_> {
-    pub(super) fn open_sync_source(
-        &mut self,
-        source: i32,
-        state: i32,
-        cursor: i32,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        let intrinsic = self.emit_call(
-            Callee::Host(Host::NeedsIteratorCursor),
-            &[source],
-            call,
-            false,
-        )?;
-        let generic = self.out.new_label();
-        let opened = self.out.new_label();
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(intrinsic)], generic)?;
-        // Strings, arguments and typed arrays can have a built-in cursor
-        // without a corresponding first-class script iterator in this VM.
-        let undefined = self.constant(Word::UNDEFINED)?;
-        self.open_cursor(state, cursor, source, undefined, true)?;
-        self.out.branch(opcode("op_jmp"), &[], opened)?;
-        self.out.bind(generic)?;
-        let key = self.emit_call(
-            Callee::Host(Host::WellKnownSymbol(interpreter::WellKnown::Iterator)),
-            &[],
-            call,
-            false,
-        )?;
-        let method = self.get_member((source, key))?;
-        self.require_sync_method(method, "iterable should have an iterator symbol")?;
-        let iterator =
-            self.emit_call_with_receiver(Callee::Register(method), &[], call, false, Some(source))?;
-        let valid = self.out.new_label();
-        let object = self.conversion_test("op_is_object", iterator)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(object)], valid)?;
-        self.throw_error("TypeError", "iterator method should return an object")?;
-        self.out.bind(valid)?;
-        self.mov(state, iterator)?;
-        let next = self.iterator_member(iterator, "next")?;
-        self.mov(cursor, next)?;
-        self.out.bind(opened)?;
-        Ok(intrinsic)
-    }
-
-    fn require_sync_method(&mut self, method: i32, message: &str) -> Result<()> {
+    pub(super) fn require_sync_method(&mut self, method: i32, message: &str) -> Result<()> {
         let callable = self.conversion_test("op_is_callable", method)?;
         let ok = self.out.new_label();
         self.out
@@ -71,83 +18,59 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    // A real async activation supplies both promise boundaries. An error
-    // extracting done/value rejects the adapter's promise immediately.
-    // Successful extraction first awaits value, even on a completed step.
-    pub(super) fn async_from_sync_adapter(
+    // The slot is shared by all requests. Only next is cached; every
+    // return or throw observes a fresh Get on the original sync iterator.
+    pub(in crate::compiler) fn adapt_sync_step(
         &mut self,
-        cursor: i32,
-        call: (usize, usize),
-    ) -> Result<usize> {
-        let index = self.reserve_function();
-        let saved_cursor = Slot::local(self.level, cursor);
-        let mut child = Compiler::new(
-            self.scopes,
-            self.functions,
-            self.shell,
-            self.argument_references,
-            self.block_names,
-        );
-        child.level = self.level + 1;
-        child.strict = true;
-        child.emit("op_enter", &[])?;
-        child.adapt_sync_step(saved_cursor, call)?;
-        self.functions[index] = Some(child.finish(
-            4,
-            FunctionKind::Async {
-                name: None,
-                length: 0,
-                class_member: false,
-            },
-        )?);
-        Ok(index)
-    }
-
-    fn adapt_sync_step(&mut self, saved_cursor: Slot, call: (usize, usize)) -> Result<()> {
-        let step = self.out.new_label();
-        let missing = self.out.new_label();
-        let invoke = self.out.new_label();
-        let wait = self.out.new_label();
-        let method = self.local()?;
-        let done = self.local()?;
-        let value = self.local()?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(CLOSING)], step)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(INTRINSIC)], missing)?;
-        let close = self.iterator_member(ITERATOR, "return")?;
-        self.out
-            .branch(opcode("op_jundefined_or_null"), &[Register(close)], missing)?;
-        self.mov(method, close)?;
-        self.out.branch(opcode("op_jmp"), &[], invoke)?;
-        self.out.bind(missing)?;
-        // With no return hook, resolve a completed result without an
-        // extra await. The outer loop still awaits the adapter promise.
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let yes = self.constant(Word::TRUE)?;
-        self.return_iterator_result(undefined, yes)?;
-
-        self.out.bind(step)?;
-        self.mov(method, NEXT)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(INTRINSIC)], invoke)?;
-        // Write only the private cursor slot, before suspending. Neither
-        // the indexed source nor its return property is a sync iterator.
-        self.mov(value, undefined)?;
-        self.advance_cursor(done, value, ITERATOR, method, ITERATOR)?;
-        self.store(saved_cursor, method)?;
-        self.out.branch(opcode("op_jmp"), &[], wait)?;
-
-        self.out.bind(invoke)?;
+        mode: ResumeMode,
+        supplied: bool,
+    ) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        let owner = first - 1;
+        let iterator = self.helper_op(IteratorOp::SyncIterator, &[owner])?;
+        let method = match mode {
+            ResumeMode::Next => self.helper_op(IteratorOp::SyncNext, &[owner])?,
+            ResumeMode::Return | ResumeMode::Throw => {
+                let name = if mode == ResumeMode::Return {
+                    "return"
+                } else {
+                    "throw"
+                };
+                let method = self.iterator_member(iterator, name)?;
+                let present = self.out.new_label();
+                self.out.branch(
+                    opcode("op_jnundefined_or_null"),
+                    &[Register(method)],
+                    present,
+                )?;
+                if mode == ResumeMode::Return {
+                    // No underlying return: the value itself isn't awaited.
+                    let yes = self.constant(Word::TRUE)?;
+                    self.return_iterator_result(first, yes)?;
+                } else {
+                    let close = self.iterator_member(iterator, "return")?;
+                    let absent = self.out.new_label();
+                    self.out
+                        .branch(opcode("op_jundefined_or_null"), &[Register(close)], absent)?;
+                    self.require_sync_method(close, "Iterator return method is not callable.")?;
+                    self.iterator_call(iterator, close, &[], (0, 0))?;
+                    self.out.bind(absent)?;
+                    self.throw_error("TypeError", "Iterator does not provide a throw method.")?;
+                }
+                self.out.bind(present)?;
+                method
+            }
+        };
         self.require_sync_method(method, "Iterator method is not callable.")?;
-        let result = self.iterator_call(ITERATOR, method, &[], call)?;
+        let argument = supplied.then_some(first);
+        let result = self.iterator_call(iterator, method, argument.as_slice(), (0, 0))?;
         let flag = self.iterator_member(result, "done")?;
         let more = self.conversion_test("op_not", flag)?;
-        self.emit("op_not", &[Register(done), Register(more)])?;
-        let item = self.iterator_member(result, "value")?;
-        self.mov(value, item)?;
-        self.out.bind(wait)?;
-        self.await_sync_value(value, done, call)
+        let done = self.conversion_test("op_not", more)?;
+        let value = self.iterator_member(result, "value")?;
+        self.await_sync_value(iterator, value, done, mode == ResumeMode::Return)?;
+        // Success and rejection both terminate inside the continuation.
+        Ok((value, 1))
     }
 
     fn return_iterator_result(&mut self, value: i32, done: i32) -> Result<()> {
@@ -160,7 +83,13 @@ impl Compiler<'_> {
         self.emit("op_ret", &[Register(result)])
     }
 
-    fn await_sync_value(&mut self, value: i32, done: i32, call: (usize, usize)) -> Result<()> {
+    fn await_sync_value(
+        &mut self,
+        iterator: i32,
+        value: i32,
+        done: i32,
+        closing: bool,
+    ) -> Result<()> {
         let reason = self.local()?;
         let resolved = self.local()?;
         let first = self.locals as usize;
@@ -168,6 +97,9 @@ impl Compiler<'_> {
         self.await_into(resolved, value)?;
         let end = self.out.position();
         self.return_iterator_result(resolved, done)?;
+        if closing {
+            return Ok(());
+        }
         self.handlers.push(interpreter::Handler {
             range: start..end,
             temporaries: first..self.locals as usize,
@@ -178,18 +110,16 @@ impl Compiler<'_> {
         // the sync iterator synchronously. Ignore its return value and
         // preserve the rejection even if lookup or invocation throws.
         let rethrow = self.out.new_label();
-        for flag in [CLOSING, INTRINSIC, done] {
-            self.out
-                .branch(opcode("op_jtrue"), &[Register(flag)], rethrow)?;
-        }
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(done)], rethrow)?;
         let ignored = self.local()?;
         let first = self.locals as usize;
         let start = self.out.position();
-        let close = self.iterator_member(ITERATOR, "return")?;
+        let close = self.iterator_member(iterator, "return")?;
         let callable = self.conversion_test("op_is_callable", close)?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(callable)], rethrow)?;
-        self.emit_call_with_receiver(Callee::Register(close), &[], call, false, Some(ITERATOR))?;
+        self.emit_call_with_receiver(Callee::Register(close), &[], (0, 0), false, Some(iterator))?;
         self.out.bind(rethrow)?;
         self.handlers.push(interpreter::Handler {
             range: start..self.out.position(),

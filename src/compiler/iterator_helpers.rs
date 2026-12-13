@@ -7,7 +7,7 @@ use super::*;
 use crate::interpreter::{IteratorBuiltin, IteratorOp, ReflectMethod};
 
 impl Compiler<'_> {
-    fn helper_op(&mut self, op: IteratorOp, args: &[i32]) -> Result<i32> {
+    pub(super) fn helper_op(&mut self, op: IteratorOp, args: &[i32]) -> Result<i32> {
         self.emit_call(Callee::Host(Host::IteratorOp(op)), args, (0, 0), false)
     }
     fn raw_step(&mut self, iterator: i32, method: i32) -> Result<i32> {

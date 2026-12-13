@@ -58,6 +58,9 @@ pub(crate) enum IteratorOp {
     SetInner,
     ClearInner,
     Wrap,
+    AsyncWrap,
+    SyncIterator,
+    SyncNext,
     WrappedIterator,
     WrappedNext,
     CheckLimit(IteratorBuiltin),
@@ -108,6 +111,7 @@ pub(super) enum Slot {
     Done,
     Lazy(Helper),
     Wrapper { iterator: Value, next: Value },
+    AsyncFromSync { iterator: Value, next: Value },
 }
 impl Slot {
     fn visit(&self, visit: &mut dyn FnMut(Value)) {
@@ -122,7 +126,7 @@ impl Slot {
                     visit(next);
                 }
             }
-            Self::Wrapper { iterator, next } => {
+            Self::Wrapper { iterator, next } | Self::AsyncFromSync { iterator, next } => {
                 visit(iterator);
                 visit(next);
             }
@@ -279,6 +283,32 @@ impl Realm {
         })
     }
 
+    pub(super) fn async_from_sync_prototype(
+        self: &Rc<Self>,
+        parent: Value,
+        function: Value,
+    ) -> Result<Value, ObjError> {
+        use crate::interpreter::ResumeMode;
+        let prototype = self.space.new_object(Some(parent))?;
+        for (name, mode) in [
+            ("next", ResumeMode::Next),
+            ("return", ResumeMode::Return),
+            ("throw", ResumeMode::Throw),
+        ] {
+            let method = self.dynamic_intrinsic(
+                function,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::AsyncFromSync(mode, false)),
+            )?;
+            self.space.define_own_property(
+                prototype,
+                &name.into(),
+                &Descriptor::data(Some(method), Some(true), Some(false), Some(true)),
+            )?;
+        }
+        Ok(prototype)
+    }
+
     // The caller collects before storing any values. In particular, a
     // non-callable next may be a string whose cell isn't rooted until here.
     fn iterator_object(self: &Rc<Self>, proto: Value, slot: Slot) -> Result<R, Error> {
@@ -345,11 +375,18 @@ impl Runtime<'_> {
                 h.inner = Some(inner);
                 Ok(Word::UNDEFINED.into())
             }
-            Wrap => {
+            Wrap | AsyncWrap => {
                 realm.collect()?;
                 let iterator = realm.store_with(args[0].clone(), false)?;
                 let next = realm.store_with(args[1].clone(), false)?;
-                realm.iterator_object(roots.iterator.wrapper, Slot::Wrapper { iterator, next })
+                if op == AsyncWrap {
+                    realm.iterator_object(
+                        roots.async_from_sync,
+                        Slot::AsyncFromSync { iterator, next },
+                    )
+                } else {
+                    realm.iterator_object(roots.iterator.wrapper, Slot::Wrapper { iterator, next })
+                }
             }
             CheckLimit(kind) => {
                 let n = args[0].try_to_number()?;
@@ -401,6 +438,21 @@ impl Runtime<'_> {
             | Consume
             | Suspend
             | Complete => self.helper_state(op, args, site),
+            SyncIterator | SyncNext => {
+                let value = args[0]
+                    .object()
+                    .ok()
+                    .and_then(|o| realm.iterator_slots.borrow().get(&o.identity()).cloned())
+                    .and_then(|slot| match *slot.borrow() {
+                        Slot::AsyncFromSync { iterator, next } => {
+                            Some(if op == SyncNext { next } else { iterator })
+                        }
+                        _ => None,
+                    });
+                realm.load(value.ok_or_else(|| {
+                    self.throw_type_error("Expected an Async-from-Sync Iterator", site)
+                })?)
+            }
             WrappedIterator | WrappedNext => {
                 let slot = args[0]
                     .object()
@@ -452,7 +504,7 @@ impl Slot {
     fn step(&mut self, op: IteratorOp) -> Result<Value, &'static str> {
         use IteratorOp::*;
         let h = match self {
-            Self::Wrapper { .. } => return Err(INVALID_HELPER),
+            Self::Wrapper { .. } | Self::AsyncFromSync { .. } => return Err(INVALID_HELPER),
             Self::Done => return Ok(Value::UNDEFINED),
             Self::Lazy(h) => h,
         };
@@ -531,5 +583,71 @@ impl ObjectRef {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{heap::CollectionScope, interpreter::ResumeMode};
+
+    #[test]
+    fn async_from_sync_prototypes_and_edges() {
+        let realm = Rc::new(Realm::default());
+        let roots = realm.prototypes().unwrap();
+        let foreign = realm.build_global().unwrap();
+        assert_ne!(roots.async_from_sync, foreign.async_from_sync);
+        for p in [roots, foreign] {
+            for child in [p.async_generator, p.async_from_sync] {
+                assert_eq!(
+                    realm.space.get_prototype_of(child).unwrap(),
+                    Some(p.async_iterator)
+                );
+            }
+            let proto = realm.root(p.async_from_sync).unwrap();
+            for (name, mode) in [
+                ("next", ResumeMode::Next),
+                ("return", ResumeMode::Return),
+                ("throw", ResumeMode::Throw),
+            ] {
+                let prop = proto.own_data_property(&name.into()).unwrap();
+                assert!(prop.configurable && prop.writable && !prop.enumerable);
+                assert_eq!(
+                    prop.value.object().unwrap().host_constructor(),
+                    Some(HostConstructor::Builtin(BuiltinFrame::AsyncFromSync(
+                        mode, false
+                    )))
+                );
+            }
+        }
+        let runtime = Runtime::new(&realm);
+        let op = |step, args: &[R]| {
+            runtime
+                .iterator_op(
+                    step,
+                    args,
+                    Site {
+                        offset: 0,
+                        text: &[],
+                    },
+                )
+                .unwrap()
+        };
+        let it = realm.create(None).unwrap();
+        let original = it.object().unwrap().identity();
+        let wrapped = op(IteratorOp::AsyncWrap, &[it, R::text("cached")]);
+        let id = wrapped.object().unwrap().identity();
+        runtime.collect_garbage(CollectionScope::Full).unwrap();
+        assert_eq!(
+            op(IteratorOp::SyncIterator, std::slice::from_ref(&wrapped))
+                .object()
+                .unwrap()
+                .identity(),
+            original
+        );
+        assert_eq!(op(IteratorOp::SyncNext, &[wrapped]).to_string(), "cached");
+        runtime.collect_garbage(CollectionScope::Full).unwrap();
+        assert!(!realm.iterator_slots.borrow().contains_key(&id));
+        assert!(!realm.space.vm().is_live(original).unwrap_or(false));
     }
 }

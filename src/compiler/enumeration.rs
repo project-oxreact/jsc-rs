@@ -34,7 +34,7 @@ pub(super) struct IteratorRegs {
     // An observable iterator needs closing even if next was optimized.
     pub script: i32,
     source: i32,
-    cursor: i32,
+    pub cursor: i32,
     pub state: i32,
     pub item: i32,
     pub done: i32,

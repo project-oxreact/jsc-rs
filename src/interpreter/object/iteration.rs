@@ -266,18 +266,6 @@ impl super::Runtime<'_> {
         }
         .into())
     }
-
-    // Both synchronous bytecode and the async-from-sync adapter can call replacements.
-    // Inspect descriptors without invoking any getters here: the script
-    // path must observe exactly one Get of Symbol.iterator.
-    pub(crate) fn needs_iterator_cursor(&self, source: &R) -> Result<bool, Error> {
-        let start = match source {
-            R::String(_) | R::Rope(_) => self.realm.prototypes()?.string,
-            R::Object(object) if object.is_string_wrapper() => object.identity(),
-            _ => return Ok(false),
-        };
-        Ok(self.realm.resolve_iterator(start, STRING_ITERATOR)? == IteratorMethodState::Intrinsic)
-    }
 }
 
 impl ObjectRef {

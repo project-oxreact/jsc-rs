@@ -8,17 +8,15 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) struct AsyncIterator {
     call: (usize, usize),
-    sync: i32,
-    intrinsic: i32,
-    adapter: usize,
 }
 
 impl Compiler<'_> {
-    pub(super) fn open_async_iterator(
+    pub(in crate::compiler) fn open_async_iterator(
         &mut self,
         source: i32,
         call: (usize, usize),
     ) -> Result<IteratorRegs> {
+        let source = self.snapshot(source)?;
         let symbol = self.emit_call(
             Callee::Host(Host::WellKnownSymbol(interpreter::WellKnown::AsyncIterator)),
             &[],
@@ -26,33 +24,37 @@ impl Compiler<'_> {
             false,
         )?;
         let method = self.get_member((source, symbol))?;
-        let sync = self.conversion_test("op_is_undefined_or_null", method)?;
         let state = self.local()?;
-        let cursor = self.local()?;
         let fallback = self.out.new_label();
         let ready = self.out.new_label();
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(sync)], fallback)?;
-        // Opening is synchronous. Cache next before entering the loop,
-        // but defer the return lookup until an abrupt exit.
+        self.out.branch(
+            opcode("op_jundefined_or_null"),
+            &[Register(method)],
+            fallback,
+        )?;
         let iterator = self.iterator_call(source, method, &[], call)?;
         self.mov(state, iterator)?;
-        let next = self.iterator_member(iterator, "next")?;
-        self.mov(cursor, next)?;
         self.out.branch(opcode("op_jmp"), &[], ready)?;
 
         self.out.bind(fallback)?;
-        let intrinsic = self.open_sync_source(source, state, cursor, call)?;
+        let method = self.iterator_method(source, call)?;
+        self.require_sync_method(method, "iterable should have an iterator symbol")?;
+        let iterator =
+            self.emit_call_with_receiver(Callee::Register(method), &[], call, false, Some(source))?;
+        let valid = self.out.new_label();
+        let object = self.conversion_test("op_is_object", iterator)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(object)], valid)?;
+        self.throw_error("TypeError", "iterator method should return an object")?;
+        self.out.bind(valid)?;
+        let next = self.iterator_member(iterator, "next")?;
+        let wrapped = self.helper_op(interpreter::IteratorOp::AsyncWrap, &[iterator, next])?;
+        self.mov(state, wrapped)?;
         self.out.bind(ready)?;
-        let adapter = self.async_from_sync_adapter(cursor, call)?;
+        let cursor = self.iterator_member(state, "next")?;
         Ok(IteratorRegs {
-            cursor_mode: intrinsic,
-            asynchronous: Some(AsyncIterator {
-                call,
-                sync,
-                intrinsic,
-                adapter,
-            }),
+            cursor_mode: self.constant(Word::UNDEFINED)?,
+            asynchronous: Some(AsyncIterator { call }),
             script: self.constant(Word::TRUE)?,
             source,
             state,
@@ -68,22 +70,6 @@ impl Compiler<'_> {
         protocol: AsyncIterator,
         skip_if_missing_return: Option<Label>,
     ) -> Result<i32> {
-        let raw = self.local()?;
-        let direct = self.out.new_label();
-        let wait = self.out.new_label();
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(protocol.sync)], direct)?;
-        let mode = self.constant(Word::from_bool(skip_if_missing_return.is_some()))?;
-        let adapted = self.emit_call(
-            Callee::Function(protocol.adapter),
-            &[regs.state, regs.cursor, protocol.intrinsic, mode],
-            protocol.call,
-            false,
-        )?;
-        self.mov(raw, adapted)?;
-        self.out.branch(opcode("op_jmp"), &[], wait)?;
-
-        self.out.bind(direct)?;
         let method = if let Some(missing) = skip_if_missing_return {
             let close = self.iterator_member(regs.state, "return")?;
             self.out
@@ -99,10 +85,9 @@ impl Compiler<'_> {
             false,
             Some(regs.state),
         )?;
-        self.mov(raw, direct_result)?;
-        self.out.bind(wait)?;
+
         let result = self.local()?;
-        self.await_into(result, raw)?;
+        self.await_into(result, direct_result)?;
         self.require_iterator_result(result, protocol.call)?;
         Ok(result)
     }

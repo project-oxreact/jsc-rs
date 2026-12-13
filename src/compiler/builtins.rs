@@ -94,8 +94,6 @@ pub(super) enum Host {
     ArrayOf,
     CustomArrayConstructor,
     ArrayFromRest,
-    IntrinsicDelegate,
-    NeedsIteratorCursor,
     BoundTarget,
     IsOrdinaryInstance,
     BindFunction,
@@ -1697,12 +1695,6 @@ impl Builtin {
             Host::IteratorCursorMode => {
                 return runtime.iterator_cursor_mode(first, argument(args, 1));
             }
-            Host::NeedsIteratorCursor => Word::from_bool(runtime.needs_iterator_cursor(first)?),
-            Host::IntrinsicDelegate => Word::from_bool(match first {
-                RuntimeValue::Object(_) => false,
-                RuntimeValue::String(_) | RuntimeValue::Rope(_) => true,
-                _ => return Err(runtime.throw_type_error("Value is not iterable", site)),
-            }),
             Host::IteratorError(message) => return Err(runtime.throw_type_error(message, site)),
             Host::ArraySpreadLimit => {
                 return Err(Error::Unsupported {

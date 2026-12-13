@@ -76,6 +76,7 @@ pub(super) struct Prototypes {
     pub(super) regexp_flags_getter: Value,
     eval: Value,
     function: Value,
+    pub(super) async_from_sync: Value,
     pub(super) async_iterator: Value,
     pub(super) async_generator: Value,
     pub(super) async_function: Value,
@@ -139,6 +140,7 @@ impl Prototypes {
             self.regexp_flags_getter,
             self.eval,
             self.function,
+            self.async_from_sync,
             self.async_iterator,
             self.async_generator,
             self.async_function,
@@ -979,6 +981,7 @@ impl Realm {
                 &Descriptor::data(Some(function), Some(true), Some(false), Some(true)),
             )?;
         }
+        let async_from_sync = self.async_from_sync_prototype(async_iterator, function_prototype)?;
         let (async_generator, async_generator_function) =
             self.generator_prototypes(async_iterator, function_prototype, true)?;
         let async_function = space.new_object(Some(function_prototype))?;
@@ -1031,6 +1034,7 @@ impl Realm {
             iterator,
             collection_constructors,
             array_constructor,
+            async_from_sync,
             async_iterator,
             async_generator,
             async_function,

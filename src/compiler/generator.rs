@@ -56,13 +56,10 @@ impl Compiler<'_> {
 const MISSING_THROW: &str =
     "The iterator, to which yield* delegated iteration, does not have a 'throw' method.";
 
-const SYNC_MISSING_THROW: &str = "Iterator does not provide a throw method.";
-
 #[derive(Clone, Copy, PartialEq)]
 enum Delegate {
     Sync,
     Async,
-    FromSync,
 }
 
 impl Compiler<'_> {
@@ -71,96 +68,13 @@ impl Compiler<'_> {
         let source = self.snapshot(source)?;
         let undefined = self.constant(Word::UNDEFINED)?;
         let value = self.snapshot(undefined)?;
-        let done = self.out.new_label();
-        let kind = if self.async_generator {
-            let sync = self.out.new_label();
-            let key = self.emit_call(
-                Callee::Host(Host::WellKnownSymbol(interpreter::WellKnown::AsyncIterator)),
-                &[],
-                call,
-                false,
-            )?;
-            let method = self.get_member((source, key))?;
-            self.out
-                .branch(opcode("op_jundefined_or_null"), &[Register(method)], sync)?;
-            let iterator = self.iterator_call(source, method, &[], call)?;
-            let next = self.iterator_member(iterator, "next")?;
-            self.delegate_loop(Delegate::Async, iterator, next, value, call)?;
-            self.out.branch(opcode("op_jmp"), &[], done)?;
-            self.out.bind(sync)?;
-            Delegate::FromSync
+        if self.async_generator {
+            let regs = self.open_async_iterator(source, call)?;
+            self.delegate_loop(Delegate::Async, regs.state, regs.cursor, value, call)?;
         } else {
-            Delegate::Sync
-        };
-        if !self.async_generator {
             let (iterator, next) = self.script_iterator(source, call)?;
-            self.delegate_loop(kind, iterator, next, value, call)?;
-            self.out.bind(done)?;
-            return Ok(value);
+            self.delegate_loop(Delegate::Sync, iterator, next, value, call)?;
         }
-        let intrinsic = self.emit_call(
-            Callee::Host(Host::IntrinsicDelegate),
-            &[source],
-            call,
-            false,
-        )?;
-        let fallback = self.out.new_label();
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(intrinsic)], fallback)?;
-        let (iterator, next) = self.script_iterator(source, call)?;
-        self.delegate_loop(kind, iterator, next, value, call)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        // The adapter also uses a cursor for primitive strings. Synchronous
-        // string delegation observes the first-class iterator hooks above.
-        self.out.bind(fallback)?;
-        let iter = self.open_iterator(source, true)?;
-        let advance = self.out.new_label();
-        let returning = self.out.new_label();
-        self.out.bind(advance)?;
-        self.iterator_next(&iter)?;
-        self.mov(value, undefined)?;
-        if self.async_generator {
-            let present = self.out.new_label();
-            self.out
-                .branch(opcode("op_jfalse"), &[Register(iter.done)], present)?;
-            self.mov(iter.item, undefined)?;
-            self.out.bind(present)?;
-            let item = iter.item;
-            let start = self.out.position();
-            self.emit_await(item)?;
-            self.reject_sync_step(start)?;
-            let result = self.wrap_sync_result(item, iter.done)?;
-            self.await_delegate_result(result, call)?;
-            let complete = self.iterator_member(result, "done")?;
-            let item = self.iterator_member(result, "value")?;
-            self.mov(value, item)?;
-            self.out
-                .branch(opcode("op_jtrue"), &[Register(complete)], done)?;
-        } else {
-            self.out
-                .branch(opcode("op_jtrue"), &[Register(iter.done)], done)?;
-            self.mov(value, iter.item)?;
-        }
-        let mode = self.suspend_yield(value)?;
-        self.resume_branch(mode, ResumeMode::Next, advance)?;
-        self.resume_branch(mode, ResumeMode::Return, returning)?;
-        if self.async_generator {
-            self.await_tick()?;
-            self.iterator_error(SYNC_MISSING_THROW, call)?;
-        } else {
-            self.iterator_error(MISSING_THROW, call)?;
-        }
-        self.out.bind(returning)?;
-        if self.async_generator {
-            let yes = self.constant(Word::from_bool(true))?;
-            let result = self.wrap_sync_result(value, yes)?;
-            self.await_delegate_result(result, call)?;
-            let item = self.iterator_member(result, "value")?;
-            self.mov(value, item)?;
-        }
-        self.transfer(finally::Transfer::Return(value))?;
-        self.out.bind(done)?;
         Ok(value)
     }
 
@@ -175,7 +89,6 @@ impl Compiler<'_> {
         let step = self.out.new_label();
         let exit = self.out.new_label();
         let inspect = self.out.new_label();
-        let unwrap = self.out.new_label();
         let emit = self.out.new_label();
         let throwing = self.out.new_label();
         let returning = self.out.new_label();
@@ -197,7 +110,6 @@ impl Compiler<'_> {
         self.resume_branch(mode, ResumeMode::Next, step)?;
         self.resume_branch(mode, ResumeMode::Return, exit)?;
 
-        let start = self.out.position();
         let throw = self.iterator_member(iterator, "throw")?;
         self.out.branch(
             opcode("op_jnundefined_or_null"),
@@ -215,14 +127,7 @@ impl Compiler<'_> {
         } else {
             self.close_iterator(iterator, call)?;
         }
-        self.iterator_error(
-            if kind == Delegate::FromSync {
-                SYNC_MISSING_THROW
-            } else {
-                MISSING_THROW
-            },
-            call,
-        )?;
+        self.iterator_error(MISSING_THROW, call)?;
         self.out.bind(throwing)?;
         let thrown = self.delegate_call(kind, iterator, throw, &[value], call)?;
         self.mov(result, thrown)?;
@@ -236,17 +141,10 @@ impl Compiler<'_> {
             &[Register(close)],
             has_return,
         )?;
-        if kind == Delegate::FromSync {
-            let yes = self.constant(Word::from_bool(true))?;
-            let wrapped = self.wrap_sync_result(value, yes)?;
-            self.mov(result, wrapped)?;
-            self.out.branch(opcode("op_jmp"), &[], unwrap)?;
-        } else {
-            if kind == Delegate::Async {
-                self.emit_await(value)?;
-            }
-            self.out.branch(opcode("op_jmp"), &[], returning)?;
+        if kind == Delegate::Async {
+            self.emit_await(value)?;
         }
+        self.out.branch(opcode("op_jmp"), &[], returning)?;
         self.out.bind(has_return)?;
         let returned = self.delegate_call(kind, iterator, close, &[value], call)?;
         self.mov(result, returned)?;
@@ -256,15 +154,6 @@ impl Compiler<'_> {
         let advanced = self.delegate_call(kind, iterator, next, &[value], call)?;
         self.mov(result, advanced)?;
         self.out.bind(inspect)?;
-        if kind == Delegate::FromSync {
-            let complete = self.iterator_member(result, "done")?;
-            let item = self.iterator_member(result, "value")?;
-            self.await_sync_item(item, complete, mode, iterator, call)?;
-            self.reject_sync_step(start)?;
-            let wrapped = self.wrap_sync_result(item, complete)?;
-            self.mov(result, wrapped)?;
-        }
-        self.out.bind(unwrap)?;
         if kind != Delegate::Sync {
             self.await_delegate_result(result, call)?;
         }
@@ -307,78 +196,5 @@ impl Compiler<'_> {
         self.iterator_error("Iterator result interface is not an object.", call)?;
         self.out.bind(valid)?;
         Ok(())
-    }
-
-    // Emit the async-from-sync adapter in the parked frame. Its exception
-    // ranges cover only the iterator operations, not the caller's finally.
-    fn catch_sync_error(&mut self, start: usize) -> Result<i32> {
-        let end = self.out.position();
-        let binding = self.local()?;
-        self.handlers.push(interpreter::Handler {
-            range: start..end,
-            temporaries: 0..0,
-            target: end,
-            binding,
-        });
-        Ok(binding)
-    }
-
-    fn await_sync_item(
-        &mut self,
-        item: i32,
-        done: i32,
-        mode: i32,
-        iterator: i32,
-        call: (usize, usize),
-    ) -> Result<()> {
-        let ok = self.out.new_label();
-        let start = self.out.position();
-        self.emit_await(item)?;
-        self.out.branch(opcode("op_jmp"), &[], ok)?;
-        let error = self.catch_sync_error(start)?;
-        // Close on rejection from a non-final next/throw. An error in
-        // cleanup must not replace the original rejection.
-        let rethrow = self.out.new_label();
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(done)], rethrow)?;
-        self.resume_branch(mode, ResumeMode::Return, rethrow)?;
-        let cleanup = self.out.position();
-        self.close_iterator(iterator, call)?;
-        self.catch_sync_error(cleanup)?;
-        self.out.bind(rethrow)?;
-        self.emit("op_throw", &[Register(error)])?;
-        self.out.bind(ok)?;
-        Ok(())
-    }
-
-    fn await_tick(&mut self) -> Result<()> {
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let tick = self.snapshot(undefined)?;
-        self.emit_await(tick)
-    }
-
-    fn reject_sync_step(&mut self, start: usize) -> Result<()> {
-        let ok = self.out.new_label();
-        self.out.branch(opcode("op_jmp"), &[], ok)?;
-        let error = self.catch_sync_error(start)?;
-        self.await_tick()?;
-        self.emit("op_throw", &[Register(error)])?;
-        self.out.bind(ok)?;
-        Ok(())
-    }
-
-    fn wrap_sync_result(&mut self, item: i32, done: i32) -> Result<i32> {
-        // Await the adapter's iterator result as well as the inner value.
-        // This makes the second job and an inherited then getter observable.
-        let result = self.local()?;
-        self.emit("op_new_object", &[Register(result), Unsigned(0)])?;
-        let key = self.constant(RuntimeValue::text("value"))?;
-        self.set_member((result, key), item, true)?;
-        let key = self.constant(RuntimeValue::text("done"))?;
-        let boolean = self.local()?;
-        self.emit("op_not", &[Register(boolean), Register(done)])?;
-        self.emit("op_not", &[Register(boolean), Register(boolean)])?;
-        self.set_member((result, key), boolean, true)?;
-        Ok(result)
     }
 }

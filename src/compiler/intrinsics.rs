@@ -53,6 +53,7 @@ impl Compiler<'_> {
         let call = (0, 0);
         let (host, inputs) = match method {
             AsyncIteratorIdentity => return Ok((first - 1, 0)),
+            AsyncFromSync(mode, supplied) => return self.adapt_sync_step(mode, supplied),
             AsyncDispose => return self.async_iterator_dispose(first - 1),
             Addition => {
                 let left = self.primitive(first, call, Hint::Default)?;

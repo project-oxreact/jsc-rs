@@ -113,3 +113,57 @@ fn pinned_async_dispose() {
         assert_eq!(run(script), reference, "{file}");
     }
 }
+
+const SYNC: &[(&str,&str)] = &[
+    (
+        "let source={[Symbol.iterator](){return this},
+get next(){print('lookup');return function(v){gc();print('next',arguments.length,v);return {value:Promise.resolve(1)}}},
+throw(v){print('throw',arguments.length,v);return {value:Promise.resolve(2)}},
+return(v){print('return',arguments.length,v);return {done:true,value:Promise.resolve(3)}}};
+async function* gen(){yield* source}
+async function f(){let it=gen();print((await it.next()).value);gc();print((await it.throw(7)).value);let r=await it.return(8);print(r.value,r.done)}
+f().catch(e=>print(e.name))",
+        "lookup\nnext 1 undefined\n1\nthrow 1 7\n2\nreturn 1 8\n3 true",
+    ),
+    (
+        "let src={[Symbol.iterator](){return this},next(){return {value:1}},
+get return(){print('close');return function(){print(arguments.length);throw 44}}};
+async function* gen(){yield* src}
+let it=gen();it.next().then(()=>it.throw(2)).catch(e=>print(e));
+async function run(){try{for await(let x of src){gc();break}}catch(e){print('break',e)}}
+run()",
+        "close\n0\nclose\n0\nbreak 44\n44",
+    ),
+];
+
+#[test]
+fn async_from_sync() {
+    check(SYNC, false);
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn live_async_from_sync() {
+    check(SYNC, true);
+}
+
+fn pinned(name: &str) -> String {
+    let root = PathBuf::from(env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
+        .join("JSTests/stress");
+    std::fs::read_to_string(root.join(format!("{name}.js"))).unwrap()
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC, WEBKIT_SOURCE and WEBKIT_RELEASE"]
+fn pinned_async_from_sync() {
+    for suffix in [
+        "prototype-next-rejected-close-sync-iter",
+        "prototype-throw-close-sync-iter",
+        "prototype-throw-rejected-close-sync-iter",
+        "close-on-rejection-throwing-return",
+        "done-rejected-no-close",
+    ] {
+        let source = pinned(&format!("async-from-sync-iterator-{suffix}"));
+        let expected = native(&source);
+        assert_eq!(run(&source), expected, "{suffix}");
+    }
+}
