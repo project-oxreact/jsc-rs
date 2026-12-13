@@ -1856,21 +1856,21 @@ fn execute_script_inner<B: ScriptHost>(
                                     .and_then(|obj| obj.callback_info())
                                     .filter(|info| !construct || info.constructible)
                                 else {
-                                    // Iterator steps and other internal calls do
-                                    // not have a source expression of their own.
-                                    // The surrounding builtin is not the callee.
-                                    let text = block
-                                        .expression_spans
-                                        .get(&offset)
-                                        .and_then(|&(start, end)| source.get(start..end))
-                                        .unwrap_or_default();
                                     let value = if construct {
                                         realm.not_constructor(
                                             &value,
-                                            text,
+                                            active.call_text(offset, script_source),
                                             kind == CallKind::SuperConstruct,
                                         )?
                                     } else {
+                                        // Iterator steps and other internal calls do
+                                        // not have a source expression of their own.
+                                        // The surrounding builtin is not the callee.
+                                        let text = block
+                                            .expression_spans
+                                            .get(&offset)
+                                            .and_then(|&(start, end)| source.get(start..end))
+                                            .unwrap_or_default();
                                         realm.call_error(
                                             &value,
                                             super::object::Site { offset, text },

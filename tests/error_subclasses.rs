@@ -4,6 +4,14 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let list=['first',{cause:6}];let a=Error.apply(null,list);print(a.message,a.cause);
+         let inherited=Object.create(Array.prototype);Object.defineProperty(inherited,'0',{get(){gc();print('prototype');return 'inherited'}});
+         let items=new Array(2);Object.setPrototypeOf(items,inherited);Object.defineProperty(items,'1',{get(){print('own');return {cause:4}}});
+         let e=TypeError.apply(null,items);print(e.message,e.cause);
+         try{Iterator.prototype.every.call({},()=>true)}catch(e){print(e instanceof TypeError,e.message)}",
+        "first 6\nprototype\nown\ninherited 4\ntrue undefined is not a function",
+    ),
+    (
         "let g=createGlobalObject(),A=g.AggregateError;class Many extends A{constructor(x){super(x,'many',{cause:4});this.target=new.target}}
          let m=new Many([1,2]);gc();print(m.target===Many,m instanceof Many,m instanceof A,m instanceof Error,m instanceof g.Error,Error.isError(m));
          print(m.message,m.cause,m.errors instanceof g.Array,m.errors instanceof Array,m.errors.join(),String(m));
