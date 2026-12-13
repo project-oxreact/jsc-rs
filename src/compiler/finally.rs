@@ -203,7 +203,7 @@ impl Compiler<'_> {
         let error = self.local()?;
         let start = self.out.position();
         let first = self.locals as usize;
-        self.close_iterator(iter.state, (0, 0))?;
+        self.close_loop_iterator(iter)?;
         let end = self.out.position();
         self.out.branch(opcode("op_jmp"), &[], resume)?;
         self.handlers.push(interpreter::Handler {

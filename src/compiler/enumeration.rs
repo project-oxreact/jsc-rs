@@ -3,9 +3,19 @@
 // (ForInNode and ForOfNode) and BytecodeGenerator.cpp (iterator emission).
 // See WEBKIT-LICENSES and ../interpreter/COPYING.LIB.
 
+mod asynchronous;
+
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Keys,
+    Values,
+    Async,
+}
+
 pub(super) struct IteratorRegs {
+    asynchronous: Option<asynchronous::AsyncIterator>,
     pub script: i32,
     source: i32,
     cursor: i32,
@@ -38,6 +48,7 @@ impl Compiler<'_> {
         let begin = self.out.position();
         let undefined = self.constant(Word::UNDEFINED)?;
         let regs = IteratorRegs {
+            asynchronous: None,
             script: self.generator_iterable(source)?,
             source,
             state: self.local()?,
@@ -170,7 +181,7 @@ impl Compiler<'_> {
         left: &ForInit,
         right: ExprId,
         body: StmtId,
-        of: bool,
+        kind: Kind,
         depth: u16,
     ) -> Result<()> {
         self.scopes.push(Scope::new());
@@ -196,10 +207,19 @@ impl Compiler<'_> {
         }
         let step = self.out.new_label();
         let stop = self.out.new_label();
-        let (state, item, iterator) = if of {
-            let regs = self.open_iterator(source, true)?;
+        let (state, item, iterator) = if kind != Kind::Keys {
+            let regs = if kind == Kind::Async {
+                let span = p.expr(right).span;
+                self.open_async_iterator(source, (span.start.offset, span.end.offset))?
+            } else {
+                self.open_iterator(source, true)?
+            };
             self.out.bind(step)?;
-            self.iterator_next(&regs)?;
+            if let Some(protocol) = regs.asynchronous {
+                self.async_iterator_step(&regs, protocol)?;
+            } else {
+                self.iterator_next(&regs)?;
+            }
             self.out
                 .branch(opcode("op_jtrue"), &[Register(regs.done)], stop)?;
             (regs.state, regs.item, Some(regs))
@@ -262,6 +282,11 @@ impl Compiler<'_> {
             false,
             Some(receiver),
         )?;
+        self.require_iterator_result(result, call)?;
+        Ok(result)
+    }
+
+    fn require_iterator_result(&mut self, result: i32, call: (usize, usize)) -> Result<()> {
         let valid = self.out.new_label();
         let check = self.local()?;
         self.emit("op_is_object", &[Register(check), Register(result)])?;
@@ -269,7 +294,14 @@ impl Compiler<'_> {
             .branch(opcode("op_jtrue"), &[Register(check)], valid)?;
         self.iterator_error("Iterator result interface is not an object.", call)?;
         self.out.bind(valid)?;
-        Ok(result)
+        Ok(())
+    }
+
+    pub(super) fn close_loop_iterator(&mut self, regs: &IteratorRegs) -> Result<()> {
+        match regs.asynchronous {
+            Some(protocol) => self.close_async_iterator(regs, protocol),
+            None => self.close_iterator(regs.state, (0, 0)),
+        }
     }
 
     // Cache next exactly once. Return and throw are looked up on each

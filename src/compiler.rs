@@ -859,6 +859,11 @@ impl<'a> Compiler<'a> {
         self.emit("op_mov", &[Register(dst), Register(src)])
     }
 
+    fn await_into(&mut self, dst: i32, src: i32) -> Result<()> {
+        self.mov(dst, src)?;
+        self.emit_await(dst)
+    }
+
     fn snapshot(&mut self, src: i32) -> Result<i32> {
         let dst = self.local()?;
         self.mov(dst, src)?;
@@ -1234,8 +1239,7 @@ impl<'a> Compiler<'a> {
                     UnaryOp::Await => {
                         // A fresh local keeps the operand intact across suspension
                         // and receives the fulfillment value on resumption.
-                        self.mov(dst, src)?;
-                        self.emit_await(dst)?;
+                        self.await_into(dst, src)?;
                     }
                     UnaryOp::Typeof => self.emit("op_typeof", &args[..2])?,
                     UnaryOp::Plus => self.emit("op_to_number", &args[..3])?,
@@ -1521,15 +1525,14 @@ impl<'a> Compiler<'a> {
             StmtKind::Empty | StmtKind::Debugger => {}
             StmtKind::PatternDeclaration(pattern) => self.pattern_declaration(p, pattern, next)?,
             StmtKind::Class(class) => self.class_declaration(p, class, offset, next)?,
-            StmtKind::ForAwaitOf { .. } => {
-                return Err(Error::Unsupported {
-                    offset,
-                    feature: "async iteration",
-                });
+            StmtKind::ForIn { left, right, body } => {
+                self.enumeration(p, left, *right, *body, enumeration::Kind::Keys, next)?;
             }
-            StmtKind::ForIn { left, right, body } | StmtKind::ForOf { left, right, body } => {
-                let of = matches!(stmt.kind, StmtKind::ForOf { .. });
-                self.enumeration(p, left, *right, *body, of, next)?;
+            StmtKind::ForOf { left, right, body } => {
+                self.enumeration(p, left, *right, *body, enumeration::Kind::Values, next)?;
+            }
+            StmtKind::ForAwaitOf { left, right, body } => {
+                self.enumeration(p, left, *right, *body, enumeration::Kind::Async, next)?;
             }
             StmtKind::Throw(value) => {
                 // Only specialize unshadowed constructors with no options or
