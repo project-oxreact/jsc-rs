@@ -224,7 +224,7 @@ impl RuntimeObjects {
         0x1000 | u64::from(id)
     }
 
-    fn object_id(raw: u64) -> Option<ObjectId> {
+    pub(crate) fn object_id(raw: u64) -> Option<ObjectId> {
         if raw & 0xffff_ffff_ffff_f000 == 0x1000 {
             Some((raw & 0xfff) as ObjectId)
         } else {
@@ -331,7 +331,7 @@ impl RuntimeObjects {
             .ok_or(RunnerError::InvalidObject { raw: u64::from(id) })
     }
 
-    fn descriptor(&self, id: ObjectId) -> Result<AccessDescriptor, RunnerError> {
+    pub(crate) fn descriptor(&self, id: ObjectId) -> Result<AccessDescriptor, RunnerError> {
         match self.object(id)? {
             Object::Dense(array) => Ok(AccessDescriptor::Dense(DenseArrayDescriptor::new(
                 array.shape,
@@ -353,14 +353,14 @@ impl RuntimeObjects {
         }
     }
 
-    fn epoch(&self, id: ObjectId) -> Result<u64, RunnerError> {
+    pub(crate) fn epoch(&self, id: ObjectId) -> Result<u64, RunnerError> {
         match self.object(id)? {
             Object::Dense(array) => Ok(array.epoch),
             Object::View(view) => Ok(view.epoch ^ self.buffers[view.buffer].epoch),
         }
     }
 
-    fn context(
+    pub(crate) fn context(
         &self,
         id: ObjectId,
         key: u64,
@@ -406,14 +406,14 @@ impl RuntimeObjects {
         Ok(context)
     }
 
-    fn memory_len(&self, id: ObjectId) -> Result<u64, RunnerError> {
+    pub(crate) fn memory_len(&self, id: ObjectId) -> Result<u64, RunnerError> {
         match self.object(id)? {
             Object::Dense(array) => Ok(array.elements.len() as u64 * 4),
             Object::View(view) => Ok(self.buffers[view.buffer].bytes.len() as u64),
         }
     }
 
-    fn apply_store(
+    pub(crate) fn apply_store(
         &mut self,
         id: ObjectId,
         memory: &BTreeMap<u64, u64>,
@@ -607,7 +607,7 @@ struct RunnerOp {
     branch_target: Option<usize>,
 }
 
-fn descriptor_tag(descriptor: AccessDescriptor) -> u64 {
+pub(crate) fn descriptor_tag(descriptor: AccessDescriptor) -> u64 {
     match descriptor {
         AccessDescriptor::Dense(_) => 0,
         AccessDescriptor::TypedView(view) => {
@@ -978,8 +978,6 @@ impl<'a> ScriptRunner<'a> {
     where
         F: FnMut(&mut RuntimeObjects),
     {
-        self.counters = RunnerCounters::default();
-        self.slow_events.clear();
         let mut registers = BTreeMap::new();
         for (index, argument) in arguments.iter().enumerate() {
             let register = 6 + index as i32;
@@ -989,7 +987,32 @@ impl<'a> ScriptRunner<'a> {
             };
             registers.insert(register, value);
         }
-        let mut pc = 0usize;
+        self.run_from_with_hook(0, registers, objects, hook)
+    }
+
+    pub fn run_from(
+        &mut self,
+        pc: usize,
+        registers: BTreeMap<i32, u64>,
+        objects: &mut RuntimeObjects,
+    ) -> Result<RunnerOutcome, RunnerError> {
+        self.run_from_with_hook(pc, registers, objects, &mut |_| {})
+    }
+
+    pub fn run_from_with_hook<F>(
+        &mut self,
+        start_pc: usize,
+        registers: BTreeMap<i32, u64>,
+        objects: &mut RuntimeObjects,
+        hook: &mut F,
+    ) -> Result<RunnerOutcome, RunnerError>
+    where
+        F: FnMut(&mut RuntimeObjects),
+    {
+        self.counters = RunnerCounters::default();
+        self.slow_events.clear();
+        let mut registers = registers;
+        let mut pc = start_pc;
         let mut steps = 0usize;
         loop {
             if steps >= self.config.max_steps {

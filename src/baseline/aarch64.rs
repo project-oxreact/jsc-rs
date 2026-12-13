@@ -79,6 +79,7 @@ pub mod lower;
 pub mod metadata;
 pub mod runner;
 pub mod script;
+pub mod word_runner;
 
 use std::fmt;
 
