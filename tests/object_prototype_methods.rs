@@ -454,17 +454,51 @@ fn object_prototype_methods_report_shadowing_and_nullish_errors() {
     assert_eq!(actual.lines().collect::<Vec<_>>(), EXPECTED_ERRORS);
 }
 
+const EXTRACTED: &str = r#"
+var proto = Object.prototype;
+var own = Function.prototype.call.bind(proto.hasOwnProperty);
+var enumerable = Function.prototype.call.bind(proto.propertyIsEnumerable);
+var key = Symbol("key");
+var target = Object.create({ inherited: 1 });
+Object.defineProperty(target, key, {value: 3});
+print(own(target,key), enumerable(target,key), own(target,"inherited"));
+print(proto.isPrototypeOf.apply(proto,[target]), own("abc", 1), enumerable("abc", "length"));
+for (var n of ["hasOwnProperty", "propertyIsEnumerable", "isPrototypeOf"]) {
+    var d = Object.getOwnPropertyDescriptor(proto,n);
+    print(d.value.name, d.value.length, d.enumerable,d.writable,d.configurable,d.value === proto[n]);
+}
+var seen = [];
+try { own(null, { toString(){ seen.push("key"); return "x" } }); } catch(e) { print(seen[0], e.name); }
+var other = createGlobalObject();
+print(other.Object.prototype.hasOwnProperty !== proto.hasOwnProperty);
+var original = proto.hasOwnProperty;
+delete proto.hasOwnProperty;
+print(typeof target.hasOwnProperty, own(target,key));
+Object.defineProperty(proto,"hasOwnProperty",{value:original,writable:true,configurable:true});
+"#;
+
+const EXPECTED_EXTRACTED: &[&str] = &[
+    "true false false",
+    "true true false",
+    "hasOwnProperty 1 false true true true",
+    "propertyIsEnumerable 1 false true true true",
+    "isPrototypeOf 1 false true true true",
+    "key TypeError",
+    "true",
+    "undefined true",
+];
+
 #[test]
-fn object_prototype_methods_are_direct_only() {
-    let output = run_script(
-        env!("CARGO_BIN_EXE_jsc").as_ref(),
-        None,
-        "print(Object.prototype.hasOwnProperty === undefined, \
-         Object.prototype.isPrototypeOf === undefined, \
-         Object.prototype.propertyIsEnumerable === undefined);",
-    );
+fn object_prototype_queries_can_be_extracted_and_uncurried() {
+    let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, EXTRACTED);
     assert_success("rust", &output);
-    assert_eq!(output.stdout, b"true true true\n");
+    assert_eq!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        EXPECTED_EXTRACTED
+    );
 }
 
 #[test]
@@ -473,6 +507,7 @@ fn object_prototype_methods_match_native() {
     let (native, lib) = native_shell();
     for (label, source, expected) in [
         ("values", SCRIPT, EXPECTED),
+        ("extracted", EXTRACTED, EXPECTED_EXTRACTED),
         ("errors", ERRORS, EXPECTED_ERRORS),
     ] {
         let native_output = run_script(&native, Some(&lib), source);

@@ -87,6 +87,9 @@ pub(crate) enum BuiltinFrame {
     FunctionArguments,
     LoadArguments,
     ObjectToString,
+    ObjectHasOwnProperty,
+    ObjectPropertyIsEnumerable,
+    ObjectIsPrototypeOf,
     RegExpToString,
     FunctionToString,
     FunctionCall,
@@ -1009,6 +1012,9 @@ impl HostConstructor {
                         | StringRaw
                         | RegExpToString
                         | ObjectToString
+                        | ObjectHasOwnProperty
+                        | ObjectPropertyIsEnumerable
+                        | ObjectIsPrototypeOf
                         | FunctionToString
                         | ErrorToString
                         | Object(_)

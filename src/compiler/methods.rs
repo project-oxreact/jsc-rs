@@ -32,9 +32,6 @@ enum Borrowed {
     LastIndexOf,
     RegExpToString,
     ObjectToString,
-    HasOwnProperty,
-    IsPrototypeOf,
-    PropertyIsEnumerable,
 }
 
 impl Compiler<'_> {
@@ -135,18 +132,6 @@ impl Compiler<'_> {
                 self.object_prototype_keyed_shadow(p, *object, depth, call, "toString")?
             {
                 Some((Borrowed::ObjectToString, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.object_prototype_keyed_shadow(p, *object, depth, call, "hasOwnProperty")?
-            {
-                Some((Borrowed::HasOwnProperty, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.object_prototype_keyed_shadow(p, *object, depth, call, "isPrototypeOf")?
-            {
-                Some((Borrowed::IsPrototypeOf, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.object_prototype_keyed_shadow(p, *object, depth, call, "propertyIsEnumerable")?
-            {
-                Some((Borrowed::PropertyIsEnumerable, shadow, args))
             } else if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
                 Some((Borrowed::At, shadow, args))
             } else if let Some((shadow, args)) = self.includes_shadow(p, *object, depth, call)? {
@@ -513,20 +498,6 @@ impl Compiler<'_> {
                 Some((Borrowed::ObjectToString, _, _)) => {
                     self.borrowed_object_to_string(&inputs[1..], call)?
                 }
-                Some((Borrowed::HasOwnProperty, _, _)) => self.borrowed_object_prototype_keyed(
-                    ObjectPrototypeMethod::HasOwnProperty,
-                    &inputs[1..],
-                    call,
-                )?,
-                Some((Borrowed::IsPrototypeOf, _, _)) => {
-                    self.borrowed_is_prototype_of(&inputs[1..], call)?
-                }
-                Some((Borrowed::PropertyIsEnumerable, _, _)) => self
-                    .borrowed_object_prototype_keyed(
-                        ObjectPrototypeMethod::PropertyIsEnumerable,
-                        &inputs[1..],
-                        call,
-                    )?,
                 None => unreachable!("intrinsic path has a borrowed method"),
             };
             self.mov(result, copy)?;
@@ -799,7 +770,7 @@ impl Compiler<'_> {
         Ok(result)
     }
 
-    fn borrowed_object_prototype_keyed(
+    pub(super) fn borrowed_object_prototype_keyed(
         &mut self,
         method: ObjectPrototypeMethod,
         args: &[i32],
@@ -823,7 +794,11 @@ impl Compiler<'_> {
         )
     }
 
-    fn borrowed_is_prototype_of(&mut self, args: &[i32], call: (usize, usize)) -> Result<i32> {
+    pub(super) fn borrowed_is_prototype_of(
+        &mut self,
+        args: &[i32],
+        call: (usize, usize),
+    ) -> Result<i32> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let receiver = args.first().copied().unwrap_or(undefined);
         let value = args.get(1).copied().unwrap_or(undefined);

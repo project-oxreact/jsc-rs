@@ -67,6 +67,7 @@ pub(super) struct Prototypes {
     object_constructor: Value,
     // Compare original identities when taking a data-only context snapshot.
     proto_accessors: (Value, Value),
+    object_queries: [Value; 3],
     define_getter: Value,
     define_setter: Value,
     lookup_getter: Value,
@@ -179,6 +180,9 @@ impl Prototypes {
         [
             self.object,
             self.object_constructor,
+            self.object_queries[0],
+            self.object_queries[1],
+            self.object_queries[2],
             self.define_getter,
             self.define_setter,
             self.date,
@@ -1226,6 +1230,24 @@ impl Realm {
             &Descriptor::data(array_values, Some(true), Some(false), Some(true)),
         )?;
         self.install_bind(function_prototype)?;
+        let query = |name: &'static str, frame| -> Result<Value, ObjError> {
+            let function =
+                self.dynamic_intrinsic(function_prototype, name, HostConstructor::Builtin(frame))?;
+            space.define_own_property(
+                object,
+                &name.into(),
+                &Descriptor::data(Some(function), Some(true), Some(false), Some(true)),
+            )?;
+            Ok(function)
+        };
+        let object_queries = [
+            query("hasOwnProperty", BuiltinFrame::ObjectHasOwnProperty)?,
+            query(
+                "propertyIsEnumerable",
+                BuiltinFrame::ObjectPropertyIsEnumerable,
+            )?,
+            query("isPrototypeOf", BuiltinFrame::ObjectIsPrototypeOf)?,
+        ];
         let define_getter = self.dynamic_intrinsic(
             function_prototype,
             "__defineGetter__",
@@ -1513,6 +1535,7 @@ impl Realm {
             intl_locale: intl.locale_prototype,
             intl_locale_constructor: intl.locale_constructor,
             proto_accessors: (getter, setter),
+            object_queries,
             define_getter,
             define_setter,
             lookup_getter,
@@ -1817,7 +1840,7 @@ impl ObjectRef {
     pub(crate) fn pristine_object_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
         let roots = realm.prototypes()?;
-        if keys.len() != 6 {
+        if keys.len() != 9 {
             return Ok(false);
         }
         let proto = realm
@@ -1842,6 +1865,15 @@ impl ObjectRef {
             && matches!(constructor, Some(crate::property::Property::Data {
             value, writable: true, enumerable: false, configurable: true
         }) if value == roots.object_constructor)
+            && function(
+                &PropertyKey::from("hasOwnProperty"),
+                roots.object_queries[0],
+            )
+            && function(
+                &PropertyKey::from("propertyIsEnumerable"),
+                roots.object_queries[1],
+            )
+            && function(&PropertyKey::from("isPrototypeOf"), roots.object_queries[2])
             && function(&PropertyKey::from("__defineGetter__"), roots.define_getter)
             && function(&PropertyKey::from("__defineSetter__"), roots.define_setter)
             && function(&PropertyKey::from("__lookupGetter__"), roots.lookup_getter)
