@@ -215,6 +215,7 @@ impl Runtime<'_> {
                                 | HostConstructor::Date
                                 | HostConstructor::SharedArrayBuffer
                                 | HostConstructor::TypedArray(_)
+                                | HostConstructor::DataView
                         )
                     )
                     || matches!(o.host_constructor(), Some(HostConstructor::Wasm(f)) if f.is_constructor())

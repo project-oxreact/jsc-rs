@@ -517,6 +517,12 @@ impl Runtime<'_> {
                     )
                 });
             }
+            CollectionFunction::DataViewGetter(name) => {
+                return self
+                    .realm
+                    .data_view_getter(receiver, name)
+                    .map_err(|message| self.throw_type_error(message, Site { offset, text: &[] }));
+            }
             CollectionFunction::TypedValues => {
                 if !matches!(receiver,R::Object(view) if view.is_typed_array()) {
                     return Err(self.throw_type_error(
@@ -606,6 +612,7 @@ impl Runtime<'_> {
             | CollectionFunction::IsArray
             | CollectionFunction::TypedMethod(_)
             | CollectionFunction::TypedGetter(_)
+            | CollectionFunction::DataViewGetter(_)
             | CollectionFunction::TypedValues
             | CollectionFunction::ArrayNext
             | CollectionFunction::RegExpStringNext

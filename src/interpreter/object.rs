@@ -103,6 +103,8 @@ pub(in crate::interpreter) enum CollectionFunction {
     TypedValues,
     TypedMethod(TypedMethod),
     TypedGetter(&'static str),
+    /// A getter of `DataView.prototype`: `buffer`, `byteLength` or `byteOffset`.
+    DataViewGetter(&'static str),
     Size,
     BuiltinFrame(super::BuiltinFrame),
     /// `%RegExpStringIteratorPrototype%.next`.
@@ -139,8 +141,8 @@ pub(crate) use symbols::{
     to_string_error as symbol_string_error,
 };
 pub(crate) use typed::{
-    AtomicMethod, AtomicOp, BufferMethod, BufferOp, HexMethod, SortMode, TypedMethod, TypedOp,
-    TypedStep,
+    AtomicMethod, AtomicOp, BufferMethod, BufferOp, DataViewStep, HexMethod, SortMode, TypedMethod,
+    TypedOp, TypedStep,
 };
 
 #[derive(Default)]

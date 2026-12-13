@@ -101,7 +101,7 @@ pub(crate) use atomics::{AtomicMethod, AtomicOp};
 mod base64;
 mod callbacks;
 mod construction;
-pub(crate) use construction::TypedOp;
+pub(crate) use construction::{DataViewStep, TypedOp};
 mod hex;
 mod methods;
 mod shared;
@@ -487,6 +487,7 @@ impl Realm {
         let is_view = self.dynamic_intrinsic(function, "isView", HostConstructor::IsView)?;
         define(constructor, "isView", is_view, true)?;
         let constructor = install(function, "DataView", HostConstructor::DataView, data_view)?;
+        self.install_data_view_getters(data_view, function)?;
         // JSC exposes the element size on this constructor, but not on
         // DataView.prototype or its instances.
         define(constructor, "BYTES_PER_ELEMENT", Value::int32(1), false)?;
@@ -620,6 +621,74 @@ impl Realm {
             )?;
         }
         Ok(())
+    }
+
+    /// The `buffer`, `byteLength` and `byteOffset` accessors of
+    /// `DataView.prototype`, which a subclass can override and a receiver of
+    /// another kind is refused by.
+    fn install_data_view_getters(
+        self: &Rc<Self>,
+        prototype: Value,
+        function: Value,
+    ) -> Result<(), ObjError> {
+        for name in DATA_VIEW_READ_ONLY {
+            let weak = Rc::downgrade(self);
+            let getter = self.space.new_function(
+                Rc::new(move |_, call| {
+                    let realm = weak.upgrade().ok_or(ObjError::NotAnObject)?;
+                    let this = realm.load(call.this).map_err(|_| ObjError::NotAnObject)?;
+                    let value = realm
+                        .data_view_getter(&this, name)
+                        .map_err(ObjError::TypeError)?;
+                    realm.store(value).map_err(|_| ObjError::NotAnObject)
+                }),
+                vec![],
+            )?;
+            self.space.set_prototype_of(getter, Some(function))?;
+            self.register_builtin(
+                getter,
+                &format!("get {name}"),
+                0,
+                CollectionKind::Map,
+                CollectionFunction::DataViewGetter(name),
+            )?;
+            self.space.define_own_property(
+                prototype,
+                &name.into(),
+                &Descriptor::accessor(Some(getter), None, Some(false), Some(true)),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// What a `DataView.prototype` getter answers for `receiver`, or the
+    /// message of the `TypeError` it throws.
+    pub(super) fn data_view_getter(
+        self: &Rc<Self>,
+        receiver: &R,
+        name: &str,
+    ) -> Result<R, &'static str> {
+        let object = receiver
+            .object()
+            .ok()
+            .filter(|object| object.is_data_view())
+            .ok_or(match name {
+                "buffer" => "DataView.prototype.buffer expects |this| to be a DataView object",
+                "byteLength" => {
+                    "DataView.prototype.byteLength expects |this| to be a DataView object"
+                }
+                _ => "DataView.prototype.byteOffset expects |this| to be a DataView object",
+            })?;
+        let Some(Slot::DataView(view)) = object.typed_slot() else {
+            return Err(OUT_OF_BOUNDS_VIEW);
+        };
+        Ok(match name {
+            "buffer" => self
+                .buffer_object_of(object.identity())
+                .map_err(|_| OUT_OF_BOUNDS_VIEW)?,
+            "byteLength" => number(view.byte_length().map_err(|_| OUT_OF_BOUNDS_VIEW)?),
+            _ => number(view.byte_offset().map_err(|_| OUT_OF_BOUNDS_VIEW)?),
+        })
     }
 
     /// JSC distinguishes a primitive receiver from an object that is simply
@@ -1043,7 +1112,9 @@ impl ObjectRef {
             Slot::DataView(view) => {
                 // An own script property shadows the prototype accessor, as
                 // Object.defineProperty just installed.
-                if name.is_some_and(|n| DATA_VIEW_READ_ONLY.contains(&n)) && self.is_own(key)? {
+                if name.is_some_and(|n| DATA_VIEW_READ_ONLY.contains(&n))
+                    && (self.0.realm.prototypes()?.buffers.is_some() || self.is_own(key)?)
+                {
                     return Ok(None);
                 }
                 match name {
@@ -1133,7 +1204,8 @@ impl ObjectRef {
             return Ok(None);
         }
         if reserved && !self.is_own(key)? {
-            if self.has_view_intrinsics()
+            if (self.has_view_intrinsics()
+                || self.is_data_view() && self.0.realm.prototypes()?.buffers.is_some())
                 && self
                     .0
                     .realm
@@ -1514,6 +1586,24 @@ impl Runtime<'_> {
 
     /// `new DataView(buffer, byteOffset, byteLength)`, checking its arguments in
     /// the order `constructDataViewImpl` does.
+    /// The buffer a `DataView` constructor was given, or the engine's
+    /// `TypeError` for anything that is not one.
+    pub(super) fn data_view_source(
+        &self,
+        value: &R,
+        site: Site<'_>,
+    ) -> Result<(ObjectRef, ArrayBuffer), Error> {
+        let not_a_buffer =
+            || self.throw_type_error("Expected ArrayBuffer for the first argument.", site);
+        let R::Object(object) = value else {
+            return Err(not_a_buffer());
+        };
+        let Some(Slot::Buffer { buffer, .. }) = object.typed_slot() else {
+            return Err(not_a_buffer());
+        };
+        Ok((object.clone(), buffer))
+    }
+
     pub(crate) fn construct_data_view(
         &self,
         args: &[R],
@@ -1526,14 +1616,8 @@ impl Runtime<'_> {
                 self.throw_type_error("DataView constructor requires at least one argument.", site)
             );
         };
-        let not_a_buffer =
-            || self.throw_type_error("Expected ArrayBuffer for the first argument.", site);
-        let R::Object(object) = first else {
-            return Err(not_a_buffer());
-        };
-        let Some(Slot::Buffer { buffer, .. }) = object.typed_slot() else {
-            return Err(not_a_buffer());
-        };
+        let (object, buffer) = self.data_view_source(first, site)?;
+        let object = &object;
         let mut offset = 0;
         if let Some(argument) = args.get(1) {
             offset = to_index(self, "byteOffset", argument, site)?;
@@ -1561,6 +1645,114 @@ impl Runtime<'_> {
         let view = buffers::DataView::new(&buffer, offset as usize, length)
             .map_err(|error| self.buffer_error(error, site))?;
         self.realm().new_view_cell(object, Slot::DataView(view))
+    }
+
+    /// The steps of the `DataView` constructor a derived class or
+    /// `Reflect.construct` runs in a frame, so that the conversions of the
+    /// offset and the length and the read of `new.target.prototype` happen
+    /// where the engine does them. The primitives arrive converted.
+    pub(super) fn data_view_step(
+        &self,
+        step: DataViewStep,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        match step {
+            DataViewStep::Buffer(count) => {
+                if count == 0 {
+                    return Err(self.throw_type_error(
+                        "DataView constructor requires at least one argument.",
+                        site,
+                    ));
+                }
+                self.data_view_source(&args[0], site)?;
+                Ok(UNDEFINED)
+            }
+            DataViewStep::Offset => {
+                let (_, buffer) = self.data_view_source(&args[0], site)?;
+                let offset = to_index(self, "byteOffset", &args[1], site)?;
+                if buffer.is_detached() {
+                    let error = buffers::TypeError::BufferAlreadyDetached;
+                    return Err(self.throw_type_error(&error.to_string(), site));
+                }
+                // The length the later check compares with is the one the
+                // offset was checked against, not what the hooks leave.
+                let capacity = buffer.byte_length() as u64;
+                if offset > capacity {
+                    let error = buffers::RangeError::ByteOffsetExceedsBuffer;
+                    return Err(self.throw_range_error(&error.to_string(), site));
+                }
+                Ok(Word::from_number_purified(capacity as f64).into())
+            }
+            DataViewStep::Length => {
+                let [offset, length, capacity] = args else {
+                    return Err(Error::Heap);
+                };
+                if length.as_scalar().is_some_and(Word::is_undefined) {
+                    return Ok(UNDEFINED);
+                }
+                let offset = to_index(self, "byteOffset", offset, site)?;
+                let wanted = to_index(self, "byteLength", length, site)?;
+                let capacity = capacity.try_to_number()? as u64;
+                if offset + wanted > capacity {
+                    let error = buffers::RangeError::LengthOutOfRangeOfBuffer;
+                    return Err(self.throw_range_error(&error.to_string(), site));
+                }
+                Ok(Word::from_number_purified(wanted as f64).into())
+            }
+            DataViewStep::Construct => {
+                let [target, prototype, first, offset, length] = args else {
+                    return Err(Error::Heap);
+                };
+                let parent = match prototype {
+                    R::Object(object) if object.is_proxy() => return Err(self.unsupported(site)),
+                    R::Object(object) => object.identity(),
+                    _ => {
+                        // Not an object: the prototype of the realm of
+                        // `new.target`, as for the typed arrays.
+                        let mut target = target.clone();
+                        while target.object()?.is_proxy() {
+                            target = self.realm.load(target.object()?.live_slots()?.0)?;
+                        }
+                        self.realm
+                            .constructor_roots(&target)?
+                            .buffers
+                            .ok_or(Error::Heap)?
+                            .data_view
+                    }
+                };
+                let (object, buffer) = self.data_view_source(first, site)?;
+                let offset = to_index(self, "byteOffset", offset, site)?;
+                let length = if length.as_scalar().is_some_and(Word::is_undefined) {
+                    None
+                } else {
+                    Some(to_index(self, "byteLength", length, site)?)
+                };
+                // What the prototype's getter did to the buffer is checked
+                // last, as the engine does when it makes the view.
+                if buffer.is_detached() {
+                    let error = buffers::TypeError::BufferAlreadyDetached;
+                    return Err(self.throw_type_error(&error.to_string(), site));
+                }
+                if length.is_some_and(|length| offset + length > buffer.byte_length() as u64) {
+                    let error = buffers::RangeError::LengthOutOfRangeOfBuffer;
+                    return Err(self.throw_range_error(&error.to_string(), site));
+                }
+                let view =
+                    buffers::DataView::new(&buffer, offset as usize, length.map(|n| n as usize))
+                        .map_err(|error| self.buffer_error(error, site))?;
+                let result = self.realm().new_view_cell(&object, Slot::DataView(view))?;
+                if !self
+                    .realm
+                    .space
+                    .set_prototype_of(result.object()?.identity(), Some(parent))
+                    .map_err(|_| Error::Heap)?
+                {
+                    return Err(Error::Heap);
+                }
+                Ok(result)
+            }
+        }
     }
 
     /// `DataView.prototype.get<Type>(byteOffset, littleEndian)` and

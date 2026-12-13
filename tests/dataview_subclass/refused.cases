@@ -1,0 +1,9 @@
+t('method override', ()=>{ class E extends DataView { getInt8(i){ return super.getInt8(i) + 100 } } var e = new E(buffer); e.setInt8(0, 5); return [e.getInt8(0), DataView.prototype.getInt8.call(e, 0)] });
+t('proto methods same', ()=>[D.prototype.getInt8 === DataView.prototype.getInt8, Object.getOwnPropertyNames(D.prototype).join()]);
+t('isView', ()=>[ArrayBuffer.isView(new D(buffer)), ArrayBuffer.isView(new DataView(buffer)), ArrayBuffer.isView(buffer), ArrayBuffer.isView(), ArrayBuffer.isView({}), ArrayBuffer.isView(new Proxy(new DataView(buffer), {}))]);
+t('reflect construct', ()=>{ function F(){} F.prototype = { marker: 1 }; var d = Reflect.construct(DataView, [buffer, 2], F); return [Object.getPrototypeOf(d) === F.prototype, d.marker, d instanceof DataView, typeof d.getInt8, ArrayBuffer.isView(d)] });
+t('foreign methods', ()=>{ var d = new D(buffer); var f = o.DataView.prototype.getInt8; try { f.call(d, 0); return 'ok' } catch (e) { return e.name } });
+t('foreign method brand', ()=>{ var f = o.DataView.prototype.getInt8; try { f.call({}, 0) } catch (e) { return [e instanceof o.TypeError, e.message] } });
+t('prototype swap', ()=>{ var d = new D(buffer); Object.setPrototypeOf(d, Object.prototype); return [typeof d.getInt8, ArrayBuffer.isView(d), Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength').get.call(d)] });
+t('extends null proto', ()=>{ class E extends DataView {} E.prototype.__proto__ = null; return typeof new E(buffer).getInt8 });
+t('super method call', ()=>{ class E extends DataView { m(){ return super.getUint8(0) } } var e = new E(buffer); e.setUint8(0, 9); return e.m() });

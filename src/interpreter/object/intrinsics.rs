@@ -95,6 +95,9 @@ pub(crate) enum BuiltinFrame {
     DateCall,
     DateMethod(&'static str, u8),
     TypedConstruct,
+    /// `new DataView(...)` through a function object, with the number of
+    /// arguments the call made (at most three).
+    DataViewConstruct(u8),
     TypedPrototype(&'static str, u8),
     /// `TypedArray.prototype.set` with an array-like source: observable length
     /// and element Gets, per-element conversion, and a fixed target length for
@@ -271,6 +274,9 @@ impl BuiltinFrame {
             }
             Some(HostConstructor::TypedArray(Some(_))) if construct => {
                 return Some(Self::TypedConstruct);
+            }
+            Some(HostConstructor::DataView) if construct => {
+                return Some(Self::DataViewConstruct(args.len().min(3) as u8));
             }
             // Ordinary Object calls and new Object(value) perform ToObject.
             // With a distinct new.target, even an object argument is ignored.

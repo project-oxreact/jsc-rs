@@ -178,6 +178,40 @@ impl Compiler<'_> {
         self.typed_step(TypedOp::CheckResult, &[output, count, source])
     }
 
+    /// `new DataView(buffer, byteOffset, byteLength)` from a frame, in the
+    /// engine's order: the arguments are counted and the buffer checked, the
+    /// offset converted and checked, the length converted and checked against
+    /// what the offset was, and only then is `new.target.prototype` read. The
+    /// buffer is checked again for what that read left of it.
+    pub(super) fn data_view_construct(&mut self, count: u8) -> Result<i32> {
+        use interpreter::DataViewStep;
+        let first = FIRST_ARGUMENT as i32;
+        let target = first - 1;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        self.typed_step(TypedOp::DataView(DataViewStep::Buffer(count)), &[first])?;
+        let offset = if count > 1 {
+            self.primitive(first + 1, (0, 0), Hint::Number)?
+        } else {
+            undefined
+        };
+        let capacity =
+            self.typed_step(TypedOp::DataView(DataViewStep::Offset), &[first, offset])?;
+        let length = if count > 2 {
+            let length = self.primitive(first + 2, (0, 0), Hint::Number)?;
+            self.typed_step(
+                TypedOp::DataView(DataViewStep::Length),
+                &[offset, length, capacity],
+            )?
+        } else {
+            undefined
+        };
+        let prototype = self.iterator_member(target, "prototype")?;
+        self.typed_step(
+            TypedOp::DataView(DataViewStep::Construct),
+            &[target, prototype, first, offset, length],
+        )
+    }
+
     pub(super) fn typed_construct(&mut self) -> Result<i32> {
         let first = FIRST_ARGUMENT as i32;
         let target = first - 1;

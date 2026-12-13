@@ -4,8 +4,23 @@
 
 use super::*;
 
+/// The pieces of the `DataView` constructor that a frame runs between the
+/// conversions of its arguments.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum DataViewStep {
+    /// The number of arguments the call made, and whether the first is a buffer.
+    Buffer(u8),
+    /// The offset, checked against the buffer; its byte length.
+    Offset,
+    /// The length, checked against the byte length the offset was.
+    Length,
+    /// The view, with the prototype `new.target` named.
+    Construct,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum TypedOp {
+    DataView(DataViewStep),
     Atomic(AtomicOp),
     BufferOp(BufferOp),
     CheckLength,
@@ -342,6 +357,7 @@ impl Runtime<'_> {
                 check_alignment(self, element, offset, site)?;
                 Ok(Word::from_number_purified(offset as f64).into())
             }
+            TypedOp::DataView(step) => self.data_view_step(step, args, site),
             TypedOp::Construct => {
                 let [callee, target, prototype, inputs @ ..] = args else {
                     return Err(Error::Heap);

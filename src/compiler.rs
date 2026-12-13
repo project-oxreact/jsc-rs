@@ -1608,7 +1608,7 @@ impl<'a> Compiler<'a> {
                 if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name)
                     if (matches!(name.as_str(), "RegExp" | "BigInt" | "Symbol"
                         | "Number" | "Boolean" | "String")
-                        || builtins::is_buffer_constructor(name) && !(self.shell && builtins::typed_array_element(name).is_some()))
+                        || builtins::is_buffer_constructor(name) && !(self.shell && builtins::constructs_by_frame(name)))
                         && self.binding(name).is_none() && !self.dynamic_name(name)) =>
             {
                 self.call(p, id, next)
@@ -1624,7 +1624,7 @@ impl<'a> Compiler<'a> {
                 if let ExprKind::Identifier(name) = &p.expr(*callee).kind
                     && self.binding(name).is_none()
                     && !self.is_hidden_name(name)
-                    && !(self.shell && builtins::typed_array_element(name).is_some())
+                    && !(self.shell && builtins::constructs_by_frame(name))
                     && !self.dynamic_name(name)
                     && !matches!(
                         name.as_str(),

@@ -94,7 +94,7 @@ impl Compiler<'_> {
                 && self.host_global(name)
                 && !self.dynamic_name(name)
                 && !interpreter::is_error_global(name)
-                && !(self.shell && builtins::typed_array_element(name).is_some())
+                && !(self.shell && builtins::constructs_by_frame(name))
                 && !matches!(
                     name.as_str(),
                     "undefined"

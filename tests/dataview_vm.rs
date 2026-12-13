@@ -153,12 +153,6 @@ fn lines(source: &str) -> Vec<String> {
     out
 }
 
-fn compile_error(source: &str) -> CompileError {
-    compile(&source.encode_utf16().collect::<Vec<_>>())
-        .err()
-        .unwrap_or_else(|| panic!("{source} compiled"))
-}
-
 #[test]
 fn the_corpus_prints_what_the_native_shell_printed() {
     let out = lines(CORPUS);
@@ -366,16 +360,13 @@ fn shadowed_accessors_use_the_property_value() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 12] = [
+const REFUSED: [&str; 9] = [
     "print(typeof new DataView(new ArrayBuffer(8)).getInt8)",
     "print(typeof new DataView(new ArrayBuffer(8)).setFloat64)",
     "print(typeof new DataView(new ArrayBuffer(8)).getBigInt64)",
     "print(typeof new DataView(new ArrayBuffer(8)).hasOwnProperty)",
-    "print(new DataView(new ArrayBuffer(8)).__proto__ === DataView.prototype)",
     "print(new DataView(new ArrayBuffer(8)).setInt8(0, {valueOf: 1}))",
     "print(new DataView(new ArrayBuffer(8)).getInt8({valueOf: 1}))",
-    "print(new DataView(new ArrayBuffer(8), {valueOf: 1}).byteOffset)",
-    "print(new DataView(new ArrayBuffer(8), 0, {valueOf: 1}).byteLength)",
     "print(new DataView(new ArrayBuffer(8)).getBigInt64(0))",
     "try { new DataView(new ArrayBuffer(8)).setBigInt64(0, 1) } catch (e) { print(e) }",
     // The value converts before the bounds are checked, so the out-of-range offset comes second.
@@ -400,13 +391,6 @@ fn unsupported_paths_fail_explicitly() {
         lines("print(new DataView(new SharedArrayBuffer(8)).byteLength)"),
         ["8"]
     );
-    {
-        let source = "new DataView(...[new ArrayBuffer(1)])";
-        match compile_error(source) {
-            CompileError::Unsupported { .. } | CompileError::Binding { .. } => {}
-            other => panic!("{source}: {other:?}"),
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------------------

@@ -715,6 +715,7 @@ impl Compiler<'_> {
             DateCall => return self.date_call(),
             DateMethod(name, n) => return self.date_method(name, n),
             TypedConstruct => return Ok((self.typed_construct()?, 3)),
+            DataViewConstruct(count) => return Ok((self.data_view_construct(count)?, 3)),
             MapGroupBy => {
                 return Ok((
                     self.group_by(GroupByKind::Map, &[first, first + 1], call)?,

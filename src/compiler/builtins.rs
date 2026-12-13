@@ -985,6 +985,12 @@ fn data_view_access(key: &str) -> Option<Host> {
     (!element.is_bigint()).then_some(Host::DataViewAccess { element, set })
 }
 
+/// The constructors a shell runs through their function objects, whose frames
+/// convert the arguments and read `new.target.prototype` where the engine does.
+pub(super) fn constructs_by_frame(name: &str) -> bool {
+    name == "DataView" || typed_array_element(name).is_some()
+}
+
 pub(super) fn is_buffer_constructor(name: &str) -> bool {
     matches!(name, "ArrayBuffer" | "DataView") || typed_array_element(name).is_some()
 }

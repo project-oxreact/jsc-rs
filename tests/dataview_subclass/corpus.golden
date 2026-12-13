@@ -1,0 +1,114 @@
+plain => [true,true,true,16,0,true]
+proto chain => [true,true,"D",0,1,"DataView"]
+args => [4,8]
+args offset only => [4,12]
+args undefined length => [4,12]
+explicit super => ["e",2,14,true]
+explicit super args => [2,3]
+explicit super fixed => [1,2]
+super missing !! ReferenceError: 'super()' must be called in derived constructor before accessing |this| or returning non-object.
+super twice !! ReferenceError: 'super()' can't be called more than once in a constructor.
+super no args !! TypeError: DataView constructor requires at least one argument.
+super bad buffer !! TypeError: Expected ArrayBuffer for the first argument.
+no new !! TypeError: Cannot call a class constructor D without |new|
+no new DataView !! TypeError: calling DataView constructor without new is invalid
+new.target => [true]
+deep => [true,true,8,0]
+fields => [1,16]
+accessor override => 17
+accessor override offset => ["x","y",3]
+set/get => [258,2,1.5,513]
+toStringTag => ["[object DataView]","DataView"]
+isView detached => [true,true]
+isView foreign => [true,true,true,false]
+isView alias => [true,true,true,true,true]
+isView all typed => "true,true,true,true,true,true,true,true,true,true,true,true"
+isView derived typed => true
+isView prims => "false,false,false,false,false,false,false,false"
+isView getter props => false
+isView detached DV => [true,"TypeError"]
+isView length name => [1,"isView","function"]
+detached getters => ["TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","buf"]
+detached methods => ["TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds"]
+detached ctor !! TypeError: Buffer is already detached
+detached ctor offset !! TypeError: Buffer is already detached
+ctor errors => ["TypeError:DataView constructor requires at least one argument.","TypeError:Expected ArrayBuffer for the first argument.","TypeError:Expected ArrayBuffer for the first argument.","TypeError:Expected ArrayBuffer for the first argument.","TypeError:Expected ArrayBuffer for the first argument.","RangeError:byteOffset cannot be negative","RangeError:byteOffset exceeds source ArrayBuffer byteLength","RangeError:Length out of range of buffer","RangeError:Length out of range of buffer","0:16","1:2","0:0","RangeError:byteOffset larger than (2 ** 53) - 1","RangeError:byteLength larger than (2 ** 53) - 1","RangeError:byteLength cannot be negative","RangeError:byteOffset larger than (2 ** 53) - 1"]
+ctor errors plain => ["TypeError:DataView constructor requires at least one argument.","TypeError:Expected ArrayBuffer for the first argument.","TypeError:Expected ArrayBuffer for the first argument.","RangeError:byteOffset cannot be negative","RangeError:byteOffset exceeds source ArrayBuffer byteLength","RangeError:Length out of range of buffer"]
+hooks order => ["o,l",1,2]
+hooks toString => ["o",3]
+hooks throw !! RangeError: hook
+hooks after buffer check => "TypeError"
+hooks offset range before length => "RangeError"
+hooks detach offset => "TypeError:Buffer is already detached"
+hooks detach length => "TypeError:Buffer is already detached"
+hooks resize length !! RangeError: Length out of range of buffer
+hooks resize length ok => [4,2]
+hooks plain DataView => ["o,l",1,2]
+proto getter order !! TypeError: Attempting to change access mechanism for an unconfigurable property.
+proto getter throws !! TypeError: Attempting to change access mechanism for an unconfigurable property.
+proto getter after checks !! TypeError: Attempting to change access mechanism for an unconfigurable property.
+proto getter detaches !! TypeError: Attempting to change access mechanism for an unconfigurable property.
+proto getter resizes !! TypeError: Attempting to change access mechanism for an unconfigurable property.
+proto getter resizes tracking !! TypeError: Attempting to change access mechanism for an unconfigurable property.
+reflect construct nonobject proto => [true,true]
+reflect construct null proto => [true]
+reflect construct bound => [true]
+reflect construct arrow !! TypeError: Reflect.construct requires the third argument be a constructor if present
+reflect construct self => true
+reflect construct class => [true,1]
+reflect construct class d => [false,true]
+reflect construct sub with target => [1,true]
+reflect construct proxy target => ["prototype",false]
+reflect construct proxy target proto => [1]
+reflect construct proxy throws !! URIError: trap
+reflect construct no new target ctor !! TypeError: Reflect.construct requires the third argument be a constructor if present
+reflect construct bad args !! TypeError: Reflect.construct requires the second argument be an object
+reflect construct no args !! TypeError: DataView constructor requires at least one argument.
+foreign ctor => [true,false,true]
+foreign ctor main buffer => [true,2,true]
+main ctor foreign buffer => [true,6]
+foreign subclass => [true,true,false,true,1]
+foreign subclass of main => "function"
+foreign errors => [true,false,true,false,true]
+foreign reflect => [true,false]
+foreign reflect target foreign => [false,true]
+foreign reflect object proto => [true,true]
+foreign accessors => [12,16]
+foreign accessors detached => [true,"Underlying ArrayBuffer has been detached from the view or out-of-bounds"]
+accessor brand => ["TypeError:DataView.prototype.buffer expects |this| to be a DataView object","TypeError:DataView.prototype.buffer expects |this| to be a DataView object","TypeError:DataView.prototype.buffer expects |this| to be a DataView object","TypeError:DataView.prototype.buffer expects |this| to be a DataView object","TypeError:DataView.prototype.byteLength expects |this| to be a DataView object","TypeError:DataView.prototype.byteLength expects |this| to be a DataView object","TypeError:DataView.prototype.byteLength expects |this| to be a DataView object","TypeError:DataView.prototype.byteLength expects |this| to be a DataView object","TypeError:DataView.prototype.byteOffset expects |this| to be a DataView object","TypeError:DataView.prototype.byteOffset expects |this| to be a DataView object","TypeError:DataView.prototype.byteOffset expects |this| to be a DataView object","TypeError:DataView.prototype.byteOffset expects |this| to be a DataView object"]
+accessor descriptors => ["get buffer,0,,false,true","get byteLength,0,,false,true","get byteOffset,0,,false,true"]
+own props => ["","",false,"{}"]
+define own => [1,99,"extra,byteLength"]
+frozen => [true,1]
+prototype override species => [true,"D"]
+constructor property => [true,true,false]
+resizable tracking => [6,10,"TypeError","TypeError",true,6]
+resizable fixed => [4,"TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds",4,2]
+nested prototype => "TypeError:DataView.prototype.byteLength expects |this| to be a DataView object"
+class expression => [1,16,"C"]
+class static inherit => [0,"length,name,prototype"]
+super property => 13
+super static => "DataView"
+toString => "[object DataView]"
+typeof/inst => ["object",true,"[object DataView]"]
+extends with species-like => true
+many => 3758
+gc => [100,8,0]
+gc hooks => [2,3]
+override without super => [101,-1,6,16]
+explicit super this => ["f",true,2,14,true]
+spread construct => [2,4,1,15]
+no new => ["TypeError:calling DataView constructor without new is invalid","TypeError"]
+brand of object with proto => ["TypeError:DataView.prototype.buffer expects |this| to be a DataView object","TypeError:DataView.prototype.byteLength expects |this| to be a DataView object","TypeError:DataView.prototype.byteOffset expects |this| to be a DataView object"]
+reflect construct kinds => [true,1,null,false,true,true,true,true]
+reflect construct class => [true,1,false,true,true]
+reflect construct errors => ["TypeError:DataView constructor requires at least one argument.","TypeError:Expected ArrayBuffer for the first argument.","TypeError","RangeError:byteOffset exceeds source ArrayBuffer byteLength"]
+reflect construct foreign => [true,false,false,true,false,true,true]
+class extends foreign => [true,true,false,3,1,true,true]
+isView matrix => [true,true,false,false,false,false,true]
+detached subclass => [true,true,"TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds",true,"TypeError"]
+construct after detach => ["TypeError:Buffer is already detached","TypeError:Buffer is already detached","TypeError:Buffer is already detached","TypeError:Buffer is already detached"]
+new.target prototype getter order => ["off","len","proto","off2","RangeError","len3","RangeError"]
+prototype getter detaches => "TypeError:Buffer is already detached"
+prototype getter shrinks => ["RangeError:Length out of range of buffer","RangeError:byteOffset exceeds source ArrayBuffer byteLength",null]
+prototype getter throws => ["URIError","RangeError","TypeError"]

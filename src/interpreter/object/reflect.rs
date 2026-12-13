@@ -155,6 +155,7 @@ impl Runtime<'_> {
                                 | super::HostConstructor::SharedArrayBuffer
                                 | super::HostConstructor::Date
                                 | super::HostConstructor::TypedArray(_)
+                                | super::HostConstructor::DataView
                                 | super::HostConstructor::Wasm(_)
                         )
                     )
