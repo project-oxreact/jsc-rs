@@ -133,6 +133,48 @@ impl Compiler<'_> {
         )
     }
 
+    /// `String.prototype.slice` called explicitly. `inputs` is `[receiver,
+    /// start, end]` for `.call` or `[receiver, argumentList]` for `.apply`. The
+    /// receiver converts with the same observable ToString as the other borrowed
+    /// string methods, then start and end convert with the number hint, in
+    /// order, before the extraction runs.
+    pub(super) fn borrowed_string_slice(
+        &mut self,
+        inputs: &[i32],
+        apply: bool,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let (start, end) = if apply {
+            let list = inputs.get(1).copied().unwrap_or(undefined);
+            let zero = self.constant(Word::from_i32(0))?;
+            let one = self.constant(Word::from_i32(1))?;
+            (
+                self.emit_call(
+                    Callee::Host(Host::ApplyArgument),
+                    &[list, zero],
+                    call,
+                    false,
+                )?,
+                self.emit_call(Callee::Host(Host::ApplyArgument), &[list, one], call, false)?,
+            )
+        } else {
+            (
+                inputs.get(1).copied().unwrap_or(undefined),
+                inputs.get(2).copied().unwrap_or(undefined),
+            )
+        };
+        let receiver = self.string_receiver(inputs.first().copied().unwrap_or(undefined), call)?;
+        let start = self.primitive(start, call, Hint::Number)?;
+        let end = self.primitive(end, call, Hint::Number)?;
+        self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::Slice)),
+            &[receiver, start, end],
+            call,
+            false,
+        )
+    }
+
     /// `indexOf` and `lastIndexOf` read a search value and a position. The
     /// search value is converted before the position, both after the receiver.
     pub(super) fn borrowed_string_search(

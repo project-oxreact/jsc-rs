@@ -57,6 +57,7 @@ enum Borrowed {
     StringTrimEnd,
     StringIsWellFormed,
     StringToWellFormed,
+    StringSlice,
 }
 
 impl Compiler<'_> {
@@ -267,6 +268,10 @@ impl Compiler<'_> {
             {
                 Some((Borrowed::StringIncludes, shadow, args))
             } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "slice")?
+            {
+                Some((Borrowed::StringSlice, shadow, args))
+            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "isWellFormed")?
             {
                 Some((Borrowed::StringIsWellFormed, shadow, args))
@@ -323,6 +328,10 @@ impl Compiler<'_> {
                 self.reduce_right_shadow(p, *object, depth, call)?
             {
                 Some((Borrowed::ReduceRight, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "slice")?
+            {
+                Some((Borrowed::StringSlice, shadow, args))
             } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "at")?
             {
@@ -834,6 +843,11 @@ impl Compiler<'_> {
                 Some((Borrowed::StringTrimEnd, _, _)) => {
                     self.borrowed_string_no_args(StringMethod::TrimEnd, &inputs[1..], call)?
                 }
+                Some((Borrowed::StringSlice, _, _)) => self.borrowed_string_slice(
+                    &inputs[1..],
+                    matches!(host, Host::Forward(true)),
+                    call,
+                )?,
                 Some((Borrowed::StringIsWellFormed, _, _)) => {
                     self.borrowed_string_no_args(StringMethod::IsWellFormed, &inputs[1..], call)?
                 }
