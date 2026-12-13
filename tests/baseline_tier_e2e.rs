@@ -412,3 +412,14 @@ fn a_cached_native_exit_charges_the_same_instructions_as_a_cold_call() {
         }
     }
 }
+
+#[test]
+fn generators_stay_on_the_resumable_interpreter_stack() {
+    let script = compile_js("function* gen(x) { yield x; return x + 1 }");
+    assert_eq!(
+        jsc_rs::baseline::compile_script_function(&script, 0).unwrap_err(),
+        CompileError::Refused(jsc_rs::baseline::RefusalReason::UnsupportedFunctionKind(
+            "generator"
+        ))
+    );
+}

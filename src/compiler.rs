@@ -432,6 +432,7 @@ impl Script {
 pub(crate) fn unsupported_baseline_kind(kind: &interpreter::FunctionKind) -> Option<&'static str> {
     match kind {
         interpreter::FunctionKind::Async { .. } => Some("async"),
+        interpreter::FunctionKind::Generator { .. } => Some("generator"),
         interpreter::FunctionKind::ClassConstructor(_) => Some("class constructor"),
         interpreter::FunctionKind::FieldInitializer(_) => Some("field initializer"),
         interpreter::FunctionKind::Callable
