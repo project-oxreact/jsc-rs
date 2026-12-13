@@ -499,6 +499,7 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
                 || (method == Iteration::ForEach && receiver.collection_kind().is_some())
         }
         Host::NumberMethod(_) => receiver.as_scalar().is_some_and(Word::is_number),
+        Host::MapGetOrInsertComputed => receiver.collection_kind() == Some(CollectionKind::Map),
         Host::CollectionMethod(method) => {
             receiver
                 .collection_kind()

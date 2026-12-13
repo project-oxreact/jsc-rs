@@ -5,6 +5,16 @@ use std::{path::PathBuf, process::Command};
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let n=0, m=new Map, s=new Set;
+         function compute(x){n+=10;return x*3}
+         print(s.getOrInsertComputed?.(++n,compute),n);
+         print(m.getOrInsertComputed?.(++n,compute),n);
+         print(m?.getOrInsertComputed?.(1,compute),n);
+         m.getOrInsertComputed=undefined;
+         print(m.getOrInsertComputed?.(++n,compute),n)",
+        "undefined 0\n3 11\n3 11\nundefined 11",
+    ),
+    (
         "let i=0; print(null?.x.y[i++](), undefined?.[i++].x, null?.(i++).y, i);
          print(false?.valueOf(), 0?.valueOf(), ''?.length, false?.4:5);
          print(({default:7})?.default, [3]?.[0], 'abc'?.[1], ({}).missing?.())",
