@@ -20,6 +20,23 @@ struct Context {
     in_default: bool,
 }
 
+// Other globals have their own object environment and no access to the
+// main script's lexical slots. Bytecode can be shared between those globals
+// because it loads the active global at execution time.
+pub(super) fn shell_compiler() -> interpreter::EvalCompiler<Builtin> {
+    let context = Context {
+        scopes: Vec::new(),
+        level: 1,
+        strict: false,
+        shell: true,
+        cost: 1,
+        in_default: false,
+    };
+    std::rc::Rc::new(move |source, runtime, offset, budget, base| {
+        context.compile(source, runtime, offset, budget, base)
+    })
+}
+
 impl Compiler<'_> {
     pub(super) fn direct_eval(
         &mut self,
@@ -151,7 +168,7 @@ impl Context {
                 },
             )
         })?;
-        if !tree.strict && matches!(goal, Goal::Eval) {
+        if !self.scopes.is_empty() && !tree.strict && matches!(goal, Goal::Eval) {
             let scope = eval_bindings::var_scope(&self.scopes).ok_or(VmError::Unsupported {
                 offset,
                 opcode: "eval variable environment",
@@ -208,6 +225,9 @@ impl Context {
 
     fn lower(&self, tree: &Program, base: usize, goal: Goal) -> Result<DynamicCode<Builtin>> {
         let mut scopes = self.scopes.clone();
+        if scopes.is_empty() {
+            scopes.push(Scope::new());
+        }
         let mut functions = FunctionTable {
             base: Some(base),
             ..Default::default()
@@ -219,6 +239,13 @@ impl Context {
         eval.strict = tree.strict;
         eval.eval = true;
         eval.emit("op_enter", &[])?;
+        if self.scopes.is_empty() {
+            let global = eval.static_identifier("globalThis", 0)?;
+            eval.scopes[0].insert(
+                eval_bindings::VAR_OBJECT.into(),
+                Entry::local(eval.level, global, false),
+            );
+        }
         match goal {
             Goal::Convert => eval.function_arguments()?,
             Goal::Function(id) => {

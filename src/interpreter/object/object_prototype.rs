@@ -161,7 +161,21 @@ impl Runtime<'_> {
             {
                 return Ok(true);
             }
-            if step == root {
+            // Virtual methods also exist on the corresponding prototype
+            // from another global, after checking its concrete overrides.
+            if step == root
+                || self
+                    .realm
+                    .globals
+                    .roots
+                    .borrow()
+                    .iter()
+                    .any(|roots| match home {
+                        Some(PrototypeKind::Object) => step == roots.object,
+                        Some(PrototypeKind::Array) => step == roots.array,
+                        _ => false,
+                    })
+            {
                 return Ok(false);
             }
             cursor = space

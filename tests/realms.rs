@@ -12,6 +12,49 @@ const CASES: &[(&str, &str)] = &[
      "function 0 true true true true\ntrue 42 undefined undefined true true"),
     ("const make=globalThis.createGlobalObject;const a=make();print(make===createGlobalObject,typeof a.eval);
       try{new createGlobalObject()}catch(e){print(e.name)}", "true function\nTypeError"),
+    (
+        "let a=createGlobalObject(), b=createGlobalObject(); let secret=5;var count=3;
+         a.eval('var count=41; let secret=7; function next(){return ++count+secret}');
+         b.eval('var count=2');gc();
+         print(a.count,a.eval('typeof secret'),a.next(),a.count,b.count,count,secret);
+         print(a.eval('this')===a,a.eval('globalThis')===a,a.eval('var count;count'));
+         print(a.eval('typeof next'),typeof next,a.eval('typeof missing'))",
+        "41 undefined 49 42 2 3 5\ntrue true 42\nfunction undefined undefined",
+    ),
+    (
+        "let a=createGlobalObject(), b=createGlobalObject();
+         let code='let privateValue=1; var n=20; ()=>++privateValue + ++n';
+         let f=a.eval(code),g=b.eval(code);gc();
+         print(f(),f(),g(),a.n,b.n);print(a.eval('typeof privateValue'));
+         a.eval('globalThis.keep=()=>++n');gc();print(a.keep(),a.n)",
+        "23 25 23 22 21\nundefined\n23 23",
+    ),
+    (
+        "let a=createGlobalObject();let x=1;a.x=10;
+         let run=a.eval;function test(eval){let x=99;return eval('++x')}
+         print(test(run),x,a.x,run('x')); a.outer=eval;
+         print(a.eval('outer(\"++x\")'),x,a.x);
+         print(a.eval('eval(\"++x\")'),a.x);
+         let f=a.Function('return [this===globalThis,++x]');print(f().join(),a.x,x)",
+        "11 1 11 11\n2 2 11\n12 12\ntrue,13 13 2",
+    ),
+    (
+        "let a=createGlobalObject();let shared={n:3};a.input=shared;
+         print(a.eval('input')===shared,a.eval(shared)===shared);
+         let read=a.eval('(function(){return this})');print(read()===a,read.call(shared)===shared);
+         let o=a.eval('({get v(){return globalThis},set v(x){globalThis.input=x}})');
+         print(o.v===a);o.v=globalThis; print(a.input===globalThis);
+         try{a.eval('throw input')}catch(e){print(e===globalThis)}",
+        "true true\ntrue true\ntrue\ntrue\ntrue",
+    ),
+    (
+        "let a=createGlobalObject(); a.eval('\"use strict\";var hidden=2');print(a.hidden);
+         try{a.eval('1+')}catch(e){print(e.name)}
+         try{a.eval('missing')}catch(e){print(e.name)}
+         try{a.eval('throw 41')}catch(e){print(e+1)}
+         print(a.eval('1+2'),globalThis!==a)",
+        "undefined\nSyntaxError\nReferenceError\n42\n3 true",
+    ),
 ];
 
 fn script(source: &str) -> Script {
@@ -30,7 +73,7 @@ fn output(source: &str) -> String {
                     .join(" "),
             )
         })
-        .unwrap_or_else(|e| panic!("{source}\n{e:?}"));
+        .unwrap_or_else(|e| panic!("{source}\n{lines:?} {e:?}"));
     lines.join("\n")
 }
 

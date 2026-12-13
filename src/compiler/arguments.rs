@@ -216,13 +216,13 @@ fn dynamic_reference(p: &Program, expr: &ExprKind) -> bool {
         | ExprKind::Member {
             property: parser::Property::Named(name),
             ..
-        } => matches!(name.as_str(), "eval" | "Function"),
+        } => matches!(name.as_str(), "eval" | "Function" | "createGlobalObject"),
         ExprKind::Member {
             object,
             property: parser::Property::Computed(key),
             ..
         } => match &p.expr(*key).kind {
-            ExprKind::String(name) => ["eval", "Function"]
+            ExprKind::String(name) => ["eval", "Function", "createGlobalObject"]
                 .iter()
                 .any(|key| name.iter().copied().eq(key.encode_utf16())),
             _ => {

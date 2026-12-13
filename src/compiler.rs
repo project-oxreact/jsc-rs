@@ -668,7 +668,7 @@ impl<'a> Compiler<'a> {
             calls: self.calls,
             eval_sites: self.eval_sites,
             global_eval: self.global_eval,
-            shell: self.shell,
+            shell_eval: (self.shell && self.base == 0).then(eval::shell_compiler),
             handlers: self.handlers,
             expression_spans: self.expression_spans,
             spread_sites: self.spread_sites,

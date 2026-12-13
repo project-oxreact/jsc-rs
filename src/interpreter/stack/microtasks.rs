@@ -974,6 +974,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                     });
                     return Ok(());
                 };
+                realm.enter_global(self.frame(info.parent.frame).global);
                 let block = functions.get(info.index).ok_or(Error::Heap)?;
                 if !construct && let FunctionKind::ClassConstructor(name) = &block.kind {
                     return self.tasks.fail(
@@ -1001,6 +1002,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                     Err(e) => return Err(e),
                 };
                 *available -= child.registers.len();
+                child.global = realm.current_global();
                 child.job_callback = true;
                 if matches!(block.kind, FunctionKind::Async { .. }) {
                     child.async_promise = Some(realm.new_promise()?);

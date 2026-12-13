@@ -12,9 +12,17 @@ const GLOBAL_COST: usize = 256;
 #[derive(Default)]
 pub(super) struct Globals {
     shell: Cell<bool>,
+    current: Cell<usize>,
+    suspended: RefCell<Vec<LocalState>>,
     pub(super) initializing: Cell<bool>,
     pub(super) roots: RefCell<Vec<Prototypes>>,
     owners: RefCell<HashMap<Value, usize>>,
+}
+
+#[derive(Default)]
+struct LocalState {
+    regexp: regex_legacy::LegacyRegExpState,
+    random: Option<weak_random::WeakRandom>,
 }
 
 impl Realm {
@@ -56,6 +64,10 @@ impl Realm {
         let mut all = self.globals.roots.borrow_mut();
         let index = all.len();
         all.push(roots);
+        self.globals
+            .suspended
+            .borrow_mut()
+            .push(LocalState::default());
         let mut owners = self.globals.owners.borrow_mut();
         for &value in self.host_constructors.borrow().keys() {
             owners.entry(value).or_insert(index);
@@ -63,14 +75,35 @@ impl Realm {
         Ok(roots)
     }
 
-    pub(in crate::interpreter) fn foreign_intrinsic(&self, value: &R) -> bool {
-        value.object().is_ok_and(|object| {
-            self.globals
-                .owners
-                .borrow()
-                .get(&object.identity())
-                .is_some_and(|&id| id != 0)
-        })
+    pub(in crate::interpreter) fn current_global(&self) -> usize {
+        self.globals.current.get()
+    }
+
+    pub(in crate::interpreter) fn intrinsic_global(&self, object: &ObjectRef) -> Option<usize> {
+        self.globals
+            .owners
+            .borrow()
+            .get(&object.identity())
+            .copied()
+    }
+
+    // The interpreter enters the callee before allocating its receiver,
+    // arguments or promise. Each resume selects the saved activation again.
+    pub(in crate::interpreter) fn enter_global(&self, index: usize) {
+        let previous = self.globals.current.replace(index);
+        if previous == index {
+            return;
+        }
+        self.prototypes
+            .set(Some(self.globals.roots.borrow()[index]));
+        let mut states = self.globals.suspended.borrow_mut();
+        states[previous] = LocalState {
+            regexp: self.legacy_regexp.take(),
+            random: self.weak_random.take(),
+        };
+        let next = std::mem::take(&mut states[index]);
+        self.legacy_regexp.replace(next.regexp);
+        self.weak_random.set(next.random);
     }
 
     pub(in crate::interpreter) fn create_global(

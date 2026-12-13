@@ -145,7 +145,7 @@ pub(crate) struct Block<B> {
     pub calls: HashMap<usize, (i32, Callee<B>)>,
     pub eval_sites: HashMap<usize, EvalCompiler<B>>,
     pub global_eval: Option<EvalCompiler<B>>,
-    pub shell: bool,
+    pub shell_eval: Option<EvalCompiler<B>>,
     /// Source span of each throwing expression, keyed by its instruction offset.
     /// Exceptions from the operator quote the expression like JavaScriptCore.
     pub expression_spans: HashMap<usize, (usize, usize)>,
@@ -178,6 +178,7 @@ struct Activation<'a, B> {
     native_entry_attempted: bool,
     #[cfg(feature = "baseline-jit")]
     osr_attempted: bool,
+    global: usize,
     // Stack index of the lexical parent, which can differ from the caller.
     parent: Option<Link>,
     last_capture: Option<usize>,
@@ -226,6 +227,7 @@ impl<'a, B> Activation<'a, B> {
             native_entry_attempted: false,
             #[cfg(feature = "baseline-jit")]
             osr_attempted: false,
+            global: 0,
             parent,
             last_capture: None,
             version: 0,
@@ -396,6 +398,7 @@ impl<'a, B: Copy> Stack<'a, B> {
         };
         match child {
             Ok(mut child) => {
+                child.global = realm.current_global();
                 // Property descriptors can install an async function as a
                 // getter or setter. Use the same completion path as calls.
                 if matches!(child.block.kind, FunctionKind::Async { .. }) {
@@ -429,6 +432,7 @@ impl<'a, B: Copy> Stack<'a, B> {
         available: &mut usize,
     ) -> Result<(), Error> {
         let info = call.function.callback_info().ok_or(Error::Heap)?;
+        realm.enter_global(self.frame(info.parent.frame).global);
         let callee = functions.get(info.index).ok_or(Error::Heap)?;
         let construct = call.proxy.as_ref().is_some_and(|t| t.forwards_construct());
         if !construct && let FunctionKind::ClassConstructor(name) = &callee.kind {
@@ -750,7 +754,7 @@ fn execute_script_inner<B: Copy>(
     #[cfg(feature = "baseline-jit")] mut baseline: Option<&mut dyn BaselineHook>,
 ) -> Result<RuntimeValue, Error> {
     let realm = std::rc::Rc::<Realm>::default();
-    realm.enable_shell(main.shell);
+    realm.enable_shell(main.shell_eval.is_some());
     #[cfg(feature = "baseline-jit")]
     let script_function_count = functions.len();
     let mut functions: Vec<_> = functions.iter().map(Code::Script).collect();
@@ -807,6 +811,7 @@ fn execute_script_inner<B: Copy>(
         }
         let id = *stack.live.last().ok_or(Error::Heap)?;
         let active = stack.last_mut().expect("script frame");
+        realm.enter_global(active.global);
         let block = active.block.clone();
         let source = match &block {
             Code::Script(_) => script_source,
@@ -1157,6 +1162,7 @@ fn execute_script_inner<B: Copy>(
                     stack.completion = Some(Ok(value));
                     continue;
                 };
+                realm.enter_global(caller.global);
                 caller.receive(value, &realm)?;
             }
             Exit::Scope {
@@ -1244,19 +1250,11 @@ fn execute_script_inner<B: Copy>(
                     }
                     _ => None,
                 };
-                if matches!(
-                    host_constructor,
-                    Some(
-                        HostConstructor::Eval
-                            | HostConstructor::Function
-                            | HostConstructor::GeneratorFunction
-                    )
-                ) && realm.foreign_intrinsic(&active.frame().0.read(callee)?)
-                {
-                    return Err(Error::Unsupported {
-                        offset,
-                        opcode: "foreign eval",
-                    });
+                if host_constructor.is_some() {
+                    let value = active.frame().0.read(callee)?;
+                    if let Some(owner) = realm.intrinsic_global(value.object()?) {
+                        realm.enter_global(owner);
+                    }
                 }
                 let request = match host_constructor {
                     Some(HostConstructor::Eval) if !construct => {
@@ -1269,7 +1267,12 @@ fn execute_script_inner<B: Copy>(
                             )?;
                             continue;
                         };
-                        Some((dynamic::Input::Eval(input), block.eval_sites.get(&offset)))
+                        let direct = if realm.current_global() == active.global {
+                            block.eval_sites.get(&offset)
+                        } else {
+                            None
+                        };
+                        Some((dynamic::Input::Eval(input), direct))
                     }
                     Some(HostConstructor::Function | HostConstructor::GeneratorFunction)
                         if args
@@ -1291,7 +1294,11 @@ fn execute_script_inner<B: Copy>(
                 };
                 if let Some((input, direct)) = request {
                     let conversion = matches!(input, dynamic::Input::Convert);
-                    let compiler = direct.or(main.global_eval.as_ref());
+                    let compiler = direct.or(if realm.current_global() == 0 {
+                        main.global_eval.as_ref()
+                    } else {
+                        main.shell_eval.as_ref()
+                    });
                     let code = match dynamic.compile(
                         compiler,
                         input,
@@ -1645,6 +1652,7 @@ fn execute_script_inner<B: Copy>(
                             Callee::Import { .. } | Callee::Host(_) => unreachable!(),
                         };
                         let callee = functions.get(index).ok_or(unsupported)?;
+                        realm.enter_global(stack.frame(parent.frame).global);
                         // Reject even indirect calls before parameter initializers
                         // or any other user code in the constructor can execute.
                         if !construct && let FunctionKind::ClassConstructor(name) = &callee.kind {
