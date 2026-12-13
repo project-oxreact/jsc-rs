@@ -239,7 +239,6 @@ fn unsupported_paths_fail_explicitly() {
         "new Date(0).toTemporalInstant()",
         "new Date(0).toLocaleString()",
         "let d=new Date(0);d.toString=()=>1;print(d)",
-        "[[new Date(0)], 2].toString()",
         "'abc'.indexOf(new Date(0))",
     ] {
         let result = script(source).execute_value(10_000);
@@ -269,6 +268,7 @@ fn numeric_parsers_convert_dates_through_the_local_string() {
 fn implicit_date_conversions_use_the_local_zone() {
     let cases = [
         ("'abc'.concat(new Date(0))", "'abc' + text"),
+        ("[[new Date(0)], 2].toString()", "text + ',2'"),
         ("new Date(0) + 1", "text + 1"),
         ("1 + new Date(0)", "1 + text"),
         ("'' + new Date(0)", "text"),
