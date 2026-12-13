@@ -246,6 +246,29 @@ fn each_run_starts_with_a_fresh_cache_session() {
 }
 
 #[test]
+fn eval_function_constructor_and_computed_keys_stay_correct() {
+    let source = "
+        let o = { a: 1, b: 2, c: 3 };
+        let keys = ['a', 'b', 'c'];
+        let computed = 0;
+        for (let r = 0; r < 8; r++)
+            for (let i = 0; i < keys.length; i++) computed += o[keys[i]];
+        let evalSum = 0;
+        for (let i = 0; i < 8; i++) evalSum += eval('o.a');
+        let f = new Function('o', 'return o.b');
+        let functionSum = 0;
+        for (let i = 0; i < 8; i++) functionSum += f(o);
+        let before = eval('o.a');
+        o.a = 9;
+        let after = eval('o.a');
+        print(computed, evalSum, functionSum, before, after);
+        computed + evalSum + functionSum + after;
+    ";
+    let run = assert_same_as_uncached(source);
+    assert!(run.result.is_ok(), "{:?}", run.result);
+}
+
+#[test]
 fn budget_consumption_is_identical_with_cached_and_uncached_sites() {
     let source = "
         function step(o, delta) {
