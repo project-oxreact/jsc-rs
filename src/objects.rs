@@ -91,12 +91,10 @@ mod weak;
 use crate::array::{ElementAttributes, Error as ArrayError};
 use crate::handles::{Thrown, Vm, VmError};
 use crate::heap::{Handle, Trace, Tracer};
-#[cfg(feature = "baseline-jit")]
 use crate::inline_cache::{
     ChainSnapshot, Decision, Holder, PropertyInlineCache, PrototypeGuard, ShapeGuard, SlowReason,
 };
 use crate::property::{DefineError, Descriptor, DescriptorError, Property, PropertyKey, SymbolId};
-#[cfg(feature = "baseline-jit")]
 use crate::shapes::PropertyOffset;
 use crate::shapes::{PrototypeId, ShapeGraph, ShapeId};
 pub(crate) use array_exotic::{Elements, Slot};
@@ -1179,7 +1177,6 @@ impl ObjectSpace {
     /// Consult `cache` using the live [`ShapeGraph`] and full ordinary prototype chain
     /// of `receiver`. Never mutates properties or invokes JS callbacks.
     /// Returns `(decision, holder_handle, invalidated)`.
-    #[cfg(feature = "baseline-jit")]
     pub(crate) fn property_cache_decide(
         &self,
         receiver: Value,
@@ -1253,7 +1250,6 @@ impl ObjectSpace {
     }
 
     /// Safe cached read of an ordinary data property slot at `offset` via `Vm::read`.
-    #[cfg(feature = "baseline-jit")]
     pub(crate) fn read_cached_data_property(
         &self,
         holder: Handle,
@@ -1271,7 +1267,6 @@ impl ObjectSpace {
     }
 
     /// Safe cached write of an existing own writable data property at `offset` via `Vm::write`.
-    #[cfg(feature = "baseline-jit")]
     pub(crate) fn write_cached_data_property(
         &self,
         receiver: Handle,

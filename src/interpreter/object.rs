@@ -1314,22 +1314,47 @@ impl ObjectRef {
     }
 }
 
-#[cfg(feature = "baseline-jit")]
+/// The guarded result of one cached property read.
+pub(crate) enum CachedGet {
+    /// The value of a plain data property.
+    Value {
+        holder: crate::inline_cache::Holder,
+        value: R,
+    },
+    /// Every guarded prototype was searched and the property is absent.
+    Absent,
+    /// The site must use the ordinary property algorithm.
+    Slow(crate::inline_cache::SlowReason),
+    /// The receiver is not an ordinary object this cache models.
+    Ineligible,
+}
+
+/// The guarded result of one cached own data property write.
+pub(crate) enum CachedPut {
+    /// The write replaced an existing own writable data property.
+    Wrote,
+    /// The site must use the ordinary property algorithm.
+    Slow(crate::inline_cache::SlowReason),
+    /// The receiver is not an ordinary object this cache models.
+    Ineligible,
+}
+
 impl Realm {
     /// Guarded ordinary-object property read via [`crate::inline_cache::PropertyInlineCache`]
     /// and [`crate::objects::ObjectSpace`]'s live [`crate::shapes::ShapeGraph`].
     ///
-    /// Returns `(Some(value), invalidated)` on a sound cache hit or guarded absence, or
-    /// `(None, invalidated)` when the site must fall back to the full VM interpreter.
-    pub(crate) fn try_cached_get(
+    /// This never invokes a getter or a proxy trap: receivers outside the
+    /// ordinary data-property model are reported as [`CachedGet::Ineligible`]
+    /// or a [`CachedGet::Slow`] reason before any effect.
+    pub(crate) fn cached_get(
         self: &Rc<Self>,
         base: &R,
         cache: &mut crate::inline_cache::PropertyInlineCache,
-    ) -> Result<(Option<R>, bool), Error> {
+    ) -> Result<(CachedGet, bool), Error> {
         use crate::inline_cache::Decision;
 
         let R::Object(object) = base else {
-            return Ok((None, false));
+            return Ok((CachedGet::Ineligible, false));
         };
         if object.is_proxy()
             || object.is_bound()
@@ -1339,7 +1364,7 @@ impl Realm {
             || object.typed_slot().is_some()
             || object.is_wasm()
         {
-            return Ok((None, false));
+            return Ok((CachedGet::Ineligible, false));
         }
         let key = cache.key().clone();
         let (decision, holder, invalidated) = self
@@ -1347,48 +1372,63 @@ impl Realm {
             .property_cache_decide(object.0.id, &key, cache)
             .map_err(|_| Error::Heap)?;
         match decision {
-            Decision::Hit { offset, .. } => {
+            Decision::Hit {
+                holder: found,
+                offset,
+            } => {
                 let Some(holder) = holder else {
-                    return Ok((None, invalidated));
+                    return Ok((
+                        CachedGet::Slow(crate::inline_cache::SlowReason::StaleSnapshot),
+                        invalidated,
+                    ));
                 };
                 let Some(val) = self
                     .space
                     .read_cached_data_property(holder, offset)
                     .map_err(|_| Error::Heap)?
                 else {
-                    return Ok((None, invalidated));
+                    return Ok((
+                        CachedGet::Slow(crate::inline_cache::SlowReason::StaleSnapshot),
+                        invalidated,
+                    ));
                 };
-                Ok((Some(self.load(val)?), invalidated))
+                Ok((
+                    CachedGet::Value {
+                        holder: found,
+                        value: self.load(val)?,
+                    },
+                    invalidated,
+                ))
             }
             Decision::Absent => {
                 if let Some(units) = key.as_string()
                     && (object.check_buffer_prototype(units).is_err()
                         || object.check_iterator_proposal(units).is_err())
                 {
-                    return Ok((None, invalidated));
+                    return Ok((CachedGet::Ineligible, invalidated));
                 }
-                Ok((Some(R::Scalar(Word::UNDEFINED)), invalidated))
+                Ok((CachedGet::Absent, invalidated))
             }
-            Decision::Slow(_) => Ok((None, invalidated)),
+            Decision::Slow(reason) => Ok((CachedGet::Slow(reason), invalidated)),
         }
     }
 
     /// Guarded ordinary-object own writable data property write via
     /// [`crate::inline_cache::PropertyInlineCache`] and `Vm::write`.
     ///
-    /// Returns `(true, invalidated)` when the write succeeded through the guarded fast path,
-    /// or `(false, invalidated)` when the site must fall back to the full VM interpreter
-    /// (setters, read-only, shape transitions, prototype stores, proxies, megamorphic, etc.).
-    pub(crate) fn try_cached_put(
+    /// Only an existing own writable data property is written. Setters,
+    /// read-only properties, prototype stores and shape transitions are
+    /// reported before any effect so the ordinary algorithm runs once.
+    pub(crate) fn cached_put(
         self: &Rc<Self>,
         base: &R,
         value: R,
         cache: &mut crate::inline_cache::PropertyInlineCache,
-    ) -> Result<(bool, bool), Error> {
-        use crate::inline_cache::{Decision, Holder};
+    ) -> Result<(CachedPut, bool), Error> {
+        use crate::inline_cache::{Decision, Holder, SlowReason};
 
         let R::Object(object) = base else {
-            return Ok((false, false));
+            return Ok((CachedPut::Ineligible, false));
         };
         if object.is_proxy()
             || object.is_bound()
@@ -1398,7 +1438,7 @@ impl Realm {
             || object.typed_slot().is_some()
             || object.is_wasm()
         {
-            return Ok((false, false));
+            return Ok((CachedPut::Ineligible, false));
         }
         let key = cache.key().clone();
         let (decision, holder, invalidated) = self
@@ -1411,19 +1451,62 @@ impl Realm {
                 offset,
             } => {
                 let Some(holder) = holder else {
-                    return Ok((false, invalidated));
+                    return Ok((CachedPut::Slow(SlowReason::StaleSnapshot), invalidated));
                 };
                 let cell = self.store(value)?;
                 let wrote = self
                     .space
                     .write_cached_data_property(holder, offset, cell)
                     .map_err(|_| Error::Heap)?;
-                Ok((wrote, invalidated))
+                if wrote {
+                    Ok((CachedPut::Wrote, invalidated))
+                } else {
+                    Ok((CachedPut::Slow(SlowReason::StaleSnapshot), invalidated))
+                }
             }
-            Decision::Hit { .. } | Decision::Absent | Decision::Slow(_) => Ok((false, invalidated)),
+            Decision::Hit {
+                holder: Holder::Prototype { .. },
+                ..
+            } => Ok((CachedPut::Slow(SlowReason::StoreOnPrototype), invalidated)),
+            Decision::Absent => Ok((CachedPut::Slow(SlowReason::StoreNewProperty), invalidated)),
+            Decision::Slow(reason) => Ok((CachedPut::Slow(reason), invalidated)),
         }
     }
 
+    /// Baseline wrapper: `(Some(value), invalidated)` on a hit or guarded
+    /// absence, `(None, invalidated)` on the slow path.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn try_cached_get(
+        self: &Rc<Self>,
+        base: &R,
+        cache: &mut crate::inline_cache::PropertyInlineCache,
+    ) -> Result<(Option<R>, bool), Error> {
+        let (outcome, invalidated) = self.cached_get(base, cache)?;
+        Ok((
+            match outcome {
+                CachedGet::Value { value, .. } => Some(value),
+                CachedGet::Absent => Some(R::Scalar(Word::UNDEFINED)),
+                CachedGet::Slow(_) | CachedGet::Ineligible => None,
+            },
+            invalidated,
+        ))
+    }
+
+    /// Baseline wrapper for [`Self::cached_put`].
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn try_cached_put(
+        self: &Rc<Self>,
+        base: &R,
+        value: R,
+        cache: &mut crate::inline_cache::PropertyInlineCache,
+    ) -> Result<(bool, bool), Error> {
+        let (outcome, invalidated) = self.cached_put(base, value, cache)?;
+        Ok((matches!(outcome, CachedPut::Wrote), invalidated))
+    }
+}
+
+#[cfg(feature = "baseline-jit")]
+impl Realm {
     fn is_exotic_indexed_cell(self: &Rc<Self>, cell: Value) -> bool {
         self.is_boxed(cell)
             || self.wrapped_cell(cell).is_some()

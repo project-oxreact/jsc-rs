@@ -518,7 +518,6 @@ struct Activation<'a, B> {
     // The cached builtin code is independent of any script or eval source.
     builtin_origin: Option<(Code<'a, B>, usize)>,
     block: Code<'a, B>,
-    #[cfg(feature = "baseline-jit")]
     block_id: Option<Option<usize>>,
     #[cfg(feature = "baseline-jit")]
     activation_id: u64,
@@ -606,7 +605,6 @@ impl<'a, B> Activation<'a, B> {
         // the observable argument count. Both consume the stack budget.
         formals[..args.len()].clone_from_slice(args);
         Ok(Self {
-            #[cfg(feature = "baseline-jit")]
             block_id: None,
             #[cfg(feature = "baseline-jit")]
             activation_id: 0,
@@ -806,6 +804,7 @@ impl<'a, B> Activation<'a, B> {
 struct Stack<'a, B> {
     load_depth: usize,
     charged_reparse: bool,
+    property_cache: super::PropertyCacheSession,
     traces: error_trace::Sources<'a>,
     budget: usize,
     builtins: HashMap<BuiltinFrame, Code<'a, B>>,
@@ -1097,7 +1096,6 @@ impl<'a, B: Copy> Stack<'a, B> {
         )? {
             // Proxy traps and dynamic eval blocks remain excluded; ordinary script
             // property accessors can promote when not executing a proxy trap.
-            #[cfg(feature = "baseline-jit")]
             if call.proxy.is_none() && matches!(callee, Code::Script(_)) {
                 child.block_id = Some(Some(info.index));
             }
@@ -1675,7 +1673,11 @@ fn builtin_code<'a, B: ScriptHost>(
 
 // JavaScript recursion never recurses through Rust. Bound both the number
 // of calls and their aggregate register storage, including the script.
-pub(crate) fn execute_script<B: ScriptHost>(
+/// Run with a caller-owned interpreter property-cache session. The caller can
+/// inspect [`super::PropertyCacheStats`] and trace events after completion or
+/// an error.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_script_with_property_cache<B: ScriptHost>(
     main: &Block<B>,
     functions: &[Block<B>],
     budget: usize,
@@ -1683,6 +1685,7 @@ pub(crate) fn execute_script<B: ScriptHost>(
     print: B,
     host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
     agent: super::Agent,
+    property_cache: &mut super::PropertyCacheSession,
 ) -> Result<RuntimeValue, Error> {
     execute_script_inner(
         main,
@@ -1692,6 +1695,7 @@ pub(crate) fn execute_script<B: ScriptHost>(
         print,
         host,
         agent,
+        property_cache,
         #[cfg(feature = "baseline-jit")]
         None,
     )
@@ -1891,6 +1895,7 @@ pub(crate) fn execute_script_with_baseline<B: ScriptHost>(
     host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
     baseline: Option<&mut dyn BaselineHook>,
 ) -> Result<RuntimeValue, Error> {
+    let mut property_cache = super::PropertyCacheSession::new(true, false);
     execute_script_inner(
         main,
         functions,
@@ -1899,11 +1904,12 @@ pub(crate) fn execute_script_with_baseline<B: ScriptHost>(
         print,
         host,
         super::Agent::default(),
+        &mut property_cache,
         baseline,
     )
 }
 
-#[cfg_attr(feature = "baseline-jit", allow(clippy::too_many_arguments))]
+#[allow(clippy::too_many_arguments)]
 fn execute_script_inner<B: ScriptHost>(
     main: &Block<B>,
     functions: &[Block<B>],
@@ -1912,13 +1918,14 @@ fn execute_script_inner<B: ScriptHost>(
     print: B,
     host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
     agent: super::Agent,
+    property_cache: &mut super::PropertyCacheSession,
     #[cfg(feature = "baseline-jit")] baseline: Option<&mut dyn BaselineHook>,
 ) -> Result<RuntimeValue, Error> {
     let (script_source, source_url, loader) = script_source;
     let realm = std::rc::Rc::new(Realm::with_agent(agent));
     let agents = realm.agent.guard();
     realm.enable_shell(main.shell_eval.is_some(), loader.is_some());
-    let machine = Machine::new(
+    let mut machine = Machine::new(
         Code::Script(main),
         functions.iter().map(Code::Script).collect(),
         budget,
@@ -1929,8 +1936,11 @@ fn execute_script_inner<B: ScriptHost>(
             realm.clone(),
         ),
     )?;
-    let (mut machine, _) = drive(
-        machine,
+    // Suspended machines own their state. Borrow the caller's cache only
+    // for this one-shot drive and return its counters even on a VM error.
+    std::mem::swap(property_cache, &mut machine.stack.property_cache);
+    let outcome = drive_in_place(
+        &mut machine,
         main,
         realm.clone(),
         (script_source, source_url, loader),
@@ -1939,7 +1949,9 @@ fn execute_script_inner<B: ScriptHost>(
         None,
         #[cfg(feature = "baseline-jit")]
         baseline,
-    )?;
+    );
+    std::mem::swap(property_cache, &mut machine.stack.property_cache);
+    outcome?;
     let result = machine.stack.completion.take().ok_or(Error::Heap)??;
     agents.finish()?;
     if matches!(
@@ -1962,7 +1974,6 @@ struct Machine<'a, B> {
     dynamic: dynamic::Dynamic<B>,
     templates: super::object::templates::Cache,
     available: usize,
-    #[cfg(feature = "baseline-jit")]
     script_function_count: usize,
 }
 
@@ -1974,17 +1985,13 @@ impl<'a, B: ScriptHost> Machine<'a, B> {
         traces: error_trace::Sources<'a>,
     ) -> Result<Self, Error> {
         let is_script = matches!(main.module_plan.as_deref(), Some(ModulePlan::Script(_)));
-        let entry = Activation::new(main, &[], MAX_STACK_WORDS, None)?;
-        #[cfg(feature = "baseline-jit")]
-        let entry = {
-            let mut entry = entry;
-            entry.block_id = Some(None);
-            entry
-        };
+        let mut entry = Activation::new(main, &[], MAX_STACK_WORDS, None)?;
+        entry.block_id = Some(None);
         let available = MAX_STACK_WORDS - entry.registers.len();
         let mut stack = Stack {
             load_depth: 0,
             charged_reparse: false,
+            property_cache: super::PropertyCacheSession::new(false, false),
             traces,
             budget,
             builtins: HashMap::new(),
@@ -2007,7 +2014,6 @@ impl<'a, B: ScriptHost> Machine<'a, B> {
             available,
             dynamic: dynamic::Dynamic::new(),
             templates: Default::default(),
-            #[cfg(feature = "baseline-jit")]
             script_function_count: functions.len(),
             functions,
         })
@@ -2063,7 +2069,6 @@ fn drive_in_place<B: ScriptHost>(
         dynamic,
         templates,
         functions,
-        #[cfg(feature = "baseline-jit")]
         script_function_count,
     } = machine;
     // The loop below takes `&mut` of each of these as it did of owned locals.
@@ -2167,6 +2172,7 @@ fn drive_in_place<B: ScriptHost>(
         let block = active.block.clone();
         let source = block.source(script_source);
         let field_site = active.field_site;
+        let block_id = active.block_id;
 
         #[cfg(feature = "baseline-jit")]
         let native_result = {
@@ -2365,10 +2371,12 @@ fn drive_in_place<B: ScriptHost>(
                     spread_sites: &block.spread_sites,
                     warm_up: Some(&block.warm_up),
                     arithmetic_profiles: &block.arithmetic_profiles,
+                    block_id,
                     enable_loop_osr,
                     osr_attempted,
                     stop_at,
                 },
+                Some(&mut stack.property_cache),
             )
         };
 
@@ -2388,7 +2396,9 @@ fn drive_in_place<B: ScriptHost>(
                     spread_sites: &block.spread_sites,
                     warm_up: Some(&block.warm_up),
                     arithmetic_profiles: &block.arithmetic_profiles,
+                    block_id,
                 },
+                Some(&mut stack.property_cache),
             )
         };
         if let Err(Error::Thrown { offset, value }) = result {
@@ -3661,7 +3671,6 @@ fn drive_in_place<B: ScriptHost>(
                         else {
                             continue;
                         };
-                        #[cfg(feature = "baseline-jit")]
                         if index < *script_function_count && matches!(callee, Code::Script(_)) {
                             child.block_id = Some(Some(index));
                         }

@@ -159,6 +159,7 @@ mod tests {
         let mut stack = Stack {
             load_depth: 0,
             charged_reparse: false,
+            property_cache: crate::interpreter::PropertyCacheSession::new(false, false),
             traces: error_trace::Sources::new(&[], "", false, realm.clone()),
             budget: 1000,
             builtins: HashMap::new(),

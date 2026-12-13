@@ -24,7 +24,6 @@ impl PropertyMap {
         self.slots[slot].as_ref().map(|(_, property, _)| property)
     }
 
-    #[cfg(feature = "baseline-jit")]
     pub(super) fn get_by_offset(&self, offset: usize) -> Option<&Property<Value>> {
         let slot = (*self.by_offset.get(offset)?)?;
         self.slots
@@ -34,7 +33,6 @@ impl PropertyMap {
     }
 
     /// Overwrites the value of an existing writable data property at `offset` in place.
-    #[cfg(feature = "baseline-jit")]
     pub(super) fn write_data_by_offset(&mut self, offset: usize, new_value: Value) -> bool {
         let Some(Some(slot)) = self.by_offset.get(offset).copied() else {
             return false;

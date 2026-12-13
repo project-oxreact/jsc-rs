@@ -236,6 +236,17 @@ pub trait ScriptLoader {
     ) -> Option<(String, String)>;
 }
 
+/// Completion and interpreter property-cache evidence for one run.
+#[derive(Debug)]
+pub struct PropertyCacheRun {
+    /// The normal completion or execution error.
+    pub result: std::result::Result<RuntimeValue, interpreter::Error>,
+    /// Cached and slow-path counters.
+    pub stats: interpreter::PropertyCacheStats,
+    /// Retained site events when tracing was requested.
+    pub events: Vec<interpreter::PropertyCacheEvent>,
+}
+
 pub struct Script {
     loader: Option<std::rc::Rc<dyn ScriptLoader>>,
     main: Block<Builtin>,
@@ -481,12 +492,23 @@ impl Script {
     pub(crate) fn run_with_agent(
         &self,
         budget: usize,
+        print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
+        agent: interpreter::Agent,
+    ) -> std::result::Result<RuntimeValue, interpreter::Error> {
+        let mut cache = interpreter::PropertyCacheSession::new(true, false);
+        self.run_with_agent_and_cache(budget, print, agent, &mut cache)
+    }
+
+    fn run_with_agent_and_cache(
+        &self,
+        budget: usize,
         mut print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
         agent: interpreter::Agent,
+        cache: &mut interpreter::PropertyCacheSession,
     ) -> std::result::Result<RuntimeValue, interpreter::Error> {
         // The local time zone is opened by the first call that needs it.
         let mut zone = date::Zone::default();
-        interpreter::execute_script(
+        interpreter::execute_script_with_property_cache(
             &self.main,
             &self.functions,
             budget,
@@ -501,7 +523,44 @@ impl Script {
                 builtin.call(args, &mut print, runtime, source, &mut zone)
             },
             agent,
+            cache,
         )
+    }
+
+    /// Run with interpreter property caches either enabled or disabled and
+    /// return the completion, counters and (optionally) the retained events.
+    pub fn execute_value_with_property_cache(
+        &self,
+        budget: usize,
+        enabled: bool,
+        trace: bool,
+    ) -> PropertyCacheRun {
+        self.execute_value_with_property_cache_output(budget, enabled, trace, |_| Ok(()))
+    }
+
+    /// [`Self::execute_value_with_property_cache`] with a `print` callback.
+    pub fn execute_value_with_property_cache_output(
+        &self,
+        budget: usize,
+        enabled: bool,
+        trace: bool,
+        mut print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
+    ) -> PropertyCacheRun {
+        let mut cache = interpreter::PropertyCacheSession::new(enabled, trace);
+        let result = self.run_with_agent_and_cache(
+            budget,
+            |args| {
+                print(args)?;
+                Ok(())
+            },
+            interpreter::Agent::default(),
+            &mut cache,
+        );
+        PropertyCacheRun {
+            result,
+            stats: cache.stats().clone(),
+            events: cache.events().to_vec(),
+        }
     }
 
     #[cfg(feature = "baseline-jit")]

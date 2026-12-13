@@ -1,0 +1,369 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Interpreter per-site property caches. Cached and uncached runs must agree
+//! on values, property order, receivers, errors and budgets. The counters and
+//! events prove that `get_by_id`/`put_by_id` used a guarded slot or fell back
+//! before running a hook.
+
+use jsc_rs::compiler::{PropertyCacheRun, Script, compile};
+use jsc_rs::inline_cache::SlowReason;
+use jsc_rs::interpreter::{PropertyCacheOutcome, RuntimeValue};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use std::ffi::OsStr;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use std::path::{Path, PathBuf};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use std::process::{Command, Output};
+
+fn compile_js(source: &str) -> Script {
+    compile(&source.encode_utf16().collect::<Vec<_>>()).expect("compile js")
+}
+
+fn run(source: &str, enabled: bool) -> PropertyCacheRun {
+    compile_js(source).execute_value_with_property_cache(500_000, enabled, true)
+}
+
+fn run_output(source: &str, enabled: bool) -> (PropertyCacheRun, Vec<Vec<RuntimeValue>>) {
+    let script = compile_js(source);
+    let mut output = Vec::new();
+    let run = script.execute_value_with_property_cache_output(500_000, enabled, true, |args| {
+        output.push(args.to_vec());
+        Ok(())
+    });
+    (run, output)
+}
+
+fn assert_same_as_uncached(source: &str) -> PropertyCacheRun {
+    let (cached, cached_out) = run_output(source, true);
+    let (plain, plain_out) = run_output(source, false);
+    assert_eq!(cached_out, plain_out, "printed output differs\n{source}");
+    assert_eq!(
+        format!("{:?}", cached.result),
+        format!("{:?}", plain.result),
+        "completion differs\n{source}"
+    );
+    cached
+}
+
+#[test]
+fn own_inherited_and_absent_reads_and_updates_hit_guarded_slots() {
+    let source = "
+        function readX(o) { return o.x; }
+        function writeX(o, v) { o.x = v; return o.x; }
+        let own = { x: 1 };
+        let proto = { x: 5 };
+        let child = Object.create(proto);
+        let missing = {};
+        let sum = 0;
+        for (let i = 0; i < 20; i++) {
+            sum += readX(own) + writeX(own, i);
+            sum += readX(child);
+            if (readX(missing) !== undefined) throw 1;
+        }
+        print('own', own.x, 'child', readX(child), 'sum', sum);
+        print('keys', Reflect.ownKeys(own).join(','), Reflect.ownKeys(child).join(','));
+        sum + own.x;
+    ";
+    let run = assert_same_as_uncached(source);
+    let stats = &run.stats;
+    assert!(stats.hits >= 40, "{stats:?}");
+    assert_eq!(stats.lookups, stats.hits + stats.absences + stats.misses);
+    assert!(stats.absences >= 1, "{stats:?}");
+    assert!(stats.slow(SlowReason::Accessor) == 0, "{stats:?}");
+    assert!(
+        run.events
+            .iter()
+            .any(|event| event.outcome == PropertyCacheOutcome::Absent),
+        "a guarded absence must be observable: {:?}",
+        run.events
+    );
+}
+
+#[test]
+fn polymorphic_learning_is_bounded_and_degrades_to_megamorphic() {
+    let source = "
+        function getK(o) { return o.k; }
+        let a = { k: 1 }, b = { a: 0, k: 2 }, c = { b: 0, k: 3 }, d = { c: 0, k: 4 };
+        let e = { d: 0, k: 5 }, f = { e: 0, k: 6 };
+        let sum = 0;
+        for (let r = 0; r < 3; r++) sum += getK(a) + getK(b) + getK(c) + getK(d);
+        let poly = sum;
+        for (let r = 0; r < 3; r++) sum += getK(e) + getK(f);
+        print('poly', poly, 'sum', sum);
+        sum;
+    ";
+    let run = assert_same_as_uncached(source);
+    let stats = &run.stats;
+    assert!(stats.hits >= 12, "{stats:?}");
+    assert!(stats.slow(SlowReason::Megamorphic) >= 1, "{stats:?}");
+    assert!(
+        run.events
+            .iter()
+            .any(|event| { event.outcome == PropertyCacheOutcome::Miss(SlowReason::Megamorphic) }),
+        "megamorphic fallback must be observable: {:?}",
+        run.events
+    );
+}
+
+#[test]
+fn hooks_exotics_and_attributes_fall_back_without_repeating_effects() {
+    let source = "
+        function readX(o) { return o.x; }
+        function writeX(o, v) { 'use strict'; o.x = v; return o.x; }
+        let log = [];
+        let acc = {
+            get x() { log.push(this === acc ? 'get' : 'bad'); return 3; },
+            set x(v) { log.push('set:' + v); }
+        };
+        let proxyLog = 0;
+        let proxy = new Proxy({ x: 2 }, {
+            get(t, k) { proxyLog++; return t[k]; },
+            set(t, k, v) { proxyLog++; t[k] = v; return true; }
+        });
+        let typed = new Uint8Array(2);
+        typed.x = 7;
+        arr = [1, 2];
+        arr.x = 8;
+        let ro = {};
+        Object.defineProperty(ro, 'x', { value: 1, writable: false, configurable: true });
+        let getterThrows = { get x() { throw new RangeError('boom'); } };
+        let result = 0;
+        for (let i = 0; i < 12; i++) {
+            result += readX(acc);
+            writeX(acc, i);
+            result += readX(proxy);
+            writeX(proxy, i);
+            result += readX(typed);
+            writeX(typed, i);
+            result += readX(arr);
+            writeX(arr, i);
+        }
+        let roErr = '';
+        try { writeX(ro, 9); } catch (e) { roErr = e.name; }
+        let gtErr = '';
+        try { readX(getterThrows); } catch (e) { gtErr = e.name + '|' + e.message; }
+        let privateValue = 0;
+        class C {
+            #x = 4;
+            read() { return this.#x; }
+        }
+        privateValue = new C().read();
+        print(log.join(','), proxyLog, typed.x, arr.x, ro.x, roErr, gtErr, privateValue);
+        result + proxyLog;
+    ";
+    let run = assert_same_as_uncached(source);
+    let stats = &run.stats;
+    assert!(stats.slow(SlowReason::Accessor) >= 1, "{stats:?}");
+    assert!(stats.slow(SlowReason::ReadOnly) >= 1, "{stats:?}");
+    assert!(stats.ineligible >= 1, "{stats:?}");
+    assert_eq!(
+        stats.slow(SlowReason::Accessor),
+        run.events
+            .iter()
+            .filter(|event| { event.outcome == PropertyCacheOutcome::Miss(SlowReason::Accessor) })
+            .count()
+    );
+}
+
+#[test]
+fn prototype_mutation_delete_redefine_and_attributes_refresh_guards() {
+    let source = "
+        function readX(o) { return o.x; }
+        function writeX(o, v) { o.x = v; return o.x; }
+        let proto = { x: 1 };
+        let child = Object.create(proto);
+        let seen = [];
+        for (let i = 0; i < 8; i++) seen.push(readX(child));
+        proto.x = 2;
+        seen.push(readX(child));
+        delete proto.x;
+        seen.push(String(readX(child)));
+        Object.defineProperty(child, 'x', {
+            get() { return 3; }, set(v) { seen.push('set'); }, configurable: true
+        });
+        seen.push(readX(child));
+        writeX(child, 4);
+        delete child.x;
+        seen.push(String(readX(child)));
+        child.x = 5;
+        seen.push(readX(child), writeX(child, 6));
+        Object.defineProperty(child, 'x', { writable: false });
+        let err = '';
+        try { writeX(child, 7); } catch (e) { err = e.name; }
+        print(seen.join(','), err);
+        seen.length;
+    ";
+    let run = assert_same_as_uncached(source);
+    assert!(run.stats.hits >= 8, "{:?}", run.stats);
+    assert!(run.stats.misses >= 2, "{:?}", run.stats);
+}
+
+#[test]
+fn cross_realm_and_gc_keep_guards_safe() {
+    let source = "
+        function readX(o) { return o.x; }
+        let g = createGlobalObject();
+        let foreign = g.eval('({ x: 11 })');
+        let local = { x: 12 };
+        let sum = 0;
+        for (let i = 0; i < 8; i++) sum += readX(foreign) + readX(local);
+        gc();
+        fullGC();
+        sum += readX(foreign) + readX(local);
+        let proto = g.eval('({ x: 13 })');
+        let child = Object.create(proto);
+        for (let i = 0; i < 8; i++) sum += readX(child);
+        proto.x = 14;
+        sum += readX(child);
+        print(sum);
+        sum;
+    ";
+    let run = assert_same_as_uncached(source);
+    assert!(run.stats.hits >= 16, "{:?}", run.stats);
+}
+
+#[test]
+fn each_run_starts_with_a_fresh_cache_session() {
+    let source = "
+        function readX(o) { return o.x; }
+        let o = { x: 1 };
+        let sum = 0;
+        for (let i = 0; i < 8; i++) sum += readX(o);
+        sum;
+    ";
+    let script = compile_js(source);
+    let first = script.execute_value_with_property_cache(200_000, true, true);
+    let second = script.execute_value_with_property_cache(200_000, true, true);
+    assert!(first.result.is_ok(), "{:?}", first.result);
+    assert_eq!(
+        format!("{:?}", first.result),
+        format!("{:?}", second.result)
+    );
+    assert!(first.stats.hits > 0, "{:?}", first.stats);
+    assert_eq!(first.stats, second.stats);
+    assert_eq!(first.events, second.events);
+}
+
+#[test]
+fn budget_consumption_is_identical_with_cached_and_uncached_sites() {
+    let source = "
+        function step(o, delta) {
+            o.n = o.n + delta;
+            return o.n;
+        }
+        let plain = { n: 0 };
+        let backing = 10;
+        let acc = { get n() { return backing; }, set n(v) { backing = v; } };
+        let total = 0;
+        for (let i = 0; i < 24; i++) {
+            total += step(i % 7 === 0 ? acc : plain, 2);
+            total += plain.n;
+        }
+        total;
+    ";
+    let cached = compile_js(source);
+    let plain = compile_js(source);
+    let mut budgets: Vec<usize> = (20..=120).collect();
+    budgets.extend([200, 400, 800, 1600, 3200]);
+    for budget in budgets {
+        let with = cached.execute_value_with_property_cache(budget, true, false);
+        let without = plain.execute_value_with_property_cache(budget, false, false);
+        assert_eq!(
+            format!("{:?}", with.result),
+            format!("{:?}", without.result),
+            "budget {budget}"
+        );
+    }
+}
+
+#[test]
+fn trace_events_are_bounded_and_ordered() {
+    let source = "
+        function readX(o) { return o.x; }
+        let plain = { x: 1 };
+        let acc = { get x() { return 2; } };
+        for (let i = 0; i < 8; i++) { readX(plain); readX(acc); }
+        print('done');
+    ";
+    let run = run(source, true);
+    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert!(run.events.len() <= jsc_rs::interpreter::MAX_TRACE_EVENTS);
+    let first = &run.events[0];
+    assert_eq!(first.kind, jsc_rs::inline_cache::AccessKind::Get);
+    assert!(matches!(
+        first.outcome,
+        PropertyCacheOutcome::Hit(_) | PropertyCacheOutcome::Miss(_)
+    ));
+    assert!(
+        run.events
+            .iter()
+            .any(|event| event.outcome == PropertyCacheOutcome::Miss(SlowReason::Accessor))
+    );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const NATIVE_SCRIPT: &str = "
+    function readX(o) { return o.x; }
+    function writeX(o, v) { 'use strict'; o.x = v; return o.x; }
+    let o = { x: 1 };
+    let proto = { x: 7 };
+    let child = Object.create(proto);
+    let log = [];
+    let acc = { get x() { log.push('g'); return 3; }, set x(v) { log.push('s' + v); } };
+    let traps = 0;
+    let proxy = new Proxy({ x: 2 }, { get(t, k) { traps++; return t[k]; }, set(t, k, v) { traps++; t[k] = v; return true; } });
+    let sum = 0;
+    for (let i = 0; i < 32; i++) {
+        sum += readX(o) + writeX(o, i);
+        sum += readX(child);
+        sum += readX(acc);
+        writeX(acc, i);
+        sum += readX(proxy);
+        writeX(proxy, i);
+    }
+    proto.x = 9;
+    sum += readX(child);
+    delete child.x;
+    sum += String(readX(child)).length;
+    let err = '';
+    try { readX(null); } catch (e) { err = e.name + '|' + e.message; }
+    print(sum, o.x, log.join(','), traps, err);
+    sum;
+";
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn run_shell(shell: &OsStr, native_lib: Option<&Path>, source: &str) -> Output {
+    let mut command = Command::new("timeout");
+    command.arg("30s").arg(shell);
+    if let Some(lib) = native_lib {
+        command.env("LD_LIBRARY_PATH", lib);
+    }
+    command
+        .args(["-e", source])
+        .output()
+        .expect("run property cache shell")
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn cached_and_uncached_scripts_match_the_native_shell() {
+    let native =
+        std::env::var_os("NATIVE_JSC").expect("NATIVE_JSC must name the bounded jsc wrapper");
+    let release = std::env::var_os("WEBKIT_RELEASE")
+        .expect("WEBKIT_RELEASE must name the pinned WebKit release directory");
+    let lib = PathBuf::from(release).join("lib");
+    assert!(lib.is_dir(), "WEBKIT_RELEASE has no lib directory");
+    let expected = run_shell(&native, Some(&lib), NATIVE_SCRIPT);
+    let rust = run_shell(OsStr::new(env!("CARGO_BIN_EXE_jsc")), None, NATIVE_SCRIPT);
+    assert!(
+        expected.status.success() && expected.stderr.is_empty(),
+        "{:?}",
+        expected.status
+    );
+    assert!(
+        rust.status.success() && rust.stderr.is_empty(),
+        "{:?}",
+        rust.status
+    );
+    assert_eq!(rust.stdout, expected.stdout);
+}

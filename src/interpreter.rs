@@ -58,11 +58,16 @@ pub(crate) use stack::{
 pub(crate) use stack::{
     Block, CALLEE, Callee, DynamicCode, DynamicGoal, DynamicSource, EvalCompiler, FIRST_ARGUMENT,
     FunctionInfo, FunctionKind, Handler, MAX_DYNAMIC_SOURCE, ModuleSource, NEW_TARGET, ScriptHost,
-    Session, execute_script,
+    Session, execute_script_with_property_cache,
 };
 pub(crate) use stack::{Persistent, PersistentOutcome};
 mod value;
 pub use value::{HOST_STRING_LIMIT, MAX_FLAT_STRING_LENGTH, RuntimeValue};
+mod property_cache;
+pub(crate) use property_cache::PropertyCacheSession;
+pub use property_cache::{
+    MAX_TRACE_EVENTS, PropertyCacheEvent, PropertyCacheOutcome, PropertyCacheStats, PropertySite,
+};
 
 use crate::bytecode::{self, DecodeError, FIRST_CONSTANT_REGISTER};
 use crate::number_format::NumberFormatError;
@@ -481,6 +486,9 @@ struct SourceText<'a> {
     warm_up: Option<&'a crate::tiering::WarmUp>,
     arithmetic_profiles: &'a [BinaryArithProfile],
     expression_spans: Option<&'a std::collections::HashMap<usize, (usize, usize)>>,
+    /// `Some(function)` enables per-site property caches; `None` is used by
+    /// raw frames, eval and builtin blocks that have no stable script index.
+    block_id: Option<Option<usize>>,
     #[cfg(feature = "baseline-jit")]
     enable_loop_osr: bool,
     #[cfg(feature = "baseline-jit")]
@@ -507,6 +515,7 @@ impl Frame<'_> {
                 spread_sites: &[],
                 warm_up: None,
                 arithmetic_profiles: &[],
+                block_id: None,
                 #[cfg(feature = "baseline-jit")]
                 enable_loop_osr: false,
                 #[cfg(feature = "baseline-jit")]
@@ -514,6 +523,7 @@ impl Frame<'_> {
                 #[cfg(feature = "baseline-jit")]
                 stop_at: None,
             },
+            None,
         )? {
             Exit::Return(value) => value.try_into(),
             Exit::InstanceCheck { offset, .. } => Err(Error::Unsupported {
@@ -633,6 +643,7 @@ where
 
     // Runs the stream, throwing the TypeError of a symbol conversion from the
     // instruction that attempted it, where a handler can catch it.
+    #[allow(clippy::too_many_arguments)]
     fn resume(
         &mut self,
         stream: &[u8],
@@ -641,9 +652,10 @@ where
         realm: &Rc<object::Realm>,
         arguments: &mut object::CallArguments,
         source: SourceText<'_>,
+        cache: Option<&mut PropertyCacheSession>,
     ) -> Result<Exit, Error> {
         let mut at = pc;
-        match self.resume_at(stream, pc, budget, realm, arguments, source, &mut at) {
+        match self.resume_at(stream, pc, budget, realm, arguments, source, cache, &mut at) {
             Err(Error::SymbolType(message)) => Err(Error::Thrown {
                 offset: at,
                 value: realm.exception("TypeError", RuntimeValue::text(message))?,
@@ -663,6 +675,7 @@ where
         realm: &Rc<object::Realm>,
         arguments: &mut object::CallArguments,
         source: SourceText<'_>,
+        mut cache: Option<&mut PropertyCacheSession>,
         at: &mut usize,
     ) -> Result<Exit, Error> {
         let jumps = self.jumps;
@@ -1114,6 +1127,51 @@ where
                 | "put_by_val"
                 | "del_by_val"
                 | "in_by_val" => {
+                    if let Some(function) = source.block_id {
+                        let site = PropertySite::new(function, inst.offset());
+                        let named_key = |key_operand: usize, by_id_operand: usize| {
+                            if op.ends_with("_by_id") {
+                                let Some(crate::bytecode::Value::Unsigned(index)) =
+                                    inst.operands().nth(by_id_operand).map(|x| x.value)
+                                else {
+                                    return None;
+                                };
+                                let constant: RuntimeValue =
+                                    self.constants.get(index as usize)?.clone().into();
+                                property_cache::constant_key(&constant)
+                            } else {
+                                // A named access lowers to `get_by_val` with a
+                                // constant key register. A computed key may run
+                                // conversion hooks and is left to the slow path.
+                                let key_reg = inst.register(key_operand)?;
+                                if key_reg < FIRST_CONSTANT_REGISTER {
+                                    return None;
+                                }
+                                let value = self.read(key_reg).ok()?;
+                                property_cache::constant_key(&value)
+                            }
+                        };
+                        let get = op == "get_by_id" || op == "get_by_val";
+                        let put = op == "put_by_id" || op == "put_by_val";
+                        if get
+                            && let Some(key) = named_key(2, 2)
+                            && let Some(cache) = cache.as_deref_mut()
+                            && let Some(value) = cache.get(realm, site, &read(1)?, &key)?
+                        {
+                            self.write(reg(0)?, value)?;
+                            continue;
+                        }
+                        if put
+                            && let Some(key) = named_key(1, 1)
+                            && let Some(cache) = cache.as_deref_mut()
+                        {
+                            let base = read(0)?;
+                            let value = read(2)?;
+                            if cache.put(realm, site, &base, &key, value.clone())? {
+                                continue;
+                            }
+                        }
+                    }
                     let mut typed_put = None;
                     let property_result = (|| -> Result<Option<RuntimeValue>, Error> {
                         let strict = || inst.operands().nth(3).is_some_and(|x| x.raw == 0);
