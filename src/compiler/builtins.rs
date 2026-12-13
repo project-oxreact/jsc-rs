@@ -52,6 +52,7 @@ pub(super) enum Host {
     WasmMemoryGrow,
     Print,
     CollectGarbage,
+    Shell(super::shell::Intrinsic),
     String,
     StringFromCharCode,
     StringFromCodePoint,
@@ -302,6 +303,11 @@ impl StringMethod {
 impl Compiler<'_> {
     pub(super) fn builtin(&self, name: &str) -> Option<Host> {
         Some(match name {
+            _ if self.shell
+                && let Some(op) = super::shell::Intrinsic::named(name) =>
+            {
+                Host::Shell(op)
+            }
             "print" if self.shell => Host::Print,
             "gc" | "fullGC" if self.shell => Host::CollectGarbage,
             "String" => Host::String,
@@ -851,6 +857,10 @@ impl Builtin {
             offset: self.offset,
             text: source.get(self.call.0..self.call.1).unwrap_or_default(),
         };
+        // Observe the original tags, before any string or object conversion.
+        if let Host::Shell(op) = self.host {
+            return Ok(op.call(args));
+        }
         if let Host::ClassHeritage = self.host {
             return runtime.class_heritage(first, argument(args, 1), argument(args, 2), site);
         }
@@ -1052,6 +1062,7 @@ impl Builtin {
         // Unlike the globals, Number predicates never coerce the argument.
         let number_value = || first.as_scalar().and_then(Word::as_number);
         let result = match self.host {
+            Host::Shell(_) => unreachable!("shell intrinsics handled before coercion"),
             Host::CollectGarbage => Word::from_number_purified(runtime.collect_garbage()? as f64),
             Host::Print => {
                 print(&date::printable(self.offset, args, zone)?)?;

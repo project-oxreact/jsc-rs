@@ -77,6 +77,7 @@ mod object_enumerable;
 mod object_spread;
 mod properties;
 mod regex_literal;
+mod shell;
 mod spread;
 mod switch;
 mod uri;

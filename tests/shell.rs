@@ -246,3 +246,37 @@ fn joins_share_large_separators_and_throw_on_logical_overflow() {
     assert!(result.status.success(), "{result:?}");
     assert_eq!(result.stdout, b"30 1073741824 RangeError Out of memory\n");
 }
+
+const SHELL_INTRINSICS: &str = r#"
+let n=0, obj={};
+print(typeof OSRExit,typeof isFinalTier,typeof fiatInt52);
+print(OSRExit(n++),predictInt32(n++),isFinalTier(n++),n);
+print(isInt32(),isInt32(-1,0,2147483647),isInt32(0,-0),isInt32(2147483648),isInt32(1n),isInt32(obj));
+print(isPureNaN(),isPureNaN(NaN,0/0),isPureNaN("NaN"),isPureNaN(NaN,1),isPureNaN(undefined));
+print(fiatInt52(obj,n++)===obj, fiatInt52(),fiatInt52(-0)===0,n);
+function shadow(OSRExit,fiatInt52){print(OSRExit(1),fiatInt52(2))}
+shadow(x=>x+10,x=>x+20);
+"#;
+
+#[test]
+fn interpreter_intrinsics_preserve_tags_and_evaluate_arguments() {
+    let out = run(SHELL_INTRINSICS);
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    assert_eq!(out.stdout, b"function function function\nundefined undefined false 3\ntrue true false false false false\ntrue true false false false\ntrue undefined true 4\n11 22\n");
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC or WEBKIT_RELEASE"]
+fn interpreter_intrinsics_match_native() {
+    let native = Command::new(native_shell())
+        .args(["-e", SHELL_INTRINSICS])
+        .output()
+        .unwrap();
+    let rust = run(SHELL_INTRINSICS);
+    assert!(
+        native.status.success() && native.stderr.is_empty(),
+        "{native:?}"
+    );
+    assert!(rust.status.success() && rust.stderr.is_empty(), "{rust:?}");
+    assert_eq!(rust.stdout, native.stdout);
+}
