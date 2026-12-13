@@ -227,6 +227,10 @@ impl Runtime<'_> {
         self.realm.create_regex(&source, flags, site.offset)
     }
 
+    pub(crate) fn regexp_constructor(&self) -> Result<R, Error> {
+        self.realm().regexp_constructor_value()
+    }
+
     pub(crate) fn string_search(
         &self,
         string: &[u16],

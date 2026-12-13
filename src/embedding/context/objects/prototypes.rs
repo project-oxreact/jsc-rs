@@ -136,6 +136,11 @@ impl Snapshot {
             && object.own_data(&keys[0]).is_err()
         {
             Ok(self.prototypes.object)
+        } else if let Some(parent) = parent
+            && keys[0] == "constructor".into()
+            && self.object(parent)? == self.prototypes.object
+        {
+            Ok(self.prototypes.regexp)
         } else {
             Err(Failure::Unsupported)
         }

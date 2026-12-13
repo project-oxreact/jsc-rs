@@ -17,13 +17,15 @@ pub(super) struct Prototypes {
     bigint: Value,
     pub(super) map: Value,
     pub(super) set: Value,
+    pub(super) regexp: Value,
+    regexp_constructor: Value,
     pub(super) map_iterator: Value,
     pub(super) set_iterator: Value,
     pub(super) array_iterator: Value,
 }
 
 impl Prototypes {
-    pub(super) fn roots(self) -> [Value; 12] {
+    pub(super) fn roots(self) -> [Value; 14] {
         [
             self.object,
             self.global,
@@ -34,6 +36,8 @@ impl Prototypes {
             self.bigint,
             self.map,
             self.set,
+            self.regexp,
+            self.regexp_constructor,
             self.map_iterator,
             self.set_iterator,
             self.array_iterator,
@@ -63,8 +67,14 @@ impl Realm {
             PrototypeKind::BigInt => roots.bigint,
             PrototypeKind::Map => roots.map,
             PrototypeKind::Set => roots.set,
+            PrototypeKind::RegExp => roots.regexp,
         };
         self.load(id)
+    }
+
+    /// The realm's first-class `RegExp` constructor function.
+    pub(in crate::interpreter) fn regexp_constructor_value(self: &Rc<Self>) -> Result<R, Error> {
+        self.load(self.prototypes()?.regexp_constructor)
     }
 
     pub(in crate::interpreter) fn global_this(self: &Rc<Self>) -> Result<R, Error> {
@@ -212,6 +222,41 @@ impl Realm {
             }
         }
         let array_iterator = space.new_object(Some(object))?;
+        let regexp = space.new_object(Some(object))?;
+        let regexp_constructor =
+            space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
+        space.set_prototype_of(regexp_constructor, Some(object))?;
+        let regexp_name = self
+            .store(R::text("RegExp"))
+            .map_err(|_| ObjError::NotAnObject)?;
+        self.host_constructors
+            .borrow_mut()
+            .insert(regexp_constructor, HostConstructor::RegExp);
+        for (owner, key, value, writable, enumerable, configurable) in [
+            (regexp_constructor, "prototype", regexp, false, false, false),
+            (regexp, "constructor", regexp_constructor, true, false, true),
+            (
+                regexp_constructor,
+                "length",
+                Value::number(2.0),
+                false,
+                false,
+                true,
+            ),
+            (regexp_constructor, "name", regexp_name, false, false, true),
+            (global, "RegExp", regexp_constructor, true, false, true),
+        ] {
+            space.define_own_property(
+                owner,
+                &key.into(),
+                &Descriptor::data(
+                    Some(value),
+                    Some(writable),
+                    Some(enumerable),
+                    Some(configurable),
+                ),
+            )?;
+        }
         let roots = Prototypes {
             object,
             global,
@@ -222,6 +267,8 @@ impl Realm {
             bigint,
             map,
             set,
+            regexp,
+            regexp_constructor,
             map_iterator,
             set_iterator,
             array_iterator,

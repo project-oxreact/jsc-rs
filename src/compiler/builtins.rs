@@ -91,6 +91,7 @@ pub(super) enum Host {
     ArrayMethod(ArrayMethod),
     RegExpMethod(RegExpMethod),
     RegExpConstructor,
+    RegExpValue,
     Date(Date),
     ArrayBuffer,
     IsView,
@@ -285,6 +286,7 @@ impl Compiler<'_> {
             "BigInt" => PrototypeKind::BigInt,
             "Map" => PrototypeKind::Map,
             "Set" => PrototypeKind::Set,
+            "RegExp" => PrototypeKind::RegExp,
             _ => return None,
         })
     }
@@ -1011,6 +1013,7 @@ impl Builtin {
             Host::RegExpConstructor => {
                 return runtime.construct_regex(args, self.construct, site);
             }
+            Host::RegExpValue => return runtime.regexp_constructor(),
             Host::ArrayBuffer => {
                 return runtime.construct_array_buffer(args, self.construct, site);
             }

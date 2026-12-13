@@ -7,6 +7,23 @@
 use super::*;
 use crate::property::Descriptor;
 
+/// A host function exposed as a first-class callable object.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum HostConstructor {
+    RegExp,
+}
+
+impl ObjectRef {
+    pub(crate) fn host_constructor(&self) -> Option<HostConstructor> {
+        self.0
+            .realm
+            .host_constructors
+            .borrow()
+            .get(&self.0.id)
+            .copied()
+    }
+}
+
 impl Runtime<'_> {
     pub(crate) fn constructor_member(&self, base: &R, key: &R, site: Site<'_>) -> Result<R, Error> {
         let value = self.realm.read_property(base, key)?;

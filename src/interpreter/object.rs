@@ -43,6 +43,7 @@ mod json;
 pub(crate) use builtins::{ObjectMethod, Runtime, Site};
 pub(crate) use collection_iterators::{IteratorMethod, Receiver};
 pub(crate) use collections::CollectionMethod;
+pub(crate) use constructors::HostConstructor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::interpreter) enum CollectionFunction {
@@ -81,6 +82,8 @@ pub(super) struct Realm {
     // Compiled regular expressions belong to the realm and to the lifetime
     // of the regex object that produced them.
     regexes: regex::RegexStore,
+    // Host functions exposed as first-class script values.
+    host_constructors: RefCell<HashMap<Value, constructors::HostConstructor>>,
     collection_functions: RefCell<HashMap<Value, (CollectionKind, CollectionFunction)>>,
     callbacks: RefCell<HashMap<Value, callback::Callback>>,
     // The ArrayBuffer and typed array behind each such object, and the bytes
@@ -165,6 +168,9 @@ impl Realm {
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.collection_functions
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        self.host_constructors
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.callbacks
@@ -305,7 +311,7 @@ impl ObjectRef {
         let intrinsic = realm
             .prototypes
             .get()
-            .is_some_and(|p| *id == p.object || *id == p.array);
+            .is_some_and(|p| *id == p.object || *id == p.array || *id == p.regexp);
         let frozen = !realm.space.is_extensible(*id).map_err(|_| Error::Heap)?;
         if frozen && !realm.space.is_frozen(*id).map_err(|_| Error::Heap)? {
             return Err(Error::Property);
@@ -363,6 +369,7 @@ impl ObjectRef {
                 .iter()
                 .any(|name| key.iter().copied().eq(name.encode_utf16()))
                 || (!self.callback_info().is_some_and(|info| info.class_member)
+                    && self.host_constructor().is_none()
                     && ["name", "length"]
                         .iter()
                         .any(|name| key.iter().copied().eq(name.encode_utf16()))))

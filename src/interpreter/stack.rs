@@ -3,7 +3,7 @@
 // adapted from WebKit Source/JavaScriptCore/interpreter/CallFrame.h and
 // llint/LowLevelInterpreter{,64}.asm. See WEBKIT-LICENSES and COPYING.LIB.
 
-use super::object::{CallArguments, ClosureTrace, Realm};
+use super::object::{CallArguments, ClosureTrace, HostConstructor, Realm};
 use super::{Error, Exit, Frame, Runtime, RuntimeValue, Site, Word};
 use crate::emitter::Bytecode;
 use std::collections::{BTreeMap, HashMap};
@@ -481,6 +481,16 @@ pub(crate) fn execute_script<B: Copy>(
                 active.pc = resume;
                 // An exported function of a WebAssembly instance is a value that
                 // runs here, like a builtin, and not a script function.
+                let host_constructor = match target {
+                    Callee::Register(reg) => {
+                        let value = active.frame().0.read(reg)?;
+                        value
+                            .object()
+                            .ok()
+                            .and_then(|object| object.host_constructor())
+                    }
+                    _ => None,
+                };
                 let wasm = match target {
                     Callee::Register(reg) if !construct => {
                         let value = active.frame().0.read(reg)?;
@@ -507,6 +517,20 @@ pub(crate) fn execute_script<B: Copy>(
                     }
                     (None, Callee::Host(builtin)) => {
                         Some(host(builtin, &args, Runtime::new(&realm)))
+                    }
+                    (None, Callee::Register(_)) if host_constructor.is_some() => {
+                        let text = block
+                            .expression_spans
+                            .get(&offset)
+                            .and_then(|&(start, end)| source.get(start..end))
+                            .unwrap_or_default();
+                        Some(match host_constructor.expect("checked above") {
+                            HostConstructor::RegExp => Runtime::new(&realm).construct_regex(
+                                &args,
+                                construct,
+                                Site { offset, text },
+                            ),
+                        })
                     }
                     _ => None,
                 };

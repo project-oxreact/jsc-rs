@@ -620,6 +620,12 @@ impl<'a> Compiler<'a> {
             "testLoopCount" if self.shell => self.constant(Word::from_i32(10_000)),
             "NaN" => self.constant(Word::nan()),
             "Infinity" => self.constant(Word::from_number_purified(f64::INFINITY)),
+            "RegExp" => self.emit_call(
+                Callee::Host(Host::RegExpValue),
+                &[],
+                (offset, offset),
+                false,
+            ),
             _ if self.is_hidden_name(name) && self.builtin(name).is_none() => {
                 self.missing_in_default(name)
             }

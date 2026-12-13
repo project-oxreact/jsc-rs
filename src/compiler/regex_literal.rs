@@ -702,6 +702,80 @@ mod tests {
         assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
     }
 
+    const REGEXP_FUNCTION_SCRIPT: &str = r#"
+        let R=RegExp;
+        let called=R("a","g");
+        let constructed=new R("b","im");
+        print(called.source, called.flags, called instanceof RegExp);
+        print(constructed.source, constructed.flags, constructed instanceof RegExp);
+        print(typeof RegExp, globalThis.RegExp===RegExp, RegExp.length, RegExp.name);
+        print(typeof RegExp.prototype, Object.getPrototypeOf(new RegExp("a"))===RegExp.prototype);
+        print(new RegExp("a").constructor===RegExp);
+        let prototypeDescriptor=Object.getOwnPropertyDescriptor(RegExp,"prototype");
+        let globalDescriptor=Object.getOwnPropertyDescriptor(globalThis,"RegExp");
+        print(prototypeDescriptor.writable, prototypeDescriptor.enumerable, prototypeDescriptor.configurable,
+              globalDescriptor.writable, globalDescriptor.enumerable, globalDescriptor.configurable);
+        let source=/a/g; source.lastIndex=5;
+        let clone=new RegExp(source);
+        print(clone===source, clone.source, clone.flags, clone.lastIndex, source.lastIndex);
+        let same=R(source);
+        print(same===source, same.lastIndex);
+        let flags=R(source,"i");
+        print(flags===source, flags.source, flags.flags);
+        print(new RegExp().source, new RegExp("").flags, new RegExp(undefined).source);
+        print(new RegExp("a/b\n","ig").source, new RegExp("a/b\n","ig").flags);
+        let badFlags="";
+        try { new RegExp("a","gg"); } catch(e) { badFlags=e.name+": "+e.message }
+        print(badFlags);
+        let badPattern="";
+        try { R("("); } catch(e) { badPattern=e.name+": "+e.message }
+        print(badPattern);
+        print(RegExp.call(null,"c","y").flags, RegExp.apply(null,["d","g"]).flags);
+    "#;
+
+    #[test]
+    fn regexp_is_a_first_class_callable_and_constructible_value() {
+        assert_eq!(
+            run(REGEXP_FUNCTION_SCRIPT),
+            [
+                "a g true",
+                "b im true",
+                "function true 2 RegExp",
+                "object true",
+                "true",
+                "false false false true false true",
+                "false a g 0 5",
+                "true 5",
+                "false a i",
+                "(?:)  (?:)",
+                r"a\/b\n gi",
+                "SyntaxError: Invalid flags supplied to RegExp constructor.",
+                "SyntaxError: Invalid regular expression: missing )",
+                "y g",
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
+    fn native_regexp_function_matches() {
+        let output =
+            std::process::Command::new(std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC"))
+                .args(["-e", REGEXP_FUNCTION_SCRIPT])
+                .output()
+                .expect("launch native JSC");
+        assert!(
+            output.status.success() && output.stderr.is_empty() && !output.stdout.is_empty(),
+            "{output:?}"
+        );
+        let mut actual = String::new();
+        for line in run(REGEXP_FUNCTION_SCRIPT) {
+            actual.push_str(&line);
+            actual.push('\n');
+        }
+        assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
+    }
+
     #[test]
     fn plain_objects_cannot_spoof_the_regexp_brand() {
         for method in ["test", "exec"] {

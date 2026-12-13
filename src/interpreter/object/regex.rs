@@ -228,9 +228,13 @@ impl Realm {
             Ok(regex) => regex,
             Err(error) => return Err(self.syntax_error(error, offset)),
         };
-        let R::Object(object) = self.create(None)? else {
-            return Err(Error::Property);
-        };
+        let roots = self.prototypes()?;
+        self.collect()?;
+        let id = self
+            .space
+            .new_object(Some(roots.regexp))
+            .map_err(|_| Error::Heap)?;
+        let object = self.root(id)?;
         self.set_regex_property(&object, SOURCE, R::String(literal_source(source)), false)?;
         self.set_regex_property(
             &object,
