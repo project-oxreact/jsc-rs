@@ -470,6 +470,13 @@ impl Parser<'_> {
             self.bump();
         }
         self.bump();
+        let is_generator = self.eat("*");
+        if is_async && is_generator {
+            return Err(self.error("async generators are unsupported"));
+        }
+        if is_generator && !declaration && self.word("yield") {
+            return Err(self.error("invalid generator function name"));
+        }
         if is_async && !declaration && self.word("await") {
             return Err(self.error("invalid async function name"));
         }
@@ -478,7 +485,8 @@ impl Parser<'_> {
         let name = if declaration || !self.at("(") {
             let name = self.identifier()?;
             if block {
-                if is_async
+                if is_generator
+                    || is_async
                     || self.strict()
                     || self
                         .scopes
@@ -501,8 +509,9 @@ impl Parser<'_> {
             name.map(|n| (n, name_span)),
             Body::Ordinary,
             is_async,
+            is_generator,
         )?;
-        if block && !self.strict() && !is_async {
+        if block && !self.strict() && !is_async && !is_generator {
             // Skip the declaring block's own lexical binding.
             let parent = self.scopes.len() - 2;
             self.scopes[parent].candidates.push(id);
@@ -516,6 +525,7 @@ impl Parser<'_> {
         kind: MethodKind,
         derived_constructor: bool,
         is_async: bool,
+        is_generator: bool,
     ) -> Parsed<FunctionId> {
         self.function_body(
             start,
@@ -525,6 +535,7 @@ impl Parser<'_> {
                 derived_constructor,
             },
             is_async,
+            is_generator,
         )
         .map(|(id, _)| id)
     }
@@ -535,7 +546,7 @@ impl Parser<'_> {
             self.bump();
         }
         let (function, expression_body) =
-            self.function_body(start, None, Body::Arrow { allow_in }, is_async)?;
+            self.function_body(start, None, Body::Arrow { allow_in }, is_async, false)?;
         Ok(ExprKind::Arrow {
             function,
             expression_body,
@@ -548,16 +559,25 @@ impl Parser<'_> {
         name: Option<(String, Span)>,
         kind: Body,
         is_async: bool,
+        is_generator: bool,
     ) -> Parsed<(FunctionId, bool)> {
         // Defaults and computed keys already run in the function's context.
         let outer_context = self.context;
+        let outer_yield = self.yield_mode;
+        self.yield_mode = if is_generator
+            || (matches!(kind, Body::Arrow { .. }) && outer_yield != KeywordMode::Identifier)
+        {
+            KeywordMode::Reserved
+        } else {
+            KeywordMode::Identifier
+        };
         let outer_await = self.await_mode;
         self.await_mode = if is_async
-            || (matches!(kind, Body::Arrow { .. }) && outer_await != AwaitMode::Identifier)
+            || (matches!(kind, Body::Arrow { .. }) && outer_await != KeywordMode::Identifier)
         {
-            AwaitMode::Reserved
+            KeywordMode::Reserved
         } else {
-            AwaitMode::Identifier
+            KeywordMode::Identifier
         };
         self.context = match kind {
             Body::Ordinary => Context::Function,
@@ -636,10 +656,15 @@ impl Parser<'_> {
                 });
             }
         }
-        self.await_mode = if is_async {
-            AwaitMode::Operator
+        self.yield_mode = if is_generator {
+            KeywordMode::Operator
         } else {
-            AwaitMode::Identifier
+            KeywordMode::Identifier
+        };
+        self.await_mode = if is_async {
+            KeywordMode::Operator
+        } else {
+            KeywordMode::Identifier
         };
         let outer_field = self.in_field_initializer;
         self.in_field_initializer &= matches!(kind, Body::Arrow { .. });
@@ -664,6 +689,7 @@ impl Parser<'_> {
         self.loops = outer_loops;
         self.context = outer_context;
         self.await_mode = outer_await;
+        self.yield_mode = outer_yield;
         self.in_field_initializer = outer_field;
         self.lexer.mode = outer_mode;
         if block {
@@ -677,6 +703,7 @@ impl Parser<'_> {
         };
         self.program.functions.push(Function {
             is_async,
+            is_generator,
             name: name.map(|(n, _)| n),
             params,
             body,

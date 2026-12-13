@@ -929,14 +929,11 @@ const INVALID: &[&str] = &[
 ];
 
 const UNSUPPORTED: &[&str] = &[
-    "function* f(){}",
-    "class C{*f(){}}",
     "@dec class C{}",
     "({a}=b)",
     "([a] = x)",
     "for ([a] of xs) {}",
     "for ({x} in obj) {}",
-    "({*g(){yield 1}})",
     "label: while (true) break label;",
     "with(x){}",
     "import x from 'm'",

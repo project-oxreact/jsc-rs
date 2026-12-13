@@ -72,6 +72,7 @@ impl<'a> Parser<'a> {
                 .collect(),
             context: self.context,
             await_mode: self.await_mode,
+            yield_mode: self.yield_mode,
             in_field_initializer: self.in_field_initializer,
             function_scope: 0,
             loops: 0,
@@ -86,7 +87,12 @@ impl<'a> Parser<'a> {
     // each level. The ordinary parse still validates all names and scopes.
     pub(super) fn pattern_arrow_head(&mut self) -> bool {
         let in_static = self.context == Context::StaticBlock;
-        let key = (self.token.span.start.offset, in_static, self.await_mode);
+        let key = (
+            self.token.span.start.offset,
+            in_static,
+            self.await_mode,
+            self.yield_mode,
+        );
         if let Some(&result) = self.arrow_heads.get(&key) {
             return result;
         }

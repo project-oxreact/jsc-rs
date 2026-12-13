@@ -204,6 +204,11 @@ impl Parser<'_> {
 
     fn assignment_or_higher(&mut self, min: u8, allow_in: bool) -> Parsed<ExprId> {
         let start = self.token.span.start;
+        // Yield binds at assignment precedence. A line terminator
+        // separates even a following star from the yield expression.
+        if min == ASSIGN && self.yield_mode == KeywordMode::Operator && self.word("yield") {
+            return self.yield_expression(start, allow_in);
+        }
         if min == ASSIGN && self.arrow_head() {
             let kind = self.arrow(allow_in, false)?;
             return Ok(self.add_expr(start, kind));
@@ -218,12 +223,12 @@ impl Parser<'_> {
                 return Ok(self.add_expr(start, kind));
             }
         }
-        let prefix = if self.await_mode == AwaitMode::Operator && self.word("await") {
+        let prefix = if self.await_mode == KeywordMode::Operator && self.word("await") {
             Some(UnaryOp::Await)
         } else {
             unary(&self.token)
         };
-        let mut left = if matches!(self.token.kind, TokenKind::PrivateName(_)) {
+        let left = if matches!(self.token.kind, TokenKind::PrivateName(_)) {
             if !allow_in || min > RELATIONAL {
                 return Err(self.error("unexpected private name"));
             }
@@ -240,6 +245,33 @@ impl Parser<'_> {
         if prefix.is_some() && self.at("**") {
             return Err(self.error("parenthesize unary operand before '**'"));
         }
+        self.expression_tail(start, left, min, allow_in)
+    }
+
+    fn yield_expression(&mut self, start: Position, allow_in: bool) -> Parsed<ExprId> {
+        self.bump();
+        let bare = self.token.line_break_before
+            || matches!(
+                self.token.kind,
+                TokenKind::Eof | TokenKind::Punctuator(";" | "," | ":" | ")" | "]" | "}")
+            );
+        let delegate = !bare && self.eat("*");
+        let value = if bare {
+            None
+        } else {
+            Some(self.expression(ASSIGN, allow_in)?)
+        };
+        Ok(self.add_expr(start, ExprKind::Yield { value, delegate }))
+    }
+
+    // Keep the precedence loop off the stack during nested arrow probes.
+    fn expression_tail(
+        &mut self,
+        start: Position,
+        mut left: ExprId,
+        min: u8,
+        allow_in: bool,
+    ) -> Parsed<ExprId> {
         let mut coalescing = None;
         while let Some((op, precedence)) = binary(&self.token) {
             if precedence < min || (!allow_in && op == BinaryOp::In) {
@@ -692,9 +724,10 @@ impl Parser<'_> {
                 _ => {}
             }
         }
+        let is_generator = !is_async && kind == MethodKind::Ordinary && self.eat("*");
         let key = self.object_key()?;
-        if is_async || kind != MethodKind::Ordinary || self.at("(") {
-            let function = self.method(start, kind, false, is_async)?;
+        if is_generator || is_async || kind != MethodKind::Ordinary || self.at("(") {
+            let function = self.method(start, kind, false, is_async, is_generator)?;
             return Ok(ObjectProperty::Method {
                 key,
                 kind,

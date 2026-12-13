@@ -175,9 +175,6 @@ impl Parser<'_> {
         has_constructor: &mut bool,
     ) -> Parsed<ClassElementKind> {
         let start = self.token.span.start;
-        if self.at("*") {
-            return Err(self.error("generator methods are unsupported"));
-        }
         let mut kind = MethodKind::Ordinary;
         let mut is_async = false;
         if self.contextual("get") || self.contextual("set") || self.contextual("async") {
@@ -198,6 +195,7 @@ impl Parser<'_> {
                 }
             }
         }
+        let is_generator = !is_async && kind == MethodKind::Ordinary && self.eat("*");
         let key = if matches!(self.token.kind, TokenKind::PrivateName(_)) {
             let span = self.token.span;
             let TokenKind::PrivateName(name) = self.bump() else {
@@ -214,15 +212,16 @@ impl Parser<'_> {
         if is_static && key.named("prototype") {
             return Err(self.error("static element cannot be named 'prototype'"));
         }
-        if is_async || self.at("(") || kind != MethodKind::Ordinary {
+        if is_generator || is_async || self.at("(") || kind != MethodKind::Ordinary {
             let constructor = !is_static && key.named("constructor");
             if constructor {
-                if is_async || kind != MethodKind::Ordinary || *has_constructor {
+                if is_generator || is_async || kind != MethodKind::Ordinary || *has_constructor {
                     return Err(self.error("invalid or duplicate class constructor"));
                 }
                 *has_constructor = true;
             }
-            let function = self.method(start, kind, derived && constructor, is_async)?;
+            let function =
+                self.method(start, kind, derived && constructor, is_async, is_generator)?;
             return Ok(if constructor {
                 ClassElementKind::Constructor(function)
             } else {
@@ -237,12 +236,23 @@ impl Parser<'_> {
             return Err(self.error("class field cannot be named 'constructor'"));
         }
         let initializer = if self.eat("=") {
-            let outer = (self.context, self.in_field_initializer, self.await_mode);
-            self.await_mode = AwaitMode::Identifier;
+            let outer = (
+                self.context,
+                self.in_field_initializer,
+                self.await_mode,
+                self.yield_mode,
+            );
+            self.await_mode = KeywordMode::Identifier;
+            self.yield_mode = KeywordMode::Identifier;
             self.context = Context::Method;
             self.in_field_initializer = true;
             let value = self.expression(ASSIGN, true)?;
-            (self.context, self.in_field_initializer, self.await_mode) = outer;
+            (
+                self.context,
+                self.in_field_initializer,
+                self.await_mode,
+                self.yield_mode,
+            ) = outer;
             Some(value)
         } else {
             None
@@ -257,8 +267,10 @@ impl Parser<'_> {
             self.function_scope,
             self.loops,
             self.await_mode,
+            self.yield_mode,
         );
-        self.await_mode = AwaitMode::Identifier;
+        self.await_mode = KeywordMode::Identifier;
+        self.yield_mode = KeywordMode::Identifier;
         self.context = Context::StaticBlock;
         self.function_scope = self.scopes.len();
         self.scopes.push(Scope::default());
@@ -272,6 +284,7 @@ impl Parser<'_> {
             self.function_scope,
             self.loops,
             self.await_mode,
+            self.yield_mode,
         ) = outer;
         Ok(body)
     }

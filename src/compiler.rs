@@ -1140,6 +1140,10 @@ impl<'a> Compiler<'a> {
             ExprKind::Bool(b) => self.constant(Word::from_bool(*b)),
             ExprKind::Null => self.constant(Word::NULL),
             ExprKind::Identifier(name) => self.identifier(name, offset),
+            ExprKind::Yield { .. } => Err(Error::Unsupported {
+                offset,
+                feature: "generator execution",
+            }),
             ExprKind::Unary { op, argument } => {
                 // A bare unresolvable name is special to typeof. Never bypass
                 // lexical initialization checks or evaluate an operand twice.

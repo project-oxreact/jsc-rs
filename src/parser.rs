@@ -5,7 +5,7 @@
 //! including unresolved names, in source order within each statement list.
 //! A parse error discards the entire program.
 //!
-//! Supports ordinary and async functions, arrows, methods, await expressions
+//! Supports ordinary, generator and async functions, arrows, methods, await expressions
 //! in async bodies, nested array and
 //! object bindings, defaults and rest in parameters and binding patterns,
 //! classic for, for-in, for-of, while and do-while loops, lexical
@@ -19,7 +19,7 @@
 //! but do not implement the full Yarr grammar.
 //!
 //! Block functions are lexical, with Annex B aliases in sloppy code.
-//! Excludes modules, decorators, generators,
+//! Excludes modules, decorators, async generators,
 //! destructuring assignments and catch patterns, labels and for-await-of.
 //! Assignment and update targets must be identifiers or members, even in
 //! sloppy scripts where JSC defers certain call-target errors to runtime.
@@ -107,7 +107,8 @@ fn script_parser(source: &[u16], inherited_strict: bool, new_target: bool) -> Pa
         } else {
             Context::Script
         },
-        await_mode: AwaitMode::Identifier,
+        await_mode: KeywordMode::Identifier,
+        yield_mode: KeywordMode::Identifier,
         in_field_initializer: false,
         function_scope: 0,
         loops: 0,
@@ -208,10 +209,10 @@ enum Context {
     StaticBlock,
 }
 
-// Await is reserved throughout async parameter lists, but only becomes
+// Await or yield is reserved throughout the respective parameter list, but only becomes
 // an operator in the body. This boundary differs from lexical this/super.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum AwaitMode {
+enum KeywordMode {
     Identifier,
     Reserved,
     Operator,
@@ -227,7 +228,8 @@ struct Parser<'a> {
     scopes: Vec<Scope>,
     private_scopes: Vec<class::PrivateScope>,
     context: Context,
-    await_mode: AwaitMode,
+    await_mode: KeywordMode,
+    yield_mode: KeywordMode,
     // Field restrictions cover nested parameter lists but end at an
     // ordinary function body. Arrows inherit them throughout.
     in_field_initializer: bool,
@@ -235,7 +237,7 @@ struct Parser<'a> {
     function_scope: usize,
     loops: usize,
     depth: usize,
-    arrow_heads: HashMap<(usize, bool, AwaitMode), bool>,
+    arrow_heads: HashMap<(usize, bool, KeywordMode, KeywordMode), bool>,
 }
 
 impl Parser<'_> {
@@ -318,7 +320,10 @@ impl Parser<'_> {
 
     fn identifier(&mut self) -> Parsed<String> {
         match self.token.kind {
-            TokenKind::Keyword("await") if self.await_mode != AwaitMode::Identifier => {
+            TokenKind::Keyword("yield") if self.yield_mode != KeywordMode::Identifier => {
+                Err(self.error("cannot use yield as an identifier in a generator"))
+            }
+            TokenKind::Keyword("await") if self.await_mode != KeywordMode::Identifier => {
                 Err(self.error("cannot use await as an identifier in an async function"))
             }
             TokenKind::Keyword("await") if self.context == Context::StaticBlock => {

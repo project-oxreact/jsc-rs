@@ -43,6 +43,7 @@ impl Program {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Function {
     pub is_async: bool,
+    pub is_generator: bool,
     pub name: Option<String>,
     /// Empty for non-simple lists. See Program::parameter_patterns.
     pub params: Vec<String>,
@@ -113,6 +114,10 @@ pub enum ExprKind {
         function: FunctionId,
         /// A concise body is stored as one implicit return in the function arena.
         expression_body: bool,
+    },
+    Yield {
+        value: Option<ExprId>,
+        delegate: bool,
     },
     Unary {
         op: UnaryOp,
