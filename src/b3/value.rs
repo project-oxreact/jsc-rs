@@ -110,6 +110,7 @@ pub enum Opcode {
     BitOr,
     BitXor,
     Clz,
+    Neg,
     Return,
 }
 
@@ -450,8 +451,8 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         Opcode::Trunc | Opcode::ZExt32 | Opcode::SExt32 => num_args == 1,
         // Bitwise ops are binary like arithmetic (pinned `return Two`).
         Opcode::BitAnd | Opcode::BitOr | Opcode::BitXor => num_args == 2,
-        // Clz is unary (pinned `case Clz: ... return One`).
-        Opcode::Clz => num_args == 1,
+        // Clz and Neg are unary (pinned `return One`).
+        Opcode::Clz | Opcode::Neg => num_args == 1,
         Opcode::Return => num_args <= 1,
     };
     if ok {
@@ -636,6 +637,18 @@ pub(crate) fn type_for(
                 return Err(ValueError::BadType {
                     opcode,
                     detail: "Clz requires an Int child",
+                });
+            }
+            child
+        }
+        // Neg: pinned typeFor returns firstChild->type(); B3Validate requires
+        // a numeric child whose type equals the result.
+        Opcode::Neg => {
+            let child = children[0].ty;
+            if child == Type::Void {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "Neg requires a numeric child",
                 });
             }
             child

@@ -368,6 +368,12 @@ impl Procedure {
         self.add(Kind::new(Opcode::Clz), origin, vec![child], Payload::None)
     }
 
+    /// Neg: one numeric child, result type equals the child type (pinned
+    /// typeFor / B3Validate), origin preserved.
+    pub fn add_neg(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
+        self.add(Kind::new(Opcode::Neg), origin, vec![child], Payload::None)
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -678,6 +684,27 @@ impl Procedure {
                     }
                     (Payload::Const64(a), Type::Int64) => {
                         Some(Folded::I64((a as u64).leading_zeros() as i64))
+                    }
+                    _ => None,
+                }
+            }
+            // Neg folds a constant child with the landed negConstant folds:
+            // integer Neg wraps (so MIN negates to MIN), float Neg flips the
+            // sign bit exactly (0.0 -> -0.0, NaN payload preserved).
+            Opcode::Neg => {
+                let child = self.value(value.child(0));
+                match (child.payload(), value.ty()) {
+                    (Payload::Const32(a), Type::Int32) => {
+                        Some(Folded::I32(Const32::new(a).neg().value()))
+                    }
+                    (Payload::Const64(a), Type::Int64) => {
+                        Some(Folded::I64(Const64::new(a).neg().value()))
+                    }
+                    (Payload::ConstFloat(a), Type::Float) => {
+                        Some(Folded::F32(ConstFloat::new(a).neg().value()))
+                    }
+                    (Payload::ConstDouble(a), Type::Double) => {
+                        Some(Folded::F64(ConstDouble::new(a).neg().value()))
                     }
                     _ => None,
                 }

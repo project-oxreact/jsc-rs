@@ -1746,3 +1746,121 @@ fn clz_folds_boundary_cases() {
     let id = proc.add_clz(Origin::NONE, arg).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
+
+// ---- Neg through the SSA representation (Int32/Int64/Float/Double) ----
+
+#[test]
+fn neg_validates_arity_type_and_origin() {
+    let mut proc = Procedure::new();
+    let a = proc.add_const32(Origin::bytecode(1000), 7);
+    let id = proc.add_neg(Origin::bytecode(1001), a).unwrap();
+    let v = proc.value(id);
+    assert_eq!(v.opcode(), Opcode::Neg);
+    assert_eq!(v.num_children(), 1);
+    assert_eq!(v.ty(), Type::Int32, "Neg keeps the child type");
+    assert_eq!(v.origin().bytecode_index(), Some(1001));
+    // All four numeric types keep their type.
+    let a64 = proc.add_const64(Origin::NONE, 7);
+    let f = proc.add_const_float(Origin::NONE, 1.5);
+    let d = proc.add_const_double(Origin::NONE, 1.5);
+    for (child, ty) in [(a64, Type::Int64), (f, Type::Float), (d, Type::Double)] {
+        let id = proc.add_neg(Origin::NONE, child).unwrap();
+        assert_eq!(proc.value(id).ty(), ty);
+    }
+    // Void child rejected.
+    let ret = proc.add_return(Origin::NONE, None).unwrap();
+    assert!(matches!(
+        proc.add_neg(Origin::NONE, ret),
+        Err(ValueError::BadType {
+            opcode: Opcode::Neg,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn neg_int_folds_wrap_at_minima() {
+    let mut proc = Procedure::new();
+    // Int32: MIN wraps to MIN (two's complement), -MIN == MIN.
+    let cases32: [(i32, i32); 5] = [
+        (i32::MIN, i32::MIN),
+        (i32::MAX, -i32::MAX),
+        (0, 0),
+        (-1, 1),
+        (42, -42),
+    ];
+    for (v, expected) in cases32 {
+        let c = proc.add_const32(Origin::NONE, v);
+        let id = proc.add_neg(Origin::NONE, c).unwrap();
+        assert_eq!(
+            proc.fold_binary(id),
+            Some(Folded::I32(expected)),
+            "Neg32({v})"
+        );
+    }
+    // Int64: same wrapping minimum.
+    let cases64: [(i64, i64); 3] = [(i64::MIN, i64::MIN), (i64::MAX, -i64::MAX), (0, 0)];
+    for (v, expected) in cases64 {
+        let c = proc.add_const64(Origin::NONE, v);
+        let id = proc.add_neg(Origin::NONE, c).unwrap();
+        assert_eq!(
+            proc.fold_binary(id),
+            Some(Folded::I64(expected)),
+            "Neg64({v})"
+        );
+    }
+    // Double Neg of a negative constant does not fold (checked Neg declines),
+    // but plain Neg always folds; non-constant child does not.
+    let arg = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let id = proc.add_neg(Origin::NONE, arg).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+}
+
+#[test]
+fn neg_float_folds_exact_signed_zero_and_nan_payload() {
+    let mut proc = Procedure::new();
+    // Double: 0.0 -> -0.0 (exact sign flip), NaN payload preserved.
+    let cases64f: [(f64, u64); 4] = [
+        (0.0, (-0.0f64).to_bits()),
+        (-0.0, 0.0f64.to_bits()),
+        (f64::from_bits(0x7ff8_0000_0000_0001), 0xfff8_0000_0000_0001), // NaN payload flips sign only
+        (f64::INFINITY, f64::NEG_INFINITY.to_bits()),
+    ];
+    for (v, expected_bits) in cases64f {
+        let c = proc.add_const_double(Origin::NONE, v);
+        let id = proc.add_neg(Origin::NONE, c).unwrap();
+        match proc.fold_binary(id).expect("constant double neg folds") {
+            Folded::F64(x) => assert_eq!(x.to_bits(), expected_bits, "Neg64f({v})"),
+            other => panic!("expected F64, got {other:?}"),
+        }
+    }
+    // Float: same, 32-bit.
+    let c = proc.add_const_float(Origin::NONE, 0.0f32);
+    let id = proc.add_neg(Origin::NONE, c).unwrap();
+    match proc.fold_binary(id).unwrap() {
+        Folded::F32(x) => assert_eq!(x.to_bits(), (-0.0f32).to_bits()),
+        other => panic!("expected F32, got {other:?}"),
+    }
+    let c = proc.add_const_float(Origin::NONE, f32::from_bits(0x7fc0_0001));
+    let id = proc.add_neg(Origin::NONE, c).unwrap();
+    match proc.fold_binary(id).unwrap() {
+        Folded::F32(x) => assert_eq!(
+            x.to_bits(),
+            0xffc0_0001,
+            "NaN payload preserved, sign flipped"
+        ),
+        other => panic!("expected F32, got {other:?}"),
+    }
+    // Neg(Neg(x)) is the identity value x (pinned ReduceStrength rule):
+    // fold through the outer Neg sees a non-constant child, so no fold at the
+    // outer node, but each inner node folds individually.
+    let c = proc.add_const32(Origin::NONE, -5);
+    let inner = proc.add_neg(Origin::NONE, c).unwrap();
+    let outer = proc.add_neg(Origin::NONE, inner).unwrap();
+    assert_eq!(proc.fold_binary(inner), Some(Folded::I32(5)));
+    assert_eq!(
+        proc.fold_binary(outer),
+        None,
+        "outer Neg child is a node, not a Const payload"
+    );
+}
