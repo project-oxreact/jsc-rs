@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Original Rust code is BSD-3-Clause (see LICENSE).
+
+//! A pure reference evaluator for the decoded instruction subset.
+//!
+//! The ARM64 backend emits bytes but never runs them. Tests compare this
+//! evaluator with the Rust Wasm interpreter on the same bounded modules; it
+//! checks that the instruction decoding, operand order, wrapping arithmetic,
+//! comparisons and trap conditions match the interpreter's semantics. It is not
+//! a second execution engine for production use.
+
+use super::lower::{Instr, Op, TrapKind};
+use crate::wasm_module::ValType;
+
+/// Evaluates `instructions` with `locals` (parameters first) and returns the
+/// function result, or the trap the Wasm semantics prescribe.
+pub fn evaluate(instructions: &[Instr], locals: &[i64]) -> Result<Vec<i64>, TrapKind> {
+    let mut locals = locals.to_vec();
+    let mut stack: Vec<(ValType, i64)> = Vec::new();
+    for instr in instructions {
+        match instr.op {
+            Op::LocalGet(index) => {
+                let ty = instr.result.ok_or(TrapKind::Unreachable)?;
+                let value = *locals.get(index as usize).ok_or(TrapKind::Unreachable)?;
+                stack.push((ty, value));
+            }
+            Op::LocalSet(index) => {
+                let (_, value) = stack.pop().ok_or(TrapKind::Unreachable)?;
+                let slot = locals
+                    .get_mut(index as usize)
+                    .ok_or(TrapKind::Unreachable)?;
+                *slot = value;
+            }
+            Op::LocalTee(index) => {
+                let value = *stack.last().ok_or(TrapKind::Unreachable)?;
+                let slot = locals
+                    .get_mut(index as usize)
+                    .ok_or(TrapKind::Unreachable)?;
+                *slot = value.1;
+            }
+            Op::I32Const(value) => stack.push((ValType::I32, i64::from(value))),
+            Op::I64Const(value) => stack.push((ValType::I64, value)),
+            Op::Drop => {
+                stack.pop();
+            }
+            Op::Unreachable => return Err(TrapKind::Unreachable),
+            Op::Return => return Ok(result(&stack)),
+            Op::I32Eqz => {
+                let (_, value) = pop(&mut stack)?;
+                push_i32(&mut stack, (value as i32 == 0) as i32);
+            }
+            Op::I64Eqz => {
+                let (_, value) = pop(&mut stack)?;
+                push_i32(&mut stack, (value == 0) as i32);
+            }
+            Op::I32Eq
+            | Op::I32Ne
+            | Op::I32LtS
+            | Op::I32LtU
+            | Op::I32GtS
+            | Op::I32GtU
+            | Op::I32LeS
+            | Op::I32LeU
+            | Op::I32GeS
+            | Op::I32GeU => {
+                let rhs = pop(&mut stack)?.1 as i32;
+                let lhs = pop(&mut stack)?.1 as i32;
+                push_i32(&mut stack, compare_i32(instr.op, lhs, rhs) as i32);
+            }
+            Op::I64Eq
+            | Op::I64Ne
+            | Op::I64LtS
+            | Op::I64LtU
+            | Op::I64GtS
+            | Op::I64GtU
+            | Op::I64LeS
+            | Op::I64LeU
+            | Op::I64GeS
+            | Op::I64GeU => {
+                let rhs = pop(&mut stack)?.1;
+                let lhs = pop(&mut stack)?.1;
+                push_i32(&mut stack, compare_i64(instr.op, lhs, rhs) as i32);
+            }
+            op if is_i32_binary(op) => {
+                let rhs = pop(&mut stack)?.1 as i32;
+                let lhs = pop(&mut stack)?.1 as i32;
+                let value = eval_i32(op, lhs, rhs)?;
+                push_i32(&mut stack, value);
+            }
+            op if is_i64_binary(op) => {
+                let rhs = pop(&mut stack)?.1;
+                let lhs = pop(&mut stack)?.1;
+                let value = eval_i64(op, lhs, rhs)?;
+                stack.push((ValType::I64, value));
+            }
+            _ => return Err(TrapKind::Unreachable),
+        }
+    }
+    Ok(result(&stack))
+}
+
+fn pop(stack: &mut Vec<(ValType, i64)>) -> Result<(ValType, i64), TrapKind> {
+    stack.pop().ok_or(TrapKind::Unreachable)
+}
+
+fn push_i32(stack: &mut Vec<(ValType, i64)>, value: i32) {
+    stack.push((ValType::I32, i64::from(value)));
+}
+
+fn result(stack: &[(ValType, i64)]) -> Vec<i64> {
+    stack.iter().map(|&(_, value)| value).collect()
+}
+
+fn compare_i32(op: Op, lhs: i32, rhs: i32) -> bool {
+    match op {
+        Op::I32Eq => lhs == rhs,
+        Op::I32Ne => lhs != rhs,
+        Op::I32LtS => lhs < rhs,
+        Op::I32LtU => (lhs as u32) < (rhs as u32),
+        Op::I32GtS => lhs > rhs,
+        Op::I32GtU => (lhs as u32) > (rhs as u32),
+        Op::I32LeS => lhs <= rhs,
+        Op::I32LeU => (lhs as u32) <= (rhs as u32),
+        Op::I32GeS => lhs >= rhs,
+        Op::I32GeU => (lhs as u32) >= (rhs as u32),
+        _ => false,
+    }
+}
+
+fn compare_i64(op: Op, lhs: i64, rhs: i64) -> bool {
+    match op {
+        Op::I64Eq => lhs == rhs,
+        Op::I64Ne => lhs != rhs,
+        Op::I64LtS => lhs < rhs,
+        Op::I64LtU => (lhs as u64) < (rhs as u64),
+        Op::I64GtS => lhs > rhs,
+        Op::I64GtU => (lhs as u64) > (rhs as u64),
+        Op::I64LeS => lhs <= rhs,
+        Op::I64LeU => (lhs as u64) <= (rhs as u64),
+        Op::I64GeS => lhs >= rhs,
+        Op::I64GeU => (lhs as u64) >= (rhs as u64),
+        _ => false,
+    }
+}
+
+fn eval_i32(op: Op, lhs: i32, rhs: i32) -> Result<i32, TrapKind> {
+    Ok(match op {
+        Op::I32Add => lhs.wrapping_add(rhs),
+        Op::I32Sub => lhs.wrapping_sub(rhs),
+        Op::I32Mul => lhs.wrapping_mul(rhs),
+        Op::I32DivS => lhs.checked_div(rhs).ok_or_else(|| {
+            if rhs == 0 {
+                TrapKind::IntegerDivideByZero
+            } else {
+                TrapKind::IntegerOverflow
+            }
+        })?,
+        Op::I32DivU => (lhs as u32)
+            .checked_div(rhs as u32)
+            .ok_or(TrapKind::IntegerDivideByZero)? as i32,
+        Op::I32RemS => lhs.checked_rem(rhs).ok_or(TrapKind::IntegerDivideByZero)?,
+        Op::I32RemU => (lhs as u32)
+            .checked_rem(rhs as u32)
+            .ok_or(TrapKind::IntegerDivideByZero)? as i32,
+        Op::I32And => lhs & rhs,
+        Op::I32Or => lhs | rhs,
+        Op::I32Xor => lhs ^ rhs,
+        Op::I32Shl => lhs.wrapping_shl(rhs as u32),
+        Op::I32ShrS => lhs.wrapping_shr(rhs as u32),
+        Op::I32ShrU => (lhs as u32).wrapping_shr(rhs as u32) as i32,
+        _ => return Err(TrapKind::Unreachable),
+    })
+}
+
+fn eval_i64(op: Op, lhs: i64, rhs: i64) -> Result<i64, TrapKind> {
+    Ok(match op {
+        Op::I64Add => lhs.wrapping_add(rhs),
+        Op::I64Sub => lhs.wrapping_sub(rhs),
+        Op::I64Mul => lhs.wrapping_mul(rhs),
+        Op::I64DivS => lhs.checked_div(rhs).ok_or_else(|| {
+            if rhs == 0 {
+                TrapKind::IntegerDivideByZero
+            } else {
+                TrapKind::IntegerOverflow
+            }
+        })?,
+        Op::I64DivU => (lhs as u64)
+            .checked_div(rhs as u64)
+            .ok_or(TrapKind::IntegerDivideByZero)? as i64,
+        Op::I64RemS => lhs.checked_rem(rhs).ok_or(TrapKind::IntegerDivideByZero)?,
+        Op::I64RemU => (lhs as u64)
+            .checked_rem(rhs as u64)
+            .ok_or(TrapKind::IntegerDivideByZero)? as i64,
+        Op::I64And => lhs & rhs,
+        Op::I64Or => lhs | rhs,
+        Op::I64Xor => lhs ^ rhs,
+        Op::I64Shl => lhs.wrapping_shl(rhs as u32),
+        Op::I64ShrS => lhs.wrapping_shr(rhs as u32),
+        Op::I64ShrU => (lhs as u64).wrapping_shr(rhs as u32) as i64,
+        _ => return Err(TrapKind::Unreachable),
+    })
+}
+
+fn is_i32_binary(op: Op) -> bool {
+    matches!(
+        op,
+        Op::I32Add
+            | Op::I32Sub
+            | Op::I32Mul
+            | Op::I32DivS
+            | Op::I32DivU
+            | Op::I32RemS
+            | Op::I32RemU
+            | Op::I32And
+            | Op::I32Or
+            | Op::I32Xor
+            | Op::I32Shl
+            | Op::I32ShrS
+            | Op::I32ShrU
+    )
+}
+
+fn is_i64_binary(op: Op) -> bool {
+    matches!(
+        op,
+        Op::I64Add
+            | Op::I64Sub
+            | Op::I64Mul
+            | Op::I64DivS
+            | Op::I64DivU
+            | Op::I64RemS
+            | Op::I64RemU
+            | Op::I64And
+            | Op::I64Or
+            | Op::I64Xor
+            | Op::I64Shl
+            | Op::I64ShrS
+            | Op::I64ShrU
+    )
+}
