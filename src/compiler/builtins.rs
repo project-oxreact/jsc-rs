@@ -194,9 +194,6 @@ pub(super) enum Host {
     /// Whether a direct typed-array method call resolves to the shared
     /// default method and needs the generic loop for an object offset.
     TypedMethodNeedsScript(TypedMethod),
-    /// Whether a script write to a typed element needs observable conversion
-    /// of an object value before the store.
-    TypedElementNeedsConversion,
     ArrayIndexOfReceiver,
     ArrayLastIndexFrom,
     SameValueZero,
@@ -1444,7 +1441,6 @@ impl Builtin {
                     | Host::TypedIncludesNeedsScript
                     | Host::TypedIndexOfNeedsScript
                     | Host::TypedMethodNeedsScript(_)
-                    | Host::TypedElementNeedsConversion
                     | Host::ArrayIndexOfReceiver
                     | Host::ArrayLastIndexFrom
                     | Host::SameValueZero
@@ -2012,14 +2008,6 @@ impl Builtin {
                     RuntimeValue::Object(object)
                         if object.is_typed_array() && object.typed_array_is_valid()
                 ) && matches!(argument(args, 2), RuntimeValue::Object(_));
-                Word::from_bool(needs)
-            }
-            Host::TypedElementNeedsConversion => {
-                let needs = runtime.typed_element_needs_conversion(
-                    first,
-                    argument(args, 1),
-                    argument(args, 2),
-                )?;
                 Word::from_bool(needs)
             }
             Host::TypedMethodNeedsScript(method) => {

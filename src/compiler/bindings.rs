@@ -760,28 +760,8 @@ impl Compiler<'_> {
         match target {
             Target::Member((base, key), span) => {
                 let key = self.assignment_key(base, key)?;
-                // A typed element converts an object value through ToNumber or
-                // ToBigInt before the store. Named typed properties and every
-                // other receiver keep the value unchanged.
-                let needs = self.emit_call(
-                    Callee::Host(Host::TypedElementNeedsConversion),
-                    &[base, key, value],
-                    (0, 0),
-                    false,
-                )?;
-                let store = self.out.new_label();
-                let done = self.out.new_label();
-                let converted = self.local()?;
-                self.out
-                    .branch(opcode("op_jfalse"), &[Register(needs)], store)?;
-                let primitive = self.primitive(value, (0, 0), conversion::Hint::Element)?;
-                self.mov(converted, primitive)?;
-                self.out.branch(opcode("op_jmp"), &[], done)?;
-                self.out.bind(store)?;
-                self.mov(converted, value)?;
-                self.out.bind(done)?;
                 self.expression_spans.insert(self.out.position(), span);
-                self.set_member((base, key), converted, false)
+                self.set_member((base, key), value, false)
             }
             Target::Private(name, pair, span) => self.set_private(name, pair, span, value),
             Target::Super(reference) => self.write_super(reference, value),

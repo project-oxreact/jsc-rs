@@ -229,6 +229,15 @@ enum Exit {
         dst: Option<i32>,
         call: Box<AccessorCall>,
     },
+    /// A typed element store whose object value needs observable conversion.
+    TypedElementPut {
+        offset: usize,
+        resume: usize,
+        base: RuntimeValue,
+        key: RuntimeValue,
+        value: RuntimeValue,
+        strict: bool,
+    },
     Environment {
         offset: usize,
         resume: usize,
@@ -509,6 +518,10 @@ impl Frame<'_> {
             Exit::Accessor { offset, .. } => Err(Error::Unsupported {
                 offset,
                 opcode: "accessor",
+            }),
+            Exit::TypedElementPut { offset, .. } => Err(Error::Unsupported {
+                offset,
+                opcode: "op_put_by_val",
             }),
             Exit::Call { offset, kind, .. } => Err(Error::Unsupported {
                 offset,
@@ -1049,6 +1062,7 @@ where
                 | "put_by_val"
                 | "del_by_val"
                 | "in_by_val" => {
+                    let mut typed_put = None;
                     let property_result = (|| -> Result<Option<RuntimeValue>, Error> {
                         let strict = || inst.operands().nth(3).is_some_and(|x| x.raw == 0);
                         match op {
@@ -1099,6 +1113,23 @@ where
                                 let base = read(0)?;
                                 let key = read(1)?.key()?;
                                 let value = read(2)?;
+                                if op == "put_by_val"
+                                    && let RuntimeValue::Object(object) = &base
+                                    && object.typed_element_needs_conversion(&key, &value)
+                                {
+                                    // The key is already converted. The frame
+                                    // converts the object value and repeats the
+                                    // store with the caller's strictness.
+                                    typed_put = Some((
+                                        base,
+                                        RuntimeValue::String(
+                                            key.as_string().ok_or(Error::Property)?.into(),
+                                        ),
+                                        value,
+                                        strict(),
+                                    ));
+                                    return Ok(None);
+                                }
                                 if let RuntimeValue::Object(object) = base {
                                     object.put(key, value, op == "put_by_val_direct", strict())?;
                                 } else if let RuntimeValue::Symbol(symbol) = &base {
@@ -1155,6 +1186,16 @@ where
                             }
                         }
                     })();
+                    if let Some((base, key, value, strict)) = typed_put {
+                        return Ok(Exit::TypedElementPut {
+                            offset: inst.offset(),
+                            resume: pc,
+                            base,
+                            key,
+                            value,
+                            strict,
+                        });
+                    }
                     match property_result {
                         Err(Error::Accessor(call)) => {
                             return Ok(Exit::Accessor {

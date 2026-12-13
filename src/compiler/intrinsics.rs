@@ -47,6 +47,43 @@ fn compile_frame(method: BuiltinFrame) -> Result<Block<Builtin>> {
 }
 
 impl Compiler<'_> {
+    /// Slow typed element store: receiver is the base, then key, original
+    /// value and the caller's strictness. The frame converts the object value,
+    /// repeats the store, and returns the original right-hand side.
+    fn typed_element_put_frame(&mut self) -> Result<(i32, usize)> {
+        let base = FIRST_ARGUMENT as i32 - 1;
+        let key = FIRST_ARGUMENT as i32;
+        let value = key + 1;
+        let strict = key + 2;
+        let converted = self.primitive(value, (0, 0), Hint::Element)?;
+        let sloppy = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(strict)], sloppy)?;
+        self.emit(
+            "op_put_by_val",
+            &[
+                Register(base),
+                Register(key),
+                Register(converted),
+                Unsigned(0),
+            ],
+        )?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(sloppy)?;
+        self.emit(
+            "op_put_by_val",
+            &[
+                Register(base),
+                Register(key),
+                Register(converted),
+                Unsigned(1),
+            ],
+        )?;
+        self.out.bind(done)?;
+        Ok((value, 3))
+    }
+
     fn intrinsic(&mut self, method: BuiltinFrame) -> Result<(i32, usize)> {
         use BuiltinFrame::*;
         let first = FIRST_ARGUMENT as i32;
@@ -167,6 +204,7 @@ impl Compiler<'_> {
             Array(method) => return self.array_frame(method),
             TypedFrom | TypedOf => return self.typed_static(method == TypedFrom),
             TypedPrototype(name, argc) => return self.typed_prototype(name, argc),
+            TypedElementPut => return self.typed_element_put_frame(),
             DateConstruct(n) => return self.date_constructor(n),
             DateCall => return self.date_call(),
             DateMethod(name, n) => return self.date_method(name, n),

@@ -1269,6 +1269,26 @@ fn execute_script_inner<B: ScriptHost>(
                 active.dst = dst.map_or(Destination::Discard, Destination::Register);
                 stack.accessor(*call, &functions, &realm, &mut available)?;
             }
+            Exit::TypedElementPut {
+                offset,
+                resume,
+                base,
+                key,
+                value,
+                strict,
+            } => {
+                active.pc = resume;
+                active.call_site = offset;
+                active.dst = Destination::Discard;
+                stack.enter_builtin(
+                    BuiltinFrame::TypedElementPut,
+                    base,
+                    None,
+                    &[key, value, Word::from_bool(strict).into()],
+                    &realm,
+                    &mut available,
+                )?;
+            }
             Exit::Environment {
                 offset,
                 resume,

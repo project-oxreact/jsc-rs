@@ -5,6 +5,8 @@
 //! objects, and invalid indices still run the value conversion before the
 //! store becomes a no-op.
 
+use jsc_rs::bytecode::instructions;
+use jsc_rs::compiler::compile;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -20,6 +22,8 @@ show('oob',function(){var a=new Float32Array(2);var log=[];var v={valueOf(){log.
 show('bad-index',function(){var a=new Float32Array(2);var log=[];var v={valueOf(){log.push('v');return 1.5}};a[-1]=v;return [a[-1],log.join(',')].join('|');});
 show('named',function(){var a=new Float32Array(2);var o={};a.foo=o;return a.foo===o;});
 show('order',function(){var a=new Float64Array(4);var log=[];var k={toString(){log.push('k');return '2'}};var v={valueOf(){log.push('v');return 1.5}};a[k]=v;return [log.join(','),a[2]].join('|');});
+show('single-eval',function(){var a=new Float64Array(2);var log=[];function target(){log.push('t');return a}function key(){log.push('k');return '0'}function rhs(){log.push('r');return {valueOf(){log.push('c');return 1.5}}}target()[key()]=rhs();return [log.join(','),a[0]].join('|');});
+show('strict-oob',function(){'use strict';var a=new Float64Array(1);var n=0;a[5]={valueOf(){n++;return 1}};return [a[5],n].join(',');});
 show('symbol',function(){var a=new Float64Array(1);var v={[Symbol.toPrimitive](h){return h==='number'?3.5:9}};a[0]=v;return a[0];});
 show('throw-valueof',function(){var a=new Float64Array(1);a[0]={valueOf(){throw new RangeError('v')}};return a[0];});
 show('throw-tostring',function(){var a=new Float64Array(1);a[0]={valueOf(){return {}},toString(){throw new RangeError('s')}};return a[0];});
@@ -32,6 +36,8 @@ const EXPECTED: &[&str] = &[
     "bad-index:|v",
     "named:true",
     "order:k,v|1.5",
+    "single-eval:t,k,r,c|1.5",
+    "strict-oob:,1",
     "symbol:3.5",
     "throw-valueof:RangeError|v",
     "throw-tostring:RangeError|s",
@@ -66,6 +72,17 @@ fn native_shell() -> (std::ffi::OsString, PathBuf) {
     let lib = PathBuf::from(release).join("lib");
     assert!(lib.is_dir(), "WEBKIT_RELEASE has no lib directory");
     (native, lib)
+}
+
+#[test]
+fn ordinary_property_assignment_keeps_its_bytecode_shape() {
+    let source = "var o = {}; o[0] = 1;";
+    let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    let ops = instructions(&code.bytecode().bytes)
+        .map(|inst| inst.unwrap().opcode().name)
+        .collect::<Vec<_>>();
+    assert!(!ops.contains(&"op_call"), "{ops:?}");
+    assert!(ops.contains(&"op_put_by_val"), "{ops:?}");
 }
 
 #[test]

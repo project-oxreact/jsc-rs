@@ -57,6 +57,9 @@ pub(crate) enum BuiltinFrame {
     DateMethod(&'static str, u8),
     TypedConstruct,
     TypedPrototype(&'static str, u8),
+    /// A typed element store whose object value needs observable conversion
+    /// before the interpreter performs the actual `op_put_by_val`.
+    TypedElementPut,
     TypedFrom,
     TypedOf,
     Collection(crate::objects::CollectionKind),
@@ -111,7 +114,7 @@ impl BuiltinFrame {
             Self::Object(method) => method.length(),
             Self::FunctionApply | Self::ObjectGroupBy | Self::ReflectConstruct { .. } => 2,
             Self::Reflect(method) | Self::ReflectWithReceiver(method) => method.length(),
-            Self::ReflectApply => 3,
+            Self::ReflectApply | Self::TypedElementPut => 3,
             Self::TypedPrototype("slice" | "subarray" | "copyWithin" | "with", _) => 2,
             Self::TypedPrototype("reverse" | "toReversed" | "entries" | "keys" | "toString", _) => {
                 0
