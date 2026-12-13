@@ -556,22 +556,8 @@ impl Linker {
     pub(super) fn vm_tags(&self) -> bool {
         self.imports.vm_tags
     }
-    pub(super) fn vm_signature<'a>(
-        &self,
-        position: usize,
-        mut types: impl Iterator<Item = &'a ValueType>,
-    ) -> bool {
+    pub(super) fn vm_function(&self, position: usize) -> bool {
         self.imports.vm_functions.contains_key(&position)
-            && types.all(|ty| {
-                matches!(
-                    ty,
-                    ValueType::I32
-                        | ValueType::I64
-                        | ValueType::F32
-                        | ValueType::F64
-                        | ValueType::Ref(crate::wasm_module::RefType::ExternRef)
-                )
-            })
     }
 
     pub(super) fn new(imports: Imports) -> Linker {

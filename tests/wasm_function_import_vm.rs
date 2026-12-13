@@ -186,6 +186,18 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "var q=p();var x=c(CONS([FUN],[FUN]),function(f){gc();return f});print(x.call(q.add)===q.add,x.call(null)===null);try{x.call(function(){})}catch(e){print(e.name)}try{c(CONS([],[FUN]),function(){return 2}).call()}catch(e){print(e.name)}",
+        &["true true", "TypeError", "TypeError"],
+    ),
+    (
+        "var k=CONS([FUN,111],[111,FUN]);var q=c(CNEG,function(x){return x+1});var i=c(k,function(f,x){gc();return [x,f]});var j=c(k,i.call);var z=j.call(q.re,q);print(z[0]===q,z[1]===q.re,z[1](3))",
+        &["true true 4"],
+    ),
+    (
+        "var b=mod(typesec([[[FUN],[]],[[FUN],[FUN]]]),funcs([1]),sec(13,[1,0,0]),exports([exp('x',0,0)]),code([body([6,FUN,32,0,8,0,7,0,11])]));var f=p().seven;print(inst(b).exports.x(f)===f)",
+        &["true"],
+    ),
+    (
         "function moduleFor(d){return mod(typesec([[[],[I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0]),exports([exp('x',0,1)]),code([body([6,I32,6,I32,6,I32,16,0,24,d,25,65,2,11,25,65,3,11])]))}var o={};function fail(){throw o}print(c(moduleFor(0),fail).x(),c(moduleFor(1),fail).x(),c(moduleFor(1),function(){return 4}).x());try{c(moduleFor(2),fail).x()}catch(e){print(e===o)}print(WebAssembly.validate(moduleFor(3)))",
         &["2 3 4", "true", "false"],
     ),

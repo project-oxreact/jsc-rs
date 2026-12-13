@@ -178,16 +178,24 @@ const REFUSED: &[&str] = &[
     // shared.
     "inst(MUTF, { e: { mf: G('funcref', true) } })",
     "var a = inst(FNCM).exports; inst(MUTF, { e: { mf: a.g1 } })",
-    // A function that takes or returns references cannot be given to another instance.
-    "inst(IMPF, { e: { f: inst(REFFN).exports.f } })",
-    "inst(IMPF, { e: { f: G('funcref', false, inst(REFFN).exports.f) } })",
     // A script's own getter on what the constructor or the import reads would have to run.
     "new WebAssembly.Global({ get value() { return 'externref' } })",
     "new WebAssembly.Global({ value: 'externref', get mutable() { return true } }, 1)",
-    "inst(EXTM, { e: { get x() { return 1 }, m: G('externref', true) } })",
-    // An exported function that takes a reference cannot be called from a script.
-    "inst(REFFN).exports.f({})",
 ];
+
+#[test]
+fn reference_signatures_and_getters_are_observable() {
+    let body = "var f=inst(REFFN).exports.f;
+        var a=inst(IMPF,{e:{f:f}}).exports;
+        var b=inst(IMPF,{e:{f:G('funcref',false,f)}}).exports;
+        a.store();gc();
+        print(a.f.value===f,b.f.value===f,a.tab.get(0)===f,f({}));
+        inst(EXTM,{e:{get x(){print('getter');return 1},m:G('externref',true)}});";
+    assert_eq!(
+        lines(&program(body)),
+        ["true true true undefined", "getter"]
+    );
+}
 
 #[test]
 fn unsupported_paths_fail_explicitly() {
@@ -203,7 +211,7 @@ fn a_refused_link_changes_nothing() {
     let source = program(
         "var m = G('externref', true, { k: 1 });
          print(m.value.k);
-         inst(IMPF, { e: { f: inst(REFFN).exports.f } });",
+         inst(MUTF, { e: { mf: G('funcref',true) } });",
     );
     let compiled = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
     let mut out = Vec::new();

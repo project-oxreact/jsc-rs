@@ -237,10 +237,9 @@
 //!   `WebAssembly.Global` of its type and mutability and shares it; an
 //!   immutable numeric global also takes a Number (a BigInt for `i64`), which
 //!   the instance copies. Anything else is the engine's `LinkError`.
-//! * `v128` and `funcref` in the signature of an exported function:
-//!   the call is refused when it is made, after any `TypeError` the engine
-//!   throws for the arguments before them. An `i64` parameter given a number
-//!   is the engine's `TypeError`.
+//! * `v128` remains unsupported. Function references cross instance
+//!   boundaries using the destination instance's function indices. An
+//!   `i64` parameter given a number is the engine's `TypeError`.
 //! * Memories: `address: 'i64'` memories, memories of more than
 //!   [`MAX_PAGES`] pages or that would have to grow past it,
 //!   `toResizableBuffer` of an ordinary memory with a maximum,
@@ -393,16 +392,6 @@ impl Drop for InstanceData {
 }
 
 impl FunctionData {
-    /// Whether a function can also be imported via a funcref global.
-    fn is_numeric(&self) -> bool {
-        self.params.iter().chain(&self.results).all(|ty| {
-            matches!(
-                ty,
-                ValueType::I32 | ValueType::I64 | ValueType::F32 | ValueType::F64
-            )
-        })
-    }
-
     /// This function as a host function of another instance: it runs here, on
     /// the fuel its caller has left, and a trap of it is the caller's trap.
     /// It holds its instance, so the code lives as long as the import does.
@@ -2123,15 +2112,11 @@ impl Runtime<'_> {
                     {
                         // The cell of a `funcref` global means nothing to
                         // another instance: the module copies the function.
-                        let function = self
-                            .realm()
-                            .global_function(object, &global)?
-                            .map(|(function, cell)| {
-                                self.wasm_imported_function(function, cell, site)
-                            })
-                            .transpose()?;
-                        if let Some((host, held)) = function {
-                            offered.held_functions.push(held);
+                        if let Some((function, cell)) =
+                            self.realm().global_function(object, &global)?
+                        {
+                            let host = function.host_function();
+                            offered.held_functions.push((function, cell));
                             imports.global_funcref(
                                 import.module,
                                 import.name,
@@ -2183,9 +2168,8 @@ impl Runtime<'_> {
                         }
                         (RefType::FuncRef, R::Object(function)) => {
                             if let Some(data) = function.wasm_function() {
-                                let (host, held) =
-                                    self.wasm_imported_function(data, function.clone(), site)?;
-                                offered.held_functions.push(held);
+                                let host = data.host_function();
+                                offered.held_functions.push((data, function.clone()));
                                 imports.global_function(import.module, import.name, host);
                             }
                         }
@@ -2221,21 +2205,6 @@ impl Runtime<'_> {
         imports.stage(position, &import).map_err(|error| {
             self.wasm_instantiate_error(InstantiateError::Link(error), offered, site)
         })
-    }
-
-    /// The function `data` (object `cell`) as a host function for the copy of
-    /// a `funcref` global, and what the instance keeps for it. Only a function
-    /// of numbers can be called by another instance, so another is refused.
-    fn wasm_imported_function(
-        &self,
-        data: Rc<FunctionData>,
-        cell: ObjectRef,
-        site: Site<'_>,
-    ) -> Result<(HostFunction, (Rc<FunctionData>, ObjectRef)), Error> {
-        if !data.is_numeric() {
-            return Err(self.wasm_refuse(site));
-        }
-        Ok((data.host_function(), (data, cell)))
     }
 
     /// The exception for a trap, which is a `RangeError` for stack overflow.

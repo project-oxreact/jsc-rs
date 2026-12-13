@@ -840,8 +840,7 @@ fn link_imports(
             .types
             .get(type_index)
             .ok_or_else(|| inconsistent("import type"))?;
-        if !numeric_only.get(type_index).copied().unwrap_or(false)
-            && !linker.vm_signature(position, ty.params.iter().chain(&ty.results))
+        if !numeric_only.get(type_index).copied().unwrap_or(false) && !linker.vm_function(position)
         {
             return Err(unsupported("imported functions with reference types"));
         }

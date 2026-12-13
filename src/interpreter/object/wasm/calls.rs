@@ -171,6 +171,59 @@ impl Invocation {
         Ok(())
     }
 
+    fn encode_function(
+        &self,
+        value: &R,
+        destination: &Rc<InstanceData>,
+        instance: &ObjectRef,
+        site: Site<'_>,
+    ) -> Result<W, Error> {
+        let runtime = Runtime::new(&self.realm);
+        let Some(function) = runtime.wasm_func_value(value, site, MISMATCH)? else {
+            return Ok(W::FuncRef(None));
+        };
+        let index = if Rc::ptr_eq(destination, &function.instance) {
+            function.index
+        } else {
+            self.realm
+                .foreign_function(destination, instance, &function, value.object()?)?
+                .ok_or_else(|| runtime.wasm_refuse(site))?
+        };
+        Ok(W::FuncRef(Some(index)))
+    }
+
+    fn decode(&self, value: W) -> Result<R, Error> {
+        match value {
+            W::ExternRef(Some(handle)) => self.realm.extern_value(handle),
+            W::ExternRef(None) | W::FuncRef(None) => Ok(Word::NULL.into()),
+            W::FuncRef(Some(index)) => self
+                .realm
+                .wasm_function_cell(&self.function.instance, &self.instance, index)
+                .map(R::Object),
+            other => Ok(js_value(other)),
+        }
+    }
+
+    // A non-null function reference is an index in the originating
+    // instance. Re-intern it on either crossing without copying JS values
+    // into the executor or touching the numeric payloads.
+    fn transfer(
+        &self,
+        values: &mut [W],
+        target: &Rc<InstanceData>,
+        instance: &ObjectRef,
+        site: Site<'_>,
+    ) -> Result<(), Error> {
+        if !Rc::ptr_eq(&self.function.instance, target) {
+            for value in values {
+                if matches!(value, W::FuncRef(Some(_))) {
+                    *value = self.encode_function(&self.decode(*value)?, target, instance, site)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn types(&self) -> &[ValueType] {
         match &self.call {
             Some(call) => &call.request.results,
@@ -237,16 +290,7 @@ impl Invocation {
             Phase::Primitive => {
                 self.inputs[self.converted.len()] = value;
             }
-            Phase::Enter => {
-                if self
-                    .function
-                    .results
-                    .iter()
-                    .any(|ty| matches!(ty, ValueType::Ref(RefType::FuncRef)))
-                {
-                    return Err(runtime.wasm_refuse(site));
-                }
-            }
+            Phase::Enter => {}
         }
         while let Some(&ty) = self.types().get(self.converted.len()) {
             let input = self.inputs.get(self.converted.len()).unwrap_or(&UNDEFINED);
@@ -275,7 +319,9 @@ impl Invocation {
                     }
                     global_argument(input, ty)?
                 }
-                _ => return Err(runtime.wasm_refuse(site)),
+                ValueType::Ref(RefType::FuncRef) => {
+                    self.encode_function(input, &self.function.instance, &self.instance, site)?
+                }
             };
             self.converted.push(converted);
         }
@@ -310,19 +356,19 @@ impl Invocation {
                     _ => runtime.wasm_refuse(site),
                 })?
             };
-            let decode = |value: W| match value {
-                W::ExternRef(Some(handle)) => realm.extern_value(handle),
-                W::ExternRef(None) => Ok(Word::NULL.into()),
-                W::FuncRef(_) => Err(runtime.wasm_refuse(site)),
-                other => Ok(js_value(other)),
-            };
             match turn {
-                Turn::Returned(values) => {
+                Turn::Returned(mut values) => {
                     if let Some(parent) = self.callers.pop() {
+                        realm.wasm.active.set(realm.wasm.active.get() - 1);
+                        self.transfer(
+                            &mut values,
+                            &parent.function.instance,
+                            &parent.instance,
+                            site,
+                        )?;
                         self.function = parent.function;
                         self.instance = parent.instance;
                         self.call = Some(parent.call);
-                        realm.wasm.active.set(realm.wasm.active.get() - 1);
                         args = values;
                         continue;
                     }
@@ -331,7 +377,7 @@ impl Invocation {
                     }
                     let mut results = values
                         .into_iter()
-                        .map(decode)
+                        .map(|v| self.decode(v))
                         .collect::<Result<Vec<_>, _>>()?;
                     return Ok(WasmStep::Done(match results.len() {
                         0 => UNDEFINED,
@@ -358,7 +404,7 @@ impl Invocation {
                                     .into_iter()
                                     .zip(&tag.params)
                                     .map(|(bits, &ty)| {
-                                        decode(W::from_bits(ty, bits).ok_or(Error::Heap)?)
+                                        self.decode(W::from_bits(ty, bits).ok_or(Error::Heap)?)
                                     })
                                     .collect::<Result<Vec<_>, _>>()?;
                                 if tag.js {
@@ -390,6 +436,7 @@ impl Invocation {
                         }
                         let instance = realm.held(cell.0.id)?.object()?.clone();
                         args = std::mem::take(&mut call.request.args);
+                        self.transfer(&mut args, &function.instance, &instance, site)?;
                         self.callers.push(Caller {
                             call,
                             instance: std::mem::replace(&mut self.instance, instance),
@@ -403,7 +450,7 @@ impl Invocation {
                         .args
                         .iter()
                         .copied()
-                        .map(decode)
+                        .map(|v| self.decode(v))
                         .collect::<Result<Vec<_>, _>>()?;
                     self.pin_call(&call)?;
                     self.call = Some(call);

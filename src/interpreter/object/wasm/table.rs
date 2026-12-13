@@ -233,6 +233,16 @@ impl Realm {
         let R::Object(instance_cell) = self.held(holder.0.id)? else {
             return Ok(None);
         };
+        self.foreign_function(owner, &instance_cell, function, object)
+    }
+
+    pub(super) fn foreign_function(
+        self: &Rc<Self>,
+        owner: &Rc<InstanceData>,
+        instance_cell: &ObjectRef,
+        function: &Rc<FunctionData>,
+        object: &ObjectRef,
+    ) -> Result<Option<u32>, Error> {
         let Ok(instance) = owner.instance.try_borrow() else {
             return Ok(None);
         };
@@ -244,7 +254,7 @@ impl Realm {
             return Ok(None);
         };
         drop(instance);
-        self.wasm_register_function(&instance_cell, index, object)?;
+        self.wasm_register_function(instance_cell, index, object)?;
         Ok(Some(index))
     }
 }
@@ -503,7 +513,7 @@ impl Runtime<'_> {
     /// `ToWebAssemblyValue` for a `funcref`: `None` for null, the exported
     /// function for a function of an instance, and the engine's `TypeError`
     /// with `message` for anything else.
-    fn wasm_func_value(
+    pub(super) fn wasm_func_value(
         &self,
         value: &R,
         site: Site<'_>,
