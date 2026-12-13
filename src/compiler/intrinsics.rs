@@ -63,6 +63,27 @@ impl Compiler<'_> {
             SymbolFor => return Ok((self.symbol_for(&[first], call)?, 1)),
             FromCharCode => return Ok((self.numeric_list(Host::StringFromCharCode)?, 0)),
             FromCodePoint => return Ok((self.numeric_list(Host::StringFromCodePoint)?, 0)),
+            RegExp { pattern, flags } => {
+                let source = if pattern {
+                    self.emit_call(
+                        Callee::Host(Host::CheckRegExpPattern),
+                        &[first],
+                        call,
+                        false,
+                    )?;
+                    self.regexp_argument(first, call)?
+                } else {
+                    first
+                };
+                let flags = if flags {
+                    self.regexp_argument(first + 1, call)?
+                } else {
+                    first + 1
+                };
+                // After conversion both inputs are primitive. Call and new
+                // have identical behavior on these inputs.
+                (Host::RegExpConstructor, vec![source, flags])
+            }
             RegExpExec => {
                 let receiver = first - 1;
                 self.emit_call(

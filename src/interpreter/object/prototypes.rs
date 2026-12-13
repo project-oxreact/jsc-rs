@@ -737,14 +737,14 @@ impl Realm {
         )?;
         // `Symbol` as a value: a function with the well-known symbols as
         // read-only, non-configurable properties, `for` and `keyFor`.
-        let symbol = space.new_object(Some(object))?;
-        self.collection_functions.borrow_mut().insert(
-            symbol,
-            (
-                CollectionKind::Map,
-                CollectionFunction::Symbol(SymbolMethod::Create),
-            ),
-        );
+        let function_prototype =
+            self.dynamic_intrinsic(object, "", HostConstructor::FunctionPrototype)?;
+        let symbol = self.function_value(
+            function_prototype,
+            "Symbol",
+            0,
+            CollectionFunction::Symbol(SymbolMethod::Create),
+        )?;
         for kind in WellKnown::ALL {
             let cell = self.well_known_cells()?[kind as usize];
             space.define_own_property(
@@ -754,11 +754,12 @@ impl Realm {
             )?;
         }
         for (name, method) in [("for", SymbolMethod::For), ("keyFor", SymbolMethod::KeyFor)] {
-            let function = space.new_object(Some(object))?;
-            self.collection_functions.borrow_mut().insert(
-                function,
-                (CollectionKind::Map, CollectionFunction::Symbol(method)),
-            );
+            let function = self.function_value(
+                function_prototype,
+                name,
+                1,
+                CollectionFunction::Symbol(method),
+            )?;
             space.define_own_property(
                 symbol,
                 &name.into(),

@@ -202,6 +202,7 @@ pub(super) enum Host {
     RegExpConstructor,
     RegExpValue,
     /// Steps used by the bytecode lowering of `RegExp.prototype.test`.
+    CheckRegExpPattern,
     RegExpExecReceiver,
     NumberReceiver,
     RegExpTestReceiver,
@@ -699,6 +700,20 @@ impl Compiler<'_> {
                 "Object" => return object_builtins::resolve(key).map(Host::Object),
                 "Date" => return Some(Host::Date(Date::static_method(key)?)),
                 "JSON" => return json_builtins::resolve(key).map(Host::Json),
+                "Number"
+                    if self.shell
+                        && self.argument_references.dynamic
+                        && matches!(key, "parseInt" | "parseFloat") =>
+                {
+                    return None;
+                }
+                "String"
+                    if self.shell
+                        && self.argument_references.dynamic
+                        && matches!(key, "fromCharCode" | "fromCodePoint") =>
+                {
+                    return None;
+                }
                 "Number" => {
                     return Some(match key {
                         "parseInt" => Host::ParseInt,
@@ -2216,6 +2231,17 @@ impl Builtin {
             }
             Host::NumberReceiver => {
                 return runtime.primitive_method(PrimitiveMethod::NumberValueOf, first, &[], site);
+            }
+            Host::CheckRegExpPattern => {
+                if let RuntimeValue::Object(o) = first
+                    && o.has_well_known(WellKnown::Match)?
+                {
+                    return Err(Error::Unsupported {
+                        offset: site.offset,
+                        opcode: "custom RegExp match protocol",
+                    });
+                }
+                return Ok(first.clone());
             }
             Host::RegExpExecReceiver => {
                 if !first.is_regexp() {

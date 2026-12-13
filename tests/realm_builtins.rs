@@ -65,6 +65,18 @@ fn numeric_functions() {
 }
 
 const METHODS: &[(&str, &str)] = &[
+    ("const g=createGlobalObject(), r=/a/g, copy=g.RegExp(r);gc();
+      print(copy!==r,copy instanceof g.RegExp,copy.source,copy.flags,g.RegExp(copy)===copy);
+      print(g.Symbol.name,g.Symbol.length,g.Symbol.for.name,g.Symbol.for instanceof g.Function);
+      let trace='';
+      const pattern={toString(){trace+='p';gc();return 'b'}};
+      const flags={toString(){trace+='f';return 'i'}};
+      const re=new g.RegExp(pattern,flags);print(trace,re.test('B'),re instanceof g.RegExp);
+      try{g.RegExp(Symbol(),flags)}catch(e){print(trace,e instanceof g.TypeError)}
+      String.fromCodePoint=g.String.fromCodePoint;Number.parseInt=g.parseInt;
+      try{String.fromCodePoint(-1)}catch(e){print(e instanceof g.RangeError)}
+      try{Number.parseInt(Symbol())}catch(e){print(e instanceof g.TypeError)}",
+     "true true a g true\nSymbol 0 for true\npf true true\npf true\ntrue\ntrue"),
     ("const g=createGlobalObject(), token={};
       function report(e){print(e instanceof g.TypeError,e instanceof TypeError)}
       Promise.resolve({valueOf(){gc();return -6}}).then(g.Math.abs).then(print);
@@ -123,6 +135,8 @@ fn unsupported_native_paths_are_explicit() {
         "const g=createGlobalObject();g.Uint8Array.from",
         "const g=createGlobalObject();g.Int8Array.prototype.reverse",
         "const g=createGlobalObject();new g.Uint8Array(new Set([1]))",
+        "const g=createGlobalObject();new g.Uint8Array({[Symbol.iterator](){return [1].values()}})",
+        "const g=createGlobalObject();g.RegExp({[Symbol.match]:true,source:'a'})",
         "const g=createGlobalObject();Reflect.construct(g.ArrayBuffer,[2],function C(){})",
     ] {
         let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();

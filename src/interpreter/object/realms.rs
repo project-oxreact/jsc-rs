@@ -136,8 +136,7 @@ impl Realm {
                 entry.insert(index);
                 // Only named functions should inherit Function.prototype's
                 // empty name and length defaults.
-                let named = value == roots.symbol
-                    || self.host_constructors.borrow().contains_key(&value)
+                let named = self.host_constructors.borrow().contains_key(&value)
                     || matches!(
                         self.collection_functions.borrow().get(&value),
                         Some((

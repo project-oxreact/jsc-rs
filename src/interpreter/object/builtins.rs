@@ -241,7 +241,14 @@ impl Runtime<'_> {
             && let Some((source, old_flags)) = object.regex_parts()
         {
             if flags_missing {
-                if !construct {
+                // RegExp(re) may return re only if its constructor is
+                // the function being called. A foreign RegExp needs a copy.
+                if !construct
+                    && let R::Object(constructor) =
+                        object.get(&"constructor".encode_utf16().collect::<Vec<_>>())?
+                    && let R::Object(current) = self.regexp_constructor()?
+                    && constructor.identity() == current.identity()
+                {
                     return Ok(pattern.clone());
                 }
                 return self.realm.create_regex(

@@ -1348,6 +1348,17 @@ impl Runtime<'_> {
         {
             return Err(self.unsupported(site));
         }
+        // An iterable cannot be treated as array-like just because the
+        // property lookup would otherwise produce a length of zero.
+        use super::iteration::{ARRAY_VALUES, IteratorMethodState};
+        match self
+            .realm()
+            .resolve_iterator(source.identity(), ARRAY_VALUES)?
+        {
+            IteratorMethodState::Absent | IteratorMethodState::Nullish => {}
+            IteratorMethodState::Intrinsic if source.has_array_storage() => {}
+            _ => return Err(self.unsupported(site)),
+        }
         let length = list_length(source)?;
         let made = self.fresh_view(element, length, site)?;
         let R::Object(object) = &made else {

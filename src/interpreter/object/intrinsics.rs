@@ -25,6 +25,7 @@ pub(crate) enum BuiltinFrame {
     FromCharCode,
     FromCodePoint,
     RegExpExec,
+    RegExp { pattern: bool, flags: bool },
     NumberToString,
     Number { construct: bool },
     String { construct: bool },
@@ -56,6 +57,17 @@ impl BuiltinFrame {
             }
             Some(HostConstructor::ArrayBuffer) if construct && input_object => {
                 return Some(Self::BufferLength);
+            }
+            Some(HostConstructor::RegExp) => {
+                // Branded patterns use their internal matcher. Ordinary
+                // patterns and flags use ToString, in that order.
+                let pattern = args.first().is_some_and(|v| {
+                    !v.is_regexp() && !v.as_scalar().is_some_and(Word::is_undefined)
+                });
+                let flags = matches!(args.get(1), Some(R::Object(_)));
+                return ((input_object && pattern)
+                    || flags && !args.first().is_some_and(R::is_regexp))
+                .then_some(Self::RegExp { pattern, flags });
             }
             _ if construct => return None,
             Some(HostConstructor::Builtin(frame)) => return Some(frame),
