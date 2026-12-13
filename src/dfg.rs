@@ -76,7 +76,12 @@ pub use arith_mode::{
     ArithMode, does_overflow as arith_mode_does_overflow, should_check_negative_zero,
     should_check_overflow, subsumes as arith_mode_subsumes,
 };
-pub use bitnot::predict_bitnot;
+pub use bitnot::{
+    DEFAULT_BITNOT_INSTRUCTION_BUDGET, DEFAULT_BITNOT_SITE_BUDGET, DfgBitNotPlan, DfgBitNotSite,
+    OP_BITNOT, bitnot_backward_flags, lower_bitnot_instruction, lower_block_bitnots,
+    lower_function_bitnots, lower_script_bitnots, lower_stream_bitnots,
+    lower_stream_bitnots_with_budget, predict_bitnot,
+};
 pub use bitwise::{BitOp, bitwise_speculates_int32, predict_bitwise};
 pub use cfg::{Cfg, CfgBlock, CfgError, build_cfg, discover_blocks, from_analysis, validate};
 pub use div::{div_should_speculate_int32, predict_div};
@@ -98,7 +103,12 @@ pub use incdec::{
 pub use lognot::predict_logical_not;
 pub use loops::{NO_LOOP, NaturalLoop, NaturalLoops};
 pub use mul::{mul_should_speculate_int32, predict_mul};
-pub use negate::{predict_negate, unary_should_speculate_int52};
+pub use negate::{
+    DEFAULT_NEGATE_INSTRUCTION_BUDGET, DEFAULT_NEGATE_SITE_BUDGET, DfgNegatePlan, DfgNegateSite,
+    OP_NEGATE, lower_block_negates, lower_function_negates, lower_negate_instruction,
+    lower_script_negates, lower_stream_negates, lower_stream_negates_with_budget,
+    negate_backward_flags, predict_negate, unary_should_speculate_int52,
+};
 pub use node_flags::{NodeFlags, RareCaseProfilingSource};
 pub use phis::{
     DefSource, PhiInput, PhiPlacement, PhiPlan, PhiWithInputs, PlanPhisError, local_def_blocks,

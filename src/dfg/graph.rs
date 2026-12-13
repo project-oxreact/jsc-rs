@@ -665,26 +665,30 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                 let Value::Register(operand) = operands.next().ok_or_else(mismatch)?.value else {
                     return Err(mismatch());
                 };
-                let Value::Unsigned(profile_index) = operands.next().ok_or_else(mismatch)?.value
+                let Value::Unsigned(_profile_index) = operands.next().ok_or_else(mismatch)?.value
                 else {
                     return Err(mismatch());
                 };
                 if operands.next().is_some() {
                     return Err(mismatch());
                 }
-                let profile = builder.profiles.get(profile_index as usize).copied();
                 let operand_reg =
                     VirtualRegister::from_offset(operand).ok_or(GraphError::UndefinedRegister {
                         offset,
                         register: VirtualRegister::Local(u32::MAX),
                     })?;
                 let operand_node = builder.get(offset, operand_reg)?;
+                // BlockView has no UnaryArithProfile table; never alias a
+                // binary profile slot 0 onto op_bitnot.
                 let prediction = Prediction::BitNot(super::bitnot::predict_bitnot(
                     crate::baseline::ResultType::unknown(),
-                    profile,
+                    None,
                     super::NodeFlags::empty(),
                 ));
-                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
+                let dst_reg = match VirtualRegister::from_offset(dst) {
+                    Some(reg @ (VirtualRegister::Local(_) | VirtualRegister::Argument(_))) => reg,
+                    Some(VirtualRegister::Constant(_)) | None => return Err(mismatch()),
+                };
                 builder.push(Node {
                     kind: NodeKind::ValueBitNot,
                     origin: CodeOrigin::new(offset),
@@ -1028,23 +1032,25 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                 let Value::Register(operand) = operands.next().ok_or_else(mismatch)?.value else {
                     return Err(mismatch());
                 };
-                let Value::Unsigned(profile_index) = operands.next().ok_or_else(mismatch)?.value
+                let Value::Unsigned(_profile_index) = operands.next().ok_or_else(mismatch)?.value
                 else {
                     return Err(mismatch());
                 };
-                let Value::Unsigned(result_type_raw) = operands.next().ok_or_else(mismatch)?.value
-                else {
+                let rt_op = operands.next().ok_or_else(mismatch)?;
+                let Value::Unsigned(_) = rt_op.value else {
                     return Err(mismatch());
                 };
                 if operands.next().is_some() {
                     return Err(mismatch());
                 }
-                let result_type = crate::baseline::ResultType::from_bits(result_type_raw as u8)
-                    .ok_or_else(mismatch)?;
-                // op_negate's profileIndex is a fixed 0 placeholder in this
-                // engine (no UnaryArithProfile table); with no slot the
-                // prediction is the conservative no-feedback path.
-                let profile = builder.profiles.get(profile_index as usize).copied();
+                if (rt_op.raw >> 8) != 0 {
+                    return Err(mismatch());
+                }
+                let result_type =
+                    crate::baseline::ResultType::from_bits(rt_op.raw as u8).ok_or_else(mismatch)?;
+                // BlockView has no UnaryArithProfile table; op_negate's
+                // profileIndex is a placeholder and must never alias binary
+                // profile slot 0.
                 let operand_reg =
                     VirtualRegister::from_offset(operand).ok_or(GraphError::UndefinedRegister {
                         offset,
@@ -1053,10 +1059,13 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                 let operand_node = builder.get(offset, operand_reg)?;
                 let prediction = Prediction::Negate(super::negate::predict_negate(
                     result_type,
-                    profile,
+                    None,
                     super::NodeFlags::empty(),
                 ));
-                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
+                let dst_reg = match VirtualRegister::from_offset(dst) {
+                    Some(reg @ (VirtualRegister::Local(_) | VirtualRegister::Argument(_))) => reg,
+                    Some(VirtualRegister::Constant(_)) | None => return Err(mismatch()),
+                };
                 builder.push(Node {
                     kind: NodeKind::ValueNegate,
                     origin: CodeOrigin::new(offset),
@@ -1339,33 +1348,30 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                 let Value::Register(operand) = operands.next().ok_or_else(mismatch)?.value else {
                     return Err(mismatch());
                 };
-                let Value::Unsigned(profile_index) = operands.next().ok_or_else(mismatch)?.value
+                let Value::Unsigned(_profile_index) = operands.next().ok_or_else(mismatch)?.value
                 else {
                     return Err(mismatch());
                 };
                 if operands.next().is_some() {
                     return Err(mismatch());
                 }
-                // op_to_number's profileIndex is a placeholder in user-code
-                // paths (the emitter passes 0 with no slot); resolve only when
-                // a real slot exists, else the conservative no-feedback path.
-                let profile = if builder.profiles.is_empty() {
-                    None
-                } else {
-                    builder.profiles.get(profile_index as usize).copied()
-                };
                 let operand_reg =
                     VirtualRegister::from_offset(operand).ok_or(GraphError::UndefinedRegister {
                         offset,
                         register: VirtualRegister::Local(u32::MAX),
                     })?;
                 let operand_node = builder.get(offset, operand_reg)?;
+                // BlockView has no UnaryArithProfile table; never alias a
+                // binary profile slot 0 onto op_to_number.
                 let prediction = Prediction::ToNumber(super::tonumber::predict_to_number(
                     crate::baseline::ResultType::unknown(),
-                    profile,
+                    None,
                     super::NodeFlags::empty(),
                 ));
-                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
+                let dst_reg = match VirtualRegister::from_offset(dst) {
+                    Some(reg @ (VirtualRegister::Local(_) | VirtualRegister::Argument(_))) => reg,
+                    Some(VirtualRegister::Constant(_)) | None => return Err(mismatch()),
+                };
                 builder.push(Node {
                     kind: NodeKind::ToNumber,
                     origin: CodeOrigin::new(offset),
@@ -1427,30 +1433,30 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                 let Value::Register(operand) = operands.next().ok_or_else(mismatch)?.value else {
                     return Err(mismatch());
                 };
-                let Value::Unsigned(profile_index) = operands.next().ok_or_else(mismatch)?.value
+                let Value::Unsigned(_profile_index) = operands.next().ok_or_else(mismatch)?.value
                 else {
                     return Err(mismatch());
                 };
                 if operands.next().is_some() {
                     return Err(mismatch());
                 }
-                let profile = if builder.profiles.is_empty() {
-                    None
-                } else {
-                    builder.profiles.get(profile_index as usize).copied()
-                };
                 let operand_reg =
                     VirtualRegister::from_offset(operand).ok_or(GraphError::UndefinedRegister {
                         offset,
                         register: VirtualRegister::Local(u32::MAX),
                     })?;
                 let operand_node = builder.get(offset, operand_reg)?;
+                // BlockView has no UnaryArithProfile table; never alias a
+                // binary profile slot 0 onto op_to_numeric.
                 let prediction = Prediction::ToNumeric(super::tonumeric::predict_to_numeric(
                     crate::baseline::ResultType::unknown(),
-                    profile,
+                    None,
                     super::NodeFlags::empty(),
                 ));
-                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
+                let dst_reg = match VirtualRegister::from_offset(dst) {
+                    Some(reg @ (VirtualRegister::Local(_) | VirtualRegister::Argument(_))) => reg,
+                    Some(VirtualRegister::Constant(_)) | None => return Err(mismatch()),
+                };
                 builder.push(Node {
                     kind: NodeKind::ToNumeric,
                     origin: CodeOrigin::new(offset),
