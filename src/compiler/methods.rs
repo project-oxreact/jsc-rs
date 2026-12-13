@@ -29,6 +29,7 @@ enum Borrowed {
     FindLast,
     FindLastIndex,
     Reduce,
+    ReduceRight,
 }
 
 impl Compiler<'_> {
@@ -171,9 +172,11 @@ impl Compiler<'_> {
                 self.find_last_index_shadow(p, *object, depth, call)?
             {
                 Some((Borrowed::FindLastIndex, shadow, args))
+            } else if let Some((shadow, args)) = self.reduce_shadow(p, *object, depth, call)? {
+                Some((Borrowed::Reduce, shadow, args))
             } else {
-                self.reduce_shadow(p, *object, depth, call)?
-                    .map(|(shadow, args)| (Borrowed::Reduce, shadow, args))
+                self.reduce_right_shadow(p, *object, depth, call)?
+                    .map(|(shadow, args)| (Borrowed::ReduceRight, shadow, args))
             }
         } else if matches!(host, Some(Host::Forward(true))) {
             if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
@@ -202,9 +205,11 @@ impl Compiler<'_> {
                 self.find_last_index_shadow(p, *object, depth, call)?
             {
                 Some((Borrowed::FindLastIndex, shadow, args))
+            } else if let Some((shadow, args)) = self.reduce_shadow(p, *object, depth, call)? {
+                Some((Borrowed::Reduce, shadow, args))
             } else {
-                self.reduce_shadow(p, *object, depth, call)?
-                    .map(|(shadow, args)| (Borrowed::Reduce, shadow, args))
+                self.reduce_right_shadow(p, *object, depth, call)?
+                    .map(|(shadow, args)| (Borrowed::ReduceRight, shadow, args))
             }
         } else {
             None
@@ -489,6 +494,11 @@ impl Compiler<'_> {
                 Some((Borrowed::Reduce, _, _)) => {
                     self.borrowed_reduce(&inputs[1..], matches!(host, Host::Forward(true)), call)?
                 }
+                Some((Borrowed::ReduceRight, _, _)) => self.borrowed_reduce_right(
+                    &inputs[1..],
+                    matches!(host, Host::Forward(true)),
+                    call,
+                )?,
                 None => unreachable!("intrinsic path has a borrowed method"),
             };
             self.mov(result, copy)?;

@@ -4,8 +4,8 @@
 // callback and short-circuit order of `Array.prototype.some`,
 // `Array.prototype.every`, `Array.prototype.forEach`, `Array.prototype.find`,
 // `Array.prototype.findLast`, `Array.prototype.findIndex`,
-// `Array.prototype.findLastIndex` and `Array.prototype.reduce` is adapted from
-// WebKit at revision
+// `Array.prototype.findLastIndex`, `Array.prototype.reduce` and
+// `Array.prototype.reduceRight` is adapted from WebKit at revision
 // 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
 //
 //   Source/JavaScriptCore/builtins/ArrayPrototype.js
@@ -15,6 +15,7 @@
 //     findLast
 //     findLastIndex
 //     reduce
+//     reduceRight
 //     forEach
 //     some
 //
@@ -46,7 +47,7 @@
 
 //! Lower the explicit `Array.prototype.some.call`/`.every.call`/`.forEach.call`
 //! `.find.call`/`.findIndex.call`/`.findLast.call`/`.findLastIndex.call` and
-//! `.reduce.call` forms for array-like receivers. The
+//! `.reduce.call`/`.reduceRight.call` forms for array-like receivers. The
 //! receiver is boxed as needed, `length` is read and converted, then the
 //! callback is checked for callability, matching the pinned builtins' order.
 //! The shared indexed loop reads each index with an ordinary get and calls back
@@ -56,8 +57,9 @@
 //! truthy and `findIndex`/`findLastIndex` its index, searching forward or
 //! backward. Holes are skipped by the predicate and forEach methods, while the
 //! find family reads them as `undefined`; inherited values, accessors and
-//! proxies stay visible. `reduce` folds present elements forward, using the
-//! first element when no initial value was passed.
+//! proxies stay visible. `reduce` folds present elements forward and
+//! `reduceRight` backward, using the first or last present element when no
+//! initial value was passed.
 
 use super::array_iteration::Iteration;
 use super::conversion::Hint;
@@ -145,6 +147,16 @@ impl Compiler<'_> {
         self.predicate_shadow(p, object, depth, call, "findLastIndex")
     }
 
+    pub(super) fn reduce_right_shadow(
+        &mut self,
+        p: &Program,
+        object: ExprId,
+        depth: u16,
+        call: (usize, usize),
+    ) -> Result<Option<(i32, Label)>> {
+        self.predicate_shadow(p, object, depth, call, "reduceRight")
+    }
+
     pub(super) fn reduce_shadow(
         &mut self,
         p: &Program,
@@ -224,6 +236,25 @@ impl Compiler<'_> {
         apply: bool,
         call: (usize, usize),
     ) -> Result<i32> {
+        self.borrowed_reduce_with(Iteration::Reduce, inputs, apply, call)
+    }
+
+    pub(super) fn borrowed_reduce_right(
+        &mut self,
+        inputs: &[i32],
+        apply: bool,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        self.borrowed_reduce_with(Iteration::ReduceRight, inputs, apply, call)
+    }
+
+    fn borrowed_reduce_with(
+        &mut self,
+        method: Iteration,
+        inputs: &[i32],
+        apply: bool,
+        call: (usize, usize),
+    ) -> Result<i32> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let (callback, initial, missing) = if apply {
             let list = inputs.get(1).copied().unwrap_or(undefined);
@@ -253,13 +284,12 @@ impl Compiler<'_> {
         };
 
         let receiver_value = inputs.first().copied().unwrap_or(undefined);
-        let (receiver, length) =
-            self.prepare_callback(Iteration::Reduce, receiver_value, callback, call)?;
+        let (receiver, length) = self.prepare_callback(method, receiver_value, callback, call)?;
         let result = self.local()?;
         let stop = self.out.new_label();
         let iteration_inputs = [receiver, callback, initial];
         self.indexed_iteration(
-            Iteration::Reduce,
+            method,
             &iteration_inputs,
             call,
             length,
