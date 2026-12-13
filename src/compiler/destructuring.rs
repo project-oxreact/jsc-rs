@@ -118,47 +118,17 @@ impl Compiler<'_> {
         depth: u16,
     ) -> Result<()> {
         let iter = self.open_iterator(source, false)?;
-        let undefined = self.constant(Word::UNDEFINED)?;
         let no = self.constant(Word::FALSE)?;
         self.mov(iter.done, no)?;
         for element in items {
             if let Some(rest) = element
                 && rest.rest
             {
-                let array = self.local()?;
-                let zero = self.constant(Word::from_i32(0))?;
-                self.emit("op_new_array_with_size", &[Register(array), Register(zero)])?;
-                let index = self.snapshot(zero)?;
-                let step = self.out.new_label();
-                let stop = self.out.new_label();
-                self.out
-                    .branch(opcode("op_jtrue"), &[Register(iter.done)], stop)?;
-                self.out.bind(step)?;
-                self.iterator_next(&iter)?;
-                self.out
-                    .branch(opcode("op_jtrue"), &[Register(iter.done)], stop)?;
-                // Even holes materialize as own data properties.
-                self.set_member((array, index), iter.item, true)?;
-                self.emit("op_inc", &[Register(index), Unsigned(0)])?;
-                self.out.branch(opcode("op_jmp"), &[], step)?;
-                self.out.bind(stop)?;
+                let array = self.pattern_rest(&iter, false)?;
                 self.bind_element(p, kind, rest, array, depth)?;
                 break;
             }
-            // Exhaustion is sticky even when a default extends the array.
-            // A hole, on the other hand, is a successful step.
-            let exhausted = self.out.new_label();
-            let ready = self.out.new_label();
-            self.out
-                .branch(opcode("op_jtrue"), &[Register(iter.done)], exhausted)?;
-            // Pinned JSC emits IteratorNext, including the value read,
-            // for both an elision and an element.
-            self.iterator_next(&iter)?;
-            self.out
-                .branch(opcode("op_jfalse"), &[Register(iter.done)], ready)?;
-            self.out.bind(exhausted)?;
-            self.mov(iter.item, undefined)?;
-            self.out.bind(ready)?;
+            self.pattern_step(&iter, false)?;
             if let Some(element) = element {
                 let guard = self.protect_iterator(None)?;
                 self.bind_element(p, kind, element, iter.item, depth)?;
@@ -167,6 +137,76 @@ impl Compiler<'_> {
                 self.out.bind(next)?;
             }
         }
+        self.pattern_close(&iter)
+    }
+
+    fn pattern_next(&mut self, iter: &enumeration::IteratorRegs, guarded: bool) -> Result<()> {
+        if !guarded {
+            return self.iterator_next(iter);
+        }
+        // Pinned op_iterator_next commits done before reading the result
+        // value. A throw from next or done sees the initial true flag.
+        // Intrinsic cursor reads have no separate result getter, so an
+        // exception there is still a failure of next itself.
+        let yes = self.constant(Word::TRUE)?;
+        self.mov(iter.done, yes)?;
+        self.emit(
+            "op_is_undefined_or_null",
+            &[Register(iter.script), Register(iter.cursor_mode)],
+        )?;
+        self.iterator_next(iter)?;
+        self.mov(iter.script, yes)
+    }
+
+    pub(super) fn pattern_rest(
+        &mut self,
+        iter: &enumeration::IteratorRegs,
+        guarded: bool,
+    ) -> Result<i32> {
+        let array = self.local()?;
+        let zero = self.constant(Word::from_i32(0))?;
+        self.emit("op_new_array_with_size", &[Register(array), Register(zero)])?;
+        let index = self.snapshot(zero)?;
+        let step = self.out.new_label();
+        let stop = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(iter.done)], stop)?;
+        self.out.bind(step)?;
+        self.pattern_next(iter, guarded)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(iter.done)], stop)?;
+        // Even holes materialize as own data properties.
+        self.set_member((array, index), iter.item, true)?;
+        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.out.bind(stop)?;
+        Ok(array)
+    }
+
+    pub(super) fn pattern_step(
+        &mut self,
+        iter: &enumeration::IteratorRegs,
+        guarded: bool,
+    ) -> Result<()> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        // Exhaustion is sticky even when a default extends the array.
+        // A hole, on the other hand, is a successful step.
+        let exhausted = self.out.new_label();
+        let ready = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(iter.done)], exhausted)?;
+        // Pinned JSC emits IteratorNext, including the value read,
+        // for both an elision and an element.
+        self.pattern_next(iter, guarded)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(iter.done)], ready)?;
+        self.out.bind(exhausted)?;
+        self.mov(iter.item, undefined)?;
+        self.out.bind(ready)?;
+        Ok(())
+    }
+
+    pub(super) fn pattern_close(&mut self, iter: &enumeration::IteratorRegs) -> Result<()> {
         let closed = self.out.new_label();
         self.out
             .branch(opcode("op_jfalse"), &[Register(iter.script)], closed)?;
@@ -174,6 +214,7 @@ impl Compiler<'_> {
             .branch(opcode("op_jtrue"), &[Register(iter.done)], closed)?;
         self.close_iterator(iter.state, (0, 0))?;
         self.out.bind(closed)?;
+        let undefined = self.constant(Word::UNDEFINED)?;
         self.mov(iter.state, undefined)
     }
 
@@ -185,10 +226,6 @@ impl Compiler<'_> {
         source: i32,
         depth: u16,
     ) -> Result<()> {
-        // Even {} and rest-only patterns must check before any key expression.
-        let valid = self.out.new_label();
-        self.out
-            .branch(opcode("op_jnundefined_or_null"), &[Register(source)], valid)?;
         let first = props.first().and_then(|prop| match &prop.key {
             Some(ObjectKey::Named(name)) => String::from_utf16(name).ok(),
             Some(ObjectKey::Numeric(id)) => match p.expr(*id).kind {
@@ -203,15 +240,7 @@ impl Compiler<'_> {
             },
             _ => None,
         });
-        if let Some(name) = first {
-            self.throw_error(
-                "TypeError",
-                &format!("Cannot destructure property '{name}' from null or undefined value"),
-            )?;
-        } else {
-            self.throw_error("TypeError", "Cannot destructure null or undefined value")?;
-        }
-        self.out.bind(valid)?;
+        self.require_destructurable(source, first)?;
         let mut excluded = Vec::new();
         for prop in props {
             if prop.value.rest {
@@ -240,6 +269,27 @@ impl Compiler<'_> {
             excluded.push(key);
             self.bind_element(p, kind, &prop.value, value, depth)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn require_destructurable(
+        &mut self,
+        source: i32,
+        first: Option<String>,
+    ) -> Result<()> {
+        // Even {} and rest-only patterns must check before any key expression.
+        let valid = self.out.new_label();
+        self.out
+            .branch(opcode("op_jnundefined_or_null"), &[Register(source)], valid)?;
+        if let Some(name) = first {
+            self.throw_error(
+                "TypeError",
+                &format!("Cannot destructure property '{name}' from null or undefined value"),
+            )?;
+        } else {
+            self.throw_error("TypeError", "Cannot destructure null or undefined value")?;
+        }
+        self.out.bind(valid)?;
         Ok(())
     }
 

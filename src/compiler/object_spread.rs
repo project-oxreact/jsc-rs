@@ -13,6 +13,16 @@ impl Compiler<'_> {
         source: i32,
         call: (usize, usize),
     ) -> Result<()> {
+        self.copy_data_properties(target, source, &[], call)
+    }
+
+    pub(super) fn copy_data_properties(
+        &mut self,
+        target: i32,
+        source: i32,
+        excluded: &[i32],
+        call: (usize, usize),
+    ) -> Result<()> {
         let keys = self.emit_call(Callee::Host(Host::ObjectSpreadKeys), &[source], call, false)?;
         let length_key = self.constant(RuntimeValue::text("length"))?;
         let length = self.get_member((keys, length_key))?;
@@ -26,6 +36,14 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jfalse"), &[Register(more)], done)?;
         let key = self.get_member((keys, index))?;
+        // Excluded keys do not even trigger a proxy descriptor query.
+        for &skip in excluded {
+            self.out.branch(
+                opcode("op_jstricteq"),
+                &[Register(key), Register(skip)],
+                next,
+            )?;
+        }
         let allowed = self.emit_call(
             Callee::Host(Host::ObjectKeyAllowed),
             &[source, key],

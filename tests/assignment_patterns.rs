@@ -95,3 +95,98 @@ fn native_syntax() {
         }
     }
 }
+
+fn script(source: &str) -> jsc_rs::compiler::Script {
+    jsc_rs::compiler::compile(&source.encode_utf16().collect::<Vec<_>>())
+        .unwrap_or_else(|error| panic!("{source}\n{error:?}"))
+}
+
+fn output(source: &str) -> String {
+    let mut lines = vec![];
+    script(source)
+        .execute_value_with_output(100_000, |args| {
+            lines.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+    lines.join("\n")
+}
+
+fn check(cases: &[(&str, &str)], live: bool) {
+    for &(source, expected) in cases {
+        if live {
+            assert_eq!(native(source), expected, "{source}");
+        }
+        assert_eq!(output(source), expected, "{source}");
+    }
+}
+
+const ASSIGN: &[(&str, &str)] = &[
+    ("let x=[3,,[4],6,7],orig=x,a,b={},i=0;let result=([x,,[b[i++]=9],...a]=x);
+      print(result===orig,x,i,b[0],a.join());let z;print(([z]=[b.y]=orig)===orig,z,b.y)",
+      "true 3 1 4 6,7\ntrue 3 3"),
+    ("let src={x:3,y:4},orig=src,obj={},z;print(({x:src,y:obj.p,z=5}=src)===orig,src,obj.p,z);
+      let a,b;({p:[a,{q:b=9}={}]=[1]}={});print(a,b);[...(obj.list)]=[1,2];print(obj.list.join())",
+      "true 3 4 5\n1 9\n1,2"),
+    ("let dst={set x(v){print('set',v)}},key={toString(){print('convert');return 'x'}},src={get x(){print('get')}};
+      function ref(){print('ref');return dst}function fallback(){print('default');return 5}
+      ({[key]:ref()[key]=fallback()}=src);let it={[Symbol.iterator](){print('open');return this},next(){print('next');return {value:1}},return(){print('close');return {}}};[ref()[key]]=it",
+      "convert\nref\nget\ndefault\nconvert\nset 5\nopen\nref\nnext\nconvert\nset 1\nclose"),
+    ("let s=Symbol('key'),t=Symbol('kept'),o={},a,b,c;let src={get [s](){print('read');return 4},get tail(){print('tail');return 6},[t]:9,1:3};
+      function rest(){print('rest');return o}
+      ({[s]:a,1:b,...rest().r}=src);print(a,b,o.r[s],o.r[t],o.r[1],o.r.tail);
+      ({__proto__:c,__proto__:b}=src);print(c===b,b===Object.prototype)",
+      "read\nrest\ntail\n4 3 undefined 9 undefined 6\ntrue true"),
+    ("let dst={},before=dst,key='a',a;let src={get x(){dst={};key='b';gc();return 17}};({x:dst[key]}=src);print(before.a,dst.a,dst.b);
+      let xs=[];[a=(xs[1]=6),dst[key]=7,...dst.r]=xs;print(a,dst.b,dst.r.length)",
+      "17 undefined undefined\n6 7 0"),
+    ("let obj={},count=0;function ref(){print('ref',++count);return obj}let xs={[Symbol.iterator](){return this},next(){print('next');return {done:true}},return(){print('unexpected');return {}}};[ref().x,ref().y=4,...ref().z]=xs;print(obj.x,obj.y,obj.z.length)",
+      "ref 1\nnext\nref 2\nref 3\nundefined 4 0"),
+    ("let a,b;[a,...{length:b}]=[1,2,3];print(a,b);[a,...[b=4]]=[1];print(b);({a,b=3}='hi');print(a,b);
+      let n=0;try{({[n++]:a}=null)}catch(e){print(e.name,n)}",
+      "1 2\n4\nundefined 3\nTypeError 0"),
+    ("let a;({a=()=>4}={});print(a(),a.name);let f=()=>{[a]=[7]};f();print(a);function test(x){[x]=[8];print(arguments[0])}test(2)",
+      "4 a\n7\n8"),
+];
+
+const ABRUPT: &[(&str, &str)] = &[
+    ("function f(){let x,o={},src={[Symbol.iterator](){return this},next(){return {get value(){throw 1}}},return(){print('close');return {}}};
+      try{[x]=src}catch{print('local')}try{[o.x]=src}catch{print('member')}try{[,]=src}catch{print('elision')}try{[...o.x]=src}catch{print('rest')}
+      let a=[0];Object.defineProperty(a,0,{get(){throw 'array'}});Object.getPrototypeOf([].values()).return=src.return;try{[o.x]=a}catch(e){print(e)}}f()",
+      "local\nclose\nmember\nelision\nclose\nrest\narray"),
+    ("function make(label){return {[Symbol.iterator](){print('open',label);return this},next(){print('next',label);return {}},return(){print('close',label);throw 'secondary'}}}
+      function bad(){throw 'primary'}let o={};try{[o[([o[bad()]]=make('inner'),'key')]]=make('outer')}catch(e){print(e)}
+      try{[o.x=bad()]=make('default')}catch(e){print(e)}",
+      "open outer\nopen inner\nclose inner\nclose outer\nprimary\nopen default\nnext default\nclose default\nprimary"),
+    ("function make(result){return {[Symbol.iterator](){return this},next(){return result},get return(){print('return');throw 'secondary'}}}
+      let x;for(let r of [1,{get done(){throw 'done'}},{get value(){throw 'value'}}]){try{[x]=make(r)}catch(e){print(e.name||e)}}
+      try{[x]=make({value:1})}catch(e){print(e,x)}
+      let o={set x(v){throw 'setter'}};try{[o.x]=make({})}catch(e){print(e)}",
+      "TypeError\ndone\nreturn\nvalue\nreturn\nsecondary 1\nreturn\nsetter"),
+    ("let xs={[Symbol.iterator](){return this},next(){print('next');return {value:1}},return(){print('close');return {}}};
+      try{[x]=xs;let x}catch(e){print(e.name)}const a=3;try{[a]=xs}catch(e){print(e.name,a)}
+      try{({p:b}={get p(){print('get');return 2}});let b}catch(e){print(e.name)}",
+      "next\nclose\nReferenceError\nnext\nclose\nTypeError 3\nget\nReferenceError"),
+    ("let xs={[Symbol.iterator](){return this},next(){return {value:2}},return(){print('close');return 4}};let x;try{[]=xs}catch(e){print(e.name)}
+      try{[x]=xs}catch(e){print(x,e.name)}let closed=false;try{[x]=[1]}finally{print('finally')}",
+      "close\nTypeError\nclose\n2 TypeError\nfinally"),
+];
+
+#[test]
+fn reference_order_and_result() {
+    check(ASSIGN, false)
+}
+#[test]
+fn close_and_abrupt_completion() {
+    check(ABRUPT, false)
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_assignment() {
+    check(ASSIGN, true);
+    check(ABRUPT, true)
+}

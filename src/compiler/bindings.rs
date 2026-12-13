@@ -8,6 +8,8 @@
 
 use super::*;
 
+mod assignment_patterns;
+
 /// Absolute function nesting level, independent of block nesting or recursion.
 #[derive(Clone, Copy)]
 pub(super) struct Slot {
@@ -821,6 +823,14 @@ impl Compiler<'_> {
         value: ExprId,
         depth: u16,
     ) -> Result<i32> {
+        if op == AssignOp::Assign && p.expr(id).kind.is_pattern() {
+            let rhs = self.expr(p, value, depth)?;
+            // A target can overwrite the original binding, and defaults
+            // can overwrite their value temporary. Keep the RHS separate.
+            let source = self.snapshot(rhs)?;
+            self.assign_pattern(p, id, source, depth)?;
+            return Ok(source);
+        }
         let target = self.target(p, id, depth)?;
         if op == AssignOp::Assign {
             let rhs = self.assignment_rhs(p, target, value, depth)?;
