@@ -141,6 +141,7 @@ enum Destination {
     Register(i32),
     Discard,
     ReflectSet(i32),
+    ConstructorPrototype,
 }
 
 struct Activation<'a, B> {
@@ -724,6 +725,11 @@ pub(crate) fn execute_script<B: Copy>(
                     Destination::ReflectSet(dst) => {
                         caller.frame().0.write(dst, Word::TRUE.into())?
                     }
+                    Destination::ConstructorPrototype => {
+                        caller.registers[caller.block.locals + FIRST_ARGUMENT - 1] =
+                            realm.receiver_from_prototype(value)?;
+                        caller.dst = Destination::Discard;
+                    }
                     Destination::Discard => {}
                 }
             }
@@ -944,7 +950,39 @@ pub(crate) fn execute_script<B: Copy>(
                                 (index, parent, None)
                             }
                             Callee::Register(reg) => {
-                                let value = active.frame().0.read(reg)?;
+                                let mut value = active.frame().0.read(reg)?;
+                                if let RuntimeValue::Object(obj) = &value
+                                    && obj.proxy_callable(construct)
+                                {
+                                    match obj.proxy_call(
+                                        construct,
+                                        &receiver,
+                                        &args,
+                                        &mut budget,
+                                        offset,
+                                    ) {
+                                        Ok(target) => value = RuntimeValue::Object(target),
+                                        Err(Error::Accessor(call)) => {
+                                            stack.accessor(
+                                                *call,
+                                                &functions,
+                                                &realm,
+                                                &mut available,
+                                            )?;
+                                            continue;
+                                        }
+                                        Err(Error::Property) => {
+                                            let value = realm.property_error()?;
+                                            if let Some(value) =
+                                                unwind(&mut stack, &mut available, offset, value)?
+                                            {
+                                                return Err(Error::Thrown { offset, value });
+                                            }
+                                            continue;
+                                        }
+                                        Err(error) => return Err(error),
+                                    }
+                                }
                                 if !construct
                                     && let RuntimeValue::Object(obj) = &value
                                     && obj.is_revoker()
@@ -1081,7 +1119,36 @@ pub(crate) fn execute_script<B: Copy>(
                                 let this = if callee.derived_this.is_some() {
                                     Word::UNDEFINED.into()
                                 } else {
-                                    realm.construct_receiver(&receiver)?
+                                    match realm.construct_receiver(&receiver) {
+                                        Ok(this) => this,
+                                        Err(Error::Accessor(call)) => {
+                                            // The newTarget prototype getter runs before
+                                            // any constructor bytecode or catch range.
+                                            child.call_site = usize::MAX;
+                                            child.dst = Destination::ConstructorPrototype;
+                                            child.registers[callee.locals + CALLEE] = identity;
+                                            child.registers[callee.locals + NEW_TARGET] = receiver;
+                                            stack.push(child);
+                                            stack.accessor(
+                                                *call,
+                                                &functions,
+                                                &realm,
+                                                &mut available,
+                                            )?;
+                                            continue;
+                                        }
+                                        Err(Error::Property) => {
+                                            available += child.registers.len();
+                                            let value = realm.property_error()?;
+                                            if let Some(value) =
+                                                unwind(&mut stack, &mut available, offset, value)?
+                                            {
+                                                return Err(Error::Thrown { offset, value });
+                                            }
+                                            continue;
+                                        }
+                                        Err(error) => return Err(error),
+                                    }
                                 };
                                 child.registers[callee.locals + NEW_TARGET] = receiver;
                                 receiver = this;

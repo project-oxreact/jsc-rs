@@ -48,6 +48,7 @@ impl ObjectRef {
             || self.0.realm.error_constructor_kind(self.0.id).is_some()
             || self.collection_function().is_some()
             || self.host_constructor().is_some()
+            || self.proxy_callable(false)
             || self.is_revoker()
             || self.is_wasm_function()
             || self.promise_function().is_some()

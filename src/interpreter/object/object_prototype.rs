@@ -121,7 +121,14 @@ impl Runtime<'_> {
             return Ok(false);
         }
         // Method syntax must perform [[Get]] on a proxy, never a speculative [[HasProperty]].
-        if matches!(receiver, R::Object(o) if o.is_proxy()) {
+        if let R::Object(proxy) = receiver
+            && proxy.is_proxy()
+        {
+            if proxy.proxy_callable(false)
+                && let Some(target) = proxy.untrapped("get")?
+            {
+                return self.has_method(&R::Object(target), key, home, site);
+            }
             return Ok(true);
         }
         let start = self.method_start(receiver, site)?;

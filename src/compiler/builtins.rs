@@ -82,6 +82,7 @@ pub(super) enum Host {
     ObjectPrototype(ObjectPrototypeMethod),
     Reflect(ReflectMethod),
     ReflectConstruct,
+    ReflectApply,
     ArgumentCount,
     Array,
     ArrayOf,
@@ -517,6 +518,7 @@ impl Compiler<'_> {
                         _ => return None,
                     });
                 }
+                "Reflect" if key == "apply" => return Some(Host::ReflectApply),
                 "Reflect" if key == "construct" => return Some(Host::ReflectConstruct),
                 "Reflect" => {
                     return ReflectMethod::from_name(key).map(Host::Reflect);
@@ -1245,6 +1247,7 @@ impl Builtin {
                 return object_builtins::call(method, args, runtime, site.offset, site.text);
             }
             Host::Reflect(method) => return reflect_call(method, args, &runtime, site),
+            Host::ReflectApply => return runtime.reflect_apply_target(args, self.construct, site),
             Host::ReflectConstruct => {
                 return runtime.reflect_construct_target(args, self.construct, site);
             }

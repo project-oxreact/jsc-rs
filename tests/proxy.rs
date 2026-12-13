@@ -140,7 +140,6 @@ fn traps_share_the_instruction_budget() {
 fn unimplemented_internal_methods_are_not_ordinary_operations() {
     for operation in [
         "new Proxy([], {})",
-        "new Proxy(function(){}, {})",
         "new Proxy(p, {})",
         "new Proxy({}, {get get(){return null}}).x",
         "JSON.stringify({p})",
@@ -416,4 +415,83 @@ fn descriptors() {
 #[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_descriptors() {
     differential(DESCRIPTORS);
+}
+
+const CALLS: &[(&str, &str)] = &[
+    (
+        r"
+        function F(a){this.x=a;return this}
+        let p=new Proxy(F,{});let r={};
+        print(p.call(r,2)===r,r.x,p.apply(r,[4])===r,r.x);
+        let x=new p(7);print(x instanceof p,x instanceof F,new Proxy(x,{}) instanceof p);
+    ",
+        "true 2 true 4\ntrue true true",
+    ),
+    (
+        r#"
+        function add(a,b){'use strict';return this.x+a+b}
+        let obj={x:3}, saved;
+        let h={apply(t,r,args){
+            print(t===add,this===h,r===obj,Array.isArray(args),args.length);
+            saved=args;args[0]++;return Reflect.apply(t,r,args)
+        }};
+        let p=new Proxy(add,h);obj.f=p;let list=[4,5];
+        print(typeof p,obj.f(1,2),Reflect.apply(p,obj,list),list[0],saved===list);
+        h.apply=null;gc();print(obj.f(1,2),Reflect.apply(p,obj,{length:2,0:1,1:2}));
+"#,
+        "true true true true 2\ntrue true true true 2\nfunction 7 13 4 false\n6 6",
+    ),
+    (
+        r#"
+        function C(x){this.x=x;this.n=new.target}
+        function D(){}
+        let h={construct(t,args,n){print(this===h,t===C,n===p,args.length);return Reflect.construct(t,args,n)}};
+        let p=new Proxy(C,h);
+        let a=new p(4),b=Reflect.construct(p,[7],D);
+        print(a.x,a.n===p,a instanceof C,b.x,b.n===D,b instanceof D);
+        h.construct=null;let c=new p(5);
+        print(c.x,c.n===p,Object.getPrototypeOf(c)===C.prototype);
+"#,
+        "true true true 1\ntrue true false 1\n4 true true 7 true true\n5 true true",
+    ),
+    (
+        r#"
+        let proto={};
+        function C(x){try{this.x=x;this.n=new.target}catch(e){print('wrong catch')}}
+        let p=new Proxy(C,{get(t,k,r){print(k,r===p);gc();return proto}});
+        let a=new p(9);
+        print(a.x,a.n===p,Object.getPrototypeOf(a)===proto);
+        let q=new Proxy(C,{get(){throw 11}});
+        try{new q(1)}catch(e){print(e)}
+        let r=new Proxy(C,{construct(){return 3}});
+        try{new r()}catch(e){print(e.name)}
+"#,
+        "prototype true\n9 true true\n11\nTypeError",
+    ),
+    (
+        r#"
+        let h={apply(t,r,a){print(r===undefined,a.length);throw 8}};
+        let q=Proxy.revocable(function(a){return a},h),p=q.proxy;
+        try{p(3)}catch(e){print(e)}
+        q.revoke(); print(typeof p);
+        try{p()}catch(e){print(e.name)}
+        try{new p()}catch(e){print(e.name)}
+        let f=new Proxy(()=>1,{construct(){print('wrong');return {}}});
+        try{new f()}catch(e){print(e.name)}
+        let bad=new Proxy({},{apply(){print('wrong')}});
+        try{Reflect.apply(bad,null,[])}catch(e){print(e.name)}
+"#,
+        "true 1\n8\nfunction\nTypeError\nTypeError\nTypeError\nTypeError",
+    ),
+];
+
+#[test]
+fn calls() {
+    check(CALLS);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_calls() {
+    differential(CALLS);
 }

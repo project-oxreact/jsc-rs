@@ -215,7 +215,16 @@ impl Realm {
         target: &R,
     ) -> Result<R, Error> {
         self.collect()?;
-        let prototype = match target.get(&R::text("prototype"))? {
+        let value = self.read_property(target, &R::text("prototype"))?;
+        self.receiver_from_prototype(value)
+    }
+
+    pub(in crate::interpreter) fn receiver_from_prototype(
+        self: &Rc<Self>,
+        value: R,
+    ) -> Result<R, Error> {
+        let prototype = match value {
+            R::Object(object) if object.is_proxy() => return Err(super::proxy::unsupported()),
             R::Object(object) => object.identity(),
             _ => self.prototypes()?.object,
         };
@@ -275,6 +284,26 @@ impl Realm {
         let R::Object(function) = constructor else {
             return fail("Right hand side of instanceof is not an object");
         };
+        // With no get trap, both @@hasInstance and prototype lookups
+        // forward. Intercepted lookups need their own continuation.
+        let forwarded;
+        let constructor = if function.is_proxy() {
+            forwarded = match function.untrapped("get") {
+                Ok(Some(target)) => R::Object(target),
+                Ok(None) => return Err(super::proxy::unsupported()),
+                Err(Error::Property) => {
+                    return Err(Error::Thrown {
+                        offset,
+                        value: self.property_error()?,
+                    });
+                }
+                Err(error) => return Err(error),
+            };
+            &forwarded
+        } else {
+            constructor
+        };
+        let function = constructor.object()?;
         // A `Symbol.hasInstance` method would take over the whole test.
         let has_instance = self
             .well_known_key(WellKnown::HasInstance)
@@ -300,7 +329,21 @@ impl Realm {
         let R::Object(prototype) = constructor.get(&R::text("prototype"))? else {
             return fail("instanceof called on an object with an invalid prototype property.");
         };
-        let mut current = object.identity();
+        let mut current = if object.is_proxy() {
+            match object.untrapped("getPrototypeOf") {
+                Ok(Some(target)) => target.identity(),
+                Ok(None) => return Err(super::proxy::unsupported()),
+                Err(Error::Property) => {
+                    return Err(Error::Thrown {
+                        offset,
+                        value: self.property_error()?,
+                    });
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            object.identity()
+        };
         loop {
             *budget = budget.checked_sub(1).ok_or(Error::BudgetExceeded(offset))?;
             let Some(parent) = self

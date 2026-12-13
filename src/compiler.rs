@@ -1165,7 +1165,7 @@ impl<'a> Compiler<'a> {
             ExprKind::Construct { callee, .. }
                 if matches!(&p.expr(*callee).kind,
                     ExprKind::Member { object, property, .. }
-                        if matches!(self.method(p, *object, property), Some(Host::WebAssembly(_) | Host::ReflectConstruct))) =>
+                        if matches!(self.method(p, *object, property), Some(Host::WebAssembly(_) | Host::ReflectConstruct | Host::ReflectApply))) =>
             {
                 self.call(p, id, next)
             }

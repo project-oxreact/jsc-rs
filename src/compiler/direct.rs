@@ -320,6 +320,21 @@ impl Compiler<'_> {
         for &arg in arguments {
             inputs.push(self.expr(p, arg, next)?);
         }
+        if let Callee::Host(Host::ReflectApply) = callee {
+            inputs.truncate(3);
+            let target = self.emit_call(callee, &inputs, call, construct)?;
+            if construct || inputs.len() < 3 {
+                return Ok(target);
+            }
+            let list = self.snapshot_arguments(inputs[2], call)?;
+            return self.emit_varargs(
+                Callee::Register(target),
+                inputs[1],
+                list,
+                call,
+                CallKind::Call,
+            );
+        }
         if let Callee::Host(Host::ReflectConstruct) = callee {
             // Discard extras only after their side effects. An explicitly
             // supplied undefined newTarget must still fail validation.

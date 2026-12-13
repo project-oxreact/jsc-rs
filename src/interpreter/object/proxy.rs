@@ -7,6 +7,7 @@
 //! suspends the property instruction just like a script accessor. Its return
 //! is checked against the *current* target descriptor on the VM stack.
 
+mod call;
 mod descriptor;
 mod keys;
 mod meta;
@@ -73,7 +74,9 @@ impl Runtime<'_> {
         let Some(R::Object(handler)) = args.get(1) else {
             return Err(self.throw_type_error("A Proxy's 'handler' should be an Object", site));
         };
-        if !target.ordinary_for_proxy() || !handler.ordinary_for_proxy() {
+        if (!target.ordinary_for_proxy() && target.callback_info().is_none())
+            || !handler.ordinary_for_proxy()
+        {
             return Err(self.unsupported(site));
         }
         let realm = self.realm();
@@ -321,6 +324,8 @@ enum Kind {
     Get,
     Set(bool),
     Has,
+    Apply,
+    Construct,
     Delete(bool),
     OwnKeys(Keys),
     Descriptor(bool),
@@ -350,6 +355,8 @@ impl Kind {
             Self::Define(..) => trap!("defineProperty"),
             Self::Get => trap!("get"),
             Self::Set(_) => trap!("set"),
+            Self::Apply => trap!("apply"),
+            Self::Construct => trap!("construct"),
             Self::Has => trap!("has"),
             Self::Delete(_) => trap!("deleteProperty"),
             Self::OwnKeys(_) => trap!("ownKeys"),
@@ -416,6 +423,14 @@ impl Trap {
         offset: usize,
     ) -> Completion {
         match self.kind {
+            Kind::Apply => return Ok(Ok(result)),
+            Kind::Construct => {
+                return if matches!(result, R::Object(_)) {
+                    Ok(Ok(result))
+                } else {
+                    self.fail("Result from Proxy handler's 'construct' method should be an object")
+                };
+            }
             Kind::Descriptor(has) => return self.finish_descriptor(result, has),
             Kind::Define(object, ref desc) => return self.finish_define(result, object, desc),
             Kind::OwnKeys(keys) => return self.finish_keys(keys, result, budget, offset),
