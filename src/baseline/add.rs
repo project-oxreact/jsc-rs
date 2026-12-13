@@ -6,9 +6,12 @@
 // See WEBKIT-LICENSES for complete original notices and terms.
 
 use super::profile::{BinaryArithProfile, ObservedType, OperandTypes, SnippetOperand};
-use super::{BytecodeIndex, OP_ADD, VirtualRegister, is_valid_js_scalar, runtime_as_int32};
+use super::{
+    BytecodeIndex, FIRST_ARGUMENT_REGISTER, INVALID_VIRTUAL_REGISTER, OP_ADD, VirtualRegister,
+    is_valid_js_scalar, runtime_as_int32,
+};
 use crate::bytecode::{DecodeError, Instruction, Opcode, Value, Width, decode_at, instructions};
-use crate::compiler::Script;
+use crate::compiler::{BlockView, Script};
 use crate::interpreter::RuntimeValue;
 use crate::values::{Kind, ValueBits};
 use std::fmt;
@@ -48,16 +51,35 @@ impl<'a> LoweringContext<'a> {
         }
     }
 
+    /// Create a validated lowering context for one compiled [`BlockView`],
+    /// enforcing its constant pool, local count and parameter register bounds.
+    pub fn try_for_block(block: BlockView<'a>) -> Result<Self, LoweringError> {
+        const MAX_LOCALS: usize = 1usize << 31;
+        let locals = block.locals();
+        let parameters = block.parameters();
+        let num_locals = u32::try_from(locals)
+            .ok()
+            .filter(|_| locals <= MAX_LOCALS)
+            .ok_or(LoweringError::InvalidFrameBounds { locals, parameters })?;
+        let arg_limit = (FIRST_ARGUMENT_REGISTER as usize)
+            .checked_add(parameters)
+            .filter(|&limit| limit <= INVALID_VIRTUAL_REGISTER as usize)
+            .and_then(|limit| u32::try_from(limit).ok())
+            .ok_or(LoweringError::InvalidFrameBounds { locals, parameters })?;
+        Ok(Self {
+            constants: block.constants(),
+            num_locals: Some(num_locals),
+            num_arguments: Some(arg_limit),
+            profiles: None,
+            emit_profiling: true,
+        })
+    }
+
     /// Create a lowering context for a compiled [`Script`]'s entry stream.
     #[must_use]
     pub fn for_script(script: &'a Script) -> Self {
-        Self {
-            constants: script.constants(),
-            num_locals: u32::try_from(script.locals()).ok(),
-            num_arguments: None,
-            profiles: None,
-            emit_profiling: true,
-        }
+        Self::try_for_block(script.entry_block())
+            .expect("compiled script entry block satisfies JSC frame bounds")
     }
 
     #[must_use]
@@ -124,6 +146,23 @@ pub enum LoweringError {
         profile_index: u32,
         len: usize,
     },
+    InvalidProfileBits {
+        profile_index: u32,
+        bits: u16,
+    },
+    ProfileOffsetMismatch {
+        offset: usize,
+        profile_index: u32,
+        recorded_offset: usize,
+    },
+    FunctionOutOfRange {
+        index: usize,
+        len: usize,
+    },
+    InvalidFrameBounds {
+        locals: usize,
+        parameters: usize,
+    },
     InvalidOperandTypes {
         offset: usize,
         raw: u32,
@@ -187,6 +226,29 @@ impl fmt::Display for LoweringError {
             } => write!(
                 f,
                 "op_add at byte {offset} profile index {profile_index} out of bounds for {len} profiles"
+            ),
+            Self::InvalidProfileBits {
+                profile_index,
+                bits,
+            } => write!(
+                f,
+                "arithmetic profile slot {profile_index} contains invalid bits {bits:#06x}"
+            ),
+            Self::ProfileOffsetMismatch {
+                offset,
+                profile_index,
+                recorded_offset,
+            } => write!(
+                f,
+                "op_add at byte {offset} references profile slot {profile_index} recorded for byte {recorded_offset}"
+            ),
+            Self::FunctionOutOfRange { index, len } => write!(
+                f,
+                "function index {index} out of bounds for script with {len} functions"
+            ),
+            Self::InvalidFrameBounds { locals, parameters } => write!(
+                f,
+                "block frame bounds (locals={locals}, parameters={parameters}) exceed JSC virtual register limits"
             ),
             Self::InvalidOperandTypes { offset, raw } => {
                 write!(
@@ -478,24 +540,78 @@ pub fn lower_stream_adds(
     Ok(plans)
 }
 
+/// Lower every `op_add` instruction in one compiled [`BlockView`].
+///
+/// Cold blocks (where every arithmetic profile slot is still zero) keep
+/// unprofiled Int32 speculation while still verifying each `op_add`'s
+/// `profileIndex` and bytecode offset against the block's profile table.
+/// Warm blocks snapshot every profile slot by index, including skipped
+/// instructions, so `profileIndex` still names the same entry when lowering.
+pub fn lower_block_adds(block: BlockView<'_>) -> Result<Vec<AddPlan>, LoweringError> {
+    let ctx = LoweringContext::try_for_block(block)?;
+    let sites = block.arithmetic_profiles();
+    let bytes = &block.bytecode().bytes;
+
+    let plans = if sites.iter().all(|site| site.bits() == 0) {
+        lower_stream_adds(bytes, &ctx)?
+    } else {
+        let mut profiles = Vec::with_capacity(sites.len());
+        for (index, site) in sites.iter().enumerate() {
+            let bits = site.bits();
+            let profile =
+                BinaryArithProfile::from_bits(bits).ok_or(LoweringError::InvalidProfileBits {
+                    profile_index: u32::try_from(index).unwrap_or(u32::MAX),
+                    bits,
+                })?;
+            profiles.push(profile);
+        }
+        lower_stream_adds(bytes, &ctx.with_profiles(&profiles))?
+    };
+
+    for plan in &plans {
+        let site =
+            sites
+                .get(plan.profile_index as usize)
+                .ok_or(LoweringError::ProfileOutOfRange {
+                    offset: plan.offset,
+                    profile_index: plan.profile_index,
+                    len: sites.len(),
+                })?;
+        if site.offset() != plan.offset {
+            return Err(LoweringError::ProfileOffsetMismatch {
+                offset: plan.offset,
+                profile_index: plan.profile_index,
+                recorded_offset: site.offset(),
+            });
+        }
+    }
+    Ok(plans)
+}
+
 /// Lower every `op_add` instruction in a compiled [`Script`]'s entry bytecode.
 pub fn lower_script_adds(script: &Script) -> Result<Vec<AddPlan>, LoweringError> {
-    // Keep the unprofiled plan for a cold script. After interpretation,
-    // freeze every site by index, including skipped instructions, so that
-    // profileIndex still names the same entry when lowering the stream.
-    let ctx = LoweringContext::for_script(script);
-    let sites = script.arithmetic_profiles();
-    if sites.iter().all(|site| site.bits() == 0) {
-        return lower_stream_adds(&script.bytecode().bytes, &ctx);
-    }
-    let profiles: Vec<_> = sites
-        .iter()
-        .map(|site| {
-            BinaryArithProfile::from_bits(site.bits())
-                .expect("interpreter uses the pinned BinaryArithProfile layout")
-        })
-        .collect();
-    lower_stream_adds(&script.bytecode().bytes, &ctx.with_profiles(&profiles))
+    lower_block_adds(script.entry_block())
+}
+
+/// Lower every `op_add` instruction in one compiled nested function block of
+/// `script`, identified by its function index.
+pub fn lower_function_adds(
+    script: &Script,
+    function_index: usize,
+) -> Result<Vec<AddPlan>, LoweringError> {
+    let block = script
+        .function_block(function_index)
+        .ok_or(LoweringError::FunctionOutOfRange {
+            index: function_index,
+            len: script.function_count(),
+        })?;
+    lower_block_adds(block)
+}
+
+/// Lower every `op_add` instruction in every compiled nested function block of
+/// `script`, in function index order.
+pub fn lower_script_function_adds(script: &Script) -> Result<Vec<Vec<AddPlan>>, LoweringError> {
+    script.function_blocks().map(lower_block_adds).collect()
 }
 
 /// Lower one already-decoded `op_add` instruction (`jit/JITArithmetic.cpp`).

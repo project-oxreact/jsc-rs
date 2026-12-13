@@ -64,8 +64,9 @@ pub use add::{
     AddInput, AddPlan, AddStepOutcome, DirectSlowReason, EvalError, FallbackMetadata,
     FallbackReason, FastOperandLoads, FastPathResult, FastPathStep, Int32AddFastPath,
     LoweringContext, LoweringError, MathIcInlineResult, NonInt32Kind, OperandReload, OperandSide,
-    SlowCaseKind, SlowCaseSite, SlowPathEntry, SlowPathOperation, SlowPathPlan, lower_op_add_at,
-    lower_op_add_instruction, lower_script_adds, lower_stream_adds,
+    SlowCaseKind, SlowCaseSite, SlowPathEntry, SlowPathOperation, SlowPathPlan, lower_block_adds,
+    lower_function_adds, lower_op_add_at, lower_op_add_instruction, lower_script_adds,
+    lower_script_function_adds, lower_stream_adds,
 };
 pub use profile::{
     BinaryArithProfile, ObservedResults, ObservedType, OperandTypes, ResultType, SnippetOperand,

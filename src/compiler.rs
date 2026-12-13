@@ -131,7 +131,94 @@ pub struct Script {
     source: Arc<[u16]>,
 }
 
+/// Read-only view of one compiled bytecode block (entry script or nested
+/// function), exposing its bytecode, constant pool, frame bounds and
+/// arithmetic profile table.
+#[derive(Clone, Copy, Debug)]
+pub struct BlockView<'a> {
+    code: &'a Bytecode,
+    constants: &'a [RuntimeValue],
+    locals: usize,
+    parameters: usize,
+    arithmetic_profiles: &'a [interpreter::BinaryArithProfile],
+}
+
+impl<'a> BlockView<'a> {
+    /// Construct a read-only block view from explicit parts.
+    #[must_use]
+    pub const fn new(
+        code: &'a Bytecode,
+        constants: &'a [RuntimeValue],
+        locals: usize,
+        parameters: usize,
+        arithmetic_profiles: &'a [interpreter::BinaryArithProfile],
+    ) -> Self {
+        Self {
+            code,
+            constants,
+            locals,
+            parameters,
+            arithmetic_profiles,
+        }
+    }
+
+    fn from_block(block: &'a Block<Builtin>) -> Self {
+        Self {
+            code: &block.code,
+            constants: &block.constants,
+            locals: block.locals,
+            parameters: block.parameters,
+            arithmetic_profiles: &block.arithmetic_profiles,
+        }
+    }
+
+    #[must_use]
+    pub const fn bytecode(self) -> &'a Bytecode {
+        self.code
+    }
+
+    #[must_use]
+    pub const fn constants(self) -> &'a [RuntimeValue] {
+        self.constants
+    }
+
+    #[must_use]
+    pub const fn locals(self) -> usize {
+        self.locals
+    }
+
+    #[must_use]
+    pub const fn parameters(self) -> usize {
+        self.parameters
+    }
+
+    #[must_use]
+    pub const fn arithmetic_profiles(self) -> &'a [interpreter::BinaryArithProfile] {
+        self.arithmetic_profiles
+    }
+}
+
 impl Script {
+    /// Read-only view of the script's top-level entry block.
+    pub fn entry_block(&self) -> BlockView<'_> {
+        BlockView::from_block(&self.main)
+    }
+
+    /// Number of compiled nested function blocks in this script.
+    pub fn function_count(&self) -> usize {
+        self.functions.len()
+    }
+
+    /// Read-only view of one compiled nested function block by function index.
+    pub fn function_block(&self, index: usize) -> Option<BlockView<'_>> {
+        self.functions.get(index).map(BlockView::from_block)
+    }
+
+    /// Read-only views of all compiled nested function blocks in function index order.
+    pub fn function_blocks(&self) -> impl ExactSizeIterator<Item = BlockView<'_>> + '_ {
+        self.functions.iter().map(BlockView::from_block)
+    }
+
     /// The script entry stream. Each declared function has its own stream.
     pub fn bytecode(&self) -> &Bytecode {
         &self.main.code
