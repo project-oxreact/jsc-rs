@@ -65,6 +65,92 @@ fn utc_surface_matches_known_native_output() {
     );
 }
 
+/// ISO and legacy strings that name their own zone, so the expectations do not depend on the
+/// host zone or on `system-icu`. `Date.parse` and `new Date(string)` must agree, including at
+/// the TimeClip boundary, and each `p` is the value the pinned native shell records.
+#[test]
+fn zoned_strings_parse_through_parse_and_the_constructor() {
+    let out = lines(
+        r"let strings = [
+              '2020-01-01T00:00:00Z',
+              '2020-01-01T00:00:00.123456Z',
+              '2020-01-01',
+              '2020-01',
+              '2020',
+              '+275760-09-13T00:00:00.000Z',
+              '+275760-09-13T00:00:00.001Z',
+              '-271821-04-20T00:00:00.000Z',
+              '-271821-04-19T23:59:59.999Z',
+              '2020-01-01T00:00:00+05:30',
+              '2020-01-01T00:00:00-0800',
+              '2020-01-01T24:00:00Z',
+              '2020-02-30T00:00:00Z',
+              '2020-13-01',
+              '2020-01-01T24:00:01Z',
+              '2020-01-01T00:00:00+24:00',
+              'Tue, 20 Apr 2021 13:04:05 GMT',
+              'Jan 1 2000 00:00 GMT+0100',
+              'garbage',
+              '',
+              '2020-01-01T00:00:00Z junk'
+          ];
+          for (let i = 0; i < strings.length; ++i) {
+              let s = strings[i], p = Date.parse(s), c = new Date(s).getTime();
+              let same = (p === c) || (isNaN(p) && isNaN(c));
+              print(i, same, p);
+          }
+          let neg = new Date('-000001-01-01T00:00:00Z');
+          print(neg.toISOString(), neg.getTime() === Date.parse('-000001-01-01T00:00:00Z'));",
+    );
+    assert_eq!(
+        out,
+        [
+            "0 true 1577836800000",
+            "1 true 1577836800123",
+            "2 true 1577836800000",
+            "3 true 1577836800000",
+            "4 true 1577836800000",
+            "5 true 8640000000000000",
+            "6 true NaN",
+            "7 true -8640000000000000",
+            "8 true NaN",
+            "9 true 1577817000000",
+            "10 true 1577865600000",
+            "11 true 1577923200000",
+            "12 true NaN",
+            "13 true NaN",
+            "14 true NaN",
+            "15 true NaN",
+            "16 true 1618923845000",
+            "17 true 946681200000",
+            "18 true NaN",
+            "19 true NaN",
+            "20 true NaN",
+            "-000001-01-01T00:00:00.000Z true",
+        ]
+    );
+}
+
+/// `toISOString` and `toUTCString` for the expanded-year ends and a negative year, which is
+/// the formatting side of the same range.
+#[test]
+fn extended_year_formatting_matches_the_native_forms() {
+    let out = lines(
+        r"function iso(t) { try { return new Date(t).toISOString() } catch (e) { return e.name } }
+          print(iso(253402300800000), new Date(253402300800000).toUTCString());
+          print(iso(-62167219200001), new Date(-62167219200001).toUTCString());
+          print(iso(8.64e15), iso(-8.64e15), iso(NaN));",
+    );
+    assert_eq!(
+        out,
+        [
+            "+010000-01-01T00:00:00.000Z Sat, 01 Jan 10000 00:00:00 GMT",
+            "-000001-12-31T23:59:59.999Z Fri, 31 Dec -0001 23:59:59 GMT",
+            "+275760-09-13T00:00:00.000Z -271821-04-20T00:00:00.000Z RangeError",
+        ]
+    );
+}
+
 #[test]
 fn constructor_forms_and_clipping() {
     let out = lines(
@@ -472,6 +558,41 @@ mod with_the_host_zone {
                     new Date(0).toDateString().length, new Date(0).toTimeString().indexOf('GMT'));",
         );
         assert_eq!(out, ["0 0 true true 5 6 7 8 Invalid Date 25 15 9"]);
+    }
+
+    #[test]
+    fn local_parse_matches_the_constructor_in_the_host_zone() {
+        // A local string is read in the host zone, so only relationships that hold in every
+        // zone are asserted: the two entry points agree, the resolved instant is stable, and
+        // an explicit offset is unaffected. The chosen wall times include a spring gap, a
+        // fall overlap and two sides of a historical offset change.
+        let out = lines(
+            r"let strings = ['2020-01-01T00:00:00', '2020-06-15T12:30:45.5',
+                            '2021-03-14T02:30:00', '2021-11-07T01:30:00',
+                            '1985-12-31T23:50:00', '1986-01-01T00:10:00',
+                            'Jan 1 2020 10:00', '12/31/1999'];
+              for (let i = 0; i < strings.length; ++i) {
+                  let s = strings[i], p = Date.parse(s), c = new Date(s).getTime();
+                  let same = (p === c) || (isNaN(p) && isNaN(c));
+                  print(i, same, new Date(p).getTime() === p);
+              }
+              print(Date.parse('2020-01-01T00:00:00Z'), Date.parse('2020-01-01T00:00:00+05:30'),
+                    Date.parse('2020-01-01T00:00:00.5Z'));",
+        );
+        assert_eq!(
+            out,
+            [
+                "0 true true",
+                "1 true true",
+                "2 true true",
+                "3 true true",
+                "4 true true",
+                "5 true true",
+                "6 true true",
+                "7 true true",
+                "1577836800000 1577817000000 1577836800500",
+            ]
+        );
     }
 
     #[test]
