@@ -321,6 +321,8 @@ struct Activation<'a, B> {
     native_entry_attempted: bool,
     #[cfg(feature = "baseline-jit")]
     osr_attempted: bool,
+    #[cfg(feature = "baseline-jit")]
+    baseline_call_resume: Option<(usize, usize)>,
     global: usize,
     // Stack index of the lexical parent, which can differ from the caller.
     parent: Option<Link>,
@@ -396,6 +398,8 @@ impl<'a, B> Activation<'a, B> {
             native_entry_attempted: false,
             #[cfg(feature = "baseline-jit")]
             osr_attempted: false,
+            #[cfg(feature = "baseline-jit")]
+            baseline_call_resume: None,
             global: 0,
             builtin_origin: None,
             parent,
@@ -1240,53 +1244,68 @@ fn execute_script_inner<B: ScriptHost>(
         let field_site = active.field_site;
 
         #[cfg(feature = "baseline-jit")]
-        let native_result = if active.pc == 0
-            && !active.native_entry_attempted
-            && let Some(block_id) = active.baseline_eligible()
-            && block.warm_up.opportunity().is_some()
-            && let Some(hook) = baseline.as_deref_mut()
-        {
-            active.native_entry_attempted = true;
-            let (locals, arguments) = active.registers.split_at_mut(block.locals);
-            match hook.try_execute(
-                block_id,
-                crate::baseline::EntryKind::FunctionEntry,
-                locals,
-                arguments,
-                stack.budget,
-            ) {
-                Some(Ok(crate::baseline::NativeExecution::Return {
-                    value,
-                    remaining_budget,
-                })) => {
-                    stack.budget = remaining_budget;
-                    Some(Ok(Exit::Return(value)))
-                }
-                Some(Ok(crate::baseline::NativeExecution::CallHandoff {
-                    pc,
-                    remaining_budget,
-                    ..
-                })) => {
-                    stack.budget = remaining_budget;
-                    active.pc = pc;
+        let native_result = {
+            let entry_kind = if let Some((call_pc, resume_pc)) = active.baseline_call_resume {
+                if active.pc == resume_pc {
+                    active.baseline_call_resume = None;
+                    Some(crate::baseline::EntryKind::CallResume(resume_pc))
+                } else if active.pc == call_pc {
+                    // Pending handoff is about to run `op_call` once through `frame.resume`.
+                    None
+                } else {
+                    // Control moved elsewhere (e.g. unwind); discard stale continuation.
+                    active.baseline_call_resume = None;
                     None
                 }
-                Some(Ok(crate::baseline::NativeExecution::SlowExit {
-                    pc,
-                    remaining_budget,
-                    ..
-                })) => {
-                    stack.budget = remaining_budget;
-                    active.pc = pc;
-                    None
+            } else if active.pc == 0
+                && !active.native_entry_attempted
+                && block.warm_up.opportunity().is_some()
+            {
+                active.native_entry_attempted = true;
+                Some(crate::baseline::EntryKind::FunctionEntry)
+            } else {
+                None
+            };
+            if let Some(entry_kind) = entry_kind
+                && let Some(block_id) = active.baseline_eligible()
+                && let Some(hook) = baseline.as_deref_mut()
+            {
+                let (locals, arguments) = active.registers.split_at_mut(block.locals);
+                match hook.try_execute(block_id, entry_kind, locals, arguments, stack.budget) {
+                    Some(Ok(crate::baseline::NativeExecution::Return {
+                        value,
+                        remaining_budget,
+                    })) => {
+                        stack.budget = remaining_budget;
+                        Some(Ok(Exit::Return(value)))
+                    }
+                    Some(Ok(crate::baseline::NativeExecution::CallHandoff {
+                        pc,
+                        resume_pc,
+                        remaining_budget,
+                    })) => {
+                        stack.budget = remaining_budget;
+                        active.pc = pc;
+                        active.baseline_call_resume = Some((pc, resume_pc));
+                        None
+                    }
+                    Some(Ok(crate::baseline::NativeExecution::SlowExit {
+                        pc,
+                        remaining_budget,
+                        ..
+                    })) => {
+                        stack.budget = remaining_budget;
+                        active.pc = pc;
+                        None
+                    }
+                    Some(Ok(crate::baseline::NativeExecution::BudgetExceeded { pc })) => {
+                        Some(Err(Error::BudgetExceeded(pc)))
+                    }
+                    None | Some(Err(_)) => None,
                 }
-                Some(Ok(crate::baseline::NativeExecution::BudgetExceeded { pc })) => {
-                    Some(Err(Error::BudgetExceeded(pc)))
-                }
-                None | Some(Err(_)) => None,
+            } else {
+                None
             }
-        } else {
-            None
         };
 
         let pc = active.pc;
@@ -1364,11 +1383,12 @@ fn execute_script_inner<B: ScriptHost>(
                         }
                         Some(Ok(crate::baseline::NativeExecution::CallHandoff {
                             pc,
+                            resume_pc,
                             remaining_budget,
-                            ..
                         })) => {
                             stack.budget = remaining_budget;
                             active.pc = pc;
+                            active.baseline_call_resume = Some((pc, resume_pc));
                             continue;
                         }
                         Some(Ok(crate::baseline::NativeExecution::SlowExit {
@@ -2324,6 +2344,10 @@ fn unwind<B: Copy>(
             .find(|h| h.range.contains(&site))
         {
             frame.pc = handler.target;
+            #[cfg(feature = "baseline-jit")]
+            {
+                frame.baseline_call_resume = None;
+            }
             // A throw bypasses loop exits. Drop abandoned key snapshots and
             // other temporary roots before entering the catch block. The
             // thrown value itself is held independently in this function.

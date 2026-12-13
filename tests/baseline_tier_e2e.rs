@@ -503,3 +503,300 @@ fn hot_double_loops_osr_and_inc_dec_promotion_execute_natively_with_exact_budget
         }
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn nested_numeric_hot_functions_and_osr_loops_handoff_and_resume_natively() {
+    let source = "
+        function leaf(a, b) {
+            return a * 3 + b * 2 - 1;
+        }
+        function mid(x, y) {
+            let p = leaf(x + 1, y);
+            let q = leaf(y, p - x);
+            return p + q;
+        }
+        function outer(n) {
+            let acc = 0;
+            for (var i = 0; i < n; i++) {
+                acc = acc + mid(i, i + 2);
+            }
+            return acc;
+        }
+        let r1 = outer(650);
+        let r2 = outer(30);
+        r1 + r2;
+    ";
+    let interp_script = compile_js(source);
+    let expected = interp_script.execute_value(3_000_000).unwrap();
+
+    let jit_script = compile_js(source);
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier.execute_value(3_000_000).unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(
+        actual.as_scalar().unwrap().raw(),
+        expected.as_scalar().unwrap().raw()
+    );
+
+    // leaf (0), mid (1), and outer (2) must all compile natively and hand off / resume cleanly.
+    assert!(tier.compiled_block(Some(0)).is_some(), "leaf must compile");
+    assert!(tier.compiled_block(Some(1)).is_some(), "mid must compile");
+    assert!(tier.compiled_block(Some(2)).is_some(), "outer must compile");
+
+    let stats = tier.stats();
+    assert!(
+        stats.native_osr_entries >= 1,
+        "expected OSR entry into outer() loop containing op_call: {stats:?}"
+    );
+    assert!(
+        stats.native_call_handoffs >= 400,
+        "expected repeated native op_call handoffs: {stats:?}"
+    );
+    assert_eq!(
+        stats.native_call_resumes, stats.native_call_handoffs,
+        "every normal call handoff must resume its compiled continuation: {stats:?}"
+    );
+    assert!(
+        stats.native_entries >= 200,
+        "expected compiled callees and post-OSR outer() to enter natively: {stats:?}"
+    );
+    assert_eq!(stats.slow_exits, 0, "unexpected slow exit: {stats:?}");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn polymorphic_calls_getters_no_duplicate_execution_and_exceptions() {
+    let source = "
+        function hotLeaf(a, b) {
+            return a * 10 + b;
+        }
+        function interpretedTry(a, b) {
+            try { return a - b; } catch (e) { return -1; }
+        }
+        function applyPoly(fn, a, b) {
+            let live = a + 7;
+            let res = fn(a, b);
+            return res + live;
+        }
+        function callGetterAndTrack(getFn, obj, key, stepFn, n) {
+            let a = stepFn(1);
+            let g = getFn(obj, key);
+            let b = stepFn(2);
+            return a + g + b + n;
+        }
+        function orderedTrace(pre, body, post, x) {
+            let t1 = pre(x);
+            let t2 = body(t1, x + 1);
+            let t3 = post(t2);
+            return t1 + t2 + t3;
+        }
+
+        let sideEffects = 0;
+        let log = '';
+        let closureFn = function(a, b) {
+            sideEffects = sideEffects + 1;
+            return a + b + sideEffects;
+        };
+        let boundFn = hotLeaf.bind(null, 5);
+        let proxyFn = new Proxy(hotLeaf, {
+            apply(target, thisArg, argList) {
+                sideEffects = sideEffects + 10;
+                return target(argList[0], argList[1]) + 100;
+            }
+        });
+        let box = {
+            get val() {
+                sideEffects = sideEffects + 100;
+                // Allocate short-lived objects inside getter to exercise GC across live caller frame.
+                let tmp = { a: sideEffects, b: [1, 2, 3] };
+                return hotLeaf(tmp.a, 4);
+            }
+        };
+        let pre = function(x) { log = log + 'B' + x + ','; return x + 1; };
+        let body = function(a, b) { log = log + 'C' + a + ':' + b + ','; return a + b; };
+        let post = function(v) { log = log + 'A' + v + ';'; return v * 2; };
+        let stepFn = function(tag) { log = log + 'S' + tag + ','; return tag * 3; };
+
+        // Warm up applyPoly, callGetterAndTrack, orderedTrace, hotLeaf.
+        for (var i = 0; i < 60; i++) {
+            applyPoly(hotLeaf, i, 2);
+            callGetterAndTrack(Reflect.get, { val: i }, 'val', function(t) { return t; }, i);
+            orderedTrace(function(x) { return x; }, hotLeaf, function(x) { return x; }, i);
+        }
+
+        print('leaf', applyPoly(hotLeaf, 3, 4));
+        print('try', applyPoly(interpretedTry, 9, 2));
+        print('closure', applyPoly(closureFn, 4, 6));
+        print('math', applyPoly(Math.max, 12, 30));
+        print('bound', applyPoly(boundFn, 8, 99));
+        print('proxy', applyPoly(proxyFn, 2, 3));
+        print('getter', callGetterAndTrack(Reflect.get, box, 'val', stepFn, 5));
+        print('trace', orderedTrace(pre, body, post, 10));
+
+        // Exception inside callee and non-callable TypeError must unwind without resuming caller.
+        let caught = 0;
+        try {
+            applyPoly(null, 1, 2);
+        } catch (e) {
+            caught = caught + 1;
+            print('non_callable', e.name);
+        }
+        try {
+            applyPoly(function() { throw new RangeError('boom'); }, 1, 2);
+        } catch (e) {
+            caught = caught + 10;
+            print('callee_throw', e.name, e.message);
+        }
+        print('log', log);
+        print('sideEffects', sideEffects, caught);
+        sideEffects + caught;
+    ";
+    let interp_script = compile_js(source);
+    let mut interp_out = Vec::new();
+    let expected = interp_script
+        .execute_value_with_output(2_000_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier
+        .execute_value_with_output(2_000_000, |args| jit_out.push(args.to_vec()))
+        .unwrap();
+
+    assert_eq!(actual, expected);
+    assert_eq!(jit_out, interp_out);
+
+    // applyPoly (2), callGetterAndTrack (3), orderedTrace (4) must all compile natively.
+    assert!(tier.compiled_block(Some(0)).is_some());
+    assert!(tier.compiled_block(Some(2)).is_some());
+    assert!(tier.compiled_block(Some(3)).is_some());
+    assert!(tier.compiled_block(Some(4)).is_some());
+    let stats = tier.stats();
+    assert!(stats.native_call_handoffs >= 30, "{stats:?}");
+    assert!(stats.native_call_resumes >= 28, "{stats:?}");
+    // Exactly two calls threw (null non-callable + RangeError), so handoffs strictly exceed resumes.
+    assert_eq!(
+        stats.native_call_handoffs - stats.native_call_resumes,
+        2,
+        "throwing calls must unwind without resuming continuation: {stats:?}"
+    );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn recursion_mutual_recursion_stack_overflow_and_exact_budget_sweeps() {
+    let source = "
+        function fib(n) {
+            if (n <= 1) return n;
+            return fib(n - 1) + fib(n - 2);
+        }
+        function isEven(n) {
+            if (n === 0) return 1;
+            return isOdd(n - 1);
+        }
+        function isOdd(n) {
+            if (n === 0) return 0;
+            return isEven(n - 1);
+        }
+        function blowStack(n) {
+            return blowStack(n + 1) + 1;
+        }
+        let f = fib(14);
+        let e = 0;
+        for (var k = 0; k < 45; k++) {
+            e = e + isEven(20) + isOdd(21);
+        }
+        let overflowed = 0;
+        try {
+            blowStack(0);
+        } catch (err) {
+            if (err.name === 'RangeError') overflowed = 1;
+        }
+        let after = fib(10);
+        f * 1000 + e * 10 + overflowed + after;
+    ";
+    let interp_script = compile_js(source);
+    let expected = interp_script.execute_value(3_000_000).unwrap();
+
+    let jit_script = compile_js(source);
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier.execute_value(3_000_000).unwrap();
+    assert_eq!(actual, expected);
+
+    assert!(tier.compiled_block(Some(0)).is_some(), "fib must compile");
+    assert!(
+        tier.compiled_block(Some(1)).is_some(),
+        "isEven must compile"
+    );
+    assert!(tier.compiled_block(Some(2)).is_some(), "isOdd must compile");
+    let stats = tier.stats();
+    assert!(stats.native_entries >= 100, "{stats:?}");
+    assert!(stats.native_call_handoffs >= 100, "{stats:?}");
+    assert!(stats.native_call_resumes >= 100, "{stats:?}");
+    assert!(stats.native_returns >= 100, "{stats:?}");
+    assert_eq!(stats.slow_exits, 0, "{stats:?}");
+
+    // Fine-grained exact budget sweep across recursive + nested calls.
+    let sweep_src = "
+        function leaf(x) { return x * 2 + 1; }
+        function rec(n) {
+            if (n <= 1) return leaf(n);
+            return rec(n - 1) + rec(n - 2);
+        }
+        let s = 0;
+        for (var i = 0; i < 45; i++) {
+            s = s + leaf(i);
+        }
+        s + rec(8);
+    ";
+    let base_script = compile_js(sweep_src);
+    let mut low = 0usize;
+    let mut high = 200_000usize;
+    let sweep_expected = base_script.execute_value(high).unwrap();
+    while high - low > 1 {
+        let mid = (low + high) / 2;
+        match base_script.execute_value(mid) {
+            Ok(_) => high = mid,
+            Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
+            Err(err) => panic!("unexpected interpreter error: {err:?}"),
+        }
+    }
+    let exact_min_budget = high;
+
+    // Sweep every single budget at start, around warm-up transition, and right up to completion.
+    let mut budgets: Vec<usize> = (0..=40).collect();
+    let mid_warm = exact_min_budget / 2;
+    budgets.extend(mid_warm.saturating_sub(20)..=mid_warm.saturating_add(20));
+    budgets.extend(exact_min_budget.saturating_sub(45)..=exact_min_budget);
+    budgets.sort_unstable();
+    budgets.dedup();
+
+    for budget in budgets {
+        let interp = compile_js(sweep_src).execute_value(budget);
+        let jit = execute_script_with_baseline(&compile_js(sweep_src), budget);
+        match (interp, jit) {
+            (
+                Err(interpreter::Error::BudgetExceeded(epc)),
+                Err(interpreter::Error::BudgetExceeded(apc)),
+            ) => {
+                assert_eq!(
+                    apc, epc,
+                    "budget exhaustion pc diverged at budget={budget} (min={exact_min_budget})"
+                );
+            }
+            (Ok(ev), Ok(run)) => {
+                assert_eq!(run.value, ev);
+                assert_eq!(ev, sweep_expected);
+                assert!(run.stats.native_call_handoffs >= 10, "{:?}", run.stats);
+                assert_eq!(
+                    run.stats.native_call_resumes, run.stats.native_call_handoffs,
+                    "{:?}",
+                    run.stats
+                );
+            }
+            (e, a) => panic!("mismatch at budget={budget}: interp={e:?}, baseline={a:?}"),
+        }
+    }
+}
