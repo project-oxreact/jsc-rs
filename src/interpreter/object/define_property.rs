@@ -304,9 +304,8 @@ impl Runtime<'_> {
         properties: &R,
         site: Site<'_>,
     ) -> Result<R, Error> {
-        if [target, properties]
-            .iter()
-            .any(|value| matches!(value, R::Object(object) if object.is_typed()))
+        if matches!(properties, R::Object(object) if object.is_typed())
+            || matches!(target, R::Object(object) if object.is_typed() && !object.is_typed_array())
         {
             return Err(self.unsupported(site));
         }
@@ -713,6 +712,14 @@ fn define_one(
     reflect: bool,
 ) -> Result<bool, Error> {
     let space = &runtime.realm().space;
+    // A canonical numeric key of a typed array names an element, not a property of the object.
+    if let Some(outcome) = runtime.realm().typed_define(target, property, descriptor)? {
+        return match outcome {
+            Ok(()) => Ok(true),
+            Err(_) if reflect => Ok(false),
+            Err(message) => Err(runtime.throw_type_error(&message, site)),
+        };
+    }
     // Equal string and BigInt primitives may have different heap handles.
     // Preserve the existing handle for a SameValue namespace redefinition.
     let normalized;
@@ -735,13 +742,6 @@ fn define_one(
     } else {
         descriptor
     };
-    if let R::Object(object) = runtime.realm().load(target)?
-        && object.is_typed_array()
-        && let Some(units) = property.as_string()
-        && let Some(index) = super::typed::canonical_numeric(units)
-    {
-        return define_typed_element(runtime, &object, property, index, descriptor, site, reflect);
-    }
     let result = if descriptor.is_accessor() {
         // ToPropertyDescriptor has already checked that each present half is
         // undefined or a callable script value, which ObjectSpace cannot see.
@@ -757,58 +757,6 @@ fn define_one(
     }
 }
 
-fn define_typed_element(
-    runtime: &Runtime<'_>,
-    object: &super::ObjectRef,
-    property: &PropertyKey,
-    index: f64,
-    descriptor: &Descriptor<Value>,
-    site: Site<'_>,
-    reflect: bool,
-) -> Result<bool, Error> {
-    let length = usize::try_from(object.typed_array_length().unwrap_or(0)).unwrap_or(usize::MAX);
-    let refusal = if super::typed::valid_index(index, length).is_none() {
-        let out_of_bounds = index.is_finite()
-            && index >= 0.0
-            && index.fract() == 0.0
-            && !(index == 0.0 && index.is_sign_negative());
-        Some(if out_of_bounds {
-            format!("Attempting to store out-of-bounds property on a typed array at index: {index}")
-        } else {
-            "Attempting to store canonical numeric string property on a typed array".to_owned()
-        })
-    } else if descriptor.is_accessor() {
-        Some(format!(
-            "Attempting to store accessor property on a typed array at index: {index}"
-        ))
-    } else if descriptor.configurable_state() == Some(false) {
-        Some(format!(
-            "Attempting to store non-configurable property on a typed array at index: {index}"
-        ))
-    } else if descriptor.enumerable_state() == Some(false) {
-        Some(format!(
-            "Attempting to store non-enumerable property on a typed array at index: {index}"
-        ))
-    } else if descriptor.writable_state() == Some(false) {
-        Some(format!(
-            "Attempting to store non-writable property on a typed array at index: {index}"
-        ))
-    } else {
-        None
-    };
-    if let Some(message) = refusal {
-        if reflect {
-            return Ok(false);
-        }
-        return Err(runtime.throw_type_error(&message, site));
-    }
-    if let Some(value) = descriptor.value() {
-        let value = runtime.realm().load(*value)?;
-        object.typed_put(property, &value, false)?;
-    }
-    Ok(true)
-}
-
 pub(super) fn define(runtime: &Runtime<'_>, args: &[R], site: Site<'_>) -> Result<R, Error> {
     let target = argument(args, 0);
     let R::Object(object) = target else {
@@ -820,7 +768,11 @@ pub(super) fn define(runtime: &Runtime<'_>, args: &[R], site: Site<'_>) -> Resul
     Ok(target.clone())
 }
 
-fn own_keys(runtime: &Runtime<'_>, target: &R, site: Site<'_>) -> Result<Vec<PropertyKey>, Error> {
+pub(super) fn own_keys(
+    runtime: &Runtime<'_>,
+    target: &R,
+    site: Site<'_>,
+) -> Result<Vec<PropertyKey>, Error> {
     match target {
         R::Object(object) => {
             let realm = runtime.realm();

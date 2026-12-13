@@ -284,12 +284,8 @@ pub(crate) fn call(
         if object.wasm_is_partial() {
             return Err(runtime.unsupported(site));
         }
-        let keys = runtime
-            .realm()
-            .space
-            .own_keys(object.0.id)
-            .map_err(|error| define_property::fail(runtime, error, site))?;
-        let keys = runtime.realm().script_keys(keys);
+        // The elements of a typed array come first, as for Object.getOwnPropertyNames.
+        let keys = define_property::own_keys(runtime, argument(args, 0), site)?;
         return define_property::array_of_keys(runtime, &keys, site);
     }
     let object = target(runtime, argument(args, 0), method, site)?;
@@ -348,6 +344,12 @@ pub(crate) fn call(
                 value_arg
             };
             let value = realm.store(value_arg).map_err(|_| Error::Heap)?;
+            if receiver != object.0.id
+                && let Some(outcome) =
+                    realm.typed_set_with_receiver(object.0.id, &property, value, receiver)?
+            {
+                return Ok(boolean(outcome));
+            }
             if receiver == object.0.id && object.typed_put(&property, &realm.load(value)?, false)? {
                 return Ok(boolean(true));
             }
@@ -413,6 +415,9 @@ pub(crate) fn call(
             Ok(boolean(result))
         }
         ReflectMethod::PreventExtensions => {
+            if object.typed_cannot_prevent_extensions() {
+                return Ok(boolean(false));
+            }
             let result = space
                 .prevent_extensions(object.0.id)
                 .map_err(|error| define_property::fail(runtime, error, site))?;

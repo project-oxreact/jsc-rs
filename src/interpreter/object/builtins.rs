@@ -516,6 +516,18 @@ impl Runtime<'_> {
             | ObjectMethod::Assign
             | ObjectMethod::GetOwnPropertyDescriptor
             | ObjectMethod::GetOwnPropertyDescriptors => false,
+            // The integrity levels and the existence of own elements are answered below for the
+            // virtual elements of a view; the other objects' members are ordinary properties.
+            ObjectMethod::Freeze
+            | ObjectMethod::Seal
+            | ObjectMethod::PreventExtensions
+            | ObjectMethod::IsFrozen
+            | ObjectMethod::IsSealed
+            | ObjectMethod::IsExtensible
+            | ObjectMethod::HasOwn
+            | ObjectMethod::DefineProperty
+            | ObjectMethod::DefineProperties
+            | ObjectMethod::GetOwnPropertyNames => self.realm.prototypes()?.buffers.is_none(),
             // A DataView's accessor names are prototype accessors, so its own
             // keys are ordinary properties; the other typed objects' virtual
             // members are not own properties and stay refused.
@@ -586,6 +598,26 @@ impl Runtime<'_> {
             ObjectMethod::Freeze | ObjectMethod::Seal | ObjectMethod::PreventExtensions => {
                 if let R::Object(object) = arg(0) {
                     let space = &self.realm.space;
+                    let name = match method {
+                        ObjectMethod::Freeze => "freeze",
+                        ObjectMethod::Seal => "seal",
+                        _ => "preventExtensions",
+                    };
+                    // A view that can change length cannot stop being extensible, and a freeze
+                    // or seal of one that has elements fails on the first, which is a property
+                    // that cannot be made non-configurable.
+                    if object.typed_cannot_prevent_extensions() {
+                        return Err(self.throw_type_error(
+                            &format!("Unable to prevent extension in Object.{name}"),
+                            site,
+                        ));
+                    }
+                    if method != ObjectMethod::PreventExtensions && object.typed_has_elements() {
+                        return Err(self.throw_type_error(
+                            "Attempting to store non-configurable property on a typed array at index: 0",
+                            site,
+                        ));
+                    }
                     match method {
                         ObjectMethod::Freeze => space.freeze(object.0.id).map(drop),
                         ObjectMethod::Seal => space.seal(object.0.id).map(drop),
@@ -597,6 +629,12 @@ impl Runtime<'_> {
             }
             ObjectMethod::IsFrozen | ObjectMethod::IsSealed | ObjectMethod::IsExtensible => {
                 let result = match arg(0) {
+                    // Elements are configurable, so a view that has one is neither.
+                    R::Object(object)
+                        if method != ObjectMethod::IsExtensible && object.typed_has_elements() =>
+                    {
+                        false
+                    }
                     R::Object(object) => {
                         let space = &self.realm.space;
                         match method {
@@ -615,11 +653,14 @@ impl Runtime<'_> {
                 let subject = self.subject_or_not_an_object(arg(0), site)?;
                 let key = arg(1).key().map_err(|_| self.unsupported(site))?;
                 let found = match subject {
-                    Subject::Object(object) => self
-                        .realm
-                        .space
-                        .has_own_property(object.0.id, &key)
-                        .map_err(|error| self.fail(error, site))?,
+                    Subject::Object(object) => match object.typed_own_element(&key) {
+                        Some(element) => element,
+                        None => self
+                            .realm
+                            .space
+                            .has_own_property(object.0.id, &key)
+                            .map_err(|error| self.fail(error, site))?,
+                    },
                     Subject::String(text) => {
                         key == PropertyKey::from("length")
                             || key.array_index().is_some_and(|n| (n as usize) < text.len())

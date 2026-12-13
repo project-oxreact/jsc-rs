@@ -1,0 +1,37 @@
+pe fixed => [true,false]
+pe tracking !! TypeError: Unable to prevent extension in Object.preventExtensions
+pe reflect tracking => false
+pe reflect fixed => true
+pe reflect rab fixed view => false
+pe then resize !! TypeError: Unable to prevent extension in Object.preventExtensions
+freeze nonempty !! TypeError: Attempting to store non-configurable property on a typed array at index: 0
+freeze empty => true
+freeze detached => [true,false]
+freeze oob !! TypeError: Unable to prevent extension in Object.freeze
+freeze tracking empty !! TypeError: Unable to prevent extension in Object.freeze
+seal empty => true
+seal nonempty !! TypeError: Attempting to store non-configurable property on a typed array at index: 0
+isFrozen nonempty => false
+isFrozen empty extensible => false
+isSealed nonempty => false
+isSealed after pe => false,false
+isFrozen after pe empty => true,true
+freeze with prop => [1,true]
+freeze ab => true
+freeze dataview => true
+freeze sab => true
+hasOwn => [true,false,false,false]
+getOwnPropertyNames => ["0","1"]
+gopds => {"0":{"value":0,"writable":true,"enumerable":true,"configurable":true},"1":{"value":0,"writable":true,"enumerable":true,"configurable":true}}
+create defineProperties => 5,6
+defineProperties reject !! TypeError: Attempting to store out-of-bounds property on a typed array at index: 5
+setPrototypeOf => false
+assign to typed => [1,2,3]
+assign from typed => {"0":4,"1":5}
+spread typed => {"0":4,"1":5}
+entries => [["0",4],["1",5]]
+values => [4,5]
+JSON => {"0":4,"1":5}
+JSON bigint !! TypeError: JSON.stringify cannot serialize BigInt.
+propertyIsEnumerable => [true,false]
+toLocaleString => 1,2

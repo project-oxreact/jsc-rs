@@ -1,0 +1,95 @@
+index put value detaches => [0,null]
+index put value shrinks oob => [0,null]
+index put value shrinks tracking => [4,null,0]
+index put value grows => [8,5]
+index put bigint detaches => [0,"undefined"]
+index put returns value => 300,44
+index put oob no conversion => 1
+index put negative zero => 1,0,1
+index put non canonical => [["0","1","1.0","01"],7,8,0]
+index put 1e21 => [["0","1","1e21"],7]
+index put Infinity => [["0","1"],null,null]
+index put strict throws => ok
+define oob => false
+define accessor => false
+define non configurable => false
+define non writable => false
+define non enumerable => false
+define configurable true ok => [true,9]
+getOwnPropertyDescriptor => {"value":7,"writable":true,"enumerable":true,"configurable":true}
+gopd oob => undefined
+gopd detached => undefined
+delete in range !! TypeError: Unable to delete property.
+delete oob => true
+delete detached => true
+has => [true,false,true,false,false,false]
+has detached => [false,true]
+ownKeys => [["0","1","2","x","Symbol(Symbol.iterator)"]]
+ownKeys detached => ["x"]
+ownKeys oob => ["x"]
+ownKeys tracking => [2,5]
+for in => ["0","1","2"]
+for in shrink => ["0","1"]
+prototype index => [null,false]
+prototype chain set oob => noset
+receiver set => true,0,5
+receiver set oob => true,undefined
+receiver typed other => true,0,5
+receiver set oob receiver is same => true
+set frozen !! TypeError: Attempting to store non-configurable property on a typed array at index: 0
+freeze empty => true
+seal !! TypeError: Attempting to store non-configurable property on a typed array at index: 0
+preventExtensions => [false,null]
+setPrototypeOf => true
+length getter detached => [0,0,0]
+length oob => [0,0,0]
+length oob recovers => [4,4,4]
+length tracking offset beyond => [0,0,0]
+length tracking offset equals => [0,0,6]
+length tracking int32 => [1,4]
+length tracking int32 shrink odd => [1,4]
+element read detached => undefined
+element read oob => undefined
+growable shared length => [8,8,true,16]
+growable shared fixed view => [4]
+grow too small !! RangeError: grow failed with new byte length 2
+grow too big !! RangeError: grow failed with new byte length 17
+grow non growable !! TypeError: SharedArrayBuffer is not growable
+grow value conv => 8
+resize value conv detaches !! TypeError: Receiver is detached
+resize value conv shrinks => 8
+resize beyond max !! RangeError: ArrayBuffer resize failed with new byte length 9
+resize fixed !! TypeError: ArrayBuffer is not resizable
+resize negative !! RangeError: newLength cannot be negative
+resize detached !! TypeError: Receiver is detached
+resize keeps content => [1,2,0,0]
+ab ctor max less than len !! RangeError: ArrayBuffer length exceeds maxByteLength option
+ab ctor max undefined => false
+ab ctor max NaN !! RangeError: ArrayBuffer length exceeds maxByteLength option
+ab ctor huge !! RangeError: length larger than (2 ** 53) - 1
+ab ctor length -1 !! RangeError: length cannot be negative
+ab isView => [true,true,false,false]
+ab slice conv detaches !! TypeError: Receiver is detached
+ab slice conv end shrinks => 8
+ab slice species => 4
+ab slice species too small !! TypeError: Species construction returns ArrayBuffer which byteLength is less than requested
+ab slice species same !! TypeError: Species construction returns same ArrayBuffer to a receiver
+ab slice species detaches !! TypeError: Receiver is detached
+ab slice species shared !! TypeError: ArrayBuffer.prototype.slice creates SharedArrayBuffer
+ab slice species resizable => 4
+ab slice negative => 3
+ab slice resizable result => false
+transfer => [true,0,8,false]
+transfer resizable keeps => [true,8,4]
+transfer resizable beyond !! RangeError: ArrayBuffer transfer failed with new byte length 9
+transferToFixedLength => [false,4]
+transfer conv detaches !! TypeError: Receiver is detached
+transfer detached !! TypeError: Receiver is detached
+transfer shared !! TypeError: Receiver must be ArrayBuffer
+detached getter => [false,true]
+detached getter on shared !! TypeError: Receiver must be ArrayBuffer
+byteLength on shared !! TypeError: Receiver must be ArrayBuffer
+ab getters detached => [0,0,true,true]
+ab props => byteLength,constructor,detached,maxByteLength,resizable,resize,slice,transfer,transferToFixedLength
+sab props => byteLength,constructor,grow,growable,maxByteLength,slice
+ab statics => isView,length,name,prototype

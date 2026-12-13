@@ -863,7 +863,6 @@ fn unsupported_paths_fail_explicitly() {
     for source in [
         // The typed array prototypes have functions this engine cannot hold.
         "new Uint8Array(2).hasOwnProperty",
-        "Object.freeze(new Uint8Array(2))",
         "new ArrayBuffer({valueOf: 1})",
         "new ArrayBuffer(1, {maxByteLength: {valueOf: 1}})",
     ] {

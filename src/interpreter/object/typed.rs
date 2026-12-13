@@ -858,6 +858,104 @@ impl Realm {
     }
 }
 
+impl Realm {
+    /// `[[Set]]` of a typed array for a canonical numeric key when the receiver is another
+    /// object: an index that is not valid sets nothing and succeeds, and a valid one is defined
+    /// on the receiver, as an element if the receiver is a typed array too. `None` leaves the
+    /// ordinary path to answer.
+    pub(super) fn typed_set_with_receiver(
+        self: &Rc<Self>,
+        id: Value,
+        key: &PropertyKey,
+        value: Value,
+        receiver: Value,
+    ) -> Result<Option<bool>, Error> {
+        let Some(Slot::View(view)) = self.typed.get(id) else {
+            return Ok(None);
+        };
+        let Some(number) = key.as_string().and_then(canonical_numeric) else {
+            return Ok(None);
+        };
+        if valid_index(number, view.length()).is_none() {
+            return Ok(Some(true));
+        }
+        if !matches!(self.typed.get(receiver), Some(Slot::View(_))) {
+            return Ok(None);
+        }
+        let descriptor = crate::property::Descriptor::data(Some(value), None, None, None);
+        Ok(self
+            .typed_define(receiver, key, &descriptor)?
+            .map(|outcome| outcome.is_ok()))
+    }
+
+    /// `[[DefineOwnProperty]]` of a typed array for a canonical numeric key, which no ordinary
+    /// property of the object can hold. `None` for any other object or key. The answer is a
+    /// rejection message or success, after the value of a data descriptor was stored.
+    pub(super) fn typed_define(
+        self: &Rc<Self>,
+        id: Value,
+        key: &PropertyKey,
+        descriptor: &crate::property::Descriptor<Value>,
+    ) -> Result<Option<Result<(), String>>, Error> {
+        let Some(Slot::View(view)) = self.typed.get(id) else {
+            return Ok(None);
+        };
+        let Some(number) = key.as_string().and_then(canonical_numeric) else {
+            return Ok(None);
+        };
+        // An integer index of the 64-bit range, as the pinned engine reads one from a key.
+        let integer = (number == number.trunc()
+            && !(number == 0.0 && number.is_sign_negative())
+            && (0.0..18446744073709551615.0).contains(&number))
+        .then_some(number as u64);
+        let Some(index) = integer else {
+            return Ok(Some(Err(
+                "Attempting to store canonical numeric string property on a typed array".into(),
+            )));
+        };
+        let reject = |what: &str| {
+            Ok(Some(Err(format!(
+                "Attempting to store {what} property on a typed array at index: {index}"
+            ))))
+        };
+        if view.is_detached() {
+            return Ok(Some(Err(OUT_OF_BOUNDS_VIEW.into())));
+        }
+        if view.is_out_of_bounds() || index >= view.length() as u64 {
+            return reject("out-of-bounds");
+        }
+        if descriptor.is_accessor() {
+            return reject("accessor");
+        }
+        if descriptor.configurable_state() == Some(false) {
+            return reject("non-configurable");
+        }
+        if descriptor.enumerable_state() == Some(false) {
+            return reject("non-enumerable");
+        }
+        if descriptor.writable_state() == Some(false) {
+            return reject("non-writable");
+        }
+        if let Some(&value) = descriptor.value() {
+            let value = self.load(value)?;
+            // The conversion can run script, so the index is checked again when it is stored.
+            if view.element_type().is_bigint() {
+                let element = element_bigint(view.element_type(), &value)?;
+                if index < view.length() as u64 {
+                    view.set(index, element).map_err(|_| unsupported())?;
+                }
+            } else {
+                let converted = element_number(&value)?;
+                if index < view.length() as u64 {
+                    view.set_number(index, converted)
+                        .map_err(|_| unsupported())?;
+                }
+            }
+        }
+        Ok(Some(Ok(())))
+    }
+}
+
 impl ObjectRef {
     pub(super) fn typed_slot(&self) -> Option<Slot> {
         let store = &self.0.realm.typed;
@@ -901,6 +999,26 @@ impl ObjectRef {
             view.length(),
             self.0.realm.edge_key(),
         ))
+    }
+
+    /// Whether `[[PreventExtensions]]` of this typed array fails: a length-tracking view and any
+    /// view of a resizable buffer that is not shared can change length, so it cannot be fixed.
+    pub(crate) fn typed_cannot_prevent_extensions(&self) -> bool {
+        matches!(
+            self.typed_slot(),
+            Some(Slot::View(view))
+                if view.is_auto_length()
+                    || (view.buffer().is_resizable() && !view.buffer().is_shared())
+        )
+    }
+
+    /// Whether this typed array has an element, each of which is a configurable and writable
+    /// own property that a freeze or seal has to turn non-configurable and so cannot.
+    pub(crate) fn typed_has_elements(&self) -> bool {
+        matches!(
+            self.typed_slot(),
+            Some(Slot::View(view)) if !view.is_detached() && !view.is_out_of_bounds() && view.length() > 0
+        )
     }
 
     /// Whether this is an `ArrayBuffer` or a typed array.
