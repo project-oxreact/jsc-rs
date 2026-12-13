@@ -146,7 +146,7 @@ const CASES: &[DifferentialCase] = &[
         ",
         budget: 1_000_000,
         expect_osr: true,
-        expect_slow_exit: true,
+        expect_slow_exit: false,
         expect_refusal: false,
     },
     DifferentialCase {
@@ -184,7 +184,7 @@ const CASES: &[DifferentialCase] = &[
         ",
         budget: 1_000_000,
         expect_osr: false,
-        expect_slow_exit: true,
+        expect_slow_exit: false,
         expect_refusal: false,
     },
     DifferentialCase {

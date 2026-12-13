@@ -413,10 +413,17 @@ fn native_large_frame_initializes_all_locals_and_preserves_slow_exit_state() {
     };
     assert_eq!(value, i32_val(42));
 
-    // Trigger Int32 overflow on `sum + b` after `sum = v23 + a` already committed!
+    // Overflow stays in the compiled frame, but non-numbers must leave
+    // all the earlier stores intact for the interpreter.
+    assert_number(
+        compiled
+            .execute_entry(&[i32_val(10), i32_val(i32::MAX)], 10_000)
+            .unwrap(),
+        f64::from(i32::MAX) + 33.,
+    );
     let mut locals = vec![RuntimeValue::Scalar(ValueBits::UNDEFINED); compiled.locals()];
     let outcome = compiled
-        .execute_entry_with_locals(&mut locals, &[i32_val(10), i32_val(i32::MAX)], 10_000)
+        .execute_entry_with_locals(&mut locals, &[i32_val(10), str_val("x")], 10_000)
         .unwrap();
     let NativeExecution::SlowExit {
         pc,
@@ -424,9 +431,9 @@ fn native_large_frame_initializes_all_locals_and_preserves_slow_exit_state() {
         remaining_budget,
     } = outcome
     else {
-        panic!("expected overflow slow exit, got {outcome:?}");
+        panic!("expected non-number slow exit, got {outcome:?}");
     };
-    assert_eq!(reason, SlowExitReason::Int32Overflow);
+    assert_eq!(reason, SlowExitReason::RhsNotInt32);
     assert!(remaining_budget < 10_000);
     let inst = decode_at(&script.function_block(0).unwrap().bytecode().bytes, pc).unwrap();
     assert_eq!(inst.opcode().name, "op_add");
@@ -436,7 +443,7 @@ fn native_large_frame_initializes_all_locals_and_preserves_slow_exit_state() {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn native_slow_exit_covers_overflow_neg_zero_string_and_non_int32_condition() {
+fn native_slow_exit_covers_increment_overflow_strings_and_non_int32_conditions() {
     let script = compile_js(
         "function addSub(a, b) { let s = a + 1; return s - b; }
          function incOv(x) { x++; return x; }
@@ -446,10 +453,15 @@ fn native_slow_exit_covers_overflow_neg_zero_string_and_non_int32_condition() {
     let inc_ov = compile_script_function(&script, 1).unwrap();
     let cond_test = compile_script_function(&script, 2).unwrap();
 
-    // Non-Int32 (-0.0) on LHS of `a + 1`.
     let neg_zero = RuntimeValue::Scalar(ValueBits::from_number_purified(-0.0));
+    assert_number(
+        add_sub
+            .execute_entry(&[neg_zero.clone(), i32_val(5)], 10000)
+            .unwrap(),
+        -4.,
+    );
     let NativeExecution::SlowExit { pc, reason, .. } = add_sub
-        .execute_entry(&[neg_zero.clone(), i32_val(5)], 10_000)
+        .execute_entry(&[str_val("a"), i32_val(5)], 10_000)
         .unwrap()
     else {
         panic!("expected lhs tag mismatch slow exit");
@@ -807,7 +819,7 @@ fn native_executes_bitwise_and_shift_ops_with_exact_js_semantics_and_slow_exits(
         assert_eq!(inst.opcode().name, "op_bitnot");
     }
 
-    // op_negate fast path and exact slow exits on 0 (-0.0) and i32::MIN (+2147483648.0).
+    // A zero or an overflowing negation promotes to a double.
     let neg = compile_script_function(&script, 4).expect("compile negInt");
     verify_objdump_decodes_all(neg.code_bytes());
     let NativeExecution::Return { value, .. } = neg.execute_entry(&[i32_val(42)], 10_000).unwrap()
@@ -816,14 +828,10 @@ fn native_executes_bitwise_and_shift_ops_with_exact_js_semantics_and_slow_exits(
     };
     assert_eq!(value, i32_val(-42));
     for boundary in [0, i32::MIN] {
-        let NativeExecution::SlowExit { pc, reason, .. } =
-            neg.execute_entry(&[i32_val(boundary)], 10_000).unwrap()
-        else {
-            panic!("expected Int32Overflow slow exit for -({boundary})");
-        };
-        assert_eq!(reason, SlowExitReason::Int32Overflow);
-        let inst = decode_at(&script.function_block(4).unwrap().bytecode().bytes, pc).unwrap();
-        assert_eq!(inst.opcode().name, "op_negate");
+        assert_number(
+            neg.execute_entry(&[i32_val(boundary)], 10_000).unwrap(),
+            -f64::from(boundary),
+        );
     }
 }
 
@@ -908,7 +916,7 @@ fn native_executes_mul_div_mod_with_exact_js_semantics_and_slow_exits() {
         assert_eq!(value, i32_val(expect));
     }
 
-    // op_mul slow exits: signed zero and i32 overflow.
+    // Numeric edge cases continue in the floating-point path.
     for (a, b) in [
         (0, -5),
         (-5, 0),
@@ -919,30 +927,25 @@ fn native_executes_mul_div_mod_with_exact_js_semantics_and_slow_exits() {
         (65536, 65536),
         (46341, 46341),
     ] {
-        let NativeExecution::SlowExit { pc, reason, .. } = mul_var
-            .execute_entry(&[i32_val(a), i32_val(b)], 10_000)
-            .unwrap()
-        else {
-            panic!("expected Int32Overflow slow exit for mulVar({a}, {b})");
-        };
-        assert_eq!(reason, SlowExitReason::Int32Overflow);
-        let inst = decode_at(&script.function_block(0).unwrap().bytecode().bytes, pc).unwrap();
-        assert_eq!(inst.opcode().name, "op_mul");
+        assert_number(
+            mul_var
+                .execute_entry(&[i32_val(a), i32_val(b)], 10_000)
+                .unwrap(),
+            f64::from(a) * f64::from(b),
+        );
     }
 
-    // Constant mul fast path & negative * 0 slow exit.
+    // Constant multiplication including a negative operand times zero.
     let NativeExecution::Return { value, .. } =
         mul_consts.execute_entry(&[i32_val(5)], 10_000).unwrap()
     else {
         panic!("expected fast return for mulConsts(5)");
     };
     assert_eq!(value, i32_val(-30));
-    let NativeExecution::SlowExit { reason, .. } =
-        mul_consts.execute_entry(&[i32_val(-5)], 10_000).unwrap()
-    else {
-        panic!("expected signed-zero slow exit for mulConsts(-5) on x * 0");
-    };
-    assert_eq!(reason, SlowExitReason::Int32Overflow);
+    assert_number(
+        mul_consts.execute_entry(&[i32_val(-5)], 10000).unwrap(),
+        30.0,
+    );
 
     // op_div fast paths (exact integer quotients only, including 0 / pos and i32::MIN / 2).
     for (a, b, expect) in [
@@ -964,7 +967,7 @@ fn native_executes_mul_div_mod_with_exact_js_semantics_and_slow_exits() {
         assert_eq!(value, i32_val(expect));
     }
 
-    // op_div slow exits: div-by-zero, i32::MIN / -1, inexact quotient, 0 / neg (-0.0).
+    // Numeric edge cases continue in the floating-point path.
     for (a, b) in [
         (5, 0),
         (-5, 0),
@@ -975,15 +978,12 @@ fn native_executes_mul_div_mod_with_exact_js_semantics_and_slow_exits() {
         (0, -5),
         (0, -1),
     ] {
-        let NativeExecution::SlowExit { pc, reason, .. } = div_var
-            .execute_entry(&[i32_val(a), i32_val(b)], 10_000)
-            .unwrap()
-        else {
-            panic!("expected slow exit for divVar({a}, {b})");
-        };
-        assert_eq!(reason, SlowExitReason::Int32Overflow);
-        let inst = decode_at(&script.function_block(2).unwrap().bytecode().bytes, pc).unwrap();
-        assert_eq!(inst.opcode().name, "op_div");
+        assert_number(
+            div_var
+                .execute_entry(&[i32_val(a), i32_val(b)], 10_000)
+                .unwrap(),
+            f64::from(a) / f64::from(b),
+        );
     }
 
     let NativeExecution::Return { value, .. } =
@@ -992,13 +992,10 @@ fn native_executes_mul_div_mod_with_exact_js_semantics_and_slow_exits() {
         panic!("expected fast return for divConsts(12)");
     };
     assert_eq!(value, i32_val(-2));
-    assert!(matches!(
+    assert_number(
         div_zero.execute_entry(&[i32_val(5)], 10_000).unwrap(),
-        NativeExecution::SlowExit {
-            reason: SlowExitReason::Int32Overflow,
-            ..
-        }
-    ));
+        f64::INFINITY,
+    );
 
     // op_mod fast paths (including 0 % neg -> +0, neg % pos/neg with non-zero rem).
     for (a, b, expect) in [
@@ -1059,18 +1056,27 @@ fn native_executes_mul_div_mod_with_exact_js_semantics_and_slow_exits() {
         }
     ));
 
-    // Register aliasing: `x = x * x` overflowing must leave `x` untouched at slow exit.
+    // Read both aliased operands before writing the promoted result.
+    assert_number(
+        alias_mul.execute_entry(&[i32_val(50_000)], 10_000).unwrap(),
+        2_500_000_000.,
+    );
     let mut locals = vec![RuntimeValue::Scalar(ValueBits::UNDEFINED); alias_mul.locals()];
     let NativeExecution::SlowExit { pc, reason, .. } = alias_mul
-        .execute_entry_with_locals(&mut locals, &[i32_val(50_000)], 10_000)
+        .execute_entry_with_locals(&mut locals, &[str_val("7")], 10_000)
         .unwrap()
     else {
-        panic!("expected overflow slow exit for aliasMul(50000)");
+        panic!("expected non-number exit")
     };
-    assert_eq!(reason, SlowExitReason::Int32Overflow);
-    let inst = decode_at(&script.function_block(6).unwrap().bytecode().bytes, pc).unwrap();
-    assert_eq!(inst.opcode().name, "op_mul");
-    assert!(locals.contains(&i32_val(50_000)));
+    assert_eq!(reason, SlowExitReason::LhsNotInt32);
+    assert_eq!(
+        decode_at(&script.function_block(6).unwrap().bytecode().bytes, pc)
+            .unwrap()
+            .opcode()
+            .name,
+        "op_mul"
+    );
+    assert!(locals.contains(&str_val("7")));
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -1246,4 +1252,77 @@ fn unsupported_platform_returns_explicit_platform_error() {
         compile_script_function(&script, 0).unwrap_err(),
         CompileError::Platform(PlatformError::UnsupportedPlatform)
     );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn assert_number(result: NativeExecution, expected: f64) {
+    let NativeExecution::Return { value, .. } = result else {
+        panic!("expected native return, got {result:?}")
+    };
+    let actual = value.as_scalar().unwrap().as_number().unwrap();
+    if expected.is_nan() {
+        assert!(actual.is_nan());
+    } else {
+        assert_eq!(
+            actual.to_bits(),
+            expected.to_bits(),
+            "{actual} vs {expected}"
+        );
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_mixed_numbers_return_canonical_values_without_exits() {
+    let script = compile_js(
+        "
+        function add(a,b){return a+b}
+        function sub(a,b){return a-b}
+        function mul(a,b){return a*b}
+        function div(a,b){return a/b}
+        function neg(a){return -a}
+        function constants(a){return (a+0.25)*(-1.5)}
+    ",
+    );
+    let functions = (0..6)
+        .map(|i| compile_script_function(&script, i).unwrap())
+        .collect::<Vec<_>>();
+    let values = [
+        0.,
+        -0.,
+        1.,
+        -1.,
+        3.125,
+        -0.5,
+        f64::from(i32::MIN),
+        f64::from(i32::MAX),
+        2147483648.,
+        f64::from_bits(1),
+        f64::MAX,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+    ];
+    let scalar = |v| RuntimeValue::Scalar(ValueBits::from_number_purified(v));
+    for a in values {
+        for b in values {
+            for (function, expected) in
+                functions
+                    .iter()
+                    .zip([a + b, a - b, a * b, a / b, -a, (a + 0.25) * (-1.5)])
+            {
+                let outcome = function
+                    .execute_entry(&[scalar(a), scalar(b)], 10_000)
+                    .unwrap();
+                let NativeExecution::Return { value, .. } = outcome else {
+                    panic!("unexpected exit for {a}, {b}: {outcome:?}");
+                };
+                assert_eq!(
+                    value.as_scalar().unwrap().raw(),
+                    ValueBits::from_number_purified(expected).raw(),
+                    "{a}, {b}"
+                );
+            }
+        }
+    }
 }

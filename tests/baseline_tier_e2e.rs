@@ -4,8 +4,7 @@
 use jsc_rs::baseline::{BaselineTier, CompileError};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use jsc_rs::baseline::{
-    RefusalReason, SlowExitReason, execute_script_with_baseline,
-    execute_script_with_baseline_and_output,
+    RefusalReason, execute_script_with_baseline, execute_script_with_baseline_and_output,
 };
 use jsc_rs::compiler::compile;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -54,7 +53,7 @@ fn hot_integer_function_promotes_and_matches_interpreter() {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn hot_loop_osr_executes_natively_and_falls_back_on_mid_loop_overflow() {
+fn hot_loop_osr_executes_natively_and_promotes_on_mid_loop_overflow() {
     let source = "
         function sumNearOverflow(start, count) {
             let s = start;
@@ -80,15 +79,8 @@ fn hot_loop_osr_executes_natively_and_falls_back_on_mid_loop_overflow() {
         "expected first call to enter hot loop via OSR: {:?}",
         run.stats
     );
-    assert!(
-        run.stats.slow_exits >= 1,
-        "expected mid-loop Int32 overflow slow exit: {:?}",
-        run.stats
-    );
-    assert_eq!(
-        run.stats.last_slow_exit.map(|(_, _, reason)| reason),
-        Some(SlowExitReason::Int32Overflow)
-    );
+    assert_eq!(run.stats.slow_exits, 0);
+    assert_eq!(run.stats.last_slow_exit, None);
     assert!(
         run.stats.native_entries >= 1,
         "expected second call to enter natively at pc=0: {:?}",
@@ -103,7 +95,7 @@ fn hot_loop_osr_executes_natively_and_falls_back_on_mid_loop_overflow() {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn polymorphic_tag_mismatches_and_neg_zero_fall_back_to_interpreter_exactly() {
+fn polymorphic_calls_exit_only_for_non_numbers() {
     let source = "
         function mix(a, b) {
             let t = a + b;
@@ -156,11 +148,7 @@ fn polymorphic_tag_mismatches_and_neg_zero_fall_back_to_interpreter_exactly() {
     assert_eq!(jit_out, interp_out);
     assert!(run.stats.compiled_blocks >= 2);
     assert!(run.stats.native_entries > 0);
-    assert!(
-        run.stats.slow_exits >= 8,
-        "expected tag-mismatch & overflow slow exits: {:?}",
-        run.stats
-    );
+    assert_eq!(run.stats.slow_exits, 4);
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -374,7 +362,7 @@ fn unsupported_platform_falls_back_transparently_to_interpreter() {
 fn a_cached_native_exit_charges_the_same_instructions_as_a_cold_call() {
     // Reuse the compiled function after each interruption. A slow exit must
     // return control at the arithmetic opcode before charging it a second time.
-    for args in ["2147483647, 1", "'x', 4", "12, 3"] {
+    for args in ["2147483647, 1", "'x', 4", "12, 3", "-0, -0", "1.25, -2.75"] {
         let source = format!(
             "function add(a,b) {{ return a+b }}
              for(let i=0; i<65; i++) add(1,2);
@@ -407,9 +395,7 @@ fn a_cached_native_exit_charges_the_same_instructions_as_a_cold_call() {
         }
         assert_eq!(tier.execute_value(high).unwrap(), expected);
         assert!(tier.stats().native_returns > 0);
-        if args != "12, 3" {
-            assert!(tier.stats().slow_exits > 0);
-        }
+        assert_eq!(tier.stats().slow_exits > 0, args == "'x', 4");
     }
 }
 

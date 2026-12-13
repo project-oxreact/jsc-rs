@@ -6,9 +6,9 @@
 //! Default script execution (`Script::execute*`) remains purely interpreted.
 //! Callers opt into Baseline compilation and execution via [`BaselineTier`] or
 //! [`execute_script_with_baseline`], which consume [`Script::baseline_candidates`],
-//! compile supported hot integer blocks to strict-W^X x86-64 code, enter at
+//! compile supported hot numeric blocks to strict-W^X x86-64 code, enter at
 //! function entry (`pc == 0`) or hot-loop OSR (`op_loop_hint`), and fall back
-//! seamlessly to the interpreter on compilation refusal, overflow, or tag mismatch.
+//! to the interpreter when compilation is refused or a guard fails.
 
 use super::function::{
     CompileError, CompiledBaselineBlock, EntryKind, ExecError, NativeExecution, SlowExitReason,
