@@ -20,15 +20,59 @@ use crate::inline_cache::{AccessKind, PropertyInlineCache};
 use crate::interpreter::{self, BaselineHook, Realm, RuntimeValue, ScopeAccess, ScopeIdentity};
 use crate::objects::{ArrayReadOutcome, ArrayWritePlan};
 use crate::property::{MAX_ARRAY_INDEX, PropertyKey, parse_array_index};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
+
+/// Why a compiled Baseline block was jettisoned back to the interpreter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JettisonReason {
+    Explicit,
+    ExcessiveSlowExits,
+    ExcessivePropertyInvalidations,
+    ExcessiveArrayInvalidations,
+    ExcessiveScopeInvalidations,
+}
+
+/// Per-block Baseline transition, cache, invalidation, and recompilation counters.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BlockTransitionCounters {
+    pub generation: u32,
+    pub compilations: usize,
+    pub recompilations: usize,
+    pub jettisons: usize,
+    pub last_jettison: Option<JettisonReason>,
+    pub entries: usize,
+    pub osr_entries: usize,
+    pub returns: usize,
+    pub call_handoffs: usize,
+    pub call_resumes: usize,
+    pub property_handoffs: usize,
+    pub property_resumes: usize,
+    pub property_cache_hits: usize,
+    pub property_cache_misses: usize,
+    pub property_cache_invalidations: usize,
+    pub array_index_hits: usize,
+    pub array_index_misses: usize,
+    pub array_index_invalidations: usize,
+    pub scope_handoffs: usize,
+    pub scope_resumes: usize,
+    pub scope_cache_hits: usize,
+    pub scope_cache_misses: usize,
+    pub scope_cache_invalidations: usize,
+    pub slow_exits: usize,
+    pub slow_resumes: usize,
+    pub abrupt_completions: usize,
+    pub budget_exits: usize,
+}
 
 /// Execution and compilation counters recorded by an opt-in [`BaselineTier`] run.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BaselineStats {
     pub compiled_blocks: usize,
     pub refused_blocks: usize,
+    pub jettisons: usize,
+    pub recompilations: usize,
     pub native_entries: usize,
     pub native_osr_entries: usize,
     pub native_call_handoffs: usize,
@@ -63,6 +107,34 @@ pub struct BaselineRunResult {
 
 const SCOPE_CACHE_CAPACITY: usize = 4;
 const SMALL_INDEX_KEY_CACHE_LEN: usize = 1024;
+const MAX_BLOCK_RECOMPILATIONS: usize = 2;
+const JETTISON_COOLDOWN_ENTRIES: usize = 8;
+const AUTO_JETTISON_SLOW_EXITS: usize = 32;
+const AUTO_JETTISON_PROPERTY_INVALIDATIONS: usize = 32;
+const AUTO_JETTISON_ARRAY_INVALIDATIONS: usize = 16;
+const AUTO_JETTISON_SCOPE_INVALIDATIONS: usize = 32;
+
+enum BlockSlot {
+    Compiled {
+        block: Box<CompiledBaselineBlock>,
+        recompilations: usize,
+        slow_exits_since_compile: usize,
+        property_invalidations_since_compile: usize,
+        array_invalidations_since_compile: usize,
+        scope_invalidations_since_compile: usize,
+    },
+    Refused(CompileError),
+    Jettisoned {
+        #[allow(dead_code)]
+        reason: JettisonReason,
+        cooldown_remaining: usize,
+        recompilations: usize,
+    },
+    Retired {
+        #[allow(dead_code)]
+        reason: JettisonReason,
+    },
+}
 
 #[derive(Clone, Copy, Debug)]
 struct ScopeCase {
@@ -86,7 +158,8 @@ struct ArrayAccessProfile {
 /// Opt-in Baseline compiler/executor session bound to one validated [`Script`].
 pub struct BaselineTier<'a> {
     script: &'a Script,
-    cache: HashMap<Option<usize>, Result<CompiledBaselineBlock, CompileError>>,
+    cache: HashMap<Option<usize>, BlockSlot>,
+    block_counters: BTreeMap<Option<usize>, BlockTransitionCounters>,
     property_caches: HashMap<(Option<usize>, usize), PropertyInlineCache>,
     array_profiles: HashMap<(Option<usize>, usize), ArrayAccessProfile>,
     scope_caches: HashMap<(Option<usize>, usize), ScopeInlineCache>,
@@ -101,6 +174,7 @@ impl<'a> BaselineTier<'a> {
         Self {
             script,
             cache: HashMap::new(),
+            block_counters: BTreeMap::new(),
             property_caches: HashMap::new(),
             array_profiles: HashMap::new(),
             scope_caches: HashMap::new(),
@@ -118,6 +192,10 @@ impl<'a> BaselineTier<'a> {
         encoded
     }
 
+    fn counters_mut(&mut self, block_id: Option<usize>) -> &mut BlockTransitionCounters {
+        self.block_counters.entry(block_id).or_default()
+    }
+
     /// Inspect [`Script::baseline_candidates`] and compile any hot candidate block
     /// not yet cached, returning the number of newly compiled native blocks.
     pub fn compile_hot_candidates(&mut self) -> usize {
@@ -131,31 +209,168 @@ impl<'a> BaselineTier<'a> {
                 Ok(compiled) => {
                     self.stats.compiled_blocks += 1;
                     newly_compiled += 1;
-                    self.cache.insert(id, Ok(compiled));
+                    let counters = self.counters_mut(id);
+                    counters.generation = counters.generation.saturating_add(1);
+                    counters.compilations += 1;
+                    self.cache.insert(
+                        id,
+                        BlockSlot::Compiled {
+                            block: Box::new(compiled),
+                            recompilations: 0,
+                            slow_exits_since_compile: 0,
+                            property_invalidations_since_compile: 0,
+                            array_invalidations_since_compile: 0,
+                            scope_invalidations_since_compile: 0,
+                        },
+                    );
                 }
                 Err(err) => {
                     self.stats.refused_blocks += 1;
-                    self.cache.insert(id, Err(err));
+                    self.cache.insert(id, BlockSlot::Refused(err));
                 }
             }
         }
         newly_compiled
     }
 
+    /// Explicitly invalidate and jettison a compiled block, unmapping its native code,
+    /// clearing its per-site inline/array/scope caches, and returning it to the interpreter.
+    ///
+    /// Returns `true` if a live compiled block was jettisoned.
+    pub fn invalidate_block(
+        &mut self,
+        function_index: Option<usize>,
+        reason: JettisonReason,
+    ) -> bool {
+        self.jettison_internal(function_index, reason, 0)
+    }
+
+    fn jettison_internal(
+        &mut self,
+        function_index: Option<usize>,
+        reason: JettisonReason,
+        cooldown: usize,
+    ) -> bool {
+        let Some(BlockSlot::Compiled { recompilations, .. }) = self.cache.get(&function_index)
+        else {
+            return false;
+        };
+        let recompilations = *recompilations;
+        let next_slot = if recompilations >= MAX_BLOCK_RECOMPILATIONS {
+            BlockSlot::Retired { reason }
+        } else {
+            BlockSlot::Jettisoned {
+                reason,
+                cooldown_remaining: cooldown,
+                recompilations,
+            }
+        };
+        // Replacing the slot drops the old `CompiledBaselineBlock` and unmaps its W^X buffer.
+        self.cache.insert(function_index, next_slot);
+        self.property_caches
+            .retain(|(id, _), _| *id != function_index);
+        self.array_profiles
+            .retain(|(id, _), _| *id != function_index);
+        self.scope_caches.retain(|(id, _), _| *id != function_index);
+        self.stats.jettisons += 1;
+        let counters = self.counters_mut(function_index);
+        counters.jettisons += 1;
+        counters.last_jettison = Some(reason);
+        true
+    }
+
+    /// Recompile a previously jettisoned hot candidate block from current [`Script`] profiles.
+    ///
+    /// Returns `Ok(true)` if the block was recompiled, `Ok(false)` if it is not currently
+    /// jettisoned or no hot candidate exists, or `Err(err)` if compilation was refused.
+    pub fn recompile_block(&mut self, function_index: Option<usize>) -> Result<bool, CompileError> {
+        let Some(BlockSlot::Jettisoned { recompilations, .. }) = self.cache.get(&function_index)
+        else {
+            return Ok(false);
+        };
+        let next_recomp = recompilations + 1;
+        let Some(candidate) = self
+            .script
+            .baseline_candidates()
+            .find(|c| c.function_index() == function_index)
+        else {
+            return Ok(false);
+        };
+        match compile_baseline_candidate(candidate) {
+            Ok(compiled) => {
+                self.stats.recompilations += 1;
+                let counters = self.counters_mut(function_index);
+                counters.generation = counters.generation.saturating_add(1);
+                counters.compilations += 1;
+                counters.recompilations += 1;
+                self.cache.insert(
+                    function_index,
+                    BlockSlot::Compiled {
+                        block: Box::new(compiled),
+                        recompilations: next_recomp,
+                        slow_exits_since_compile: 0,
+                        property_invalidations_since_compile: 0,
+                        array_invalidations_since_compile: 0,
+                        scope_invalidations_since_compile: 0,
+                    },
+                );
+                Ok(true)
+            }
+            Err(err) => {
+                self.stats.refused_blocks += 1;
+                self.cache
+                    .insert(function_index, BlockSlot::Refused(err.clone()));
+                Err(err)
+            }
+        }
+    }
+
+    /// Whether `function_index` is currently jettisoned and awaiting cooldown or recompilation.
+    #[must_use]
+    pub fn is_jettisoned(&self, function_index: Option<usize>) -> bool {
+        matches!(
+            self.cache.get(&function_index),
+            Some(BlockSlot::Jettisoned { .. })
+        )
+    }
+
+    /// Whether `function_index` reached the recompilation cap and retired to the interpreter.
+    #[must_use]
+    pub fn is_retired(&self, function_index: Option<usize>) -> bool {
+        matches!(
+            self.cache.get(&function_index),
+            Some(BlockSlot::Retired { .. })
+        )
+    }
+
     /// Look up the compiled native block for `function_index` (`None` = script entry).
     #[must_use]
     pub fn compiled_block(&self, function_index: Option<usize>) -> Option<&CompiledBaselineBlock> {
-        self.cache
-            .get(&function_index)
-            .and_then(|r| r.as_ref().ok())
+        match self.cache.get(&function_index) {
+            Some(BlockSlot::Compiled { block, .. }) => Some(block.as_ref()),
+            _ => None,
+        }
     }
 
     /// Look up why `function_index` was refused compilation, if it was attempted and refused.
     #[must_use]
     pub fn refusal(&self, function_index: Option<usize>) -> Option<&CompileError> {
-        self.cache
-            .get(&function_index)
-            .and_then(|r| r.as_ref().err())
+        match self.cache.get(&function_index) {
+            Some(BlockSlot::Refused(err)) => Some(err),
+            _ => None,
+        }
+    }
+
+    /// Per-block transition, cache, invalidation, and recompilation counters for `function_index`.
+    #[must_use]
+    pub fn block_stats(&self, function_index: Option<usize>) -> Option<&BlockTransitionCounters> {
+        self.block_counters.get(&function_index)
+    }
+
+    /// All recorded per-block transition counters in deterministic block order.
+    #[must_use]
+    pub const fn all_block_stats(&self) -> &BTreeMap<Option<usize>, BlockTransitionCounters> {
+        &self.block_counters
     }
 
     /// Accumulated compilation and native execution statistics for this session.
@@ -203,55 +418,123 @@ impl BaselineHook for BaselineTier<'_> {
         if !self.cache.contains_key(&block_id) {
             self.compile_hot_candidates();
         }
-        let compiled = self.cache.get(&block_id)?.as_ref().ok()?;
+        // Handle jettison cooldown & automatic recompilation on fresh entry/OSR;
+        // continuation resumes on a jettisoned/retired block fall back cleanly to the interpreter.
+        if let Some(BlockSlot::Jettisoned {
+            cooldown_remaining, ..
+        }) = self.cache.get_mut(&block_id)
+        {
+            if matches!(entry, EntryKind::FunctionEntry | EntryKind::OsrLoop(_)) {
+                if *cooldown_remaining > 0 {
+                    *cooldown_remaining -= 1;
+                    return None;
+                }
+                if !matches!(self.recompile_block(block_id), Ok(true)) {
+                    return None;
+                }
+            } else {
+                return None;
+            }
+        }
+        let compiled = self.compiled_block(block_id)?;
         match entry {
-            EntryKind::FunctionEntry => self.stats.native_entries += 1,
+            EntryKind::FunctionEntry => {}
             EntryKind::OsrLoop(offset) => {
                 if !compiled.has_osr_offset(offset) {
                     return None;
                 }
-                self.stats.native_osr_entries += 1;
             }
             EntryKind::CallResume(resume_pc) => {
                 if !compiled.has_call_resume_offset(resume_pc) {
                     return None;
                 }
-                self.stats.native_call_resumes += 1;
             }
             EntryKind::PropertyResume(resume_pc) => {
                 if !compiled.has_property_resume_offset(resume_pc) {
                     return None;
                 }
-                self.stats.native_property_resumes += 1;
             }
             EntryKind::ScopeResume(resume_pc) => {
                 if !compiled.has_scope_resume_offset(resume_pc) {
                     return None;
                 }
-                self.stats.native_scope_resumes += 1;
             }
             EntryKind::SlowResume(resume_pc) => {
                 if !compiled.has_slow_resume_offset(resume_pc) {
                     return None;
                 }
-                self.stats.native_slow_resumes += 1;
             }
         }
         let result = compiled.execute_activation_frame(entry, locals, arguments, budget);
+        match entry {
+            EntryKind::FunctionEntry => {
+                self.stats.native_entries += 1;
+                self.counters_mut(block_id).entries += 1;
+            }
+            EntryKind::OsrLoop(_) => {
+                self.stats.native_osr_entries += 1;
+                self.counters_mut(block_id).osr_entries += 1;
+            }
+            EntryKind::CallResume(_) => {
+                self.stats.native_call_resumes += 1;
+                self.counters_mut(block_id).call_resumes += 1;
+            }
+            EntryKind::PropertyResume(_) => {
+                self.stats.native_property_resumes += 1;
+                self.counters_mut(block_id).property_resumes += 1;
+            }
+            EntryKind::ScopeResume(_) => {
+                self.stats.native_scope_resumes += 1;
+                self.counters_mut(block_id).scope_resumes += 1;
+            }
+            EntryKind::SlowResume(_) => {
+                self.stats.native_slow_resumes += 1;
+                self.counters_mut(block_id).slow_resumes += 1;
+            }
+        }
         match &result {
-            Ok(NativeExecution::Return { .. }) => self.stats.native_returns += 1,
-            Ok(NativeExecution::CallHandoff { .. }) => self.stats.native_call_handoffs += 1,
+            Ok(NativeExecution::Return { .. }) => {
+                self.stats.native_returns += 1;
+                self.counters_mut(block_id).returns += 1;
+            }
+            Ok(NativeExecution::CallHandoff { .. }) => {
+                self.stats.native_call_handoffs += 1;
+                self.counters_mut(block_id).call_handoffs += 1;
+            }
             Ok(NativeExecution::PropertyHandoff { .. }) => {
                 self.stats.native_property_handoffs += 1;
+                self.counters_mut(block_id).property_handoffs += 1;
             }
             Ok(NativeExecution::ScopeHandoff { .. }) => {
                 self.stats.native_scope_handoffs += 1;
+                self.counters_mut(block_id).scope_handoffs += 1;
             }
             Ok(NativeExecution::SlowExit { pc, reason, .. }) => {
                 self.stats.slow_exits += 1;
                 self.stats.last_slow_exit = Some((block_id, *pc, *reason));
+                self.counters_mut(block_id).slow_exits += 1;
+                if !matches!(
+                    reason,
+                    SlowExitReason::Throw | SlowExitReason::ThrowStaticError
+                ) && let Some(BlockSlot::Compiled {
+                    slow_exits_since_compile,
+                    ..
+                }) = self.cache.get_mut(&block_id)
+                {
+                    *slow_exits_since_compile += 1;
+                    if *slow_exits_since_compile >= AUTO_JETTISON_SLOW_EXITS {
+                        self.jettison_internal(
+                            block_id,
+                            JettisonReason::ExcessiveSlowExits,
+                            JETTISON_COOLDOWN_ENTRIES,
+                        );
+                    }
+                }
             }
-            Ok(NativeExecution::BudgetExceeded { .. }) => self.stats.budget_exits += 1,
+            Ok(NativeExecution::BudgetExceeded { .. }) => {
+                self.stats.budget_exits += 1;
+                self.counters_mut(block_id).budget_exits += 1;
+            }
             Err(_) => {}
         }
         Some(result)
@@ -266,7 +549,7 @@ impl BaselineHook for BaselineTier<'_> {
         constants: &[RuntimeValue],
         realm: &Rc<Realm>,
     ) -> Result<bool, interpreter::Error> {
-        let Some(compiled) = self.cache.get(&block_id).and_then(|r| r.as_ref().ok()) else {
+        let Some(compiled) = self.compiled_block(block_id) else {
             return Ok(false);
         };
         let Some(&site) = compiled.property_site(pc) else {
@@ -309,8 +592,10 @@ impl BaselineHook for BaselineTier<'_> {
                     .is_some()
             {
                 self.stats.array_index_misses += 1;
+                self.counters_mut(block_id).array_index_misses += 1;
             } else {
                 self.stats.property_cache_misses += 1;
+                self.counters_mut(block_id).property_cache_misses += 1;
             }
             return Ok(false);
         }
@@ -331,85 +616,100 @@ impl BaselineHook for BaselineTier<'_> {
                 let profile = self.array_profiles.entry((block_id, pc)).or_default();
                 if profile.invalidated {
                     self.stats.array_index_misses += 1;
+                    self.counters_mut(block_id).array_index_misses += 1;
                     return Ok(false);
                 }
-                match site.kind {
+                let mut invalidated_now = false;
+                let outcome = match site.kind {
                     PropertyAccessKind::GetByVal => {
                         match realm.try_cached_array_get(base, index)? {
                             ArrayReadOutcome::Hit(raw) => {
-                                let Some(dst) = site.dst_local else {
-                                    self.stats.array_index_misses += 1;
-                                    return Ok(false);
-                                };
-                                let value = realm.load_cached_value(raw)?;
-                                if let Some(slot) = locals.get_mut(dst as usize) {
-                                    *slot = value;
-                                    profile.hits += 1;
-                                    self.stats.array_index_hits += 1;
-                                    return Ok(true);
+                                if let Some(dst) = site.dst_local {
+                                    let value = realm.load_cached_value(raw)?;
+                                    if let Some(slot) = locals.get_mut(dst as usize) {
+                                        *slot = value;
+                                        profile.hits += 1;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    false
                                 }
-                                self.stats.array_index_misses += 1;
-                                return Ok(false);
                             }
-                            ArrayReadOutcome::Hole => {
-                                self.stats.array_index_misses += 1;
-                                return Ok(false);
-                            }
+                            ArrayReadOutcome::Hole => false,
                             ArrayReadOutcome::NotArray => {
                                 if profile.hits > 0 {
                                     profile.invalidated = true;
-                                    self.stats.array_index_invalidations += 1;
+                                    invalidated_now = true;
                                 }
-                                self.stats.array_index_misses += 1;
-                                return Ok(false);
+                                false
                             }
                             ArrayReadOutcome::Invalidated => {
                                 profile.invalidated = true;
-                                self.stats.array_index_invalidations += 1;
-                                self.stats.array_index_misses += 1;
-                                return Ok(false);
+                                invalidated_now = true;
+                                false
                             }
                         }
                     }
                     PropertyAccessKind::PutByVal => {
-                        let Some(value_vreg) = site.value_vreg else {
-                            self.stats.array_index_misses += 1;
-                            return Ok(false);
-                        };
-                        let Some(value) =
-                            read_vreg(value_vreg, locals, arguments, constants).cloned()
-                        else {
-                            self.stats.array_index_misses += 1;
-                            return Ok(false);
-                        };
-                        match realm.try_cached_array_put(base, index, value)? {
-                            ArrayWritePlan::OverwriteWritable | ArrayWritePlan::AppendOrFill => {
-                                profile.hits += 1;
-                                self.stats.array_index_hits += 1;
-                                return Ok(true);
-                            }
-                            ArrayWritePlan::Miss => {
-                                self.stats.array_index_misses += 1;
-                                return Ok(false);
-                            }
-                            ArrayWritePlan::NotArray => {
-                                if profile.hits > 0 {
-                                    profile.invalidated = true;
-                                    self.stats.array_index_invalidations += 1;
+                        if let Some(value) = site
+                            .value_vreg
+                            .and_then(|v| read_vreg(v, locals, arguments, constants))
+                            .cloned()
+                        {
+                            match realm.try_cached_array_put(base, index, value)? {
+                                ArrayWritePlan::OverwriteWritable
+                                | ArrayWritePlan::AppendOrFill => {
+                                    profile.hits += 1;
+                                    true
                                 }
-                                self.stats.array_index_misses += 1;
-                                return Ok(false);
+                                ArrayWritePlan::Miss => false,
+                                ArrayWritePlan::NotArray => {
+                                    if profile.hits > 0 {
+                                        profile.invalidated = true;
+                                        invalidated_now = true;
+                                    }
+                                    false
+                                }
+                                ArrayWritePlan::Invalidated => {
+                                    profile.invalidated = true;
+                                    invalidated_now = true;
+                                    false
+                                }
                             }
-                            ArrayWritePlan::Invalidated => {
-                                profile.invalidated = true;
-                                self.stats.array_index_invalidations += 1;
-                                self.stats.array_index_misses += 1;
-                                return Ok(false);
-                            }
+                        } else {
+                            false
                         }
                     }
                     _ => unreachable!(),
+                };
+                if invalidated_now {
+                    self.stats.array_index_invalidations += 1;
+                    self.counters_mut(block_id).array_index_invalidations += 1;
+                    if let Some(BlockSlot::Compiled {
+                        array_invalidations_since_compile,
+                        ..
+                    }) = self.cache.get_mut(&block_id)
+                    {
+                        *array_invalidations_since_compile += 1;
+                        if *array_invalidations_since_compile >= AUTO_JETTISON_ARRAY_INVALIDATIONS {
+                            self.jettison_internal(
+                                block_id,
+                                JettisonReason::ExcessiveArrayInvalidations,
+                                JETTISON_COOLDOWN_ENTRIES,
+                            );
+                        }
+                    }
                 }
+                if outcome {
+                    self.stats.array_index_hits += 1;
+                    self.counters_mut(block_id).array_index_hits += 1;
+                    return Ok(true);
+                }
+                self.stats.array_index_misses += 1;
+                self.counters_mut(block_id).array_index_misses += 1;
+                return Ok(false);
             }
             if site.kind == PropertyAccessKind::GetByVal
                 && key_val.as_utf16().is_some_and(is_length_units)
@@ -420,6 +720,7 @@ impl BaselineHook for BaselineTier<'_> {
                 {
                     *slot = len_val;
                     self.stats.property_cache_hits += 1;
+                    self.counters_mut(block_id).property_cache_hits += 1;
                     return Ok(true);
                 }
                 return Ok(false);
@@ -428,6 +729,7 @@ impl BaselineHook for BaselineTier<'_> {
 
         let Some(key_const_idx) = site.key_const_index else {
             self.stats.property_cache_misses += 1;
+            self.counters_mut(block_id).property_cache_misses += 1;
             return Ok(false);
         };
         let Some(key_units) = constants
@@ -435,6 +737,7 @@ impl BaselineHook for BaselineTier<'_> {
             .and_then(RuntimeValue::as_utf16)
         else {
             self.stats.property_cache_misses += 1;
+            self.counters_mut(block_id).property_cache_misses += 1;
             return Ok(false);
         };
 
@@ -448,6 +751,7 @@ impl BaselineHook for BaselineTier<'_> {
             {
                 *slot = len_val;
                 self.stats.property_cache_hits += 1;
+                self.counters_mut(block_id).property_cache_hits += 1;
                 return Ok(true);
             }
             return Ok(false);
@@ -460,6 +764,7 @@ impl BaselineHook for BaselineTier<'_> {
             | PropertyAccessKind::InByVal
             | PropertyAccessKind::ToPropertyKey => {
                 self.stats.property_cache_misses += 1;
+                self.counters_mut(block_id).property_cache_misses += 1;
                 return Ok(false);
             }
         };
@@ -471,24 +776,19 @@ impl BaselineHook for BaselineTier<'_> {
                 PropertyInlineCache::new(access_kind, PropertyKey::string(key_units))
             });
 
-        match access_kind {
+        let (hit_ok, invalidated) = match access_kind {
             AccessKind::Get => {
                 let (hit, invalidated) = realm.try_cached_get(base, cache)?;
-                if invalidated {
-                    self.stats.property_cache_invalidations += 1;
-                }
-                if let Some(value) = hit {
-                    let Some(dst) = site.dst_local else {
-                        return Ok(false);
-                    };
-                    if let Some(slot) = locals.get_mut(dst as usize) {
-                        *slot = value;
-                        self.stats.property_cache_hits += 1;
-                        return Ok(true);
-                    }
-                }
-                self.stats.property_cache_misses += 1;
-                Ok(false)
+                let stored = if let Some(value) = hit
+                    && let Some(dst) = site.dst_local
+                    && let Some(slot) = locals.get_mut(dst as usize)
+                {
+                    *slot = value;
+                    true
+                } else {
+                    false
+                };
+                (stored, invalidated)
             }
             AccessKind::Put => {
                 let Some(value_vreg) = site.value_vreg else {
@@ -498,19 +798,37 @@ impl BaselineHook for BaselineTier<'_> {
                 else {
                     return Ok(false);
                 };
-                let (wrote, invalidated) = realm.try_cached_put(base, value, cache)?;
-                if invalidated {
-                    self.stats.property_cache_invalidations += 1;
-                }
-                if wrote {
-                    self.stats.property_cache_hits += 1;
-                    Ok(true)
-                } else {
-                    self.stats.property_cache_misses += 1;
-                    Ok(false)
-                }
+                realm.try_cached_put(base, value, cache)?
             }
             AccessKind::In => unreachable!(),
+        };
+
+        if invalidated {
+            self.stats.property_cache_invalidations += 1;
+            self.counters_mut(block_id).property_cache_invalidations += 1;
+            if let Some(BlockSlot::Compiled {
+                property_invalidations_since_compile,
+                ..
+            }) = self.cache.get_mut(&block_id)
+            {
+                *property_invalidations_since_compile += 1;
+                if *property_invalidations_since_compile >= AUTO_JETTISON_PROPERTY_INVALIDATIONS {
+                    self.jettison_internal(
+                        block_id,
+                        JettisonReason::ExcessivePropertyInvalidations,
+                        JETTISON_COOLDOWN_ENTRIES,
+                    );
+                }
+            }
+        }
+        if hit_ok {
+            self.stats.property_cache_hits += 1;
+            self.counters_mut(block_id).property_cache_hits += 1;
+            Ok(true)
+        } else {
+            self.stats.property_cache_misses += 1;
+            self.counters_mut(block_id).property_cache_misses += 1;
+            Ok(false)
         }
     }
 
@@ -520,7 +838,7 @@ impl BaselineHook for BaselineTier<'_> {
         pc: usize,
         scope: &mut dyn ScopeAccess,
     ) -> bool {
-        let Some(compiled) = self.cache.get(&block_id).and_then(|r| r.as_ref().ok()) else {
+        let Some(compiled) = self.compiled_block(block_id) else {
             return false;
         };
         let Some(&site) = compiled.scope_site(pc) else {
@@ -532,115 +850,121 @@ impl BaselineHook for BaselineTier<'_> {
         ) || site.hops == 0
         {
             self.stats.scope_cache_misses += 1;
+            self.counters_mut(block_id).scope_cache_misses += 1;
             return false;
         }
         let slot_index = site.slot_index as usize;
         let Some(parent) = scope.current_parent() else {
             self.stats.scope_cache_misses += 1;
+            self.counters_mut(block_id).scope_cache_misses += 1;
             return false;
         };
 
-        let cache = self.scope_caches.entry((block_id, pc)).or_default();
-        if let Some(pos) = cache.cases.iter().position(|case| case.parent == parent) {
-            let owner = cache.cases[pos].owner;
-            if scope.is_direct_owner_valid(owner, slot_index) {
-                let ok = match site.kind {
-                    ScopeAccessKind::GetFromScope => {
-                        let VirtualRegister::Local(dst) = site.local_vreg else {
-                            self.stats.scope_cache_misses += 1;
-                            return false;
+        let mut invalidated_count = 0usize;
+        let mut hit = false;
+        {
+            let cache = self.scope_caches.entry((block_id, pc)).or_default();
+            if let Some(pos) = cache.cases.iter().position(|case| case.parent == parent) {
+                let owner = cache.cases[pos].owner;
+                if scope.is_direct_owner_valid(owner, slot_index) {
+                    hit = match site.kind {
+                        ScopeAccessKind::GetFromScope => {
+                            if let VirtualRegister::Local(dst) = site.local_vreg {
+                                scope.direct_get_scope(owner, slot_index, dst as usize)
+                            } else {
+                                false
+                            }
+                        }
+                        ScopeAccessKind::PutToScope => scope
+                            .read_active_vreg(site.local_vreg)
+                            .is_some_and(|val| scope.direct_put_scope(owner, slot_index, val)),
+                        ScopeAccessKind::GetFromArguments | ScopeAccessKind::PutToArguments => {
+                            unreachable!()
+                        }
+                    };
+                }
+                if !hit {
+                    cache.cases.swap_remove(pos);
+                    invalidated_count += 1;
+                }
+            } else if !cache.megamorphic {
+                let before_prune = cache.cases.len();
+                cache
+                    .cases
+                    .retain(|case| scope.is_direct_owner_valid(case.owner, case.slot_index));
+                if cache.cases.len() < before_prune {
+                    invalidated_count += 1;
+                }
+                if let Some(owner) = scope.resolve_direct_owner(site.hops, slot_index) {
+                    if cache.cases.len() >= SCOPE_CACHE_CAPACITY {
+                        cache.cases.clear();
+                        cache.megamorphic = true;
+                        invalidated_count += 1;
+                    } else {
+                        hit = match site.kind {
+                            ScopeAccessKind::GetFromScope => {
+                                if let VirtualRegister::Local(dst) = site.local_vreg {
+                                    scope.direct_get_scope(owner, slot_index, dst as usize)
+                                } else {
+                                    false
+                                }
+                            }
+                            ScopeAccessKind::PutToScope => scope
+                                .read_active_vreg(site.local_vreg)
+                                .is_some_and(|val| scope.direct_put_scope(owner, slot_index, val)),
+                            ScopeAccessKind::GetFromArguments | ScopeAccessKind::PutToArguments => {
+                                unreachable!()
+                            }
                         };
-                        scope.direct_get_scope(owner, slot_index, dst as usize)
+                        if hit {
+                            cache.cases.push(ScopeCase {
+                                parent,
+                                owner,
+                                slot_index,
+                            });
+                        }
                     }
-                    ScopeAccessKind::PutToScope => {
-                        let Some(val) = scope.read_active_vreg(site.local_vreg) else {
-                            self.stats.scope_cache_misses += 1;
-                            return false;
-                        };
-                        scope.direct_put_scope(owner, slot_index, val)
-                    }
-                    ScopeAccessKind::GetFromArguments | ScopeAccessKind::PutToArguments => {
-                        unreachable!()
-                    }
-                };
-                if ok {
-                    self.stats.scope_cache_hits += 1;
-                    return true;
                 }
             }
-            // Cached scope owner became dead, recycled, version-advanced, or saved:
-            // invalidate and fall back cleanly to the VM interpreter.
-            cache.cases.swap_remove(pos);
-            self.stats.scope_cache_invalidations += 1;
-            self.stats.scope_cache_misses += 1;
-            return false;
         }
 
-        if cache.megamorphic {
-            self.stats.scope_cache_misses += 1;
-            return false;
-        }
-
-        let before_prune = cache.cases.len();
-        cache
-            .cases
-            .retain(|case| scope.is_direct_owner_valid(case.owner, case.slot_index));
-        if cache.cases.len() < before_prune {
-            self.stats.scope_cache_invalidations += 1;
-        }
-
-        let Some(owner) = scope.resolve_direct_owner(site.hops, slot_index) else {
-            self.stats.scope_cache_misses += 1;
-            return false;
-        };
-
-        if cache.cases.len() >= SCOPE_CACHE_CAPACITY {
-            cache.cases.clear();
-            cache.megamorphic = true;
-            self.stats.scope_cache_invalidations += 1;
-            self.stats.scope_cache_misses += 1;
-            return false;
-        }
-
-        let ok = match site.kind {
-            ScopeAccessKind::GetFromScope => {
-                let VirtualRegister::Local(dst) = site.local_vreg else {
-                    self.stats.scope_cache_misses += 1;
-                    return false;
-                };
-                scope.direct_get_scope(owner, slot_index, dst as usize)
+        if invalidated_count > 0 {
+            self.stats.scope_cache_invalidations += invalidated_count;
+            self.counters_mut(block_id).scope_cache_invalidations += invalidated_count;
+            if let Some(BlockSlot::Compiled {
+                scope_invalidations_since_compile,
+                ..
+            }) = self.cache.get_mut(&block_id)
+            {
+                *scope_invalidations_since_compile += invalidated_count;
+                if *scope_invalidations_since_compile >= AUTO_JETTISON_SCOPE_INVALIDATIONS {
+                    self.jettison_internal(
+                        block_id,
+                        JettisonReason::ExcessiveScopeInvalidations,
+                        JETTISON_COOLDOWN_ENTRIES,
+                    );
+                }
             }
-            ScopeAccessKind::PutToScope => {
-                let Some(val) = scope.read_active_vreg(site.local_vreg) else {
-                    self.stats.scope_cache_misses += 1;
-                    return false;
-                };
-                scope.direct_put_scope(owner, slot_index, val)
-            }
-            ScopeAccessKind::GetFromArguments | ScopeAccessKind::PutToArguments => unreachable!(),
-        };
-        if ok {
-            cache.cases.push(ScopeCase {
-                parent,
-                owner,
-                slot_index,
-            });
+        }
+        if hit {
             self.stats.scope_cache_hits += 1;
+            self.counters_mut(block_id).scope_cache_hits += 1;
             true
         } else {
             self.stats.scope_cache_misses += 1;
+            self.counters_mut(block_id).scope_cache_misses += 1;
             false
         }
     }
 
     fn slow_resume_offset(&self, block_id: Option<usize>, slow_pc: usize) -> Option<usize> {
-        let compiled = self.cache.get(&block_id)?.as_ref().ok()?;
-        compiled.slow_resume_offset(slow_pc)
+        self.compiled_block(block_id)?.slow_resume_offset(slow_pc)
     }
 
     fn on_abrupt_completion(&mut self, block_id: Option<usize>, _site: usize, _caught: bool) {
         if self.compiled_block(block_id).is_some() {
             self.stats.abrupt_completions += 1;
+            self.counters_mut(block_id).abrupt_completions += 1;
         }
     }
 }

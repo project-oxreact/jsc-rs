@@ -2256,3 +2256,172 @@ fn try_catch_finally_abrupt_completion_through_calls_getters_and_throws_match_in
         );
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn per_block_transition_counters_jettison_recompilation_and_retirement_preserve_semantics() {
+    use jsc_rs::baseline::JettisonReason;
+
+    // 1. Explicit invalidation/jettison + recompilation across two executions of the same tier.
+    let explicit_src = "
+        function work(o, a, n) {
+            let s = 0;
+            for (let i = 0; i < n; i++) {
+                a[i] = i + o.k;
+                s += a[i];
+            }
+            return s;
+        }
+        let obj = { k: 3 };
+        let arr = [];
+        let out = 0;
+        for (let r = 0; r < 20; r++) {
+            out += work(obj, arr, 30);
+        }
+        out;
+    ";
+    let interp_script = compile_js(explicit_src);
+    let expected = interp_script
+        .execute_value(1_000_000)
+        .expect("interpreter ok");
+
+    let jit_script = compile_js(explicit_src);
+    let mut tier = BaselineTier::new(&jit_script);
+    let run1 = tier.execute_value(1_000_000).expect("baseline run 1 ok");
+    assert_eq!(run1, expected);
+
+    let b0 = tier
+        .block_stats(Some(0))
+        .expect("per-block counters for work")
+        .clone();
+    assert_eq!(b0.generation, 1);
+    assert_eq!(b0.compilations, 1);
+    assert_eq!(b0.recompilations, 0);
+    assert_eq!(b0.jettisons, 0);
+    assert!(b0.entries + b0.osr_entries >= 1);
+    assert!(b0.array_index_hits >= 100);
+    assert!(b0.property_cache_hits >= 100);
+
+    // Aggregate BaselineStats equals the sum of per-block counters.
+    let sum_entries: usize = tier.all_block_stats().values().map(|c| c.entries).sum();
+    let sum_array_hits: usize = tier
+        .all_block_stats()
+        .values()
+        .map(|c| c.array_index_hits)
+        .sum();
+    assert_eq!(sum_entries, tier.stats().native_entries);
+    assert_eq!(sum_array_hits, tier.stats().array_index_hits);
+
+    // Explicitly jettison block 0, verify unmapped + jettisoned state, then recompile & re-run!
+    assert!(tier.invalidate_block(Some(0), JettisonReason::Explicit));
+    assert!(tier.compiled_block(Some(0)).is_none());
+    assert!(tier.is_jettisoned(Some(0)));
+    assert!(!tier.is_retired(Some(0)));
+    assert_eq!(
+        tier.block_stats(Some(0)).unwrap().last_jettison,
+        Some(JettisonReason::Explicit)
+    );
+    assert_eq!(tier.recompile_block(Some(0)), Ok(true));
+    assert!(tier.compiled_block(Some(0)).is_some());
+    assert!(!tier.is_jettisoned(Some(0)));
+    assert_eq!(tier.block_stats(Some(0)).unwrap().generation, 2);
+    assert_eq!(tier.block_stats(Some(0)).unwrap().recompilations, 1);
+
+    let run2 = tier.execute_value(1_000_000).expect("baseline run 2 ok");
+    assert_eq!(run2, expected);
+    assert_eq!(tier.stats().jettisons, 1);
+    assert_eq!(tier.stats().recompilations, 1);
+
+    // 2. Automatic jettison -> cooldown -> recompilation -> retirement on sustained slow exits,
+    //    including an active recursive/callback frame that triggers jettison mid-call!
+    let thrash_src = "
+        function polyAdd(a, b) {
+            let r = a + b;
+            return r;
+        }
+        function caller(x, n) {
+            let acc = 0;
+            for (let i = 0; i < n; i++) {
+                let v = polyAdd(x, i);
+                acc = typeof v === 'string' ? acc + v.length : acc + v;
+            }
+            return acc;
+        }
+        // Warm both polyAdd and caller on Int32.
+        let total = 0;
+        for (let k = 0; k < 60; k++) {
+            total += caller(k, 4);
+        }
+        // Now trigger sustained string slow exits across 150 calls -> multiple auto-jettisons,
+        // cooldowns, recompilations, and clean retirement without thrashing or losing precision.
+        total += caller('prefix', 150);
+        // After retirement, numeric calls continue cleanly with exact semantics.
+        total += caller(5, 20);
+        total;
+    ";
+    let t_interp_script = compile_js(thrash_src);
+    let t_expected = t_interp_script
+        .execute_value(2_000_000)
+        .expect("thrash interp ok");
+    let t_jit_script = compile_js(thrash_src);
+    let mut t_tier = BaselineTier::new(&t_jit_script);
+    let t_actual = t_tier.execute_value(2_000_000).expect("thrash baseline ok");
+    assert_eq!(t_actual, t_expected);
+
+    let poly_stats = t_tier
+        .block_stats(Some(0))
+        .expect("per-block stats for polyAdd");
+    assert!(
+        poly_stats.jettisons >= 3,
+        "expected repeated auto-jettisons up to retirement: {poly_stats:?}"
+    );
+    assert_eq!(
+        poly_stats.recompilations, 2,
+        "expected bounded recompilation cap: {poly_stats:?}"
+    );
+    assert_eq!(
+        poly_stats.last_jettison,
+        Some(JettisonReason::ExcessiveSlowExits)
+    );
+    assert!(
+        t_tier.is_retired(Some(0)),
+        "expected chronically slow-exiting block to retire cleanly: {poly_stats:?}"
+    );
+    assert_eq!(
+        t_tier.stats().jettisons,
+        poly_stats.jettisons + t_tier.block_stats(Some(1)).map_or(0, |b| b.jettisons)
+    );
+
+    // Exact budget parity across auto-jettison and recompilation.
+    let mut low = 0usize;
+    let mut high = 300_000usize;
+    let probe = compile_js(thrash_src);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if probe.execute_value(mid).is_ok() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 500 && min_budget < 300_000);
+    for budget in [
+        0,
+        15,
+        min_budget / 3,
+        (min_budget * 2) / 3,
+        min_budget - 10,
+        min_budget - 1,
+        min_budget,
+        min_budget + 1,
+    ] {
+        let i_s = compile_js(thrash_src);
+        let j_s = compile_js(thrash_src);
+        assert_eq!(
+            execute_script_with_baseline(&j_s, budget).map(|r| r.value),
+            i_s.execute_value(budget),
+            "jettison budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}

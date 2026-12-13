@@ -1460,6 +1460,8 @@ fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, Bas
     {
         let _ = (case.expect_osr, case.expect_slow_exit, case.expect_refusal);
         assert_eq!(stats.compiled_blocks, 0);
+        assert_eq!(stats.jettisons, 0);
+        assert_eq!(stats.recompilations, 0);
         assert_eq!(stats.native_entries, 0);
         assert_eq!(stats.native_osr_entries, 0);
         assert_eq!(stats.native_call_handoffs, 0);
