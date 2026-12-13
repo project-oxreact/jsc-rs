@@ -35,13 +35,13 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-//! Lower the explicit `Array.prototype.some.call`/`.every.call` forms for
-//! array-like receivers. The receiver is boxed as needed, `length` is read and
+//! Lower the explicit `Array.prototype.some.call`/`.every.call`/`.forEach.call`
+//! forms for array-like receivers. The receiver is boxed as needed, `length` is read and
 //! converted, then the callback is checked for callability, matching the pinned
 //! builtins' order. The shared indexed loop reads each present index with an
 //! ordinary get and calls back with `(element, index, receiver)`, honoring
-//! `thisArg`. `some` stops at the first truthy result and `every` at the first
-//! falsy one. Holes are skipped; inherited values, accessors and proxies stay
+//! `thisArg`. `some` stops at the first truthy result, `every` at the first
+//! falsy one, and `forEach` ignores the result. Holes are skipped; inherited values, accessors and proxies stay
 //! visible.
 
 use super::array_iteration::Iteration;
@@ -80,13 +80,23 @@ impl Compiler<'_> {
         self.predicate_shadow(p, object, depth, call, "every")
     }
 
+    pub(super) fn for_each_shadow(
+        &mut self,
+        p: &Program,
+        object: ExprId,
+        depth: u16,
+        call: (usize, usize),
+    ) -> Result<Option<(i32, Label)>> {
+        self.predicate_shadow(p, object, depth, call, "forEach")
+    }
+
     pub(super) fn borrowed_some(
         &mut self,
         inputs: &[i32],
         apply: bool,
         call: (usize, usize),
     ) -> Result<i32> {
-        self.borrowed_predicate(Iteration::Any, inputs, apply, call)
+        self.borrowed_iteration(Iteration::Any, inputs, apply, call)
     }
 
     pub(super) fn borrowed_every(
@@ -95,13 +105,22 @@ impl Compiler<'_> {
         apply: bool,
         call: (usize, usize),
     ) -> Result<i32> {
-        self.borrowed_predicate(Iteration::Every, inputs, apply, call)
+        self.borrowed_iteration(Iteration::Every, inputs, apply, call)
     }
 
-    /// The intrinsic predicate algorithm for
+    pub(super) fn borrowed_for_each(
+        &mut self,
+        inputs: &[i32],
+        apply: bool,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        self.borrowed_iteration(Iteration::ForEach, inputs, apply, call)
+    }
+
+    /// The intrinsic callback algorithm for
     /// `inputs = [receiver, callback, thisArg]`, or `[receiver, argumentList]`
     /// for `apply`.
-    fn borrowed_predicate(
+    fn borrowed_iteration(
         &mut self,
         method: Iteration,
         inputs: &[i32],
@@ -156,8 +175,6 @@ impl Compiler<'_> {
         )?;
 
         let result = self.local()?;
-        let initial = self.constant(Word::from_bool(method == Iteration::Every))?;
-        self.mov(result, initial)?;
         let stop = self.out.new_label();
         let iteration_inputs = [receiver, callback, this_arg];
         self.indexed_iteration(method, &iteration_inputs, call, length, result, stop)?;

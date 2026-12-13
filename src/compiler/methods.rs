@@ -20,6 +20,7 @@ enum Borrowed {
     Some,
     Every,
     RegExpToString,
+    ForEach,
 }
 
 impl Compiler<'_> {
@@ -118,9 +119,13 @@ impl Compiler<'_> {
                 Some((Borrowed::Some, shadow, args))
             } else if let Some((shadow, args)) = self.every_shadow(p, *object, depth, call)? {
                 Some((Borrowed::Every, shadow, args))
-            } else {
+            } else if let Some((shadow, args)) =
                 self.regexp_to_string_shadow(p, *object, depth, call)?
-                    .map(|(shadow, args)| (Borrowed::RegExpToString, shadow, args))
+            {
+                Some((Borrowed::RegExpToString, shadow, args))
+            } else {
+                self.for_each_shadow(p, *object, depth, call)?
+                    .map(|(shadow, args)| (Borrowed::ForEach, shadow, args))
             }
         } else if matches!(host, Some(Host::Forward(true))) {
             if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
@@ -135,9 +140,11 @@ impl Compiler<'_> {
                 Some((Borrowed::LastIndexOf, shadow, args))
             } else if let Some((shadow, args)) = self.some_shadow(p, *object, depth, call)? {
                 Some((Borrowed::Some, shadow, args))
+            } else if let Some((shadow, args)) = self.every_shadow(p, *object, depth, call)? {
+                Some((Borrowed::Every, shadow, args))
             } else {
-                self.every_shadow(p, *object, depth, call)?
-                    .map(|(shadow, args)| (Borrowed::Every, shadow, args))
+                self.for_each_shadow(p, *object, depth, call)?
+                    .map(|(shadow, args)| (Borrowed::ForEach, shadow, args))
             }
         } else {
             None
@@ -385,6 +392,9 @@ impl Compiler<'_> {
                 }
                 Some((Borrowed::RegExpToString, _, _)) => {
                     self.regexp_to_string_generic(&inputs[1..], call)?
+                }
+                Some((Borrowed::ForEach, _, _)) => {
+                    self.borrowed_for_each(&inputs[1..], matches!(host, Host::Forward(true)), call)?
                 }
                 None => unreachable!("intrinsic path has a borrowed method"),
             };
