@@ -936,6 +936,20 @@ pub(crate) fn error_kinds() -> impl Iterator<Item = &'static str> {
 }
 
 impl Realm {
+    // Read only an own numeric data property. A stack capture must never
+    // enter a user getter while walking active frames.
+    pub(in crate::interpreter) fn trace_limit(self: &Rc<Self>) -> Result<usize, Error> {
+        let constructor = self.prototypes()?.error_constructors[0];
+        let limit = self
+            .space
+            .get_own_property(constructor, &"stackTraceLimit".into())
+            .map_err(|_| Error::Heap)?;
+        Ok(match limit.and_then(|d| d.value().copied()) {
+            Some(Value::Scalar(n)) => n.as_number().unwrap_or_default() as usize,
+            _ => 0,
+        })
+    }
+
     pub(super) fn exception(self: &Rc<Self>, name: &'static str, message: R) -> Result<R, Error> {
         let kind = error_kinds().position(|n| n == name).unwrap_or(0);
         let message = match message {

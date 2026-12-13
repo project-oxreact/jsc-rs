@@ -7,6 +7,22 @@ use conversion::Hint;
 
 impl Compiler<'_> {
     pub(super) fn error_frame(&mut self, kind: usize, construct: bool) -> Result<(i32, usize)> {
+        let (error, count) = self.error_instance(kind, construct)?;
+        // Only the base Error constructor skips through a subclass caller.
+        let mut args = vec![error];
+        if kind == 0 && construct {
+            args.push(FIRST_ARGUMENT as i32 - 1);
+        }
+        self.emit_call(
+            Callee::CaptureStack { explicit: false },
+            &args,
+            (0, 0),
+            false,
+        )?;
+        Ok((error, count))
+    }
+
+    fn error_instance(&mut self, kind: usize, construct: bool) -> Result<(i32, usize)> {
         let first = FIRST_ARGUMENT as i32;
         let target = if construct {
             first - 1

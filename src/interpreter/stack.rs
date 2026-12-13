@@ -3,6 +3,7 @@
 // adapted from WebKit Source/JavaScriptCore/interpreter/CallFrame.h and
 // llint/LowLevelInterpreter{,64}.asm. See WEBKIT-LICENSES and COPYING.LIB.
 
+mod error_trace;
 mod generator;
 mod microtasks;
 use super::object::GeneratorState;
@@ -61,6 +62,7 @@ const MAX_STACK_WORDS: usize = 1 << 20;
 #[derive(Clone, Copy)]
 pub(crate) enum Callee<B> {
     Import { rejected: bool },
+    CaptureStack { explicit: bool },
     Array(ArrayBuiltin),
     Host(B),
     Function(usize),
@@ -980,6 +982,7 @@ fn execute_script_inner<B: ScriptHost>(
     let script_function_count = functions.len();
     let mut functions: Vec<_> = functions.iter().map(Code::Script).collect();
     let mut dynamic = dynamic::Dynamic::new();
+    let mut traces = error_trace::Sources::new(script_source, main.shell_eval.is_some());
     #[cfg(feature = "baseline-jit")]
     let entry = {
         let mut entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
@@ -1484,6 +1487,19 @@ fn execute_script_inner<B: ScriptHost>(
                     return Err(unsupported);
                 }
                 active.pc = resume;
+                if let Callee::CaptureStack { explicit } = target {
+                    match traces.capture(&stack, &realm, &args, explicit, &mut budget, offset) {
+                        Ok(()) => stack
+                            .frame(id)
+                            .frame()
+                            .0
+                            .write(dst, Word::UNDEFINED.into())?,
+                        Err(error) => {
+                            stack.raise(&mut available, offset, realm.builtin_exception(error)?)?
+                        }
+                    }
+                    continue;
+                }
                 if let Callee::Import { rejected } = target {
                     let promise = stack.tasks.import(&realm, args, rejected, &mut budget)?;
                     stack.frame(id).frame().0.write(dst, promise)?;
@@ -1900,7 +1916,10 @@ fn execute_script_inner<B: ScriptHost>(
                                 };
                                 (info.index, info.parent, Some(value))
                             }
-                            Callee::Array(_) | Callee::Import { .. } | Callee::Host(_) => {
+                            Callee::Array(_)
+                            | Callee::CaptureStack { .. }
+                            | Callee::Import { .. }
+                            | Callee::Host(_) => {
                                 unreachable!()
                             }
                         };
@@ -1958,7 +1977,13 @@ fn execute_script_inner<B: ScriptHost>(
                         child.registers[callee.locals + FIRST_ARGUMENT - 1] = receiver;
                         stack.push(child);
                     }
-                    (None, Callee::Array(_) | Callee::Import { .. } | Callee::Host(_)) => {
+                    (
+                        None,
+                        Callee::Array(_)
+                        | Callee::CaptureStack { .. }
+                        | Callee::Import { .. }
+                        | Callee::Host(_),
+                    ) => {
                         return Err(unsupported);
                     }
                 }

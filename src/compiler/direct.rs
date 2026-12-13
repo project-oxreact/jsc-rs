@@ -376,7 +376,10 @@ impl Compiler<'_> {
             let target = match callee {
                 Callee::Function(index) => Callee::Function(index),
                 Callee::Register(reg) => Callee::Register(reg),
-                Callee::Array(_) | Callee::Import { .. } | Callee::Host(_) => {
+                Callee::Array(_)
+                | Callee::CaptureStack { .. }
+                | Callee::Import { .. }
+                | Callee::Host(_) => {
                     return Err(Error::Unsupported {
                         offset,
                         feature: "spread in host call",
@@ -796,6 +799,7 @@ impl Compiler<'_> {
         )?;
         let callee = match callee {
             Callee::Array(method) => Callee::Array(method),
+            Callee::CaptureStack { explicit } => Callee::CaptureStack { explicit },
             Callee::Import { rejected } => Callee::Import { rejected },
             Callee::Host(host) => Callee::Host(Builtin {
                 host,
@@ -804,9 +808,7 @@ impl Compiler<'_> {
                 construct: kind != CallKind::Call,
             }),
             Callee::Function(index) => {
-                if self.instance_fields == Some(index) {
-                    self.expression_spans.insert(site.offset(), call);
-                }
+                self.expression_spans.insert(site.offset(), call);
                 Callee::Function(index)
             }
             Callee::Register(reg) => {

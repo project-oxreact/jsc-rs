@@ -385,6 +385,21 @@ impl Realm {
                 &Descriptor::data(Some(prototype), Some(false), Some(false), Some(false)),
             )?;
             if kind == 0 {
+                space.define_own_property(
+                    constructor,
+                    &"stackTraceLimit".into(),
+                    &Descriptor::data(Some(Value::int32(100)), Some(true), Some(true), Some(true)),
+                )?;
+                let capture = self.dynamic_intrinsic(
+                    function_prototype,
+                    "captureStackTrace",
+                    HostConstructor::Builtin(BuiltinFrame::CaptureStackTrace),
+                )?;
+                space.define_own_property(
+                    constructor,
+                    &"captureStackTrace".into(),
+                    &Descriptor::data(Some(capture), Some(true), Some(false), Some(true)),
+                )?;
                 let is_error = self.dynamic_intrinsic(
                     function_prototype,
                     "isError",

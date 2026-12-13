@@ -4,6 +4,21 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let C=Error;print(Object.getOwnPropertyNames(C).join(),C.stackTraceLimit,C.captureStackTrace.length);
+         let d=Object.getOwnPropertyDescriptor(C,'stackTraceLimit');print(d.writable,d.enumerable,d.configurable);
+         function f(){return new Error('x')}let e=f();print(Object.getOwnPropertyNames(e).join(),e.stack.split('@')[0],e.line,typeof e.column);
+         let q=Object.getOwnPropertyDescriptor(e,'stack');print(q.writable,q.enumerable,q.configurable);
+         C.stackTraceLimit=1;print(f().stack.split('@').length);C.stackTraceLimit=0;print(typeof f().stack,Object.hasOwn(f(),'line'));
+         let g=createGlobalObject();print(typeof g.Error('f').stack,g.Error.stackTraceLimit)",
+        "length,name,prototype,stackTraceLimit,captureStackTrace,isError 100 0\ntrue true true\nmessage,line,column,sourceURL,stack f 3 number\ntrue false true\n2\nundefined false\nstring 100",
+    ),
+    (
+        "let t={};function hide(){Error.captureStackTrace(t,hide)}function outer(){hide()}outer();print(t.stack.split('@')[0],Object.getOwnPropertyNames(t).join(),Error.isError(t));
+         let v={};Error.captureStackTrace(v, function absent(){});print(v.stack.length);try{Error.captureStackTrace(0)}catch(e){print(e.name,e.message)}
+         let s=Error.captureStackTrace;print(s.call(null,t),t.stack.split('@')[0])",
+        "outer stack false\n0\nTypeError captureStackTrace expects the first argument to be an object\nundefined global code",
+    ),
+    (
         "let g=createGlobalObject(),C=WebAssembly.CompileError;print(C===WebAssembly['CompileError'],C===globalThis.WebAssembly.CompileError,C!==g.WebAssembly.CompileError,typeof CompileError);
          for(let E of [C,WebAssembly.LinkError,WebAssembly.RuntimeError]){class D extends E{}let x=new D(7,{cause:'test'});print(x.name,x.message,x.cause,x instanceof D,x instanceof E,x instanceof Error,Object.getPrototypeOf(E)===Error,Error.isError(x))}
          try{new WebAssembly.Module(new Uint8Array(0))}catch(e){print(e instanceof C,e.constructor===C,Error.isError(e))}
@@ -220,6 +235,7 @@ fn pinned_error_subclasses_and_iterator_close() {
     compare(&format!("{class}\nvar e; {check}"));
 
     for name in [
+        "stack-trace-error-subclasses.js",
         "iterator-helper-close-timing.js",
         "iterator-helpers-close-for-invalid-argument.js",
         "iterator-helpers-flatmap-close-iterator.js",

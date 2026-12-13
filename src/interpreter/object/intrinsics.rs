@@ -21,6 +21,7 @@ pub(crate) enum BuiltinFrame {
     },
     IsError,
     ErrorToString,
+    CaptureStackTrace,
     Bind,
     FunctionCall,
     FunctionApply,
@@ -94,7 +95,10 @@ impl BuiltinFrame {
             Self::TypedPrototype("reverse" | "toReversed" | "entries" | "keys" | "toString", _) => {
                 0
             }
-            Self::ErrorToString | Self::TypedOf | Self::Math("random") => 0,
+            Self::CaptureStackTrace
+            | Self::ErrorToString
+            | Self::TypedOf
+            | Self::Math("random") => 0,
             Self::ObjectDefineGetter | Self::ObjectDefineSetter => 2,
             Self::ParseInt | Self::Math("atan2" | "hypot" | "imul" | "min" | "max" | "pow") => 2,
             Self::WasmCustomSections => 2,
@@ -411,6 +415,7 @@ impl HostConstructor {
                 | Self::Error(_)
                 | Self::Builtin(
                     IsError
+                        | CaptureStackTrace
                         | ErrorToString
                         | Object(_)
                         | ObjectDefineGetter

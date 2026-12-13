@@ -111,6 +111,17 @@ impl Compiler<'_> {
             }
             ObjectFromEntries => return Ok((self.object_from_entries(&[first], call)?, 1)),
             NativeError { kind, construct } => return self.error_frame(kind, construct),
+            CaptureStackTrace => {
+                return Ok((
+                    self.emit_call(
+                        Callee::CaptureStack { explicit: true },
+                        &[first, first + 1],
+                        call,
+                        false,
+                    )?,
+                    2,
+                ));
+            }
             ErrorToString => return self.error_to_string(first - 1),
             IsError => (Host::IsError, vec![first]),
             ObjectValue => (Host::ObjectValue, vec![first]),
