@@ -266,7 +266,8 @@ pub(super) enum Host {
     CollectionSourceLimit,
     RequireMapEntry,
     CollectionMethod(CollectionMethod),
-    ErrorConstructor(usize),
+    AllocateError(usize),
+    IsError,
     ErrorConstructorValue(usize),
     CollectionForEachCheck(CollectionKind),
     MapGetOrInsertComputedKey,
@@ -542,13 +543,6 @@ impl Compiler<'_> {
             "decodeURIComponent" => Host::Uri(UriBuiltin::DecodeComponent),
             "escape" => Host::Uri(UriBuiltin::Escape),
             "unescape" => Host::Uri(UriBuiltin::Unescape),
-            "Error" => Host::ErrorConstructor(0),
-            "EvalError" => Host::ErrorConstructor(1),
-            "RangeError" => Host::ErrorConstructor(2),
-            "ReferenceError" => Host::ErrorConstructor(3),
-            "SyntaxError" => Host::ErrorConstructor(4),
-            "TypeError" => Host::ErrorConstructor(5),
-            "URIError" => Host::ErrorConstructor(6),
             _ => return None,
         })
     }
@@ -613,13 +607,6 @@ impl Compiler<'_> {
             "Map" => PrototypeKind::Map,
             "Set" => PrototypeKind::Set,
             "RegExp" => PrototypeKind::RegExp,
-            "Error" => PrototypeKind::Error(0),
-            "EvalError" => PrototypeKind::Error(1),
-            "RangeError" => PrototypeKind::Error(2),
-            "ReferenceError" => PrototypeKind::Error(3),
-            "SyntaxError" => PrototypeKind::Error(4),
-            "TypeError" => PrototypeKind::Error(5),
-            "URIError" => PrototypeKind::Error(6),
             "AggregateError" => PrototypeKind::Error(crate::interpreter::AGGREGATE_ERROR),
             _ => return None,
         })
@@ -2549,8 +2536,11 @@ impl Builtin {
                 }
                 return Ok(first.clone());
             }
-            Host::ErrorConstructor(kind) => {
-                return runtime.error_constructor(kind, args, site);
+            Host::AllocateError(kind) => {
+                return runtime.allocate_error(kind, first, argument(args, 1));
+            }
+            Host::IsError => {
+                Word::from_bool(matches!(first, RuntimeValue::Object(o) if o.is_error()))
             }
             Host::ErrorConstructorValue(kind) => {
                 return runtime.error_constructor_value(kind);

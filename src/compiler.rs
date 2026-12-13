@@ -114,6 +114,7 @@ mod date;
 mod destructuring;
 mod direct;
 mod enumeration;
+mod errors;
 mod eval;
 mod eval_bindings;
 mod finally;
@@ -1083,19 +1084,6 @@ impl<'a> Compiler<'a> {
                 (offset, offset),
                 false,
             ),
-            "Error" | "EvalError" | "RangeError" | "ReferenceError" | "SyntaxError"
-            | "TypeError" | "URIError" => {
-                let kind = interpreter::ERROR_NAMES
-                    .iter()
-                    .position(|n| *n == name)
-                    .expect("error name");
-                self.emit_call(
-                    Callee::Host(builtins::Host::ErrorConstructorValue(kind)),
-                    &[],
-                    (offset, offset),
-                    false,
-                )
-            }
             _ if self.is_hidden_name(name) && self.builtin(name).is_none() => {
                 self.missing_in_default(name)
             }
@@ -1462,9 +1450,7 @@ impl<'a> Compiler<'a> {
             ExprKind::Construct { callee, .. }
                 if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name)
                     if (matches!(name.as_str(), "RegExp" | "BigInt" | "Symbol"
-                        | "Number" | "Boolean" | "String"
-                        | "Error" | "EvalError" | "RangeError" | "ReferenceError" | "SyntaxError"
-                        | "TypeError" | "URIError")
+                        | "Number" | "Boolean" | "String")
                         || builtins::is_buffer_constructor(name) && !(self.shell && builtins::typed_array_element(name).is_some()))
                         && self.binding(name).is_none()) =>
             {
@@ -1670,26 +1656,6 @@ impl<'a> Compiler<'a> {
                 self.enumeration(p, left, *right, *body, enumeration::Kind::Async, next)?;
             }
             StmtKind::Throw(value) => {
-                // Only specialize unshadowed constructors with no options or
-                // additional arguments. Evaluate the message at the throw site.
-                if let ExprKind::Construct { callee, arguments }
-                | ExprKind::Call {
-                    callee, arguments, ..
-                } = &p.expr(*value).kind
-                    && arguments.len() <= 1
-                    && let ExprKind::Identifier(name) = &p.expr(*callee).kind
-                    && self.binding(name).is_none()
-                    && let Some(kind) = interpreter::ERROR_NAMES.iter().position(|n| n == name)
-                {
-                    let message = match arguments.first() {
-                        Some(id) => self.expr(p, *id, next)?,
-                        None => self.constant(Word::UNDEFINED)?,
-                    };
-                    return self.emit(
-                        "op_throw_static_error",
-                        &[Register(message), Unsigned(kind as u32)],
-                    );
-                }
                 let reg = self.expr(p, *value, next)?;
                 self.emit("op_throw", &[Register(reg)])?;
             }

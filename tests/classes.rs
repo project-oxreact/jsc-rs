@@ -1331,11 +1331,7 @@ fn declarations_emit_definitions_and_preserve_completion() {
 #[test]
 fn unsupported_class_features() {
     assert!(matches!(
-        compile(
-            &"class C extends Error {}"
-                .encode_utf16()
-                .collect::<Vec<_>>()
-        ),
+        compile(&"class C extends Date {}".encode_utf16().collect::<Vec<_>>()),
         Err(compiler::Error::Unsupported {
             feature: "class heritage from a native constructor",
             ..

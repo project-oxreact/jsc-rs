@@ -49,7 +49,9 @@ impl ObjectRef {
                 .is_some_and(|kind| {
                     matches!(
                         kind,
-                        HostConstructor::Collection(_) | HostConstructor::Object
+                        HostConstructor::Collection(_)
+                            | HostConstructor::Object
+                            | HostConstructor::Error(_)
                     ) || !construct && kind.is_object_intrinsic()
                 })
             || (!construct

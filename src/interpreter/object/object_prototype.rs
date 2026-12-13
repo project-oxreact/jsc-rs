@@ -168,7 +168,7 @@ impl Runtime<'_> {
                         Primitive::String => "String".to_owned(),
                         Primitive::BigInt => "BigInt".to_owned(),
                     }
-                } else if object.error_string()?.is_some() {
+                } else if object.is_error() {
                     "Error".to_owned()
                 } else {
                     "Object".to_owned()

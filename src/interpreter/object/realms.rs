@@ -70,16 +70,6 @@ impl Realm {
             )
         };
         define(roots.global, "Symbol", roots.symbol, true)?;
-        for (index, name) in ERROR_NAMES.into_iter().enumerate() {
-            let constructor = roots.error_constructors[index];
-            let parent = if index == 0 {
-                roots.function_prototype
-            } else {
-                roots.error_constructors[0]
-            };
-            self.space.set_prototype_of(constructor, Some(parent))?;
-            define(roots.global, name, constructor, true)?;
-        }
         Ok(())
     }
 

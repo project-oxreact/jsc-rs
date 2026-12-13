@@ -139,6 +139,7 @@ impl Runtime<'_> {
                         object.host_constructor(),
                         Some(
                             super::HostConstructor::Object
+                                | super::HostConstructor::Error(_)
                                 | super::HostConstructor::Collection(_)
                                 | super::HostConstructor::Iterator
                                 | super::HostConstructor::TypedArray(_)

@@ -531,8 +531,12 @@ impl<'a, B: Copy> Stack<'a, B> {
                     )
                     .unwrap_or(BuiltinFrame::ObjectValue),
                 ),
-                Some(HostConstructor::Builtin(_)) => {
-                    BuiltinFrame::for_call(&call.function, args, None)
+                Some(HostConstructor::Builtin(_) | HostConstructor::Error(_)) => {
+                    BuiltinFrame::for_call(
+                        &call.function,
+                        args,
+                        construct.then_some(&call.receiver),
+                    )
                 }
                 _ => None,
             };
@@ -1808,25 +1812,6 @@ fn execute_script_inner<B: ScriptHost>(
                                         &receiver,
                                         &args,
                                         Site { offset, text },
-                                    ) {
-                                        Ok(result) => active.frame().0.write(dst, result)?,
-                                        Err(error) => stack.raise(
-                                            &mut available,
-                                            offset,
-                                            realm.builtin_exception(error)?,
-                                        )?,
-                                    }
-                                    continue;
-                                }
-                                if let Some(kind) = value
-                                    .object()
-                                    .ok()
-                                    .and_then(|obj| obj.error_constructor_kind())
-                                {
-                                    match Runtime::new(&realm).error_constructor(
-                                        kind,
-                                        &args,
-                                        Site { offset, text: &[] },
                                     ) {
                                         Ok(result) => active.frame().0.write(dst, result)?,
                                         Err(error) => stack.raise(

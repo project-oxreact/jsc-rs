@@ -19,6 +19,7 @@ pub(crate) enum HostConstructor {
     TypedArray(Option<crate::buffers::ElementType>),
     CreateGlobalObject,
     Object,
+    Error(usize),
     Collection(CollectionKind),
     Eval,
     Function,
@@ -66,28 +67,19 @@ impl ObjectRef {
 }
 
 impl Runtime<'_> {
-    pub(crate) fn error_constructor(
+    pub(crate) fn allocate_error(
         &self,
         kind: usize,
-        args: &[R],
-        _site: Site<'_>,
+        target: &R,
+        prototype: &R,
     ) -> Result<R, Error> {
-        let message = match args.first() {
-            Some(value) if !value.as_scalar().is_some_and(Word::is_undefined) => {
-                Some(match value.intrinsic_string()? {
-                    Some(text) => text,
-                    None => value.to_js_string(),
-                })
-            }
-            _ => None,
+        let realm = self.realm();
+        let proto = match prototype {
+            R::Object(o) if o.is_proxy() => return Err(super::proxy::unsupported()),
+            R::Object(o) => o.identity(),
+            _ => realm.constructor_roots(target)?.errors[kind],
         };
-        let cause = match args.get(1) {
-            Some(R::Object(options)) if options.has("cause".into())? => {
-                Some(options.get(&"cause".encode_utf16().collect::<Vec<_>>())?)
-            }
-            _ => None,
-        };
-        self.realm().error_object(kind, message, cause)
+        realm.new_error(proto)
     }
 
     pub(crate) fn error_constructor_value(&self, kind: usize) -> Result<R, Error> {
@@ -126,6 +118,7 @@ impl Runtime<'_> {
                         o.host_constructor(),
                         Some(
                             HostConstructor::Object
+                                | HostConstructor::Error(_)
                                 | HostConstructor::Collection(_)
                                 | HostConstructor::Iterator
                                 | HostConstructor::TypedArray(_)

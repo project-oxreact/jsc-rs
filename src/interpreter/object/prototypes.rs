@@ -318,6 +318,8 @@ impl Realm {
             space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
         let bigint_to_string =
             self.init_bigint_objects(object, global, (bigint, bigint_constructor))?;
+        let function_prototype =
+            self.dynamic_intrinsic(object, "", HostConstructor::FunctionPrototype)?;
         let mut errors = [Value::NULL; super::ERROR_KIND_COUNT];
         let mut error_constructors = [Value::NULL; super::ERROR_KIND_COUNT];
         for (kind, name) in super::error_kinds().enumerate() {
@@ -337,20 +339,26 @@ impl Realm {
                 )?;
             }
             let aggregate = kind == super::AGGREGATE_ERROR;
-            let parent = if aggregate {
-                error_constructors[0]
+            let parent = if kind == 0 {
+                function_prototype
             } else {
-                object
+                error_constructors[0]
             };
-            let constructor = space.new_object(Some(parent))?;
-            if aggregate {
+            let constructor = if aggregate {
                 use crate::objects::promise::{Function, Slot};
-                space.vm().write(constructor, |o| {
+                let id = space.new_object(Some(parent))?;
+                space.vm().write(id, |o| {
                     o.promise = Some(Box::new(Slot::Function(Function::AggregateError)))
                 })?;
+                self.name_intrinsic(id, parent, name, 2.0)?;
+                id
+            } else {
+                self.dynamic_intrinsic(parent, name, HostConstructor::Error(kind))?
+            };
+            if kind < ERROR_NAMES.len() || aggregate {
                 space.define_own_property(
                     global,
-                    &"AggregateError".into(),
+                    &name.into(),
                     &Descriptor::data(Some(constructor), Some(true), Some(false), Some(true)),
                 )?;
             }
@@ -359,16 +367,16 @@ impl Realm {
                 &"prototype".into(),
                 &Descriptor::data(Some(prototype), Some(false), Some(false), Some(false)),
             )?;
-            for (key, text) in [("name", name), ("length", "")] {
-                let value = if key == "length" {
-                    Value::Scalar(Word::from_u32(if aggregate { 2 } else { 1 }))
-                } else {
-                    self.prototype_string(text)?
-                };
+            if kind == 0 {
+                let is_error = self.dynamic_intrinsic(
+                    function_prototype,
+                    "isError",
+                    HostConstructor::Builtin(BuiltinFrame::IsError),
+                )?;
                 space.define_own_property(
                     constructor,
-                    &key.into(),
-                    &Descriptor::data(Some(value), Some(false), Some(false), Some(true)),
+                    &"isError".into(),
+                    &Descriptor::data(Some(is_error), Some(true), Some(false), Some(true)),
                 )?;
             }
             space.define_own_property(
@@ -422,8 +430,6 @@ impl Realm {
         )?;
         let map = space.new_object(Some(object))?;
         let set = space.new_object(Some(object))?;
-        let function_prototype =
-            self.dynamic_intrinsic(object, "", HostConstructor::FunctionPrototype)?;
         // %IteratorPrototype%, which the three kinds of iterator inherit.
         let iterator_prototype = space.new_object(Some(object))?;
         let identity = space.new_object(Some(object))?;

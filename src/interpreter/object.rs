@@ -949,7 +949,7 @@ impl Realm {
         cause: Option<R>,
     ) -> Result<R, Error> {
         let prototype = *self.prototypes()?.errors.get(kind).ok_or(Error::Property)?;
-        let value = self.create_with_prototype(prototype)?;
+        let value = self.new_error(prototype)?;
         let object = value.object()?;
         for (key, item) in [("message", message), ("cause", cause)] {
             let Some(item) = item else { continue };
@@ -960,7 +960,12 @@ impl Realm {
                 .define_own_property(object.0.id, &key.into(), &descriptor)
                 .map_err(|_| Error::Property)?;
         }
-        self.errors.borrow_mut().insert(object.0.id);
+        Ok(value)
+    }
+
+    fn new_error(self: &Rc<Self>, prototype: Value) -> Result<R, Error> {
+        let value = self.create_with_prototype(prototype)?;
+        self.errors.borrow_mut().insert(value.object()?.identity());
         Ok(value)
     }
 
@@ -986,6 +991,10 @@ impl Realm {
 impl ObjectRef {
     pub(crate) fn error_constructor_kind(&self) -> Option<usize> {
         self.0.realm.error_constructor_kind(self.0.id)
+    }
+
+    pub(crate) fn is_error(&self) -> bool {
+        self.0.realm.errors.borrow().contains(&self.0.id)
     }
 
     // Preserve code units in Error.prototype.toString. Rendering through

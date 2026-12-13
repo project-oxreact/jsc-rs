@@ -343,24 +343,20 @@ fn reflect_construct_bytecode_and_limits() {
         Reflect.construct(C,{length:{valueOf(){return 2}}}).n",
     );
     assert_eq!(coerced.execute_value(2000).unwrap().to_string(), "2");
-    for (source, expected) in [
-        (
-            "Reflect.construct(Error,[])",
-            "Reflect.construct native constructor",
-        ),
-        (
-            "function C(){}Reflect.construct(C,[],RegExp)",
-            "Reflect.construct native constructor",
-        ),
-    ] {
-        assert!(
-            matches!(
-                script(source).execute_value(1000),
-                Err(Error::Unsupported { opcode, .. }) if opcode == expected
-            ),
-            "{source}"
-        );
-    }
+    assert_eq!(
+        script("Reflect.construct(Error,[]) instanceof Error")
+            .execute_value(1000)
+            .unwrap()
+            .to_string(),
+        "true"
+    );
+    assert!(matches!(
+        script("function C(){}Reflect.construct(C,[],RegExp)").execute_value(1000),
+        Err(Error::Unsupported {
+            opcode: "Reflect.construct native constructor",
+            ..
+        })
+    ));
 }
 
 #[test]

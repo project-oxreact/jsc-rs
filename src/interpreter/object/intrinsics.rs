@@ -10,6 +10,8 @@ use prototypes::Prototypes;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BuiltinFrame {
     ObjectValue,
+    NativeError { kind: usize, construct: bool },
+    IsError,
     Bind,
     ForwardBound { construct: bool },
     InstanceOf { ordinary: bool },
@@ -75,6 +77,9 @@ impl BuiltinFrame {
         let construct = new_target.is_some();
         let input_object = matches!(args.first(), Some(R::Object(_)));
         match object.host_constructor() {
+            Some(HostConstructor::Error(kind)) => {
+                return Some(Self::NativeError { kind, construct });
+            }
             Some(HostConstructor::TypedArray(Some(_))) if construct => {
                 return Some(Self::TypedConstruct);
             }
@@ -365,8 +370,10 @@ impl HostConstructor {
         matches!(
             self,
             Self::Object
+                | Self::Error(_)
                 | Self::Builtin(
-                    Object(_)
+                    IsError
+                        | Object(_)
                         | ObjectFromEntries
                         | ObjectGroupBy
                         | Reflect(_)
@@ -421,7 +428,9 @@ impl HostConstructor {
             Self::Boolean => runtime.construct_boolean(args, construct, new_target),
             Self::String => runtime.construct_string(args, construct, offset, new_target),
             Self::BigInt if !construct => runtime.construct_bigint(args, site),
-            Self::Function | Self::GeneratorFunction => Err(runtime.unsupported(site)),
+            Self::Function | Self::GeneratorFunction | Self::Error(_) => {
+                Err(runtime.unsupported(site))
+            }
             Self::CreateGlobalObject | Self::Eval | Self::Builtin(_) if !construct => {
                 Err(runtime.unsupported(site))
             }

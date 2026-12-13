@@ -1030,9 +1030,7 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                         offset: 0,
                         text: &[],
                     };
-                    let result = if let Some(kind) = object.error_constructor_kind() {
-                        runtime.error_constructor(kind, &args, site)
-                    } else if let Some(method) = object.collection_function() {
+                    let result = if let Some(method) = object.collection_function() {
                         runtime.call_collection_function(method, &receiver, &args, site)
                     } else if object.is_wasm_function() {
                         runtime.call_wasm_function(object, &args, site)

@@ -324,7 +324,7 @@ pub(crate) fn element_number(value: &R) -> Result<f64, Error> {
             &text.encode_utf16().collect::<Vec<_>>(),
         ));
     }
-    if object.has_array_storage() || object.error_string()?.is_some() {
+    if object.has_array_storage() || object.is_error() {
         let text = value.intrinsic_string()?.ok_or_else(unsupported)?;
         return text.try_to_number();
     }
