@@ -116,13 +116,111 @@ impl Runtime<'_> {
         if !matches!(
             other.collection_kind(),
             Some(CollectionKind::Set | CollectionKind::Map)
-        ) {
+        ) || !self.set_superset_storage_safe(other)?
+        {
             return Ok(UNDEFINED);
         }
         self.set_algebra(
             CollectionMethod::IsSupersetOf,
             &[receiver.clone(), other.clone()],
             site,
+        )
+    }
+
+    /// The storage fast path is valid only while the collection still has its
+    /// intrinsic prototype and pristine methods. A Set fast path ignores an own
+    /// `size` override, as the native watchpoint does, but any own `has`/`keys`
+    /// or modified prototype methods fall back to the observable path. A Map
+    /// checks all three properties, including `size`.
+    fn set_superset_storage_safe(&self, other: &R) -> Result<bool, Error> {
+        let Some(kind @ (CollectionKind::Set | CollectionKind::Map)) = other.collection_kind()
+        else {
+            return Ok(false);
+        };
+        let R::Object(object) = other else {
+            return Ok(false);
+        };
+        let realm = self.realm();
+        let space = &realm.space;
+        let roots = realm.prototypes()?;
+        let root = match kind {
+            CollectionKind::Set => roots.set,
+            CollectionKind::Map => roots.map,
+        };
+        if kind == CollectionKind::Set
+            && space
+                .get_prototype_of(object.0.id)
+                .map_err(|_| Error::Heap)?
+                != Some(root)
+        {
+            return Ok(false);
+        }
+        let checks: &[(&str, CollectionFunction)] = if kind == CollectionKind::Set {
+            &[
+                ("has", CollectionFunction::Method(CollectionMethod::Has)),
+                ("keys", CollectionFunction::Iterator(IteratorMethod::Values)),
+            ]
+        } else {
+            &[
+                ("size", CollectionFunction::Size),
+                ("has", CollectionFunction::Method(CollectionMethod::Has)),
+                ("keys", CollectionFunction::Iterator(IteratorMethod::Keys)),
+            ]
+        };
+        for (name, expected) in checks {
+            let key = PropertyKey::from(*name);
+            if space
+                .get_own_property(object.0.id, &key)
+                .map_err(|_| Error::Heap)?
+                .is_some()
+            {
+                return Ok(false);
+            }
+            let mut current = if kind == CollectionKind::Set {
+                Some(root)
+            } else {
+                space
+                    .get_prototype_of(object.0.id)
+                    .map_err(|_| Error::Heap)?
+            };
+            let mut found = false;
+            while let Some(id) = current {
+                if let Some(property) = space.get_own_property(id, &key).map_err(|_| Error::Heap)? {
+                    if id != root {
+                        return Ok(false);
+                    }
+                    found = match property {
+                        Property::Accessor { get, .. } if *expected == CollectionFunction::Size => {
+                            self.collection_marker(get, kind, *expected)
+                        }
+                        Property::Data { value, .. } => {
+                            self.collection_marker(value, kind, *expected)
+                        }
+                        _ => false,
+                    };
+                    break;
+                }
+                if id == root {
+                    break;
+                }
+                current = space.get_prototype_of(id).map_err(|_| Error::Heap)?;
+            }
+            if !found {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn collection_marker(
+        &self,
+        value: Value,
+        kind: CollectionKind,
+        expected: CollectionFunction,
+    ) -> bool {
+        matches!(
+            self.realm().collection_functions.borrow().get(&value),
+            Some((found, function)) if *found == kind && *function == expected
         )
     }
 

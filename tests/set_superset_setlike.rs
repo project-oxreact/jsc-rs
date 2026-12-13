@@ -66,6 +66,28 @@ show("receiver-changed", () => {
         get keys() { set.clear(); return () => { throw new Error("unexpected call"); }; }
     });
 });
+function finiteKeys(log, value, missing) {
+    let n = 0;
+    return {
+        next() { log.push("next"); if (n++ === 0) return {done: false, value: missing ? value + 1 : value}; return {done: true}; },
+        return() { log.push("return"); return {}; }
+    };
+}
+show("set-own-size", () => { let o = new Set([1]); Object.defineProperty(o, "size", {get() { return 2; }}); return new Set([1]).isSupersetOf(o); });
+show("set-own-size-throws", () => { let o = new Set([1]); Object.defineProperty(o, "size", {get() { throw new RangeError("own-size"); }}); return attempt(() => new Set([1]).isSupersetOf(o)); });
+show("set-own-has", () => { let log = []; let o = new Set([1]); Object.defineProperty(o, "has", {get() { log.push("has-get"); return function () {}; }}); return [attempt(() => new Set([1]).isSupersetOf(o)), log]; });
+show("set-own-has-throws", () => { let o = new Set([1]); Object.defineProperty(o, "has", {get() { throw new RangeError("own-has"); }}); return attempt(() => new Set([1]).isSupersetOf(o)); });
+show("set-own-keys", () => { let log = []; let o = new Set([1]); Object.defineProperty(o, "keys", {get() { log.push("keys-get"); return function () { log.push("keys-call"); return finiteKeys(log, 1, true); }; }}); return [new Set([1]).isSupersetOf(o), log]; });
+show("set-own-keys-throws", () => { let o = new Set([1]); Object.defineProperty(o, "keys", {get() { throw new RangeError("own-keys"); }}); return attempt(() => new Set([1]).isSupersetOf(o)); });
+show("set-own-size-and-keys", () => { let log = []; let o = new Set([1]); Object.defineProperty(o, "size", {get() { log.push("size-get"); return 2; }}); Object.defineProperty(o, "keys", {get() { log.push("keys-get"); return function () { log.push("keys-call"); return finiteKeys(log, 1, false); }; }}); return [new Set([1]).isSupersetOf(o), log]; });
+show("set-proto-size-throws", () => { let saved = Object.getOwnPropertyDescriptor(Set.prototype, "size"); Object.defineProperty(Set.prototype, "size", {get() { throw new RangeError("proto-size"); }, configurable: true}); try { return attempt(() => new Set([1]).isSupersetOf(new Set([1]))); } finally { Object.defineProperty(Set.prototype, "size", saved); } });
+show("set-proto-has-getter", () => { let saved = Object.getOwnPropertyDescriptor(Set.prototype, "has"); let log = []; Object.defineProperty(Set.prototype, "has", {get() { log.push("has-get"); return function () {}; }, configurable: true}); try { return [new Set([1]).isSupersetOf(new Set([1])), log]; } finally { Object.defineProperty(Set.prototype, "has", saved); } });
+show("set-proto-keys", () => { let saved = Object.getOwnPropertyDescriptor(Set.prototype, "keys"); let log = []; Object.defineProperty(Set.prototype, "keys", {value: function () { log.push("keys-call"); return finiteKeys(log, 1, false); }, writable: true, configurable: true}); try { return [new Set([1]).isSupersetOf(new Set([1])), log]; } finally { Object.defineProperty(Set.prototype, "keys", saved); } });
+show("map-own-size", () => { let o = new Map([[1, "x"]]); Object.defineProperty(o, "size", {get() { return 2; }}); return new Set([1]).isSupersetOf(o); });
+show("map-own-has", () => { let log = []; let o = new Map([[1, "x"]]); Object.defineProperty(o, "has", {get() { log.push("has-get"); return function () {}; }}); return [attempt(() => new Set([1]).isSupersetOf(o)), log]; });
+show("map-own-keys", () => { let log = []; let o = new Map([[1, "x"]]); Object.defineProperty(o, "keys", {get() { log.push("keys-get"); return function () { log.push("keys-call"); return finiteKeys(log, 1, true); }; }}); return [new Set([1]).isSupersetOf(o), log]; });
+show("set-own-other", () => { let o = new Set([1]); o.extra = 1; return new Set([1]).isSupersetOf(o); });
+show("callable-proxy-has", () => { let log = []; let o = new Set([1]); let p = new Proxy(function () { log.push("has-call"); }, {apply() { throw new Error("has-proxy"); }}); Object.defineProperty(o, "has", {value: p}); Object.defineProperty(o, "keys", {value: function () { return finiteKeys(log, 1, false); }}); return [new Set([1]).isSupersetOf(o), log]; });
 show("set-like-value", () => { let o={size:2,has(){throw 1},keys(){let n=0;return {next(){return n++===0?{done:false,value:o}:{done:true}},return(){return {}}}}}; return new Set([o,1]).isSupersetOf(o); });
 "#;
 
@@ -88,6 +110,21 @@ return-getter-throws:"RangeError:return-get"
 return-call-throws:"RangeError:return-call"
 return-primitive:"TypeError:Iterator result interface is not an object."
 receiver-changed:false
+set-own-size:true
+set-own-size-throws:true
+set-own-has:[true,["has-get"]]
+set-own-has-throws:"RangeError:own-has"
+set-own-keys:[false,["keys-get","keys-call","next","return"]]
+set-own-keys-throws:"RangeError:own-keys"
+set-own-size-and-keys:[false,["size-get","keys-get"]]
+set-proto-size-throws:true
+set-proto-has-getter:[true,["has-get"]]
+set-proto-keys:[true,["keys-call","next","next"]]
+map-own-size:false
+map-own-has:[true,["has-get"]]
+map-own-keys:[false,["keys-get","keys-call","next","return"]]
+set-own-other:true
+callable-proxy-has:[true,["next","next"]]
 set-like-value:true
 "#;
 
