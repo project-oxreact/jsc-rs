@@ -300,13 +300,7 @@ fn inherited_typed_methods() {
     }
 }
 
-const REFUSED: [&str; 5] = [
-    "var a = new BigInt64Array(2); try { print(a.fill({})) } catch (e) { print(e.name) }",
-    "var a = new BigInt64Array(2); print(a.fill([1n]) + '')",
-    "var a = new BigUint64Array(2); print(a.fill([]) + '')",
-    "var a = new BigInt64Array(5); print(a.fill(1n, { valueOf() { return 1 } }) + '')",
-    "var a = new BigInt64Array(5); a.set('12'); print(a + '')",
-];
+const REFUSED: [&str; 1] = ["var a = new BigInt64Array(5); a.set('12'); print(a + '')"];
 
 #[test]
 fn unsupported_paths_fail_explicitly() {

@@ -99,6 +99,10 @@ pub(crate) enum BuiltinFrame {
     /// `TypedArray.prototype.set` with a typed-array source and an object
     /// offset, converted before target/source validation and range check.
     TypedSetTypedOffset,
+    /// `TypedArray.prototype.fill` when the value or an offset is an object:
+    /// value conversion happens before start/end, then the live length is
+    /// re-read for a resizable target.
+    TypedFillObservable,
     /// A typed element store whose object value needs observable conversion
     /// before the interpreter performs the actual `op_put_by_val`.
     TypedElementPut,
@@ -171,6 +175,7 @@ impl BuiltinFrame {
             Self::Reflect(method) | Self::ReflectWithReceiver(method) => method.length(),
             Self::ReflectApply | Self::TypedElementPut => 3,
             Self::TypedSetArrayLike | Self::TypedSetTypedOffset => 2,
+            Self::TypedFillObservable => 3,
             Self::TypedPrototype("slice" | "subarray" | "copyWithin" | "with", _) => 2,
             Self::TypedPrototype("reverse" | "toReversed" | "entries" | "keys" | "toString", _) => {
                 0

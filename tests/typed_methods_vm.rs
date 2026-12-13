@@ -332,11 +332,8 @@ fn inherited_typed_methods() {
     }
 }
 
-const REFUSED: [&str; 3] = [
-    "print(new Uint8Array(4).fill({valueOf: function () { return 7 }}) + '')",
-    "print(new Uint8Array(4).fill(1, {valueOf: function () { return 1 }}) + '')",
-    "print(new Uint8Array(4).copyWithin({valueOf: function () { return 1 }}) + '')",
-];
+const REFUSED: [&str; 1] =
+    ["print(new Uint8Array(4).copyWithin({valueOf: function () { return 1 }}) + '')"];
 
 #[test]
 fn unsupported_paths_fail_explicitly() {

@@ -16,6 +16,7 @@ pub(crate) enum TypedOp {
     StoppedAtBounds,
     SetOffset,
     SetTyped,
+    FillValue,
     Length { validate: bool },
     DefaultConstructor,
     Buffer,
@@ -220,6 +221,16 @@ impl Runtime<'_> {
                     return Err(self.throw_range_error("Offset should not be negative", site));
                 }
                 Ok(Word::from_number_purified(integer.min(usize::MAX as f64)).into())
+            }
+            TypedOp::FillValue => {
+                let view = view_at(0)?;
+                let value = &args[1];
+                if view.element_type().is_bigint() {
+                    element_bigint(view.element_type(), value)?;
+                } else {
+                    element_number(value)?;
+                }
+                Ok(value.clone())
             }
             TypedOp::SetTyped => {
                 let target = view_at(0)?;

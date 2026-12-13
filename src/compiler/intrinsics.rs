@@ -142,6 +142,51 @@ impl Compiler<'_> {
         Ok((undefined, 2))
     }
 
+    /// `TypedArray.prototype.fill` with an observable value or offset. The
+    /// pinned order validates the target, captures its length, converts the
+    /// value, then start and end, re-reads the live length, and fills without
+    /// converting the value again.
+    fn typed_fill_observable_frame(&mut self) -> Result<(i32, usize)> {
+        use super::array_slice::Step;
+        let target = FIRST_ARGUMENT as i32 - 1;
+        let value = FIRST_ARGUMENT as i32;
+        let raw_start = value + 1;
+        let raw_end = value + 2;
+        let length = self.typed_step(TypedOp::Length { validate: true }, &[target])?;
+        let converted = self.primitive(value, (0, 0), Hint::Element)?;
+        self.typed_step(TypedOp::FillValue, &[target, converted])?;
+        let start = self.primitive(raw_start, (0, 0), Hint::Number)?;
+        let start = self.slice_step(Step::Start, &[start, length], (0, 0))?;
+        let end = self.primitive(raw_end, (0, 0), Hint::Number)?;
+        let end = self.slice_step(Step::End, &[end, length, raw_end], (0, 0))?;
+        let updated = self.typed_step(TypedOp::Length { validate: true }, &[target])?;
+        let longer = self.binary(BinaryOp::Gt, end, updated, 0)?;
+        let clamp = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(longer)], clamp)?;
+        self.mov(end, updated)?;
+        self.out.bind(clamp)?;
+        let done = self.out.new_label();
+        let more = self.binary(BinaryOp::Lt, start, end, 0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(more)], done)?;
+        let index = self.snapshot(start)?;
+        let step = self.out.new_label();
+        self.out.bind(step)?;
+        let more = self.binary(BinaryOp::Lt, index, end, 0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(more)], done)?;
+        let strict = self.strict;
+        self.strict = true;
+        let written = self.set_member((target, index), converted, false);
+        self.strict = strict;
+        written?;
+        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.out.bind(done)?;
+        Ok((target, 3))
+    }
+
     /// Slow typed element store: receiver is the base, then key, original
     /// value and the caller's strictness. The frame converts the object value,
     /// repeats the store, and returns the original right-hand side.
@@ -375,6 +420,7 @@ impl Compiler<'_> {
             TypedPrototype(name, argc) => return self.typed_prototype(name, argc),
             TypedSetArrayLike => return self.typed_set_array_like_frame(),
             TypedSetTypedOffset => return self.typed_set_typed_offset_frame(),
+            TypedFillObservable => return self.typed_fill_observable_frame(),
             TypedElementPut => return self.typed_element_put_frame(),
             DateConstruct(n) => return self.date_constructor(n),
             DateCall => return self.date_call(),

@@ -66,6 +66,30 @@ fn typed_set_typed_offset(
         && matches!(args.get(1), Some(RuntimeValue::Object(_)))
 }
 
+/// Whether this call is the default typed `fill` with an object value or
+/// offset, whose conversions must run in the VM. Primitive-only fill keeps
+/// the native fast path, and generic Array.fill is a different method.
+fn typed_fill_observable(
+    method: (
+        crate::objects::CollectionKind,
+        super::object::CollectionFunction,
+    ),
+    receiver: &RuntimeValue,
+    args: &[RuntimeValue],
+) -> bool {
+    matches!(
+        method,
+        (
+            _,
+            super::object::CollectionFunction::TypedMethod(TypedMethod::Fill)
+        )
+    ) && matches!(receiver, RuntimeValue::Object(target) if target.is_typed_array())
+        && args
+            .iter()
+            .take(3)
+            .any(|argument| matches!(argument, RuntimeValue::Object(_)))
+}
+
 mod dynamic;
 mod imports;
 pub(crate) use dynamic::{DynamicCode, DynamicGoal, DynamicSource, EvalCompiler};
@@ -639,6 +663,12 @@ impl<'a, B: Copy> Stack<'a, B> {
                 .is_some_and(|method| typed_set_typed_offset(method, &call.receiver, args))
             {
                 Some(BuiltinFrame::TypedSetTypedOffset)
+            } else if call
+                .function
+                .collection_function()
+                .is_some_and(|method| typed_fill_observable(method, &call.receiver, args))
+            {
+                Some(BuiltinFrame::TypedFillObservable)
             } else {
                 match call.function.host_constructor() {
                     Some(HostConstructor::Collection(kind)) if construct => {
@@ -2076,6 +2106,8 @@ fn execute_script_inner<B: ScriptHost>(
                                             Some(BuiltinFrame::TypedSetArrayLike)
                                         } else if typed_set_typed_offset(method, &receiver, &args) {
                                             Some(BuiltinFrame::TypedSetTypedOffset)
+                                        } else if typed_fill_observable(method, &receiver, &args) {
+                                            Some(BuiltinFrame::TypedFillObservable)
                                         } else {
                                             None
                                         };

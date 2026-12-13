@@ -375,14 +375,9 @@ fn inherited_typed_methods() {
     }
 }
 
-const REFUSED: [&str; 7] = [
-    "print(new Uint8Array(2).fill({ valueOf() { return 7 } }) + '')",
-    "print(new Float64Array(2).fill({ toString() { return '7' } }) + '')",
-    "print(new Uint8Array(4).fill(1, { valueOf() { return 1 } }) + '')",
-    "print(new Uint8Array(4).fill(1, 0, { valueOf() { return 1 } }) + '')",
+const REFUSED: [&str; 2] = [
     "print(new Uint8Array([1, 2, 3, 4]).copyWithin({ valueOf() { return 1 } }, 2) + '')",
     "print(new Uint8Array([1, 2, 3, 4]).copyWithin(0, 1, { valueOf() { return 3 } }) + '')",
-    "print(new BigInt64Array(2).fill({ valueOf() { return 7n } }) + '')",
 ];
 
 #[test]
