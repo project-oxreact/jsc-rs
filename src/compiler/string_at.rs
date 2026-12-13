@@ -331,9 +331,8 @@ impl Compiler<'_> {
         )
     }
 
-    /// `trim`, `trimStart` and `trimEnd` take no converted arguments after
-    /// ToString(this).
-    pub(super) fn borrowed_string_trim(
+    /// Trimming and well-formedness methods convert only the receiver.
+    pub(super) fn borrowed_string_no_args(
         &mut self,
         method: StringMethod,
         inputs: &[i32],

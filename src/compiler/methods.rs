@@ -54,6 +54,8 @@ enum Borrowed {
     StringTrim,
     StringTrimStart,
     StringTrimEnd,
+    StringIsWellFormed,
+    StringToWellFormed,
 }
 
 impl Compiler<'_> {
@@ -259,6 +261,14 @@ impl Compiler<'_> {
             {
                 Some((Borrowed::StringIncludes, shadow, args))
             } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "isWellFormed")?
+            {
+                Some((Borrowed::StringIsWellFormed, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "toWellFormed")?
+            {
+                Some((Borrowed::StringToWellFormed, shadow, args))
+            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "repeat")?
             {
                 Some((Borrowed::StringRepeat, shadow, args))
@@ -459,15 +469,8 @@ impl Compiler<'_> {
             );
         }
         let mut inputs = vec![receiver];
-        let skip = if host.is_some()
-            && !matches!(host, Some(Host::StringPrototypeCall(_)))
-            && !grouped
-            && !optional
-            && !arguments.is_empty()
-        {
+        let skip = if host.is_some() && !grouped && !optional && !arguments.is_empty() {
             // Nullish intrinsic receivers use the existing host diagnostic.
-            // A String.prototype method called explicitly checks nullish
-            // itself, with the reference's message.
             let skip = self.out.new_label();
             self.out
                 .branch(opcode("op_jundefined_or_null"), &[Register(receiver)], skip)?;
@@ -765,13 +768,19 @@ impl Compiler<'_> {
                     call,
                 )?,
                 Some((Borrowed::StringTrim, _, _)) => {
-                    self.borrowed_string_trim(StringMethod::Trim, &inputs[1..], call)?
+                    self.borrowed_string_no_args(StringMethod::Trim, &inputs[1..], call)?
                 }
                 Some((Borrowed::StringTrimStart, _, _)) => {
-                    self.borrowed_string_trim(StringMethod::TrimStart, &inputs[1..], call)?
+                    self.borrowed_string_no_args(StringMethod::TrimStart, &inputs[1..], call)?
                 }
                 Some((Borrowed::StringTrimEnd, _, _)) => {
-                    self.borrowed_string_trim(StringMethod::TrimEnd, &inputs[1..], call)?
+                    self.borrowed_string_no_args(StringMethod::TrimEnd, &inputs[1..], call)?
+                }
+                Some((Borrowed::StringIsWellFormed, _, _)) => {
+                    self.borrowed_string_no_args(StringMethod::IsWellFormed, &inputs[1..], call)?
+                }
+                Some((Borrowed::StringToWellFormed, _, _)) => {
+                    self.borrowed_string_no_args(StringMethod::ToWellFormed, &inputs[1..], call)?
                 }
                 None => unreachable!("intrinsic path has a borrowed method"),
             };

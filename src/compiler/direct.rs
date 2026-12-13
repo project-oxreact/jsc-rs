@@ -252,30 +252,6 @@ impl Compiler<'_> {
         };
         let is_sum_precise = matches!(&p.expr(member).kind, ExprKind::Member { object, property, .. }
             if matches!(self.method(p, *object, property), Some(Host::SumPrecise)));
-        // `String.prototype.isWellFormed.call(x)`: the callee member is `call`
-        // on the prototype method member. Lower the whole call straight to the
-        // method host, with the real arguments as the host arguments.
-        if !construct
-            && !spread
-            && let ExprKind::Member {
-                object: outer_object,
-                property: outer_property,
-                ..
-            } = &p.expr(member).kind
-            && matches!(outer_property, parser::Property::Named(name) if name == "call")
-            && let ExprKind::Member {
-                object: inner_object,
-                property: inner_property,
-                ..
-            } = &p.expr(*outer_object).kind
-            && let Some(host) = self.string_prototype_method(p, *inner_object, inner_property)
-        {
-            let mut inputs = Vec::new();
-            for &arg in arguments {
-                inputs.push(self.expr(p, arg, next)?);
-            }
-            return self.emit_call(Callee::Host(host), &inputs, call, false);
-        }
         if spread && construct {
             return Err(Error::Unsupported {
                 offset,

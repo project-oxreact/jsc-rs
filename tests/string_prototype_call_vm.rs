@@ -9,7 +9,6 @@
 //! ```
 
 use jsc_rs::compiler::{RuntimeValue, Script, compile};
-use jsc_rs::interpreter::Error;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -119,20 +118,93 @@ fn nullish_and_symbol_receivers_throw() {
 }
 
 #[test]
-fn script_to_string_is_the_unsupported_path() {
-    // A plain object with a script toString needs a script call, which the
-    // host path refuses explicitly rather than guessing.
-    let source = r#"String.prototype.isWellFormed.call({toString(){return "ab"}})"#;
-    assert!(matches!(
-        script(source).execute_value(10_000),
-        Err(Error::Unsupported { .. })
-    ));
-    // valueOf-only objects also need the script call.
-    let source = r#"String.prototype.toWellFormed.call({valueOf(){return 7}})"#;
-    assert!(matches!(
-        script(source).execute_value(10_000),
-        Err(Error::Unsupported { .. })
-    ));
+fn script_conversion_runs_through_vm_frames() {
+    // ToString of an object receiver runs toString/valueOf/Symbol.toPrimitive
+    // in ordinary VM frames, so their side effects and throws are observable.
+    assert_eq!(
+        value(
+            r#"var o = {toString(){return "a\ud800b"}};
+            String.prototype.isWellFormed.call(o)"#
+        ),
+        truth(false)
+    );
+    assert_eq!(
+        units(
+            r#"var o = {toString(){return "a\ud800b"}};
+            String.prototype.toWellFormed.call(o)"#
+        ),
+        "0061,fffd,0062"
+    );
+    // Symbol.toPrimitive with the string hint wins (defined with
+    // defineProperty so the property is data-like for the conversion read).
+    assert_eq!(
+        value(
+            r#"var order = []; var o = {};
+                Object.defineProperty(o, Symbol.toPrimitive,
+                    {value: function(hint) { order.push("tp:" + hint); return "\ud800" }});
+                String.prototype.isWellFormed.call(o) + "," + order.join(",")"#
+        ),
+        text("false,tp:string")
+    );
+    // Ordinary string-hint order: toString first, valueOf only if toString
+    // did not return a primitive.
+    assert_eq!(
+        value(
+            r#"var order = [];
+                var o = {valueOf(){ order.push("vo"); return {x: 1} },
+                         toString(){ order.push("ts"); return "ok" }};
+                String.prototype.isWellFormed.call(o) + "," + order.join(",")"#
+        ),
+        text("true,ts")
+    );
+    // A throwing hook propagates the throw, not a swallowed default.
+    assert_eq!(
+        caught(
+            r#"String.prototype.isWellFormed.call({toString(){ throw new RangeError("boom") }})"#
+        ),
+        "RangeError: boom"
+    );
+    // A hook returning a non-primitive is a TypeError, as ToPrimitive requires.
+    assert_eq!(
+        caught(r#"String.prototype.isWellFormed.call({toString(){ return {} }})"#),
+        "TypeError: No default value"
+    );
+    // A toString hook throwing a primitive propagates the primitive itself.
+    assert_eq!(
+        value(
+            r#"try { String.prototype.toWellFormed.call({toString(){ throw 42 }}) }
+               catch (e) { String(e) }"#
+        ),
+        text("42")
+    );
+}
+
+#[test]
+fn shadowing_wins_over_the_borrowed_method() {
+    // A concrete property on String.prototype replaces the borrowed lowering;
+    // invoked through .call its receiver is the prototype, so the argument is
+    // undefined, exactly as in the reference.
+    assert_eq!(
+        value(
+            r#"var p = String.prototype;
+                p.isWellFormed = function(x) { return "shadow:" + x };
+                String.prototype.isWellFormed.call("ab")"#
+        ),
+        text("shadow:undefined")
+    );
+    // Without the shadow the same call form dispatches the intrinsic.
+    assert_eq!(
+        value(r#"String.prototype.isWellFormed.call("ab")"#),
+        truth(true)
+    );
+    // A non-callable shadow makes the call a TypeError, not the intrinsic.
+    assert_eq!(
+        caught(
+            r#"var p = String.prototype; p.isWellFormed = 42;
+                String.prototype.isWellFormed.call("ab")"#
+        ),
+        "TypeError: String.prototype.isWellFormed.call is not a function. (In 'String.prototype.isWellFormed.call(\"ab\")', 'String.prototype.isWellFormed.call' is undefined)"
+    );
 }
 
 #[test]
@@ -203,7 +275,10 @@ function w(m, x) {
 }
 let pool = ['', 'a', 'ab', '\ud800', '\udc00', '\ud800\udc00', '\ud83d\ude00',
             'a\ud800b\udc00c', '\ud800\ud800', '\ud800\ud800\udc00', '\udc00\ud800',
-            '\udbff\udfff', '\uffff\ud800\ufeff', 5, 5.5, true, false, null, undefined, Symbol('s')];
+            '\udbff\udfff', '\uffff\ud800\ufeff', 5, 5.5, true, false, null, undefined, Symbol('s'),
+            {toString(){ return 'a\ud800b' }},
+            {toString(){ return 'ok' }},
+            {valueOf(){ return 7 }, toString(){ return 'v' }}];
 for (let i = 0; i < pool.length; ++i)
     print('fixed', i, w('isWellFormed', pool[i]), w('toWellFormed', pool[i]));
 let seed = 31415926;
@@ -225,8 +300,8 @@ fn native_prototype_call_corpus() {
     let lib = PathBuf::from(&release).join("lib");
     assert!(lib.is_dir(), "WEBKIT_RELEASE has no lib directory");
 
-    // 20 fixed receivers, 200 seeded random strings.
-    let expected_lines = 20 + 200;
+    // 23 fixed receivers, 200 seeded random strings.
+    let expected_lines = 23 + 200;
     let expected = run_shell(&native, Some(&lib), CORPUS);
     let actual = run_shell(env!("CARGO_BIN_EXE_jsc").as_ref(), None, CORPUS);
     assert_success("native", &expected);
