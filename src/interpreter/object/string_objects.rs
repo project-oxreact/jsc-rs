@@ -111,7 +111,6 @@
 use super::primitive_objects::PrimitiveMethod;
 use super::{CollectionFunction, Error, HostConstructor, PropertyKey, R, Realm, Runtime};
 use crate::handles::Value;
-use crate::interpreter::HOST_STRING_LIMIT;
 use crate::objects::ObjError;
 use crate::property::{Descriptor, Property};
 use std::rc::Rc;
@@ -131,13 +130,13 @@ impl Realm {
         offset: usize,
         derived: Option<&super::ObjectRef>,
     ) -> Result<R, Error> {
-        let units = text.try_string_units(HOST_STRING_LIMIT)?.into_owned();
-        if units.len() > WRAPPER_UNITS {
+        if text.string_len().is_some_and(|len| len > WRAPPER_UNITS) {
             return Err(Error::Unsupported {
                 offset,
                 opcode: "string wrapper",
             });
         }
+        let units = text.try_string_units(WRAPPER_UNITS)?.into_owned();
         self.collect()?;
         let prototype = match derived {
             Some(prototype) => prototype.identity(),

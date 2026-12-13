@@ -18,7 +18,9 @@
 //! retain lexical frames. Block functions are instantiated on entry. Sloppy
 //! aliases are copied at the declaration. Captured loop locals retain earlier
 //! iterations under the stack budget. Mapped arguments expose the original
-//! callee. Sloppy boxing of primitive receivers is unsupported.
+//! callee. Sloppy functions that observe this convert the raw receiver
+//! once in the callee's realm, before parameter defaults or suspension.
+//! String wrappers also charge the execution budget per UTF-16 index.
 //! Direct eval uses the caller's lexical addresses. Indirect eval and
 //! Function use the realm's script scope. Eval and Function source is limited to
 //! 16,384 UTF-16 units, including the Function wrapper. Compiled code is
@@ -1168,18 +1170,20 @@ impl<'a> Compiler<'a> {
         Ok(dst)
     }
 
-    fn convert_receiver(&mut self, receiver: i32) -> Result<()> {
+    // op_to_this updates its operand in place. Capture a private slot so
+    // defaults, direct eval and arrows all see the very same object.
+    fn sloppy_receiver(&mut self, raw: i32) -> Result<i32> {
+        let receiver = self.snapshot(raw)?;
         self.emit(
             "op_to_this",
             &[Register(receiver), Unsigned(1), Unsigned(0)],
-        )
+        )?;
+        Ok(receiver)
     }
 
     fn global_object(&mut self) -> Result<i32> {
         let undefined = self.constant(Word::UNDEFINED)?;
-        let receiver = self.snapshot(undefined)?;
-        self.convert_receiver(receiver)?;
-        Ok(receiver)
+        self.sloppy_receiver(undefined)
     }
 
     fn identifier(&mut self, name: &str, offset: usize) -> Result<i32> {

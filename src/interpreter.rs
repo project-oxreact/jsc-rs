@@ -767,29 +767,15 @@ where
                     });
                 }
                 "to_this" => {
-                    let receiver = read(0)?;
                     if inst.operands().nth(1).is_some_and(|mode| mode.raw != 0) {
-                        match receiver {
-                            RuntimeValue::Object(_) => {}
-                            RuntimeValue::Scalar(w) if w.is_undefined_or_null() => {
-                                self.write(reg(0)?, realm.global_this()?)?;
-                            }
-                            // A symbol receiver of a sloppy function is boxed.
-                            RuntimeValue::Symbol(symbol) => {
-                                self.write(reg(0)?, symbol.to_wrapper()?)?;
-                            }
-                            RuntimeValue::Scalar(w) if w.is_number() || w.is_boolean() => {
-                                self.write(reg(0)?, Runtime::new(realm).box_primitive(w)?)?;
-                            }
-                            text @ (RuntimeValue::String(_) | RuntimeValue::Rope(_)) => {
-                                let boxed = Runtime::new(realm).box_string(&text, inst.offset())?;
-                                self.write(reg(0)?, boxed)?;
-                            }
-                            RuntimeValue::BigInt(value) => {
-                                let boxed = Runtime::new(realm).box_bigint(&value)?;
-                                self.write(reg(0)?, boxed)?;
-                            }
-                            _ => return Err(unsupported),
+                        let receiver = read(0)?;
+                        if !matches!(receiver, RuntimeValue::Object(_)) {
+                            let boxed = Runtime::new(realm).sloppy_receiver(
+                                &receiver,
+                                inst.offset(),
+                                budget,
+                            )?;
+                            self.write(reg(0)?, boxed)?;
                         }
                     }
                 }

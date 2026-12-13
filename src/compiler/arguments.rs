@@ -331,10 +331,14 @@ impl Compiler<'_> {
             self.derived_this = Some(receiver);
             self.scopes[self.base].insert("this".into(), Entry::derived_this(self.level, receiver));
         } else if refs.receiver {
-            let receiver = self.snapshot(FIRST_ARGUMENT as i32 - 1)?;
-            if !self.strict {
-                self.convert_receiver(receiver)?;
-            }
+            // The reference pass attributes lexical uses in arrows to
+            // their ordinary owner. Never convert at the forwarding call.
+            let raw = FIRST_ARGUMENT as i32 - 1;
+            let receiver = if self.strict {
+                self.snapshot(raw)?
+            } else {
+                self.sloppy_receiver(raw)?
+            };
             self.scopes[self.base].insert("this".into(), Entry::local(self.level, receiver, false));
         }
         if refs.arguments && !shadows {

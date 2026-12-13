@@ -304,6 +304,29 @@ impl Runtime<'_> {
         self.array(args.to_vec())
     }
 
+    /// The stack selects the callee global before entering its bytecode.
+    /// Use that realm's intrinsics even for foreign symbols and replaced
+    /// global constructors. No user code runs while creating the wrapper.
+    pub(in crate::interpreter) fn sloppy_receiver(
+        &self,
+        value: &R,
+        offset: usize,
+        budget: &mut usize,
+    ) -> Result<R, Error> {
+        if is_nullish(value) {
+            return self.realm.global_this();
+        }
+        // One op pays for fixed-size receivers. String wrappers eagerly
+        // create indexed descriptors, including each half of a surrogate
+        // pair. Charge before flattening a rope or allocating heap cells.
+        if let Some(length) = value.string_len() {
+            *budget = budget
+                .checked_sub(length)
+                .ok_or(Error::BudgetExceeded(offset))?;
+        }
+        self.construct_object(Some(value), offset)
+    }
+
     pub(crate) fn construct_object(&self, value: Option<&R>, offset: usize) -> Result<R, Error> {
         match value {
             None => self.realm.create(None),
