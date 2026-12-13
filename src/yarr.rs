@@ -13,6 +13,7 @@
 //! - `^`, `$`, `\b`, `\B`;
 //! - capturing and non-capturing groups, alternation;
 //! - positive and negative lookahead, `(?=...)` and `(?!...)`;
+//! - positive and negative lookbehind, `(?<=...)` and `(?<!...)`;
 //! - greedy and lazy `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`;
 //! - legacy escapes, including octal/hex/control escapes and numbered
 //!   backreferences;
@@ -22,10 +23,10 @@
 //! paired `\uXXXX` surrogate escapes, code-point character classes and ranges,
 //! code-point `.` and quantified atoms, and code-point boundary rules for
 //! sticky and global search. Property escapes (`\p{...}`), Unicode Sets (`v`),
-//! lookbehind, and inline modifiers remain rejected with
-//! [`CompileError::Unsupported`] rather than silently approximated. Named
-//! capture groups, named backreferences, and duplicate names in disjoint
-//! alternatives are supported.
+//! and inline modifiers remain rejected with [`CompileError::Unsupported`]
+//! rather than silently approximated. Named capture groups, named
+//! backreferences, duplicate names in disjoint alternatives, and lookbehind
+//! assertions are supported.
 //!
 //! Adapted from:
 //! - `Source/JavaScriptCore/yarr/YarrParser.h`
@@ -175,6 +176,7 @@ pub enum CompileError {
     InvalidBackreference,
     InvalidOctalEscape,
     InvalidRange,
+    InvalidQuantifier,
     DuplicateGroupName,
     InvalidNamedBackreference,
     IncompleteQuantifier,
@@ -213,6 +215,7 @@ impl Display for CompileError {
             Self::InvalidBackreference => write!(f, "invalid backreference for Unicode pattern"),
             Self::InvalidOctalEscape => write!(f, "invalid octal escape for Unicode pattern"),
             Self::InvalidRange => write!(f, "invalid range in character class for Unicode pattern"),
+            Self::InvalidQuantifier => write!(f, "invalid quantifier"),
             Self::DuplicateGroupName => write!(f, "duplicate group specifier name"),
             Self::InvalidNamedBackreference => write!(f, "invalid \\k<> named backreference"),
             Self::IncompleteQuantifier => {
@@ -530,6 +533,22 @@ fn advance_position(input: &[u16], position: usize, unicode: bool) -> usize {
     }
 }
 
+/// Decode one input code point ending just before `position`.
+fn code_point_before(input: &[u16], position: usize, unicode: bool) -> Option<(u32, usize)> {
+    let last = *input.get(position.checked_sub(1)?)?;
+    if unicode && is_low_surrogate(last) && position >= 2 && is_high_surrogate(input[position - 2])
+    {
+        return Some((combine_surrogates(input[position - 2], last), position - 2));
+    }
+    Some((u32::from(last), position - 1))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Direction {
+    Forward,
+    Backward,
+}
+
 #[derive(Clone, Debug)]
 enum Node {
     Empty,
@@ -543,6 +562,7 @@ enum Node {
     NamedBackReference { name: Vec<u16>, terminated: bool },
     NamedBackRefs(Vec<usize>),
     Lookahead { positive: bool, body: Box<Node> },
+    Lookbehind { positive: bool, body: Box<Node> },
     Group { index: usize, body: Box<Node> },
     Alt(Vec<Node>),
     Concat(Vec<Node>),
@@ -584,7 +604,7 @@ fn capture_span(node: &Node) -> Option<(usize, usize)> {
                 })
         }
         Node::Repeat(repeat) => capture_span(&repeat.body),
-        Node::Lookahead { body, .. } => capture_span(body),
+        Node::Lookahead { body, .. } | Node::Lookbehind { body, .. } => capture_span(body),
         _ => None,
     }
 }
@@ -751,6 +771,7 @@ struct Parser<'a> {
     backreference_limit: usize,
     group_names: Vec<Option<Vec<u16>>>,
     unterminated_named_backreference: bool,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -764,6 +785,7 @@ impl<'a> Parser<'a> {
             backreference_limit,
             group_names: vec![None],
             unterminated_named_backreference: false,
+            depth: 0,
         }
     }
 
@@ -799,8 +821,11 @@ impl<'a> Parser<'a> {
     fn parse_concatenation(&mut self) -> Result<Node, CompileError> {
         let mut nodes = Vec::new();
         let mut last_was_atom = false;
+        let mut last_was_direct_lookbehind = false;
 
         while let Some(ch) = self.peek() {
+            let direct_lookbehind = last_was_direct_lookbehind;
+            last_was_direct_lookbehind = false;
             match u8::try_from(ch).ok() {
                 Some(b'|') | Some(b')') => break,
                 Some(byte @ (b'*' | b'+' | b'?')) => {
@@ -814,6 +839,9 @@ impl<'a> Parser<'a> {
                         return Err(CompileError::QuantifierWithoutAtom);
                     }
                     let body = nodes.pop().expect("quantified atom");
+                    if direct_lookbehind {
+                        return Err(CompileError::InvalidQuantifier);
+                    }
                     let greedy = !self.eat(b'?');
                     let captures = capture_span(&body);
                     nodes.push(Node::Repeat(RepeatSpec {
@@ -832,6 +860,9 @@ impl<'a> Parser<'a> {
                             return Err(CompileError::QuantifierWithoutAtom);
                         }
                         let body = nodes.pop().expect("quantified atom");
+                        if direct_lookbehind {
+                            return Err(CompileError::InvalidQuantifier);
+                        }
                         let greedy = !self.eat(b'?');
                         let captures = capture_span(&body);
                         nodes.push(Node::Repeat(RepeatSpec {
@@ -905,8 +936,10 @@ impl<'a> Parser<'a> {
                     last_was_atom = atom;
                 }
                 Some(b'(') => {
-                    nodes.push(self.parse_group()?);
+                    let (node, direct) = self.parse_group()?;
+                    nodes.push(node);
                     last_was_atom = true;
+                    last_was_direct_lookbehind = direct;
                 }
                 _ => {
                     let code_point = self.consume_pattern_code_point();
@@ -919,33 +952,56 @@ impl<'a> Parser<'a> {
         Ok(sequence(nodes))
     }
 
-    fn parse_group(&mut self) -> Result<Node, CompileError> {
+    fn parse_group(&mut self) -> Result<(Node, bool), CompileError> {
         debug_assert_eq!(self.peek(), Some(b'(' as u16));
         self.index += 1;
+        const MAX_NESTING: usize = 256;
+        if self.depth >= MAX_NESTING {
+            return Err(CompileError::Unsupported("regular expression nesting"));
+        }
+        self.depth += 1;
+        let result = self.parse_group_contents();
+        self.depth -= 1;
+        result
+    }
 
+    fn parse_group_contents(&mut self) -> Result<(Node, bool), CompileError> {
         if self.eat(b'?') {
             match self.peek().and_then(|ch| u8::try_from(ch).ok()) {
                 Some(b':') => {
                     self.index += 1;
                     let body = self.parse_alternation()?;
                     self.expect(b')')?;
-                    Ok(body)
+                    Ok((body, false))
                 }
                 Some(b'=') | Some(b'!') => {
                     let positive = self.peek() == Some(b'=' as u16);
                     self.index += 1;
                     let body = self.parse_alternation()?;
                     self.expect(b')')?;
-                    Ok(Node::Lookahead {
-                        positive,
-                        body: Box::new(body),
-                    })
+                    Ok((
+                        Node::Lookahead {
+                            positive,
+                            body: Box::new(body),
+                        },
+                        false,
+                    ))
                 }
                 Some(b'<') => {
                     self.index += 1;
                     match self.peek().and_then(|ch| u8::try_from(ch).ok()) {
-                        Some(b'=') | Some(b'!') => {
-                            Err(CompileError::Unsupported("lookbehind assertions"))
+                        Some(mark @ (b'=' | b'!')) => {
+                            let positive = mark == b'=';
+                            self.index += 1;
+                            let body = self.parse_alternation()?;
+                            self.expect(b')')?;
+                            Ok((
+                                Node::Lookbehind {
+                                    positive,
+                                    body: Box::new(body),
+                                },
+                                true,
+                            ))
                         }
                         _ => {
                             let name = self.parse_group_name()?;
@@ -954,10 +1010,13 @@ impl<'a> Parser<'a> {
                             self.group_names.push(Some(name));
                             let body = self.parse_alternation()?;
                             self.expect(b')')?;
-                            Ok(Node::Group {
-                                index,
-                                body: Box::new(body),
-                            })
+                            Ok((
+                                Node::Group {
+                                    index,
+                                    body: Box::new(body),
+                                },
+                                false,
+                            ))
                         }
                     }
                 }
@@ -972,10 +1031,13 @@ impl<'a> Parser<'a> {
             self.group_names.push(None);
             let body = self.parse_alternation()?;
             self.expect(b')')?;
-            Ok(Node::Group {
-                index,
-                body: Box::new(body),
-            })
+            Ok((
+                Node::Group {
+                    index,
+                    body: Box::new(body),
+                },
+                false,
+            ))
         }
     }
 
@@ -1609,7 +1671,9 @@ fn validate_named_groups(
             Ok(names)
         }
         Node::Repeat(repeat) => validate_named_groups(&repeat.body, name_ids),
-        Node::Lookahead { body, .. } => validate_named_groups(body, name_ids),
+        Node::Lookahead { body, .. } | Node::Lookbehind { body, .. } => {
+            validate_named_groups(body, name_ids)
+        }
         _ => Ok(HashSet::new()),
     }
 }
@@ -1661,6 +1725,10 @@ fn resolve_named_backrefs(
             Ok(Node::Repeat(repeat))
         }
         Node::Lookahead { positive, body } => Ok(Node::Lookahead {
+            positive,
+            body: Box::new(resolve_named_backrefs(*body, named_groups, unicode)?),
+        }),
+        Node::Lookbehind { positive, body } => Ok(Node::Lookbehind {
             positive,
             body: Box::new(resolve_named_backrefs(*body, named_groups, unicode)?),
         }),
@@ -1800,9 +1868,13 @@ impl Regex {
             context.end = Some(end);
             true
         };
-        let matched = self
-            .program
-            .match_node(&self.program.body, &mut context, start, &mut accept);
+        let matched = self.program.match_node(
+            &self.program.body,
+            &mut context,
+            start,
+            Direction::Forward,
+            &mut accept,
+        );
 
         if !matched {
             if let Some(error) = context.limit_hit {
@@ -1827,6 +1899,7 @@ impl Program {
         node: &Node,
         context: &mut Context<'_>,
         position: usize,
+        direction: Direction,
         continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
     ) -> bool {
         if !context.enter() {
@@ -1836,7 +1909,7 @@ impl Program {
             context.leave();
             return false;
         }
-        let result = self.match_node_inner(node, context, position, continuation);
+        let result = self.match_node_inner(node, context, position, direction, continuation);
         context.leave();
         result
     }
@@ -1846,34 +1919,32 @@ impl Program {
         node: &Node,
         context: &mut Context<'_>,
         position: usize,
+        direction: Direction,
         continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
     ) -> bool {
         match node {
             Node::Empty => continuation(context, position),
             Node::Char(expected) => {
-                if let Some((actual, width)) =
-                    code_point_at(context.input, position, self.flags.unicode)
+                if let Some((actual, next)) = self.atom(context.input, position, direction)
                     && self.char_matches(*expected, actual)
                 {
-                    return continuation(context, position + width);
+                    return continuation(context, next);
                 }
                 false
             }
             Node::Any => {
-                if let Some((actual, width)) =
-                    code_point_at(context.input, position, self.flags.unicode)
+                if let Some((actual, next)) = self.atom(context.input, position, direction)
                     && (self.flags.dot_all || !is_line_terminator(actual))
                 {
-                    return continuation(context, position + width);
+                    return continuation(context, next);
                 }
                 false
             }
             Node::Class(class) => {
-                if let Some((actual, width)) =
-                    code_point_at(context.input, position, self.flags.unicode)
+                if let Some((actual, next)) = self.atom(context.input, position, direction)
                     && class.matches(actual, self.flags.ignore_case, self.flags.unicode)
                 {
-                    return continuation(context, position + width);
+                    return continuation(context, next);
                 }
                 false
             }
@@ -1903,62 +1974,101 @@ impl Program {
                 (boundary != *invert) && continuation(context, position)
             }
             Node::BackRef(index) => {
-                self.match_backreference(*index, context, position, continuation)
+                self.match_backreference(*index, context, position, direction, continuation)
             }
             Node::NamedBackRefs(indices) => {
-                self.match_named_backrefs(indices, context, position, continuation)
+                self.match_named_backrefs(indices, context, position, direction, continuation)
             }
             Node::NamedBackReference { .. } => {
                 unreachable!("named backreference resolved before matching")
             }
-            Node::Lookahead { positive, body } => {
-                let snapshot = context.captures.clone();
-                // The assertion is atomic: once the body matches, later
-                // backtracking cannot choose a different body path.
-                let matched_body = self.match_node(body, context, position, &mut |_, _| true);
-                if context.limit_hit.is_some() {
-                    context.captures = snapshot;
-                    return false;
-                }
-                if *positive {
-                    if !matched_body {
-                        context.captures = snapshot;
-                        return false;
-                    }
-                    if continuation(context, position) {
-                        return true;
-                    }
-                    context.captures = snapshot;
-                    false
-                } else {
-                    // A failed body may have left captures from partial
-                    // alternatives; a negative assertion must not expose them.
-                    context.captures = snapshot.clone();
-                    if matched_body {
-                        return false;
-                    }
-                    if continuation(context, position) {
-                        return true;
-                    }
-                    context.captures = snapshot;
-                    false
-                }
-            }
+            Node::Lookahead { positive, body } => self.match_assertion(
+                body,
+                context,
+                position,
+                Direction::Forward,
+                *positive,
+                continuation,
+            ),
+            Node::Lookbehind { positive, body } => self.match_assertion(
+                body,
+                context,
+                position,
+                Direction::Backward,
+                *positive,
+                continuation,
+            ),
             Node::Group { index, body } => {
-                self.match_group(*index, body, context, position, continuation)
+                self.match_group(*index, body, context, position, direction, continuation)
             }
             Node::Alt(alternatives) => {
                 for alternative in alternatives {
                     let snapshot = context.captures.clone();
-                    if self.match_node(alternative, context, position, continuation) {
+                    if self.match_node(alternative, context, position, direction, continuation) {
                         return true;
                     }
                     context.captures = snapshot;
                 }
                 false
             }
-            Node::Concat(nodes) => self.match_sequence(nodes, context, position, continuation),
-            Node::Repeat(repeat) => self.match_repeat(repeat, context, position, continuation),
+            Node::Concat(nodes) => {
+                self.match_sequence(nodes, context, position, direction, continuation)
+            }
+            Node::Repeat(repeat) => {
+                self.match_repeat(repeat, context, position, direction, continuation)
+            }
+        }
+    }
+
+    fn match_assertion(
+        &self,
+        body: &Node,
+        context: &mut Context<'_>,
+        position: usize,
+        direction: Direction,
+        positive: bool,
+        continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
+    ) -> bool {
+        let snapshot = context.captures.clone();
+        // Assertions are atomic: once the body matches, later backtracking
+        // cannot choose a different body path.
+        let matched_body = self.match_node(body, context, position, direction, &mut |_, _| true);
+        if context.limit_hit.is_some() {
+            context.captures = snapshot;
+            return false;
+        }
+        if positive {
+            if !matched_body {
+                context.captures = snapshot;
+                return false;
+            }
+            if continuation(context, position) {
+                return true;
+            }
+            context.captures = snapshot;
+            false
+        } else {
+            // A failed body may have left captures from partial alternatives;
+            // a negative assertion must not expose them.
+            context.captures = snapshot.clone();
+            if matched_body {
+                return false;
+            }
+            if continuation(context, position) {
+                return true;
+            }
+            context.captures = snapshot;
+            false
+        }
+    }
+
+    fn atom(&self, input: &[u16], position: usize, direction: Direction) -> Option<(u32, usize)> {
+        match direction {
+            Direction::Forward => {
+                let (code_point, width) = code_point_at(input, position, self.flags.unicode)?;
+                Some((code_point, position + width))
+            }
+            Direction::Backward => code_point_before(input, position, self.flags.unicode),
         }
     }
 
@@ -1967,6 +2077,7 @@ impl Program {
         nodes: &[Node],
         context: &mut Context<'_>,
         position: usize,
+        direction: Direction,
         continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
     ) -> bool {
         if !context.enter() {
@@ -1976,12 +2087,25 @@ impl Program {
             context.leave();
             return false;
         }
-        let result = if let Some((first, rest)) = nodes.split_first() {
-            self.match_node(first, context, position, &mut |context, next| {
-                self.match_sequence(rest, context, next, continuation)
-            })
-        } else {
-            continuation(context, position)
+        let result = match direction {
+            Direction::Forward => {
+                if let Some((first, rest)) = nodes.split_first() {
+                    self.match_node(first, context, position, direction, &mut |context, next| {
+                        self.match_sequence(rest, context, next, direction, continuation)
+                    })
+                } else {
+                    continuation(context, position)
+                }
+            }
+            Direction::Backward => {
+                if let Some((last, rest)) = nodes.split_last() {
+                    self.match_node(last, context, position, direction, &mut |context, next| {
+                        self.match_sequence(rest, context, next, direction, continuation)
+                    })
+                } else {
+                    continuation(context, position)
+                }
+            }
         };
         context.leave();
         result
@@ -1993,19 +2117,23 @@ impl Program {
         body: &Node,
         context: &mut Context<'_>,
         position: usize,
+        direction: Direction,
         continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
     ) -> bool {
         let snapshot = context.captures.clone();
-        let mut inner = |context: &mut Context<'_>, end: usize| {
+        let mut inner = |context: &mut Context<'_>, next: usize| {
             let previous = context.captures[index];
-            context.captures[index] = Some((position, end));
-            if continuation(context, end) {
+            context.captures[index] = Some(match direction {
+                Direction::Forward => (position, next),
+                Direction::Backward => (next, position),
+            });
+            if continuation(context, next) {
                 return true;
             }
             context.captures[index] = previous;
             false
         };
-        let matched = self.match_node(body, context, position, &mut inner);
+        let matched = self.match_node(body, context, position, direction, &mut inner);
         if !matched {
             context.captures = snapshot;
         }
@@ -2017,6 +2145,7 @@ impl Program {
         index: usize,
         context: &mut Context<'_>,
         position: usize,
+        direction: Direction,
         continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
     ) -> bool {
         let Some(Some((begin, end))) = context.captures.get(index).copied() else {
@@ -2026,52 +2155,69 @@ impl Program {
         if length == 0 {
             return continuation(context, position);
         }
-        if position + length > context.input.len() {
+        let input_start = match direction {
+            Direction::Forward => position,
+            Direction::Backward => {
+                let Some(start) = position.checked_sub(length) else {
+                    return false;
+                };
+                start
+            }
+        };
+        let Some(input_end) = self.backreference_input_end(context.input, begin, end, input_start)
+        else {
+            return false;
+        };
+        if input_end != input_start + length {
             return false;
         }
+        continuation(context, input_end)
+    }
 
+    fn backreference_input_end(
+        &self,
+        input: &[u16],
+        begin: usize,
+        end: usize,
+        input_start: usize,
+    ) -> Option<usize> {
+        let length = end - begin;
+        if input_start + length > input.len() {
+            return None;
+        }
         if self.flags.unicode {
             let mut capture_position = begin;
-            let mut input_position = position;
+            let mut input_position = input_start;
             while capture_position < end {
-                let Some((expected, expected_width)) =
-                    code_point_at(context.input, capture_position, true)
-                else {
-                    return false;
-                };
-                let Some((actual, actual_width)) =
-                    code_point_at(context.input, input_position, true)
-                else {
-                    return false;
-                };
+                let (expected, expected_width) = code_point_at(input, capture_position, true)?;
+                let (actual, actual_width) = code_point_at(input, input_position, true)?;
                 let equal = if self.flags.ignore_case {
-                    canonically_equivalent(expected, actual, self.flags.unicode)
+                    canonically_equivalent(expected, actual, true)
                 } else {
                     expected == actual
                 };
                 if !equal {
-                    return false;
+                    return None;
                 }
                 capture_position += expected_width;
                 input_position += actual_width;
             }
-            return continuation(context, input_position);
+            return Some(input_position);
         }
 
         for offset in 0..length {
-            let expected = context.input[begin + offset];
-            let actual = context.input[position + offset];
+            let expected = input[begin + offset];
+            let actual = input[input_start + offset];
             let equal = if self.flags.ignore_case {
                 canonically_equivalent(u32::from(expected), u32::from(actual), false)
             } else {
                 expected == actual
             };
             if !equal {
-                return false;
+                return None;
             }
         }
-
-        continuation(context, position + length)
+        Some(input_start + length)
     }
 
     fn match_named_backrefs(
@@ -2079,6 +2225,7 @@ impl Program {
         indices: &[usize],
         context: &mut Context<'_>,
         position: usize,
+        direction: Direction,
         continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
     ) -> bool {
         let mut participated = false;
@@ -2086,7 +2233,7 @@ impl Program {
             if context.captures.get(index).copied().flatten().is_some() {
                 participated = true;
                 let snapshot = context.captures.clone();
-                if self.match_backreference(index, context, position, continuation) {
+                if self.match_backreference(index, context, position, direction, continuation) {
                     return true;
                 }
                 context.captures = snapshot;
@@ -2104,15 +2251,20 @@ impl Program {
         repeat: &RepeatSpec,
         context: &mut Context<'_>,
         position: usize,
+        direction: Direction,
         continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
     ) -> bool {
         let snapshot = context.captures.clone();
-        let matched = if let Some(single) =
-            self.match_single(&repeat.body, context, position, continuation, repeat)
-        {
-            single
+        let matched = if direction == Direction::Forward {
+            if let Some(single) =
+                self.match_single(&repeat.body, context, position, continuation, repeat)
+            {
+                single
+            } else {
+                self.repeat_step(repeat, context, position, 0, direction, continuation)
+            }
         } else {
-            self.repeat_step(repeat, context, position, 0, continuation)
+            self.repeat_step(repeat, context, position, 0, direction, continuation)
         };
         if !matched {
             context.captures = snapshot;
@@ -2197,6 +2349,7 @@ impl Program {
         context: &mut Context<'_>,
         position: usize,
         count: usize,
+        direction: Direction,
         continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
     ) -> bool {
         if !context.enter() {
@@ -2206,7 +2359,8 @@ impl Program {
             context.leave();
             return false;
         }
-        let result = self.repeat_step_inner(repeat, context, position, count, continuation);
+        let result =
+            self.repeat_step_inner(repeat, context, position, count, direction, continuation);
         context.leave();
         result
     }
@@ -2217,19 +2371,20 @@ impl Program {
         context: &mut Context<'_>,
         position: usize,
         count: usize,
+        direction: Direction,
         continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
     ) -> bool {
         if repeat.greedy {
             if count < repeat.max {
                 let snapshot = context.captures.clone();
                 clear_captures(context, repeat.captures);
-                let mut step = |context: &mut Context<'_>, end: usize| {
-                    if end == position && count >= repeat.min {
+                let mut step = |context: &mut Context<'_>, next: usize| {
+                    if next == position && count >= repeat.min {
                         return false;
                     }
-                    self.repeat_step(repeat, context, end, count + 1, continuation)
+                    self.repeat_step(repeat, context, next, count + 1, direction, continuation)
                 };
-                if self.match_node(&repeat.body, context, position, &mut step) {
+                if self.match_node(&repeat.body, context, position, direction, &mut step) {
                     return true;
                 }
                 context.captures = snapshot;
@@ -2253,13 +2408,13 @@ impl Program {
             if count < repeat.max {
                 let snapshot = context.captures.clone();
                 clear_captures(context, repeat.captures);
-                let mut step = |context: &mut Context<'_>, end: usize| {
-                    if end == position && count >= repeat.min {
+                let mut step = |context: &mut Context<'_>, next: usize| {
+                    if next == position && count >= repeat.min {
                         return false;
                     }
-                    self.repeat_step(repeat, context, end, count + 1, continuation)
+                    self.repeat_step(repeat, context, next, count + 1, direction, continuation)
                 };
-                if self.match_node(&repeat.body, context, position, &mut step) {
+                if self.match_node(&repeat.body, context, position, direction, &mut step) {
                     return true;
                 }
                 context.captures = snapshot;
@@ -2703,6 +2858,75 @@ mod tests {
     }
 
     #[test]
+    fn lookbehind_assertions_match_backwards() {
+        assert_eq!(span(&exec("(?<=a)b", "", "ab")), Some((1, 2)));
+        assert_eq!(span(&exec("(?<=a)b", "", "cb")), None);
+        assert_eq!(span(&exec("(?<!a)b", "", "cb")), Some((1, 2)));
+        assert_eq!(span(&exec("(?<!a)b", "", "ab")), None);
+
+        let matched = exec("(?<=(a+))b", "", "aaab").expect("variable lookbehind");
+        assert_eq!((matched.start, matched.end), (3, 4));
+        assert_eq!(matched.capture(1), Some((0, 3)));
+
+        let matched = exec("(?<=(a|b){2})c", "", "abc").expect("backward repetition");
+        assert_eq!((matched.start, matched.end), (2, 3));
+        assert_eq!(matched.capture(1), Some((0, 1)));
+
+        let matched = exec("(?<=(b|ab))c", "", "abc").expect("alternative order");
+        assert_eq!(matched.capture(1), Some((1, 2)));
+
+        let matched = exec("(?<=((a)|(b)))c", "", "abc").expect("nested captures");
+        assert_eq!(matched.capture(1), Some((1, 2)));
+        assert_eq!(matched.capture(2), None);
+        assert_eq!(matched.capture(3), Some((1, 2)));
+
+        let matched = exec("(?<!(a))b", "", "cb").expect("negative lookbehind");
+        assert_eq!(matched.capture(1), None);
+
+        assert_eq!(span(&exec("(?<=a*)b", "", "aaab")), Some((3, 4)));
+        assert_eq!(span(&exec("(?<=a*?)b", "", "aaab")), Some((3, 4)));
+        assert_eq!(span(&exec("(?<=(?<=a)b)c", "", "abc")), Some((2, 3)));
+        assert_eq!(span(&exec("(?<=(?=a)a)b", "", "ab")), Some((1, 2)));
+        assert_eq!(span(&exec("(?<=😀)b", "u", "😀b")), Some((2, 3)));
+        let matched = exec("(?<=(😀))b", "u", "😀b").expect("unicode capture");
+        assert_eq!(matched.capture(1), Some((0, 2)));
+    }
+
+    #[test]
+    fn lookbehind_respects_the_match_budget() {
+        let mut pattern = regex("(?<=a*)b", "");
+        pattern.set_limits(Limits {
+            max_steps: 4,
+            max_stack_depth: 64,
+        });
+        assert_eq!(pattern.exec_str("aaaaab", 0), Err(MatchError::StepLimit));
+    }
+
+    #[test]
+    fn lookbehind_rejects_quantifiers_and_deep_nesting() {
+        assert_eq!(
+            Regex::new("(?<=a)+", "").unwrap_err(),
+            CompileError::InvalidQuantifier
+        );
+        assert_eq!(
+            Regex::new("(?<=a){2}", "").unwrap_err(),
+            CompileError::InvalidQuantifier
+        );
+        let mut pattern = String::new();
+        for _ in 0..300 {
+            pattern.push_str("(?:");
+        }
+        pattern.push('a');
+        for _ in 0..300 {
+            pattern.push(')');
+        }
+        assert!(matches!(
+            Regex::new(&pattern, ""),
+            Err(CompileError::Unsupported("regular expression nesting"))
+        ));
+    }
+
+    #[test]
     fn lookahead_assertions_keep_atomic_captures_and_backreferences() {
         let matched = exec("(?=(a+))a", "", "aa").expect("positive lookahead");
         assert_eq!((matched.start, matched.end), (0, 1));
@@ -2784,10 +3008,6 @@ mod tests {
 
     #[test]
     fn unsupported_features_are_rejected() {
-        assert!(matches!(
-            Regex::new("(?<=a)b", ""),
-            Err(CompileError::Unsupported(_))
-        ));
         assert!(matches!(
             Regex::new("(?i:a)", ""),
             Err(CompileError::Unsupported(_))
@@ -4418,6 +4638,66 @@ mod tests {
                 pattern: "(?<a>😀)\\k<a>",
                 flags: "u",
                 input: "😀😀",
+                start: 0,
+            },
+            Case {
+                pattern: "(?<=a)b",
+                flags: "",
+                input: "ab",
+                start: 0,
+            },
+            Case {
+                pattern: "(?<!a)b",
+                flags: "",
+                input: "cb",
+                start: 0,
+            },
+            Case {
+                pattern: "(?<=(a+))b",
+                flags: "",
+                input: "aaab",
+                start: 0,
+            },
+            Case {
+                pattern: "(?<=(a|b){2})c",
+                flags: "",
+                input: "abc",
+                start: 0,
+            },
+            Case {
+                pattern: "(?<=(b|ab))c",
+                flags: "",
+                input: "abc",
+                start: 0,
+            },
+            Case {
+                pattern: "(?<=((a)|(b)))c",
+                flags: "",
+                input: "abc",
+                start: 0,
+            },
+            Case {
+                pattern: "(?<!(a))b",
+                flags: "",
+                input: "cb",
+                start: 0,
+            },
+            Case {
+                pattern: "(?<=a*)b",
+                flags: "",
+                input: "aaab",
+                start: 0,
+            },
+            Case {
+                pattern: "(?<=😀)b",
+                flags: "u",
+                input: "😀b",
+                start: 0,
+            },
+            Case {
+                pattern: "(?<=(😀))b",
+                flags: "u",
+                input: "😀b",
                 start: 0,
             },
         ];

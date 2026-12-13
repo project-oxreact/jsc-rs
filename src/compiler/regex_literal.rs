@@ -143,12 +143,11 @@ mod tests {
 
     #[test]
     fn unsupported_literal_syntax_is_rejected_at_compile_time() {
-        for source in [r"/(?<=a)b/", r"/a/v"] {
-            assert!(
-                compile(&source.encode_utf16().collect::<Vec<_>>()).is_err(),
-                "{source}"
-            );
-        }
+        let source = r"/a/v";
+        assert!(
+            compile(&source.encode_utf16().collect::<Vec<_>>()).is_err(),
+            "{source}"
+        );
         assert!(compile(&r"/a/.source".encode_utf16().collect::<Vec<_>>()).is_ok());
     }
 
@@ -287,7 +286,7 @@ mod tests {
     fn unsupported_constructor_syntax_is_catchable() {
         let lines = run(r#"
             let kind="";
-            try { new RegExp("(?<=a)"); } catch(e) { kind=e.name }
+            try { new RegExp("(?<=a)+"); } catch(e) { kind=e.name }
             print(kind);
             kind="";
             try { new RegExp("a","v"); } catch(e) { kind=e.name }
@@ -770,6 +769,64 @@ mod tests {
         );
         let mut actual = String::new();
         for line in run(REGEXP_FUNCTION_SCRIPT) {
+            actual.push_str(&line);
+            actual.push('\n');
+        }
+        assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
+    }
+
+    const LOOKBEHIND_SCRIPT: &str = r#"
+        let m=/(?<=a)b/.exec("ab"); print(m.index,m[0]);
+        print(/(?<=a)b/.test("cb"), /(?<!a)b/.test("cb"), /(?<!a)b/.test("ab"));
+        let c=/(?<=(a+))b/.exec("aaab"); print(c.index,c[0],c[1]);
+        let d=/(?<=(a|b){2})c/.exec("abc"); print(d.index,d[0],d[1]);
+        let e=/(?<=(b|ab))c/.exec("abc"); print(e.index,e[0],e[1]);
+        let f=/(?<=((a)|(b)))c/.exec("abc"); print(f.index,f[0],f[1],f[2],f[3]);
+        let g=/(?<!(a))b/.exec("cb"); print(g.index,g[0],g[1]);
+        let h=/(?<=a*)b/.exec("aaab"); print(h.index,h[0]);
+        let i=/(?<=😀)b/u.exec("😀b"); print(i.index,i[0]);
+        let j=/(?<=(😀))b/u.exec("😀b"); print(j.index,j[0],j[1]);
+        let k=new RegExp("(?<=(a+))b").exec("aaab"); print(k.index,k[0],k[1]);
+        let bad="";
+        try { new RegExp("(?<=a)+"); } catch(e) { bad=e.name+": "+e.message }
+        print(bad);
+    "#;
+
+    #[test]
+    fn lookbehind_literals_and_constructor_match_backwards() {
+        assert_eq!(
+            run(LOOKBEHIND_SCRIPT),
+            [
+                "1 b",
+                "false true false",
+                "3 b aaa",
+                "2 c a",
+                "2 c b",
+                "2 c b undefined b",
+                "1 b undefined",
+                "3 b",
+                "2 b",
+                "2 b 😀",
+                "3 b aaa",
+                "SyntaxError: Invalid regular expression: invalid quantifier",
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
+    fn native_lookbehind_matches() {
+        let output =
+            std::process::Command::new(std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC"))
+                .args(["-e", LOOKBEHIND_SCRIPT])
+                .output()
+                .expect("launch native JSC");
+        assert!(
+            output.status.success() && output.stderr.is_empty() && !output.stdout.is_empty(),
+            "{output:?}"
+        );
+        let mut actual = String::new();
+        for line in run(LOOKBEHIND_SCRIPT) {
             actual.push_str(&line);
             actual.push('\n');
         }

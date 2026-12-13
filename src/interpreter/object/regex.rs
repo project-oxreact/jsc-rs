@@ -194,6 +194,9 @@ impl Realm {
                 "Invalid regular expression: invalid range in character class for Unicode pattern"
                     .to_owned()
             }
+            CompileError::InvalidQuantifier => {
+                "Invalid regular expression: invalid quantifier".to_owned()
+            }
             CompileError::DuplicateGroupName => {
                 "Invalid regular expression: duplicate group specifier name".to_owned()
             }
