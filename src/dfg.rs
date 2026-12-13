@@ -48,6 +48,7 @@
 
 mod arith_mode;
 mod cfg;
+mod dominators;
 mod graph;
 mod node_flags;
 mod predict;
@@ -61,6 +62,7 @@ pub use arith_mode::{
     should_check_overflow, subsumes as arith_mode_subsumes,
 };
 pub use cfg::{Cfg, CfgBlock, CfgError, build_cfg, discover_blocks, from_analysis, validate};
+pub use dominators::{Dominators, MAX_NODES_FOR_SEMI_NCA, NONE, naive_dominator_sets};
 pub use graph::{
     CodeOrigin, DfgGraph, GraphError, Node, NodeKind, Prediction, build_function_graph,
     build_graph, build_script_graph,
