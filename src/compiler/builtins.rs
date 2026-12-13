@@ -293,6 +293,7 @@ pub(super) enum Host {
     SetUnionReal,
     SetIntersectionReal,
     SetDifferenceReal,
+    SetSymmetricDifferenceReal,
     SetDisjointReal,
     SetLikeObject,
     SetLikeSize,
@@ -2802,6 +2803,9 @@ impl Builtin {
             }
             Host::SetDifferenceReal => {
                 return runtime.set_difference_real(first, argument(args, 1), site);
+            }
+            Host::SetSymmetricDifferenceReal => {
+                return runtime.set_symmetric_difference_real(first, argument(args, 1), site);
             }
             Host::SetLikeObject => return runtime.set_like_object(first, site),
             Host::SetLikeSize => return runtime.set_like_size(first, site),

@@ -117,6 +117,7 @@ pub(crate) enum BuiltinFrame {
     SetUnion,
     SetIntersection,
     SetDifference,
+    SetSymmetricDifference,
     SetIsSubsetOf,
     SetIsSupersetOf,
     SetIsDisjointFrom,

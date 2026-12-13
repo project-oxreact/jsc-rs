@@ -469,6 +469,7 @@ impl Compiler<'_> {
             SetUnion => return self.set_union(call),
             SetIntersection => return self.set_intersection(call),
             SetDifference => return self.set_difference(call),
+            SetSymmetricDifference => return self.set_symmetric_difference(call),
             SetIsSubsetOf => return self.set_is_subset_of(call),
             SetIsSupersetOf => return self.set_is_superset_of(call),
             SetIsDisjointFrom => return self.set_is_disjoint_from(call),

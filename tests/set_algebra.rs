@@ -2,7 +2,6 @@
 //! `Set.prototype` algebra over real `Set` and `Map` arguments.
 
 use jsc_rs::compiler::{RuntimeValue, Script, compile};
-use jsc_rs::interpreter::Error;
 use jsc_rs::values::ValueBits as Word;
 use std::process::Command;
 
@@ -161,22 +160,12 @@ fn set_algebra_distinguishes_bigints_from_other_primitive_keys() {
 }
 
 #[test]
-fn set_algebra_guards_unsupported_set_like_protocols() {
-    let source = "new Set([1]).symmetricDifference({})";
-    let result = compile(&source.encode_utf16().collect::<Vec<_>>())
-        .unwrap()
-        .execute_value(100_000);
-    assert!(
-        matches!(
-            result,
-            Err(Error::Unsupported {
-                opcode: "op_call",
-                ..
-            })
-        ),
-        "{source}: {result:?}"
-    );
+fn set_algebra_argument_errors_match_native() {
     for (source, expected) in [
+        (
+            "var e; try { new Set([1]).symmetricDifference({}) } catch (x) { e = x.name + ':' + x.message } e",
+            "TypeError:Set operation expects first argument to have non-NaN 'size' property",
+        ),
         (
             "var e; try { new Set([1]).union(1) } catch (x) { e = x.name + ':' + x.message } e",
             "TypeError:Set operation expects first argument to be an object",

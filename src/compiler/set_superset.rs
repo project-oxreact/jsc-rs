@@ -210,6 +210,80 @@ impl Compiler<'_> {
         Ok((result, 1))
     }
 
+    pub(super) fn set_symmetric_difference(
+        &mut self,
+        call: (usize, usize),
+    ) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        let receiver = first - 1;
+        let fast = self.emit_call(
+            Callee::Host(Host::SetSymmetricDifferenceReal),
+            &[receiver, first],
+            call,
+            false,
+        )?;
+        let generic = self.out.new_label();
+        let done = self.out.new_label();
+        let result = self.local()?;
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(fast)], generic)?;
+        self.mov(result, fast)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(generic)?;
+
+        let (_other_size, _has, keys) =
+            self.set_like_record(call, "Set.prototype.symmetricDifference")?;
+        let keys_result =
+            self.emit_call_with_receiver(Callee::Register(keys), &[], call, false, Some(first))?;
+        let next = self.iterator_member(keys_result, "next")?;
+        self.require_callable(
+            next,
+            "Set.prototype.symmetricDifference expects other.keys().next to be callable",
+        )?;
+        // Snapshot after keys().next is read, before the keys are drained.
+        let result_set = self.emit_call(
+            Callee::Host(Host::SetCloneReceiver),
+            &[receiver],
+            call,
+            false,
+        )?;
+        self.mov(result, result_set)?;
+        let iter = self.direct_iterator(keys_result, next)?;
+        let keys_loop = self.out.new_label();
+        self.out.bind(keys_loop)?;
+        self.iterator_next(&iter)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(iter.done)], done)?;
+        // Membership is read from the live receiver, not the result snapshot.
+        let has_value = self.emit_call(
+            Callee::Host(Host::SetHasValue),
+            &[receiver, iter.item],
+            call,
+            false,
+        )?;
+        let remove = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(has_value)], remove)?;
+        self.emit_call(
+            Callee::Host(Host::SetAddValue),
+            &[result_set, iter.item],
+            call,
+            false,
+        )?;
+        self.out.branch(opcode("op_jmp"), &[], keys_loop)?;
+        self.out.bind(remove)?;
+        self.emit_call(
+            Callee::Host(Host::SetRemoveValue),
+            &[result_set, iter.item],
+            call,
+            false,
+        )?;
+        self.out.branch(opcode("op_jmp"), &[], keys_loop)?;
+
+        self.out.bind(done)?;
+        Ok((result, 1))
+    }
+
     pub(super) fn set_difference(&mut self, call: (usize, usize)) -> Result<(i32, usize)> {
         let first = FIRST_ARGUMENT as i32;
         let receiver = first - 1;

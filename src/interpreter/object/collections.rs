@@ -200,6 +200,11 @@ impl Realm {
                     1,
                     F::BuiltinFrame(BuiltinFrame::SetDifference),
                 )?),
+                "symmetricDifference" if !map => data(method(
+                    name,
+                    1,
+                    F::BuiltinFrame(BuiltinFrame::SetSymmetricDifference),
+                )?),
                 "isSubsetOf" if !map => data(method(
                     name,
                     1,
