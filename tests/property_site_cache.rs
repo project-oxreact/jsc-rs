@@ -100,6 +100,169 @@ fn own_writes_use_guarded_slots_and_report_put_events() {
 }
 
 #[test]
+fn put_plans_refuse_prototype_accessors_and_new_properties_before_effects() {
+    let source = "
+        function putX(o, v) { o.x = v; }
+        function putStrict(o, v) { 'use strict'; o.x = v; }
+        function readX(o) { return o.x; }
+        let protoData = { x: 1 };
+        let child = Object.create(protoData);
+        let setterCalls = 0;
+        let protoSetter = { set x(v) { setterCalls++; } };
+        let setterChild = Object.create(protoSetter);
+        let fresh = {};
+        let ro = {};
+        Object.defineProperty(ro, 'x', { value: 1, writable: false, configurable: true });
+        let sum = 0;
+        for (let i = 0; i < 8; i++) {
+            putX(child, i);
+            sum += readX(child);
+            putX(setterChild, i);
+            putX(fresh, i);
+            sum += readX(fresh);
+            try { putStrict(ro, i); } catch (e) { if (e.name !== 'TypeError') throw e; }
+        }
+        print(sum, setterCalls, child.x, fresh.x);
+        sum + setterCalls;
+    ";
+    let run = assert_same_as_uncached(source);
+    let stats = &run.stats;
+    assert!(stats.slow(SlowReason::StoreOnPrototype) >= 1, "{stats:?}");
+    assert!(stats.slow(SlowReason::StoreNewProperty) >= 1, "{stats:?}");
+    assert!(stats.slow(SlowReason::Accessor) >= 1, "{stats:?}");
+    assert!(stats.slow(SlowReason::ReadOnly) >= 1, "{stats:?}");
+    assert!(stats.hits >= 8, "{stats:?}");
+}
+
+#[test]
+fn deep_inherited_and_negative_plans_survive_replacement_getters_and_gc() {
+    let source = "
+        function rX(o) { return o.x; }
+        function rMiss(o) { return o.missing; }
+        let root = { x: 1 };
+        let p1 = Object.create(root);
+        let p2 = Object.create(p1);
+        let p3 = Object.create(p2);
+        let child = Object.create(p3);
+        let log = [];
+        for (let i = 0; i < 8; i++) {
+            log.push(rX(child));
+            if (rMiss(child) !== undefined) throw 1;
+        }
+        gc();
+        fullGC();
+        root.missing = 2;
+        log.push(rMiss(child));
+        Object.setPrototypeOf(p2, null);
+        log.push(String(rX(child)));
+        Object.setPrototypeOf(p2, p1);
+        log.push(rX(child));
+        Object.setPrototypeOf(child, { x: 9 });
+        log.push(rX(child));
+        Object.setPrototypeOf(child, null);
+        log.push(String(rX(child)));
+        let getterCalls = 0;
+        let getterParent = Object.create(root);
+        Object.defineProperty(getterParent, 'x', {
+            get() { getterCalls++; return 3; }, configurable: true
+        });
+        let getterChild = Object.create(getterParent);
+        for (let i = 0; i < 8; i++) log.push(rX(getterChild));
+        let proxyHits = 0;
+        let proxyParent = new Proxy({ x: 5 }, {
+            get(t, k) { if (k === 'x') proxyHits++; return t[k]; }
+        });
+        let proxyChild = Object.create(proxyParent);
+        for (let i = 0; i < 8; i++) log.push(rX(proxyChild));
+        gc();
+        log.push(rMiss(proxyChild) === undefined ? 'miss' : 'bad');
+        print(log.join(','), getterCalls, proxyHits);
+        log.length + getterCalls + proxyHits;
+    ";
+    let run = assert_same_as_uncached(source);
+    assert!(run.stats.hits >= 8, "{:?}", run.stats);
+    assert!(run.stats.absences >= 1, "{:?}", run.stats);
+    assert!(run.stats.invalidations >= 1, "{:?}", run.stats);
+    assert!(run.stats.slow(SlowReason::Accessor) >= 1, "{:?}", run.stats);
+    assert!(
+        run.stats.slow(SlowReason::StaleSnapshot) >= 1,
+        "a proxy on the prototype chain must refuse the shape cache: {:?}",
+        run.stats
+    );
+}
+
+#[test]
+fn dictionary_growth_deletion_and_gc_invalidate_negative_plans() {
+    let source = "
+        function readLast(o) { return o.p149; }
+        function readQ(o) { return o.q; }
+        let o = {};
+        let sum = 0;
+        for (let i = 0; i < 150; i++) o['p' + i] = i;
+        for (let r = 0; r < 8; r++) {
+            sum += readLast(o);
+            if (readQ(o) !== undefined) sum += 1000;
+        }
+        for (let i = 0; i < 150; i++) delete o['p' + i];
+        sum += readLast(o) === undefined ? 1 : 0;
+        sum += readQ(o) === undefined ? 1 : 0;
+        o.q = 1;
+        sum += readQ(o);
+        gc();
+        fullGC();
+        o.q = 2;
+        sum += readQ(o);
+        print(sum, Reflect.ownKeys(o).join(','));
+        sum;
+    ";
+    let run = assert_same_as_uncached(source);
+    assert!(run.stats.hits >= 8, "{:?}", run.stats);
+    assert!(run.stats.absences >= 1, "{:?}", run.stats);
+    assert!(run.stats.invalidations >= 1, "{:?}", run.stats);
+    assert!(run.result.is_ok(), "{:?}", run.result);
+}
+
+#[test]
+fn primitive_and_indexed_keys_cache_plain_objects_and_refuse_arrays() {
+    let source = "
+        function r3(o) { return o[3]; }
+        function rTrue(o) { return o[true]; }
+        function rNull(o) { return o[null]; }
+        function rBig(o) { return o[1n]; }
+        function rMissing(o) { return o[9]; }
+        function w3(o, v) { o[3] = v; return o[3]; }
+        function wMissing(o, v) { o[9] = v; return o[9]; }
+        function a0(o) { return o[0]; }
+        function setA0(o, v) { o[0] = v; return o[0]; }
+        let o = {};
+        o[3] = 4; o[true] = 5; o[null] = 6; o[1n] = 7;
+        let sum = 0;
+        for (let i = 0; i < 16; i++) {
+            sum += r3(o) + rTrue(o) + rNull(o) + rBig(o) + w3(o, i);
+            if (rMissing(o) !== undefined) throw 1;
+        }
+        let later = rMissing(o);
+        sum += wMissing(o, 10);
+        let after = rMissing(o);
+        let arr = [1, 2];
+        let arrSum = 0;
+        for (let i = 0; i < 16; i++) arrSum += a0(arr) + setA0(arr, i);
+        let hole = arr[9];
+        print(sum, later, after, arrSum, arr.length, String(hole));
+        sum + arrSum + after;
+    ";
+    let run = assert_same_as_uncached(source);
+    assert!(run.stats.hits >= 16, "{:?}", run.stats);
+    assert!(run.stats.absences >= 1, "{:?}", run.stats);
+    assert!(
+        run.stats.slow(SlowReason::StaleSnapshot) >= 1,
+        "array index sites must refuse the shape cache: {:?}",
+        run.stats
+    );
+    assert!(run.stats.invalidations >= 1, "{:?}", run.stats);
+}
+
+#[test]
 fn polymorphic_learning_is_bounded_and_degrades_to_megamorphic() {
     let source = "
         function getK(o) { return o.k; }
