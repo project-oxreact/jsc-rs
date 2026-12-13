@@ -172,7 +172,13 @@ fn shadowed_names_are_not_the_builtins() {
 }
 
 #[test]
-fn unsupported_forms_are_rejected_not_faked() {
+fn helpers_drain_the_remainder_of_a_set_iterator() {
+    let result = eval("let it = new Set([1, 3, 2]).values(); it.next(); it.toArray().join() + ':' + it.next().done").unwrap();
+    assert_eq!(result.to_string(), "3,2:true");
+}
+
+#[test]
+fn overridden_iterators_and_non_callable_callbacks() {
     for source in [
         "let it=new Set([1]).values();it.next=()=>({done:true});[...it].length",
         "let s=new Set([1]);s[Symbol.iterator]=()=>[][Symbol.iterator]();[...s].length",
@@ -181,10 +187,8 @@ fn unsupported_forms_are_rejected_not_faked() {
     }
     for source in [
         "new Set([1]).values().map(1)",
-        "new Set([1]).values().toArray()",
         // A map function needs a function value.
         "Array.from(new Set([1]), 1)",
-        // Callbacks need function values, and the constructors are not values.
         "new Map().forEach(1)",
     ] {
         assert!(eval(source).is_err(), "{source}");
