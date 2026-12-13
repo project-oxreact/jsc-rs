@@ -59,8 +59,10 @@ pub(crate) enum PrimitiveHook {
     Absent,
     /// The built-in method, and the symbol it gives for this receiver.
     Symbol(ObjectRef),
-    /// A script function.
+    /// A script function or another callable hook.
     Custom,
+    /// A non-callable value other than undefined or null.
+    Invalid,
 }
 
 impl Realm {
@@ -204,6 +206,21 @@ impl Realm {
                 CollectionFunction::SymbolPrototype(SymbolPrototypeMethod::ToPrimitive),
             ),
         );
+        space.set_prototype_of(to_primitive, Some(function_prototype))?;
+        let primitive_function = self.load(to_primitive).map_err(|_| ObjError::NotAnObject)?;
+        for (key, value) in [
+            ("length", R::from(crate::interpreter::Word::from_u32(1))),
+            ("name", R::text("[Symbol.toPrimitive]")),
+        ] {
+            self.define_data(
+                &primitive_function,
+                R::text(key),
+                value,
+                crate::interpreter::FUNCTION_INFO_ATTRIBUTES,
+                0,
+            )
+            .map_err(|_| ObjError::NotAnObject)?;
+        }
         space.define_own_property(
             prototype,
             &self.well_known_key(WellKnown::ToPrimitive)?,
@@ -333,13 +350,116 @@ impl ObjectRef {
 
     /// For a symbol wrapper, the symbol `ToPrimitive` of it gives, which is the
     /// built-in `Symbol.prototype[Symbol.toPrimitive]`. `None` for any other
-    /// object. A wrapper whose conversion script has replaced or removed is
-    /// unsupported, as calling it needs a script call.
+    /// object or when the hook is absent. A script hook is unsupported here,
+    /// as calling it needs a script frame.
     pub(crate) fn wrapper_primitive(&self) -> Result<Option<ObjectRef>, Error> {
         if !self.is_symbol_wrapper() {
             return Ok(None);
         }
-        self.conversion_primitive()
+        match self.primitive_hook()? {
+            PrimitiveHook::Symbol(symbol) => Ok(Some(symbol)),
+            PrimitiveHook::Custom => Err(Error::Unsupported {
+                offset: 0,
+                opcode: "Symbol.toPrimitive",
+            }),
+            PrimitiveHook::Invalid => Err(Error::SymbolType(
+                "Symbol.toPrimitive is not a function, undefined, or null",
+            )),
+            PrimitiveHook::Absent => Ok(None),
+        }
+    }
+
+    /// Ordinary `ToPrimitive` for a symbol wrapper whose
+    /// `Symbol.toPrimitive` is absent. Only the intrinsic `valueOf` and
+    /// `toString` can run here; a script method or accessor is unsupported.
+    pub(crate) fn symbol_wrapper_ordinary(&self, string_hint: bool) -> Result<Option<R>, Error> {
+        let Some(cell) = self.0.realm.wrapped_cell(self.0.id) else {
+            return Ok(None);
+        };
+        let R::Symbol(symbol) = self.0.realm.load(cell).map_err(|_| Error::Heap)? else {
+            return Ok(None);
+        };
+        let text = R::String(symbol.symbol_text());
+        let number = R::Symbol(symbol);
+        let (first, first_method, second, second_method) = if string_hint {
+            (
+                text,
+                ("toString", SymbolPrototypeMethod::ToString),
+                number,
+                ("valueOf", SymbolPrototypeMethod::ValueOf),
+            )
+        } else {
+            (
+                number,
+                ("valueOf", SymbolPrototypeMethod::ValueOf),
+                text,
+                ("toString", SymbolPrototypeMethod::ToString),
+            )
+        };
+        if self.wrapper_method(first_method)? {
+            return Ok(Some(first));
+        }
+        if self.wrapper_method(second_method)? {
+            return Ok(Some(second));
+        }
+        Err(Error::Unsupported {
+            offset: 0,
+            opcode: "Symbol.toPrimitive",
+        })
+    }
+
+    /// Whether `name` resolves to the intrinsic `Symbol.prototype` method or
+    /// is absent. A script function or accessor is unsupported.
+    fn wrapper_method(&self, (name, wanted): (&str, SymbolPrototypeMethod)) -> Result<bool, Error> {
+        let realm = &self.0.realm;
+        let key = PropertyKey::from(name);
+        let mut cursor = Some(self.0.id);
+        while let Some(step) = cursor {
+            match realm
+                .space
+                .get_own_property(step, &key)
+                .map_err(|_| Error::Heap)?
+            {
+                Some(Property::Data { value, .. }) => {
+                    if value == Value::UNDEFINED || value == Value::NULL {
+                        return Ok(false);
+                    }
+                    if let Some((_, CollectionFunction::SymbolPrototype(method))) =
+                        realm.collection_functions.borrow().get(&value).copied()
+                    {
+                        return Ok(method == wanted);
+                    }
+                    let callable = match realm.load(value) {
+                        Ok(R::Object(object)) => object.is_callable()?,
+                        _ => false,
+                    };
+                    if callable {
+                        return Err(Error::Unsupported {
+                            offset: 0,
+                            opcode: "Symbol.toPrimitive",
+                        });
+                    }
+                    return Ok(false);
+                }
+                Some(Property::Accessor { get, .. }) => {
+                    return if get == Value::UNDEFINED {
+                        Ok(false)
+                    } else {
+                        Err(Error::Unsupported {
+                            offset: 0,
+                            opcode: "Symbol.toPrimitive",
+                        })
+                    };
+                }
+                None => {
+                    cursor = realm
+                        .space
+                        .get_prototype_of(step)
+                        .map_err(|_| Error::Heap)?
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Like [`Self::wrapper_primitive`], for a conversion that must also see
@@ -355,7 +475,9 @@ impl ObjectRef {
         match self.primitive_hook()? {
             PrimitiveHook::Symbol(symbol) => Ok(Some(symbol)),
             PrimitiveHook::Custom => Err(unsupported),
-            PrimitiveHook::Absent if self.wrapped_symbol().is_some() => Err(unsupported),
+            PrimitiveHook::Invalid => Err(Error::SymbolType(
+                "Symbol.toPrimitive is not a function, undefined, or null",
+            )),
             PrimitiveHook::Absent => Ok(None),
         }
     }
@@ -376,17 +498,32 @@ impl ObjectRef {
                 .map_err(|_| Error::Heap)?
             {
                 Some(Property::Data { value, .. }) => {
+                    if value == Value::UNDEFINED || value == Value::NULL {
+                        return Ok(PrimitiveHook::Absent);
+                    }
                     let intrinsic = realm.collection_functions.borrow().get(&value).copied();
-                    return match intrinsic {
-                        Some((
-                            _,
-                            CollectionFunction::SymbolPrototype(SymbolPrototypeMethod::ToPrimitive),
-                        )) => match self.wrapped_symbol() {
+                    if let Some((
+                        _,
+                        CollectionFunction::SymbolPrototype(SymbolPrototypeMethod::ToPrimitive),
+                    )) = intrinsic
+                    {
+                        return match self.wrapped_symbol() {
                             Some(symbol) => Ok(PrimitiveHook::Symbol(symbol)),
                             None => Err(Error::SymbolType(VALUE_OF_ERROR)),
-                        },
-                        _ => Ok(PrimitiveHook::Custom),
+                        };
+                    }
+                    if intrinsic.is_some() {
+                        return Ok(PrimitiveHook::Custom);
+                    }
+                    let callable = match realm.load(value) {
+                        Ok(R::Object(object)) => object.is_callable()?,
+                        _ => false,
                     };
+                    return Ok(if callable {
+                        PrimitiveHook::Custom
+                    } else {
+                        PrimitiveHook::Invalid
+                    });
                 }
                 Some(Property::Accessor { .. }) => return Ok(PrimitiveHook::Custom),
                 None => {

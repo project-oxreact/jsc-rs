@@ -733,6 +733,9 @@ impl R {
             R::Object(o) if let Some(symbol) = o.wrapper_primitive()? => {
                 symbol.symbol_id().map(PropertyKey::symbol)
             }
+            R::Object(o) if let Some(primitive) = o.symbol_wrapper_ordinary(true)? => {
+                primitive.key()
+            }
             R::Object(o) if let Some(primitive) = o.boxed_primitive()? => primitive.key(),
             R::Object(o) if o.typed_text_too_long() => Err(Error::StringLimit),
             R::Object(o) if let Some(error) = o.out_of_bounds_view_error() => Err(error),

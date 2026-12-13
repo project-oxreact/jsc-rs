@@ -221,7 +221,7 @@ fn a_replaced_primitive_hook_is_unsupported_not_ignored() {
         "Object.defineProperty(Symbol.prototype, Symbol.toPrimitive, {value: function () { return 7; }}); +Object(Symbol())",
         "Object.defineProperty(Symbol.prototype, Symbol.toPrimitive, {value: function () { return 7; }}); String(Object(Symbol()))",
         "var w = Object(Symbol()); Object.defineProperty(w, Symbol.toPrimitive, {value: function () { return 1; }}); w + 1",
-        "delete Symbol.prototype[Symbol.toPrimitive]; Object(Symbol()) + ''",
+        "Object.defineProperty(Symbol.prototype, 'valueOf', {value: function () { return 7; }}); delete Symbol.prototype[Symbol.toPrimitive]; +Object(Symbol())",
     ] {
         let error = eval(source).unwrap_err();
         assert!(
