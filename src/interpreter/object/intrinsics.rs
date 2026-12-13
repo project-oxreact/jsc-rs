@@ -20,6 +20,7 @@ pub(crate) enum BuiltinFrame {
     /// `$.evalScript(source)`: evaluate in `this.global`'s realm.
     DollarEvalScript,
     RunString,
+    CheckModuleSyntax,
     AsyncIteratorIdentity,
     AsyncDispose,
     AsyncFromSync(crate::interpreter::ResumeMode, bool),
@@ -733,6 +734,7 @@ impl HostConstructor {
         Some(match self {
             Self::Load => "load",
             Self::Builtin(BuiltinFrame::RunString) => "runString",
+            Self::Builtin(BuiltinFrame::CheckModuleSyntax) => "checkModuleSyntax",
             Self::Builtin(BuiltinFrame::JsonParse) => "parse",
             Self::Builtin(BuiltinFrame::JsonStringify) => "stringify",
             Self::Builtin(BuiltinFrame::RawJson) => "rawJSON",

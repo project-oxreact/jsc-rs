@@ -288,6 +288,7 @@ const MAX_STACK_WORDS: usize = 1 << 20;
 pub(crate) enum Callee<B> {
     Template(usize),
     RunStringGlobal,
+    CheckModuleSyntax,
     Import { rejected: bool },
     CaptureStack { explicit: bool },
     Array(ArrayBuiltin),
@@ -2531,6 +2532,22 @@ fn drive<'a, B: ScriptHost>(
                 }
                 let active = stack.frames[id].as_mut().ok_or(Error::Heap)?;
                 active.pc = resume;
+                if let Callee::CheckModuleSyntax = target {
+                    let input = args.first().ok_or(Error::Heap)?;
+                    match dynamic::check_module_syntax(
+                        input,
+                        Runtime::new(&realm),
+                        offset,
+                        &mut stack.budget,
+                    ) {
+                        Ok(value) => active.frame().0.write(dst, value)?,
+                        Err(Error::Thrown { value, .. }) => {
+                            stack.raise(&mut available, offset, value)?
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    continue;
+                }
                 if let Callee::RunStringGlobal = target {
                     // The converter has one formal. Surplus arguments remain
                     // rooted in its frame across conversion and collection.
@@ -3156,6 +3173,7 @@ fn drive<'a, B: ScriptHost>(
                             }
                             Callee::Array(_)
                             | Callee::CaptureStack { .. }
+                            | Callee::CheckModuleSyntax
                             | Callee::RunStringGlobal
                             | Callee::Template(_)
                             | Callee::Import { .. }
@@ -3221,6 +3239,7 @@ fn drive<'a, B: ScriptHost>(
                         None,
                         Callee::Array(_)
                         | Callee::CaptureStack { .. }
+                        | Callee::CheckModuleSyntax
                         | Callee::RunStringGlobal
                         | Callee::Template(_)
                         | Callee::Import { .. }

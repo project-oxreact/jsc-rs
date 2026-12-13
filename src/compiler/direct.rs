@@ -323,6 +323,7 @@ impl Compiler<'_> {
                             "drainMicrotasks"
                                 | "createGlobalObject"
                                 | "runString"
+                                | "checkModuleSyntax"
                                 | "setTimeout"
                                 | "quit"
                         ) || (self.argument_references.dynamic
@@ -410,6 +411,7 @@ impl Compiler<'_> {
                 Callee::Function(index) => Callee::Function(index),
                 Callee::Register(reg) => Callee::Register(reg),
                 Callee::Array(_)
+                | Callee::CheckModuleSyntax
                 | Callee::RunStringGlobal
                 | Callee::CaptureStack { .. }
                 | Callee::Template(_)
@@ -839,6 +841,7 @@ impl Compiler<'_> {
         let callee = match callee {
             Callee::Array(method) => Callee::Array(method),
             Callee::CaptureStack { explicit } => Callee::CaptureStack { explicit },
+            Callee::CheckModuleSyntax => Callee::CheckModuleSyntax,
             Callee::RunStringGlobal => Callee::RunStringGlobal,
             Callee::Template(index) => Callee::Template(index),
             Callee::Import { rejected } => Callee::Import { rejected },

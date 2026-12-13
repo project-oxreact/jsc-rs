@@ -209,12 +209,17 @@ impl Realm {
                 )?;
                 define(roots.global, "load", load)?;
             }
-            let run_string = self.dynamic_intrinsic(
-                roots.function_prototype,
-                "runString",
-                HostConstructor::Builtin(BuiltinFrame::RunString),
-            )?;
-            define(roots.global, "runString", run_string)?;
+            for (name, frame) in [
+                ("runString", BuiltinFrame::RunString),
+                ("checkModuleSyntax", BuiltinFrame::CheckModuleSyntax),
+            ] {
+                let method = self.dynamic_intrinsic(
+                    roots.function_prototype,
+                    name,
+                    HostConstructor::Builtin(frame),
+                )?;
+                define(roots.global, name, method)?;
+            }
             let name = "createGlobalObject";
             let function = self.dynamic_intrinsic(
                 roots.function_prototype,

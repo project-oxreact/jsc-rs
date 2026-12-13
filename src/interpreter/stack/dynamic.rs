@@ -352,3 +352,31 @@ impl<B> Dynamic<B> {
         Ok(Code::Eval(Rc::new((unit.main, source, Origin::default()))))
     }
 }
+
+/// Shell syntax check. There is no compilation, resolution or evaluation
+/// capability here. Use the same bounded source conversion as script entry.
+pub(super) fn check_module_syntax(
+    input: &RuntimeValue,
+    runtime: Runtime<'_>,
+    offset: usize,
+    budget: &mut usize,
+) -> Result<RuntimeValue, Error> {
+    let source = Input::Script(input).prepare(&runtime, offset, budget)?.text;
+    let start = std::time::Instant::now();
+    match crate::parser::check_module_syntax(&source) {
+        Ok(_) => Ok(Word::from_number_purified(start.elapsed().as_secs_f64() * 1000.0).into()),
+        Err(error)
+            if error.message == "nesting limit exceeded"
+                || error.message.ends_with("are unsupported") =>
+        {
+            Err(Error::Unsupported {
+                offset,
+                opcode: "module syntax",
+            })
+        }
+        Err(error) => Err(Error::Thrown {
+            offset,
+            value: RuntimeValue::text(&error.module_diagnostic(&source)),
+        }),
+    }
+}

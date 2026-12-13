@@ -37,6 +37,11 @@ mod class;
 mod dynamic;
 mod expression;
 mod module;
+pub(crate) fn check_module_syntax(source: &[u16]) -> Result<(), ParseError> {
+    module::parse(source, true).map(drop)
+}
+
+mod module_diagnostic;
 pub use module::{Export, ExportSource, Import, ImportName, Module, parse_module};
 mod pattern;
 mod statement;

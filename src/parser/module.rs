@@ -74,10 +74,37 @@ impl Record {
 /// Parse strict module code. Specifiers are decoded but never resolved or
 /// fetched. A default expression has a private, unspellable local binding.
 pub fn parse_module(source: &[u16]) -> Result<Module, ParseError> {
+    parse(source, false)
+}
+
+pub(super) fn parse(source: &[u16], shell_diagnostic: bool) -> Parsed<Module> {
     let mut lexer = Lexer::utf16(source);
     lexer.mode = Mode::Module;
     let mut p = new_parser(lexer, Context::Script);
     p.await_mode = KeywordMode::Operator;
+    let record = module_items(&mut p).map_err(|mut error| {
+        // Keep the offending token in the public parser. The shell uses
+        // the lookahead line for checks made after the whole production.
+        if shell_diagnostic
+            && (error.message.starts_with("undeclared export ")
+                || error.message.starts_with("duplicate export ")
+                || error.message == "invalid local export name")
+        {
+            error.span = p.token.span;
+        }
+        error
+    })?;
+    Ok(Module {
+        program: p.program,
+        top_level_await: p.top_level_await,
+        requests: record.requests,
+        imports: record.imports,
+        exports: record.exports,
+        star_exports: record.stars,
+    })
+}
+
+fn module_items(p: &mut Parser<'_>) -> Parsed<Record> {
     let mut record = Record::default();
     while p.token.kind != TokenKind::Eof {
         if p.word("import")
@@ -96,7 +123,7 @@ pub fn parse_module(source: &[u16]) -> Result<Module, ParseError> {
             p.program.body.push(id);
         }
     }
-    p.cover.finish()?;
+    std::mem::take(&mut p.cover).finish()?;
     let scope = &p.scopes[0];
     for export in &record.exports {
         if let ExportSource::Local(local) = &export.source
@@ -109,14 +136,7 @@ pub fn parse_module(source: &[u16]) -> Result<Module, ParseError> {
             });
         }
     }
-    Ok(Module {
-        program: p.program,
-        top_level_await: p.top_level_await,
-        requests: record.requests,
-        imports: record.imports,
-        exports: record.exports,
-        star_exports: record.stars,
-    })
+    Ok(record)
 }
 
 impl Parser<'_> {
@@ -166,8 +186,15 @@ impl Parser<'_> {
         local: String,
         span: Span,
     ) -> Parsed<()> {
-        check_strict_binding(&local, span)?;
-        self.declare(DeclKind::Let, &local, span)?;
+        check_strict_binding(&local, span).map_err(|_| ParseError {
+            span,
+            message: format!("Cannot declare an imported binding named {local} in strict mode."),
+        })?;
+        self.declare(DeclKind::Let, &local, span)
+            .map_err(|_| ParseError {
+                span,
+                message: format!("Cannot declare an imported binding name twice: '{local}'."),
+            })?;
         record.imports.push(Import {
             request: record.requests.len(),
             imported,
@@ -355,9 +382,10 @@ impl Parser<'_> {
                 DEFAULT_BINDING.into(),
             )
         };
+        record.export("default".into(), ExportSource::Local(local.clone()), span)?;
         self.declare(DeclKind::Let, &local, span)?;
         let id = self.push_statement(start, kind);
         self.program.body.push(id);
-        record.export("default".into(), ExportSource::Local(local), span)
+        Ok(())
     }
 }

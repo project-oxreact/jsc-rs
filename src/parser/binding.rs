@@ -225,6 +225,21 @@ impl<'a> Parser<'a> {
                     check_strict_binding(name, span)?;
                 }
                 if let Err(error) = self.declare(kind, name, span) {
+                    if self.lexer.mode == Mode::Module {
+                        let message = match kind {
+                            DeclKind::Var => format!(
+                                "Cannot declare a var variable that shadows a let/const/class variable: '{name}'."
+                            ),
+                            DeclKind::Const => {
+                                format!("Cannot declare a const variable twice: '{name}'.")
+                            }
+                            DeclKind::Let => {
+                                format!("Cannot declare a let variable twice: '{name}'.")
+                            }
+                            _ => return Err(error),
+                        };
+                        return Err(ParseError { span, message });
+                    }
                     if self.dynamic_parameters_end.is_some()
                         && matches!(kind, DeclKind::Let | DeclKind::Const)
                     {
@@ -252,6 +267,14 @@ impl<'a> Parser<'a> {
                     || kind.is_resource()
                     || !matches!(binding.pattern, BindingPattern::Identifier(_)))
             {
+                if self.lexer.mode == Mode::Module
+                    && kind == DeclKind::Const
+                    && let BindingPattern::Identifier(name) = &binding.pattern
+                {
+                    return Err(self.module_expected(&format!(
+                        "const declared variable '{name}' must have an initializer."
+                    )));
+                }
                 return Err(self.error("expected a declaration initializer"));
             }
             bindings.push(binding);

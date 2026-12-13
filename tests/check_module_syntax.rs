@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: BSD-3-Clause
+use jsc_rs::{
+    compiler::{ScriptLoader, compile, compile_with_loader},
+    interpreter::Error,
+};
+use std::{process::Command, rc::Rc};
+
+const SOURCE: &str = r#"
+let f=checkModuleSyntax,d=Object.getOwnPropertyDescriptor(this,'checkModuleSyntax');
+print(typeof f,f.name,f.length,d.value===f,d.writable,d.enumerable,d.configurable);
+let g=createGlobalObject();
+print(g.checkModuleSyntax!==f,g.checkModuleSyntax instanceof g.Function,typeof g.checkModuleSyntax('await 1'));
+try{new checkModuleSyntax()}catch(e){print(e.name)}
+print(typeof f(),typeof f.call(null,{[Symbol.toPrimitive](h){print(h);gc();return 'export default import.meta'}}));
+let marker={};
+try{f({toString(){throw marker}})}catch(e){print(e===marker)}
+try{f(Symbol())}catch(e){print(e.name)}
+let untouched=3;
+let t=f('import {absent} from "missing";export * from "missing";globalThis.untouched=5;throw 7;await 0;');
+print(typeof t,t>=0,untouched,typeof absent);
+for(let s of ['return 2','\nwith({}){}','export default 2;\r\nexport default 3','export {nope};\n','let a;\nlet a','import x from "a";\u2028const x=1','var x;\nimport x from "m"', 'export let x;export {x}', 'const x;', 'export const x=;', 'export const x=','new.target']) {
+    try{f(s);print('invalid success')}catch(e){print(typeof e,e)}
+}
+"#;
+
+const EXPECTED: &str = "function checkModuleSyntax 1 true true false true
+true true number
+TypeError
+string
+number number
+true
+TypeError
+number true 3 undefined
+string SyntaxError: Return statements are only valid inside functions.:1
+string SyntaxError: 'with' statements are not valid in strict mode.:2
+string SyntaxError: Only one 'default' export is allowed.:2
+string SyntaxError: Exported binding 'nope' needs to refer to a top-level declared variable.:2
+string SyntaxError: Cannot declare a let variable twice: 'a'.:2
+string SyntaxError: Cannot declare a const variable twice: 'x'.:2
+string SyntaxError: Cannot declare an imported binding name twice: 'x'.:2
+string SyntaxError: Cannot export a duplicate name 'x'.:1
+string SyntaxError: Unexpected token ';'. const declared variable 'x' must have an initializer.:1
+string SyntaxError: Unexpected token ';':1
+string SyntaxError: Unexpected end of script:1
+string SyntaxError: new.target is only valid inside functions or static blocks.:1";
+
+fn units(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+fn output(s: &str) -> String {
+    let mut lines = vec![];
+    compile(&units(s))
+        .unwrap()
+        .execute_value_with_output(2_000_000, |args| {
+            lines.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .unwrap_or_else(|e| panic!("{e:?} {lines:?}"));
+    lines.join("\n")
+}
+
+#[test]
+fn syntax_and_errors() {
+    assert_eq!(output(SOURCE), EXPECTED);
+}
+
+#[test]
+fn no_execution_or_loading() {
+    struct Never;
+    impl ScriptLoader for Never {
+        fn load(&self, _: &str, _: &str, _: bool, _: usize) -> Option<(String, String)> {
+            panic!("syntax check accessed loader")
+        }
+    }
+    let source = "checkModuleSyntax('import \"missing\"; load(\"file\"); import(\"x\"); throw 0; Promise.resolve().then(()=>print(1))')";
+    let script = compile_with_loader(&units(source), Rc::new(Never)).unwrap();
+    script
+        .execute_value_with_output(10_000, |_| panic!("syntax check ran code"))
+        .unwrap();
+    assert!(matches!(
+        compile(&units("checkModuleSyntax(' '.repeat(4096))"))
+            .unwrap()
+            .execute_value(1000),
+        Err(Error::BudgetExceeded(_))
+    ));
+    for s in [
+        "checkModuleSyntax(' '.repeat(16385))",
+        "checkModuleSyntax('('.repeat(80)+'x'+')'.repeat(80))",
+    ] {
+        assert!(matches!(
+            compile(&units(s)).unwrap().execute_value(100_000),
+            Err(Error::Unsupported { .. })
+        ));
+    }
+}
+
+fn native(s: &str) -> String {
+    let shell = std::env::var_os("NATIVE_JSC").expect("set bounded NATIVE_JSC");
+    let out = Command::new("timeout")
+        .arg("15s")
+        .arg(shell)
+        .args(["-e", s])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap().trim_end().into()
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_syntax_and_errors() {
+    assert_eq!(native(SOURCE), EXPECTED);
+    assert_eq!(output(SOURCE), EXPECTED);
+}

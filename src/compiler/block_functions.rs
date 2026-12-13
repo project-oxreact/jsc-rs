@@ -126,6 +126,7 @@ impl Compiler<'_> {
                         | "drainMicrotasks"
                         | "createGlobalObject"
                         | "runString"
+                        | "checkModuleSyntax"
                         | "setTimeout"
                         | "quit"
                         | "testLoopCount"

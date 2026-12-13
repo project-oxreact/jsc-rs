@@ -1286,6 +1286,7 @@ impl<'a> Compiler<'a> {
                     name,
                     "createGlobalObject"
                         | "runString"
+                        | "checkModuleSyntax"
                         | "setTimeout"
                         | "quit"
                         | "Math"
@@ -1558,7 +1559,7 @@ impl<'a> Compiler<'a> {
                             "Math" | "globalThis" | "WebAssembly" | "JSON" => Some("object"),
                             "Date" | "Promise" => Some("function"),
                             "drainMicrotasks" | "createGlobalObject" | "runString"
-                            | "setTimeout" | "quit"
+                            | "checkModuleSyntax" | "setTimeout" | "quit"
                                 if self.shell =>
                             {
                                 Some("function")
@@ -1766,6 +1767,7 @@ impl<'a> Compiler<'a> {
                             | "globalThis"
                             | "createGlobalObject"
                             | "runString"
+                            | "checkModuleSyntax"
                             | "setTimeout"
                             | "quit"
                             | "Promise"

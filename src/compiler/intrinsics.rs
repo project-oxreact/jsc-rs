@@ -562,6 +562,13 @@ impl Compiler<'_> {
         let first = FIRST_ARGUMENT as i32;
         let call = (0, 0);
         let (host, inputs) = match method {
+            CheckModuleSyntax => {
+                let text = self.source_text(first)?;
+                return Ok((
+                    self.emit_call(Callee::CheckModuleSyntax, &[text], call, false)?,
+                    1,
+                ));
+            }
             RunString => {
                 let text = self.source_text(first)?;
                 let global = self.emit_call(Callee::RunStringGlobal, &[], call, false)?;
