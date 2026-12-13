@@ -32,9 +32,28 @@ impl AsyncGraph {
     pub fn execute_with_output(
         &self,
         budget: usize,
-        print: impl FnMut(&[RuntimeValue]),
+        mut print: impl FnMut(&[RuntimeValue]),
     ) -> Result<Evaluation, Error> {
-        let RuntimeValue::Object(promise) = self.0.execute_value_with_output(budget, print)? else {
+        self.execute_with_output_result(budget, |args| {
+            print(args);
+            Ok(())
+        })
+    }
+
+    /// Return the bytecode for the linked graph before evaluation.
+    pub fn bytecode(&self) -> &crate::emitter::Bytecode {
+        self.0.bytecode()
+    }
+
+    /// As in [Self::execute_with_output], with a fallible print callback.
+    pub fn execute_with_output_result(
+        &self,
+        budget: usize,
+        print: impl FnMut(&[RuntimeValue]) -> Result<(), Error>,
+    ) -> Result<Evaluation, Error> {
+        let RuntimeValue::Object(promise) =
+            self.0.execute_value_with_output_result(budget, print)?
+        else {
             return Err(Error::Heap);
         };
         promise.module_evaluation()
