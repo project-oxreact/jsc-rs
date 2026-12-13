@@ -610,7 +610,7 @@ impl Realm {
         offset: usize,
         source: &[u16],
         budget: &mut usize,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<bool>, Error> {
         let fail = |message: &str| {
             Err(Error::Thrown {
                 offset,
@@ -661,7 +661,7 @@ impl Realm {
         // OrdinaryHasInstance rejects a primitive LHS before reading the
         // prototype, even for a callable without a default prototype.
         let R::Object(object) = value else {
-            return Ok(false);
+            return Ok(Some(false));
         };
         if function.host_constructor() == Some(HostConstructor::Function)
             && object.is_callback()
@@ -705,32 +705,19 @@ impl Realm {
         let R::Object(prototype) = constructor.get(&R::text("prototype"))? else {
             return fail("instanceof called on an object with an invalid prototype property.");
         };
-        let mut current = if object.is_proxy() {
-            match object.untrapped("getPrototypeOf") {
-                Ok(Some(target)) => target.identity(),
-                Ok(None) => return Err(super::proxy::unsupported()),
-                Err(Error::Property) => {
-                    return Err(Error::Thrown {
-                        offset,
-                        value: self.property_error()?,
-                    });
-                }
-                Err(error) => return Err(error),
-            }
-        } else {
-            object.identity()
-        };
+        let mut current = object.identity();
         loop {
             *budget = budget.checked_sub(1).ok_or(Error::BudgetExceeded(offset))?;
-            let Some(parent) = self
-                .space
-                .get_prototype_of(current)
-                .map_err(|_| Error::Heap)?
-            else {
-                return Ok(false);
+            let parent = match self.space.get_prototype_of(current) {
+                Ok(Some(parent)) => parent,
+                Ok(None) => return Ok(Some(false)),
+                // The ordinary prefix had no side effects. Restart in the VM
+                // frame so a proxy at *any* depth can run getPrototypeOf.
+                Err(crate::objects::ObjError::UnsupportedProxy) => return Ok(None),
+                Err(_) => return Err(Error::Heap),
             };
             if parent == prototype.identity() {
-                return Ok(true);
+                return Ok(Some(true));
             }
             current = parent;
         }

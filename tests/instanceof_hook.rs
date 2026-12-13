@@ -19,6 +19,24 @@ const SCRIPT: &str = r#"
 function attempt(f) { try { return f(); } catch (e) { return e.name + ":" + e.message; } }
 function show(label, f) { print(label + ":" + JSON.stringify(attempt(f))); }
 function C() {}
+show("proxyInChain", function () {
+  class Base {}
+  const proto = new Proxy(Object.create(Base.prototype), {});
+  const child = Object.create(proto);
+  return [child instanceof C, child instanceof Base];
+});
+show("proxyTrap", function () {
+  let hits = 0;
+  const proxy = new Proxy({}, {getPrototypeOf(){ ++hits; return C.prototype; }});
+  const child = Object.create(proxy);
+  function Stop() {}
+  Stop.prototype = proxy;
+  return [child instanceof Stop, hits, child instanceof C, hits, proxy instanceof C, hits];
+});
+show("proxyThrow", function () {
+  const proxy = new Proxy({}, {getPrototypeOf(){ throw Error("trap"); }});
+  return Object.create(proxy) instanceof C;
+});
 var x = new C();
 show("before", function () { return x instanceof C; });
 Object.defineProperty(C, Symbol.hasInstance, { value: function (v) { print("hook", this === C, v === x); return false; }, configurable: true, writable: true });
@@ -63,7 +81,10 @@ Object.defineProperty(Q, Symbol.hasInstance, { get: function () { print("bad-get
 show("getterBad", function () { return ({}) instanceof Q; });
 "#;
 
-const EXPECTED: &str = r#"before:true
+const EXPECTED: &str = r#"proxyInChain:[false,true]
+proxyTrap:[true,0,true,1,true,2]
+proxyThrow:"Error:trap"
+before:true
 hook true true
 afterFalse:false
 hook true false

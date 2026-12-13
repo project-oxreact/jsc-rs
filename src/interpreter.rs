@@ -1154,17 +1154,21 @@ where
                         }
                         _ => false,
                     };
-                    if instance_frame {
+                    let value = read(1)?;
+                    if !instance_frame
+                        && let Some(result) =
+                            realm.instance_of(&value, &constructor, offset, text, budget)?
+                    {
+                        self.write(reg(0)?, Word::from_bool(result).into())?;
+                    } else {
                         return Ok(Exit::InstanceCheck {
                             offset,
                             resume: pc,
                             dst: reg(0)?,
                             constructor,
-                            value: read(1)?,
+                            value,
                         });
                     }
-                    let result = realm.instance_of(&read(1)?, &read(2)?, offset, text, budget)?;
-                    self.write(reg(0)?, Word::from_bool(result).into())?;
                 }
                 "set_private_brand" | "check_private_brand" => {
                     use object::PrivateAccess;
