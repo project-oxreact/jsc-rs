@@ -366,15 +366,13 @@ fn shadowed_accessors_use_the_property_value() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 17] = [
+const REFUSED: [&str; 15] = [
     "print(typeof new DataView(new ArrayBuffer(8)).getInt8)",
     "print(typeof new DataView(new ArrayBuffer(8)).setFloat64)",
     "print(typeof new DataView(new ArrayBuffer(8)).getBigInt64)",
-    "print(new DataView(new ArrayBuffer(8)).constructor === DataView)",
     "print(typeof new DataView(new ArrayBuffer(8)).hasOwnProperty)",
     "print(new DataView(new ArrayBuffer(8)).__proto__ === DataView.prototype)",
     "print(Object.keys(new DataView(new ArrayBuffer(8))))",
-    "print(Object.getPrototypeOf(new DataView(new ArrayBuffer(8))) === Object.prototype)",
     "print(Object.isFrozen(new DataView(new ArrayBuffer(8))))",
     "let n = 0; for (let k in new DataView(new ArrayBuffer(8))) n++; print(n)",
     "print(new DataView(new ArrayBuffer(8)).setInt8(0, {valueOf: 1}))",
@@ -403,7 +401,6 @@ fn unsupported_paths_fail_explicitly() {
     }
     for source in [
         "new DataView(...[new ArrayBuffer(1)])",
-        "DataView.BYTES_PER_ELEMENT",
         "new SharedArrayBuffer(8)",
     ] {
         match compile_error(source) {

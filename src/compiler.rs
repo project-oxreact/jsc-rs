@@ -1021,8 +1021,10 @@ impl<'a> Compiler<'a> {
             "testLoopCount" if self.shell => self.constant(Word::from_i32(10_000)),
             "NaN" => self.constant(Word::nan()),
             "Infinity" => self.constant(Word::from_number_purified(f64::INFINITY)),
-            "Proxy" | "Object" | "Map" | "Set" | "createGlobalObject"
-                if self.shell || name == "Proxy" =>
+            _ if name == "Proxy"
+                || self.shell
+                    && (matches!(name, "Object" | "Map" | "Set" | "createGlobalObject")
+                        || builtins::is_buffer_constructor(name)) =>
             {
                 let global = self.global_object()?;
                 let key = self.constant(RuntimeValue::text(name))?;

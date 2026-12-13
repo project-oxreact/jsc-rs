@@ -52,6 +52,7 @@ pub(super) fn script_constructor(value: &R) -> Result<bool, Error> {
                 kind,
                 HostConstructor::Eval
                     | HostConstructor::CreateGlobalObject
+                    | HostConstructor::IsView
                     | HostConstructor::ObjectMethod(_)
                     | HostConstructor::FunctionPrototype
                     | HostConstructor::ProxyRevocable

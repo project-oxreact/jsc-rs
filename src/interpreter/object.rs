@@ -563,6 +563,9 @@ impl ObjectRef {
                 },
                 _ => Error::Heap,
             })?;
+        if value == Value::UNDEFINED {
+            self.check_buffer_prototype(key)?;
+        }
         realm.load(value)
     }
 

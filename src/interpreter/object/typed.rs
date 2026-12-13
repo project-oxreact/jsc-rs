@@ -86,8 +86,8 @@
 //!
 //! Integer-indexed access, `length`, `byteLength`, `byteOffset` and `buffer`
 //! are answered before the ordinary property lookup, as the integer-indexed
-//! exotic object requires. This realm has no typed array prototypes, so a name
-//! that those prototypes define and this engine cannot run is refused
+//! exotic object requires. A virtual method that the shell prototypes
+//! do not yet expose as a first-class function is refused
 //! explicitly instead of reading as `undefined`.
 //!
 //! Storage is bounded: one buffer reserves at most [`MAX_BUFFER_BYTES`], all
@@ -392,7 +392,90 @@ fn copy_bytes(from: &ArrayBuffer, to: &ArrayBuffer, count: usize) -> Result<(), 
     target.write_raw_bytes(0, &bytes)
 }
 
+// Shell constructors are mutable globals. Keep the intrinsic prototypes
+// alive independently so a captured constructor still allocates correctly.
+#[derive(Clone, Copy)]
+pub(super) struct BufferPrototypes {
+    buffer: Value,
+    data_view: Value,
+    views: [Value; ElementType::ALL.len()],
+}
+
+impl BufferPrototypes {
+    pub(super) fn roots(self) -> impl Iterator<Item = Value> {
+        [self.buffer, self.data_view].into_iter().chain(self.views)
+    }
+}
+
 impl Realm {
+    pub(super) fn install_buffers(
+        self: &Rc<Self>,
+        roots: &super::prototypes::Prototypes,
+    ) -> Result<BufferPrototypes, ObjError> {
+        let define = |holder, name: &str, value, mutable| {
+            self.space.define_own_property(
+                holder,
+                &name.into(),
+                &Descriptor::data(Some(value), Some(mutable), Some(false), Some(mutable)),
+            )
+        };
+        let install = |parent, name: &str, kind, prototype| {
+            let constructor = self.dynamic_intrinsic(parent, name, kind)?;
+            define(constructor, "prototype", prototype, false)?;
+            define(prototype, "constructor", constructor, true)?;
+            if kind != HostConstructor::TypedArray(None) {
+                define(roots.global, name, constructor, true)?;
+            }
+            Ok::<_, ObjError>(constructor)
+        };
+        let function = roots.function_prototype;
+        let buffer = self.space.new_object(Some(roots.object))?;
+        let data_view = self.space.new_object(Some(roots.object))?;
+        let constructor = install(
+            function,
+            "ArrayBuffer",
+            HostConstructor::ArrayBuffer,
+            buffer,
+        )?;
+        let is_view = self.dynamic_intrinsic(function, "isView", HostConstructor::IsView)?;
+        define(constructor, "isView", is_view, true)?;
+        install(function, "DataView", HostConstructor::DataView, data_view)?;
+        self.define_tag(buffer, "ArrayBuffer")?;
+        self.define_tag(data_view, "DataView")?;
+        let shared = roots.typed_iterator_prototype;
+        let base = install(
+            function,
+            "TypedArray",
+            HostConstructor::TypedArray(None),
+            shared,
+        )?;
+        let mut views = [Value::NULL; ElementType::ALL.len()];
+        for element in ElementType::ALL {
+            let prototype = self.space.new_object(Some(shared))?;
+            let name = format!("{}Array", element.name());
+            let constructor = install(
+                base,
+                &name,
+                HostConstructor::TypedArray(Some(element)),
+                prototype,
+            )?;
+            for holder in [prototype, constructor] {
+                define(
+                    holder,
+                    "BYTES_PER_ELEMENT",
+                    Value::int32(element.size() as i32),
+                    false,
+                )?;
+            }
+            views[element as usize] = prototype;
+        }
+        Ok(BufferPrototypes {
+            buffer,
+            data_view,
+            views,
+        })
+    }
+
     fn edge_key(&self) -> PropertyKey {
         let symbol = self.typed.edge.get().unwrap_or_else(|| {
             let symbol = self.space.new_symbol();
@@ -440,10 +523,12 @@ impl Realm {
     fn new_cell(self: &Rc<Self>, slot: Slot) -> Result<ObjectRef, Error> {
         self.collect()?;
         let roots = self.prototypes()?;
-        let prototype = if matches!(slot, Slot::View(_)) {
-            roots.typed_iterator_prototype
-        } else {
-            roots.object
+        let prototype = match (&slot, roots.buffers) {
+            (Slot::View(view), Some(p)) => p.views[view.element_type() as usize],
+            (Slot::View(_), None) => roots.typed_iterator_prototype,
+            (Slot::Buffer { .. }, Some(p)) => p.buffer,
+            (Slot::DataView(_), Some(p)) => p.data_view,
+            _ => roots.object,
         };
         let id = self
             .space
@@ -653,6 +738,54 @@ impl ObjectRef {
             .map_err(|_| Error::Heap)
     }
 
+    // Exposing the prototypes must not turn an unimplemented method into
+    // an absent property. Ordinary expandos still use the property space.
+    pub(super) fn check_buffer_prototype(&self, key: &[u16]) -> Result<(), Error> {
+        let realm = &self.0.realm;
+        let id = self.identity();
+        if let Some(HostConstructor::TypedArray(element)) = self.host_constructor()
+            && let Some(name) = name_of(key)
+            && (matches!(name.as_str(), "from" | "of")
+                || element == Some(ElementType::Uint8)
+                    && matches!(name.as_str(), "fromHex" | "fromBase64"))
+        {
+            return Err(unsupported());
+        }
+        for roots in realm.globals.roots.borrow().iter() {
+            let Some(p) = &roots.buffers else { continue };
+            if id != roots.typed_iterator_prototype
+                && id != p.buffer
+                && id != p.data_view
+                && !p.views.contains(&id)
+            {
+                continue;
+            }
+            let Some(name) = name_of(key) else {
+                return Ok(());
+            };
+            let name = name.as_str();
+            let reserved = if id == p.buffer {
+                BUFFER_METHODS.contains(&name) || BUFFER_READ_ONLY.contains(&name)
+            } else if id == p.data_view {
+                is_data_view_method(name) || DATA_VIEW_READ_ONLY.contains(&name)
+            } else {
+                VIEW_METHODS.contains(&name)
+                    || (VIEW_READ_ONLY.contains(&name) && name != "BYTES_PER_ELEMENT")
+                    || (id == p.views[ElementType::Uint8 as usize] && UINT8_METHODS.contains(&name))
+            };
+            if reserved
+                && !realm
+                    .space
+                    .has_property(id, &PropertyKey::string(key))
+                    .map_err(|_| Error::Heap)?
+            {
+                return Err(unsupported());
+            }
+            break;
+        }
+        Ok(())
+    }
+
     /// A read the typed object answers itself, or `None` for an ordinary lookup.
     pub(super) fn typed_get(&self, key: &[u16]) -> Result<Option<R>, Error> {
         let Some(slot) = self.typed_slot() else {
@@ -731,6 +864,9 @@ impl ObjectRef {
                 || (self.is_data_view() && is_data_view_method(n))
                 || (UINT8_METHODS.contains(&n) && self.is_uint8_array())
         });
+        if name == Some("constructor") && self.0.realm.prototypes()?.buffers.is_some() {
+            return Ok(None);
+        }
         if reserved && !self.is_own(key)? {
             return Err(unsupported());
         }

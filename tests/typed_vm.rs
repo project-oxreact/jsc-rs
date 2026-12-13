@@ -851,7 +851,6 @@ fn storage_is_bounded_and_reclaimed() {
 fn unsupported_paths_fail_explicitly() {
     for source in [
         "new SharedArrayBuffer(1)",
-        "Uint8Array.BYTES_PER_ELEMENT",
         "new Uint8Array(...[1, 2])",
         "ArrayBuffer.unknown(1)",
     ] {
@@ -866,15 +865,12 @@ fn unsupported_paths_fail_explicitly() {
         "new Uint8Array(2).map",
         "new Uint8Array(2).subarray",
         "new Uint8Array(2).set",
-        "new Uint8Array(2).constructor",
         "new Uint8Array(2).hasOwnProperty",
         "new Uint8Array(2).__proto__",
         "new ArrayBuffer(2).slice",
-        "new ArrayBuffer(2).constructor",
         // Enumeration would skip the virtual elements.
         "let r = 0; for (let k in new Uint8Array(2)) r += 1; r",
         "Object.keys(new Uint8Array(2))",
-        "Object.getPrototypeOf(new Uint8Array(2))",
         "Object.freeze(new Uint8Array(2))",
         // Converting an object needs user code.
         "new Uint8Array(2).indexOf(0, {valueOf: 1})",
@@ -1009,7 +1005,6 @@ fn native_runs_what_this_engine_refuses() {
         "print(typeof new Uint8Array(2).fill)",
         "print(new Uint8Array([1, 2]).at({valueOf: function () { return 1 }}))",
         "print(typeof new Uint8Array(2).map)",
-        "print(new Uint8Array(2).constructor === Uint8Array)",
         "let r = 0; for (let k in new Uint8Array(2)) r += 1; print(r)",
         "print(Object.keys(new Uint8Array(2)))",
         "print(new ArrayBuffer(4).slice(1).byteLength)",

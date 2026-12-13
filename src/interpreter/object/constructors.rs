@@ -11,6 +11,10 @@ use crate::property::Descriptor;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HostConstructor {
     Array,
+    ArrayBuffer,
+    IsView,
+    DataView,
+    TypedArray(Option<crate::buffers::ElementType>),
     CreateGlobalObject,
     Object,
     ObjectMethod(ObjectMethod),

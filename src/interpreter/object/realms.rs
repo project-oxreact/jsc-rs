@@ -32,10 +32,11 @@ impl Realm {
 
     pub(super) fn install_shell_globals(
         self: &Rc<Self>,
-        roots: &Prototypes,
+        roots: &mut Prototypes,
     ) -> Result<(), ObjError> {
         if self.globals.shell.get() {
             self.install_constructors(roots)?;
+            roots.buffers = Some(self.install_buffers(roots)?);
             let name = "createGlobalObject";
             let function = self.dynamic_intrinsic(
                 roots.function_prototype,

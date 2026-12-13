@@ -329,7 +329,7 @@ fn copies_reserve_storage_and_give_it_back() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 10] = [
+const REFUSED: [&str; 9] = [
     // An index or a value that is an object converts through its own methods.
     "print(new Uint8Array(3).with({ valueOf() { return 1 } }, 5) + '')",
     "print(new Uint8Array(3).with(1, { valueOf() { return 5 } }) + '')",
@@ -341,7 +341,6 @@ const REFUSED: [&str; 10] = [
     "Object.prototype.toReversed = function () { return 'polluted' }; print(new Uint8Array([1, 2]).toReversed() + '')",
     "Object.prototype.with = function () { return 'polluted' }; print(new Uint8Array([1, 2]).with(0, 5) + '')",
     "print(Uint8Array.prototype.toReversed.call(new Uint8Array([1, 2])) + '')",
-    "print(new Uint8Array([1, 2, 3]).toReversed().constructor === undefined)",
 ];
 
 #[test]

@@ -74,6 +74,7 @@ pub(super) struct Prototypes {
     pub(super) array_iterator: Value,
     pub(super) array_values: Value,
     pub(super) typed_iterator_prototype: Value,
+    pub(super) buffers: Option<typed::BufferPrototypes>,
     pub(super) string_iterator: Value,
     pub(super) regexp_string_iterator: Value,
     pub(super) symbol: Value,
@@ -126,6 +127,11 @@ impl Prototypes {
             self.symbol_prototype,
         ]
         .into_iter()
+        .chain(
+            self.buffers
+                .into_iter()
+                .flat_map(typed::BufferPrototypes::roots),
+        )
         .chain(self.errors)
         .chain(self.error_constructors)
     }
@@ -209,7 +215,9 @@ impl Realm {
             .store(R::text(name))
             .map_err(|_| ObjError::NotAnObject)?;
         let length = match kind {
-            HostConstructor::FunctionPrototype
+            HostConstructor::TypedArray(Some(_)) => 3.0,
+            HostConstructor::TypedArray(None)
+            | HostConstructor::FunctionPrototype
             | HostConstructor::Collection(_)
             | HostConstructor::CreateGlobalObject => 0.0,
             HostConstructor::ObjectMethod(
@@ -901,7 +909,7 @@ impl Realm {
         )?;
         let (async_generator, async_generator_function) =
             self.generator_prototypes(async_iterator, function_prototype, true)?;
-        let roots = Prototypes {
+        let mut roots = Prototypes {
             array_constructor,
             async_generator,
             async_generator_function,
@@ -936,6 +944,7 @@ impl Realm {
             array_iterator,
             array_values: array_values.ok_or(ObjError::NotAnObject)?,
             typed_iterator_prototype,
+            buffers: None,
             string_iterator: string_iterator_prototype,
             regexp_string_iterator,
             errors,
@@ -943,7 +952,7 @@ impl Realm {
             symbol,
             symbol_prototype,
         };
-        self.install_shell_globals(&roots)?;
+        self.install_shell_globals(&mut roots)?;
         for id in roots.roots() {
             space.vm().protect(id)?;
         }

@@ -380,7 +380,7 @@ fn every_method_of_a_bigint_view_is_refused_explicitly() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 15] = [
+const REFUSED: [&str; 14] = [
     // A value that is an object converts through its own methods, which are user code.
     "try { print(new BigInt64Array([{}])) } catch (e) { print(e.name) }",
     "var a = new BigInt64Array(1); try { a[0] = { valueOf() { return 1n } }; print(a[0]) } catch (e) { print(e.name) }",
@@ -399,8 +399,6 @@ const REFUSED: [&str; 15] = [
     "print(new BigInt64Array(new ArrayBuffer((1 << 24) + 8)).length)",
     // A method taken off the view as a value cannot be called later.
     "print(typeof new BigInt64Array(1).fill)",
-    // The constructor is no value.
-    "print(BigInt64Array.BYTES_PER_ELEMENT)",
 ];
 
 #[test]

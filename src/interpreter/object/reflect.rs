@@ -105,6 +105,7 @@ impl Runtime<'_> {
                     Some(
                         super::HostConstructor::Eval
                             | super::HostConstructor::CreateGlobalObject
+                            | super::HostConstructor::IsView
                             | super::HostConstructor::ObjectMethod(_)
                             | super::HostConstructor::FunctionPrototype
                     )
@@ -122,7 +123,10 @@ impl Runtime<'_> {
                 if matches!(
                     object.host_constructor(),
                     Some(
-                        super::HostConstructor::RegExp
+                        super::HostConstructor::ArrayBuffer
+                            | super::HostConstructor::DataView
+                            | super::HostConstructor::TypedArray(_)
+                            | super::HostConstructor::RegExp
                             | super::HostConstructor::Object
                             | super::HostConstructor::Collection(_)
                     )

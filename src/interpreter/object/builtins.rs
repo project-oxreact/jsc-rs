@@ -483,13 +483,14 @@ impl Runtime<'_> {
         // An ArrayBuffer or typed array has internal slots and virtual
         // elements that the property operations below do not see. Assign and
         // descriptor reads handle the supported virtual indices themselves.
-        let typed_guard = !matches!(
-            method,
+        let typed_guard = match method {
+            ObjectMethod::GetPrototypeOf => self.realm.prototypes()?.buffers.is_none(),
             ObjectMethod::Is
-                | ObjectMethod::Assign
-                | ObjectMethod::GetOwnPropertyDescriptor
-                | ObjectMethod::GetOwnPropertyDescriptors
-        );
+            | ObjectMethod::Assign
+            | ObjectMethod::GetOwnPropertyDescriptor
+            | ObjectMethod::GetOwnPropertyDescriptors => false,
+            _ => true,
+        };
         if typed_guard
             && args
                 .iter()
