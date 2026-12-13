@@ -54,8 +54,6 @@ enum Borrowed {
     StringSlice,
     StringSubstring,
     StringSubstr,
-    StringPadStart,
-    StringPadEnd,
 }
 
 impl Compiler<'_> {
@@ -228,14 +226,6 @@ impl Compiler<'_> {
             {
                 Some((Borrowed::StringSubstr, shadow, args))
             } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "padStart")?
-            {
-                Some((Borrowed::StringPadStart, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "padEnd")?
-            {
-                Some((Borrowed::StringPadEnd, shadow, args))
-            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "isWellFormed")?
             {
                 Some((Borrowed::StringIsWellFormed, shadow, args))
@@ -282,14 +272,6 @@ impl Compiler<'_> {
                 self.string_at_shadow(p, *object, depth, call, "substr")?
             {
                 Some((Borrowed::StringSubstr, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "padStart")?
-            {
-                Some((Borrowed::StringPadStart, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "padEnd")?
-            {
-                Some((Borrowed::StringPadEnd, shadow, args))
             } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "at")?
             {
@@ -776,18 +758,6 @@ impl Compiler<'_> {
                     call,
                 )?,
                 Some((Borrowed::StringSubstr, _, _)) => self.borrowed_string_substr(
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
-                Some((Borrowed::StringPadStart, _, _)) => self.borrowed_string_pad(
-                    StringMethod::PadStart,
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
-                Some((Borrowed::StringPadEnd, _, _)) => self.borrowed_string_pad(
-                    StringMethod::PadEnd,
                     &inputs[1..],
                     matches!(host, Host::Forward(true)),
                     call,
@@ -1664,7 +1634,16 @@ impl Compiler<'_> {
             ExprKind::String(_)
                 if matches!(
                     Self::spelled_key(p, property).as_deref(),
-                    Some("replace" | "replaceAll" | "search" | "match" | "split" | "matchAll")
+                    Some(
+                        "replace"
+                            | "replaceAll"
+                            | "search"
+                            | "match"
+                            | "split"
+                            | "matchAll"
+                            | "padStart"
+                            | "padEnd"
+                    )
                 ) =>
             {
                 false

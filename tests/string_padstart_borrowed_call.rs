@@ -13,6 +13,7 @@
 //! ```
 
 use jsc_rs::compiler::{RuntimeValue, Script, compile};
+use jsc_rs::interpreter::Error;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -183,6 +184,161 @@ fn shadowing_wins_over_the_borrowed_method() {
         value(r#"String.prototype.padStart.call("abc", 6, "*")"#),
         text("***abc")
     );
+}
+
+#[test]
+fn first_class_generic_lazy_ropes_cross_realm_gc_and_budgets() {
+    // Descriptor, length, name, prototype and non-constructibility.
+    assert_eq!(
+        value(
+            r#"var d = Object.getOwnPropertyDescriptor(String.prototype, "padStart");
+               [d.writable, d.enumerable, d.configurable, typeof d.value,
+                d.value.length, d.value.name,
+                Object.getPrototypeOf(d.value) === Function.prototype].join(",")"#
+        ),
+        text("true,false,true,function,1,padStart,true")
+    );
+    assert_eq!(
+        caught(r#"new String.prototype.padStart()"#),
+        "TypeError: function is not a constructor (evaluating 'new String.prototype.padStart()')"
+    );
+    // Direct lazy filler coercion and exact ToLength ordering.
+    assert_eq!(
+        value(
+            r#"var log = [];
+               var r1 = "abc".padStart(
+                   { valueOf() { log.push("len1"); return 3.9; } },
+                   { toString() { log.push("fill1"); throw new Error("eager"); } }
+               );
+               var r2 = "abc".padStart(
+                   { valueOf() { log.push("len2"); return 5.9; } },
+                   { toString() { log.push("fill2"); return "xy"; } }
+               );
+               var r3 = "abc".padStart(3.9, Symbol());
+               var r4 = "abc".padStart(Infinity, { toString() { log.push("empty"); return ""; } });
+               [r1, r2, r3, r4, log.join(",")].join("|")"#
+        ),
+        text("abc|xyabc|abc|abc|len1,len2,fill2,empty")
+    );
+    // Symbol filler throws before Infinity OOM.
+    assert_eq!(
+        caught(r#""abc".padStart(Infinity, Symbol())"#),
+        "TypeError: Cannot convert a symbol to a string"
+    );
+    // UTF-16 code-unit truncation mid-surrogate pair on flat and rope fillers.
+    assert_eq!(
+        value(
+            r#"var flat = "x".padStart(4, "\ud83d\ude00");
+               var ropeFill = "\ud83d\ude00".repeat(100000);
+               var fromRope = "x".padStart(4, ropeFill);
+               [
+                   flat === fromRope,
+                   flat.length,
+                   flat.charCodeAt(0).toString(16),
+                   flat.charCodeAt(1).toString(16),
+                   flat.charCodeAt(2).toString(16),
+                   flat.charCodeAt(3).toString(16)
+               ].join(",")"#
+        ),
+        text("true,4,d83d,de00,d83d,78")
+    );
+    // Large rope receiver: early return, empty fill, rope-preserving pad, and OOM before flattening.
+    assert_eq!(
+        value(
+            r#"var r = "a".repeat(2000000);
+               var p = r.padStart(2000003, "xy");
+               [
+                   r.padStart(10, Symbol()) === r,
+                   r.padStart(Infinity, "") === r,
+                   p.length,
+                   p[0], p[1], p[2], p[3]
+               ].join(",")"#
+        ),
+        text("true,true,2000003,x,y,x,a")
+    );
+    assert_eq!(
+        caught(r#""a".repeat(2000000).padStart(Infinity, "x")"#),
+        "RangeError: Out of memory"
+    );
+    // Aliases, wrappers with overridden hooks, apply order, bind, Reflect.apply, spread, delete.
+    assert_eq!(
+        value(
+            r#"var p = String.prototype.padStart;
+               var S = String;
+               var inh = Object.create(String.prototype);
+               inh.toString = function () { return "hi"; };
+               var w = new String("raw");
+               w.toString = function () { return "ov"; };
+               var k = "padStart";
+               var log = [];
+               var applied = p.apply(
+                   { toString() { log.push("recv"); return "ab"; } },
+                   {
+                       get length() { log.push("len"); return 2; },
+                       get 0() { log.push("g0"); return { valueOf() { log.push("v0"); return 5; } }; },
+                       get 1() { log.push("g1"); return { toString() { log.push("s1"); return "*"; } }; }
+                   }
+               );
+               [
+                   p.call("a", 3, "0"),
+                   S.prototype.padStart.call("a", ...[3, "0"]),
+                   "a".padStart(...[3, "0"]),
+                   "a".padStart?.(3, "0"),
+                   inh.padStart(4, "!"),
+                   w.padStart(4, "*"),
+                   "a"[k](3, "-"),
+                   p.bind("a", 3)("0"),
+                   Reflect.apply(p, "a", [3, "0"]),
+                   applied,
+                   log.join(",")
+               ].join("|")"#
+        ),
+        text("00a|00a|00a|00a|!!hi|**ov|--a|00a|00a|***ab|len,g0,g1,recv,v0,s1")
+    );
+    assert_eq!(
+        caught(r#"delete String.prototype.padStart; "a".padStart(3)"#),
+        "TypeError: \"a\".padStart is not a function. (In '\"a\".padStart(3)', '\"a\".padStart' is undefined)"
+    );
+    assert_eq!(
+        caught(r#"String.prototype.padStart.apply(null, 123)"#),
+        "TypeError: second argument to Function.prototype.apply must be an Array-like object"
+    );
+    // Cross-realm errors and wrappers, plus GC inside hooks.
+    assert_eq!(
+        value(
+            r#"var g = createGlobalObject();
+               var gp = g.String.prototype.padStart;
+               var te = false, re = false;
+               try { gp.call(null, 3); } catch (e) { te = e instanceof g.TypeError && !(e instanceof TypeError); }
+               try { gp.call("a", Infinity); } catch (e) { re = e instanceof g.RangeError && !(e instanceof RangeError); }
+               var gw = new g.String("ab");
+               var gPad = gp.call(
+                   { toString() { gc(); return "ab"; } },
+                   { valueOf() { gc(); return 5; } },
+                   { toString() { gc(); return "0"; } }
+               );
+               gc();
+               [gp !== String.prototype.padStart, te, re, String.prototype.padStart.call(gw, 4, "*"), gPad].join("|")"#
+        ),
+        text("true|true|true|**ab|000ab")
+    );
+    // Stack trace names padStart as a native frame.
+    assert_eq!(
+        value(
+            r#"try {
+                   "a".padStart({ valueOf() { throw new Error("boom"); } });
+               } catch (e) {
+                   e.stack.indexOf("padStart@[native code]") >= 0;
+               }"#
+        ),
+        jsc_rs::values::ValueBits::from_bool(true).into()
+    );
+    // Instruction budget enforcement during hook execution.
+    assert!(matches!(
+        script(r#""a".padStart({ valueOf() { for (var i = 0; i < 1000; i++) {} return 5; } })"#)
+            .execute_value(50),
+        Err(Error::BudgetExceeded(_))
+    ));
 }
 
 // ---------------------------------------------------------------------------------------

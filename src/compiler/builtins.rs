@@ -866,8 +866,6 @@ impl Compiler<'_> {
             "trimStart" | "trimLeft" => StringMethod::TrimStart,
             "trimEnd" | "trimRight" => StringMethod::TrimEnd,
             "repeat" => StringMethod::Repeat,
-            "padStart" => StringMethod::PadStart,
-            "padEnd" => StringMethod::PadEnd,
             "toLowerCase" => StringMethod::ToLowerCase,
             "toUpperCase" => StringMethod::ToUpperCase,
             "normalize" => StringMethod::Normalize,
@@ -1459,6 +1457,64 @@ impl Builtin {
             {
                 return first.repeat_string(count);
             }
+        }
+        // Handle rope receivers and rope fillers for padStart/padEnd before
+        // eager flattening so large ropes keep OOM vs StringLimit ordering
+        // and slice only the needed filler prefix.
+        if let Host::StringMethod(method @ (StringMethod::PadStart | StringMethod::PadEnd)) =
+            self.host
+            && let Some(length) = first.string_len()
+            && (first.is_rope() || args.get(2).is_some_and(RuntimeValue::is_rope))
+        {
+            let max_length = to_length(argument(args, 1).try_to_number()?);
+            if max_length <= length as f64 {
+                return Ok(first.clone());
+            }
+            let fill = match args.get(2) {
+                None => RuntimeValue::text(" "),
+                Some(v) if v.as_scalar() == Some(Word::UNDEFINED) => RuntimeValue::text(" "),
+                Some(v) => v.clone(),
+            };
+            let fill_len = fill.string_len().unwrap_or(0);
+            if fill_len == 0 {
+                return Ok(first.clone());
+            }
+            if max_length > i32::MAX as f64 {
+                return Err(runtime.throw_range_error("Out of memory", site));
+            }
+            if max_length > MAX_UNITS as f64 {
+                return Err(Error::StringLimit);
+            }
+            let target = max_length as usize;
+            let fill_needed = target - length;
+            let fill_rope = fill.into_rope()?;
+            let filler = if fill_len >= fill_needed {
+                fill_rope.slice(0, fill_needed).ok_or(Error::StringLimit)?
+            } else {
+                let repeats = fill_needed / fill_len;
+                let rem = fill_needed % fill_len;
+                let repeated = RuntimeValue::Rope(fill_rope.clone())
+                    .repeat_string(repeats as f64)?
+                    .into_rope()?;
+                if rem == 0 {
+                    repeated
+                } else {
+                    let tail = fill_rope.slice(0, rem).ok_or(Error::StringLimit)?;
+                    repeated.try_concat(&tail).map_err(|_| Error::StringLimit)?
+                }
+            };
+            let base = first.clone().into_rope()?;
+            let combined = if matches!(method, StringMethod::PadStart) {
+                filler.try_concat(&base)
+            } else {
+                base.try_concat(&filler)
+            }
+            .map_err(|_| Error::StringLimit)?;
+            if target <= crate::interpreter::MAX_FLAT_STRING_LENGTH {
+                let units = combined.flatten(target).map_err(|_| Error::StringLimit)?;
+                return Ok(RuntimeValue::String(units.into()));
+            }
+            return Ok(RuntimeValue::Rope(combined));
         }
         // The search value is compared by identity or code unit, without
         // flattening it. A fromIndex argument still needs numeric coercion.

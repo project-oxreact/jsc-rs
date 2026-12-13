@@ -993,6 +993,8 @@ impl Compiler<'_> {
                 return Ok((value, 1));
             }
             StringConcat(arity) => return self.string_concat_frame(arity),
+            StringPadStart => return self.string_pad_frame(StringMethod::PadStart),
+            StringPadEnd => return self.string_pad_frame(StringMethod::PadEnd),
             ObjectDefineGetter | ObjectDefineSetter => {
                 let (method, message) = if method == ObjectDefineGetter {
                     (ObjectPrototypeMethod::DefineGetter, "invalid getter usage")

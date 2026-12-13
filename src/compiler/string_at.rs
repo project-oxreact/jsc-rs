@@ -16,6 +16,9 @@
 //     stringProtoFuncTrimStart
 //     stringProtoFuncTrimEnd
 //     stringProtoFuncConcat
+//     padString
+//     stringProtoFuncPadStart
+//     stringProtoFuncPadEnd
 //
 // That file is available under the GNU Lesser General Public License, version
 // 2 or later. See COPYING.LIB in this repository.
@@ -209,100 +212,77 @@ impl Compiler<'_> {
         )
     }
 
-    /// `String.prototype.padStart` or `padEnd` called explicitly. `inputs` is `[receiver,
-    /// maxLength, fill]` for `.call` or `[receiver, argumentList]` for
-    /// `.apply`. The receiver converts with the observable ToString, then
-    /// maxLength with the number hint, then the fill string — an absent or
-    /// explicit undefined fill defaults to a single space.
-    pub(super) fn borrowed_string_pad(
-        &mut self,
-        method: StringMethod,
-        inputs: &[i32],
-        apply: bool,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        // padStart/padEnd have their own nullish message, unlike the generic
-        // "Type error" the shared receiver helper produces.
-        let receiver = inputs
-            .first()
-            .copied()
-            .unwrap_or(self.constant(Word::UNDEFINED)?);
+    /// Frame of `String.prototype.padStart` / `padEnd`, matching `padString`:
+    /// reject nullish receivers with the method's own message, convert `this`
+    /// with observable ToString, convert `maxLength` with exact `ToLength`,
+    /// return early without inspecting `fillString` when `maxLength <=
+    /// string.length`, coerce non-undefined `fillString` lazily with
+    /// observable ToString, return early on empty filler before length limits,
+    /// then pad with UTF-16 code-unit truncation and bounded output checks.
+    pub(super) fn string_pad_frame(&mut self, method: StringMethod) -> Result<(i32, usize)> {
+        let call = (0, 0);
+        let first = FIRST_ARGUMENT as i32;
         let pad_start = matches!(method, StringMethod::PadStart);
+        let start_of_region = self.out.position();
         let receiver = self.emit_call(
             Callee::Host(Host::PadReceiver(pad_start)),
-            &[receiver],
+            &[first - 1],
             call,
             false,
         )?;
-        let receiver = self.primitive(receiver, call, Hint::String)?;
-        self.emit_call(
-            Callee::Host(Host::ToStringSymbolCheck),
-            &[receiver],
-            call,
-            false,
-        )?;
-        let receiver =
-            self.emit_call(Callee::Host(Host::ToStringValue), &[receiver], call, false)?;
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let (max_length, fill) = if apply {
-            let list = inputs.get(1).copied().unwrap_or(undefined);
-            let zero = self.constant(Word::from_i32(0))?;
-            let one = self.constant(Word::from_i32(1))?;
-            (
-                self.emit_call(
-                    Callee::Host(Host::ApplyArgument),
-                    &[list, zero],
-                    call,
-                    false,
-                )?,
-                self.emit_call(Callee::Host(Host::ApplyArgument), &[list, one], call, false)?,
-            )
-        } else {
-            (
-                inputs.get(1).copied().unwrap_or(undefined),
-                inputs.get(2).copied().unwrap_or(undefined),
-            )
-        };
-        let max_length = self.primitive(max_length, call, Hint::Number)?;
+        let receiver = self.string_coerce(receiver, call)?;
+        let receiver = self.snapshot(receiver)?;
+        let max_length = self.primitive(first, call, Hint::Number)?;
         let max_length = self.emit_call(
             Callee::Host(Host::ArrayIncludesLength),
             &[max_length],
             call,
             false,
         )?;
-        let fill_is_undefined = self.binary(BinaryOp::StrictEq, fill, undefined, call.0)?;
-        // The reference reads ToLength(maxLength) before the fill and only
-        // converts the fill when padding will actually happen: a maxLength at
-        // or below the string length returns the string without touching the
-        // fill, so a symbol fill does not throw there.
+        let result = self.snapshot(receiver)?;
+        let done = self.out.new_label();
         let length_key = self.constant(RuntimeValue::text("length"))?;
         let string_length = self.get_member((receiver, length_key))?;
         let already_long = self.binary(BinaryOp::Le, max_length, string_length, call.0)?;
-        // Only an absent or explicit undefined fill keeps the space default.
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(already_long)], done)?;
+
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let fill_arg = first + 1;
+        let fill_is_undefined = self.binary(BinaryOp::StrictEq, fill_arg, undefined, call.0)?;
         let space = self.constant(RuntimeValue::text(" "))?;
-        let converted = self.local()?;
+        let fill = self.local()?;
         let defaulted = self.out.new_label();
-        let fill_done = self.out.new_label();
+        let pad = self.out.new_label();
         self.out.branch(
             opcode("op_jtrue"),
             &[Register(fill_is_undefined)],
             defaulted,
         )?;
+        let converted_fill = self.string_coerce(fill_arg, call)?;
+        let fill_length = self.get_member((converted_fill, length_key))?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let empty_fill = self.binary(BinaryOp::StrictEq, fill_length, zero, call.0)?;
         self.out
-            .branch(opcode("op_jtrue"), &[Register(already_long)], fill_done)?;
-        let converted_fill = self.string_search_value(fill, call)?;
-        self.mov(converted, converted_fill)?;
-        self.out.branch(opcode("op_jmp"), &[], fill_done)?;
+            .branch(opcode("op_jtrue"), &[Register(empty_fill)], done)?;
+        self.mov(fill, converted_fill)?;
+        self.out.branch(opcode("op_jmp"), &[], pad)?;
         self.out.bind(defaulted)?;
-        self.mov(converted, space)?;
-        self.out.bind(fill_done)?;
-        let fill = converted;
-        self.emit_call(
+        self.mov(fill, space)?;
+        self.out.bind(pad)?;
+        let padded = self.emit_call(
             Callee::Host(Host::StringMethod(method)),
             &[receiver, max_length, fill],
             call,
             false,
-        )
+        )?;
+        self.mov(result, padded)?;
+        self.out.bind(done)?;
+        self.native_frames.push((
+            start_of_region..self.out.position(),
+            if pad_start { "padStart" } else { "padEnd" },
+        ));
+        Ok((result, 2))
     }
 
     /// Frame of `String.prototype.concat`, matching `stringProtoFuncConcat`:

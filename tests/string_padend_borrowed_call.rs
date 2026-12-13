@@ -12,6 +12,7 @@
 //! ```
 
 use jsc_rs::compiler::{RuntimeValue, Script, compile};
+use jsc_rs::interpreter::Error;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -178,6 +179,114 @@ fn shadowing_wins_over_the_borrowed_method() {
         value(r#"String.prototype.padEnd.call("abc", 6, "*")"#),
         text("abc***")
     );
+}
+
+#[test]
+fn first_class_generic_lazy_ropes_cross_realm_gc_and_budgets() {
+    assert_eq!(
+        value(
+            r#"var d = Object.getOwnPropertyDescriptor(String.prototype, "padEnd");
+               [d.writable, d.enumerable, d.configurable, typeof d.value,
+                d.value.length, d.value.name,
+                Object.getPrototypeOf(d.value) === Function.prototype].join(",")"#
+        ),
+        text("true,false,true,function,1,padEnd,true")
+    );
+    assert_eq!(
+        caught(r#"new String.prototype.padEnd()"#),
+        "TypeError: function is not a constructor (evaluating 'new String.prototype.padEnd()')"
+    );
+    // Lazy filler, exact ToLength truncation, empty filler before OOM, symbol before OOM.
+    assert_eq!(
+        value(
+            r#"var log = [];
+               var r1 = "abc".padEnd(
+                   { valueOf() { log.push("len1"); return 3.9; } },
+                   { toString() { log.push("fill1"); throw new Error("eager"); } }
+               );
+               var r2 = "abc".padEnd(
+                   { valueOf() { log.push("len2"); return 5.9; } },
+                   { toString() { log.push("fill2"); return "xy"; } }
+               );
+               var r3 = "abc".padEnd(Infinity, { toString() { log.push("empty"); return ""; } });
+               [r1, r2, r3, log.join(",")].join("|")"#
+        ),
+        text("abc|abcxy|abc|len1,len2,fill2,empty")
+    );
+    assert_eq!(
+        caught(r#""abc".padEnd(Infinity, Symbol())"#),
+        "TypeError: Cannot convert a symbol to a string"
+    );
+    // UTF-16 code-unit truncation mid-surrogate pair on flat and rope fillers.
+    assert_eq!(
+        value(
+            r#"var flat = "x".padEnd(4, "\ud83d\ude00");
+               var ropeFill = "\ud83d\ude00".repeat(100000);
+               var fromRope = "x".padEnd(4, ropeFill);
+               [
+                   flat === fromRope,
+                   flat.length,
+                   flat.charCodeAt(0).toString(16),
+                   flat.charCodeAt(1).toString(16),
+                   flat.charCodeAt(2).toString(16),
+                   flat.charCodeAt(3).toString(16)
+               ].join(",")"#
+        ),
+        text("true,4,78,d83d,de00,d83d")
+    );
+    // Large rope receiver: early return, empty fill, rope-preserving pad, and OOM.
+    assert_eq!(
+        value(
+            r#"var r = "a".repeat(2000000);
+               var p = r.padEnd(2000003, "xy");
+               [
+                   r.padEnd(10, Symbol()) === r,
+                   r.padEnd(Infinity, "") === r,
+                   p.length,
+                   p[1999999], p[2000000], p[2000001], p[2000002]
+               ].join(",")"#
+        ),
+        text("true,true,2000003,a,x,y,x")
+    );
+    assert_eq!(
+        caught(r#""a".repeat(2000000).padEnd(Infinity, "x")"#),
+        "RangeError: Out of memory"
+    );
+    // Aliases, overridden wrapper, cross-realm, GC, stack frame, delete, and budget.
+    assert_eq!(
+        value(
+            r#"var g = createGlobalObject();
+               var gp = g.String.prototype.padEnd;
+               var te = false, re = false;
+               try { gp.call(null, 3); } catch (e) { te = e instanceof g.TypeError && !(e instanceof TypeError); }
+               try { gp.call("a", Infinity); } catch (e) { re = e instanceof g.RangeError && !(e instanceof RangeError); }
+               var w = new g.String("raw");
+               w.toString = function () { gc(); return "ov"; };
+               var k = "padEnd";
+               var r = gp.call(w, { valueOf() { gc(); return 5; } }, { toString() { gc(); return "!"; } });
+               [te, re, r, "a"[k](3, "0"), Reflect.apply(String.prototype.padEnd, "a", [3, "0"])].join("|")"#
+        ),
+        text("true|true|ov!!!|a00|a00")
+    );
+    assert_eq!(
+        caught(r#"delete String.prototype.padEnd; "a".padEnd(3)"#),
+        "TypeError: \"a\".padEnd is not a function. (In '\"a\".padEnd(3)', '\"a\".padEnd' is undefined)"
+    );
+    assert_eq!(
+        value(
+            r#"try {
+                   "a".padEnd(5, { toString() { throw new Error("boom"); } });
+               } catch (e) {
+                   e.stack.indexOf("padEnd@[native code]") >= 0;
+               }"#
+        ),
+        jsc_rs::values::ValueBits::from_bool(true).into()
+    );
+    assert!(matches!(
+        script(r#""a".padEnd({ valueOf() { for (var i = 0; i < 1000; i++) {} return 5; } })"#)
+            .execute_value(50),
+        Err(Error::BudgetExceeded(_))
+    ));
 }
 
 // ---------------------------------------------------------------------------------------
