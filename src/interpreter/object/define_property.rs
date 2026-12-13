@@ -212,7 +212,7 @@ impl Runtime<'_> {
                     .as_utf16()
                     .is_some_and(|key| super::typed::canonical_numeric(key).is_none()));
         let target_refused = matches!(target,R::Object(o)
-            if o.is_typed() && !o.is_data_view())
+            if o.is_typed() && !o.is_data_view() && !o.is_shared_buffer())
             && !ordinary_key;
         if !reflect && (typed(property) || typed(descriptor) || target_refused) {
             return Err(self.unsupported(site));

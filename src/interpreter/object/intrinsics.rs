@@ -160,6 +160,7 @@ pub(crate) enum BuiltinFrame {
     ObjectLookupGetter,
     ObjectLookupSetter,
     BufferLength,
+    Buffer(super::BufferMethod),
     /// `WebAssembly.Module.customSections` with a name that is an object,
     /// whose conversion runs after the module is checked.
     WasmCustomSections,
@@ -186,6 +187,7 @@ impl BuiltinFrame {
             Self::Global("gc" | "fullGC" | "edenGC") => 0,
             Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
             Self::DateMethod(name, _) => dates::arity(name),
+            Self::Buffer(method) => method.length(),
             Self::Iterator(method) => method.length(),
             Self::WeakMethod(_, method) => method.length(),
             Self::Disposable(_, method) => method.length(),
@@ -256,6 +258,9 @@ impl BuiltinFrame {
             }
             Some(HostConstructor::String) if input_object => {
                 return Some(Self::String { construct });
+            }
+            Some(HostConstructor::SharedArrayBuffer) if construct => {
+                return Some(Self::Buffer(super::BufferMethod::Construct));
             }
             Some(HostConstructor::ArrayBuffer) if construct && input_object => {
                 return Some(Self::BufferLength);
@@ -551,6 +556,8 @@ impl HostConstructor {
             Self::GeneratorFunction => "GeneratorFunction",
             Self::BigInt => "BigInt",
             Self::Builtin(BuiltinFrame::WeakMethod(_, method)) => method.name(),
+            Self::SharedArrayBuffer => "SharedArrayBuffer",
+            Self::Builtin(BuiltinFrame::Buffer(method)) => method.name(),
             Self::Builtin(BuiltinFrame::StringRaw) => "raw",
             Self::Builtin(BuiltinFrame::SymbolCreate) => "Symbol",
             Self::Builtin(BuiltinFrame::Object(method)) => method.name(),
@@ -568,9 +575,11 @@ impl HostConstructor {
             self,
             Self::Object
                 | Self::Error(_)
+                | Self::SharedArrayBuffer
                 | Self::Disposable(_)
                 | Self::Builtin(
                     WeakMethod(..)
+                        | Buffer(_)
                         | Disposable(..)
                         | IsError
                         | CaptureStackTrace
@@ -607,6 +616,10 @@ impl HostConstructor {
         let new_target = construct.then_some(receiver);
         let offset = site.offset;
         match self {
+            Self::SharedArrayBuffer => Err(runtime.throw_type_error(
+                "calling ArrayBuffer constructor without new is invalid",
+                site,
+            )),
             Self::ArrayBuffer => runtime.construct_array_buffer(args, construct, site),
             Self::DataView => runtime.construct_data_view(args, construct, site),
             Self::TypedArray(Some(element)) => {

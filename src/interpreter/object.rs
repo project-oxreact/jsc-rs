@@ -135,7 +135,9 @@ pub(crate) use symbols::{
     SymbolMethod, WellKnown, to_number_error as symbol_number_error,
     to_string_error as symbol_string_error,
 };
-pub(crate) use typed::{HexMethod, SortMode, TypedMethod, TypedOp, TypedStep};
+pub(crate) use typed::{
+    BufferMethod, BufferOp, HexMethod, SortMode, TypedMethod, TypedOp, TypedStep,
+};
 
 #[derive(Default)]
 pub(super) struct Realm {

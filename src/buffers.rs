@@ -173,7 +173,7 @@
 //! throwing, and JSC's platform-specific `MAX_ARRAY_BUFFER_SIZE` limit is not
 //! enforced.
 //!
-//! SharedArrayBuffer and Atomics are out of scope. Bulk TypedArray methods live
+//! Shared storage is confined to one VM thread. Bulk TypedArray methods live
 //! in [`crate::typed_methods`].
 
 use crate::wasm_exec::Memory;
@@ -732,6 +732,9 @@ impl Value {
 enum Storage {
     /// Bytes the buffer owns.
     Owned(Vec<u8>),
+    /// Non-detachable storage. All aliases use the same VM-local borrow
+    /// guard. Neither the handle nor any view can cross a thread boundary.
+    Shared(Vec<u8>),
     /// The bytes of a WebAssembly memory, shared with whoever else holds the
     /// memory (its instances, and the host). The buffer is good only for as
     /// long as the memory has not grown since it was made: `generation` is
@@ -785,7 +788,7 @@ impl DerefMut for BytesMut<'_> {
 impl Storage {
     fn len(&self) -> usize {
         match self {
-            Storage::Owned(data) => data.len(),
+            Storage::Owned(data) | Storage::Shared(data) => data.len(),
             Storage::Memory { memory, .. } => memory.len(),
         }
     }
@@ -794,7 +797,7 @@ impl Storage {
     /// memory, nothing else is writing it.
     fn get(&self, range: Range<usize>) -> Option<Bytes<'_>> {
         match self {
-            Storage::Owned(data) => data.get(range).map(Bytes::Plain),
+            Storage::Owned(data) | Storage::Shared(data) => data.get(range).map(Bytes::Plain),
             Storage::Memory { memory, .. } => {
                 let bytes = memory.borrow_bytes()?;
                 Ref::filter_map(bytes, |bytes| bytes.get(range))
@@ -806,7 +809,9 @@ impl Storage {
 
     fn get_mut(&mut self, range: Range<usize>) -> Option<BytesMut<'_>> {
         match self {
-            Storage::Owned(data) => data.get_mut(range).map(BytesMut::Plain),
+            Storage::Owned(data) | Storage::Shared(data) => {
+                data.get_mut(range).map(BytesMut::Plain)
+            }
             Storage::Memory { memory, .. } => {
                 let bytes = memory.borrow_bytes_mut()?;
                 RefMut::filter_map(bytes, |bytes| bytes.get_mut(range))
@@ -867,6 +872,12 @@ impl BufferInner {
         if self.detached { 0 } else { self.data.len() }
     }
 
+    fn is_shared(&self) -> bool {
+        matches!(self.data, Storage::Shared(_))
+    }
+
+    // Both growable shared and resizable ordinary buffers support
+    // length-tracking views, even though only the latter can shrink.
     fn is_resizable(&self) -> bool {
         self.max_byte_length.is_some()
     }
@@ -906,6 +917,64 @@ impl ArrayBuffer {
                 of_memory: false,
             }),
         })
+    }
+
+    /// The caller has already reserved the full maximum against the VM
+    /// budget. Allocate only the current prefix before publishing the cell.
+    pub(crate) fn new_shared(length: usize, max: Option<usize>) -> Option<Self> {
+        if max.is_some_and(|limit| length > limit) {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(length).ok()?;
+        bytes.resize(length, 0);
+        Some(Self {
+            inner: SharedBuffer::new(BufferInner {
+                data: Storage::Shared(bytes),
+                max_byte_length: max,
+                detached: false,
+                of_memory: false,
+            }),
+        })
+    }
+
+    pub(crate) fn is_shared(&self) -> bool {
+        self.inner.borrow().is_shared()
+    }
+
+    pub(crate) fn grow(&self, length: usize) -> bool {
+        let mut inner = self.inner.borrow_mut();
+        if inner.max_byte_length.is_none_or(|max| length > max) {
+            return false;
+        }
+        let Storage::Shared(data) = &mut inner.data else {
+            return false;
+        };
+        if length < data.len() || data.try_reserve_exact(length - data.len()).is_err() {
+            return false;
+        }
+        data.resize(length, 0);
+        true
+    }
+
+    /// Copy between distinct buffers after species construction. No borrows
+    /// survive a call into script, and no temporary byte array is necessary.
+    pub(crate) fn copy_range_to(&self, start: usize, count: usize, dest: &Self) -> bool {
+        if Rc::ptr_eq(&self.inner, &dest.inner) {
+            return false;
+        }
+        let Some(end) = start.checked_add(count) else {
+            return false;
+        };
+        let source = self.inner.borrow();
+        let mut target = dest.inner.borrow_mut();
+        let (Some(from), Some(mut to)) =
+            (source.data.get(start..end), target.data.get_mut(0..count))
+        else {
+            return false;
+        };
+        to.copy_from_slice(&from);
+        true
     }
 
     /// A fixed-length buffer over the bytes of a WebAssembly memory. It sees
@@ -952,7 +1021,8 @@ impl ArrayBuffer {
     /// Whether the buffer is resizable, including after detachment.
     #[must_use]
     pub fn is_resizable(&self) -> bool {
-        self.inner.borrow().is_resizable()
+        let inner = self.inner.borrow();
+        !inner.is_shared() && inner.is_resizable()
     }
 
     /// Whether the buffer has been detached.
@@ -964,6 +1034,9 @@ impl ArrayBuffer {
     /// Resizes the buffer, preserving the prefix and zero-filling growth.
     pub fn resize(&self, new_byte_length: usize) -> Result<(), Error> {
         let mut inner = self.inner.borrow_mut();
+        if inner.is_shared() {
+            return Err(TypeError::NotResizable.into());
+        }
         let Some(max_byte_length) = inner.max_byte_length else {
             return Err(TypeError::NotResizable.into());
         };
@@ -976,7 +1049,9 @@ impl ArrayBuffer {
         match &mut inner.data {
             Storage::Owned(data) => data.resize(new_byte_length, 0),
             // A memory's buffer is never resizable, so the check above refused.
-            Storage::Memory { .. } => return Err(TypeError::NotResizable.into()),
+            Storage::Memory { .. } | Storage::Shared(_) => {
+                return Err(TypeError::NotResizable.into());
+            }
         }
         Ok(())
     }
@@ -984,6 +1059,9 @@ impl ArrayBuffer {
     /// Detaches the buffer. Every view over it becomes out of bounds.
     pub fn detach(&self) {
         let mut inner = self.inner.borrow_mut();
+        if inner.is_shared() {
+            return;
+        }
         inner.detached = true;
         // The bytes of a memory stay the memory's; only this view of them goes.
         inner.data = Storage::Owned(Vec::new());

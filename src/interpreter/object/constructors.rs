@@ -15,6 +15,7 @@ pub(crate) enum HostConstructor {
     Disposable(bool),
     Array,
     ArrayBuffer,
+    SharedArrayBuffer,
     IsView,
     Builtin(BuiltinFrame),
     DataView,
@@ -162,6 +163,7 @@ impl Runtime<'_> {
                                 | HostConstructor::Disposable(_)
                                 | HostConstructor::Iterator
                                 | HostConstructor::Date
+                                | HostConstructor::SharedArrayBuffer
                                 | HostConstructor::TypedArray(_)
                         )
                     )

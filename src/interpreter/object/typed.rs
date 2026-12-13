@@ -102,11 +102,13 @@ mod construction;
 pub(crate) use construction::TypedOp;
 mod hex;
 mod methods;
+mod shared;
 mod sorting;
 use crate::property::{Descriptor, SymbolId};
 pub(crate) use callbacks::{SortMode, TypedStep};
 pub(crate) use hex::HexMethod;
 pub(crate) use methods::TypedMethod;
+pub(crate) use shared::{BufferMethod, BufferOp};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -413,6 +415,8 @@ fn copy_bytes(from: &ArrayBuffer, to: &ArrayBuffer, count: usize) -> Result<(), 
 #[derive(Clone, Copy)]
 pub(super) struct BufferPrototypes {
     buffer: Value,
+    shared_buffer: Value,
+    shared_constructor: Value,
     data_view: Value,
     views: [Value; ElementType::ALL.len()],
     constructors: [Value; ElementType::ALL.len()],
@@ -420,10 +424,15 @@ pub(super) struct BufferPrototypes {
 
 impl BufferPrototypes {
     pub(super) fn roots(self) -> impl Iterator<Item = Value> {
-        [self.buffer, self.data_view]
-            .into_iter()
-            .chain(self.views)
-            .chain(self.constructors)
+        [
+            self.buffer,
+            self.shared_buffer,
+            self.shared_constructor,
+            self.data_view,
+        ]
+        .into_iter()
+        .chain(self.views)
+        .chain(self.constructors)
     }
 }
 
@@ -465,6 +474,7 @@ impl Realm {
         define(constructor, "BYTES_PER_ELEMENT", Value::int32(1), false)?;
         self.define_tag(buffer, "ArrayBuffer")?;
         self.define_tag(data_view, "DataView")?;
+        let (shared_buffer, shared_constructor) = self.install_shared_buffer(roots)?;
         let shared = roots.typed_iterator_prototype;
         let base = install(
             function,
@@ -539,6 +549,8 @@ impl Realm {
         }
         Ok(BufferPrototypes {
             buffer,
+            shared_buffer,
+            shared_constructor,
             data_view,
             views,
             constructors,
@@ -680,6 +692,7 @@ impl Realm {
         let prototype = match (&slot, roots.buffers) {
             (Slot::View(view), Some(p)) => p.views[view.element_type() as usize],
             (Slot::View(_), None) => roots.typed_iterator_prototype,
+            (Slot::Buffer { buffer, .. }, Some(p)) if buffer.is_shared() => p.shared_buffer,
             (Slot::Buffer { .. }, Some(p)) => p.buffer,
             (Slot::DataView(_), Some(p)) => p.data_view,
             _ => roots.object,
@@ -755,7 +768,8 @@ impl ObjectRef {
             return None;
         };
         // A memory's bytes are shared, which a copy cannot say.
-        if buffer.is_resizable() || buffer.is_detached() || buffer.is_memory() {
+        if buffer.is_shared() || buffer.is_resizable() || buffer.is_detached() || buffer.is_memory()
+        {
             return None;
         }
         let bytes = TypedArray::new(&buffer, ElementType::Uint8, 0, None).ok()?;
@@ -768,7 +782,11 @@ impl ObjectRef {
         let Slot::View(view) = self.typed_slot()? else {
             return None;
         };
-        if view.buffer().is_resizable() || view.buffer().is_memory() || view.is_detached() {
+        if view.buffer().is_shared()
+            || view.buffer().is_resizable()
+            || view.buffer().is_memory()
+            || view.is_detached()
+        {
             return None;
         }
         Some((
@@ -787,6 +805,10 @@ impl ObjectRef {
     /// Whether this is an `ArrayBuffer`.
     pub(crate) fn is_array_buffer(&self) -> bool {
         matches!(self.typed_slot(), Some(Slot::Buffer { .. }))
+    }
+
+    pub(crate) fn is_shared_buffer(&self) -> bool {
+        matches!(self.typed_slot(), Some(Slot::Buffer { buffer,.. }) if buffer.is_shared())
     }
 
     /// Whether this is a numeric typed array view (not a buffer or `DataView`).
@@ -871,6 +893,9 @@ impl ObjectRef {
     /// joined elements of a view, or `[object ArrayBuffer]`.
     pub(super) fn typed_join(&self) -> Option<String> {
         Some(match self.typed_slot()? {
+            Slot::Buffer { buffer, .. } if buffer.is_shared() => {
+                "[object SharedArrayBuffer]".to_owned()
+            }
             Slot::Buffer { .. } => "[object ArrayBuffer]".to_owned(),
             Slot::DataView(_) => "[object DataView]".to_owned(),
             // A sort in progress is no object a script has.
@@ -1008,6 +1033,7 @@ impl ObjectRef {
                     _ => return self.typed_reserved(key, name, &[]),
                 }
             }
+            Slot::Buffer { buffer, .. } if buffer.is_shared() => return Ok(None),
             Slot::Buffer { buffer, .. } => match name {
                 Some("byteLength") => number(buffer.byte_length()),
                 Some("maxByteLength") => {
@@ -1141,6 +1167,7 @@ impl ObjectRef {
             Slot::View(_) if self.0.realm.prototypes()?.buffers.is_some() => return Ok(false),
             Slot::View(_) => &VIEW_READ_ONLY,
             Slot::DataView(_) => &DATA_VIEW_READ_ONLY,
+            Slot::Buffer { buffer, .. } if buffer.is_shared() => return Ok(false),
             Slot::Buffer { .. } => &BUFFER_READ_ONLY,
             Slot::Sort { .. } => &[],
         };
@@ -1190,6 +1217,7 @@ impl ObjectRef {
                         || SHARED_NAMES.contains(n)
                 })
                 .map(|_| true),
+            Slot::Buffer { buffer, .. } if buffer.is_shared() => None,
             Slot::Buffer { .. } => name
                 .filter(|n| {
                     BUFFER_READ_ONLY.contains(n)
@@ -1277,6 +1305,9 @@ impl Runtime<'_> {
         let Some(Slot::Buffer { buffer, .. }) = object.typed_slot() else {
             return Err(self.unsupported(site));
         };
+        if buffer.is_shared() {
+            return Err(self.throw_type_error("Receiver must be ArrayBuffer", site));
+        }
         if !buffer.is_resizable() {
             let error = buffers::TypeError::NotResizable;
             return Err(self.throw_type_error(&error.to_string(), site));
@@ -1316,6 +1347,9 @@ impl Runtime<'_> {
         let Some(Slot::Buffer { buffer, .. }) = object.typed_slot() else {
             return Err(self.unsupported(site));
         };
+        if buffer.is_shared() {
+            return Err(self.throw_type_error("Receiver must be ArrayBuffer", site));
+        }
         // A WebAssembly.Memory buffer is refused before the length is looked at.
         if buffer.is_memory() {
             return Err(self.throw_type_error(

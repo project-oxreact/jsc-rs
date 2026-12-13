@@ -210,6 +210,7 @@ impl Runtime<'_> {
                     HostConstructor::Iterator
                         | HostConstructor::Disposable(_)
                         | HostConstructor::ArrayBuffer
+                        | HostConstructor::SharedArrayBuffer
                         | HostConstructor::DataView
                         | HostConstructor::TypedArray(_)
                         | HostConstructor::BigInt

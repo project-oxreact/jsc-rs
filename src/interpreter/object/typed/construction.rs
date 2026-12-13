@@ -6,6 +6,7 @@ use super::*;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum TypedOp {
+    BufferOp(BufferOp),
     CheckLength,
     ElementDefault,
     JoinLength,
@@ -43,6 +44,7 @@ impl Runtime<'_> {
                 .ok_or_else(|| self.throw_type_error("Receiver should be a typed array view", site))
         };
         match op {
+            TypedOp::BufferOp(op) => self.buffer_op(op, args, site),
             TypedOp::Method(method) => {
                 view_at(0)?;
                 self.typed_array_method(method, args[0].object()?, &args[1..], site)
@@ -146,6 +148,7 @@ impl Runtime<'_> {
                                 HostConstructor::TypedArray(_)
                                     | HostConstructor::Object
                                     | HostConstructor::ArrayBuffer
+                                    | HostConstructor::SharedArrayBuffer
                                     | HostConstructor::DataView
                                     | HostConstructor::Proxy
                                     | HostConstructor::Iterator

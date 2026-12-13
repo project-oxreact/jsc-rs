@@ -170,6 +170,8 @@ impl Runtime<'_> {
                     "Date".to_owned()
                 } else if object.is_regexp() {
                     "RegExp".to_owned()
+                } else if object.is_shared_buffer() {
+                    "SharedArrayBuffer".to_owned()
                 } else if object.is_array_buffer() {
                     "ArrayBuffer".to_owned()
                 } else if object.is_data_view() {

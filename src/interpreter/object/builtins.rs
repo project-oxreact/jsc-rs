@@ -578,7 +578,7 @@ impl Runtime<'_> {
         if typed_guard
             && args
                 .iter()
-                .any(|value| matches!(value, R::Object(object) if object.is_typed()))
+                .any(|value| matches!(value, R::Object(object) if object.is_typed() && !object.is_shared_buffer()))
         {
             return Err(self.unsupported(site));
         }

@@ -749,6 +749,7 @@ impl Compiler<'_> {
                     vec![first - 1, value],
                 )
             }
+            Buffer(method) => return self.buffer_frame(method, first),
             BufferLength => {
                 let length = self.numeric_input(first)?;
                 (Host::ArrayBuffer, vec![length, first + 1])

@@ -109,6 +109,7 @@ impl Compiler<'_> {
                         | "Object"
                         | "Date"
                         | "Iterator"
+                        | "SharedArrayBuffer"
                         | "DisposableStack"
                         | "AsyncDisposableStack"
                         | "Map"

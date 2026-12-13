@@ -175,6 +175,7 @@ impl ObjectRef {
                         | HostConstructor::Disposable(_)
                         | HostConstructor::Array
                         | HostConstructor::ArrayBuffer
+                        | HostConstructor::SharedArrayBuffer
                         | HostConstructor::DataView
                         | HostConstructor::TypedArray(_)
                         | HostConstructor::Error(_)

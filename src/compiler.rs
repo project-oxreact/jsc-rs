@@ -148,6 +148,7 @@ mod regex_literal;
 mod regex_test;
 mod regex_to_string;
 mod resources;
+mod shared;
 mod shell;
 mod spread;
 mod string_at;

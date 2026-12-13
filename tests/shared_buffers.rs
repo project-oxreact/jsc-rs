@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: BSD-3-Clause
+use jsc_rs::{
+    compiler::compile,
+    interpreter::{Error, RuntimeValue},
+};
+use std::process::Command;
+
+fn output(source: &str, budget: usize) -> String {
+    let script =
+        compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap_or_else(|e| panic!("{e:?}"));
+    let mut lines = Vec::new();
+    script
+        .execute_value_with_output(budget, |args| {
+            assert!(lines.len() < 64);
+            lines.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        })
+        .unwrap_or_else(|e| {
+            if let Error::Thrown {
+                value: RuntimeValue::Object(o),
+                offset,
+            } = &e
+            {
+                let get = |key: &str| {
+                    o.get(&key.encode_utf16().collect::<Vec<_>>())
+                        .unwrap()
+                        .to_string()
+                };
+                panic!("{lines:?} {offset} {} {}", get("name"), get("message"));
+            }
+            panic!("{lines:?} {e:?}")
+        });
+    lines.join("\n")
+}
+
+fn compare(source: &str, budget: usize) {
+    let shell = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC to the bounded JSC wrapper");
+    let native = Command::new("timeout")
+        .arg("20s")
+        .arg(shell)
+        .arg("-e")
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(native.status.success(), "{native:?}");
+    assert_eq!(
+        output(source, budget),
+        String::from_utf8(native.stdout).unwrap().trim_end(),
+        "{source}"
+    );
+}
+
+const BUDGET: usize = 500_000;
+type Case = (&'static str, &'static str);
+fn check(cases: &[Case]) {
+    for &(source, expected) in cases {
+        assert_eq!(output(source, BUDGET), expected, "{source}");
+    }
+}
+fn live(cases: &[Case]) {
+    for &(source, _) in cases {
+        compare(source, BUDGET);
+    }
+}
+
+const BUFFERS: &[Case] = &[
+    (
+        r#"let b=new SharedArrayBuffer(5,{maxByteLength:10}),a=new Uint16Array(b,2),d=new DataView(b,1),fixed=new Uint8Array(b,1,2);
+d.setUint16(1,513,true);print(a.length,a[0],d.byteLength,fixed[1],a.buffer===b,d.buffer===b);gc();b.grow(9);print(a.length,d.byteLength,fixed.length,a[2],ArrayBuffer.isView(d));a[1]=42;print(d.getUint16(3,true));"#,
+        "1 513 4 1 true true\n3 8 2 0 true\n42",
+    ),
+    (
+        r#"let S=SharedArrayBuffer,p=S.prototype,b=new S(2),g=new S(1,{maxByteLength:5});
+print(S.name,S.length,S[Symbol.species]===S,Object.getPrototypeOf(p)===Object.prototype,p.constructor===S);
+print(b instanceof S,b instanceof ArrayBuffer,b.growable,b.byteLength,b.maxByteLength,g.growable,g.maxByteLength);
+print(Object.prototype.toString.call(b),String(b),ArrayBuffer.isView(g));
+print(typeof g.resize,typeof g.transfer,typeof g.detached,typeof g.resizable);
+print(g.grow(3.8),g.byteLength,g.grow(3),g.byteLength)"#,
+        "SharedArrayBuffer 1 true true true\ntrue false false 2 2 true 5\n[object SharedArrayBuffer] [object SharedArrayBuffer] false\nundefined undefined undefined undefined\nundefined 3 undefined 3",
+    ),
+    (
+        r#"let log='';let S=SharedArrayBuffer;
+let b=new S({valueOf(){log+='l';return 2}},{get maxByteLength(){log+='m';return {valueOf(){log+='v';return 6}}}});
+let grow=b.grow;grow.call(b,{valueOf(){log+='g';gc();return 4}});print(log,b.byteLength);
+for(let k of ['byteLength','growable','maxByteLength']){let d=Object.getOwnPropertyDescriptor(S.prototype,k);print(d.get.name,d.get.length,d.enumerable,d.configurable,d.set,d.get.call(b));try{d.get.call({})}catch(e){print(e.message)}}
+Object.defineProperty(b,'byteLength',{value:20});print(b.byteLength,new Uint8Array(b).length)"#,
+        "lmvg 4\nget byteLength 0 false true undefined 4\nReceiver must be SharedArrayBuffer\nget growable 0 false true undefined true\nReceiver must be SharedArrayBuffer\nget maxByteLength 0 false true undefined 6\nReceiver must be SharedArrayBuffer\n20 4",
+    ),
+    (
+        r#"let b=new SharedArrayBuffer(4),g=new SharedArrayBuffer(1,{maxByteLength:4});for(let f of [()=>SharedArrayBuffer(2),()=>new SharedArrayBuffer(-1),()=>new SharedArrayBuffer(3,{maxByteLength:2}),()=>new SharedArrayBuffer(0,{maxByteLength:-1}),()=>b.grow({valueOf(){throw 1}}),()=>g.grow(0),()=>g.grow(-1),()=>g.grow(5),()=>b.grow.call({},5),()=>b.slice.call({},1)])try{print(f())}catch(e){print(String(e))}"#,
+        "TypeError: calling ArrayBuffer constructor without new is invalid\nRangeError: length cannot be negative\nRangeError: ArrayBuffer length exceeds maxByteLength option\nRangeError: maxByteLength cannot be negative\nTypeError: SharedArrayBuffer is not growable\nRangeError: grow failed with new byte length 0\nRangeError: newLength cannot be negative\nRangeError: grow failed with new byte length 5\nTypeError: Receiver must be SharedArrayBuffer\nTypeError: Receiver must be SharedArrayBuffer",
+    ),
+    (
+        r#"let b=new SharedArrayBuffer(4,{maxByteLength:8}),v=new Uint8Array(b);v.set([1,2,3,4]);
+let log='';b.constructor={get [Symbol.species](){log+='s';return function(n){log+=n;v[1]=9;gc();return new SharedArrayBuffer(n+1)}}};
+let out=b.slice({valueOf(){log+='a';b.grow(8);return -3}},{valueOf(){log+='b';return 3}});
+print(log,out.byteLength,out.growable,new Uint8Array(out).join(),v.length);
+v[1]=1;print(new Uint8Array(out)[0]);"#,
+        "abs2 3 false 9,3,0 8\n9",
+    ),
+    (
+        r#"let b=new SharedArrayBuffer(4);for(let ctor of [1,{},ArrayBuffer,function(){return b},function(){return new SharedArrayBuffer(0)},function(){}]){b.constructor={[Symbol.species]:ctor};try{print(b.slice(0).byteLength)}catch(e){print(String(e))}}"#,
+        "TypeError: Species construction did not get a valid constructor\nTypeError: Species construction did not get a valid constructor\nTypeError: SharedArrayBuffer.prototype.slice creates non-shared ArrayBuffer\nTypeError: Species construction returns same ArrayBuffer to a receiver\nTypeError: Species construction returns ArrayBuffer which byteLength is less than requested\nTypeError: Species construction does not create ArrayBuffer",
+    ),
+    (
+        r#"let g=createGlobalObject();let S=g.SharedArrayBuffer;let a=new S(3);gc();print(a instanceof S,a instanceof SharedArrayBuffer,a.slice(1) instanceof S);
+class B extends SharedArrayBuffer{}let b=new B(3);print(b instanceof B,b instanceof SharedArrayBuffer,b.slice() instanceof B);
+let T=SharedArrayBuffer.bind(null,2);print(new T().byteLength);function F(){}print(Object.getPrototypeOf(Reflect.construct(S,[1],F))===F.prototype)"#,
+        "true false true\ntrue true true\n2\ntrue",
+    ),
+];
+#[test]
+fn buffers() {
+    check(BUFFERS)
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn live_buffers() {
+    live(BUFFERS)
+}
+
+#[test]
+fn bounded_allocation_and_reentry() {
+    let run = |s: &str, budget| {
+        compile(&s.encode_utf16().collect::<Vec<_>>())
+            .unwrap()
+            .execute_value(budget)
+    };
+    assert!(matches!(
+        run("new SharedArrayBuffer(0,{maxByteLength:16777217})", 10000),
+        Err(Error::Unsupported { .. })
+    ));
+    assert!(matches!(
+        run(
+            "new SharedArrayBuffer(0,{get maxByteLength(){let n=0;for(let i=0;i<80;i++)n++;return n}})",
+            150
+        ),
+        Err(Error::BudgetExceeded(_))
+    ));
+}
