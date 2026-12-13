@@ -766,6 +766,7 @@ impl<'a> Compiler<'a> {
                 }
                 StmtKind::ForIn { left, body, .. }
                 | StmtKind::ForOf { left, body, .. }
+                | StmtKind::ForAwaitOf { left, body, .. }
                 | StmtKind::For {
                     init: Some(left),
                     body,
@@ -1510,6 +1511,12 @@ impl<'a> Compiler<'a> {
             StmtKind::Empty | StmtKind::Debugger => {}
             StmtKind::PatternDeclaration(pattern) => self.pattern_declaration(p, pattern, next)?,
             StmtKind::Class(class) => self.class_declaration(p, class, offset, next)?,
+            StmtKind::ForAwaitOf { .. } => {
+                return Err(Error::Unsupported {
+                    offset,
+                    feature: "async iteration",
+                });
+            }
             StmtKind::ForIn { left, right, body } | StmtKind::ForOf { left, right, body } => {
                 let of = matches!(stmt.kind, StmtKind::ForOf { .. });
                 self.enumeration(p, left, *right, *body, of, next)?;

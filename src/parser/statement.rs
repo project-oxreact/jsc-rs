@@ -334,6 +334,13 @@ impl Parser<'_> {
 
     fn for_statement(&mut self) -> Parsed<StmtKind> {
         self.bump();
+        let asynchronous = self.word("await");
+        if asynchronous {
+            if self.await_mode != KeywordMode::Operator {
+                return Err(self.error("for-await-of requires an async function body"));
+            }
+            self.bump();
+        }
         self.expect("(")?;
         self.scopes.push(Scope::default());
         // These restrictions concern the opening tokens, so parentheses
@@ -351,6 +358,9 @@ impl Parser<'_> {
             Some(ForInit::Expression(self.expression(COMMA, false)?))
         };
         let of = self.contextual("of");
+        if asynchronous && !of {
+            return Err(self.error("expected 'of' in for-await-of"));
+        }
         if of || self.word("in") {
             let left = init.ok_or_else(|| self.error("expected a loop target"))?;
             match &left {
@@ -374,7 +384,9 @@ impl Parser<'_> {
                     let target = &self.program.expr(*id).kind;
                     if of
                         && (starts_let
-                            || (starts_async && matches!(target, ExprKind::Identifier(_))))
+                            || (!asynchronous
+                                && starts_async
+                                && matches!(target, ExprKind::Identifier(_))))
                     {
                         return Err(self.error("invalid left side of for-of"));
                     }
@@ -389,7 +401,9 @@ impl Parser<'_> {
             self.expect(")")?;
             let body = self.loop_body()?;
             self.pop_block();
-            return Ok(if of {
+            return Ok(if asynchronous {
+                StmtKind::ForAwaitOf { left, right, body }
+            } else if of {
                 StmtKind::ForOf { left, right, body }
             } else {
                 StmtKind::ForIn { left, right, body }

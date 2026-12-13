@@ -290,8 +290,8 @@ fn async_syntax() {
         );
     }
     for source in [
-        "async function* g(){for await(let x of xs){}}",
-        "async function f(){for await(let x of xs){}}",
+        "function* g(){for await(let x of xs){}}",
+        "async function f(){for await(let x in xs){}}",
     ] {
         assert!(
             matches!(

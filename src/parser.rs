@@ -8,7 +8,7 @@
 //! Supports ordinary and async functions, arrows, generators and methods, await expressions
 //! in async bodies, nested array and
 //! object bindings, defaults and rest in parameters and binding patterns,
-//! classic for, for-in, for-of, while and do-while loops, lexical
+//! classic for, for-in, for-of, for-await-of, while and do-while loops, lexical
 //! and var declarations, if/else, switch, unlabeled jumps, returns, throw, try, new,
 //! optional chains, templates, regexp literals, arrays, object literals and spread elements.
 //! Classes support heritage, methods and accessors,
@@ -20,7 +20,7 @@
 //!
 //! Block functions are lexical, with Annex B aliases in sloppy code.
 //! Excludes dynamic import, import attributes, decorators,
-//! destructuring assignments and catch patterns, labels and for-await-of.
+//! destructuring assignments, catch patterns and labels.
 //! Assignment and update targets must be identifiers or members, even in
 //! sloppy scripts where JSC defers certain call-target errors to runtime.
 //! Names and control flow are checked within a script, without a host global

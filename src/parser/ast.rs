@@ -358,6 +358,11 @@ pub enum StmtKind {
         right: ExprId,
         body: StmtId,
     },
+    ForAwaitOf {
+        left: ForInit,
+        right: ExprId,
+        body: StmtId,
+    },
     ForOf {
         left: ForInit,
         right: ExprId,
