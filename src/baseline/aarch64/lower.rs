@@ -696,7 +696,7 @@ fn emit_add_sub_reg(
     rn: Gpr,
     rm: Gpr,
 ) -> Result<(), LowerError> {
-    let word = super::encode_add_sub_reg(DataSize::W, op, true, dest, rn, rm, Shift::Lsl, 0)?;
+    let word = super::encode_add_sub_reg(DataSize::W, op, true, dest, rn, rm, (Shift::Lsl, 0))?;
     enc.emit_word(word);
     Ok(())
 }
@@ -743,8 +743,7 @@ fn emit_add_const(
         dest,
         var,
         temp,
-        Shift::Lsl,
-        0,
+        (Shift::Lsl, 0),
     )?;
     enc.emit_word(word);
     Ok(())

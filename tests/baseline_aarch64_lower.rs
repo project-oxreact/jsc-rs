@@ -8,18 +8,22 @@
 //! and compare it byte-for-byte with the lowered block. No test allocates
 //! executable memory or runs native machine code.
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use jsc_rs::baseline::aarch64::lower::SlowExitKind;
 use jsc_rs::baseline::aarch64::lower::{
-    LowerError, RegisterContract, SlowExitKind, lower_integer_block,
-    lower_integer_block_with_contract,
+    LowerError, RegisterContract, lower_integer_block, lower_integer_block_with_contract,
 };
 use jsc_rs::baseline::aarch64::{AddOp, Condition, DataSize, Gpr, logical_shifted_reg_word};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use jsc_rs::baseline::{
     BinaryArithProfile, DirectSlowReason, FastOperandLoads, LoweringContext, OP_ADD, ResultType,
-    SlowCaseKind, SlowPathEntry, VirtualRegister, lower_op_add_at, lower_script_adds,
-    lower_script_subs,
+    SlowPathEntry, VirtualRegister, lower_op_add_at, lower_script_subs,
 };
+use jsc_rs::baseline::{SlowCaseKind, lower_script_adds};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use jsc_rs::bytecode::{Value, Width};
 use jsc_rs::compiler::{Script, compile};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use jsc_rs::emitter::Emitter;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -121,6 +125,7 @@ fn first_add(script: &Script) -> jsc_rs::baseline::BinaryArithPlan {
         .expect("one add plan")
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn first_sub(script: &Script) -> jsc_rs::baseline::BinaryArithPlan {
     lower_script_subs(script)
         .expect("lower subs")

@@ -592,7 +592,15 @@ fn lower_instr(
             lhs,
             rhs,
             checked,
-        } => lower_binary(em, contract, site, op, dst, lhs, rhs, checked, pending)?,
+        } => lower_binary(
+            em,
+            contract,
+            BinaryOutput { site, dst, checked },
+            op,
+            lhs,
+            rhs,
+            pending,
+        )?,
         Instr::Compare {
             site: _,
             mode,
@@ -603,17 +611,23 @@ fn lower_instr(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct BinaryOutput {
+    site: SiteId,
+    dst: Gpr,
+    checked: bool,
+}
+
 fn lower_binary(
     em: &mut BoundedEmitter,
     contract: IntContract,
-    site: SiteId,
+    output: BinaryOutput,
     op: BinOp,
-    dst: Gpr,
     lhs: Operand,
     rhs: Operand,
-    checked: bool,
     pending: &mut Vec<PendingSlow>,
 ) -> Result<(), IntegerError> {
+    let BinaryOutput { dst, checked, .. } = output;
     if checked && !op.is_checked_overflow() {
         return Err(IntegerError::Malformed(
             "checked flag is only valid for add/sub/mul",
@@ -623,10 +637,8 @@ fn lower_binary(
         .as_reg()
         .ok_or(IntegerError::Unsupported("binary lhs must be a register"))?;
     match op {
-        BinOp::Add | BinOp::Sub => {
-            lower_add_sub(em, contract, site, op, dst, lhs_reg, rhs, checked, pending)
-        }
-        BinOp::Mul => lower_mul(em, contract, site, dst, lhs_reg, rhs, checked, pending),
+        BinOp::Add | BinOp::Sub => lower_add_sub(em, contract, output, op, lhs_reg, rhs, pending),
+        BinOp::Mul => lower_mul(em, contract, output, lhs_reg, rhs, pending),
         BinOp::And | BinOp::Or | BinOp::Xor => {
             lower_bitwise(em, contract, dst, lhs_reg, rhs, op.logical_op())
         }
@@ -634,18 +646,16 @@ fn lower_binary(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn lower_add_sub(
     em: &mut BoundedEmitter,
     contract: IntContract,
-    site: SiteId,
+    output: BinaryOutput,
     op: BinOp,
-    dst: Gpr,
     lhs_reg: Gpr,
     rhs: Operand,
-    checked: bool,
     pending: &mut Vec<PendingSlow>,
 ) -> Result<(), IntegerError> {
+    let BinaryOutput { site, dst, checked } = output;
     let add_op = op.add_op();
     match rhs {
         Operand::Reg(reg) => {
@@ -710,13 +720,12 @@ fn lower_add_sub(
 fn lower_mul(
     em: &mut BoundedEmitter,
     contract: IntContract,
-    site: SiteId,
-    dst: Gpr,
+    output: BinaryOutput,
     lhs_reg: Gpr,
     rhs: Operand,
-    checked: bool,
     pending: &mut Vec<PendingSlow>,
 ) -> Result<(), IntegerError> {
+    let BinaryOutput { site, dst, checked } = output;
     let rhs_reg = rhs.as_reg().ok_or(IntegerError::Unsupported(
         "multiply requires a register right operand; move constants first",
     ))?;

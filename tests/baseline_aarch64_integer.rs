@@ -12,7 +12,9 @@ use jsc_rs::baseline::aarch64::integer::{
     BinOp, BudgetLimit, CompareMode, Instr, IntContract, IntegerError, Operand, SiteId,
     lower_integer_ops, lower_integer_ops_with_contract, reference_eval,
 };
-use jsc_rs::baseline::aarch64::{AddOp, DataSize, Gpr, madd_word, mul_word, smull_word, sxtw_word};
+use jsc_rs::baseline::aarch64::{AddOp, Gpr};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use jsc_rs::baseline::aarch64::{DataSize, madd_word, mul_word, smull_word, sxtw_word};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod fixture {
