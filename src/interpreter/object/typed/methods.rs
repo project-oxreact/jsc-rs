@@ -17,6 +17,9 @@
 //     genericTypedArrayViewProtoFuncIndexOf
 //     genericTypedArrayViewProtoFuncLastIndexOf
 //     genericTypedArrayViewProtoFuncReverse
+//     genericTypedArrayViewProtoFuncToReversed
+//     genericTypedArrayViewProtoFuncWith
+//     validateIntegerIndex
 //
 //   Source/JavaScriptCore/builtins/TypedArrayPrototype.js
 //     at
@@ -55,12 +58,13 @@
 //
 
 //! The prototype methods `set`, `fill`, `copyWithin`, `slice`, `subarray`, `at`, `includes`,
-//! `indexOf`, `lastIndexOf` and `reverse` of the typed arrays.
+//! `indexOf`, `lastIndexOf`, `reverse`, `toReversed` and `with` of the typed arrays.
 //!
 //! The byte-level algorithms are in [`crate::typed_methods`]. This file converts the
 //! script's arguments the way JavaScriptCore does, in its order, and turns the results
 //! into heap objects: `slice` reserves and allocates a buffer of its own, and `subarray`
-//! shares the receiver's buffer and its hidden edge.
+//! shares the receiver's buffer and its hidden edge. `toReversed` and `with` copy the way `slice`
+//! does and so reserve a buffer of their own, of the receiver's type and never resizable.
 //!
 //! The BigInt views take and give BigInts. A value they store goes through `ToBigInt` and
 //! wraps to 64 bits, a Number is a TypeError, and a search for anything but a BigInt finds
@@ -87,6 +91,8 @@ pub(crate) enum TypedMethod {
     IndexOf,
     LastIndexOf,
     Reverse,
+    ToReversed,
+    With,
 }
 
 impl TypedMethod {
@@ -102,6 +108,8 @@ impl TypedMethod {
             Self::IndexOf => "indexOf",
             Self::LastIndexOf => "lastIndexOf",
             Self::Reverse => "reverse",
+            Self::ToReversed => "toReversed",
+            Self::With => "with",
         }
     }
 }
@@ -254,6 +262,14 @@ impl Runtime<'_> {
                     .map_err(|error| self.buffer_error(error, site))?;
                 Ok(R::Object(receiver.clone()))
             }
+            TypedMethod::ToReversed => {
+                self.validate_view(&view, site)?;
+                let (result, copy) = self.typed_copy(&view, site)?;
+                copy.reverse()
+                    .map_err(|error| self.buffer_error(error, site))?;
+                Ok(result)
+            }
+            TypedMethod::With => self.typed_with(&view, arg(0), arg(1), site),
         }
     }
 
@@ -332,6 +348,51 @@ impl Runtime<'_> {
             return Err(self.throw_type_error(&error.to_string(), site));
         }
         Ok(())
+    }
+
+    /// `with`: a copy of the view with one element replaced. Unlike its neighbours it
+    /// validates the view by its length alone, converts the index and then the value, and only
+    /// then checks that the index is an integer inside the view, so a bad value wins over an
+    /// index that is out of range.
+    fn typed_with(
+        &self,
+        view: &TypedArray,
+        index: &R,
+        value: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.validate_view(view, site)?;
+        let length = view.length();
+        let relative = integer_or_infinity(index)?;
+        let actual = if relative < 0.0 {
+            relative + length as f64
+        } else {
+            relative
+        };
+        let element = element_value_of(view, value)?;
+        if !actual.is_finite() {
+            let message = "index should be integer";
+            return Err(self.throw_range_error(message, site));
+        }
+        if actual < 0.0 || actual >= length as f64 {
+            return Err(self.throw_range_error("index is out of range", site));
+        }
+        let (result, copy) = self.typed_copy(view, site)?;
+        copy.set(actual as u64, element)
+            .map_err(|error| self.buffer_error(error, site))?;
+        Ok(result)
+    }
+
+    /// `slice` of the whole view: a copy over a buffer of its own, reserved like any other buffer.
+    fn typed_copy(&self, view: &TypedArray, site: Site<'_>) -> Result<(R, TypedArray), Error> {
+        let result = self.typed_slice(view, 0, None, site)?;
+        let R::Object(object) = &result else {
+            return Err(Error::Heap);
+        };
+        let Some(Slot::View(copy)) = object.typed_slot() else {
+            return Err(Error::Heap);
+        };
+        Ok((result, copy))
     }
 
     /// `slice`: a copy over a buffer of its own, reserved like any other buffer.

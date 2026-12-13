@@ -2219,6 +2219,8 @@ fn typed_method(host: Host) -> Option<TypedMethod> {
         Host::StringMethod(StringMethod::IndexOf) => TypedMethod::IndexOf,
         Host::StringMethod(StringMethod::LastIndexOf) => TypedMethod::LastIndexOf,
         Host::ArrayMethod(ArrayMethod::Reverse) => TypedMethod::Reverse,
+        Host::ArrayMethod(ArrayMethod::ToReversed) => TypedMethod::ToReversed,
+        Host::ArrayMethod(ArrayMethod::With) => TypedMethod::With,
         Host::TypedSubarray => TypedMethod::Subarray,
         _ => return None,
     })

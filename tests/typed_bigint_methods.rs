@@ -262,12 +262,10 @@ fn methods_follow_resizable_buffers() {
 
 /// A method of the BigInt views that is still refused, never answered with Numbers. The ones
 /// of this change are not here.
-const METHODS: [&str; 7] = [
+const METHODS: [&str; 5] = [
     "sort()",
     "sort(function (x, y) { return x < y ? -1 : 1 })",
-    "toReversed()",
     "toSorted()",
-    "with(0, 9n)",
     "toLocaleString()",
     "toBase64()",
 ];
