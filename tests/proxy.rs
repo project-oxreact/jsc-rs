@@ -1065,6 +1065,76 @@ fn native_object_prototype_property_is_enumerable_proxies() {
     differential(OBJECT_PROPERTY_IS_ENUMERABLE);
 }
 
+const OBJECT_HAS_OWN_PROPERTY: &[(&str, &str)] = &[
+    (
+        r#"
+        function show(name, f) { try { print(name + ':' + f()); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+        show('plain-custom', function () { var log = [], key = {toString: function () { log.push('key'); return 'a'; }}; return [Object.prototype.hasOwnProperty.call({a: 1}, key), log.join(',')].join('|'); });
+        show('plain-valueof', function () { var log = [], key = {toString: function () { log.push('toString'); return {}; }, valueOf: function () { log.push('valueOf'); return 7; }}; return [Object.prototype.hasOwnProperty.call({7: 1}, key), log.join(',')].join('|'); });
+        show('live-trap', function () { var log = [], p = new Proxy({a: 1}, {getOwnPropertyDescriptor: function (t, k) { log.push('desc:' + String(k)); return {value: t[k], writable: true, enumerable: true, configurable: true}; }}); var key = {toString: function () { log.push('key'); return 'a'; }}; return [Object.prototype.hasOwnProperty.call(p, key), log.join(',')].join('|'); });
+        show('live-symbol', function () { var log = [], k = Symbol('k'), p = new Proxy({[k]: 1}, {getOwnPropertyDescriptor: function (t, key) { log.push('desc:' + String(key)); return {value: 1, writable: true, enumerable: true, configurable: true}; }}); var key = {}; key[Symbol.toPrimitive] = function (hint) { log.push('hook:' + hint); return k; }; return [Object.prototype.hasOwnProperty.call(p, key), log.join(',')].join('|'); });
+        show('missing', function () { var log = [], p = new Proxy({}, {getOwnPropertyDescriptor: function (t, k) { log.push('desc:' + String(k)); return undefined; }}); var key = {toString: function () { log.push('key'); return 'x'; }}; return [Object.prototype.hasOwnProperty.call(p, key), log.join(',')].join('|'); });
+        show('nonenum', function () { var o = {}; Object.defineProperty(o, 'x', {value: 1, enumerable: false}); return Object.prototype.hasOwnProperty.call(o, 'x'); });
+        show('array', function () { var a = [1, 2]; return [Object.prototype.hasOwnProperty.call(a, 0), Object.prototype.hasOwnProperty.call(a, 'length')].join('|'); });
+        show('string', function () { return [Object.prototype.hasOwnProperty.call('ab', 0), Object.prototype.hasOwnProperty.call('ab', 'length')].join('|'); });
+        show('revoked', function () { var p = Proxy.revocable({a: 1}, {}); p.revoke(); var log = [], key = {toString: function () { log.push('key'); return 'a'; }}; try { Object.prototype.hasOwnProperty.call(p.proxy, key); return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+        show('null-target', function () { var log = [], key = {toString: function () { log.push('key'); return 'a'; }}; try { Object.prototype.hasOwnProperty.call(null, key); return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+        show('undefined-target', function () { var log = [], key = {toString: function () { log.push('key'); return 'a'; }}; try { Object.prototype.hasOwnProperty.call(undefined, key); return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+        show('null-throw', function () { var log = [], key = {toString: function () { log.push('key'); throw new RangeError('key'); }}; try { Object.prototype.hasOwnProperty.call(null, key); return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+        show('key-throws', function () { var log = [], key = {toString: function () { log.push('toString'); throw new RangeError('key'); }}; var p = new Proxy({}, {getOwnPropertyDescriptor: function () { log.push('desc'); return true; }}); try { Object.prototype.hasOwnProperty.call(p, key); return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+        show('hook-revokes', function () { var log = [], p = Proxy.revocable({a: 1}, {getOwnPropertyDescriptor: function () { log.push('desc'); return true; }}); var key = {toString: function () { log.push('key'); p.revoke(); return 'a'; }}; try { Object.prototype.hasOwnProperty.call(p.proxy, key); return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+        show('trap-revokes', function () { var log = [], p = Proxy.revocable({a: 1}, {getOwnPropertyDescriptor: function () { log.push('desc'); p.revoke(); return true; }}); var key = {toString: function () { log.push('key'); return 'a'; }}; try { return [Object.prototype.hasOwnProperty.call(p.proxy, key), log.join(',')].join('|'); } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+        show('symbol-result', function () { var k = Symbol('k'), key = {}; key[Symbol.toPrimitive] = function () { return k; }; var p = new Proxy({[k]: 1}, {}); return Object.prototype.hasOwnProperty.call(p, key); });
+        show('object-result', function () { var key = {}; key[Symbol.toPrimitive] = function () { return {}; }; try { Object.prototype.hasOwnProperty.call({}, key); return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+        show('no-default', function () { try { Object.prototype.hasOwnProperty.call({}, Object.create(null)); return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+        show('shadowed-valueof', function () { var o = {}; o['[object Object]'] = 1; return Object.prototype.hasOwnProperty.call(o, {valueOf: 1}); });
+        "#,
+        "plain-custom:true|key\n\
+         plain-valueof:true|toString,valueOf\n\
+         live-trap:true|key,desc:a\n\
+         live-symbol:true|hook:string,desc:Symbol(k)\n\
+         missing:false|key,desc:x\n\
+         nonenum:true\n\
+         array:true|true\n\
+         string:true|true\n\
+         revoked:TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it|key\n\
+         null-target:TypeError|null is not an object (evaluating 'Object.prototype.hasOwnProperty.call(null, key)')|key\n\
+         undefined-target:TypeError|undefined is not an object (evaluating 'Object.prototype.hasOwnProperty.call(undefined, key)')|key\n\
+         null-throw:RangeError|key|key\n\
+         key-throws:RangeError|key|toString\n\
+         hook-revokes:TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it|key\n\
+         trap-revokes:TypeError|result of 'getOwnPropertyDescriptor' call should either be an Object or undefined|key,desc\n\
+         symbol-result:true\n\
+         object-result:TypeError|Symbol.toPrimitive returned an object\n\
+         no-default:TypeError|No default value\n\
+         shadowed-valueof:true",
+    ),
+    (
+        r#"
+        var old = Object.prototype.hasOwnProperty, log = [];
+        Object.prototype.hasOwnProperty = function (k) { log.push('shadow:' + k); return 'x'; };
+        try {
+            print([Object.prototype.hasOwnProperty.call({a: 1}, 'a'), log.join(',')].join('|'));
+            Object.prototype.hasOwnProperty = 1;
+            try { Object.prototype.hasOwnProperty.call({a: 1}, 'a'); print('no') }
+            catch (e) { print(e.name + '|' + e.message) }
+        } finally { Object.prototype.hasOwnProperty = old; }
+        "#,
+        "x|shadow:a\nTypeError|Object.prototype.hasOwnProperty.call is not a function. (In 'Object.prototype.hasOwnProperty.call({a: 1}, 'a')', 'Object.prototype.hasOwnProperty.call' is undefined)",
+    ),
+];
+
+#[test]
+fn object_prototype_has_own_property_call_proxies() {
+    check(OBJECT_HAS_OWN_PROPERTY);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_object_prototype_has_own_property_call_proxies() {
+    differential(OBJECT_HAS_OWN_PROPERTY);
+}
+
 const QUERIES: &[(&str, &str)] = &[
     (
         r#"

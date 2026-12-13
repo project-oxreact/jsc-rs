@@ -23,6 +23,7 @@ enum Borrowed {
     Some,
     Every,
     RegExpToString,
+    HasOwnProperty,
     PropertyIsEnumerable,
     ForEach,
     Find,
@@ -132,7 +133,11 @@ impl Compiler<'_> {
             ))
         } else if matches!(host, Some(Host::Forward(false))) {
             if let Some((shadow, args)) =
-                self.object_property_is_enumerable_shadow(p, *object, depth, call)?
+                self.object_prototype_keyed_shadow(p, *object, depth, call, "hasOwnProperty")?
+            {
+                Some((Borrowed::HasOwnProperty, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.object_prototype_keyed_shadow(p, *object, depth, call, "propertyIsEnumerable")?
             {
                 Some((Borrowed::PropertyIsEnumerable, shadow, args))
             } else if let Some((shadow, args)) =
@@ -503,9 +508,17 @@ impl Compiler<'_> {
                 Some((Borrowed::RegExpToString, _, _)) => {
                     self.regexp_to_string_generic(&inputs[1..], call)?
                 }
-                Some((Borrowed::PropertyIsEnumerable, _, _)) => {
-                    self.borrowed_property_is_enumerable(&inputs[1..], call)?
-                }
+                Some((Borrowed::HasOwnProperty, _, _)) => self.borrowed_object_prototype_keyed(
+                    ObjectPrototypeMethod::HasOwnProperty,
+                    &inputs[1..],
+                    call,
+                )?,
+                Some((Borrowed::PropertyIsEnumerable, _, _)) => self
+                    .borrowed_object_prototype_keyed(
+                        ObjectPrototypeMethod::PropertyIsEnumerable,
+                        &inputs[1..],
+                        call,
+                    )?,
                 Some((Borrowed::ForEach, _, _)) => {
                     self.borrowed_for_each(&inputs[1..], matches!(host, Host::Forward(true)), call)?
                 }
@@ -1103,14 +1116,16 @@ impl Compiler<'_> {
         Ok(result)
     }
 
-    /// Recognize `Object.prototype.propertyIsEnumerable.call` before its
-    /// arguments run. A concrete replacement falls back to ordinary dispatch.
-    fn object_property_is_enumerable_shadow(
+    /// Recognize a keyed `Object.prototype` method's explicit `.call` form
+    /// before its arguments run. A concrete replacement falls back to ordinary
+    /// dispatch.
+    fn object_prototype_keyed_shadow(
         &mut self,
         p: &Program,
         object: ExprId,
         depth: u16,
         call: (usize, usize),
+        name: &str,
     ) -> Result<Option<(i32, Label)>> {
         let ExprKind::Member {
             object: prototype,
@@ -1129,7 +1144,7 @@ impl Compiler<'_> {
             return Ok(None);
         };
         if self.prototype_kind(p, *base, property) != Some(PrototypeKind::Object)
-            || Self::spelled_key(p, method).as_deref() != Some("propertyIsEnumerable")
+            || Self::spelled_key(p, method).as_deref() != Some(name)
         {
             return Ok(None);
         }
@@ -1149,8 +1164,9 @@ impl Compiler<'_> {
         Ok(Some((shadow, args)))
     }
 
-    fn borrowed_property_is_enumerable(
+    fn borrowed_object_prototype_keyed(
         &mut self,
+        method: ObjectPrototypeMethod,
         args: &[i32],
         call: (usize, usize),
     ) -> Result<i32> {
@@ -1165,9 +1181,7 @@ impl Compiler<'_> {
             false,
         )?;
         self.emit_call(
-            Callee::Host(Host::ObjectPrototype(
-                ObjectPrototypeMethod::PropertyIsEnumerable,
-            )),
+            Callee::Host(Host::ObjectPrototype(method)),
             &[target, key],
             call,
             false,
