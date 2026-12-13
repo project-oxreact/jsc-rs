@@ -548,6 +548,21 @@ fn class_expression_limits() {
 
 const STATIC_BLOCKS: &[(&str, &str)] = &[
     (
+        "let log='',key='score';
+         class A {
+           static n=1;
+           static get score(){log+='g';return this.n}
+           static set score(v){log+='s';this.n=v}
+         }
+         class B extends A {
+           static n=7;
+           static {super[key]+=2;this.saved=super.score;super.score=this.saved+1}
+           static after=this.n
+         }
+         print(log,A.n,B.n,B.saved,B.after,Object.hasOwn(B,'score'))",
+        "gsgs 1 10 9 10 false",
+    ),
+    (
         "let log=''; function mark(c){log+=c;return c}
          class C {
            static {mark('a');this.first=this.later;this.m=this.last();this.item=new C}
