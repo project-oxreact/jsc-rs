@@ -63,6 +63,10 @@ pub(crate) const FUNCTION_INFO_ATTRIBUTES: u32 = HAS_VALUE | NO_ENUMERABLE | 1;
 pub(crate) const METHOD_ATTRIBUTES: u32 = FUNCTION_INFO_ATTRIBUTES | (1 << 4);
 pub(crate) const FIELD_ATTRIBUTES: u32 = HAS_VALUE | (1 << 4) | (1 << 2) | 1;
 
+// runtime/PrivateFieldPutKind.h at the pinned revision.
+pub(crate) const PRIVATE_SET: u32 = 1;
+pub(crate) const PRIVATE_DEFINE: u32 = 2;
+
 // PropertyAttribute::Accessor and DontEnum in runtime/PropertySlot.h.
 pub(crate) const ACCESSOR_ATTRIBUTE: u32 = 1 << 4;
 pub(crate) const CLASS_ACCESSOR_ATTRIBUTES: u32 = ACCESSOR_ATTRIBUTE | (1 << 2);
@@ -376,10 +380,20 @@ fn bigint_thrown(realm: &Rc<object::Realm>, offset: usize, error: Error) -> Resu
     })
 }
 
+/// JSC attributes field initializer failures to the invoking class or
+/// constructor. A derived constructor can have several super call sites.
+#[derive(Clone, Copy)]
+pub(crate) enum FieldSite {
+    Base(Option<usize>),
+    Derived(usize, usize),
+    Static(usize),
+}
+
 /// Source text and per-block metadata for diagnostics and profiling.
 #[derive(Clone, Copy)]
 struct SourceText<'a> {
     text: &'a [u16],
+    field_site: Option<FieldSite>,
     spread_sites: &'a [usize],
     warm_up: Option<&'a crate::tiering::WarmUp>,
     arithmetic_profiles: &'a [BinaryArithProfile],
@@ -399,6 +413,7 @@ impl Frame<'_> {
             &mut object::CallArguments::default(),
             SourceText {
                 text: &[],
+                field_site: None,
                 expression_spans: None,
                 spread_sites: &[],
                 warm_up: None,
@@ -837,6 +852,27 @@ where
                         .unwrap_or_default();
                     let result = realm.instance_of(&read(1)?, &read(2)?, offset, text, budget)?;
                     self.write(reg(0)?, Word::from_bool(result).into())?;
+                }
+                "get_private_name" | "has_private_name" | "put_private_name" => {
+                    use object::PrivateAccess;
+                    let offset = inst.offset();
+                    if op == "put_private_name" {
+                        let access = match inst.operands().nth(3).map(|x| x.raw) {
+                            Some(PRIVATE_SET) => PrivateAccess::Set(read(2)?),
+                            Some(PRIVATE_DEFINE) => PrivateAccess::Define(read(2)?),
+                            _ => return Err(unsupported),
+                        };
+                        realm.private_access(read(0)?, read(1)?, access, offset, source)?;
+                    } else {
+                        let access = if op == "has_private_name" {
+                            PrivateAccess::Has
+                        } else {
+                            PrivateAccess::Get
+                        };
+                        let value =
+                            realm.private_access(read(1)?, read(2)?, access, offset, source)?;
+                        self.write(reg(0)?, value)?;
+                    }
                 }
                 "get_by_val"
                 | "get_by_val_with_this"

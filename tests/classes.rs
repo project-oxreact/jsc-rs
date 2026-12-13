@@ -869,6 +869,195 @@ fn class_accessors() {
     }
 }
 
+const PRIVATE_FIELDS: &[(&str, &str)] = &[
+    (
+        "class C {
+           before=#x in this; #x; after=#x in this;
+           update(){print(this.#x,this.#x??=2,this.#x++,++this.#x,this.#x*=3,this.#x||=0)}
+           static has(o){return #x in o}
+           static read(o){return o?.#x}
+         }
+         let c=new C,d=new C; print(c.before,c.after,C.has(c),C.has(C.prototype));
+         c.update(); print(C.read(c),C.read(d),C.read(null))",
+        "false true true false\nundefined 2 2 4 12 12\n12 undefined undefined",
+    ),
+    (
+        "let read,change; class A {
+           static { print(#v in this); read=o=>o.#v }
+           static #v=3; static x=this.#v++;
+           static {change=()=>++this.#v; print(#v in this,this.#v)}
+           static own(){return A.#v}
+           static has(o){return #v in o}
+         }
+         class B extends A {static #v=9; static value(){return this.#v}}
+         print(A.x,change(),B.own(),B.value(),B.has(A),B.has(B));
+         try{read(B)}catch(e){print(e.name,e.message)}",
+        "false\ntrue 4\n3 5 5 9 true false\nTypeError Cannot access invalid private field (evaluating 'o.#v')",
+    ),
+    (
+        "class A {#v=2; f(){return this.#v++} static has(o){return #v in o}}
+         class B extends A {
+           #v=super.f()+5; g(){return this.#v}
+           constructor(){super();this.#v+=1}
+           static here(o){return #v in o}
+         }
+         let b=new B; print(b.f(),b.g(),A.has(b),B.here(b),B.here(new A),A.has(Object.create(b)))",
+        "3 8 true true false false",
+    ),
+    (
+        "function make(n){return class {
+           static #s=n; #x=n; static has(o){return #x in o}
+           reader(){return function(o){return o.#x}}
+           next(){return ()=>++this.#x}
+           static check(o){return #s in o}
+         }}
+         let A=make(1),B=make(2),a=new A,b=new B,read=a.reader(),next=a.next();
+         print(next(),next(),read(a),read(new A),A.has(b),B.has(a),B.check(B),B.check(A));
+         try{read(b)}catch(e){print(e.name)}",
+        "2 3 3 1 false false true false\nTypeError",
+    ),
+    (
+        "let classes=[];
+         for(let i=0;i<4;i++){
+           class C {#x=i; static #s=i; static test(o){return #x in o && o.#x===this.#s}}
+           classes.push(C)
+         }
+         let count=0;
+         for(let C of classes)for(let D of classes)if(C.test(new D))++count;
+         print(count)",
+        "4",
+    ),
+    (
+        "class Outer {
+           static #base=class {n=6}; #v=1;
+           static inner(){return class extends this.#base {
+             static #base=12;
+             static get(o){return o.#v+this.#base}
+           }}
+           static shadow(){return class {#v=8; read(){return this.#v}}}
+         }
+         let I=Outer.inner(),S=Outer.shadow();
+         print(new I().n,I.get(new Outer),new S().read())",
+        "6 13 8",
+    ),
+    (
+        "class C {
+           #x=3; static #y=7;
+           static has(o){return #x in o}
+           read(){return this.#x}
+         }
+         let o=new C;print(Reflect.ownKeys(o).length,Object.getOwnPropertySymbols(o).length,
+           Object.getOwnPropertyNames(o).length,Object.getOwnPropertyDescriptor(o,'#x'));
+         print(Object.getOwnPropertySymbols(C).length,Object.getOwnPropertyNames(C).includes('#y'));
+         o['#x']=42;print(o.read(),Object.keys(o).join(),JSON.stringify(o));
+         print(C.has({...o}),C.has(Object.assign({},o)),C.has({'#x':3}))",
+        "0 0 0 undefined\n0 false\n3 #x {\"#x\":42}\nfalse false false",
+    ),
+    (
+        "class C { #f=function(x){return this.#x+x}; #x=10; #a=()=>this;
+           #cls=class { static v=this.name };
+           run(){print(this.#f.name,this.#a.name,this.#cls.name,this.#cls.v);
+                 print(this.#f(1),this.#f?.(2),this.#f(...[3]),this.#a()===this)}
+         } new C().run()",
+        "#f #a #cls #cls\n11 12 13 true",
+    ),
+    (
+        "let calls=0;
+         class C {
+           [#x in {} ? 'other' : 'read'](){return this.#x}
+           #x=1;
+           static set(o,p){let f=()=>{++calls;return o}; f().#x+=(o=p,3)}
+         }
+         let a=new C,b=new C; C.set(a,b); print(a.read(),b.read(),calls)",
+        "4 1 1",
+    ),
+    (
+        "class C {#x=1; static run(o){
+           let n=0;
+           for(let f of [()=>o.#x,()=>o.#x = ++n,()=>o.#x+=++n,()=>o.#x(++n)])
+             try{f()}catch(e){print(e.name,e.message)}
+           print(n)
+         }} C.run({})",
+        "TypeError Cannot access invalid private field (evaluating 'o.#x')\n\
+         TypeError Cannot access invalid private field (evaluating 'o.#x = ++n')\n\
+         TypeError Cannot access invalid private field (evaluating 'o.#x')\n\
+         TypeError Cannot access invalid private field (evaluating 'o.#x')\n1",
+    ),
+    (
+        "class C {#x; static has(o){return #x in o} static read(o){return o.#x}}
+         for(let v of [null,undefined,1,'s']){
+           try{C.has(v)}catch(e){print(e.name,e.message)}
+           try{C.read(v)}catch(e){print(e.name,e.message)}
+         }",
+        "TypeError null is not an Object.\nTypeError null is not an object (evaluating 'o.#x')\n\
+         TypeError undefined is not an Object.\nTypeError undefined is not an object (evaluating 'o.#x')\n\
+         TypeError 1 is not an Object.\nTypeError Cannot access invalid private field (evaluating 'o.#x')\n\
+         TypeError \"s\" is not an Object.\nTypeError Cannot access invalid private field (evaluating 'o.#x')",
+    ),
+    (
+        "class Base {constructor(o){return o}}
+         let count=0;
+         class Stamp extends Base {
+           #x=++count;static inc(o){return ++o.#x}
+           static has(o){return #x in o}
+         }
+         let o={},p=Object.preventExtensions({});
+         print(new Stamp(o)===o,Stamp.has(o),Stamp.has(Object.create(o)));
+         for(let v of [o,p])try{new Stamp(v)}catch(e){print(e.name,e.message)}
+         Object.freeze(o);print(Stamp.inc(o),Stamp.has(p),count)",
+        "true true false\nTypeError Cannot redefine existing private field (evaluating 'super(...args)')\n\
+         TypeError Attempting to define private field on object that is not extensible.\n2 false 3",
+    ),
+    (
+        "class B {constructor(o){return o}}
+         class C extends B {#x; constructor(o){if(o)super(o);else super({})}}
+         let o={}; new C(o);
+         try{new C(o)}catch(e){print(e.name,e.message)}
+         class D extends B {#x=this.#x}
+         try{new D({})}catch(e){print(e.name,e.message)}",
+        "TypeError Cannot redefine existing private field (evaluating 'super(o)')\n\
+         TypeError Cannot access invalid private field (evaluating 'super(...args)')",
+    ),
+    (
+        "try{class Explicit { #x=this.#x; constructor() { this.z=2; } } new Explicit}catch(e){print(e.message)}
+         try{class Static { static #x=this.#x; static #y=2; }}catch(e){print(e.message)}
+         try{class C {static {this.#x} static #x}}catch(e){print(e.message)}",
+        "Cannot access invalid private field (near '...ctor() { this.z=2; } } new Explicit}catc...')\n\
+         Cannot access invalid private field (near '...try{class Static { stati...')\n\
+         Cannot access invalid private field (evaluating 'this.#x')",
+    ),
+    (
+        "let saved;
+         class C {#a=(saved=this); #b=this.#b; #c;
+           static check(o){print(#a in o,#b in o,#c in o)}
+         }
+         try{new C}catch(e){print(e.name,e.message)} C.check(saved);
+         try{class D {static #v=this.#later; static #later=3}}catch(e){print(e.name)}",
+        "TypeError Cannot access invalid private field (near '...(function () { })...')\ntrue false false\nTypeError",
+    ),
+];
+
+const INVALID_PRIVATE_FIELDS: &[&str] = &[
+    "class C {#x; #x}",
+    "class C {static #x; #x}",
+    "class C {#constructor}",
+    "class C {m(){return this.#x}}",
+    "class C {#x; m(){delete this.#x}}",
+    "class C {#x; m(){delete this?.#x}}",
+    "class C {#x; m(){return super.#x}}",
+    "class C {#x; m(){return #x}}",
+    "class C {#x} let c=new C; c.#x=1",
+    "class C {#x} class D extends C {m(){return this.#x}}",
+    "class C {static {print(#missing in this)}}",
+];
+
+#[test]
+fn private_fields() {
+    for &(source, expected) in PRIVATE_FIELDS {
+        assert_eq!(output(source), expected, "{source}");
+    }
+}
+
 #[test]
 fn class_accessor_frames_obey_vm_limits() {
     for source in [
@@ -883,6 +1072,19 @@ fn class_accessor_frames_obey_vm_limits() {
         assert_eq!(
             code.execute_value(50_000).unwrap().to_string(),
             "RangeError"
+        );
+    }
+}
+
+#[test]
+fn private_field_syntax() {
+    for source in INVALID_PRIVATE_FIELDS {
+        assert!(
+            matches!(
+                compile(&source.encode_utf16().collect::<Vec<_>>()),
+                Err(compiler::Error::Parse(_))
+            ),
+            "{source}"
         );
     }
 }
@@ -956,16 +1158,16 @@ fn unsupported_class_features() {
             "class C extends Uint8Array {}",
             "class heritage from a native constructor",
         ),
-        ("let C=class { #x }", "private class field"),
         (
             "let C=class extends Array{}",
             "class heritage from a native constructor",
         ),
-        ("class C { #x }", "private class field"),
-        ("class C { static #x=1 }", "private class field"),
         ("class C { #f(){} }", "private class method"),
         ("class C { get #x(){} }", "private class method"),
         ("class C { static set #x(v){} }", "private class method"),
+        ("class C { m(){this.#f()} #f(){} }", "private class method"),
+        ("class C { static #f(){} }", "private class method"),
+        ("class C { set #x(v){} }", "private class method"),
     ] {
         assert!(
             matches!(
@@ -1024,7 +1226,7 @@ fn native_classes() {
         );
         String::from_utf8(reference.stdout).unwrap()
     };
-    for source in INVALID_STATIC_BLOCKS {
+    for source in INVALID_STATIC_BLOCKS.iter().chain(INVALID_PRIVATE_FIELDS) {
         let probe = format!(
             "try{{checkScriptSyntax({source:?})}}catch(e){{print(String(e).split(':')[0])}}"
         );
@@ -1044,6 +1246,7 @@ fn native_classes() {
         .chain(EXPRESSIONS)
         .chain(STATIC_BLOCKS)
         .chain(ACCESSORS)
+        .chain(PRIVATE_FIELDS)
     {
         compare(source);
     }

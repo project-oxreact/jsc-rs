@@ -35,7 +35,8 @@
 //! and accessors. Derived constructors forward new.target and initialize this
 //! on a successful super call. Field keys are evaluated during definition.
 //! Static fields and blocks run in source order. Super operations use the
-//! defining home object. Native subclassing and private elements are unsupported.
+//! defining home object. Native subclassing and private methods remain unsupported.
+//! Private data fields use per-evaluation identities and own-receiver brand checks.
 //! Only ordinary instanceof is supported, without custom Symbol.hasInstance.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!
@@ -922,7 +923,17 @@ impl<'a> Compiler<'a> {
                     return Ok(value);
                 }
                 let pair = self.member(p, id, next)?;
-                self.get_member(pair)
+                self.read_member(p, id, pair)
+            }
+            ExprKind::PrivateIn { name, object } => {
+                let base = self.expr(p, *object, next)?;
+                let key = self.identifier(name, offset)?;
+                let dst = self.local()?;
+                self.emit(
+                    "op_has_private_name",
+                    &[Register(dst), Register(base), Register(key)],
+                )?;
+                Ok(dst)
             }
             ExprKind::OptionalChain(inner) => self.optional_chain(p, *inner, next, false),
             ExprKind::Unary {
@@ -1151,10 +1162,6 @@ impl<'a> Compiler<'a> {
                 let index = self.direct_function(p, *id, None, next)?;
                 self.function_value(index, false)
             }
-            _ => Err(Error::Unsupported {
-                offset,
-                feature: "non-scalar expression",
-            }),
         }
     }
 

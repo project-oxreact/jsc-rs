@@ -4,6 +4,7 @@
 //! independently of the constructor's inferred name property.
 
 use super::*;
+use interpreter::FieldSite;
 use parser::{Class, ClassElementKind, ClassKey, FunctionId, MethodKind, ObjectKey};
 
 pub(super) fn definitions(p: &Program) -> impl Iterator<Item = &Class> {
@@ -46,7 +47,7 @@ pub(super) struct SuperReference {
 
 enum Initializer<'a> {
     Field {
-        key: &'a ObjectKey,
+        key: &'a ClassKey,
         value: Option<ExprId>,
     },
     StaticBlock {
@@ -105,6 +106,34 @@ impl Compiler<'_> {
         } else {
             None
         };
+        // Heritage sees the enclosing private scope. The entire body,
+        // including forward references in keys and constructors, sees
+        // fresh identities for this evaluation of the class.
+        for element in &class.elements {
+            match &element.kind {
+                ClassElementKind::Field {
+                    key: ClassKey::Private(name),
+                    ..
+                } => {
+                    let identity = self.local()?;
+                    self.emit("op_new_object", &[Register(identity), Unsigned(0)])?;
+                    self.scopes
+                        .last_mut()
+                        .unwrap()
+                        .insert(name.clone(), Entry::local(self.level, identity, false));
+                }
+                ClassElementKind::Method {
+                    key: ClassKey::Private(_),
+                    ..
+                } => {
+                    return Err(Error::Unsupported {
+                        offset: element.span.start.offset,
+                        feature: "private class method",
+                    });
+                }
+                _ => {}
+            }
+        }
         let prototype = self.local()?;
         self.scopes.last_mut().unwrap().insert(
             "class.prototype".into(),
@@ -115,16 +144,7 @@ impl Compiler<'_> {
         let instance_fields = class
             .elements
             .iter()
-            .any(|e| {
-                !e.is_static
-                    && matches!(
-                        e.kind,
-                        ClassElementKind::Field {
-                            key: ClassKey::Public(_),
-                            ..
-                        }
-                    )
-            })
+            .any(|e| !e.is_static && matches!(e.kind, ClassElementKind::Field { .. }))
             .then(|| self.reserve_function());
         let constructor = class
             .elements
@@ -184,12 +204,9 @@ impl Compiler<'_> {
                     key: ClassKey::Private(_),
                     ..
                 } => return Err(unsupported("private class method")),
-                ClassElementKind::Field {
-                    key: ClassKey::Public(key),
-                    initializer,
-                } => {
-                    if let ObjectKey::Computed(id) = key {
-                        let reg = self.literal_key(p, key, depth)?;
+                ClassElementKind::Field { key, initializer } => {
+                    if let ClassKey::Public(computed @ ObjectKey::Computed(id)) = key {
+                        let reg = self.literal_key(p, computed, depth)?;
                         if element.is_static {
                             self.check_static_field_key(reg)?;
                         }
@@ -209,7 +226,6 @@ impl Compiler<'_> {
                     });
                     continue;
                 }
-                ClassElementKind::Field { .. } => return Err(unsupported("private class field")),
                 ClassElementKind::StaticBlock(body) => {
                     statics.push(Initializer::StaticBlock {
                         body,
@@ -245,11 +261,16 @@ impl Compiler<'_> {
         // A static initializer can instantiate its own class. All methods
         // and the instance initializer must already be available at that point.
         if let Some(index) = instance_fields {
-            self.compile_initializers(p, index, &instance, "class.prototype", depth)?;
+            let site = if heritage.is_some() {
+                FieldSite::Derived(0, 0)
+            } else {
+                FieldSite::Base(constructor.map(|id| p.function(id).span.end.offset))
+            };
+            self.compile_initializers(p, index, &instance, site, depth)?;
         }
         if !statics.is_empty() {
             let index = self.reserve_function();
-            self.compile_initializers(p, index, &statics, "class.constructor", depth)?;
+            self.compile_initializers(p, index, &statics, FieldSite::Static(offset), depth)?;
             self.emit_call_with_receiver(
                 Callee::Function(index),
                 &[],
@@ -417,7 +438,7 @@ impl Compiler<'_> {
         )?;
         self.out.bind(initialize)?;
         self.store(slot, result)?;
-        self.initialize_instance_fields(result)?;
+        self.initialize_fields_at(result, call)?;
         Ok(result)
     }
 
@@ -523,11 +544,15 @@ impl Compiler<'_> {
     }
 
     pub(super) fn initialize_instance_fields(&mut self, receiver: i32) -> Result<()> {
+        self.initialize_fields_at(receiver, (0, 0))
+    }
+
+    fn initialize_fields_at(&mut self, receiver: i32, call: (usize, usize)) -> Result<()> {
         if let Some(index) = self.instance_fields {
             self.emit_call_with_receiver(
                 Callee::Function(index),
                 &[],
-                (0, 0),
+                call,
                 false,
                 Some(receiver),
             )?;
@@ -543,7 +568,7 @@ impl Compiler<'_> {
         p: &Program,
         index: usize,
         initializers: &[Initializer<'_>],
-        home: &str,
+        site: FieldSite,
         depth: u16,
     ) -> Result<()> {
         let mut child = Compiler::new(
@@ -559,6 +584,10 @@ impl Compiler<'_> {
         child.field_initializer = true;
         child.emit("op_enter", &[])?;
         let receiver = child.snapshot(FIRST_ARGUMENT as i32 - 1)?;
+        let home = match site {
+            FieldSite::Static(_) => "class.constructor",
+            _ => "class.prototype",
+        };
         let home = child.identifier(home, 0)?;
         let target = child.snapshot(interpreter::NEW_TARGET as i32)?;
         for (name, reg) in [
@@ -577,20 +606,38 @@ impl Compiler<'_> {
                     continue;
                 }
             };
-            let key = match source_key {
-                ObjectKey::Computed(id) => {
-                    child.identifier(&field_key_name(*id), p.expr(*id).span.start.offset)?
+            let (key, inferred_name) = match source_key {
+                ClassKey::Public(ObjectKey::Computed(id)) => {
+                    let key =
+                        child.identifier(&field_key_name(*id), p.expr(*id).span.start.offset)?;
+                    (key, InferredName::Computed(key))
                 }
-                key => child.literal_key(p, key, depth)?,
+                ClassKey::Public(key) => {
+                    let key = child.literal_key(p, key, depth)?;
+                    (key, InferredName::Property(key))
+                }
+                ClassKey::Private(name) => {
+                    // Only the spelling is visible through inferred function names.
+                    let label = child.constant(RuntimeValue::text(name))?;
+                    (label, InferredName::Property(label))
+                }
             };
             let value = match value {
-                Some(id) => child.field_value(p, id, source_key, key, depth)?,
+                Some(id) => child.field_value(p, id, inferred_name, key, depth)?,
                 None => undefined,
             };
-            child.define_data(receiver, key, value, interpreter::FIELD_ATTRIBUTES)?;
+            match source_key {
+                ClassKey::Public(_) => {
+                    child.define_data(receiver, key, value, interpreter::FIELD_ATTRIBUTES)?
+                }
+                ClassKey::Private(name) => {
+                    let identity = child.identifier(name, 0)?;
+                    child.put_private(receiver, identity, value, interpreter::PRIVATE_DEFINE)?;
+                }
+            }
         }
         child.emit("op_ret", &[Register(undefined)])?;
-        self.functions[index] = Some(child.finish(0, FunctionKind::Callable)?);
+        self.functions[index] = Some(child.finish(0, FunctionKind::FieldInitializer(site))?);
         Ok(())
     }
 
@@ -641,7 +688,7 @@ impl Compiler<'_> {
         &mut self,
         p: &Program,
         id: ExprId,
-        source_key: &ObjectKey,
+        inferred_name: InferredName<'_>,
         key: i32,
         depth: u16,
     ) -> Result<i32> {
@@ -649,7 +696,7 @@ impl Compiler<'_> {
         // existing function obtained by evaluating an arbitrary expression.
         let (ExprKind::Function(function) | ExprKind::Arrow { function, .. }) = p.expr(id).kind
         else {
-            return self.expr_with_name(p, id, depth, InferredName::property(source_key, key));
+            return self.expr_with_name(p, id, depth, inferred_name);
         };
         let index = self.direct_function(p, function, None, depth + 1)?;
         let name = match &p.function(function).name {

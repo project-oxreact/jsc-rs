@@ -564,6 +564,7 @@ impl Compiler<'_> {
 enum Target<'a> {
     Name(&'a str, usize),
     Member((i32, i32)),
+    Private((i32, i32), (usize, usize)),
     Super(classes::SuperReference),
 }
 
@@ -577,6 +578,13 @@ impl Compiler<'_> {
                 object, property, ..
             } if matches!(p.expr(*object).kind, ExprKind::Super) => Ok(Target::Super(
                 self.super_reference(p, property, offset, depth)?,
+            )),
+            ExprKind::Member {
+                property: parser::Property::Private(_),
+                ..
+            } => Ok(Target::Private(
+                self.member(p, id, depth)?,
+                (offset, e.span.end.offset),
             )),
             ExprKind::Member { .. } => Ok(Target::Member(self.member(p, id, depth)?)),
             _ => Err(Error::Unsupported {
@@ -632,6 +640,7 @@ impl Compiler<'_> {
         match target {
             Target::Name(name, offset) => self.identifier(name, offset),
             Target::Member(pair) => self.get_member(pair),
+            Target::Private(pair, span) => self.get_private(pair, span),
             Target::Super(reference) => self.read_super(reference),
         }
     }
@@ -639,6 +648,10 @@ impl Compiler<'_> {
     fn write_target(&mut self, target: Target<'_>, value: i32) -> Result<()> {
         match target {
             Target::Member(pair) => self.set_member(pair, value, false),
+            Target::Private((base, key), span) => {
+                self.expression_spans.insert(self.out.position(), span);
+                self.put_private(base, key, value, interpreter::PRIVATE_SET)
+            }
             Target::Super(reference) => self.write_super(reference, value),
             Target::Name(name, offset) => match self.binding(name) {
                 Some(Binding::Local {
@@ -728,6 +741,12 @@ impl Compiler<'_> {
         let target = self.target(p, id, depth)?;
         if op == AssignOp::Assign {
             let rhs = self.assignment_rhs(p, target, value, depth)?;
+            let target = match target {
+                Target::Private(pair, (start, _)) => {
+                    Target::Private(pair, (start, p.expr(value).span.end.offset))
+                }
+                other => other,
+            };
             self.write_target(target, rhs)?;
             return Ok(rhs);
         }
@@ -757,7 +776,9 @@ impl Compiler<'_> {
                     Target::Name(name, _) => {
                         self.expr_with_name(p, value, depth, InferredName::Binding(name))?
                     }
-                    Target::Member(_) | Target::Super(_) => self.expr(p, value, depth)?,
+                    Target::Member(_) | Target::Private(..) | Target::Super(_) => {
+                        self.expr(p, value, depth)?
+                    }
                 };
                 self.write_target(target, rhs)?;
                 self.mov(left, rhs)?;

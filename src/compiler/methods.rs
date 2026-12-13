@@ -67,6 +67,7 @@ impl Compiler<'_> {
             && !optional_base
             && !optional
             && !grouped
+            && !matches!(property, Property::Private(_))
             && self.unsupported_member_call(p, *object)
         {
             return Err(Error::Unsupported {
@@ -118,7 +119,7 @@ impl Compiler<'_> {
             }
             None
         };
-        let function = self.get_member((receiver, key))?;
+        let function = self.read_member(p, member, (receiver, key))?;
         if *optional {
             self.guard_nullish(function)?;
         }
@@ -171,7 +172,8 @@ impl Compiler<'_> {
             inputs.push(self.expr(p, argument, depth)?);
         }
         let Some((host, found, _)) = dispatch else {
-            return self.script_method(function, &inputs, (!grouped).then_some(key), call);
+            let public_key = !grouped && !matches!(property, Property::Private(_));
+            return self.script_method(function, &inputs, public_key.then_some(key), call);
         };
         if let Some(skip) = skip {
             self.out.bind(skip)?;

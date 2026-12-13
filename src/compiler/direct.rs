@@ -231,19 +231,25 @@ impl Compiler<'_> {
                     // Evaluate the callee before any argument can reassign it.
                     Callee::Register(self.load(slot)?)
                 }
-                // Shell hints have no effect on interpreted frames. Resolve
-                // local values too so a read before initialization still throws.
+                // Shell hints have no effect on interpreted frames. Preserve
+                // TDZ checks and the observable lookup of a class method.
                 None if self.shell
                     && matches!(
                         name.as_str(),
                         "noInline" | "neverInlineFunction" | "noDFG" | "noFTL"
                     )
                     && let [arg] = arguments.as_slice()
-                    && let ExprKind::Identifier(id) = &p.expr(*arg).kind
-                    && matches!(
-                        self.resolve(id)?,
-                        Some(Binding::Function(_) | Binding::Local { .. })
-                    ) =>
+                    && match &p.expr(*arg).kind {
+                        ExprKind::Identifier(id) => matches!(
+                            self.resolve(id)?,
+                            Some(Binding::Function(_) | Binding::Local { .. })
+                        ),
+                        ExprKind::Member { .. } => {
+                            self.expr(p, *arg, next)?;
+                            true
+                        }
+                        _ => false,
+                    } =>
                 {
                     return self.constant(Word::UNDEFINED);
                 }
@@ -587,7 +593,12 @@ impl Compiler<'_> {
                 call,
                 construct: kind != CallKind::Call,
             }),
-            Callee::Function(index) => Callee::Function(index),
+            Callee::Function(index) => {
+                if self.instance_fields == Some(index) {
+                    self.expression_spans.insert(site.offset(), call);
+                }
+                Callee::Function(index)
+            }
             Callee::Register(reg) => {
                 self.expression_spans.insert(site.offset(), call);
                 Callee::Register(reg)

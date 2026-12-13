@@ -75,14 +75,49 @@ impl Compiler<'_> {
         let key = match key {
             Property::Named(key) => self.constant(RuntimeValue::text(key))?,
             Property::Computed(id) => self.expr(p, *id, depth)?,
-            Property::Private(_) => {
-                return Err(Error::Unsupported {
-                    offset: p.expr(*object).span.start.offset,
-                    feature: "private field access",
-                });
-            }
+            Property::Private(name) => self.identifier(name, p.expr(id).span.start.offset)?,
         };
         Ok((base, key))
+    }
+
+    pub(super) fn read_member(&mut self, p: &Program, id: ExprId, pair: (i32, i32)) -> Result<i32> {
+        let expr = p.expr(id);
+        if matches!(
+            expr.kind,
+            ExprKind::Member {
+                property: Property::Private(_),
+                ..
+            }
+        ) {
+            return self.get_private(pair, (expr.span.start.offset, expr.span.end.offset));
+        }
+        self.get_member(pair)
+    }
+
+    pub(super) fn get_private(
+        &mut self,
+        (base, key): (i32, i32),
+        span: (usize, usize),
+    ) -> Result<i32> {
+        let dst = self.local()?;
+        self.expression_spans.insert(self.out.position(), span);
+        self.emit(
+            "op_get_private_name",
+            &[Register(dst), Register(base), Register(key), Unsigned(0)],
+        )?;
+        Ok(dst)
+    }
+
+    pub(super) fn put_private(&mut self, base: i32, key: i32, value: i32, kind: u32) -> Result<()> {
+        self.emit(
+            "op_put_private_name",
+            &[
+                Register(base),
+                Register(key),
+                Register(value),
+                Unsigned(kind),
+            ],
+        )
     }
 
     pub(super) fn get_member(&mut self, (base, key): (i32, i32)) -> Result<i32> {

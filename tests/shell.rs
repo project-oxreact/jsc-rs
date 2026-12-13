@@ -35,6 +35,21 @@ fn shell_collection_preserves_live_objects_and_shadowing() {
 }
 
 #[test]
+fn private_fields_retain_closures_across_collection() {
+    let out = run("function make(n){return ()=>++n}
+        class C {
+            #next=make(41); #data={text:'alive'};
+            run(){print(this.#next(),this.#data.text)}
+        }
+        let c=new C, calls=0;
+        noInline(C.prototype[(++calls,'run')]);
+        gc(); c.run(); fullGC(); c.run(); print(calls)");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"42 alive\n43 alive\n1\n");
+    assert!(out.stderr.is_empty());
+}
+
+#[test]
 fn syntax_failure_precedes_execution() {
     let out = run("print(1); let a=;");
     assert!(!out.status.success());

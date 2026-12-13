@@ -130,7 +130,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "get-private-name-with-different-symbol.js",
-        Fails("Unsupported private class field"),
+        Fails("Unsupported call target at UTF-16 offset 1161"),
     ),
     (
         "private-method-invalidate-compiled-with-constant-symbol.js",
@@ -138,16 +138,13 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "put-private-name-invalidate-compiled-with-constant-symbol.js",
-        Fails("Unsupported private class field"),
+        Passes,
     ),
     (
         "put-private-name-polymorphic-with-constant-symbol.js",
-        Fails("Unsupported private class field"),
+        Fails("Invalid or unsupported binding count"),
     ),
-    (
-        "put-private-name-with-constant-symbol.js",
-        Fails("Unsupported private class field"),
-    ),
+    ("put-private-name-with-constant-symbol.js", Passes),
     // Further well-known symbol scripts, with the same reasons.
     (
         "big-int-prototype-symbol-to-string-tag.js",
@@ -163,10 +160,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "map-iterator-fast-watchpoint-invalidate-symbol-iterator.js",
         Fails("opcode: \"op_iterator_open\""),
     ),
-    (
-        "megamorphic-get-private-field-different-symbols.js",
-        Fails("Unsupported private field access"),
-    ),
+    ("megamorphic-get-private-field-different-symbols.js", Passes),
     (
         "set-iterator-fast-watchpoint-invalidate-symbol-iterator.js",
         Fails("opcode: \"op_iterator_open\""),
@@ -190,7 +184,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "get-private-name-with-constant-symbol.js",
-        Fails("Unsupported private class field"),
+        Fails("Invalid or unsupported binding count"),
     ),
     ("proxy-get-symbol.js", Fails("Unsupported constructor")),
     (

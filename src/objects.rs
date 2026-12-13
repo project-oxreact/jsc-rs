@@ -80,6 +80,7 @@
 mod array_exotic;
 mod collection;
 mod integrity;
+mod private_fields;
 mod storage;
 
 use crate::array::{ElementAttributes, Error as ArrayError};
@@ -93,6 +94,7 @@ pub use collection::{
 };
 use core::fmt;
 pub use integrity::IntegrityLevel;
+use private_fields::PrivateFields;
 use std::cell::Cell as StdCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -243,6 +245,9 @@ pub struct Object {
     // computed key can replace it only until script observes that slot.
     function_name: StdCell<FunctionName>,
     props: PropertyMap,
+    // Private names never enter the property map. Allocate storage only
+    // on receivers that actually acquire a private field.
+    private_fields: Option<Box<PrivateFields>>,
     function: Option<Function>,
     /// Present for array exotic objects: indexed elements and `length`.
     array: Option<Elements>,
@@ -278,6 +283,9 @@ impl Object {
     pub(crate) fn visit_values(&self, visit: &mut impl FnMut(Value)) {
         if let Some(proto) = self.proto {
             visit(Value::Cell(proto));
+        }
+        if let Some(fields) = &self.private_fields {
+            fields.visit_values(visit);
         }
         for (_, property) in self.props.iter() {
             match property {
@@ -520,6 +528,7 @@ impl ObjectSpace {
             extensible: true,
             function_name: StdCell::new(FunctionName::Unset),
             props: PropertyMap::default(),
+            private_fields: None,
             function,
             array,
             collection: None,

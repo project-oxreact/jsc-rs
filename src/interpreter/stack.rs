@@ -4,7 +4,7 @@
 // llint/LowLevelInterpreter{,64}.asm. See WEBKIT-LICENSES and COPYING.LIB.
 
 use super::object::{CallArguments, ClosureTrace, HostConstructor, Realm};
-use super::{CallKind, Error, Exit, Frame, Runtime, RuntimeValue, Site, Word};
+use super::{CallKind, Error, Exit, FieldSite, Frame, Runtime, RuntimeValue, Site, Word};
 use crate::emitter::Bytecode;
 use std::collections::{BTreeMap, HashMap};
 
@@ -49,6 +49,7 @@ pub(crate) enum FunctionKind {
     Ordinary,
     ClassConstructor(Option<String>),
     ClassMethod,
+    FieldInitializer(FieldSite),
 }
 
 // JSC includes only the lexical name in constructor errors. Inference
@@ -123,6 +124,7 @@ struct Activation<'a, B> {
     arguments: CallArguments,
     pc: usize,
     call_site: usize,
+    field_site: Option<FieldSite>,
     constructing: bool,
     // When suspended, this is the destination in this frame for op_ret.
     dst: Destination,
@@ -157,6 +159,7 @@ impl<'a, B> Activation<'a, B> {
             arguments: CallArguments::new(args.len(), block.parameters),
             pc: 0,
             call_site: 0,
+            field_site: None,
             constructing: false,
             dst: Destination::Discard,
         })
@@ -427,6 +430,7 @@ pub(crate) fn execute_script<B: Copy>(
         let active = stack.last_mut().expect("script frame");
         let block = active.block;
         let pc = active.pc;
+        let field_site = active.field_site;
         let (mut frame, arguments) = active.frame();
         let result = frame.resume(
             &block.code.bytes,
@@ -436,6 +440,7 @@ pub(crate) fn execute_script<B: Copy>(
             arguments,
             super::SourceText {
                 text: source,
+                field_site,
                 expression_spans: Some(&block.expression_spans),
                 spread_sites: &block.spread_sites,
                 warm_up: Some(&block.warm_up),
@@ -879,6 +884,16 @@ pub(crate) fn execute_script<B: Copy>(
                         else {
                             continue;
                         };
+                        if let FunctionKind::FieldInitializer(site) = callee.kind {
+                            child.field_site = Some(match site {
+                                FieldSite::Derived(..) => {
+                                    let &(start, end) =
+                                        block.expression_spans.get(&offset).ok_or(Error::Heap)?;
+                                    FieldSite::Derived(start, end)
+                                }
+                                other => other,
+                            });
+                        }
                         if let Some(identity) = identity {
                             if construct {
                                 child.constructing = true;

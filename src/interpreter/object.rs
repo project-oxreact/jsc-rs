@@ -17,6 +17,8 @@ mod iteration;
 mod object_enumerable;
 mod object_prototype;
 mod object_spread;
+mod private_fields;
+pub(super) use private_fields::PrivateAccess;
 mod prototypes;
 mod reflect;
 mod regex;
