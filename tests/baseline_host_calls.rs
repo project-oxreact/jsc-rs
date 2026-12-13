@@ -191,6 +191,22 @@ fn a_compiled_block_settles_its_host_calls_at_the_handoff() {
 }
 
 #[test]
+fn the_counters_account_for_every_call_whichever_tier_made_it() {
+    let calls = 60 * 50;
+    let run = both(HOT_SUM);
+    let host = &run.stats.host_calls;
+    assert_eq!(host.direct, calls);
+    // Every call left the instruction loop or native code once, and none
+    // settled inline in this build.
+    assert_eq!((host.exits, host.inline), (calls, 0));
+    // Two arguments plus the receiver, and the callee on the interpreter's
+    // path only: three or four copies per call.
+    assert!((3 * calls..=4 * calls).contains(&host.copies), "{host:?}");
+    // The interpreter searches two tables per call; a warm site searches one.
+    assert!((calls..=2 * calls).contains(&host.lookups), "{host:?}");
+}
+
+#[test]
 fn a_call_that_fails_the_guard_is_an_ordinary_call() {
     let source = "
         function sum(f, n) {

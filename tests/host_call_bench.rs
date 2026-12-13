@@ -111,13 +111,13 @@ fn matched_host_call_scripts() {
             let stats = tier.stats();
             let calls = &stats.host_calls;
             format!(
-                "settled={} declined={} direct={} slow={} generic={} compiled={}",
+                "settled={} direct={} inline={} exits={} copies={} lookups={}",
                 stats.host_call_fast_paths,
-                stats.host_call_declines,
                 calls.direct,
-                calls.slow,
-                calls.generic,
-                stats.compiled_blocks
+                calls.inline,
+                calls.exits,
+                calls.copies,
+                calls.lookups
             )
         });
         println!(
@@ -128,8 +128,11 @@ fn matched_host_call_scripts() {
             let run = script(callee)
                 .execute_with_host_functions(BUDGET, &functions(), |_| Ok(()))
                 .expect("run");
-            let _ = run.value;
-            String::new()
+            let calls = &run.stats;
+            format!(
+                "inline={} exits={} copies={} lookups={} allocs={}",
+                calls.inline, calls.exits, calls.copies, calls.lookups, calls.allocations
+            )
         });
         println!(
             "interp    {callee:7} {:8.1} ns/call  {report}",

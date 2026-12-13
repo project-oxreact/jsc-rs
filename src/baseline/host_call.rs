@@ -119,9 +119,11 @@ impl HostCalls {
         };
         cache.host = Some(id);
         let (serial, epoch) = (realm.serial(), realm.epoch());
+        let mut lookups = 1;
         let host = match cache.dispatch.lookup(serial, epoch, &id) {
             Some(known) => known.cloned(),
             None => {
+                lookups += 1;
                 let resolved = realm.resolve_host(id);
                 cache.dispatch.fill(serial, epoch, id, resolved.clone());
                 resolved
@@ -132,9 +134,14 @@ impl HostCalls {
             cache.other_callees += 1;
             return Ok(CallFast::Declined);
         };
+        let copies = 1 + self.scratch.call().arguments.len() as u64;
         let settled = realm.direct_resolved(&host, &self.scratch.call());
         self.scratch.clear();
-        Ok(match settled? {
+        let settled = settled?;
+        if !matches!(settled, Direct::Generic) {
+            realm.note_call_work(1, copies, lookups);
+        }
+        Ok(match settled {
             Direct::Value(value) => {
                 cache.settled += 1;
                 CallFast::Done(value)

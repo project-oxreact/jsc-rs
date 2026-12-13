@@ -885,6 +885,42 @@ where
                     if count == 0 || end >= self.locals.len() || count - 1 > end {
                         return Err(unsupported);
                     }
+                    // A scalar typed host function settles here, from the
+                    // registers, with no argument vector and no exit.
+                    if op == "call"
+                        && count <= crate::domjit::MAX_ARGUMENTS + 1
+                        && realm.has_scalar_hosts()
+                    {
+                        let mut words = [Word::UNDEFINED; crate::domjit::MAX_ARGUMENTS];
+                        let mut scalars = true;
+                        for (word, slot) in words.iter_mut().zip((end - (count - 1)..end).rev()) {
+                            match self.read(!(slot as i32))? {
+                                RuntimeValue::Scalar(scalar) => *word = scalar,
+                                _ => {
+                                    scalars = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if scalars
+                            && let Some(settled) =
+                                realm.inline_scalar(&self.read(callee)?, &words[..count - 1])?
+                        {
+                            match settled {
+                                object::Direct::Value(value) => {
+                                    self.write(dst, value)?;
+                                    continue;
+                                }
+                                object::Direct::Thrown(value) => {
+                                    return Err(Error::Thrown {
+                                        offset: inst.offset(),
+                                        value,
+                                    });
+                                }
+                                object::Direct::Generic => {}
+                            }
+                        }
+                    }
                     let mut args = Vec::with_capacity(count - 1);
                     for slot in (end - (count - 1)..end).rev() {
                         args.push(self.read(!(slot as i32))?);

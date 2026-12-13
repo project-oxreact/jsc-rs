@@ -233,6 +233,9 @@ pub(crate) struct Realm {
     // Typed host functions the interpreter calls in place, by embedder id,
     // and the embedder's class tag of each object that has one.
     direct_hosts: RefCell<HashMap<u32, Rc<crate::domjit::ResolvedHost>>>,
+    // The same resolutions of scalar functions, by the callee's cell, for
+    // the instruction loop to find without the constructor table.
+    typed_cells: RefCell<HashMap<Value, Rc<crate::domjit::ResolvedHost>>>,
     #[cfg_attr(not(feature = "baseline-jit"), allow(dead_code))]
     direct_serial: Cell<u64>,
     direct_epoch: Cell<u64>,
@@ -484,6 +487,7 @@ impl Realm {
         self.prune_table(&self.computed_names, deaths);
         self.prune_table(&self.host_constructors, deaths);
         self.prune_table(&self.host_classes, deaths);
+        self.prune_table(&self.typed_cells, deaths);
         self.prune_direct_hosts();
         self.sums.retain(|id| vm.is_live(id).unwrap_or(true));
         self.prune_table(&self.generators, deaths);

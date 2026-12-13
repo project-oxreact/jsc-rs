@@ -64,4 +64,18 @@ pub struct DirectStats {
     pub slow: u64,
     /// Guard failures, or unknown effects, that left for the embedder.
     pub generic: u64,
+    /// Work the calls cost, in units of the work itself, so that a path
+    /// that avoids it can be shown to. Each counts only calls that reached a
+    /// typed function.
+    ///
+    /// Calls that left the instruction loop and came back.
+    pub exits: u64,
+    /// Values copied to describe the calls: callee, receiver and arguments.
+    pub copies: u64,
+    /// Buffers allocated to carry the arguments.
+    pub allocations: u64,
+    /// Table lookups made to find the callee's descriptor.
+    pub lookups: u64,
+    /// Calls settled without leaving the instruction loop.
+    pub inline: u64,
 }

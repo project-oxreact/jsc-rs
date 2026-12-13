@@ -76,9 +76,13 @@ impl Realm {
     ) -> Result<R, Error> {
         let name: Vec<u16> = host.name.encode_utf16().collect();
         let function = self.embedded_function(id, &name, f64::from(host.length), false)?;
-        self.direct_hosts
-            .borrow_mut()
-            .insert(id, Rc::new(ResolvedHost::new(host, embedder_answers)));
+        let resolved = Rc::new(ResolvedHost::new(host, embedder_answers));
+        if resolved.scalar.is_some() {
+            self.typed_cells
+                .borrow_mut()
+                .insert(function.object()?.identity(), resolved.clone());
+        }
+        self.direct_hosts.borrow_mut().insert(id, resolved);
         self.bump_epoch();
         Ok(function)
     }
@@ -162,6 +166,17 @@ impl Realm {
         let Some(host) = self.resolve_host(id) else {
             return Ok(Direct::Generic);
         };
+        // The call left the instruction loop with its callee, receiver and
+        // arguments copied out of the frame; the constructor table and the
+        // descriptor table were each searched, and a class receiver adds a
+        // third lookup.
+        let class_lookup = matches!(host.signature.receiver(), crate::domjit::Receiver::Class(_));
+        self.count(|s| {
+            s.exits += 1;
+            s.copies += 2 + args.len() as u64;
+            s.allocations += u64::from(!args.is_empty());
+            s.lookups += 2 + u64::from(class_lookup);
+        });
         let call = Call {
             receiver,
             arguments: args,
@@ -187,6 +202,73 @@ impl Realm {
                 self.slow_call(host.slow, &call)
             }
         }
+    }
+
+    /// Record work done to describe a call before it reached
+    /// [`Self::direct_resolved`], by a caller that made its own lookups.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn note_call_work(&self, exits: u64, copies: u64, lookups: u64) {
+        self.count(|s| {
+            s.exits += exits;
+            s.copies += copies;
+            s.lookups += lookups;
+        });
+    }
+
+    /// Whether any scalar typed function exists, so that the instruction loop
+    /// need look for one.
+    pub(crate) fn has_scalar_hosts(&self) -> bool {
+        !self.typed_cells.borrow().is_empty()
+    }
+
+    /// Settle a call of a scalar typed function from the instruction loop,
+    /// with the arguments as words and no value copied. `None` leaves the call
+    /// to the general path, which settles and counts it: nothing is counted or
+    /// run here unless the call completes in place.
+    pub(crate) fn inline_scalar(
+        self: &Rc<Self>,
+        callee: &R,
+        words: &[crate::values::ValueBits],
+    ) -> Result<Option<Direct>, Error> {
+        let R::Object(object) = callee else {
+            return Ok(None);
+        };
+        let Some(host) = self.typed_cells.borrow().get(&object.identity()).cloned() else {
+            return Ok(None);
+        };
+        let Some(scalar) = host.scalar else {
+            return Ok(None);
+        };
+        if host.is_revoked() || host.signature.check_scalars(words).is_err() {
+            return Ok(None);
+        }
+        Ok(Some(match scalar(words) {
+            Ok(word) if host.signature.check_scalar_result(word).is_ok() => {
+                self.count(|s| {
+                    s.direct += 1;
+                    s.inline += 1;
+                });
+                Direct::Value(R::Scalar(word))
+            }
+            // The entry point has run, so the call cannot be left to the
+            // general path: a result outside the signature is reported here.
+            Ok(_) => {
+                self.count(|s| {
+                    s.result_exits += 1;
+                    s.inline += 1;
+                });
+                let message = "A host function returned a value outside its signature";
+                Direct::Thrown(self.exception("TypeError", R::text(message))?)
+            }
+            Err(thrown) => {
+                self.count(|s| {
+                    s.direct += 1;
+                    s.thrown += 1;
+                    s.inline += 1;
+                });
+                Direct::Thrown(thrown)
+            }
+        }))
     }
 
     /// Settle only a call that runs in place, with a resolution the caller
