@@ -280,6 +280,16 @@ impl super::ObjectRef {
             if chain.len() > 4096 {
                 return Ok(None);
             }
+            // A proxy in the chain must run its own [[Set]]/[[GetPrototypeOf]]
+            // path instead of this string-index shortcut.
+            if realm
+                .space
+                .proxy_slots(step)
+                .map_err(|_| Error::Heap)?
+                .is_some()
+            {
+                return Ok(None);
+            }
             chain.push(realm.root(step)?);
             cursor = space.get_prototype_of(step).map_err(heap)?;
         }

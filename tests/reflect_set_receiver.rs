@@ -45,6 +45,8 @@ show('proto-proxy-set', function(){ var t={}; var got; var p=new Proxy(t,{set(t,
 show('proto-proxy-set-own', function(){ var t={}; var called=false; var p=new Proxy(t,{set(){called=true; return true;}}); var o=Object.create(p,{own:{writable:true,configurable:true,value:null}}); var ok=Reflect.set(o,'own',4); return ok+','+o.own+','+called; });
 show('proto-proxy-no-trap', function(){ var t={}; var p=new Proxy(t,{}); var o=Object.create(p); var ok=Reflect.set(o,'y',5); return ok+','+o.y+','+String(t.y)+','+String(p.y); });
 show('proto-proxy-get', function(){ var got; var p=new Proxy({a:7},{get(t,k,r){got=r; return t[k];}}); var o=Object.create(p); var v=o.a; return v+','+(got===o); });
+show('proto-proxy-numeric-set', function(){ var t={}; var got; var p=new Proxy(t,{set(t,k,v,r){got=r; t[k]=v; return true;}}); var o=Object.create(p,{0:{writable:true,configurable:true,value:null}}); var ok=Reflect.set(o,1,5); return ok+','+o[1]+','+p[1]+','+t[1]+','+(got===o); });
+show('proto-proxy-numeric-no-trap', function(){ var t={}; var p=new Proxy(t,{}); var o=Object.create(p); var ok=Reflect.set(o,1,5); return ok+','+o[1]+','+String(p[1])+','+String(t[1]); });
 "#;
 
 const EXPECTED: &str = "\
@@ -81,6 +83,8 @@ proto-proxy-set:true,3,3,true
 proto-proxy-set-own:true,4,false
 proto-proxy-no-trap:true,5,undefined,undefined
 proto-proxy-get:7,true
+proto-proxy-numeric-set:true,5,5,5,true
+proto-proxy-numeric-no-trap:true,5,undefined,undefined
 ";
 
 fn native_shell() -> (std::ffi::OsString, PathBuf) {
@@ -174,5 +178,20 @@ print("receiver cases ok");
     let actual = run(OsStr::new(env!("CARGO_BIN_EXE_jsc")), None, &source);
     assert_success("native pinned receiver cases", &expected);
     assert_success("rust pinned receiver cases", &actual);
+    assert_eq!(actual.stdout, expected.stdout);
+}
+
+#[test]
+#[ignore = "needs WEBKIT_SOURCE, NATIVE_JSC and WEBKIT_RELEASE"]
+fn pinned_reflect_set_proxy_set_matches_native() {
+    let path = PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
+        .join("JSTests/stress/reflect-set-proxy-set.js");
+    assert!(path.is_file(), "missing {}", path.display());
+    let source = std::fs::read_to_string(&path).expect("read pinned Reflect.set proxy test");
+    let (native, lib) = native_shell();
+    let expected = run(&native, Some(&lib), &source);
+    let actual = run(OsStr::new(env!("CARGO_BIN_EXE_jsc")), None, &source);
+    assert_success("native pinned Reflect.set proxy", &expected);
+    assert_success("rust pinned Reflect.set proxy", &actual);
     assert_eq!(actual.stdout, expected.stdout);
 }
