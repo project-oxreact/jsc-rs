@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Dedicated FTL session for one Script. Uses the VM's existing warm
-//! function-entry hook; ordinary execution and other tiers are unchanged.
-//! No loop OSR, callback, property or lexical handoff entry is accepted.
+//! function and loop hooks. Only eligible script frames enter native
+//! code. Call, property and lexical handoffs remain in the interpreter.
 use super::*;
 use crate::{
     baseline::{EntryKind, ExecError, FIRST_ARGUMENT_REGISTER, NativeExecution, SlowExitReason},
@@ -18,6 +18,9 @@ pub struct Stats {
     pub refused: usize,
     pub code_bytes: usize,
     pub native_calls: usize,
+    pub osr_attempts: usize,
+    pub osr_entries: usize,
+    pub osr_rejected: usize,
     pub machine_entries: usize,
     pub native_returns: usize,
     pub guards: usize,
@@ -60,19 +63,26 @@ impl<'a> FtlTier<'a> {
         budget: usize,
         mut print: impl FnMut(&[RuntimeValue]),
     ) -> Result<RuntimeValue, interpreter::Error> {
-        self.script.run_with_baseline(
-            budget,
-            |args| {
-                print(args);
-                Ok(())
-            },
-            self,
-        )
+        self.execute_value_with_output_result(budget, |args| {
+            print(args);
+            Ok(())
+        })
+    }
+
+    /// Host callbacks run in the VM and may abort execution. Native
+    /// return values have already been boxed before the callback runs.
+    pub fn execute_value_with_output_result(
+        &mut self,
+        budget: usize,
+        print: impl FnMut(&[RuntimeValue]) -> Result<(), interpreter::Error>,
+    ) -> Result<RuntimeValue, interpreter::Error> {
+        self.script.run_with_baseline(budget, print, self)
     }
 
     fn dispatch(
         &mut self,
         index: usize,
+        osr: Option<usize>,
         locals: &mut [RuntimeValue],
         arguments: &[RuntimeValue],
         budget: usize,
@@ -86,7 +96,12 @@ impl<'a> FtlTier<'a> {
         let f = self
             .cache
             .select(self.script, index, args, &mut self.stats)?;
-        let run = match f.run(args, budget, &ACTIVE) {
+        let result = match osr {
+            Some(pc) => f.run_osr(pc, locals, args, budget, &ACTIVE),
+            None => f.run(args, budget, &ACTIVE),
+        };
+        let run = match result {
+            Err(NativeError::MissingOsr(_) | NativeError::OsrLocal(_)) => return None,
             Ok(run) => run,
             Err(_) => {
                 self.stats.errors += 1;
@@ -153,10 +168,25 @@ impl BaselineHook for FtlTier<'_> {
         arguments: &mut [RuntimeValue],
         budget: usize,
     ) -> Option<Result<NativeExecution, ExecError>> {
-        if entry != EntryKind::FunctionEntry || !captured.is_empty() {
+        if !captured.is_empty() {
             return None;
         }
-        self.dispatch(block_id?, locals, arguments, budget).map(Ok)
+        let index = block_id?;
+        let osr = match entry {
+            EntryKind::FunctionEntry => None,
+            EntryKind::OsrLoop(pc) => Some(pc),
+            _ => return None,
+        };
+        let outcome = self.dispatch(index, osr, locals, arguments, budget);
+        if osr.is_some() {
+            self.stats.osr_attempts += 1;
+            if outcome.is_some() {
+                self.stats.osr_entries += 1;
+            } else {
+                self.stats.osr_rejected += 1;
+            }
+        }
+        outcome.map(Ok)
     }
     // Only pure scalar functions enter this tier. An interpreter handoff
     // completes the activation in bytecode, with no native continuation.
@@ -188,5 +218,27 @@ impl BaselineHook for FtlTier<'_> {
     }
     fn try_scope_fast_path(&mut self, _: Option<usize>, _: usize, _: &mut dyn ScopeAccess) -> bool {
         false
+    }
+}
+
+impl crate::modules::AsyncGraph {
+    /// Evaluate through the ordinary module job queue. Only eligible
+    /// functions in this graph's static script can enter the FTL cache.
+    pub fn execute_with_ftl_output_result(
+        &self,
+        budget: usize,
+        print: impl FnMut(&[RuntimeValue]) -> Result<(), interpreter::Error>,
+    ) -> (
+        Result<crate::modules::Evaluation, interpreter::Error>,
+        Stats,
+    ) {
+        let mut tier = FtlTier::new(&self.0);
+        let outcome = tier
+            .execute_value_with_output_result(budget, print)
+            .and_then(|value| match value {
+                RuntimeValue::Object(promise) => promise.module_evaluation(),
+                _ => Err(interpreter::Error::Heap),
+            });
+        (outcome, tier.stats)
     }
 }

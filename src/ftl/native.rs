@@ -22,6 +22,8 @@ pub enum NativeError {
     InvalidPlan,
     InvalidExit,
     Arity,
+    MissingOsr(usize),
+    OsrLocal(usize),
 }
 impl From<Error> for NativeError {
     fn from(error: Error) -> Self {
@@ -164,6 +166,22 @@ impl NativeFunction {
             stop.load(std::sync::atomic::Ordering::Acquire)
         })
     }
+    /// Enter after the VM has observed the hint at `pc`. The local
+    /// slice uses the original bytecode frame layout. Dead slots are
+    /// ignored and every live slot must match the compiled representation.
+    pub fn run_osr(
+        &self,
+        pc: usize,
+        locals: &[RuntimeValue],
+        args: &[RuntimeValue],
+        fuel: usize,
+        stop: &AtomicBool,
+    ) -> Result<NativeRun, NativeError> {
+        self.image
+            .run(args, Some((pc, locals)), fuel, POLL_INTERVAL, || {
+                stop.load(std::sync::atomic::Ordering::Acquire)
+            })
+    }
     /// Run direct machine-code loops, polling every POLL_INTERVAL
     /// backedges, including transitions between nested loops.
     pub fn run_batched(
@@ -172,7 +190,7 @@ impl NativeFunction {
         fuel: usize,
         cancelled: impl FnMut() -> bool,
     ) -> Result<NativeRun, NativeError> {
-        self.image.run(args, fuel, POLL_INTERVAL, cancelled)
+        self.image.run(args, None, fuel, POLL_INTERVAL, cancelled)
     }
     /// Poll only in Rust, before the first entry and after each backward
     /// edge. The callback has no access to the native scratch frame.
@@ -182,7 +200,7 @@ impl NativeFunction {
         fuel: usize,
         cancelled: impl FnMut() -> bool,
     ) -> Result<NativeRun, NativeError> {
-        self.image.run(args, fuel, 1, cancelled)
+        self.image.run(args, None, fuel, 1, cancelled)
     }
 }
 

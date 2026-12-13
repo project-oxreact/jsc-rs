@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #![cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[path = "ftl/host.rs"]
+mod host;
 #[path = "ftl/live.rs"]
 mod live;
+#[path = "ftl/osr.rs"]
+mod osr;
 #[path = "ftl/polling.rs"]
 mod polling;
 use jsc_rs::{

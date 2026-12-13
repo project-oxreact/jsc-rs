@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
+#[path = "jsc/ftl.rs"]
+mod ftl;
 #[path = "jsc/resources.rs"]
 mod resources;
 use jsc_rs::{bytecode, compiler, interpreter, modules};
@@ -8,7 +10,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const HELP: &str =
-    "Usage: jsc [-d] [-m] [--print-result] [--max-instructions N] [--baseline-jit] [--baseline-jit-stats] [--baseline-report] [--baseline-profile] [--baseline-request=entry|fnN] [-e SCRIPT | FILE | -]
+    "Usage: jsc [-d] [-m] [--print-result] [--max-instructions N] [--baseline-jit] [--baseline-jit-stats] [--baseline-report] [--baseline-profile] [--baseline-request=entry|fnN] [--ftl-jit [--ftl-jit-stats]] [-e SCRIPT | FILE | -]
   -e SCRIPT       Execute JavaScript source
   -m              Execute the input as an ECMAScript module
   --module-file=FILE  Execute FILE as the entry module
@@ -21,15 +23,25 @@ const HELP: &str =
   --baseline-report  Print bounded per-function tier diagnostics on stderr (requires --baseline-jit)
   --baseline-profile  Record optional per-function interpreted/native counters for the report
   --baseline-request=entry|fnN  Request Baseline compilation before execution (repeatable)
+  --ftl-jit       Execute eligible hot scalar functions and loops with the Linux x86-64 FTL JIT
+  --ftl-jit-stats  Print FTL execution stats on stderr (requires --ftl-jit)
   -               Read UTF-8 source from stdin";
 
-fn validate_baseline_options(
+fn validate_tier_options(
+    ftl: &ftl::Options,
     baseline_jit: bool,
     baseline_stats: bool,
     baseline_report: bool,
     baseline_profile: bool,
     requests: &[String],
 ) -> Result<(), String> {
+    ftl.validate(
+        baseline_jit
+            || baseline_stats
+            || baseline_report
+            || baseline_profile
+            || !requests.is_empty(),
+    )?;
     if baseline_stats && !baseline_jit {
         return Err("--baseline-jit-stats requires --baseline-jit".into());
     }
@@ -317,6 +329,7 @@ fn run() -> Result<(), String> {
     let mut loader = None;
     let mut dump = false;
     let mut result = false;
+    let mut ftl = ftl::Options::default();
     let mut baseline_jit = false;
     let mut baseline_stats = false;
     let mut baseline_report = false;
@@ -328,6 +341,8 @@ fn run() -> Result<(), String> {
         match args.next().as_deref() {
             Some("-d") => dump = true,
             Some("-m") => module = true,
+            Some("--ftl-jit") => ftl.enabled = true,
+            Some("--ftl-jit-stats") => ftl.stats = true,
             Some("--baseline-jit") => baseline_jit = true,
             Some("--baseline-jit-stats") => baseline_stats = true,
             Some("--baseline-report") => baseline_report = true,
@@ -356,6 +371,14 @@ fn run() -> Result<(), String> {
                 sources.insert(id.to_owned(), read_file(path)?);
             }
             Some(arg) if arg.starts_with("--module-file=") => {
+                validate_tier_options(
+                    &ftl,
+                    baseline_jit,
+                    baseline_stats,
+                    baseline_report,
+                    baseline_profile,
+                    &baseline_requests,
+                )?;
                 let file = &arg["--module-file=".len()..];
                 module = true;
                 source_url = Some(file.to_owned());
@@ -375,7 +398,8 @@ fn run() -> Result<(), String> {
                 return Ok(());
             }
             Some("-e") => {
-                validate_baseline_options(
+                validate_tier_options(
+                    &ftl,
                     baseline_jit,
                     baseline_stats,
                     baseline_report,
@@ -385,7 +409,8 @@ fn run() -> Result<(), String> {
                 break args.next().ok_or("missing script after -e")?;
             }
             Some("-") | None => {
-                validate_baseline_options(
+                validate_tier_options(
+                    &ftl,
                     baseline_jit,
                     baseline_stats,
                     baseline_report,
@@ -399,7 +424,8 @@ fn run() -> Result<(), String> {
                 break text;
             }
             Some(file) if !file.starts_with('-') => {
-                validate_baseline_options(
+                validate_tier_options(
+                    &ftl,
                     baseline_jit,
                     baseline_stats,
                     baseline_report,
@@ -421,7 +447,8 @@ fn run() -> Result<(), String> {
             Some(flag) => return Err(format!("unknown option {flag}\n{HELP}")),
         }
     };
-    validate_baseline_options(
+    validate_tier_options(
+        &ftl,
         baseline_jit,
         baseline_stats,
         baseline_report,
@@ -469,7 +496,7 @@ fn run() -> Result<(), String> {
                 &requests,
             )
         } else {
-            graph.execute_with_output_result(budget, print)
+            ftl.module(&graph, budget, print)
         };
         let evaluation = match outcome {
             Ok(evaluation) => evaluation,
@@ -525,7 +552,7 @@ fn run() -> Result<(), String> {
             &requests,
         )
     } else {
-        script.execute_value_with_output_result(budget, print)
+        ftl.script(&script, budget, print)
     };
     let value = match outcome {
         Ok(value) => value,

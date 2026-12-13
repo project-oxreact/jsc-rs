@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[path = "edges.rs"]
 mod edges;
+#[path = "osr.rs"]
+mod osr;
 const GUARD: u64 = 6;
 const BACKEDGE: u64 = 7;
 type Result<T> = std::result::Result<T, ErrKind>;
@@ -195,6 +197,7 @@ fn emit_value(
 pub(crate) struct Image {
     buffer: ExecutableBuffer,
     scratch: std::cell::Cell<Vec<u64>>,
+    osr: osr::Sites,
     resumes: Vec<Option<usize>>,
     code: Lowered,
     size: usize,
@@ -214,6 +217,7 @@ impl Image {
         guards(&mut a, code)?;
         let mut exits = Vec::new();
         let mut budget_exits = Vec::new();
+        let mut loop_sites = Vec::new();
         let mut edges = edges::Edges::default();
         for block in p.blocks() {
             edges.label(&a, block)?;
@@ -223,6 +227,12 @@ impl Image {
                 }
                 for &step in plan.charges(id) {
                     budget_exits.push((charge(&mut a, step), step.pc));
+                    if !step.consumes {
+                        let point = code.block_entry(block).ok_or(ErrKind::InvalidPlan)?;
+                        if point.origin.offset == step.pc as usize {
+                            loop_sites.push((point, a.len()));
+                        }
+                    }
                 }
                 if matches!(p.value(id).opcode(), O::Jump | O::Branch) {
                     edges.branch(&mut a, code, block, id)?;
@@ -235,6 +245,7 @@ impl Image {
             }
         }
         let resumes = edges.resolve(&mut a)?;
+        let osr = osr::Sites::compile(code, &mut a, loop_sites)?;
         for (site, pc) in budget_exits {
             here(&mut a, site)?;
             a.movl_i32r(0, R9);
@@ -258,11 +269,13 @@ impl Image {
         let size = a.len();
         let mut entries = vec![0];
         entries.extend(resumes.iter().flatten().copied());
+        entries.extend(osr.offsets());
         let verified = VerifiedCode::from_compiler(a.into_bytes(), entries);
         let buffer = ExecutableBuffer::map(&verified)?;
         Ok(Self {
             buffer,
             scratch: std::cell::Cell::default(),
+            osr,
             resumes,
             code: plan.into_program(),
             size,
@@ -272,6 +285,7 @@ impl Image {
     pub(crate) fn run(
         &self,
         args: &[RuntimeValue],
+        osr: Option<(usize, &[RuntimeValue])>,
         fuel: usize,
         interval: usize,
         mut cancelled: impl FnMut() -> bool,
@@ -286,6 +300,10 @@ impl Image {
         // image without borrowing or aliasing the outer activation.
         let mut slots = self.scratch.take();
         slots.resize(self.code.procedure().len() + b3::GPR_COUNT as usize, 0);
+        let mut entry = match osr {
+            Some((pc, locals)) => self.osr.import(pc, locals, &mut slots)?,
+            None => 0,
+        };
         let mut words = [0; b3::GPR_COUNT as usize];
         for (word, arg) in words.iter_mut().zip(args) {
             *word = arg.as_scalar().unwrap_or(ValueBits::UNDEFINED).raw();
@@ -302,7 +320,6 @@ impl Image {
             exit_pc: 0,
             exit_reason: 0,
         };
-        let mut entry = 0;
         let mut entries = 0usize;
         let mut backedges = 0usize;
         let completion = loop {
