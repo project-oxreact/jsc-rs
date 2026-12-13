@@ -67,6 +67,7 @@
 pub mod double;
 pub mod frame;
 pub mod integer;
+pub mod linked;
 pub mod lower;
 pub mod metadata;
 

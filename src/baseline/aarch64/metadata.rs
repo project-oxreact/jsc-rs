@@ -170,12 +170,22 @@ impl PcOriginMap {
         Ok(Self { entries, code_size })
     }
 
-    /// Build an origin map from lowerer site records and their resume offsets.
+    /// Build an origin map from lowerer site records and their resume offsets,
+    /// deriving the code size from the largest site end.
     pub fn from_sites(
         sites: &[SiteRecord],
         resume_offsets: &BTreeMap<u32, usize>,
     ) -> Result<Self, MetadataError> {
         let code_size = sites.iter().map(|site| site.byte_end).max().unwrap_or(0);
+        Self::from_sites_with_code_size(sites, resume_offsets, code_size)
+    }
+
+    /// Build an origin map from site records with an explicit block code size.
+    pub fn from_sites_with_code_size(
+        sites: &[SiteRecord],
+        resume_offsets: &BTreeMap<u32, usize>,
+        code_size: usize,
+    ) -> Result<Self, MetadataError> {
         let mut entries = Vec::with_capacity(sites.len());
         for site in sites {
             let bytecode_offset = *resume_offsets
