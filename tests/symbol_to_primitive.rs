@@ -95,6 +95,11 @@ show("missingHook", () => withoutHook(() => {
         ({ "Symbol(x)": 3 })[w]
     ];
 }));
+show("builtinConcat", () => {
+    try { return "".concat(Object(Symbol("x"))); }
+    catch (e) { return e.name + ": " + e.message; }
+});
+show("missingHookConcat", () => withoutHook(() => "".concat(Object(Symbol("x")))));
 show("invalidHook", () => withHook(42, () => {
     try { +Object(Symbol()); } catch (e) { return e.name + ": " + e.message; }
     return "no error";
@@ -124,6 +129,8 @@ const EXPECTED: &[&str] = &[
     r#"nullHook:[false,"Symbol(x)","TypeError: Cannot convert a symbol to a number",1]"#,
     r#"undefinedHook:[false,"TypeError: Cannot convert a symbol to a number",2]"#,
     r#"missingHook:[false,"Symbol(x)","Symbol(x)","TypeError: Cannot convert a symbol to a number","TypeError: Cannot convert a symbol to a string",3]"#,
+    r#"builtinConcat:"TypeError: Cannot convert a symbol to a string""#,
+    r#"missingHookConcat:"Symbol(x)""#,
     r#"invalidHook:"TypeError: Symbol.toPrimitive is not a function, undefined, or null""#,
     r#"restored:[true,true]"#,
 ];

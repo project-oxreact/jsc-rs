@@ -3287,14 +3287,25 @@ impl StringMethod {
             Self::ToWellFormed => string(strings::to_well_formed(s)),
             Self::Concat => {
                 let mut result = Vec::new();
-                for units in std::iter::once(s.clone()).chain(args.iter().map(text)) {
+                let mut append = |units: &[u16]| -> Result<(), Error> {
                     if units.len() > MAX_UNITS - result.len() {
                         return Err(Error::StringLimit);
                     }
                     result
                         .try_reserve(units.len())
                         .map_err(|_| Error::StringLimit)?;
-                    result.extend_from_slice(&units);
+                    result.extend_from_slice(units);
+                    Ok(())
+                };
+                append(s)?;
+                for value in args {
+                    let text = value
+                        .intrinsic_string()?
+                        .unwrap_or_else(|| value.to_js_string());
+                    let RuntimeValue::String(units) = text else {
+                        unreachable!("ToString produces a string")
+                    };
+                    append(&units)?;
                 }
                 string(result)
             }
