@@ -736,6 +736,40 @@ impl CompiledBaselineBlock {
         arguments: &[RuntimeValue],
         budget: usize,
     ) -> Result<NativeExecution, ExecError> {
+        self.execute_with_scratch(
+            entry,
+            locals,
+            arguments,
+            budget,
+            &mut FrameScratch::default(),
+        )
+    }
+
+    pub(super) fn execute_with_scratch(
+        &self,
+        entry: EntryKind,
+        locals: &mut [RuntimeValue],
+        arguments: &[RuntimeValue],
+        budget: usize,
+        scratch: &mut FrameScratch,
+    ) -> Result<NativeExecution, ExecError> {
+        // A sealed thunk cannot reenter the VM. Release all cell handles
+        // before the caller processes any handoff, including a failed one.
+        let mut words = std::mem::take(scratch);
+        let result = self.run_marshaled(entry, locals, arguments, budget, &mut words);
+        words.recycle();
+        *scratch = words;
+        result
+    }
+
+    fn run_marshaled(
+        &self,
+        entry: EntryKind,
+        locals: &mut [RuntimeValue],
+        arguments: &[RuntimeValue],
+        budget: usize,
+        scratch: &mut FrameScratch,
+    ) -> Result<NativeExecution, ExecError> {
         self.verify_frame_layout(locals.len(), arguments.len())?;
         let native_entry =
             match entry {
@@ -762,23 +796,15 @@ impl CompiledBaselineBlock {
                     .ok_or(ExecError::MissingSlowResumeEntry(resume_pc))?,
             };
 
-        // Keep all non-scalar RuntimeValues (Objects, Strings, Ropes, BigInts, Symbols)
-        // alive in a side table on the Rust stack and represent them inside native code
-        // as synthetic JSVALUE64 cell words `(idx + 2) << 3`, which are strictly disjoint
-        // from all valid scalars and automatically rejected by Int32/boolean guards.
-        let mut non_scalars = Vec::new();
-        let mut local_words = Vec::with_capacity(locals.len());
-        for value in locals.iter() {
-            local_words.push(marshal_value(value, &mut non_scalars)?);
+        // Only synthetic handles enter native code. Finish growing the
+        // allocation before deriving pointers to the three disjoint regions.
+        let FrameScratch { words, non_scalars } = scratch;
+        words.reserve(locals.len() + arguments.len() + self.constants.len());
+        for value in locals.iter().chain(arguments).chain(&self.constants) {
+            words.push(marshal_value(value, non_scalars)?);
         }
-        let mut arg_words = Vec::with_capacity(arguments.len());
-        for value in arguments.iter() {
-            arg_words.push(marshal_value(value, &mut non_scalars)?);
-        }
-        let mut const_words = Vec::with_capacity(self.constants.len());
-        for value in &self.constants {
-            const_words.push(marshal_value(value, &mut non_scalars)?);
-        }
+        let (local_words, rest) = words.split_at_mut(locals.len());
+        let (arg_words, const_words) = rest.split_at(arguments.len());
 
         let mut ctx = NativeFrameContext {
             locals_ptr: local_words.as_mut_ptr(),
@@ -798,15 +824,15 @@ impl CompiledBaselineBlock {
             .call(native_entry, &mut ctx)
             .map_err(ExecError::Platform)?;
 
-        for (slot, word) in locals.iter_mut().zip(local_words) {
-            *slot = unmarshal_value(word, &non_scalars)?;
+        for (slot, &word) in locals.iter_mut().zip(local_words.iter()) {
+            *slot = unmarshal_value(word, non_scalars)?;
         }
 
         let remaining_budget = usize::try_from(ctx.remaining_budget).unwrap_or(0);
         let exit_pc = usize::try_from(ctx.exit_pc).unwrap_or(usize::MAX);
         match ctx.exit_kind {
             EXIT_KIND_RETURN => {
-                let value = unmarshal_value(raw_return, &non_scalars)?;
+                let value = unmarshal_value(raw_return, non_scalars)?;
                 Ok(NativeExecution::Return {
                     value,
                     remaining_budget,
@@ -891,6 +917,29 @@ impl CompiledBaselineBlock {
                 exit_reason: ctx.exit_reason,
             }),
         }
+    }
+}
+
+/// Reuse storage across entries and resumptions of one Baseline session.
+/// A rare oversized frame must not raise the permanent footprint.
+#[derive(Default)]
+pub(super) struct FrameScratch {
+    words: Vec<u64>,
+    non_scalars: Vec<RuntimeValue>,
+}
+
+impl FrameScratch {
+    fn recycle(&mut self) {
+        fn clear<T>(v: &mut Vec<T>) {
+            const MAX_RETAINED_BYTES: usize = 64 * 1024;
+            if v.capacity() > MAX_RETAINED_BYTES / std::mem::size_of::<T>() {
+                *v = Vec::new();
+            } else {
+                v.clear();
+            }
+        }
+        clear(&mut self.non_scalars);
+        clear(&mut self.words);
     }
 }
 
@@ -5077,6 +5126,53 @@ mod tests {
         let view = BlockView::new(&code, constants, 1, parameters, &[]);
         let compiled = compile_validated_block(Some(0), view, None, false).unwrap();
         (compiled, branch_pc)
+    }
+
+    #[test]
+    fn scratch_reuses_capacity_without_holding_cells_after_an_exit() {
+        let scalar = RuntimeValue::Scalar(ValueBits::from_i32(1));
+        let constants = [scalar.clone(), scalar.clone()];
+        let (block, _) = compile_fused_branch_block(
+            "op_jless",
+            FIRST_ARGUMENT_REGISTER,
+            FIRST_ARGUMENT_REGISTER + 1,
+            &constants,
+            2,
+        );
+        let mut scratch = FrameScratch::default();
+        let mut locals = [RuntimeValue::text("local")];
+        let mut args = build_argument_frame(2, &[RuntimeValue::text("arg"), scalar.clone()]);
+        let mut capacity = None;
+        for budget in [20, 0, 9] {
+            block
+                .execute_with_scratch(
+                    EntryKind::FunctionEntry,
+                    &mut locals,
+                    &args,
+                    budget,
+                    &mut scratch,
+                )
+                .unwrap();
+            assert!(scratch.non_scalars.is_empty() && scratch.words.is_empty());
+            let current = (scratch.words.capacity(), scratch.non_scalars.capacity());
+            assert!(current.0 > 0 && current.1 > 0);
+            assert_eq!(*capacity.get_or_insert(current), current);
+        }
+        *args.last_mut().unwrap() = RuntimeValue::Scalar(ValueBits::from_raw(16));
+        assert!(matches!(
+            block.execute_with_scratch(
+                EntryKind::FunctionEntry,
+                &mut locals,
+                &args,
+                9,
+                &mut scratch
+            ),
+            Err(ExecError::InvalidScalarBits(16))
+        ));
+        assert!(scratch.non_scalars.is_empty() && scratch.words.is_empty());
+        scratch.words.reserve(65536);
+        scratch.recycle();
+        assert_eq!(scratch.words.capacity(), 0);
     }
 
     #[test]

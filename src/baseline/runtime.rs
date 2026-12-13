@@ -251,6 +251,7 @@ pub struct BaselineTier<'a> {
     small_index_keys: Vec<Option<Arc<[u16]>>>,
     stats: BaselineStats,
     typed_sites: HashMap<(Option<usize>, usize), TypedSiteCache>,
+    scratch: super::function::FrameScratch,
     roots: gc::Maps,
     weak: super::weak::CodeRoots,
 }
@@ -271,6 +272,7 @@ impl<'a> BaselineTier<'a> {
             small_index_keys: vec![None; SMALL_INDEX_KEY_CACHE_LEN],
             stats: BaselineStats::default(),
             typed_sites: HashMap::new(),
+            scratch: Default::default(),
             roots: gc::Maps::default(),
             weak: super::weak::CodeRoots::default(),
         }
@@ -701,8 +703,13 @@ impl BaselineHook for BaselineTier<'_> {
             captured,
         };
         self.roots.enter(self.script, block_id, entry, &mut frame);
-        let result =
-            compiled.execute_activation_frame(entry, frame.locals, frame.arguments, budget);
+        let result = compiled.execute_with_scratch(
+            entry,
+            frame.locals,
+            frame.arguments,
+            budget,
+            &mut self.scratch,
+        );
         if let Ok(exit) = &result {
             self.roots.exit(block_id, exit, &mut frame);
         }
