@@ -8,7 +8,7 @@
 
 //! Minimal straight-line DFG graph built from interpreter bytecode.
 //!
-//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) and `op_ret` are supported,
+//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) plus the nullish check bytecodes, and `op_ret` are supported,
 //! which covers a function body of moves, arithmetic over arguments/constants
 //! and a single return value. Everything else is a structured
 //! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
@@ -60,7 +60,22 @@ pub const OP_UNSIGNED: u8 = 194;
 pub const OP_BITNOT: u8 = 193;
 pub const OP_NOT: u8 = 186;
 pub const OP_STRICTEQ: u8 = 150;
+pub const OP_JEQ_NULL: u8 = 75;
+pub const OP_JNEQ_NULL: u8 = 76;
+pub const OP_JUNDEFINED_OR_NULL: u8 = 77;
 pub const OP_RET: u8 = 107;
+
+/// Which null/undefined check bytecode produced the node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NullishKind {
+    /// `op_jeq_null`: value == null (CompareEq against the null constant).
+    JeqNull,
+    /// `op_jneq_null`: value != null (inverted CompareEq branch).
+    JneqNull,
+    /// `op_jundefined_or_null`: value == null || value == undefined
+    /// (IsUndefinedOrNull).
+    JundefinedOrNull,
+}
 
 /// `CodeOrigin` for a node: the bytecode offset of the instruction that
 /// produced it (`bytecode/CodeOrigin.h`; checkpoint is always 0 for the
@@ -113,6 +128,10 @@ pub enum NodeKind {
     LogicalNot,
     /// `CompareStrictEq` (op_stricteq); result is always boolean.
     StrictEq,
+    /// Null/undefined check condition nodes (`CompareEq` vs null constant for
+    /// op_jeq_null/op_jneq_null, `IsUndefinedOrNull` for op_jundefined_or_null);
+    /// all produce `NodeResultBoolean`.
+    NullishCheck(NullishKind),
     /// Terminal `Return` (`DFGNodeType.h` `Return`).
     Return,
 }
@@ -146,6 +165,7 @@ pub enum Prediction {
     BitNot(AddResultPrediction),
     LogicalNot(AddResultPrediction),
     StrictEq(AddResultPrediction),
+    Nullish(AddResultPrediction),
 }
 
 /// The built graph: nodes in creation order plus the definition map
@@ -831,6 +851,57 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     children: vec![operand_node],
                     def: Some(dst_reg),
                     prediction: Some(prediction),
+                });
+            }
+            OP_JEQ_NULL | OP_JNEQ_NULL | OP_JUNDEFINED_OR_NULL => {
+                // Nullish conditional branches: value, targetLabel. They end
+                // the straight-line block (the fallthrough/target is control
+                // flow), so lower the Boolean condition node and stop with a
+                // structured error for the branch itself — the graph keeps
+                // the def-use of the condition.
+                let kind = match id {
+                    OP_JEQ_NULL => NullishKind::JeqNull,
+                    OP_JNEQ_NULL => NullishKind::JneqNull,
+                    _ => NullishKind::JundefinedOrNull,
+                };
+                let mut operands = inst.operands();
+                let mismatch = || GraphError::SchemaMismatch {
+                    offset,
+                    opcode: inst.opcode(),
+                };
+                let Value::Register(value) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::BranchOffset(_) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                if operands.next().is_some() {
+                    return Err(mismatch());
+                }
+                let value_reg =
+                    VirtualRegister::from_offset(value).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let value_node = builder.get(offset, value_reg)?;
+                let prediction = Prediction::Nullish(AddResultPrediction {
+                    kind: ResultKind::Boolean,
+                    arith_mode: ArithMode::NotSet,
+                    result: SpeculatedType::from_bits(SpeculatedType::BOOLEAN),
+                    flags: super::NodeFlags::empty(),
+                    operand_speculation: AddOperandSpeculation::DontSpeculateInt32,
+                });
+                builder.push(Node {
+                    kind: NodeKind::NullishCheck(kind),
+                    origin: CodeOrigin::new(offset),
+                    children: vec![value_node],
+                    def: None,
+                    prediction: Some(prediction),
+                });
+                // The branch itself is control flow: refuse the rest.
+                return Err(GraphError::UnsupportedOpcode {
+                    offset,
+                    opcode: inst.opcode(),
                 });
             }
             OP_RET => {

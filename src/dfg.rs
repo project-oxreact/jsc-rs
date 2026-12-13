@@ -81,8 +81,8 @@ pub use dominators::{
 };
 pub use frontiers::DominanceFrontiers;
 pub use graph::{
-    CodeOrigin, DfgGraph, GraphError, Node, NodeKind, Prediction, build_function_graph,
-    build_graph, build_script_graph,
+    CodeOrigin, DfgGraph, GraphError, Node, NodeKind, NullishKind, Prediction,
+    build_function_graph, build_graph, build_script_graph,
 };
 pub use lognot::predict_logical_not;
 pub use loops::{NO_LOOP, NaturalLoop, NaturalLoops};
