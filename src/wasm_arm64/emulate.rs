@@ -18,12 +18,15 @@
 //! fault PC and recovered pre-instruction operands. `call_indirect` resolves
 //! against a bounded caller-provided table with bounds, null and signature
 //! checks before any target effect, selecting imported or defined functions.
-//! Scalar globals live in a per-run state region, host imports supply direct
-//! and indirect results, and a mutable function table supports `table.get`,
-//! `table.set`, `table.size` and `table.grow` with a generation checked by the
-//! indirect-call cache. Runs also report code size, table size and dispatch
-//! counts. It executes no native code, allocates no executable memory, and is
-//! bounded by a step limit.
+//! Scalar globals live in a state region, host imports supply direct and
+//! indirect results, and a mutable function table supports `table.get`,
+//! `table.set`, `table.size`, `table.grow`, `table.fill`, overlap-safe
+//! `table.copy`, passive `table.init` and `elem.drop` with a generation
+//! checked by the indirect-call cache. [`Instance`] keeps memory, globals and
+//! tables across repeat calls and start execution, while the older one-shot
+//! entry points build a fresh instance per call. Runs report code size, table
+//! size and dispatch counts. It executes no native code, allocates no
+//! executable memory, and is bounded by a step and shared allocation limit.
 
 use super::lower::{
     CallIndirectSite, CallSite, ExitKind, GrowthSite, LoweredFunction, MAX_TABLE_ENTRIES,
@@ -31,6 +34,8 @@ use super::lower::{
     TrapSite, ValueLocation,
 };
 use crate::wasm_module::{ConstExpr, ValType};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 /// Default maximum number of instructions one emulation may execute.
 pub const DEFAULT_STEP_LIMIT: usize = 1_000_000;
@@ -41,6 +46,8 @@ const MIN_STACK_BYTES: usize = 64 * 1024;
 const MAX_STACK_BYTES: usize = 4 * 1024 * 1024;
 /// Bound on recursive Wasm calls in the model.
 const MAX_CALL_DEPTH: usize = 64;
+/// Shared bound for linear memory plus table backing bytes.
+const MAX_SHARED_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Loop backedges required before the model enters OSR.
 pub const OSR_THRESHOLD: u32 = 3;
@@ -75,6 +82,97 @@ pub struct IndirectTable {
     pub maximum: Option<u32>,
     /// Mutation generation, used to validate cached indirect calls.
     pub generation: u64,
+    /// Passive element segments; `None` after `elem.drop`.
+    pub elements: Vec<Option<Vec<Option<TableFunction>>>>,
+}
+
+/// One explicit imported global.
+#[derive(Clone, Debug)]
+pub struct HostGlobal {
+    /// Declared value type.
+    pub ty: ValType,
+    /// Declared mutability.
+    pub mutable: bool,
+    /// Shared cell.
+    pub cell: Rc<Cell<u64>>,
+}
+
+impl HostGlobal {
+    /// Creates a host global cell.
+    #[must_use]
+    pub fn new(ty: ValType, mutable: bool, value: u64) -> Self {
+        Self {
+            ty,
+            mutable,
+            cell: Rc::new(Cell::new(value)),
+        }
+    }
+}
+
+/// Explicit host imports for a persistent instance.
+#[derive(Clone, Debug, Default)]
+pub struct HostImports {
+    /// Imported functions in module order.
+    pub functions: Vec<ImportedFunction>,
+    /// Imported globals in module order.
+    pub globals: Vec<HostGlobal>,
+    /// Imported function table, if the module imports one.
+    pub table: Option<Rc<RefCell<IndirectTable>>>,
+}
+
+/// Resource limits for a persistent instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstanceLimits {
+    /// Maximum linear-memory capacity in bytes.
+    pub memory_bytes: usize,
+    /// Step budget for the start function.
+    pub start_step_limit: usize,
+}
+
+impl Default for InstanceLimits {
+    fn default() -> Self {
+        Self {
+            memory_bytes: 1 << 20,
+            start_step_limit: 1_000_000,
+        }
+    }
+}
+
+/// Why an instance could not be created or started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstantiateError {
+    /// Linking or start execution failed.
+    Emu(EmuError),
+    /// The host did not provide an imported function.
+    MissingFunction { index: usize },
+    /// The host did not provide an imported global.
+    MissingGlobal { index: usize },
+    /// An imported global's type or mutability does not match the module.
+    GlobalType { index: usize },
+    /// The module imports a table but no host table was supplied.
+    MissingTable,
+    /// The host table does not satisfy the declared limits.
+    IncompatibleTable,
+    /// The start function trapped or exceeded its budget.
+    Start(EmuError),
+    /// The requested memory capacity is below the module minimum.
+    MemoryLimit { required: usize, limit: usize },
+}
+
+impl From<EmuError> for InstantiateError {
+    fn from(error: EmuError) -> Self {
+        Self::Emu(error)
+    }
+}
+
+/// A persistent module instance with repeat calls and retained side effects.
+pub struct Instance {
+    plan: ModulePlan,
+    memory: Vec<u8>,
+    memory_len: usize,
+    globals: Vec<Rc<Cell<u64>>>,
+    table: Rc<RefCell<IndirectTable>>,
+    start_ran: bool,
 }
 
 /// One validated indirect-call cache entry.
@@ -249,6 +347,8 @@ pub enum EmuError {
         function: u32,
         recovered: RecoveredState,
     },
+    /// The persistent global state does not match the module.
+    GlobalState { expected: usize, found: usize },
     /// An entry argument count does not match the function signature.
     ArgumentCount { expected: usize, found: usize },
     /// An entry argument does not fit its declared type.
@@ -299,20 +399,48 @@ pub struct Emulation {
     pub last_osr_exit: Option<OsrExit>,
 }
 
-fn table_from_plan(plan: Option<&TablePlan>) -> IndirectTable {
+fn table_entry(entry: TableEntry) -> TableFunction {
+    match entry {
+        TableEntry::Defined(function) => TableFunction::Defined(function),
+        TableEntry::Imported(function) => TableFunction::Imported(function),
+    }
+}
+
+pub(crate) fn table_from_plan(plan: Option<&TablePlan>) -> IndirectTable {
     let mut table = IndirectTable::default();
     let Some(plan) = plan else {
         return table;
     };
     table.maximum = plan.maximum;
-    table.entries = plan
-        .entries
+    table.entries = if plan.imported {
+        vec![None; plan.initial as usize]
+    } else {
+        plan.entries
+            .iter()
+            .map(|entry| entry.map(table_entry))
+            .collect()
+    };
+    if plan.imported {
+        for segment in &plan.active {
+            let start = segment.offset as usize;
+            let end = start.saturating_add(segment.items.len());
+            if end <= table.entries.len() {
+                for (slot, item) in table.entries[start..end]
+                    .iter_mut()
+                    .zip(segment.items.iter())
+                {
+                    *slot = item.map(table_entry);
+                }
+            }
+        }
+    }
+    table.elements = plan
+        .passive
         .iter()
-        .map(|entry| {
-            entry.map(|entry| match entry {
-                TableEntry::Defined(function) => TableFunction::Defined(function),
-                TableEntry::Imported(function) => TableFunction::Imported(function),
-            })
+        .map(|segment| {
+            segment
+                .as_ref()
+                .map(|items| items.iter().map(|item| item.map(table_entry)).collect())
         })
         .collect();
     table
@@ -376,13 +504,17 @@ pub fn run_with_callees_memory_table(
     step_limit: usize,
 ) -> Result<Emulation, EmuError> {
     let mut table = table.clone();
+    let mut globals = initial_globals(lowered);
+    let mut final_len = initial_len;
     run_with_callees_memory_indexed(
         0,
         lowered,
         callees,
         &mut table,
         linear,
+        &mut globals,
         initial_len,
+        &mut final_len,
         args,
         step_limit,
     )
@@ -395,11 +527,19 @@ fn run_with_callees_memory_indexed(
     callees: &[LoweredFunction],
     table: &mut IndirectTable,
     linear: &mut [u8],
+    globals: &mut [u64],
     initial_len: usize,
+    final_len: &mut usize,
     args: &[i64],
     step_limit: usize,
 ) -> Result<Emulation, EmuError> {
     check_arguments(lowered, args)?;
+    if globals.len() != lowered.globals.len() {
+        return Err(EmuError::GlobalState {
+            expected: lowered.globals.len(),
+            found: globals.len(),
+        });
+    }
     if initial_len > linear.len() {
         return Err(EmuError::OutOfBounds {
             pc: 0,
@@ -428,14 +568,7 @@ fn run_with_callees_memory_indexed(
     let mut linear_len = initial_len as u64;
     let mut memory = vec![0u8; stack_bytes + state_bytes + linear.len()];
     memory[stack_bytes + state_bytes..][..initial_len].copy_from_slice(&linear[..initial_len]);
-    for (index, global) in lowered.globals.iter().enumerate() {
-        let bits = match global.init {
-            ConstExpr::I32(value) => u64::from(value as u32),
-            ConstExpr::I64(value) => value as u64,
-            ConstExpr::F32(value) => u64::from(value),
-            ConstExpr::F64(value) => value,
-            _ => 0,
-        };
+    for (index, &bits) in globals.iter().enumerate() {
         let offset = stack_bytes + index * 8;
         memory[offset..offset + 8].copy_from_slice(&bits.to_le_bytes());
     }
@@ -500,8 +633,31 @@ fn run_with_callees_memory_indexed(
         &mut table_cache,
         0,
     );
+    for (index, global) in globals.iter_mut().enumerate() {
+        let offset = stack_bytes + index * 8;
+        *global = u64::from_le_bytes(
+            memory[offset..offset + 8]
+                .try_into()
+                .expect("global slot is eight bytes"),
+        );
+    }
+    *final_len = linear_len as usize;
     linear.copy_from_slice(&memory[linear_base as usize..]);
     outcome
+}
+
+fn initial_globals(lowered: &LoweredFunction) -> Vec<u64> {
+    lowered
+        .globals
+        .iter()
+        .map(|global| match global.init {
+            ConstExpr::I32(value) => u64::from(value as u32),
+            ConstExpr::I64(value) => value as u64,
+            ConstExpr::F32(value) => u64::from(value),
+            ConstExpr::F64(value) => value,
+            _ => 0,
+        })
+        .collect()
 }
 
 /// Runs a function export from a module plan, checking the entry signature.
@@ -527,13 +683,17 @@ pub fn run_module_memory(
     let index = plan.export_index(export).ok_or(EmuError::MissingExport)?;
     let function = plan.function(index).ok_or(EmuError::MissingExport)?;
     let mut table = table_from_plan(plan.table.as_ref());
+    let mut globals = initial_globals(function);
+    let mut final_len = initial_len;
     run_with_callees_memory_indexed(
         index,
         function,
         &plan.functions,
         &mut table,
         linear,
+        &mut globals,
         initial_len,
+        &mut final_len,
         args,
         step_limit,
     )
@@ -552,13 +712,17 @@ pub fn run_module_memory_table(
     let mut table = table.clone();
     let index = plan.export_index(export).ok_or(EmuError::MissingExport)?;
     let function = plan.function(index).ok_or(EmuError::MissingExport)?;
+    let mut globals = initial_globals(function);
+    let mut final_len = initial_len;
     run_with_callees_memory_indexed(
         index,
         function,
         &plan.functions,
         &mut table,
         linear,
+        &mut globals,
         initial_len,
+        &mut final_len,
         args,
         step_limit,
     )
@@ -586,13 +750,17 @@ pub fn run_module_function_memory(
 ) -> Result<Emulation, EmuError> {
     let function = plan.function(index).ok_or(EmuError::MissingExport)?;
     let mut table = table_from_plan(plan.table.as_ref());
+    let mut globals = initial_globals(function);
+    let mut final_len = initial_len;
     run_with_callees_memory_indexed(
         index,
         function,
         &plan.functions,
         &mut table,
         linear,
+        &mut globals,
         initial_len,
+        &mut final_len,
         args,
         step_limit,
     )
@@ -610,16 +778,238 @@ pub fn run_module_function_memory_table(
 ) -> Result<Emulation, EmuError> {
     let function = plan.function(index).ok_or(EmuError::MissingExport)?;
     let mut table = table.clone();
+    let mut globals = initial_globals(function);
+    let mut final_len = initial_len;
     run_with_callees_memory_indexed(
         index,
         function,
         &plan.functions,
         &mut table,
         linear,
+        &mut globals,
         initial_len,
+        &mut final_len,
         args,
         step_limit,
     )
+}
+
+impl Instance {
+    /// Creates an instance, applies active segments and runs the start
+    /// function if the module has one.
+    pub fn new(
+        plan: ModulePlan,
+        imports: HostImports,
+        limits: InstanceLimits,
+    ) -> Result<Self, InstantiateError> {
+        let mut instance = Self::instantiate(plan, imports, limits)?;
+        instance
+            .start(limits.start_step_limit)
+            .map_err(InstantiateError::Start)?;
+        Ok(instance)
+    }
+
+    /// Creates an instance without running the start function.
+    pub fn instantiate(
+        plan: ModulePlan,
+        imports: HostImports,
+        limits: InstanceLimits,
+    ) -> Result<Self, InstantiateError> {
+        if imports.functions.len() < plan.imported_functions as usize {
+            return Err(InstantiateError::MissingFunction {
+                index: imports.functions.len(),
+            });
+        }
+        let initial = plan
+            .memory
+            .map_or(0usize, |memory| memory.initial as usize * 65536);
+        if initial > limits.memory_bytes {
+            return Err(InstantiateError::MemoryLimit {
+                required: initial,
+                limit: limits.memory_bytes,
+            });
+        }
+        let memory = vec![0u8; limits.memory_bytes.max(initial)];
+        let mut globals = Vec::with_capacity(plan.globals.len());
+        for (index, global) in plan.globals.iter().enumerate() {
+            if global.imported {
+                let host = imports
+                    .globals
+                    .get(index)
+                    .ok_or(InstantiateError::MissingGlobal { index })?;
+                if host.ty != global.ty || host.mutable != global.mutable {
+                    return Err(InstantiateError::GlobalType { index });
+                }
+                globals.push(Rc::clone(&host.cell));
+            } else {
+                let bits = match global.init {
+                    ConstExpr::I32(value) => u64::from(value as u32),
+                    ConstExpr::I64(value) => value as u64,
+                    ConstExpr::F32(value) => u64::from(value),
+                    ConstExpr::F64(value) => value,
+                    _ => 0,
+                };
+                globals.push(Rc::new(Cell::new(bits)));
+            }
+        }
+        let table = if let Some(plan) = plan.table.as_ref() {
+            if plan.imported {
+                let host = imports
+                    .table
+                    .clone()
+                    .ok_or(InstantiateError::MissingTable)?;
+                let mut table = host.borrow_mut();
+                if table.entries.len() < plan.initial as usize
+                    || table.entries.len() > MAX_TABLE_ENTRIES as usize
+                    || plan
+                        .maximum
+                        .is_some_and(|maximum| table.entries.len() > maximum as usize)
+                {
+                    return Err(InstantiateError::IncompatibleTable);
+                }
+                table.maximum = match (table.maximum, plan.maximum) {
+                    (Some(left), Some(right)) => Some(left.min(right)),
+                    (left, None) => left,
+                    (None, right) => right,
+                };
+                if !table.imports.is_empty() && table.imports != imports.functions {
+                    return Err(InstantiateError::IncompatibleTable);
+                }
+                table.imports = imports.functions.clone();
+                for segment in &plan.active {
+                    let start = segment.offset as usize;
+                    let end = start
+                        .checked_add(segment.items.len())
+                        .ok_or(InstantiateError::IncompatibleTable)?;
+                    let slots = table
+                        .entries
+                        .get_mut(start..end)
+                        .ok_or(InstantiateError::IncompatibleTable)?;
+                    for (slot, item) in slots.iter_mut().zip(segment.items.iter()) {
+                        *slot = item.map(table_entry);
+                    }
+                }
+                table.elements = passive_elements(plan);
+                drop(table);
+                host
+            } else {
+                let mut table = table_from_plan(Some(plan));
+                table.imports = imports.functions.clone();
+                Rc::new(RefCell::new(table))
+            }
+        } else {
+            Rc::new(RefCell::new(IndirectTable {
+                imports: imports.functions.clone(),
+                ..Default::default()
+            }))
+        };
+        Ok(Self {
+            plan,
+            memory,
+            memory_len: initial,
+            globals,
+            table,
+            start_ran: false,
+        })
+    }
+
+    /// Runs the start function once, if present.
+    pub fn start(&mut self, step_limit: usize) -> Result<(), EmuError> {
+        if self.start_ran {
+            return Ok(());
+        }
+        self.start_ran = true;
+        if let Some(index) = self.plan.start {
+            self.call_index(index, &[], step_limit)?;
+        }
+        Ok(())
+    }
+
+    /// Calls an exported function, retaining memory, global and table effects.
+    pub fn call(
+        &mut self,
+        export: &str,
+        args: &[i64],
+        step_limit: usize,
+    ) -> Result<Emulation, EmuError> {
+        let index = self
+            .plan
+            .export_index(export)
+            .ok_or(EmuError::MissingExport)?;
+        self.call_index(index, args, step_limit)
+    }
+
+    /// Calls a defined function by index, retaining instance state.
+    pub fn call_index(
+        &mut self,
+        index: u32,
+        args: &[i64],
+        step_limit: usize,
+    ) -> Result<Emulation, EmuError> {
+        let plan = &self.plan;
+        let function = plan.function(index).ok_or(EmuError::MissingExport)?;
+        let mut globals: Vec<u64> = self.globals.iter().map(|cell| cell.get()).collect();
+        let mut final_len = self.memory_len;
+        let mut table = self.table.borrow_mut();
+        let outcome = run_with_callees_memory_indexed(
+            index,
+            function,
+            &plan.functions,
+            &mut table,
+            &mut self.memory,
+            &mut globals,
+            self.memory_len,
+            &mut final_len,
+            args,
+            step_limit,
+        );
+        for (cell, value) in self.globals.iter().zip(globals) {
+            cell.set(value);
+        }
+        self.memory_len = final_len;
+        outcome
+    }
+
+    /// Reads a scalar global by index.
+    #[must_use]
+    pub fn global(&self, index: usize) -> Option<u64> {
+        self.globals.get(index).map(|cell| cell.get())
+    }
+
+    /// Function-table length.
+    #[must_use]
+    pub fn table_len(&self) -> u32 {
+        self.table.borrow().entries.len() as u32
+    }
+
+    /// Function-table mutation generation.
+    #[must_use]
+    pub fn table_generation(&self) -> u64 {
+        self.table.borrow().generation
+    }
+
+    /// Current linear-memory length.
+    #[must_use]
+    pub fn memory_len(&self) -> usize {
+        self.memory_len
+    }
+
+    /// Mutable access to the instance's table.
+    #[must_use]
+    pub fn table(&self) -> Rc<RefCell<IndirectTable>> {
+        Rc::clone(&self.table)
+    }
+}
+
+fn passive_elements(plan: &TablePlan) -> Vec<Option<Vec<Option<TableFunction>>>> {
+    plan.passive
+        .iter()
+        .map(|segment| {
+            segment
+                .as_ref()
+                .map(|items| items.iter().map(|item| item.map(table_entry)).collect())
+        })
+        .collect()
 }
 
 fn check_arguments(function: &LoweredFunction, args: &[i64]) -> Result<(), EmuError> {
@@ -1580,6 +1970,20 @@ fn execute_function(
                 let value_address =
                     sp.saturating_add(u64::from(lowered.layout.stack_offset(site.value_slot)));
                 let raw_value = read_u64(memory, value_address).unwrap_or(0);
+                let count_address =
+                    sp.saturating_add(u64::from(lowered.layout.stack_offset(site.count_slot)));
+                let count = read_u64(memory, count_address).unwrap_or(0) as u32;
+                if matches!(site.op, TableOp::Fill | TableOp::Copy | TableOp::Init) {
+                    let needed = count as usize;
+                    if needed > step_limit.saturating_sub(*steps) {
+                        return Err(EmuError::StepLimit {
+                            pc,
+                            wasm_offset: site.wasm_offset,
+                            function: function_index,
+                        });
+                    }
+                    *steps = steps.saturating_add(needed);
+                }
                 let out_of_bounds = || {
                     let recovered = recover_with_map(
                         lowered,
@@ -1633,7 +2037,10 @@ fn execute_function(
                             pc += 4;
                             continue;
                         };
-                        if new_len > maximum {
+                        let table_bytes = u64::from(new_len).saturating_mul(8);
+                        if new_len > maximum
+                            || table_bytes.saturating_add(*linear_len) > MAX_SHARED_BYTES
+                        {
                             x[0] = u64::from(u32::MAX);
                             pc += 4;
                             continue;
@@ -1644,6 +2051,66 @@ fn execute_function(
                             table.generation = table.generation.wrapping_add(1);
                         }
                         x[0] = u64::from(old_len);
+                    }
+                    TableOp::Fill => {
+                        let end = index.checked_add(count);
+                        if end.is_none_or(|end| end as usize > table.entries.len()) {
+                            return Err(out_of_bounds());
+                        }
+                        let fill = decode_table_ref(raw_value);
+                        table.entries[index as usize..end.unwrap() as usize].fill(fill);
+                        if count != 0 {
+                            table.generation = table.generation.wrapping_add(1);
+                        }
+                    }
+                    TableOp::Copy => {
+                        let source = raw_value as u32;
+                        let source_end = source.checked_add(count);
+                        let destination_end = index.checked_add(count);
+                        if source_end.is_none_or(|end| end as usize > table.entries.len())
+                            || destination_end.is_none_or(|end| end as usize > table.entries.len())
+                        {
+                            return Err(out_of_bounds());
+                        }
+                        table.entries.copy_within(
+                            source as usize..source_end.unwrap() as usize,
+                            index as usize,
+                        );
+                        if count != 0 {
+                            table.generation = table.generation.wrapping_add(1);
+                        }
+                    }
+                    TableOp::Init => {
+                        let source = raw_value as u32;
+                        let source_end = source.checked_add(count);
+                        let destination_end = index.checked_add(count);
+                        let segment = table
+                            .elements
+                            .get(site.segment as usize)
+                            .and_then(Option::as_ref);
+                        let Some(segment) = segment else {
+                            if count == 0 {
+                                pc += 4;
+                                continue;
+                            }
+                            return Err(out_of_bounds());
+                        };
+                        if source_end.is_none_or(|end| end as usize > segment.len())
+                            || destination_end.is_none_or(|end| end as usize > table.entries.len())
+                        {
+                            return Err(out_of_bounds());
+                        }
+                        let items = segment[source as usize..source_end.unwrap() as usize].to_vec();
+                        table.entries[index as usize..destination_end.unwrap() as usize]
+                            .copy_from_slice(&items);
+                        if count != 0 {
+                            table.generation = table.generation.wrapping_add(1);
+                        }
+                    }
+                    TableOp::Drop => {
+                        if let Some(segment) = table.elements.get_mut(site.segment as usize) {
+                            *segment = None;
+                        }
                     }
                 }
                 pc += 4;

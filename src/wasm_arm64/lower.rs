@@ -28,10 +28,11 @@
 //! call. It does not allocate executable memory or run native code.
 //!
 //! Bounded limits are explicit: at most eight block/result values and eight
-//! explicit `br_table` targets, one funcref table, no imported globals or
-//! tables, and no extern references, passive elements or unsupported numeric
-//! prefixes. These are reported as [`LowerError::Unsupported`] rather than
-//! mis-lowered.
+//! explicit `br_table` targets, one funcref table with active or passive
+//! elements, numeric imported globals and one imported funcref table, and no
+//! extern references, imported memories, multiple tables or unsupported
+//! numeric prefixes. These are reported as [`LowerError::Unsupported`] rather
+//! than mis-lowered.
 
 use core::fmt;
 
@@ -386,6 +387,14 @@ pub enum TableOp {
     Size,
     /// `table.grow`.
     Grow,
+    /// `table.fill`.
+    Fill,
+    /// `table.copy`.
+    Copy,
+    /// `table.init`.
+    Init,
+    /// `elem.drop`.
+    Drop,
 }
 
 /// One emitted table helper call.
@@ -401,8 +410,12 @@ pub struct TableSite {
     pub table_index: u32,
     /// Operand slot holding the index or growth delta.
     pub index_slot: u32,
-    /// Operand slot holding the function reference, when needed.
+    /// Operand slot holding the function reference or source offset.
     pub value_slot: u32,
+    /// Operand slot holding the element count.
+    pub count_slot: u32,
+    /// Passive element-segment index for `table.init` and `elem.drop`.
+    pub segment: u32,
     /// Pre-instruction operand and local state.
     pub stack_map: StackMap,
 }
@@ -450,6 +463,16 @@ pub enum Op {
     TableSet(u32),
     TableSize(u32),
     TableGrow(u32),
+    TableFill(u32),
+    TableCopy {
+        destination: u32,
+        source: u32,
+    },
+    TableInit {
+        segment: u32,
+        table: u32,
+    },
+    ElemDrop(u32),
     I32Const(i32),
     I64Const(i64),
     I32Add,
@@ -786,7 +809,11 @@ impl Op {
             Op::Select(ty) => Some(ty),
             Op::RefNull | Op::RefFunc { .. } | Op::TableGet(_) => Some(ValType::FuncRef),
             Op::RefIsNull | Op::TableSize(_) | Op::TableGrow(_) => Some(ValType::I32),
-            Op::TableSet(_) => None,
+            Op::TableSet(_)
+            | Op::TableFill(_)
+            | Op::TableCopy { .. }
+            | Op::TableInit { .. }
+            | Op::ElemDrop(_) => None,
             Op::Call { results, .. } | Op::CallIndirect { results, .. } => {
                 if results.len() == 1 {
                     results.first()
@@ -944,15 +971,40 @@ pub enum TableEntry {
     Imported(u32),
 }
 
+/// One active element segment to apply after table creation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ElementPlan {
+    /// Offset in the table.
+    pub offset: u32,
+    /// Segment items.
+    pub items: Vec<Option<TableEntry>>,
+}
+
 /// The module's single bounded function table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TablePlan {
+    /// Whether the table is imported.
+    pub imported: bool,
     /// Initial and maximum sizes.
     pub initial: u32,
     /// Declared maximum, if any.
     pub maximum: Option<u32>,
-    /// Initial entries.
+    /// Initial entries for an own table.
     pub entries: Vec<Option<TableEntry>>,
+    /// Active segments, applied at instantiation.
+    pub active: Vec<ElementPlan>,
+    /// Passive segments, indexed by element-segment index; `None` for active
+    /// and declarative segments.
+    pub passive: Vec<Option<Vec<Option<TableEntry>>>>,
+}
+
+/// The module's optional linear memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryPlan {
+    /// Initial size in pages.
+    pub initial: u32,
+    /// Declared maximum in pages, if any.
+    pub maximum: Option<u32>,
 }
 
 /// One scalar global's type and initial value.
@@ -962,7 +1014,9 @@ pub struct GlobalPlan {
     pub ty: ValType,
     /// Whether the global may be written after instantiation.
     pub mutable: bool,
-    /// Initial value.
+    /// Whether the global is imported.
+    pub imported: bool,
+    /// Initial value; zero for an imported global.
     pub init: ConstExpr,
 }
 
@@ -978,6 +1032,12 @@ pub struct ModulePlan {
     pub globals: Vec<GlobalPlan>,
     /// The module's optional function table.
     pub table: Option<TablePlan>,
+    /// The defined start function, if any.
+    pub start: Option<u32>,
+    /// The module's optional linear memory.
+    pub memory: Option<MemoryPlan>,
+    /// Number of imported functions.
+    pub imported_functions: u32,
 }
 
 /// One exported Wasm function.
@@ -1024,6 +1084,20 @@ impl ModulePlan {
 pub fn lower_module(module: &Module<'_>, bytes: &[u8]) -> Result<ModulePlan, LowerError> {
     let globals = lower_globals(module)?;
     let table = lower_table(module)?;
+    let memory = lower_memory(module)?;
+    let start = match module.start {
+        None => None,
+        Some(index) if (index as usize) < module.imported_function_count => {
+            return Err(LowerError::Unsupported("imported start function"));
+        }
+        Some(index) => {
+            let defined = index - module.imported_function_count as u32;
+            if defined as usize >= module.function_bodies.len() {
+                return Err(LowerError::Invalid("start function out of range"));
+            }
+            Some(defined)
+        }
+    };
     let mut functions = Vec::with_capacity(module.function_bodies.len());
     for index in 0..module.function_bodies.len() {
         functions.push(lower_function(module, bytes, index)?);
@@ -1067,6 +1141,9 @@ pub fn lower_module(module: &Module<'_>, bytes: &[u8]) -> Result<ModulePlan, Low
         exports,
         globals,
         table,
+        start,
+        memory,
+        imported_functions: module.imported_function_count as u32,
     })
 }
 
@@ -1273,10 +1350,33 @@ pub fn lower_function(
     })
 }
 
-fn lower_table(module: &Module<'_>) -> Result<Option<TablePlan>, LowerError> {
-    if module.imported_table_count != 0 {
-        return Err(LowerError::Unsupported("imported tables"));
+fn lower_element_items(
+    module: &Module<'_>,
+    segment: &crate::wasm_module::ElementSegment,
+) -> Result<Vec<Option<TableEntry>>, LowerError> {
+    if segment.element != RefType::FuncRef {
+        return Err(LowerError::Unsupported("externref element"));
     }
+    segment
+        .items
+        .iter()
+        .map(|item| match item {
+            ConstExpr::RefFunc(function) => {
+                if (*function as usize) < module.imported_function_count {
+                    Ok(Some(TableEntry::Imported(*function)))
+                } else {
+                    Ok(Some(TableEntry::Defined(
+                        *function - module.imported_function_count as u32,
+                    )))
+                }
+            }
+            ConstExpr::RefNull(_) => Ok(None),
+            _ => Err(LowerError::Unsupported("element item")),
+        })
+        .collect()
+}
+
+fn lower_table(module: &Module<'_>) -> Result<Option<TablePlan>, LowerError> {
     if module.tables.len() > 1 {
         return Err(LowerError::Unsupported("multiple tables"));
     }
@@ -1286,79 +1386,96 @@ fn lower_table(module: &Module<'_>) -> Result<Option<TablePlan>, LowerError> {
     if table.element != RefType::FuncRef {
         return Err(LowerError::Unsupported("externref table"));
     }
+    let imported = module.imported_table_count != 0;
     let initial = table.limits.initial;
-    if initial > MAX_TABLE_ENTRIES {
+    if !imported && initial > MAX_TABLE_ENTRIES {
         return Err(LowerError::Unsupported("table too large"));
     }
-    let mut entries = vec![None; initial as usize];
+    let mut entries = if imported {
+        Vec::new()
+    } else {
+        vec![None; initial as usize]
+    };
+    let mut active = Vec::new();
+    let mut passive = Vec::with_capacity(module.elements.len());
     for segment in &module.elements {
-        let ElementMode::Active {
-            table: target,
-            offset,
-        } = segment.mode
-        else {
-            continue;
-        };
-        if target != 0 {
-            return Err(LowerError::Unsupported("multiple tables"));
-        }
-        if segment.element != RefType::FuncRef {
-            return Err(LowerError::Unsupported("externref element"));
-        }
-        let ConstExpr::I32(offset) = offset else {
-            return Err(LowerError::Unsupported("element offset"));
-        };
-        let Ok(offset) = usize::try_from(offset) else {
-            return Err(LowerError::Invalid("element offset"));
-        };
-        for (index, item) in segment.items.iter().enumerate() {
-            let position = offset
-                .checked_add(index)
-                .ok_or(LowerError::Invalid("element offset"))?;
-            let slot = entries
-                .get_mut(position)
-                .ok_or(LowerError::Invalid("element offset"))?;
-            *slot = match item {
-                ConstExpr::RefFunc(function) => {
-                    if (*function as usize) < module.imported_function_count {
-                        Some(TableEntry::Imported(*function))
-                    } else {
-                        Some(TableEntry::Defined(
-                            *function - module.imported_function_count as u32,
-                        ))
-                    }
+        let items = lower_element_items(module, segment)?;
+        match segment.mode {
+            ElementMode::Active {
+                table: target,
+                offset,
+            } => {
+                if target != 0 {
+                    return Err(LowerError::Unsupported("multiple tables"));
                 }
-                ConstExpr::RefNull(_) => None,
-                _ => return Err(LowerError::Unsupported("element item")),
-            };
+                let ConstExpr::I32(offset) = offset else {
+                    return Err(LowerError::Unsupported("element offset"));
+                };
+                let offset =
+                    u32::try_from(offset).map_err(|_| LowerError::Unsupported("element offset"))?;
+                if !imported {
+                    let start = offset as usize;
+                    let end = start
+                        .checked_add(items.len())
+                        .ok_or(LowerError::Invalid("element offset"))?;
+                    let slots = entries
+                        .get_mut(start..end)
+                        .ok_or(LowerError::Invalid("element offset"))?;
+                    slots.copy_from_slice(&items);
+                }
+                active.push(ElementPlan { offset, items });
+                passive.push(None);
+            }
+            ElementMode::Passive => passive.push(Some(items)),
+            ElementMode::Declarative => passive.push(None),
         }
     }
     Ok(Some(TablePlan {
+        imported,
         initial,
         maximum: table.limits.maximum,
         entries,
+        active,
+        passive,
+    }))
+}
+
+fn lower_memory(module: &Module<'_>) -> Result<Option<MemoryPlan>, LowerError> {
+    if module.imported_memory_count != 0 {
+        return Err(LowerError::Unsupported("imported memory"));
+    }
+    if module.memories.len() > 1 {
+        return Err(LowerError::Unsupported("multiple memories"));
+    }
+    Ok(module.memories.first().map(|memory| MemoryPlan {
+        initial: memory.initial,
+        maximum: memory.maximum,
     }))
 }
 
 fn lower_globals(module: &Module<'_>) -> Result<Vec<GlobalPlan>, LowerError> {
-    if module.imported_global_count != 0 {
-        return Err(LowerError::Unsupported("imported globals"));
-    }
     module
         .globals
         .iter()
-        .map(|global| {
+        .enumerate()
+        .map(|(index, global)| {
+            let imported = index < module.imported_global_count;
             let ty = lowerable(ValType::from_value(global.ty.value))?;
-            let init = global
-                .init
-                .ok_or(LowerError::Invalid("defined global without initializer"))?;
-            match init {
-                ConstExpr::I32(_) | ConstExpr::I64(_) | ConstExpr::F32(_) | ConstExpr::F64(_) => {}
-                _ => return Err(LowerError::Unsupported("global initializer")),
-            }
+            let init = match global.init {
+                Some(
+                    init @ (ConstExpr::I32(_)
+                    | ConstExpr::I64(_)
+                    | ConstExpr::F32(_)
+                    | ConstExpr::F64(_)),
+                ) => init,
+                Some(_) => return Err(LowerError::Unsupported("global initializer")),
+                None if imported => ConstExpr::I32(0),
+                None => return Err(LowerError::Invalid("defined global without initializer")),
+            };
             Ok(GlobalPlan {
                 ty,
                 mutable: global.ty.mutable,
+                imported,
                 init,
             })
         })
@@ -2515,6 +2632,75 @@ fn decode(
                         result: Some(sat.result()),
                         wasm_offset: offset,
                     }
+                } else if sub == 17 {
+                    let index = reader
+                        .parse_var_uint32()
+                        .ok_or(LowerError::Invalid("table index"))?;
+                    if table.is_none() || index != 0 {
+                        return Err(LowerError::Unsupported("table index"));
+                    }
+                    pop(&mut stack, ValType::I32)?;
+                    pop(&mut stack, ValType::FuncRef)?;
+                    pop(&mut stack, ValType::I32)?;
+                    Instr {
+                        op: Op::TableFill(index),
+                        result: None,
+                        wasm_offset: offset,
+                    }
+                } else if sub == 14 {
+                    let destination = reader
+                        .parse_var_uint32()
+                        .ok_or(LowerError::Invalid("table index"))?;
+                    let source = reader
+                        .parse_var_uint32()
+                        .ok_or(LowerError::Invalid("table index"))?;
+                    if table.is_none() || destination != 0 || source != 0 {
+                        return Err(LowerError::Unsupported("table index"));
+                    }
+                    pop(&mut stack, ValType::I32)?;
+                    pop(&mut stack, ValType::I32)?;
+                    pop(&mut stack, ValType::I32)?;
+                    Instr {
+                        op: Op::TableCopy {
+                            destination,
+                            source,
+                        },
+                        result: None,
+                        wasm_offset: offset,
+                    }
+                } else if sub == 12 {
+                    let segment = reader
+                        .parse_var_uint32()
+                        .ok_or(LowerError::Invalid("element index"))?;
+                    let index = reader
+                        .parse_var_uint32()
+                        .ok_or(LowerError::Invalid("table index"))?;
+                    if table.is_none() || index != 0 {
+                        return Err(LowerError::Unsupported("table index"));
+                    }
+                    pop(&mut stack, ValType::I32)?;
+                    pop(&mut stack, ValType::I32)?;
+                    pop(&mut stack, ValType::I32)?;
+                    Instr {
+                        op: Op::TableInit {
+                            segment,
+                            table: index,
+                        },
+                        result: None,
+                        wasm_offset: offset,
+                    }
+                } else if sub == 13 {
+                    let segment = reader
+                        .parse_var_uint32()
+                        .ok_or(LowerError::Invalid("element index"))?;
+                    if table.is_none() {
+                        return Err(LowerError::Unsupported("table index"));
+                    }
+                    Instr {
+                        op: Op::ElemDrop(segment),
+                        result: None,
+                        wasm_offset: offset,
+                    }
                 } else if sub == 16 {
                     let index = reader
                         .parse_var_uint32()
@@ -2615,8 +2801,22 @@ fn skip_dead(reader: &mut Reader<'_>, opcode: u8) -> Result<(), LowerError> {
         }
         0xfc => {
             let sub = reader.parse_var_uint32().unwrap_or(0);
-            if matches!(sub, 15 | 16) {
-                let _ = reader.parse_var_uint32();
+            match sub {
+                12 => {
+                    let _ = reader.parse_var_uint32();
+                    let _ = reader.parse_var_uint32();
+                }
+                13 => {
+                    let _ = reader.parse_var_uint32();
+                }
+                14 => {
+                    let _ = reader.parse_var_uint32();
+                    let _ = reader.parse_var_uint32();
+                }
+                15..=17 => {
+                    let _ = reader.parse_var_uint32();
+                }
+                _ => {}
             }
             Ok(())
         }
@@ -3158,6 +3358,8 @@ impl Emitter {
                     TableOp::Get,
                     index_slot,
                     0,
+                    0,
+                    0,
                     results,
                     instr.wasm_offset,
                     stack_map,
@@ -3177,6 +3379,8 @@ impl Emitter {
                     TableOp::Set,
                     index_slot,
                     value_slot,
+                    0,
+                    0,
                     TypeSeq::EMPTY,
                     instr.wasm_offset,
                     stack_map,
@@ -3186,6 +3390,8 @@ impl Emitter {
                 let results = TypeSeq::from_slice(&[ValType::I32])?;
                 self.emit_table_call(
                     TableOp::Size,
+                    0,
+                    0,
                     0,
                     0,
                     results,
@@ -3208,9 +3414,98 @@ impl Emitter {
                     TableOp::Grow,
                     index_slot,
                     value_slot,
+                    0,
+                    0,
                     results,
                     instr.wasm_offset,
                     stack_map,
+                )?;
+            }
+            Op::TableFill(_) => {
+                let stack_map = self.stack_map(3);
+                let count = self.pop()?;
+                let count_slot = self.values.len() as u32;
+                self.store_value(count, self.layout.stack_offset(count_slot))?;
+                self.free(count.loc);
+                let fill = self.pop()?;
+                let value_slot = self.values.len() as u32;
+                self.store_value(fill, self.layout.stack_offset(value_slot))?;
+                self.free(fill.loc);
+                let offset = self.pop()?;
+                let index_slot = self.values.len() as u32;
+                self.store_value(offset, self.layout.stack_offset(index_slot))?;
+                self.free(offset.loc);
+                self.emit_table_call(
+                    TableOp::Fill,
+                    index_slot,
+                    value_slot,
+                    count_slot,
+                    0,
+                    TypeSeq::EMPTY,
+                    instr.wasm_offset,
+                    stack_map,
+                )?;
+            }
+            Op::TableCopy { .. } => {
+                let stack_map = self.stack_map(3);
+                let count = self.pop()?;
+                let count_slot = self.values.len() as u32;
+                self.store_value(count, self.layout.stack_offset(count_slot))?;
+                self.free(count.loc);
+                let source = self.pop()?;
+                let value_slot = self.values.len() as u32;
+                self.store_value(source, self.layout.stack_offset(value_slot))?;
+                self.free(source.loc);
+                let destination = self.pop()?;
+                let index_slot = self.values.len() as u32;
+                self.store_value(destination, self.layout.stack_offset(index_slot))?;
+                self.free(destination.loc);
+                self.emit_table_call(
+                    TableOp::Copy,
+                    index_slot,
+                    value_slot,
+                    count_slot,
+                    0,
+                    TypeSeq::EMPTY,
+                    instr.wasm_offset,
+                    stack_map,
+                )?;
+            }
+            Op::TableInit { segment, .. } => {
+                let stack_map = self.stack_map(3);
+                let count = self.pop()?;
+                let count_slot = self.values.len() as u32;
+                self.store_value(count, self.layout.stack_offset(count_slot))?;
+                self.free(count.loc);
+                let source = self.pop()?;
+                let value_slot = self.values.len() as u32;
+                self.store_value(source, self.layout.stack_offset(value_slot))?;
+                self.free(source.loc);
+                let destination = self.pop()?;
+                let index_slot = self.values.len() as u32;
+                self.store_value(destination, self.layout.stack_offset(index_slot))?;
+                self.free(destination.loc);
+                self.emit_table_call(
+                    TableOp::Init,
+                    index_slot,
+                    value_slot,
+                    count_slot,
+                    segment,
+                    TypeSeq::EMPTY,
+                    instr.wasm_offset,
+                    stack_map,
+                )?;
+            }
+            Op::ElemDrop(segment) => {
+                self.emit_table_call(
+                    TableOp::Drop,
+                    0,
+                    0,
+                    0,
+                    segment,
+                    TypeSeq::EMPTY,
+                    instr.wasm_offset,
+                    self.stack_map(0),
                 )?;
             }
             Op::Drop => {
@@ -4922,11 +5217,14 @@ impl Emitter {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_table_call(
         &mut self,
         op: TableOp,
         index_slot: u32,
         value_slot: u32,
+        count_slot: u32,
+        segment: u32,
         results: TypeSeq,
         wasm_offset: usize,
         stack_map: StackMap,
@@ -4949,6 +5247,8 @@ impl Emitter {
             table_index: 0,
             index_slot,
             value_slot,
+            count_slot,
+            segment,
             stack_map,
         });
         if !results.is_empty() {

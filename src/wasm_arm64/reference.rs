@@ -9,8 +9,9 @@
 //! comparisons and trap conditions match the interpreter's semantics. It is not
 //! a second execution engine for production use.
 
+use super::emulate::{IndirectTable, TableFunction};
 use super::encoder::{MemOp, MemSize};
-use super::lower::{Instr, Op, SaturatingOp, TrapKind};
+use super::lower::{Instr, MAX_TABLE_ENTRIES, Op, SaturatingOp, TrapKind};
 use crate::wasm_module::ValType;
 
 /// Evaluates `instructions` with `locals` (parameters first) and returns the
@@ -25,7 +26,25 @@ pub fn evaluate_with_globals(
     locals: &[i64],
     globals: &mut [i64],
 ) -> Result<Vec<i64>, TrapKind> {
-    evaluate_memory_grow_globals(instructions, locals, &mut [], 0, globals)
+    evaluate_memory_grow_globals(
+        instructions,
+        locals,
+        &mut [],
+        0,
+        globals,
+        &mut IndirectTable::default(),
+    )
+    .map(|(values, _)| values)
+}
+
+/// Evaluates with mutable scalar globals and a function table.
+pub fn evaluate_with_table(
+    instructions: &[Instr],
+    locals: &[i64],
+    globals: &mut [i64],
+    table: &mut IndirectTable,
+) -> Result<Vec<i64>, TrapKind> {
+    evaluate_memory_grow_globals(instructions, locals, &mut [], 0, globals, table)
         .map(|(values, _)| values)
 }
 
@@ -38,7 +57,14 @@ pub fn evaluate_memory_grow(
     memory: &mut [u8],
     initial_len: usize,
 ) -> Result<(Vec<i64>, usize), TrapKind> {
-    evaluate_memory_grow_globals(instructions, locals, memory, initial_len, &mut [])
+    evaluate_memory_grow_globals(
+        instructions,
+        locals,
+        memory,
+        initial_len,
+        &mut [],
+        &mut IndirectTable::default(),
+    )
 }
 
 fn evaluate_memory_grow_globals(
@@ -47,6 +73,7 @@ fn evaluate_memory_grow_globals(
     memory: &mut [u8],
     initial_len: usize,
     globals: &mut [i64],
+    table: &mut IndirectTable,
 ) -> Result<(Vec<i64>, usize), TrapKind> {
     if initial_len > memory.len() {
         return Err(TrapKind::OutOfBoundsMemory);
@@ -82,8 +109,126 @@ fn evaluate_memory_grow_globals(
                 let (_, value) = pop(&mut stack)?;
                 push_i32(&mut stack, (value == 0) as i32);
             }
-            Op::TableGet(_) | Op::TableSet(_) | Op::TableSize(_) | Op::TableGrow(_) => {
-                return Err(TrapKind::Unreachable);
+            Op::TableGet(_) => {
+                let (_, index) = pop(&mut stack)?;
+                let entry = table
+                    .entries
+                    .get(index as u32 as usize)
+                    .copied()
+                    .ok_or(TrapKind::OutOfBoundsTable)?;
+                stack.push((ValType::FuncRef, reference_encode_ref(entry)));
+            }
+            Op::TableSet(_) => {
+                let (_, value) = pop(&mut stack)?;
+                let (_, index) = pop(&mut stack)?;
+                let slot = table
+                    .entries
+                    .get_mut(index as u32 as usize)
+                    .ok_or(TrapKind::OutOfBoundsTable)?;
+                *slot = reference_decode_ref(value);
+                table.generation = table.generation.wrapping_add(1);
+            }
+            Op::TableSize(_) => push_i32(&mut stack, table.entries.len() as u32 as i32),
+            Op::TableGrow(_) => {
+                let (_, delta) = pop(&mut stack)?;
+                let (_, fill) = pop(&mut stack)?;
+                let delta = delta as u32;
+                let maximum = table
+                    .maximum
+                    .map_or(MAX_TABLE_ENTRIES, |maximum| maximum.min(MAX_TABLE_ENTRIES));
+                let old = table.entries.len() as u32;
+                if old.checked_add(delta).is_none_or(|new| new > maximum) {
+                    push_i32(&mut stack, -1);
+                } else {
+                    table
+                        .entries
+                        .resize((old + delta) as usize, reference_decode_ref(fill));
+                    if delta != 0 {
+                        table.generation = table.generation.wrapping_add(1);
+                    }
+                    push_i32(&mut stack, old as i32);
+                }
+            }
+            Op::TableFill(_) => {
+                let (_, count) = pop(&mut stack)?;
+                let (_, fill) = pop(&mut stack)?;
+                let (_, offset) = pop(&mut stack)?;
+                let start = offset as u32;
+                let count = count as u32;
+                let end = start.checked_add(count).ok_or(TrapKind::OutOfBoundsTable)?;
+                let slots = table
+                    .entries
+                    .get_mut(start as usize..end as usize)
+                    .ok_or(TrapKind::OutOfBoundsTable)?;
+                slots.fill(reference_decode_ref(fill));
+                if count != 0 {
+                    table.generation = table.generation.wrapping_add(1);
+                }
+            }
+            Op::TableCopy { .. } => {
+                let (_, count) = pop(&mut stack)?;
+                let (_, source) = pop(&mut stack)?;
+                let (_, destination) = pop(&mut stack)?;
+                let count = count as u32;
+                let source = source as u32;
+                let destination = destination as u32;
+                let source_end = source
+                    .checked_add(count)
+                    .ok_or(TrapKind::OutOfBoundsTable)?;
+                let destination_end = destination
+                    .checked_add(count)
+                    .ok_or(TrapKind::OutOfBoundsTable)?;
+                if source_end as usize > table.entries.len()
+                    || destination_end as usize > table.entries.len()
+                {
+                    return Err(TrapKind::OutOfBoundsTable);
+                }
+                table
+                    .entries
+                    .copy_within(source as usize..source_end as usize, destination as usize);
+                if count != 0 {
+                    table.generation = table.generation.wrapping_add(1);
+                }
+            }
+            Op::TableInit { segment, .. } => {
+                let (_, count) = pop(&mut stack)?;
+                let (_, source) = pop(&mut stack)?;
+                let (_, destination) = pop(&mut stack)?;
+                let count = count as u32;
+                let source = source as u32;
+                let destination = destination as u32;
+                let source_end = source
+                    .checked_add(count)
+                    .ok_or(TrapKind::OutOfBoundsTable)?;
+                let destination_end = destination
+                    .checked_add(count)
+                    .ok_or(TrapKind::OutOfBoundsTable)?;
+                let Some(items) = table
+                    .elements
+                    .get(segment as usize)
+                    .and_then(Option::as_ref)
+                else {
+                    if count == 0 {
+                        pc += 1;
+                        continue;
+                    }
+                    return Err(TrapKind::OutOfBoundsTable);
+                };
+                if source_end as usize > items.len()
+                    || destination_end as usize > table.entries.len()
+                {
+                    return Err(TrapKind::OutOfBoundsTable);
+                }
+                table.entries[destination as usize..destination_end as usize]
+                    .copy_from_slice(&items[source as usize..source_end as usize]);
+                if count != 0 {
+                    table.generation = table.generation.wrapping_add(1);
+                }
+            }
+            Op::ElemDrop(segment) => {
+                if let Some(slot) = table.elements.get_mut(segment as usize) {
+                    *slot = None;
+                }
             }
             Op::LocalGet(index) => {
                 let ty = instr.result.ok_or(TrapKind::Unreachable)?;
@@ -709,6 +854,25 @@ fn wasm_f64_max(lhs: f64, rhs: f64) -> f64 {
         };
     }
     lhs.max(rhs)
+}
+
+fn reference_encode_ref(entry: Option<TableFunction>) -> i64 {
+    match entry {
+        None => 0,
+        Some(TableFunction::Defined(function)) => 0x4000_0000 | i64::from(function + 1),
+        Some(TableFunction::Imported(function)) => 0x8000_0000 | i64::from(function + 1),
+    }
+}
+
+fn reference_decode_ref(value: i64) -> Option<TableFunction> {
+    let value = value as u32;
+    if value == 0 {
+        None
+    } else if value & 0x8000_0000 != 0 {
+        Some(TableFunction::Imported((value & 0x3fff_ffff) - 1))
+    } else {
+        Some(TableFunction::Defined((value & 0x3fff_ffff) - 1))
+    }
 }
 
 fn sign_extend(value: u64, bits: u32) -> i64 {

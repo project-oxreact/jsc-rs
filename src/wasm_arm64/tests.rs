@@ -5297,3 +5297,516 @@ fn state_and_reference_words_match_the_apple_assembler() {
     enc.materialize_u32(0x4001, Gpr::X0);
     assert_eq!(word(&enc, 0), 0x5288_0020); // movz w0, #0x4001
 }
+
+#[test]
+fn table_fill_copy_init_and_drop_match_the_interpreter() {
+    let f = [
+        0x41, 0, 0x41, 0, 0x41, 2, // dst, src, count
+        0xfc, 12, 1, 0, // table.init segment 1, table 0
+        0x41, 0, 0x11, 0, 0, 0x0b, // call_indirect
+    ];
+    let target = |value: u8| [0x41, value, 0x0b];
+    let g = [
+        0xfc, 13, 1, // elem.drop 1
+        0x41, 0, 0x41, 0, 0x41, 0, // zero-length init after drop
+        0xfc, 12, 1, 0, 0x41, 1, 0x0b,
+    ];
+    let h = [
+        0x41, 0, 0xd2, 4, 0x41, 2, // dst, ref.func 4, count
+        0xfc, 17, 0, // table.fill 0
+        0x41, 0, 0x11, 0, 0, 0x0b,
+    ];
+    let i = [
+        0x41, 1, 0x41, 0, 0x41, 3, // dst 1, src 0, count 3
+        0xfc, 14, 0, 0, // table.copy 0 0
+        0x41, 1, 0x11, 0, 0, 0x0b,
+    ];
+    let j = [
+        0x41, 3, 0x41, 0, 0x41, 2, // out-of-range init
+        0xfc, 12, 1, 0, 0x41, 0, 0x0b,
+    ];
+    let k = [
+        0xfc, 13, 1, 0x41, 0, 0x41, 0, 0x41, 1, 0xfc, 12, 1, 0, 0x41, 0, 0x0b,
+    ];
+
+    let mut out = HEADER.to_vec();
+    out.extend(section(1, &vector(&[func_type(&[], &[0x7f])])));
+    out.extend(section(3, &vector(&vec![vec![0]; 10])));
+    out.extend(section(4, &vector(&[vec![0x70, 0x01, 4, 8]])));
+    out.extend(section(
+        7,
+        &vector(&[
+            vec![1, b'f', 0, 0],
+            vec![1, b'g', 0, 5],
+            vec![1, b'h', 0, 6],
+            vec![1, b'i', 0, 7],
+            vec![1, b'j', 0, 8],
+            vec![1, b'k', 0, 9],
+        ]),
+    ));
+    out.extend(section(
+        9,
+        &vector(&[
+            vec![0, 0x41, 0, 0x0b, 4, 1, 2, 3, 4],
+            vec![1, 0x00, 2, 2, 3],
+        ]),
+    ));
+    let bodies = vec![
+        body(&[0], &f),
+        body(&[0], &target(10)),
+        body(&[0], &target(20)),
+        body(&[0], &target(30)),
+        body(&[0], &target(40)),
+        body(&[0], &g),
+        body(&[0], &h),
+        body(&[0], &i),
+        body(&[0], &j),
+        body(&[0], &k),
+    ];
+    out.extend(section(10, &vector(&bodies)));
+    let bytes = out;
+    let module = wasm_module::parse(&bytes).unwrap();
+    crate::wasm_validate::validate_bodies(&module, &bytes).unwrap();
+    let plan = super::lower::lower_module(&module, &bytes).unwrap();
+    let mut memory = vec![0u8; 65536];
+    for (name, expected) in [("f", 20i32), ("g", 1), ("h", 40), ("i", 10)] {
+        let emulation = super::emulate::run_module(&plan, name, &mut memory, &[], 100_000).unwrap();
+        assert_eq!(emulation.results, [(ValType::I32, i64::from(expected))]);
+        assert_eq!(
+            interpreter_export(&bytes, name, &[]).unwrap(),
+            [Value::I32(expected)]
+        );
+    }
+    for name in ["j", "k"] {
+        let error = super::emulate::run_module(&plan, name, &mut memory, &[], 100_000).unwrap_err();
+        assert!(matches!(
+            error,
+            super::emulate::EmuError::Trap {
+                kind: TrapKind::OutOfBoundsTable,
+                ..
+            }
+        ));
+        assert!(matches!(
+            interpreter_export(&bytes, name, &[]),
+            Err(CallError::Trap(Trap::OutOfBoundsTable))
+        ));
+    }
+}
+
+fn module_for_persistent_instance() -> Vec<u8> {
+    let get = [0x23, 0, 0x0b];
+    let bump = [0x23, 0, 0x41, 1, 0x6a, 0x24, 0, 0x23, 0, 0x0b];
+    let call0 = [0x41, 0, 0x11, 0, 0, 0x0b];
+    let trap_write = [0x41, 42, 0x24, 0, 0x00, 0x0b];
+    let mem_trap = [0x41, 0, 0x41, 42, 0x36, 2, 0, 0x00, 0x0b];
+    let mem_read = [0x41, 0, 0x28, 2, 0, 0x0b];
+    let start = [0x41, 7, 0x24, 0, 0x41, 0, 0xd2, 8, 0x26, 0, 0x0b];
+    let first = [0x41, 10, 0x0b];
+    let second = [0x41, 20, 0x0b];
+    let grow = [0xd0, 0x70, 0x41, 2, 0xfc, 15, 0, 0x0b];
+    let size = [0xfc, 16, 0, 0x0b];
+
+    let mut out = HEADER.to_vec();
+    out.extend(section(
+        1,
+        &vector(&[func_type(&[], &[0x7f]), func_type(&[], &[])]),
+    ));
+    out.extend(section(
+        3,
+        &vector(&[
+            vec![0],
+            vec![0],
+            vec![0],
+            vec![1],
+            vec![1],
+            vec![0],
+            vec![1],
+            vec![0],
+            vec![0],
+            vec![0],
+            vec![0],
+        ]),
+    ));
+    out.extend(section(4, &vector(&[vec![0x70, 0x01, 2, 4]])));
+    out.extend(section(5, &[1, 0, 1]));
+    out.extend(section(6, &vector(&[global_entry(0x7f, true, &[0x41, 0])])));
+    out.extend(section(
+        7,
+        &vector(&[
+            vec![1, b'g', 0, 0],
+            vec![1, b'b', 0, 1],
+            vec![1, b'c', 0, 2],
+            vec![1, b't', 0, 3],
+            vec![1, b'm', 0, 4],
+            vec![1, b'r', 0, 5],
+            vec![1, b'w', 0, 9],
+            vec![1, b's', 0, 10],
+        ]),
+    ));
+    out.extend(section(8, &leb(6)));
+    out.extend(section(9, &vector(&[vec![0, 0x41, 0, 0x0b, 2, 7, 8]])));
+    out.extend(section(
+        10,
+        &vector(&[
+            body(&[0], &get),
+            body(&[0], &bump),
+            body(&[0], &call0),
+            body(&[0], &trap_write),
+            body(&[0], &mem_trap),
+            body(&[0], &mem_read),
+            body(&[0], &start),
+            body(&[0], &first),
+            body(&[0], &second),
+            body(&[0], &grow),
+            body(&[0], &size),
+        ]),
+    ));
+    out
+}
+
+#[test]
+fn persistent_instance_repeats_calls_and_keeps_trap_side_effects() {
+    let bytes = module_for_persistent_instance();
+    let module = wasm_module::parse(&bytes).unwrap();
+    crate::wasm_validate::validate_bodies(&module, &bytes).unwrap();
+    let plan = super::lower::lower_module(&module, &bytes).unwrap();
+    let limits = super::emulate::InstanceLimits {
+        memory_bytes: 65536,
+        start_step_limit: 100_000,
+    };
+    let mut instance =
+        super::emulate::Instance::new(plan.clone(), Default::default(), limits).unwrap();
+    let mut reference = crate::wasm_exec::Instance::new(&bytes).unwrap();
+
+    for (name, expected) in [("g", 7), ("c", 20), ("b", 8), ("b", 9)] {
+        let ours = instance.call(name, &[], 100_000).unwrap();
+        assert_eq!(ours.results, [(ValType::I32, expected)]);
+        assert_eq!(
+            reference.call(name, &[]).unwrap(),
+            [Value::I32(expected as i32)]
+        );
+    }
+    instance.call("t", &[], 100_000).unwrap_err();
+    assert_eq!(instance.global(0), Some(42));
+    assert_eq!(
+        instance.call("g", &[], 100_000).unwrap().results,
+        [(ValType::I32, 42)]
+    );
+    assert!(reference.call("t", &[]).is_err());
+    assert_eq!(reference.call("g", &[]).unwrap(), [Value::I32(42)]);
+
+    instance.call("m", &[], 100_000).unwrap_err();
+    assert_eq!(
+        instance.call("r", &[], 100_000).unwrap().results,
+        [(ValType::I32, 42)]
+    );
+    assert!(reference.call("m", &[]).is_err());
+    assert_eq!(reference.call("r", &[]).unwrap(), [Value::I32(42)]);
+
+    assert_eq!(
+        instance.call("w", &[], 100_000).unwrap().results,
+        [(ValType::I32, 2)]
+    );
+    assert_eq!(instance.table_len(), 4);
+    assert_eq!(
+        instance.call("s", &[], 100_000).unwrap().results,
+        [(ValType::I32, 4)]
+    );
+
+    let mut second = super::emulate::Instance::new(plan, Default::default(), limits).unwrap();
+    assert_eq!(
+        second.call("g", &[], 100_000).unwrap().results,
+        [(ValType::I32, 7)]
+    );
+    assert_eq!(
+        second.call("c", &[], 100_000).unwrap().results,
+        [(ValType::I32, 20)]
+    );
+    assert_eq!(
+        second.call("r", &[], 100_000).unwrap().results,
+        [(ValType::I32, 0)]
+    );
+}
+
+#[test]
+fn start_trap_keeps_global_side_effects() {
+    let start = [0x41, 5, 0x24, 0, 0x00, 0x0b];
+    let mut out = HEADER.to_vec();
+    out.extend(section(1, &vector(&[func_type(&[], &[])])));
+    out.extend(section(3, &vector(&[vec![0]])));
+    out.extend(section(6, &vector(&[global_entry(0x7f, true, &[0x41, 0])])));
+    out.extend(section(8, &leb(0)));
+    out.extend(section(10, &vector(&[body(&[0], &start)])));
+    let bytes = out;
+    let module = wasm_module::parse(&bytes).unwrap();
+    crate::wasm_validate::validate_bodies(&module, &bytes).unwrap();
+    let plan = super::lower::lower_module(&module, &bytes).unwrap();
+    let limits = super::emulate::InstanceLimits {
+        memory_bytes: 65536,
+        start_step_limit: 100_000,
+    };
+    let mut instance =
+        super::emulate::Instance::instantiate(plan.clone(), Default::default(), limits).unwrap();
+    assert!(matches!(
+        instance.start(100_000),
+        Err(super::emulate::EmuError::Trap { .. })
+    ));
+    assert_eq!(instance.global(0), Some(5));
+    assert!(matches!(
+        super::emulate::Instance::new(plan, Default::default(), limits),
+        Err(super::emulate::InstantiateError::Start(
+            super::emulate::EmuError::Trap { .. }
+        ))
+    ));
+}
+
+fn import_global_entry(module: &str, name: &str, ty: u8, mutable: bool) -> Vec<u8> {
+    let mut out = leb(module.len() as u32);
+    out.extend_from_slice(module.as_bytes());
+    out.extend(leb(name.len() as u32));
+    out.extend_from_slice(name.as_bytes());
+    out.push(0x03);
+    out.extend([ty, u8::from(mutable)]);
+    out
+}
+
+fn import_table_entry(module: &str, name: &str, initial: u32, maximum: u32) -> Vec<u8> {
+    let mut out = leb(module.len() as u32);
+    out.extend_from_slice(module.as_bytes());
+    out.extend(leb(name.len() as u32));
+    out.extend_from_slice(name.as_bytes());
+    out.push(0x01);
+    out.push(0x70);
+    out.push(0x01);
+    out.extend(leb(initial));
+    out.extend(leb(maximum));
+    out
+}
+
+#[test]
+fn imported_globals_and_tables_alias_across_instances() {
+    let get = [0x23, 0, 0x0b];
+    let bump = [0x23, 0, 0x41, 1, 0x6a, 0x24, 0, 0x23, 0, 0x0b];
+    let call0 = [0x41, 0, 0x11, 0, 0, 0x0b];
+    let target = |value: u8| [0x41, value, 0x0b];
+    let grow = [0xd0, 0x70, 0x41, 2, 0xfc, 15, 0, 0x0b];
+    let size = [0xfc, 16, 0, 0x0b];
+
+    let mut out = HEADER.to_vec();
+    out.extend(section(1, &vector(&[func_type(&[], &[0x7f])])));
+    out.extend(section(
+        2,
+        &vector(&[
+            import_global_entry("h", "g", 0x7f, true),
+            import_table_entry("h", "t", 2, 4),
+        ]),
+    ));
+    out.extend(section(3, &vector(&vec![vec![0]; 7])));
+    out.extend(section(
+        7,
+        &vector(&[
+            vec![1, b'g', 0, 0],
+            vec![1, b'b', 0, 1],
+            vec![1, b'c', 0, 2],
+            vec![1, b'w', 0, 5],
+            vec![1, b's', 0, 6],
+        ]),
+    ));
+    out.extend(section(9, &vector(&[vec![0, 0x41, 0, 0x0b, 2, 3, 4]])));
+    out.extend(section(
+        10,
+        &vector(&[
+            body(&[0], &get),
+            body(&[0], &bump),
+            body(&[0], &call0),
+            body(&[0], &target(30)),
+            body(&[0], &target(40)),
+            body(&[0], &grow),
+            body(&[0], &size),
+        ]),
+    ));
+    let bytes = out;
+    let module = wasm_module::parse(&bytes).unwrap();
+    crate::wasm_validate::validate_bodies(&module, &bytes).unwrap();
+    let plan = super::lower::lower_module(&module, &bytes).unwrap();
+    assert!(plan.table.as_ref().unwrap().imported);
+
+    let cell = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let table = std::rc::Rc::new(std::cell::RefCell::new(super::emulate::IndirectTable {
+        entries: vec![None, None],
+        maximum: Some(4),
+        ..Default::default()
+    }));
+    let imports = super::emulate::HostImports {
+        functions: Vec::new(),
+        globals: vec![super::emulate::HostGlobal {
+            ty: ValType::I32,
+            mutable: true,
+            cell: std::rc::Rc::clone(&cell),
+        }],
+        table: Some(std::rc::Rc::clone(&table)),
+    };
+    let limits = super::emulate::InstanceLimits {
+        memory_bytes: 65536,
+        start_step_limit: 100_000,
+    };
+    let mut first = super::emulate::Instance::new(plan.clone(), imports.clone(), limits).unwrap();
+    assert_eq!(
+        first.call("c", &[], 100_000).unwrap().results,
+        [(ValType::I32, 30)]
+    );
+    assert_eq!(
+        first.call("g", &[], 100_000).unwrap().results,
+        [(ValType::I32, 0)]
+    );
+    assert_eq!(
+        first.call("b", &[], 100_000).unwrap().results,
+        [(ValType::I32, 1)]
+    );
+    assert_eq!(cell.get(), 1);
+
+    let mut second = super::emulate::Instance::new(plan, imports, limits).unwrap();
+    assert_eq!(
+        second.call("g", &[], 100_000).unwrap().results,
+        [(ValType::I32, 1)]
+    );
+    assert_eq!(
+        second.call("b", &[], 100_000).unwrap().results,
+        [(ValType::I32, 2)]
+    );
+    assert_eq!(cell.get(), 2);
+    assert_eq!(
+        first.call("w", &[], 100_000).unwrap().results,
+        [(ValType::I32, 2)]
+    );
+    assert_eq!(first.table_len(), 4);
+    assert_eq!(second.table_len(), 4);
+    assert_eq!(
+        second.call("s", &[], 100_000).unwrap().results,
+        [(ValType::I32, 4)]
+    );
+
+    let wrong = super::emulate::HostImports {
+        functions: Vec::new(),
+        globals: vec![super::emulate::HostGlobal::new(ValType::I64, true, 0)],
+        table: Some(table),
+    };
+    assert!(matches!(
+        super::emulate::Instance::instantiate(plan_for_alias_guard(), wrong, limits),
+        Err(super::emulate::InstantiateError::GlobalType { .. })
+    ));
+}
+
+fn plan_for_alias_guard() -> super::lower::ModulePlan {
+    let mut out = HEADER.to_vec();
+    out.extend(section(1, &vector(&[func_type(&[], &[0x7f])])));
+    out.extend(section(
+        2,
+        &vector(&[import_global_entry("h", "g", 0x7f, true)]),
+    ));
+    out.extend(section(3, &vector(&[vec![0]])));
+    out.extend(section(7, &vector(&[vec![1, b'g', 0, 0]])));
+    out.extend(section(10, &vector(&[body(&[0], &[0x23, 0, 0x0b])])));
+    let module = wasm_module::parse(&out).unwrap();
+    crate::wasm_validate::validate_bodies(&module, &out).unwrap();
+    super::lower::lower_module(&module, &out).unwrap()
+}
+
+#[test]
+fn reference_table_fill_and_grow_match_interpreter() {
+    let fill = [
+        0x41, 0, 0xd0, 0x70, 0x41, 2, 0xfc, 17, 0, // fill 0..2 with null
+        0x41, 0, 0x25, 0, 0xd1, 0x0b, // get 0, ref.is_null
+    ];
+    let grow = [0xd0, 0x70, 0x41, 2, 0xfc, 15, 0, 0x0b];
+    let out_of_bounds = [0x41, 2, 0xd0, 0x70, 0x41, 1, 0xfc, 17, 0, 0x41, 0, 0x0b];
+    let mut out = HEADER.to_vec();
+    out.extend(section(1, &vector(&[func_type(&[], &[0x7f])])));
+    out.extend(section(3, &vector(&vec![vec![0]; 5])));
+    out.extend(section(4, &vector(&[vec![0x70, 0x01, 2, 4]])));
+    out.extend(section(
+        7,
+        &vector(&[
+            vec![1, b'f', 0, 0],
+            vec![1, b'g', 0, 1],
+            vec![1, b'o', 0, 4],
+        ]),
+    ));
+    out.extend(section(
+        10,
+        &vector(&[
+            body(&[0], &fill),
+            body(&[0], &grow),
+            body(&[0], &[0x41, 0, 0x0b]),
+            body(&[0], &[0x41, 0, 0x0b]),
+            body(&[0], &out_of_bounds),
+        ]),
+    ));
+    let bytes = out;
+    let module = wasm_module::parse(&bytes).unwrap();
+    crate::wasm_validate::validate_bodies(&module, &bytes).unwrap();
+    let plan = super::lower::lower_module(&module, &bytes).unwrap();
+    let mut memory = vec![0u8; 65536];
+    for (name, expected) in [("f", 1i32), ("g", 2)] {
+        let lowered = plan.export(name).unwrap();
+        let mut table = super::emulate::table_from_plan(plan.table.as_ref());
+        assert_eq!(
+            super::reference::evaluate_with_table(&lowered.instructions, &[], &mut [], &mut table)
+                .unwrap(),
+            [i64::from(expected)]
+        );
+        let emulation = super::emulate::run_module(&plan, name, &mut memory, &[], 100_000).unwrap();
+        assert_eq!(emulation.results, [(ValType::I32, i64::from(expected))]);
+        assert_eq!(
+            interpreter_export(&bytes, name, &[]).unwrap(),
+            [Value::I32(expected)]
+        );
+    }
+    let lowered = plan.export("o").unwrap();
+    let mut table = super::emulate::table_from_plan(plan.table.as_ref());
+    assert!(matches!(
+        super::reference::evaluate_with_table(&lowered.instructions, &[], &mut [], &mut table),
+        Err(TrapKind::OutOfBoundsTable)
+    ));
+    assert!(matches!(
+        super::emulate::run_module(&plan, "o", &mut memory, &[], 100_000),
+        Err(super::emulate::EmuError::Trap {
+            kind: TrapKind::OutOfBoundsTable,
+            ..
+        })
+    ));
+    assert!(matches!(
+        interpreter_export(&bytes, "o", &[]),
+        Err(CallError::Trap(Trap::OutOfBoundsTable))
+    ));
+}
+
+#[test]
+fn table_copy_charges_each_element_against_the_step_budget() {
+    let mut code = vec![0x41, 0, 0x41, 0, 0x41];
+    code.extend(leb(1000));
+    code.extend([0xfc, 14, 0, 0, 0x41, 0, 0x0b]);
+    let mut out = HEADER.to_vec();
+    out.extend(section(1, &vector(&[func_type(&[], &[0x7f])])));
+    out.extend(section(3, &vector(&[vec![0]])));
+    let mut table = vec![0x70, 0x01];
+    table.extend(leb(1000));
+    table.extend(leb(1000));
+    out.extend(section(4, &vector(&[table])));
+    out.extend(section(7, &vector(&[vec![1, b'f', 0, 0]])));
+    out.extend(section(10, &vector(&[body(&[0], &code)])));
+    let bytes = out;
+    let module = wasm_module::parse(&bytes).unwrap();
+    crate::wasm_validate::validate_bodies(&module, &bytes).unwrap();
+    let plan = super::lower::lower_module(&module, &bytes).unwrap();
+    let limits = super::emulate::InstanceLimits {
+        memory_bytes: 65536,
+        start_step_limit: 1000,
+    };
+    let mut instance = super::emulate::Instance::new(plan, Default::default(), limits).unwrap();
+    assert!(matches!(
+        instance.call("f", &[], 50),
+        Err(super::emulate::EmuError::StepLimit { .. })
+    ));
+    assert_eq!(instance.table_len(), 1000);
+}
