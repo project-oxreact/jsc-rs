@@ -798,19 +798,50 @@ impl HostConstructor {
     }
 
     // Callable intrinsics that a Proxy may use as its ordinary call target.
-    // One predicate keeps construction and call capability in step.
+    // Every host constructor is a function value, even when calling it without
+    // `new` throws, and the call forwards to the same VM dispatch.
     pub(super) fn proxy_callable_intrinsic(self) -> bool {
         self.is_object_intrinsic()
+            || matches!(self, Self::Builtin(_))
+            || self.proxy_constructable()
             || matches!(
                 self,
-                Self::Builtin(BuiltinFrame::Array(
-                    ArrayBuiltin::ForEach
-                        | ArrayBuiltin::Find
-                        | ArrayBuiltin::FindIndex
-                        | ArrayBuiltin::FindLast
-                        | ArrayBuiltin::FindLastIndex
-                ))
+                Self::BigInt
+                    | Self::IsView
+                    | Self::ProxyRevocable
+                    | Self::Eval
+                    | Self::EvalScript
+                    | Self::Load
+                    | Self::CreateGlobalObject
+                    | Self::CreateRealm
             )
+    }
+
+    /// Whether `new` through a proxy can dispatch to this builtin.
+    pub(super) fn proxy_constructable(self) -> bool {
+        matches!(
+            self,
+            Self::Date
+                | Self::Array
+                | Self::ArrayBuffer
+                | Self::SharedArrayBuffer
+                | Self::DataView
+                | Self::TypedArray(_)
+                | Self::Object
+                | Self::Error(_)
+                | Self::Collection(_)
+                | Self::RegExp
+                | Self::Proxy
+                | Self::Number
+                | Self::Boolean
+                | Self::String
+                | Self::Function
+                | Self::GeneratorFunction
+                | Self::AsyncFunction
+                | Self::AsyncGeneratorFunction
+                | Self::WeakReference(_)
+                | Self::Disposable(_)
+        ) || matches!(self, Self::Wasm(function) if function.is_constructor())
     }
 
     // These functions can also be entered as property hooks or proxy traps.

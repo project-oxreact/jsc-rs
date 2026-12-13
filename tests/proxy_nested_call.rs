@@ -124,11 +124,11 @@ fn nested_proxy_calls_match_native() {
 }
 
 #[test]
-fn an_unsupported_intrinsic_proxy_target_is_explicitly_refused() {
+fn an_unsupported_exotic_proxy_target_is_explicitly_refused() {
     let output = run_script(
         OsStr::new(env!("CARGO_BIN_EXE_jsc")),
         None,
-        "var p = new Proxy(parseInt, {}); p('1')",
+        "new Proxy(new Uint8Array(2), {})",
     );
     assert!(!output.status.success(), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);

@@ -2708,6 +2708,34 @@ fn drive<'a, B: ScriptHost>(
                 let mut bound = false;
                 let function = if let Callee::Register(reg) = target {
                     let mut function = active.frame().0.read(reg)?;
+                    // Resolve a callable proxy before deciding how to dispatch
+                    // its target. Host constructors and builtins need their own
+                    // frame even when reached through traps.
+                    if let RuntimeValue::Object(proxy) = &function
+                        && proxy.proxy_callable(construct)
+                    {
+                        match proxy.proxy_call(
+                            construct,
+                            &receiver,
+                            &args,
+                            &mut stack.budget,
+                            offset,
+                        ) {
+                            Ok(target) => function = RuntimeValue::Object(target),
+                            Err(Error::Accessor(call)) => {
+                                active.call_site = offset;
+                                active.dst = Destination::Register(dst);
+                                stack.accessor(*call, &functions, &realm, &mut available)?;
+                                continue;
+                            }
+                            Err(Error::Property) => {
+                                let value = realm.property_error()?;
+                                stack.raise(&mut available, offset, value)?;
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
                     bound = function.object().is_ok_and(|o| o.is_bound());
                     if bound {
                         if construct && !function.object()?.bound_constructor() {

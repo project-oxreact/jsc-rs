@@ -4,7 +4,6 @@
 // See ../../WEBKIT-LICENSES.
 
 use super::{Error, Kind, ObjectRef, R, Runtime, Site, Trap};
-use crate::interpreter::object::{CollectionFunction, HostConstructor};
 
 impl ObjectRef {
     /// Only use the target for intrinsic lookup when no script can
@@ -50,24 +49,9 @@ impl ObjectRef {
                     .borrow()
                     .get(&target)
                     .is_some_and(|kind| {
-                        matches!(
-                            kind,
-                            HostConstructor::Collection(_)
-                                | HostConstructor::Object
-                                | HostConstructor::Error(_)
-                                | HostConstructor::WeakReference(_)
-                                | HostConstructor::Disposable(_)
-                        ) || kind.dynamic_function_prefix().is_some()
-                            || !construct && kind.proxy_callable_intrinsic()
+                        kind.proxy_constructable() || !construct && kind.proxy_callable_intrinsic()
                     })
-                || (!construct
-                    && matches!(
-                        realm.collection_functions.borrow().get(&target),
-                        Some((
-                            _,
-                            CollectionFunction::Method(_) | CollectionFunction::IsArray
-                        ))
-                    ))
+                || (!construct && realm.collection_functions.borrow().contains_key(&target))
             {
                 return true;
             }
@@ -106,10 +90,10 @@ impl ObjectRef {
                 current = target;
                 continue;
             }
-            if target.is_bound()
-                || target.host_constructor().is_some()
-                || target.collection_function().is_some()
-            {
+            if target.host_constructor().is_some() {
+                return Ok(target);
+            }
+            if target.is_bound() || target.collection_function().is_some() {
                 // Use the same continuation as a trap getter returning undefined.
                 let forward = Trap {
                     proxy: current,

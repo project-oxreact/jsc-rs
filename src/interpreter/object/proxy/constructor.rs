@@ -3,7 +3,7 @@
 // See ../../WEBKIT-LICENSES.
 
 use super::{Error, ObjError, R, Runtime, Site, Value, Word};
-use crate::interpreter::object::{CollectionFunction, HostConstructor, Realm};
+use crate::interpreter::object::{HostConstructor, Realm};
 use crate::property::Descriptor;
 use std::rc::Rc;
 
@@ -106,16 +106,17 @@ impl Runtime<'_> {
                 target.host_constructor(),
                 Some(HostConstructor::Collection(_))
             )
-            || matches!(
-                target.collection_function(),
-                Some((
-                    _,
-                    CollectionFunction::Method(_) | CollectionFunction::IsArray
-                ))
-            );
+            || target.collection_function().is_some();
         let intrinsic_callable = target
             .host_constructor()
             .is_some_and(HostConstructor::proxy_callable_intrinsic);
+        // Exotic objects can still forward ordinary properties; operations
+        // that need their internal slots keep the target's own brand checks
+        // and may refuse explicitly.
+        let exotic_target = target.date_value().is_some()
+            || target.is_regexp()
+            || target.is_arguments()
+            || target.is_symbol_wrapper();
         // A Map, Set or array iterator's state is an internal slot, not a
         // forwarded property. Ordinary properties still forward, and the
         // iterator methods keep their brand check, so a proxy receiver is
@@ -124,6 +125,7 @@ impl Runtime<'_> {
         if !(supported(target)
             || collection_target
             || intrinsic_callable
+            || exotic_target
             || iterator_target
             || target.is_bound()
             || target.is_proxy())
