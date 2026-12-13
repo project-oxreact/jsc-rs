@@ -613,6 +613,11 @@ impl Runtime<'_> {
                         ));
                     }
                     if method != ObjectMethod::PreventExtensions && object.typed_has_elements() {
+                        // SetIntegrityLevel prevents extensions before it tries to redefine
+                        // the first element. The failure leaves that change observable.
+                        space
+                            .prevent_extensions(object.0.id)
+                            .map_err(|error| self.fail(error, site))?;
                         return Err(self.throw_type_error(
                             "Attempting to store non-configurable property on a typed array at index: 0",
                             site,

@@ -35,3 +35,5 @@ JSON => {"0":4,"1":5}
 JSON bigint !! TypeError: JSON.stringify cannot serialize BigInt.
 propertyIsEnumerable => [true,false]
 toLocaleString => 1,2
+failed freeze => ["TypeError",false,false]
+failed seal => ["TypeError",false,false]

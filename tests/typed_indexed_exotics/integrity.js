@@ -37,3 +37,5 @@ show('JSON', () => JSON.stringify(new Uint8Array([4, 5])));
 show('JSON bigint', () => JSON.stringify(new BigInt64Array(1)));
 show('propertyIsEnumerable', () => [new Uint8Array(2).propertyIsEnumerable(0), new Uint8Array(2).propertyIsEnumerable(2)]);
 show('toLocaleString', () => new Uint8Array([1, 2]).toLocaleString());
+show('failed freeze', () => { var a = new Uint8Array(1); try { Object.freeze(a); } catch (e) { return [e.name, Object.isExtensible(a), Object.isFrozen(a)]; } });
+show('failed seal', () => { var a = new Uint8Array(1); try { Object.seal(a); } catch (e) { return [e.name, Object.isExtensible(a), Object.isSealed(a)]; } });
