@@ -34,6 +34,8 @@ impl Compiler<'_> {
             ArrayBuiltin::From => (self.array_from(&[first, first + 1, first + 2], (0, 0))?, 3),
             ArrayBuiltin::FromAsync => (self.array_from_async()?, 3),
             ArrayBuiltin::Of => (self.array_of()?, 0),
+            ArrayBuiltin::Sort => (self.sort_frame(builtins::ArrayMethod::Sort)?, 1),
+            ArrayBuiltin::ToSorted => (self.sort_frame(builtins::ArrayMethod::ToSorted)?, 1),
             ArrayBuiltin::SortRead => (self.sort_read(first - 1, first)?, 1),
             ArrayBuiltin::SortWrite => (self.sort_write(first - 1, first)?, 1),
             ArrayBuiltin::SortClone => (self.sort_clone(first - 1)?, 0),

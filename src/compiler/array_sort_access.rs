@@ -21,10 +21,29 @@
 //! * `SortClone` is the start of `toSorted`: the length, a `RangeError` above 2 ** 32 - 1, and
 //!   a `Get` for each index, defined in a new array that the ordinary sort then orders.
 
+use super::builtins::ArrayMethod;
 use super::*;
 use crate::interpreter::TypedStep;
 
 impl Compiler<'_> {
+    /// The frame of `Array.prototype.sort` and `toSorted`, with `this` and the comparator in
+    /// its first two registers. The comparator is checked before the receiver is looked at,
+    /// as the pinned engine does, then the receiver becomes an object and the sort is the one
+    /// that `typed_sort` lowers, so a receiver whose elements run script is read and written
+    /// by the loops below.
+    pub(super) fn sort_frame(&mut self, method: ArrayMethod) -> Result<i32> {
+        let first = FIRST_ARGUMENT as i32;
+        let copies = self.constant(Word::from_bool(matches!(method, ArrayMethod::ToSorted)))?;
+        self.sort_step(TypedStep::SortCheck, &[first, copies])?;
+        let object = self.sort_step(TypedStep::SortReceiver, &[first - 1, copies])?;
+        self.typed_sort(
+            method,
+            &[object, first],
+            (0, 0),
+            crate::interpreter::SortMode::Array,
+        )
+    }
+
     fn sort_step(&mut self, step: TypedStep, inputs: &[i32]) -> Result<i32> {
         self.emit_call(
             Callee::Host(Host::TypedIteration(step)),

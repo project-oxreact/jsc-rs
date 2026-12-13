@@ -439,7 +439,7 @@ impl Compiler<'_> {
         method: ArrayMethod,
         inputs: &[i32],
         call: (usize, usize),
-        intrinsic: bool,
+        mode: interpreter::SortMode,
     ) -> Result<i32> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let receiver = inputs[0];
@@ -447,7 +447,7 @@ impl Compiler<'_> {
         let step = |step| Callee::Host(Host::TypedIteration(step));
         let result = self.local()?;
         let copies = self.constant(Word::from_bool(matches!(method, ArrayMethod::ToSorted)))?;
-        let resolved = self.constant(Word::from_bool(intrinsic))?;
+        let resolved = self.constant(mode.word())?;
         // The comparator and conversion hooks run in this caller's bytecode.
         // Preserve the intervening native frame for exception stack walks.
         let start = self.out.position();
@@ -497,9 +497,10 @@ impl Compiler<'_> {
                 Some(receiver),
             )?;
             let off = self.constant(Word::FALSE)?;
+            let copy = self.constant(interpreter::SortMode::Copy.word())?;
             let job = self.emit_call(
                 step(TypedStep::SortBegin),
-                &[clone, comparator, off, truth],
+                &[clone, comparator, off, copy],
                 call,
                 false,
             )?;
@@ -574,7 +575,7 @@ impl Compiler<'_> {
         }
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(method_itself)?;
-        let called = if intrinsic {
+        let called = if mode == interpreter::SortMode::Typed {
             let op = if matches!(method, ArrayMethod::Sort) {
                 interpreter::TypedMethod::Sort
             } else {

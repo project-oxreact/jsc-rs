@@ -1,0 +1,449 @@
+function,1,sort
+{"writable":true,"enumerable":false,"configurable":true},function
+true,true,true
+function sort() {
+    [native code]
+}
+function sort() {
+    [native code]
+}
+[object Function]
+length,name
+false,true
+true
+TypeError: function is not a constructor (evaluating 'new S()')
+TypeError: function is not a constructor (evaluating 'new (S.bind(null))()')
+TypeError: Reflect.construct requires the first argument be a constructor
+1,2,1
+{"value":1,"writable":false,"enumerable":false,"configurable":true}{"value":"sort","writable":false,"enumerable":false,"configurable":true}
+bound sort,1,0
+-1,true,false
+true
+function,1,toSorted
+{"writable":true,"enumerable":false,"configurable":true},function
+true,true,true
+function toSorted() {
+    [native code]
+}
+function toSorted() {
+    [native code]
+}
+[object Function]
+length,name
+false,true
+true
+TypeError: function is not a constructor (evaluating 'new TS()')
+TypeError: function is not a constructor (evaluating 'new (TS.bind(null))()')
+TypeError: Reflect.construct requires the first argument be a constructor
+1,2,1
+{"value":1,"writable":false,"enumerable":false,"configurable":true}{"value":"toSorted","writable":false,"enumerable":false,"configurable":true}
+bound toSorted,1,0
+-1,true,false
+true
+1,2,3
+3,2,1
+1,2,3
+TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+TypeError: null is not an object (evaluating 'S.call(null)')
+TypeError: undefined is not an object (evaluating 'S.call(undefined)')
+TypeError: undefined is not an object (evaluating 'S.call()')
+TypeError: undefined is not an object (evaluating 'S()')
+TypeError: undefined is not an object (evaluating 'S(ASC)')
+object
+object
+object
+object
+TypeError: Attempted to assign to readonly property.
+object
+object
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+object
+false
+object
+3,2,1|3 3,2,1|3
+1,2,3|3 1,2,3|3true
+1,2,3|3 1,2,3|3true
+|0 |0true
+5|1 5|1true
+a,b,-|3 a,b,-|3
+a,b|2 a,b|2
+v,ab
+|-3
+|undefined
+-,-|2
+object
+function (a, b, c) {}
+object
+1,2,3
+3,2,1
+0,0,1,3,NaN
+1,2,3
+0
+3
+3,2,1|3
+1,2,3|3 1,2,3|3
+1,2,3
+3,2,1
+1,2,3
+TypeError: Array.prototype.toSorted requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.toSorted requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.toSorted requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.toSorted requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.toSorted requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.toSorted requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.toSorted requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.toSorted requires that |this| not be null or undefined
+TypeError: Array.prototype.toSorted requires that |this| not be null or undefined
+TypeError: Array.prototype.toSorted requires that |this| not be null or undefined
+TypeError: Array.prototype.toSorted requires that |this| not be null or undefined
+TypeError: Array.prototype.toSorted requires that |this| not be null or undefined
+
+
+
+
+a,b,c
+
+c
+c,b,a
+a,b,c
+
+false
+3,2,1
+3,1,2|3 3,2,1|3
+3,1,2|3 1,2,3|3false
+3,1,2|3 1,2,3|3false
+|0 |0false
+5|1 5|1false
+b,-,a|3 a,b,undefined|3
+b,a|2 a,b|2
+v,ab
+|0
+|0
+undefined,undefined|2
+
+,,
+
+1,2,3
+3,2,1
+0,0,1,3,NaN
+1,2,3
+0
+3
+3,2,1|3
+3,1,2|3 1,2,3|3
+1,2,3
+1,2,3
+3,2,1
+3,2,1
+3,2,1
+TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+1,2,3
+1,2,3
+TypeError: null is not an object (evaluating 'S.apply(null, [DESC])')
+TypeError: null is not an object (evaluating 'S.apply(null)')
+1,2,3
+3,2,1
+3,2,1
+1,2,3
+1,2,3
+1,2,3
+TypeError: null is not an object (evaluating 'S.bind(null)()')
+TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+TypeError: undefined is not an object (evaluating 'S.bind(undefined, DESC)()')
+3
+1,2,3
+3,2,1
+TypeError: null is not an object (evaluating 'Reflect.apply(S, null, [])')
+TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+3,2,1
+3,2,1
+3,2,1
+1,2,3
+TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+3,2,1|9,8,7
+3,2,1
+1,2,3|3
+1,2,3|3
+object
+a,b|2a,b|2
+7,8,9
+true
+TypeError: undefined is not an object (evaluating 'm()')
+3,2,1
+1,2,3
+3,2,1
+3,2,1
+3,2,1
+3,2,1
+undefined
+TypeError: null is not an object (evaluating 'a.sort')
+TypeError: undefined is not an object (evaluating 'a.sort')
+TypeError: undefined is not an object (evaluating '(0, a.sort)(DESC)')
+3,2,1
+3,2,1truetruefalse
+own
+3,2,1true
+TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+3,2,1|3true
+3,2,1|3true
+TypeError: o.sort is not a function. (In 'o.sort()', 'o.sort' is undefined)
+undefined
+TypeError: ({}).sort is not a function. (In '({}).sort()', '({}).sort' is undefined)
+TypeError: 'abc'.sort is not a function. (In ''abc'.sort()', ''abc'.sort' is undefined)
+TypeError: (5).sort is not a function. (In '(5).sort()', '(5).sort' is undefined)
+TypeError: new Map().sort is not a function. (In 'new Map().sort()', 'new Map().sort' is undefined)
+TypeError: (function () {}).sort is not a function. (In '(function () {}).sort()', '(function () {}).sort' is undefined)
+1,2,3
+3,2,1
+false
+false
+TypeError: Receiver should be a typed array view
+1,2,3
+1,2,3
+3,2,1
+3,2,1
+3,2,1
+TypeError: Array.prototype.toSorted requires the comparator argument to be a function or undefined
+1,2,3
+1,2,3
+TypeError: Array.prototype.toSorted requires that |this| not be null or undefined
+TypeError: Array.prototype.toSorted requires that |this| not be null or undefined
+1,2,3
+3,2,1
+3,2,1
+1,2,3
+1,2,3
+1,2,3
+TypeError: Array.prototype.toSorted requires that |this| not be null or undefined
+TypeError: Array.prototype.toSorted requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.toSorted requires that |this| not be null or undefined
+3
+1,2,3
+3,2,1
+TypeError: Array.prototype.toSorted requires that |this| not be null or undefined
+TypeError: Array.prototype.toSorted requires the comparator argument to be a function or undefined
+3,2,1
+3,2,1
+3,2,1
+1,2,3
+TypeError: Array.prototype.toSorted requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.toSorted requires the comparator argument to be a function or undefined
+3,2,1|9,8,7
+3,2,1
+1,2,3|3
+1,2,3|3
+
+a,b|2b,a|2
+7,8,9
+true
+TypeError: Array.prototype.toSorted requires that |this| not be null or undefined
+3,2,1
+1,2,3
+3,2,1
+3,2,1
+3,2,1
+3,2,1
+undefined
+TypeError: null is not an object (evaluating 'a.toSorted')
+TypeError: undefined is not an object (evaluating 'a.toSorted')
+TypeError: Array.prototype.toSorted requires that |this| not be null or undefined
+3,2,1
+3,2,1falsefalsetrue
+own
+3,2,1false
+TypeError: Array.prototype.toSorted requires the comparator argument to be a function or undefined
+3,2,1|3false
+3,2,1|3false
+TypeError: o.toSorted is not a function. (In 'o.toSorted()', 'o.toSorted' is undefined)
+undefined
+TypeError: ({}).toSorted is not a function. (In '({}).toSorted()', '({}).toSorted' is undefined)
+TypeError: 'abc'.toSorted is not a function. (In ''abc'.toSorted()', ''abc'.toSorted' is undefined)
+TypeError: (5).toSorted is not a function. (In '(5).toSorted()', '(5).toSorted' is undefined)
+TypeError: new Map().toSorted is not a function. (In 'new Map().toSorted()', 'new Map().toSorted' is undefined)
+TypeError: (function () {}).toSorted is not a function. (In '(function () {}).toSorted()', '(function () {}).toSorted' is undefined)
+1,2,3
+3,2,1
+false
+false
+TypeError: Receiver should be a typed array view
+own,1,2,3
+TypeError: a.sort is not a function. (In 'a.sort()', 'a.sort' is undefined)
+TypeError: a.sort is not a function. (In 'a.sort()', 'a.sort' is null)
+3,2,1get,
+getterget,
+RangeError: get
+proto
+TypeError: a.sort is not a function. (In 'a.sort()', 'a.sort' is undefined)
+TypeError: a.sort is not a function. (In 'a.sort()', 'a.sort' is undefined)
+3,2,1
+replaced,3,2,1
+TypeError,3,2,1
+TypeError: [3, 1, 2].sort is not a function. (In '[3, 1, 2].sort()', '[3, 1, 2].sort' is undefined),true
+false,undefined,function,true
+3,2,1
+TypeError,optional ok,TypeError
+3,2,1proto get,
+TypeError: Attempted to assign to readonly property.
+3,2,1x
+3,2,1
+3,2,1|3
+cv,cv,cv,
+own,1,2,3
+TypeError: a.toSorted is not a function. (In 'a.toSorted()', 'a.toSorted' is undefined)
+TypeError: a.toSorted is not a function. (In 'a.toSorted()', 'a.toSorted' is null)
+3,2,1get,
+getterget,
+RangeError: get
+proto
+TypeError: a.toSorted is not a function. (In 'a.toSorted()', 'a.toSorted' is undefined)
+TypeError: a.toSorted is not a function. (In 'a.toSorted()', 'a.toSorted' is undefined)
+3,2,1
+replaced,3,2,1
+TypeError,3,2,1
+TypeError: [3, 1, 2].toSorted is not a function. (In '[3, 1, 2].toSorted()', '[3, 1, 2].toSorted' is undefined),true
+false,undefined,function,true
+3,2,1
+TypeError,optional ok,TypeError
+3,2,1proto get,
+object,a,b,c,
+3,2,1x
+3,2,1
+3,2,1|3
+cv,cv,cv,
+1,2,3
+1,2,3polluted
+polluted
+polluted
+g1,s1=3,1,acc,9|3 1,acc,9|3
+g1,s1=3,1,acc,9|3 1,acc,9|3
+g1,s1=3,1,acc,9|3 1,acc,9|3
+pg,ps9,1,2,3,-,-|5 1,2,3,-,-|5
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+RangeError: g
+g0,ts,s0=1,acc,2,object|3 acc,2,object|3
+RangeError: c
+3,2,1|3c
+1,2,3,-,-,z|6
+get:length,has:0,get:0,has:1,get:1,has:2,get:2,set:0=1,getOwnPropertyDescriptor:0,defineProperty:0,set:1=2,getOwnPropertyDescriptor:1,defineProperty:1,set:2=3,getOwnPropertyDescriptor:2,defineProperty:2,1,2,3|3
+get:length,has:0,get:0,has:1,get:1,has:2,get:2,set:0=3,getOwnPropertyDescriptor:0,defineProperty:0,set:1=2,getOwnPropertyDescriptor:1,defineProperty:1,set:2=1,getOwnPropertyDescriptor:2,defineProperty:2,true
+get:sort,get:length,has:0,get:0,has:1,get:1,has:2,get:2,set:0=3,getOwnPropertyDescriptor:0,defineProperty:0,set:1=2,getOwnPropertyDescriptor:1,defineProperty:1,set:2=1,getOwnPropertyDescriptor:2,defineProperty:2,true
+get:length,has:0,get:0,has:1,get:1,has:2,get:2,set:0=1,getOwnPropertyDescriptor:0,defineProperty:0,set:1=2,getOwnPropertyDescriptor:1,defineProperty:1,set:2=3,getOwnPropertyDescriptor:2,defineProperty:2,true
+get:length,has:0,get:0,has:1,get:1,set:0=1,getOwnPropertyDescriptor:0,defineProperty:0,set:1=3,getOwnPropertyDescriptor:1,defineProperty:1,
+RangeError: len
+get:length,has:0,get:0,has:1,has:2,get:2,set:0=2,getOwnPropertyDescriptor:0,defineProperty:0,set:1=3,getOwnPropertyDescriptor:1,defineProperty:1,deleteProperty:2,2,3,-|3
+TypeError: Proxy object's 'set' trap returned falsy value for property '0'
+get:length,has:0,get:0,has:1,get:1,has:2,get:2,set:0=1,getOwnPropertyDescriptor:0,defineProperty:0,set:1=2,getOwnPropertyDescriptor:1,defineProperty:1,set:2=3,getOwnPropertyDescriptor:2,defineProperty:2,true
+TypeError: Unable to delete property.
+get:length,has:0,get:0,has:1,get:1,has:2,get:2,has:3,has:4,set:0=1,getOwnPropertyDescriptor:0,defineProperty:0,set:1=2,getOwnPropertyDescriptor:1,defineProperty:1,set:2=3,getOwnPropertyDescriptor:2,defineProperty:2,deleteProperty:3,deleteProperty:4,1,2,3,-,-|5
+get:length,has:0,get:0,has:1,get:1,has:2,get:2,set:0=3,getOwnPropertyDescriptor:0,defineProperty:0,set:1=2,getOwnPropertyDescriptor:1,defineProperty:1,set:2=1,getOwnPropertyDescriptor:2,defineProperty:2,true
+get:length,has:0,get:0,has:1,get:1,has:2,get:2,set:0=3,getOwnPropertyDescriptor:0,defineProperty:0,set:1=2,getOwnPropertyDescriptor:1,defineProperty:1,set:2=1,getOwnPropertyDescriptor:2,defineProperty:2,true
+undefined
+TypeError: p.sort is not a function. (In 'p.sort()', 'p.sort' is undefined)
+TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+true
+true
+true
+g1,s1=3,8,acc,2|3 8,acc,2|3
+g1,s1=3,8,acc,2|3 8,acc,2|3
+len,3,2,1|3
+TypeError: Attempted to assign to readonly property.
+TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+3,2,1trueobject
+TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+1,2,3false
+1,3,NaN
+len,1,3
+1,2,3
+0,1,2
+1,2,3
+1,2,3|3vo,vo,vo,
+g1,3,acc,1|3 1,3,9|3
+g1,3,acc,1|3 1,3,9|3
+g1,3,acc,1|3 1,3,9|3
+pg,3,-,1,-,2|5 1,2,3,9,undefined|5
+3,2,1|3 1,2,3|3
+3,-,1|3 1,3,undefined|3
+RangeError: g
+g0,ts,acc,2,1|3 1,2,object|3
+RangeError: c
+3,2,1|3c
+3,-,-,-,-,z|6
+get:length,get:0,get:1,get:2,1,2,3|3
+get:length,get:0,get:1,get:2,false
+get:toSorted,get:length,get:0,get:1,get:2,false
+get:length,get:0,get:1,get:2,false
+get:length,get:0,get:1,
+RangeError: len
+get:length,get:0,get:1,get:2,1,2,3|3
+1,2,3
+get:length,get:0,get:1,get:2,false
+1,2,3,,
+get:length,get:0,get:1,get:2,get:3,get:4,1,2,3,undefined,undefined|5
+get:length,get:0,get:1,get:2,false
+get:length,get:0,get:1,get:2,false
+undefined
+TypeError: p.toSorted is not a function. (In 'p.toSorted()', 'p.toSorted' is undefined)
+TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+false
+false
+false
+g1,3,acc,2|3 8,3,2|3
+g1,3,acc,2|3 8,3,2|3
+len,3,2,1|3
+3,1,2|33,2,1|3
+RangeError: Array length must be a positive integer of safe magnitude.
+TypeError: Array.prototype.toSorted requires the comparator argument to be a function or undefined
+TypeError: Array.prototype.toSorted requires the comparator argument to be a function or undefined
+3,2,1falseobject
+TypeError: Array.prototype.toSorted requires the comparator argument to be a function or undefined
+1,2,3true
+1,3,NaN
+len,1,3
+1,2,3
+0,1,2,3,2
+1,2,3
+1,2,3|3vo,vo,vo,
+inner@:447:47 sort@native @:414:117 T@:6:32 global code@:414:91
+inner@:447:47 sort@native @:415:112 T@:6:32 global code@:415:91
+inner@:447:47 sort@native @:416:113 T@:6:32 global code@:416:91
+inner@:447:47 sort@native @:417:119 T@:6:32 global code@:417:91
+inner@:447:47 sort@native @:418:144 outer@:447:84 @:418:111 T@:6:32 global code@:418:91
+inner@:447:47 sort@native @:419:139 outer@:447:84 @:419:111 T@:6:32 global code@:419:91
+get@:420:209 sort@native @:420:254 outer@:447:84 @:420:111 T@:6:32 global code@:420:91
+inner@:447:47 sort@native @:421:154 sort@native @:421:117 T@:6:32 global code@:421:91
+inner@:447:47 sort@native @:422:135 T@:6:32 global code@:422:91
+inner@:447:47 sort@native @:423:112 T@:6:32 global code@:423:91
+inner@:447:47 sort@native
+inner@:447:47
+inner@:447:47 sort@native @:426:117 T@:6:32 global code@:426:91
+inner@:447:47 sort@native @:427:144 T@:6:32 global code@:427:91
+f@:428:188 sort@native @:428:236 T@:6:32 global code@:428:91
+f@:429:154 sort@native @:429:189 T@:6:32 global code@:429:91
+f@:430:154 sort@native @:430:185 T@:6:32 global code@:430:91
+inner@:447:47 toSorted@native @:431:121 T@:6:32 global code@:431:91
+inner@:447:47 toSorted@native @:432:113 T@:6:32 global code@:432:91
+inner@:447:47 toSorted@native @:433:114 T@:6:32 global code@:433:91
+inner@:447:47 toSorted@native @:434:119 T@:6:32 global code@:434:91
+inner@:447:47 toSorted@native @:435:148 outer@:447:84 @:435:111 T@:6:32 global code@:435:91
+inner@:447:47 toSorted@native @:436:140 outer@:447:84 @:436:111 T@:6:32 global code@:436:91
+get@:437:209 toSorted@native @:437:258 outer@:447:84 @:437:111 T@:6:32 global code@:437:91
+inner@:447:47 toSorted@native @:438:162 toSorted@native @:438:121 T@:6:32 global code@:438:91
+inner@:447:47 toSorted@native @:439:139 T@:6:32 global code@:439:91
+inner@:447:47 toSorted@native @:440:113 T@:6:32 global code@:440:91
+inner@:447:47 toSorted@native
+inner@:447:47
+inner@:447:47 toSorted@native @:443:121 T@:6:32 global code@:443:91
+inner@:447:47 toSorted@native @:444:148 T@:6:32 global code@:444:91
+f@:445:188 toSorted@native @:445:237 T@:6:32 global code@:445:91
+f@:446:154 toSorted@native @:446:193 T@:6:32 global code@:446:91
+f@:447:154 toSorted@native @:447:186 T@:6:32 global code@:447:91

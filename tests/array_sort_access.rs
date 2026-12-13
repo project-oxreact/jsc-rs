@@ -27,9 +27,8 @@
 //! `Error::StringLimit`, or a refusal) that the tests below assert and never accept in place
 //! of an answer.
 //!
-//! Not covered: a proxy with a `get` trap, because the engine has no methods as values, and
-//! `sort` on an object that does not inherit it, which is a refusal here and a `TypeError`
-//! natively.
+//! The functions themselves, their calls through `call`, `apply` and `bind`, and shadowing are
+//! in `tests/array_sort_builtin.rs`.
 
 use jsc_rs::compiler::{Error as CompileError, Script, compile};
 use jsc_rs::interpreter::Error;
@@ -435,8 +434,8 @@ const MISSING_METHOD: &str =
     "try { print(({ length: 2, 0: 2, 1: 1 }).sort()) } catch (e) { print(e.name) }";
 
 #[test]
-fn missing_method_is_refused() {
-    assert!(refused(MISSING_METHOD));
+fn missing_method_throws_a_type_error() {
+    assert_eq!(lines(MISSING_METHOD), ["TypeError"]);
 }
 
 // ---------------------------------------------------------------------------------------

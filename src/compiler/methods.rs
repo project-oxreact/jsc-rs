@@ -731,11 +731,6 @@ impl Compiler<'_> {
                 value
             }
             Host::ArrayMethod(ArrayMethod::Join) => self.array_join(&inputs, call)?,
-            Host::ArrayMethod(method @ (ArrayMethod::Sort | ArrayMethod::ToSorted))
-                if !inputs.is_empty() =>
-            {
-                self.typed_sort(method, &inputs, call, false)?
-            }
             Host::ArrayMethod(ArrayMethod::ToLocaleString) => self.locale_string(&inputs, call)?,
             _ => self.emit_call(Callee::Host(host), &inputs, call, false)?,
         };

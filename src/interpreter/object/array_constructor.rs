@@ -15,6 +15,8 @@ pub(crate) enum ArrayBuiltin {
     From,
     FromAsync,
     Of,
+    Sort,
+    ToSorted,
     SortRead,
     SortWrite,
     SortClone,

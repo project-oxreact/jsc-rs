@@ -873,7 +873,8 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
                 || (typed && matches!(method, At | Slice | IndexOf | LastIndexOf | Includes))
         }
         Host::ArrayMethod(method) => {
-            receiver.is_array()
+            // `sort` and `toSorted` of an array are functions to find, not virtual methods.
+            (receiver.is_array() && !matches!(method, ArrayMethod::Sort | ArrayMethod::ToSorted))
                 || (typed
                     && matches!(
                         method,

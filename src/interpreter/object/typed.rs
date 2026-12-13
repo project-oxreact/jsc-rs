@@ -104,7 +104,7 @@ mod hex;
 mod methods;
 mod sorting;
 use crate::property::{Descriptor, SymbolId};
-pub(crate) use callbacks::TypedStep;
+pub(crate) use callbacks::{SortMode, TypedStep};
 pub(crate) use hex::HexMethod;
 pub(crate) use methods::TypedMethod;
 use std::{

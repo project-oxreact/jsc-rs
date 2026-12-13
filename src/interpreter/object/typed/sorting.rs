@@ -77,6 +77,7 @@ use crate::buffers::{TypedArray, Value as ElementValue};
 use crate::typed_sort::{Sorter, Step, goes_first};
 
 use super::super::array::{ArraySort, SortChoice, utf16_key};
+use super::callbacks::SortMode;
 
 /// A sort with a comparator in progress.
 pub(in crate::interpreter::object) struct SortJob {
@@ -134,9 +135,10 @@ impl Runtime<'_> {
         }
     }
 
-    /// Starts the sort of `sort` or `toSorted`. `args` are the receiver, the comparator and
-    /// whether the method copies, and whether the receiver is the copy that `toSorted` made. The answer is the sort, `undefined` when the method itself
-    /// runs, or `true` when the elements run script and the bytecode must read them.
+    /// Starts the sort of `sort` or `toSorted`. `args` are the receiver, the comparator,
+    /// whether the method copies and the [`SortMode`]. The answer is the sort, `undefined`
+    /// when the method itself runs, or `true` when the elements run script and the bytecode
+    /// must read them.
     pub(super) fn typed_sort_begin(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
         let (Some(R::Object(receiver)), Some(comparator), Some(copies)) =
             (args.first(), args.get(1), args.get(2))
@@ -152,30 +154,26 @@ impl Runtime<'_> {
             return Ok(UNDEFINED);
         }
         let copies = matches!(copies, R::Scalar(word) if *word == Word::TRUE);
-        let name = if copies { "toSorted" } else { "sort" };
-        let Some(Slot::View(view)) = receiver.typed_slot() else {
+        let Some(mode) = SortMode::from_value(args.get(3)) else {
+            return Err(self.unsupported(site));
+        };
+        // `Array.prototype.sort` treats a typed array as any other object whose elements it
+        // reads and writes, so only the typed array methods take the typed sorter.
+        let typed = if mode == SortMode::Typed {
+            receiver.typed_slot()
+        } else {
+            None
+        };
+        let Some(Slot::View(view)) = typed else {
             // Anything else that is not an array runs script when it is read and written,
-            // so bytecode does that. A method the script gave the object is the callee.
+            // so bytecode does that.
             if !receiver.has_array_storage() {
-                // An object that does not inherit the method has no business here: the call
-                // that reached it is the method itself, which refuses.
-                if !receiver.inherits_array_prototype()? {
-                    return Ok(UNDEFINED);
-                }
                 return Ok(Word::TRUE.into());
             }
-            if receiver.defines_method(name)? {
-                return Ok(UNDEFINED);
-            }
-            let fresh = matches!(args.get(3), Some(R::Scalar(word)) if *word == Word::TRUE);
-            return self.array_sort_begin(receiver, copies, by_keys, fresh, site);
+            return self.array_sort_begin(receiver, copies, by_keys, mode == SortMode::Copy, site);
         };
         // The default order of a typed array has no script in it.
         if by_keys {
-            return Ok(UNDEFINED);
-        }
-        // A property the script gave the view is the callee instead.
-        if !matches!(args.get(3), Some(R::Scalar(Word::TRUE))) && receiver.defines_method(name)? {
             return Ok(UNDEFINED);
         }
         self.validate_view(&view, site)?;
@@ -390,6 +388,51 @@ impl Runtime<'_> {
                 ArraySort::element(&holder, position)
             }
         }
+    }
+
+    /// The `TypeError` that `sort` and `toSorted` throw for a comparator that is neither
+    /// `undefined` nor a function, before they look at the receiver. `args` are the comparator
+    /// and whether the method copies.
+    pub(super) fn typed_sort_check(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let (Some(comparator), Some(copies)) = (args.first(), args.get(1)) else {
+            return Err(self.unsupported(site));
+        };
+        let copies = matches!(copies, R::Scalar(word) if *word == Word::TRUE);
+        let callable = match comparator {
+            R::Scalar(word) if *word == Word::UNDEFINED => true,
+            R::Object(object) => object.is_callable()?,
+            _ => false,
+        };
+        if callable {
+            return Ok(UNDEFINED);
+        }
+        Err(self.throw_type_error(
+            if copies {
+                "Array.prototype.toSorted requires the comparator argument to be a function or undefined"
+            } else {
+                "Array.prototype.sort requires the comparator argument to be a function or undefined"
+            },
+            site,
+        ))
+    }
+
+    /// `ToObject` of the receiver of `sort` or `toSorted`. `args` are the receiver and
+    /// whether the method copies. `toSorted` names itself when the receiver is `null` or
+    /// `undefined`; `sort` quotes the call, as the engine does for `ToObject` of a receiver.
+    pub(super) fn typed_sort_receiver(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let (Some(receiver), Some(copies)) = (args.first(), args.get(1)) else {
+            return Err(self.unsupported(site));
+        };
+        if receiver.as_scalar().is_some_and(Word::is_undefined_or_null) {
+            let message = if matches!(copies, R::Scalar(word) if *word == Word::TRUE) {
+                "Array.prototype.toSorted requires that |this| not be null or undefined".to_string()
+            } else {
+                let text = String::from_utf16_lossy(site.text);
+                format!("{receiver} is not an object (evaluating '{text}')")
+            };
+            return Err(self.throw_type_error(&message, site));
+        }
+        self.construct_object(Some(receiver), site.offset)
     }
 
     /// The steps of a sort whose elements bytecode reads and writes: the job that

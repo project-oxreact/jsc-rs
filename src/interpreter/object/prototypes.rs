@@ -51,6 +51,8 @@ pub(super) struct Prototypes {
     lookup_getter: Value,
     lookup_setter: Value,
     array_at: Value,
+    array_sort: Value,
+    array_to_sorted: Value,
     reflect: Value,
     pub(super) global: Value,
     pub(super) array: Value,
@@ -588,6 +590,28 @@ impl Realm {
             &"at".into(),
             &Descriptor::data(Some(at), Some(true), Some(false), Some(true)),
         )?;
+        // `sort` and `toSorted` are builtins of their own, so that they can be borrowed, called
+        // and bound like any function, and found missing once deleted.
+        let sort = self.dynamic_intrinsic(
+            function_prototype,
+            "sort",
+            HostConstructor::Builtin(BuiltinFrame::Array(ArrayBuiltin::Sort)),
+        )?;
+        space.define_own_property(
+            array,
+            &"sort".into(),
+            &Descriptor::data(Some(sort), Some(true), Some(false), Some(true)),
+        )?;
+        let to_sorted = self.dynamic_intrinsic(
+            function_prototype,
+            "toSorted",
+            HostConstructor::Builtin(BuiltinFrame::Array(ArrayBuiltin::ToSorted)),
+        )?;
+        space.define_own_property(
+            array,
+            &"toSorted".into(),
+            &Descriptor::data(Some(to_sorted), Some(true), Some(false), Some(true)),
+        )?;
         // The names a `with` statement must not capture from an array.
         let unscopables = space.new_object(None)?;
         for name in ARRAY_UNSCOPABLES {
@@ -1036,6 +1060,8 @@ impl Realm {
             lookup_getter,
             lookup_setter,
             array_at: at,
+            array_sort: sort,
+            array_to_sorted: to_sorted,
             reflect,
             object_constructor,
             iterator,
@@ -1268,7 +1294,7 @@ impl ObjectRef {
     /// Reject a missing or modified member before sharing the context prototype.
     pub(crate) fn pristine_array_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
-        if keys.len() != 8 {
+        if keys.len() != 10 {
             return Ok(false);
         }
         let function = |key: &PropertyKey, expected: CollectionFunction| {
@@ -1283,11 +1309,22 @@ impl ObjectRef {
             .well_known_key(WellKnown::Unscopables)
             .map_err(|_| Error::Heap)?;
         let at = realm.prototypes()?.array_at;
+        let (sort, to_sorted) = {
+            let roots = realm.prototypes()?;
+            (roots.array_sort, roots.array_to_sorted)
+        };
         let untouched = |key: &PropertyKey| -> bool {
             if key == &PropertyKey::from("at") {
                 return matches!(self.own_data_property(key), Ok(DataProperty {
                     value: R::Object(f), writable: true, enumerable: false, configurable: true
                 }) if f.identity() == at);
+            }
+            for (name, expected) in [("sort", sort), ("toSorted", to_sorted)] {
+                if key == &PropertyKey::from(name) {
+                    return matches!(self.own_data_property(key), Ok(DataProperty {
+                        value: R::Object(f), writable: true, enumerable: false, configurable: true
+                    }) if f.identity() == expected);
+                }
             }
             if key == &PropertyKey::from("constructor") {
                 return matches!(self.own_data_property(key), Ok(DataProperty {

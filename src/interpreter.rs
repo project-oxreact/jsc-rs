@@ -38,8 +38,8 @@ pub(crate) use object::{
     AGGREGATE_ERROR, ArrayBuiltin, BuiltinFrame, CollectionMethod, ERROR_KIND_COUNT, ERROR_NAMES,
     GroupByKind, HexMethod, IteratorBuiltin, IteratorMethod, IteratorOp, JsonMethod, ObjectMethod,
     ObjectPrototypeMethod, PrimitiveMethod, Receiver, ReflectMethod, Runtime, SUPPRESSED_ERROR,
-    Site, SymbolMethod, TypedMethod, TypedOp, TypedStep, WasmFunction, WellKnown, error_kinds,
-    is_error_global, reflect_call, symbol_number_error, symbol_string_error,
+    Site, SortMode, SymbolMethod, TypedMethod, TypedOp, TypedStep, WasmFunction, WellKnown,
+    error_kinds, is_error_global, reflect_call, symbol_number_error, symbol_string_error,
 };
 use std::rc::Rc;
 mod stack;

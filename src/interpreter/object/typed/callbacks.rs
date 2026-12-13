@@ -75,6 +75,34 @@
 use super::*;
 use crate::buffers::TypedArray;
 
+/// Who is calling the sort, which decides what `SortBegin` may assume about its receiver.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SortMode {
+    /// `%TypedArray%.prototype.sort` or `toSorted`: the receiver is a validated typed array.
+    Typed = 1,
+    /// `Array.prototype.sort` or `toSorted`: the receiver is an object, of any kind. A typed
+    /// array is then an array-like like any other.
+    Array = 2,
+    /// The array that `Array.prototype.toSorted` has filled: it is sorted in place, and its
+    /// prototype is not looked at.
+    Copy = 3,
+}
+
+impl SortMode {
+    pub(crate) fn word(self) -> Word {
+        Word::from_i32(self as i32)
+    }
+
+    pub(super) fn from_value(value: Option<&R>) -> Option<Self> {
+        match value?.try_to_number().ok()? as i32 {
+            1 => Some(Self::Typed),
+            2 => Some(Self::Array),
+            3 => Some(Self::Copy),
+            _ => None,
+        }
+    }
+}
+
 /// A step of a typed array callback loop. `args` of each step follow the notes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TypedStep {
@@ -88,11 +116,18 @@ pub(crate) enum TypedStep {
     Capture,
     /// `(scratch, count)`: the first `count` captured elements.
     Finish,
-    /// `(receiver, comparator, copies)`: starts the sort of `sort` or `toSorted` of a typed array
-    /// or an array with a comparator that is a function, and returns the sort in progress. Any
-    /// other receiver or comparator answers `undefined`, which sends the call to the method
-    /// itself.
+    /// `(receiver, comparator, copies, mode)`: starts the sort of `sort` or `toSorted` of a typed
+    /// array or an array with a comparator that is a function, and returns the sort in
+    /// progress. A receiver whose elements run script answers `true`, and any other receiver
+    /// answers `undefined`, which sends the call to the method itself. `mode` is a
+    /// [`SortMode`].
     SortBegin,
+    /// `(comparator, copies)`: the `TypeError` for a comparator that is neither `undefined` nor
+    /// callable, which comes before the receiver is looked at.
+    SortCheck,
+    /// `(this, copies)`: `ToObject` of the receiver of `sort` or `toSorted`, with the error of
+    /// the pinned engine for `null` and `undefined`.
+    SortReceiver,
     /// `(sort, result)`: the answer to the last comparison, which is ignored for the first
     /// call. Answers whether another comparison is wanted.
     SortNext,
@@ -201,6 +236,8 @@ impl Runtime<'_> {
                 Ok(element_value(&source, index))
             }
             TypedStep::SortBegin => self.typed_sort_begin(args, site),
+            TypedStep::SortCheck => self.typed_sort_check(args, site),
+            TypedStep::SortReceiver => self.typed_sort_receiver(args, site),
             TypedStep::SortNext => self.typed_sort_next(args, site),
             TypedStep::SortOperand => self.typed_sort_operand(args, site),
             TypedStep::SortFinish => self.typed_sort_finish(args, site),

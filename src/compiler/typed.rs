@@ -59,7 +59,12 @@ impl Compiler<'_> {
                     builtins::ArrayMethod::ToSorted
                 };
                 Ok((
-                    self.typed_sort(method, &[receiver, first], (0, 0), true)?,
+                    self.typed_sort(
+                        method,
+                        &[receiver, first],
+                        (0, 0),
+                        interpreter::SortMode::Typed,
+                    )?,
                     1,
                 ))
             }
