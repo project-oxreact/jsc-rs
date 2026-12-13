@@ -329,3 +329,195 @@ fn constructing_requires_the_constructor_flag() {
     assert_eq!(text(outcome), "done");
     assert_eq!(seen, Some((3, true)));
 }
+
+// Typed host functions in a persistent session: a call that satisfies the
+// signature never stops the loop, and any other reaches the embedder with
+// the same identity, answers and exceptions as an untyped function.
+mod typed {
+    use super::*;
+    use crate::dfg::SpeculatedType;
+    use crate::domjit::{
+        Call, ClassId, Effect, HeapRange, HostFunction, Receiver, Signature, spec,
+    };
+
+    fn int32() -> crate::dfg::SpeculatedType {
+        spec::of(SpeculatedType::INT32_ONLY)
+    }
+
+    fn twice(call: &Call<'_>) -> std::result::Result<RuntimeValue, RuntimeValue> {
+        let n = call.arguments[0]
+            .as_scalar()
+            .and_then(|w| w.as_i32())
+            .ok_or_else(|| RuntimeValue::text("not an int"))?;
+        Ok(RuntimeValue::Scalar(Word::from_i32(n.wrapping_mul(2))))
+    }
+
+    fn fail(_: &Call<'_>) -> std::result::Result<RuntimeValue, RuntimeValue> {
+        Err(RuntimeValue::text("typed boom"))
+    }
+
+    fn own_marker(call: &Call<'_>) -> std::result::Result<RuntimeValue, RuntimeValue> {
+        // A method of a class: the receiver is a tagged object.
+        assert!(matches!(call.receiver, RuntimeValue::Object(_)));
+        Ok(RuntimeValue::Scalar(Word::from_i32(42)))
+    }
+
+    fn host(
+        name: &str,
+        receiver: Receiver,
+        args: &[SpeculatedType],
+        fast: crate::domjit::DirectFunction,
+    ) -> HostFunction {
+        HostFunction {
+            name: name.to_owned(),
+            length: args.len() as u32,
+            signature: Signature::new(
+                receiver,
+                args,
+                int32(),
+                Effect::for_read(HeapRange::new(0, 4).unwrap()),
+            )
+            .unwrap(),
+            fast,
+            slow: None,
+            revocation: None,
+        }
+    }
+
+    fn session() -> Persistent {
+        let s = Persistent::new().expect("session");
+        for (id, f) in [
+            (10u32, host("twice", Receiver::Any, &[int32()], twice)),
+            (11, host("fail", Receiver::Any, &[], fail)),
+            (
+                12,
+                host("marker", Receiver::Class(ClassId(5)), &[], own_marker),
+            ),
+        ] {
+            let function = s.typed_function(id, &f, true).unwrap();
+            s.define_global(&units(&f.name), &function).unwrap();
+        }
+        s
+    }
+
+    #[test]
+    fn a_satisfied_signature_never_stops_the_loop() {
+        let mut s = session();
+        let outcome = eval(
+            &mut s,
+            "let total = 0; for (let i = 0; i < 50; i++) total += twice(i); total",
+            &mut |_, _| unreachable!("a typed call stopped the loop"),
+        )
+        .unwrap();
+        assert_eq!(text(outcome), "2450");
+        assert_eq!(s.direct_stats().direct, 50);
+    }
+
+    #[test]
+    fn a_failed_guard_reaches_the_embedder_with_the_same_values() {
+        let mut s = session();
+        let mut seen = None;
+        let outcome = eval(
+            &mut s,
+            "var o = { k: 1 }; String(twice.call(o, 'x') === o)",
+            &mut |_, call| {
+                assert_eq!(call.id, 10);
+                seen = Some((call.receiver.clone(), call.args.clone()));
+                Ok(call.receiver.clone())
+            },
+        )
+        .unwrap();
+        assert_eq!(text(outcome), "true");
+        let (receiver, args) = seen.unwrap();
+        assert!(matches!(receiver, RuntimeValue::Object(_)));
+        assert_eq!(string(&args[0]), "x");
+        let stats = s.direct_stats();
+        assert_eq!(
+            (stats.direct, stats.argument_exits, stats.generic),
+            (0, 1, 1)
+        );
+    }
+
+    #[test]
+    fn a_thrown_value_unwinds_through_the_script_frames() {
+        let mut s = session();
+        let outcome = eval(
+            &mut s,
+            "function f() { try { fail() } finally { globalThis.ran = 1 } } \
+             try { f(); 'no' } catch (e) { e + String(ran) }",
+            &mut |_, _| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(text(outcome), "typed boom1");
+        assert_eq!(s.direct_stats().thrown, 1);
+        // The session still works.
+        let outcome = eval(&mut s, "twice(4)", &mut |_, _| unreachable!()).unwrap();
+        assert_eq!(text(outcome), "8");
+    }
+
+    #[test]
+    fn a_class_receiver_guard_checks_the_tag() {
+        let mut s = session();
+        let make = |s: &mut Persistent| {
+            let outcome = eval(
+                s,
+                "globalThis.tagged = {}; tagged",
+                &mut |_, _| unreachable!(),
+            )
+            .unwrap();
+            let Outcome::Value(value) = outcome else {
+                panic!("expected a value");
+            };
+            value
+        };
+        let tagged = make(&mut s);
+        s.set_host_class(&tagged, ClassId(5)).unwrap();
+        let outcome = eval(
+            &mut s,
+            "globalThis.other = {}; globalThis.m = marker; String(m.call(tagged))",
+            &mut |_, _| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(text(outcome), "42");
+        assert_eq!(s.direct_stats().direct, 1);
+        // An untagged object, a primitive and a missing receiver all leave.
+        let mut exits = 0;
+        let outcome = eval(
+            &mut s,
+            "[m.call(other), m.call(1), m()].join()",
+            &mut |_, call| {
+                exits += 1;
+                assert_eq!(call.id, 12);
+                Ok(RuntimeValue::Scalar(Word::from_i32(-1)))
+            },
+        )
+        .unwrap();
+        assert_eq!(text(outcome), "-1,-1,-1");
+        assert_eq!(exits, 3);
+        assert_eq!(s.direct_stats().receiver_exits, 3);
+    }
+
+    #[test]
+    fn a_reentrant_embedder_call_runs_next_to_direct_calls() {
+        let mut s = session();
+        let outcome = eval(
+            &mut s,
+            "twice(1) + twice.call(null, 'x') + twice(2)",
+            &mut |session, call| {
+                assert!(session.is_suspended());
+                // The embedder evaluates script that itself calls typed functions.
+                let step = session
+                    .begin(&units("twice(20) + twice(1)"), BUDGET)
+                    .unwrap();
+                let Step::Done(Outcome::Value(inner)) = step else {
+                    panic!("a nested typed request waited for the embedder");
+                };
+                assert_eq!(call.id, 10);
+                Ok(inner)
+            },
+        )
+        .unwrap();
+        // 2 + 42 + 4: the answer to the stopped call is the nested result.
+        assert_eq!(text(outcome), "48");
+    }
+}

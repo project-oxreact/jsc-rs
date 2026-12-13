@@ -13,6 +13,8 @@ mod array_native;
 mod bound;
 mod callback;
 mod constructors;
+mod direct;
+pub(crate) use direct::{Direct, HostSetup};
 mod embedded;
 pub(super) use callback::ClosureTrace;
 mod collection_iterators;
@@ -228,6 +230,14 @@ pub(crate) struct Realm {
     regex_match_all: regex_match_all::Store,
     // Host functions exposed as first-class script values.
     host_constructors: RefCell<HashMap<Value, constructors::HostConstructor>>,
+    // Typed host functions the interpreter calls in place, by embedder id,
+    // and the embedder's class tag of each object that has one.
+    direct_hosts: RefCell<HashMap<u32, crate::domjit::ResolvedHost>>,
+    #[cfg_attr(not(feature = "baseline-jit"), allow(dead_code))]
+    direct_serial: Cell<u64>,
+    direct_epoch: Cell<u64>,
+    host_classes: RefCell<HashMap<Value, crate::domjit::ClassId>>,
+    direct_stats: Cell<crate::domjit::DirectStats>,
     collection_functions: RefCell<HashMap<Value, (CollectionKind, CollectionFunction)>>,
     generators: RefCell<HashMap<Value, GeneratorState>>,
     generator_methods: RefCell<HashMap<Value, super::ResumeMode>>,
@@ -449,6 +459,8 @@ impl Realm {
         self.prune_table(&self.native_names, deaths);
         self.prune_table(&self.computed_names, deaths);
         self.prune_table(&self.host_constructors, deaths);
+        self.prune_table(&self.host_classes, deaths);
+        self.prune_direct_hosts();
         self.sums.retain(|id| vm.is_live(id).unwrap_or(true));
         self.prune_table(&self.generators, deaths);
         self.prune_table(&self.generator_methods, deaths);

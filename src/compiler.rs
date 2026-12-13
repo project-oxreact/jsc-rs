@@ -254,6 +254,14 @@ pub struct PropertyCacheRun {
     pub events: Vec<interpreter::PropertyCacheEvent>,
 }
 
+/// The completion value of a run with typed host functions and the counters of
+/// its calls to them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostRun {
+    pub value: RuntimeValue,
+    pub stats: crate::domjit::DirectStats,
+}
+
 pub struct Script {
     loader: Option<std::rc::Rc<dyn ScriptLoader>>,
     main: Block<Builtin>,
@@ -661,6 +669,45 @@ impl Script {
         self.run_with_agent(budget, print, interpreter::Agent::default())
     }
 
+    /// Run with typed host functions defined as globals, and report what the
+    /// calls to them came to.
+    ///
+    /// A call whose receiver and arguments satisfy the function's signature
+    /// runs its entry point in place. A call that does not runs the function's
+    /// checked entry point, or throws a TypeError without one. Functions with
+    /// unknown effects always throw: nothing here can answer for them.
+    /// Each function is a global named for it, writable and configurable but
+    /// not enumerable.
+    pub fn execute_with_host_functions(
+        &self,
+        budget: usize,
+        functions: &[crate::domjit::HostFunction],
+        mut print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
+    ) -> std::result::Result<HostRun, interpreter::Error> {
+        let mut zone = date::Zone::default();
+        let mut stats = crate::domjit::DirectStats::default();
+        let value = interpreter::execute_script_with_host_functions(
+            &self.main,
+            &self.functions,
+            budget,
+            (&self.source, &self.source_url, self.loader.as_deref()),
+            Builtin {
+                host: Host::Print,
+                offset: 0,
+                call: (0, 0),
+                construct: false,
+            },
+            |builtin, args, runtime, source| {
+                builtin.call(args, &mut print, runtime, source, &mut zone)
+            },
+            interpreter::HostSetup {
+                functions,
+                stats: Some(&mut stats),
+            },
+        )?;
+        Ok(HostRun { value, stats })
+    }
+
     pub(crate) fn run_with_agent(
         &self,
         budget: usize,
@@ -959,6 +1006,8 @@ pub(crate) use interpreter::HostCall;
 pub(crate) use interpreter::{PersistentOutcome, PersistentStep};
 
 #[cfg(test)]
+mod direct_tests;
+#[cfg(test)]
 mod host_call_tests;
 #[cfg(test)]
 mod persistent_tests;
@@ -1029,6 +1078,39 @@ impl Persistent {
         constructor: bool,
     ) -> std::result::Result<RuntimeValue, interpreter::Error> {
         self.inner.embedded_function(id, name, length, constructor)
+    }
+
+    #[allow(dead_code)] // Used by the tests until the embedding layer calls it.
+    pub(crate) fn typed_function(
+        &self,
+        id: u32,
+        host: &crate::domjit::HostFunction,
+        embedder_answers: bool,
+    ) -> std::result::Result<RuntimeValue, interpreter::Error> {
+        self.inner.typed_function(id, host, embedder_answers)
+    }
+
+    #[allow(dead_code)] // Used by the tests until the embedding layer calls it.
+    pub(crate) fn set_host_class(
+        &self,
+        object: &RuntimeValue,
+        class: crate::domjit::ClassId,
+    ) -> std::result::Result<(), interpreter::Error> {
+        self.inner.set_host_class(object, class)
+    }
+
+    #[allow(dead_code)] // Used by the tests until the embedding layer calls it.
+    pub(crate) fn direct_stats(&self) -> crate::domjit::DirectStats {
+        self.inner.direct_stats()
+    }
+
+    #[allow(dead_code)] // Used by the tests until the embedding layer calls it.
+    pub(crate) fn define_global_builtin(
+        &self,
+        name: &[u16],
+        value: &RuntimeValue,
+    ) -> std::result::Result<(), interpreter::Error> {
+        self.inner.define_global_builtin(name, value)
     }
 
     #[allow(dead_code)] // Used by the tests until the embedding layer calls it.

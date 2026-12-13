@@ -171,6 +171,44 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         self.realm.embedded_function(id, name, length, constructor)
     }
 
+    /// A typed host function of this realm: calls that satisfy its signature
+    /// run in place, and the others go to the embedder like any host call.
+    #[allow(dead_code)] // Used by the tests until the embedding layer calls it.
+    pub(crate) fn typed_function(
+        &self,
+        id: u32,
+        host: &crate::domjit::HostFunction,
+        embedder_answers: bool,
+    ) -> Result<RuntimeValue, Error> {
+        self.realm.typed_function(id, host, embedder_answers)
+    }
+
+    /// Tag an object with the embedder's class for receiver guards.
+    #[allow(dead_code)] // Used by the tests until the embedding layer calls it.
+    pub(crate) fn set_host_class(
+        &self,
+        object: &RuntimeValue,
+        class: crate::domjit::ClassId,
+    ) -> Result<(), Error> {
+        self.realm.set_host_class(object, class)
+    }
+
+    /// What the calls to typed host functions came to.
+    #[allow(dead_code)] // Used by the tests until the embedding layer calls it.
+    pub(crate) fn direct_stats(&self) -> crate::domjit::DirectStats {
+        self.realm.direct_stats()
+    }
+
+    /// Define a writable, configurable, non-enumerable global, as builtins are.
+    #[allow(dead_code)] // Used by the tests until the embedding layer calls it.
+    pub(crate) fn define_global_builtin(
+        &self,
+        name: &[u16],
+        value: &RuntimeValue,
+    ) -> Result<(), Error> {
+        self.realm.define_global_builtin(name, value)
+    }
+
     /// Define a property of the global object.
     pub(crate) fn define_global(&self, name: &[u16], value: &RuntimeValue) -> Result<(), Error> {
         self.realm.define_global_property(name, value)

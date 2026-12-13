@@ -21,6 +21,7 @@ pub mod date_utc;
 pub mod date_zone;
 pub mod decimal;
 pub mod dfg;
+pub mod domjit;
 pub mod embedding;
 pub mod emitter;
 pub mod ftl;

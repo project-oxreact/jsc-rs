@@ -76,6 +76,12 @@ pub(crate) mod ftl_x86;
 #[cfg(feature = "baseline-jit")]
 mod function;
 #[cfg(feature = "baseline-jit")]
+mod host_call;
+#[cfg(feature = "baseline-jit")]
+pub use host_call::CallCache;
+#[cfg(feature = "baseline-jit")]
+pub(crate) use host_call::{CallFast, HostCalls};
+#[cfg(feature = "baseline-jit")]
 mod numeric;
 #[cfg(feature = "baseline-jit")]
 mod platform;

@@ -42,6 +42,26 @@ impl Realm {
 }
 
 impl Realm {
+    /// Define a writable, configurable, non-enumerable data property of the
+    /// global object, as the builtins are defined.
+    pub(crate) fn define_global_builtin(
+        self: &Rc<Self>,
+        name: &[u16],
+        value: &R,
+    ) -> Result<(), Error> {
+        self.collect()?;
+        let global = self.prototypes()?.global;
+        let value = self.store_with(value.clone(), true)?;
+        let key = crate::property::PropertyKey::string(name);
+        self.space
+            .define_own_property(
+                global,
+                &key,
+                &Descriptor::data(Some(value), Some(true), Some(false), Some(true)),
+            )
+            .map_err(|_| Error::Heap)
+    }
+
     /// Define an enumerable, writable and configurable data property of the
     /// global object, as an embedder does with a plain property write.
     pub(crate) fn define_global_property(

@@ -7,7 +7,7 @@ mod error_trace;
 mod generator;
 mod microtasks;
 mod pending;
-use super::object::GeneratorState;
+use super::object::{Direct, GeneratorState, HostSetup};
 pub(crate) use pending::Session;
 
 use super::object::{
@@ -1765,6 +1765,19 @@ pub(crate) struct CallSiteInfo {
 pub(crate) trait BaselineHook {
     fn observe_ineligible(&mut self, _block_id: Option<usize>) {}
 
+    /// Typed host functions to define as globals before the script runs.
+    fn host_functions(&self) -> Vec<crate::domjit::HostFunction> {
+        Vec::new()
+    }
+
+    /// What the run's calls to those functions came to.
+    fn record_direct_stats(&mut self, _stats: crate::domjit::DirectStats) {}
+
+    /// The call sites' dispatch state, if the tier settles typed host calls.
+    fn host_calls(&mut self) -> Option<&mut crate::baseline::HostCalls> {
+        None
+    }
+
     fn try_execute(
         &mut self,
         block_id: Option<usize>,
@@ -1911,6 +1924,7 @@ pub(crate) fn execute_script_with_property_cache<B: ScriptHost>(
         host,
         agent,
         property_cache,
+        HostSetup::default(),
         #[cfg(feature = "baseline-jit")]
         None,
         #[cfg(feature = "dfg-tier")]
@@ -2080,6 +2094,46 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
                 let callee_val = active.frame().0.read(callee_reg)?;
                 (callee_val, recv)
             };
+            // A typed host function whose guard holds runs here, in place,
+            // and the compiled block resumes after the call.
+            if !is_construct
+                && !is_varargs
+                && let RuntimeValue::Object(obj) = &callee_val
+                && let Some(id) = obj.embedded_id()
+                && let Some(host_calls) = hook.host_calls()
+            {
+                let active = stack.frames[caller_id].as_mut().ok_or(Error::Heap)?;
+                let locals = &active.registers[..caller_block.locals];
+                host_calls.start(locals[end].clone());
+                let mut fits = true;
+                for slot in (end - (count - 1)..end).rev() {
+                    fits &= host_calls.push(locals[slot].clone());
+                }
+                if !fits {
+                    host_calls.abandon(block_id, pc);
+                    return fallback(stack);
+                }
+                match host_calls.settle(block_id, pc, Some(id), realm)? {
+                    crate::baseline::CallFast::Done(value) => {
+                        let active = stack.frames[caller_id].as_mut().ok_or(Error::Heap)?;
+                        active.registers[dst_local as usize] = value;
+                        active.pc = resume_pc;
+                        active.baseline_resume = Some(BaselinePendingResume {
+                            handoff_pc: pc,
+                            resume_pc,
+                            kind: BaselineResumeKind::Call,
+                        });
+                        stack.budget = remaining_budget - 1;
+                        return Ok(true);
+                    }
+                    crate::baseline::CallFast::Thrown(value) => {
+                        stack.budget = remaining_budget - 1;
+                        stack.raise(available, pc, value)?;
+                        return Ok(true);
+                    }
+                    crate::baseline::CallFast::Declined => return fallback(stack),
+                }
+            }
             if let RuntimeValue::Object(obj) = &callee_val
                 && obj.is_bound()
             {
@@ -2346,9 +2400,39 @@ pub(crate) fn execute_script_with_dfg<B: ScriptHost>(
         host,
         super::Agent::default(),
         &mut property_cache,
+        HostSetup::default(),
         #[cfg(feature = "baseline-jit")]
         None,
         dfg,
+    )
+}
+
+/// Run with typed host functions defined as globals.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_script_with_host_functions<B: ScriptHost>(
+    main: &Block<B>,
+    functions: &[Block<B>],
+    budget: usize,
+    script_source: (&[u16], &str, Option<&dyn crate::compiler::ScriptLoader>),
+    print: B,
+    host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
+    setup: HostSetup<'_>,
+) -> Result<RuntimeValue, Error> {
+    let mut property_cache = super::PropertyCacheSession::new(true, false);
+    execute_script_inner(
+        main,
+        functions,
+        budget,
+        script_source,
+        print,
+        host,
+        super::Agent::default(),
+        &mut property_cache,
+        setup,
+        #[cfg(feature = "baseline-jit")]
+        None,
+        #[cfg(feature = "dfg-tier")]
+        None,
     )
 }
 
@@ -2363,7 +2447,17 @@ pub(crate) fn execute_script_with_baseline<B: ScriptHost>(
     baseline: Option<&mut dyn BaselineHook>,
 ) -> Result<RuntimeValue, Error> {
     let mut property_cache = super::PropertyCacheSession::new(true, false);
-    execute_script_inner(
+    let host_functions = baseline
+        .as_deref()
+        .map(BaselineHook::host_functions)
+        .unwrap_or_default();
+    let mut direct = crate::domjit::DirectStats::default();
+    let setup = HostSetup {
+        functions: &host_functions,
+        stats: Some(&mut direct),
+    };
+    let mut baseline = baseline;
+    let result = execute_script_inner(
         main,
         functions,
         budget,
@@ -2372,10 +2466,17 @@ pub(crate) fn execute_script_with_baseline<B: ScriptHost>(
         host,
         super::Agent::default(),
         &mut property_cache,
-        baseline,
+        setup,
+        baseline
+            .as_mut()
+            .map(|hook| &mut **hook as &mut dyn BaselineHook),
         #[cfg(feature = "dfg-tier")]
         None,
-    )
+    );
+    if let Some(hook) = baseline {
+        hook.record_direct_stats(direct);
+    }
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2388,6 +2489,7 @@ fn execute_script_inner<B: ScriptHost>(
     host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
     agent: super::Agent,
     property_cache: &mut super::PropertyCacheSession,
+    setup: HostSetup<'_>,
     #[cfg(feature = "baseline-jit")] baseline: Option<&mut dyn BaselineHook>,
     #[cfg(feature = "dfg-tier")] dfg: Option<&mut dyn DfgHook>,
 ) -> Result<RuntimeValue, Error> {
@@ -2395,6 +2497,7 @@ fn execute_script_inner<B: ScriptHost>(
     let realm = std::rc::Rc::new(Realm::with_agent(agent));
     let agents = realm.agent.guard();
     realm.enable_shell(main.shell_eval.is_some(), loader.is_some());
+    realm.install_typed_functions(setup.functions)?;
     #[cfg(feature = "baseline-jit")]
     if let Some(hook) = baseline.as_deref() {
         realm.attach_tier_session(hook.tier_session());
@@ -2427,6 +2530,9 @@ fn execute_script_inner<B: ScriptHost>(
         dfg,
     );
     std::mem::swap(property_cache, &mut machine.stack.property_cache);
+    if let Some(out) = setup.stats {
+        *out = realm.direct_stats();
+    }
     outcome?;
     let result = machine.stack.completion.take().ok_or(Error::Heap)??;
     agents.finish()?;
@@ -3952,6 +4058,20 @@ fn drive_in_place<B: ScriptHost>(
                         let value = realm.exception("TypeError", RuntimeValue::text(&message))?;
                         stack.raise(&mut available, offset, value)?;
                         continue;
+                    }
+                    // A typed function whose guard holds runs here, in place.
+                    if !construct {
+                        match realm.direct_call(id, &receiver, &args)? {
+                            Direct::Value(value) => {
+                                active.frame().0.write(dst, value)?;
+                                continue;
+                            }
+                            Direct::Thrown(value) => {
+                                stack.raise(&mut available, offset, value)?;
+                                continue;
+                            }
+                            Direct::Generic => {}
+                        }
                     }
                     active.call_site = offset;
                     active.dst = Destination::Register(dst);

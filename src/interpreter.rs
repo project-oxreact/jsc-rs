@@ -33,6 +33,9 @@ pub use arithmetic_profile::BinaryArithProfile;
 pub(crate) mod bigint;
 mod date;
 mod object;
+#[cfg(feature = "baseline-jit")]
+pub(crate) use object::Direct;
+pub(crate) use object::HostSetup;
 pub(crate) mod string_fast_path;
 pub use object::ObjectRef;
 #[cfg(feature = "baseline-jit")]
@@ -61,6 +64,7 @@ pub(crate) use crate::objects::array_native::Snapshot;
 pub(crate) use stack::HostCall;
 #[cfg(test)]
 pub(crate) use stack::MAX_REQUEST_SOURCE;
+pub(crate) use stack::execute_script_with_host_functions;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use stack::{
     BaselineHook, CallSiteInfo, ObservedCallCallee, ScopeAccess, ScopeIdentity,

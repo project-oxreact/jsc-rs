@@ -182,6 +182,12 @@ pub struct BaselineStats {
     pub native_slow_resumes: usize,
     pub abrupt_completions: usize,
     pub budget_exits: usize,
+    /// Typed host calls the run settled, in place or not.
+    pub host_calls: crate::domjit::DirectStats,
+    /// Handoffs of typed host functions that ran in place.
+    pub host_call_fast_paths: usize,
+    /// Handoffs of typed host functions that the normal dispatch took.
+    pub host_call_declines: usize,
     pub last_slow_exit: Option<(Option<usize>, usize, SlowExitReason)>,
 }
 
@@ -275,6 +281,7 @@ pub struct BaselineTier<'a> {
     small_index_keys: Vec<Option<Arc<[u16]>>>,
     stats: BaselineStats,
     typed_sites: HashMap<(Option<usize>, usize), TypedSiteCache>,
+    host_calls: super::HostCalls,
     scratch: FrameScratch,
     session: Rc<TierSession>,
     roots: gc::Maps,
@@ -322,6 +329,7 @@ impl<'a> BaselineTier<'a> {
             small_index_keys: vec![None; SMALL_INDEX_KEY_CACHE_LEN],
             stats: BaselineStats::default(),
             typed_sites: HashMap::new(),
+            host_calls: Default::default(),
             scratch: Default::default(),
             roots: gc::Maps::default(),
             recovery: Default::default(),
@@ -364,6 +372,36 @@ impl<'a> BaselineTier<'a> {
 
     fn counters_mut(&mut self, block_id: Option<usize>) -> &mut BlockTransitionCounters {
         self.block_counters.entry(block_id).or_default()
+    }
+
+    /// Define a typed host function as a global of every run of this tier.
+    ///
+    /// A call from a compiled block that satisfies its signature runs the
+    /// entry point at the handoff, without the VM's call dispatch. Any other
+    /// call is an ordinary call: the checked entry point answers it, or it
+    /// throws a TypeError. A function whose effects are unknown never runs in
+    /// place. Scripts read it as `globalThis.<name>`, as the compiler only
+    /// resolves names a script declares.
+    pub fn install_host_function(&mut self, function: crate::domjit::HostFunction) {
+        self.host_calls.functions.push(function);
+    }
+
+    /// What one compiled call site has seen, by block (`None` is the script
+    /// entry) and bytecode offset.
+    #[must_use]
+    pub fn call_cache(
+        &self,
+        function_index: Option<usize>,
+        pc: usize,
+    ) -> Option<&super::CallCache> {
+        self.host_calls.site(function_index, pc)
+    }
+
+    /// What every call site's dispatch ways have done, summed; `peak_ways` is
+    /// the largest of any one site.
+    #[must_use]
+    pub fn dispatch_stats(&self) -> crate::domjit::DispatchStats {
+        self.host_calls.dispatch_stats()
     }
 
     /// Inspect [`Script::baseline_candidates`] and compile any hot candidate block
@@ -652,6 +690,21 @@ impl<'a> BaselineTier<'a> {
 }
 
 impl BaselineHook for BaselineTier<'_> {
+    fn host_functions(&self) -> Vec<crate::domjit::HostFunction> {
+        self.host_calls.functions.clone()
+    }
+
+    fn record_direct_stats(&mut self, stats: crate::domjit::DirectStats) {
+        self.stats.host_calls = stats;
+        let (settled, declined) = self.host_calls.totals();
+        self.stats.host_call_fast_paths = settled;
+        self.stats.host_call_declines = declined;
+    }
+
+    fn host_calls(&mut self) -> Option<&mut super::HostCalls> {
+        Some(&mut self.host_calls)
+    }
+
     fn observe_ineligible(&mut self, id: Option<usize>) {
         self.record_static_refusal(id);
     }
