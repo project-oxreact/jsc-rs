@@ -22,5 +22,17 @@ system-icu = []
 # static bytecode lowering and x86-64 encoding stay available with zero `unsafe` JIT code.
 baseline-jit = []
 
+[[test]]
+name = "baseline_native_exec"
+required-features = ["baseline-jit"]
+
+[[test]]
+name = "baseline_tier_e2e"
+required-features = ["baseline-jit"]
+
+[[test]]
+name = "baseline_differential"
+required-features = ["baseline-jit"]
+
 [lints]
 workspace = true

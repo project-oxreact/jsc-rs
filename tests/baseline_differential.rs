@@ -1,0 +1,499 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Original Rust test suite (see LICENSE).
+
+use jsc_rs::baseline::{BaselineStats, BaselineTier};
+use jsc_rs::compiler::compile;
+use jsc_rs::interpreter::RuntimeValue;
+use std::process::Command;
+
+struct DifferentialCase {
+    name: &'static str,
+    source: &'static str,
+    budget: usize,
+    expect_osr: bool,
+    expect_slow_exit: bool,
+    expect_refusal: bool,
+}
+
+const FORMAT_PRELUDE: &str = "
+function __fmt(v) {
+    if (v === null) return 'null';
+    let t = typeof v;
+    if (t === 'undefined') return 'undefined';
+    if (t === 'boolean') return v ? 'bool:true' : 'bool:false';
+    if (t === 'string') return 'str:' + v;
+    if (t === 'number') {
+        if (v !== v) return 'num:NaN';
+        if (v === 0 && 1 / v < 0) return 'num:-0';
+        return 'num:' + v;
+    }
+    return t;
+}
+function __emit(tag, v) {
+    print(tag + '=' + __fmt(v));
+}
+";
+
+const CASES: &[DifferentialCase] = &[
+    DifferentialCase {
+        name: "hot_integer_loops_and_fib",
+        source: "
+            function sumRange(n) {
+                var acc = 0;
+                for (var i = 0; i < n; i++) {
+                    acc += i;
+                }
+                return acc;
+            }
+            function countdown(n) {
+                var acc = 0;
+                while (n > 0) {
+                    acc = acc + n;
+                    n--;
+                }
+                return acc;
+            }
+            function fib(n) {
+                var a = 0;
+                var b = 1;
+                for (var i = 0; i < n; i++) {
+                    var next = a + b;
+                    a = b;
+                    b = next;
+                }
+                return a;
+            }
+            __emit('sum_osr', sumRange(700));
+            __emit('sum_entry', sumRange(50));
+            __emit('countdown', countdown(700));
+            var f = 0;
+            for (var k = 0; k < 45; k++) {
+                f = fib(20);
+            }
+            __emit('fib20', f);
+            f;
+        ",
+        budget: 1_000_000,
+        expect_osr: true,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "comparisons_branches_and_truthiness",
+        source: "
+            function classify(a, b) {
+                let score = 0;
+                if (a < b) score = score + 1;
+                if (a <= b) score = score + 2;
+                if (a > b) score = score + 4;
+                if (a >= b) score = score + 8;
+                if (a == b) score = score + 16;
+                if (a != b) score = score + 32;
+                if (a === b) score = score + 64;
+                if (a !== b) score = score + 128;
+                let flag = a < b;
+                if (flag) {
+                    score = score + 256;
+                } else {
+                    score = score + 512;
+                }
+                let truthy = a ? 1024 : 2048;
+                return score + truthy;
+            }
+            let total = 0;
+            for (var i = -25; i < 25; i++) {
+                total = total + classify(i, 0);
+            }
+            __emit('lt', classify(-5, 3));
+            __emit('eq', classify(7, 7));
+            __emit('gt', classify(9, -2));
+            __emit('zero', classify(0, 0));
+            __emit('total', total);
+            total;
+        ",
+        budget: 1_000_000,
+        expect_osr: false,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "int32_boundaries_and_osr_overflow",
+        source: "
+            function add2(a, b) { return a + b; }
+            function sub2(a, b) { return a - b; }
+            function walkAcrossMax(start, steps) {
+                let s = start;
+                let i = 0;
+                while (i < steps) {
+                    s = s + 1;
+                    i = i + 1;
+                }
+                return s;
+            }
+            for (var w = 0; w < 45; w++) {
+                add2(w, 1);
+                sub2(w, 1);
+            }
+            __emit('max_plus_1', add2(2147483647, 1));
+            __emit('min_minus_1', sub2(-2147483648, 1));
+            __emit('zero_minus_min', sub2(0, -2147483648));
+            __emit('max_minus_neg1', sub2(2147483647, -1));
+            __emit('min_plus_neg1', add2(-2147483648, -1));
+            let crossed = walkAcrossMax(2147483000, 750);
+            __emit('osr_crossed', crossed);
+            __emit('post_osr_fast', walkAcrossMax(0, 60));
+            crossed;
+        ",
+        budget: 1_000_000,
+        expect_osr: true,
+        expect_slow_exit: true,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "negative_zero_and_constant_specializations",
+        source: "
+            function addPair(a, b) { return a + b; }
+            function subPair(a, b) { return a - b; }
+            function constOps(x) {
+                let a = x + 0;
+                let b = a + 1;
+                let c = b + 127;
+                let d = c + 128;
+                let e = d - 1;
+                let f = e - 128;
+                let g = f - 129;
+                let h = 100000 - g;
+                let k = 100000 + h;
+                return k - 100000;
+            }
+            for (var i = 0; i < 45; i++) {
+                addPair(i, 2);
+                subPair(i, 2);
+                constOps(i);
+            }
+            __emit('add_nz_nz', addPair(-0, -0));
+            __emit('add_nz_pz', addPair(-0, 0));
+            __emit('add_pz_nz', addPair(0, -0));
+            __emit('sub_nz_pz', subPair(-0, 0));
+            __emit('sub_pz_nz', subPair(0, -0));
+            __emit('sub_nz_nz', subPair(-0, -0));
+            __emit('const_pos', constOps(42));
+            __emit('const_neg', constOps(-42));
+            __emit('const_nz', constOps(-0));
+            subPair(-0, 0);
+        ",
+        budget: 1_000_000,
+        expect_osr: false,
+        expect_slow_exit: true,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "polymorphic_tag_transitions_and_passthrough",
+        source: "
+            function polyAdd(a, b) { return a + b; }
+            function polySub(a, b) { return a - b; }
+            function polyPick(cond, a, b) {
+                if (cond) return a;
+                return b;
+            }
+            for (var i = 0; i < 45; i++) {
+                polyAdd(i, 3);
+                polySub(i, 3);
+                polyPick(i, i + 1, i - 1);
+            }
+            __emit('int_add', polyAdd(10, 20));
+            __emit('dbl_add', polyAdd(1.5, 2.25));
+            __emit('str_add_r', polyAdd(10, 'px'));
+            __emit('str_add_l', polyAdd('v', 9));
+            __emit('bool_null', polyAdd(true, null));
+            __emit('undef_add', polyAdd(undefined, 1));
+            __emit('dbl_sub', polySub(5.5, 2.25));
+            __emit('str_sub', polySub('12', '5'));
+            __emit('pick_str_t', polyPick(1, 'yes', 'no'));
+            __emit('pick_str_f', polyPick(0, 'yes', 'no'));
+            __emit('pick_bool_f', polyPick(false, 'yes', 'no'));
+            __emit('pick_non_int_cond', polyPick('nonempty', 11, 22));
+            __emit('pick_empty_str', polyPick('', 11, 22));
+            polyPick(1, 'ok', 'bad');
+        ",
+        budget: 1_000_000,
+        expect_osr: false,
+        expect_slow_exit: true,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "refused_blocks_closures_and_gc_mixed_stack",
+        source: "
+            function hotInc(x) { return x + 1; }
+            function hotSum2(a, b) { return a + b; }
+            function refusedTry(x) {
+                try { return hotInc(x); } catch (e) { return -1; }
+            }
+            function makeAdder(seed) {
+                let state = seed;
+                return function (d) {
+                    state = hotSum2(state, d);
+                    return state;
+                };
+            }
+            let acc = 0;
+            let last = { v: 0 };
+            for (var i = 0; i < 60; i++) {
+                let fn = makeAdder(i);
+                let step = fn(3);
+                let cur = { v: refusedTry(step) };
+                acc = hotSum2(acc, cur.v);
+                last = cur;
+            }
+            __emit('mixed_acc', acc);
+            __emit('mixed_last', last.v);
+            acc + last.v;
+        ",
+        budget: 1_000_000,
+        expect_osr: false,
+        expect_slow_exit: false,
+        expect_refusal: true,
+    },
+    DifferentialCase {
+        name: "eval_and_dynamic_function_indexing",
+        source: "
+            function hotPlus(a, b) { 'use strict'; return a + b; }
+            function hotSum(n) {
+                'use strict';
+                var s = 0;
+                for (var i = 0; i < n; i++) {
+                    s = s + i;
+                }
+                return s;
+            }
+            function directEvalHelper(code, base) {
+                return eval(code);
+            }
+            for (var i = 0; i < 45; i++) {
+                hotPlus(i, 2);
+            }
+            var dyn = new Function('n', 'var s = 0; for (var i = 0; i < n; i++) { s = s + 3; } return s;');
+            var dynVal = dyn(650);
+            var direct = directEvalHelper('hotPlus(base, hotSum(650))', dynVal);
+            var indirect = (0, eval)('(function(x) { var a = 0; for (var j = 0; j < x; j++) a += 1; return a; })(650)');
+            __emit('dyn_val', dynVal);
+            __emit('direct_eval', direct);
+            __emit('indirect_eval', indirect);
+            direct + indirect;
+        ",
+        budget: 1_000_000,
+        expect_osr: true,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "async_suspension_and_proxy_getters",
+        source: "
+            function hotStep(a, b) { return a + b; }
+            for (var i = 0; i < 45; i++) {
+                hotStep(i, 1);
+            }
+            var proxyCalls = 0;
+            var box = new Proxy({ a: 10, b: 25 }, {
+                get(t, k) {
+                    proxyCalls = hotStep(proxyCalls, 1);
+                    return hotStep(t[k], proxyCalls);
+                }
+            });
+            async function runAsync(x) {
+                var p1 = hotStep(x, box.a);
+                var mid = await Promise.resolve(hotStep(p1, 7));
+                var p2 = hotStep(mid, box.b);
+                return p2;
+            }
+            runAsync(4).then(function (v) {
+                __emit('async_val', v);
+                __emit('proxy_calls', proxyCalls);
+            });
+            hotStep(10, 20);
+        ",
+        budget: 1_000_000,
+        expect_osr: false,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
+];
+
+fn full_source(case: &DifferentialCase) -> String {
+    format!("{FORMAT_PRELUDE}\n{}", case.source)
+}
+
+fn format_print_line(args: &[RuntimeValue]) -> String {
+    let mut line = String::new();
+    for (index, value) in args.iter().enumerate() {
+        if index > 0 {
+            line.push(' ');
+        }
+        let units = value
+            .as_utf16()
+            .expect("__emit always prints a single string argument");
+        line.push_str(&String::from_utf16_lossy(units));
+    }
+    line.push('\n');
+    line
+}
+
+fn assert_values_bit_identical(case_name: &str, expected: &RuntimeValue, actual: &RuntimeValue) {
+    assert_eq!(actual, expected, "value mismatch in case {case_name}");
+    if let (Some(es), Some(as_)) = (expected.as_scalar(), actual.as_scalar()) {
+        assert_eq!(
+            as_.raw(),
+            es.raw(),
+            "scalar raw bits mismatch (e.g. -0.0 sign bit) in case {case_name}"
+        );
+    }
+}
+
+fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, BaselineStats) {
+    let source = full_source(case);
+    let utf16: Vec<u16> = source.encode_utf16().collect();
+
+    let interp_script = compile(&utf16).expect("compile script for interpreter");
+    let mut interp_out = String::new();
+    let expected = interp_script
+        .execute_value_with_output(case.budget, |args| {
+            interp_out.push_str(&format_print_line(args));
+        })
+        .expect("interpreter execution");
+
+    let jit_script = compile(&utf16).expect("compile script for baseline");
+    let mut jit_out = String::new();
+    let mut tier = BaselineTier::new(&jit_script);
+    let jit_value = tier
+        .execute_value_with_output(case.budget, |args| {
+            jit_out.push_str(&format_print_line(args));
+        })
+        .expect("baseline tier execution");
+    let stats = tier.stats().clone();
+
+    assert_values_bit_identical(case.name, &expected, &jit_value);
+    assert_eq!(
+        jit_out, interp_out,
+        "printed output mismatch in case {}",
+        case.name
+    );
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        let refusals: Vec<_> = (0..jit_script.function_count())
+            .filter_map(|i| tier.refusal(Some(i)).map(|e| (Some(i), e)))
+            .chain(tier.refusal(None).map(|e| (None, e)))
+            .collect();
+        assert!(
+            stats.compiled_blocks >= 1,
+            "expected native compilation in case {}: {:?}, refusals={:?}",
+            case.name,
+            stats,
+            refusals
+        );
+        if case.expect_osr {
+            assert!(
+                stats.native_osr_entries >= 1,
+                "expected OSR entry in case {}: {:?}, refusals={:?}",
+                case.name,
+                stats,
+                refusals
+            );
+        }
+        if case.expect_slow_exit {
+            assert!(
+                stats.slow_exits >= 1,
+                "expected slow exit fallback in case {}: {:?}, refusals={:?}",
+                case.name,
+                stats,
+                refusals
+            );
+        }
+        if case.expect_refusal {
+            assert!(
+                stats.refused_blocks >= 1,
+                "expected block refusal in case {}: {:?}, refusals={:?}",
+                case.name,
+                stats,
+                refusals
+            );
+        }
+    }
+
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    {
+        let _ = (case.expect_osr, case.expect_slow_exit, case.expect_refusal);
+        assert_eq!(stats.compiled_blocks, 0);
+        assert_eq!(stats.native_entries, 0);
+        assert_eq!(stats.native_osr_entries, 0);
+    }
+
+    (interp_out, jit_out, stats)
+}
+
+#[test]
+fn differential_baseline_matches_interpreter_across_corpus() {
+    let mut total_compiled = 0usize;
+    let mut total_entries = 0usize;
+    let mut total_osr = 0usize;
+    let mut total_slow = 0usize;
+    let mut total_refused = 0usize;
+
+    for case in CASES {
+        let (_interp_out, _jit_out, stats) = run_interpreter_and_baseline(case);
+        total_compiled += stats.compiled_blocks;
+        total_entries += stats.native_entries;
+        total_osr += stats.native_osr_entries;
+        total_slow += stats.slow_exits;
+        total_refused += stats.refused_blocks;
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        assert!(total_compiled >= 8, "compiled={total_compiled}");
+        assert!(total_entries >= 100, "entries={total_entries}");
+        assert!(total_osr >= 2, "osr={total_osr}");
+        assert!(total_slow >= 10, "slow={total_slow}");
+        assert!(total_refused >= 1, "refused={total_refused}");
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    {
+        assert_eq!(total_compiled, 0);
+        assert_eq!(total_entries, 0);
+        assert_eq!(total_osr, 0);
+        assert_eq!(total_slow, 0);
+        let _ = total_refused;
+    }
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
+fn differential_baseline_and_interpreter_match_pinned_native_jsc() {
+    let native_jsc = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+
+    for case in CASES {
+        let source = full_source(case);
+        let output = Command::new(&native_jsc)
+            .args(["-e", &source])
+            .output()
+            .expect("launch native JSC");
+        assert!(
+            output.status.success() && output.stderr.is_empty() && !output.stdout.is_empty(),
+            "native JSC failed on case {}: {output:?}",
+            case.name
+        );
+        let native_out = String::from_utf8(output.stdout).expect("utf-8 native JSC output");
+
+        let (interp_out, jit_out, _stats) = run_interpreter_and_baseline(case);
+        assert_eq!(
+            interp_out, native_out,
+            "interpreter diverged from native JSC on case {}",
+            case.name
+        );
+        assert_eq!(
+            jit_out, native_out,
+            "baseline tier diverged from native JSC on case {}",
+            case.name
+        );
+    }
+}
