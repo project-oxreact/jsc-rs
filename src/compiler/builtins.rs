@@ -1184,7 +1184,20 @@ impl Builtin {
             return Ok(op.call(args));
         }
         if let Host::Replace(step) = self.host {
-            return runtime.replace_step(step, args, site);
+            // Replacement bypasses the generic rope flattener. Preserve
+            // its catchable failure when resolving a physically impossible
+            // UTF-16 view, without flattening inputs passed to user hooks.
+            return runtime.replace_step(step, args, site).map_err(|error| {
+                if matches!(error, Error::StringLimit)
+                    && args.iter().any(|arg| {
+                        matches!(arg, RuntimeValue::Rope(rope) if rope.len() > crate::rope::MAX_UTF16_VIEW_LENGTH)
+                    })
+                {
+                    runtime.throw_range_error("Out of memory", site)
+                } else {
+                    error
+                }
+            });
         }
         if let Host::Typed(op) = self.host {
             return runtime.typed_op(op, args, site);
