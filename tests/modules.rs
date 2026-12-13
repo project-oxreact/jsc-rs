@@ -231,6 +231,19 @@ fn cyclic_linking_hoists_functions_but_checks_lexical_tdz() {
 }
 
 #[test]
+fn module_and_eval_share_the_global_registry() {
+    assert_eq!(
+        output(&[(
+            "main",
+            "const log=print; const n=5; (0,eval)('var n=8; var parseInt=()=>7');
+         log(globalThis.print===log,eval('n'),Function('return n')(),parseInt('2'));
+         try{eval('with({}){}')}catch(e){log(e.name)}"
+        )]),
+        "true 5 8 7\nSyntaxError"
+    );
+}
+
+#[test]
 fn strict_and_isolated() {
     assert_eq!(output(&[
         ("main","import C from 'c'; import f from 'f';var secret=4;print(this,globalThis.secret, f(), f.name, C.name, new C().get());

@@ -243,6 +243,10 @@ impl Graph {
             module: self.units[current].id.clone(),
             error,
         })?;
+        // Module roots have a synthetic outer scope, so finish() cannot
+        // recognize this as the shell entry using base == 0. Dynamic reads
+        // and indirect eval must see the same global registry as scripts.
+        main.shell_eval = Some(eval::shell_compiler());
         if scheduled {
             main.module_plan = Some(Box::new(ModulePlan {
                 bodies,
