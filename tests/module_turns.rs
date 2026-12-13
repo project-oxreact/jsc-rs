@@ -339,3 +339,56 @@ fn concurrent_imports_keep_the_same_module_and_failure_across_turns() {
     assert_eq!(export(drain(), "value").to_string(), "42");
     assert_eq!(out, ["dep", "bad"]);
 }
+
+#[test]
+fn rejection_notifications_follow_queue_exhaustion_not_quota() {
+    use jsc_rs::jobs::RejectionOperation::{Handle, Reject};
+    use modules::RejectionKind::{Tracker, Unhandled};
+    let vm = session(
+        &[(
+            "main",
+            r#"
+        const early=Promise.reject("early");
+        const late=Promise.reject({code:42});
+        Promise.resolve().then(()=>early.catch(()=>{}));
+        await globalThis.gate;
+        late.catch(e=>print(e.code));
+        late.catch(()=>{});
+    "#,
+        )],
+        100_000,
+        64,
+    );
+    vm.install_promise("gate").unwrap();
+    let start = vm.resume(0).unwrap();
+    let kinds = |t: &modules::Turn| t.rejections.iter().map(|e| e.kind).collect::<Vec<_>>();
+    assert_eq!(kinds(&start), [Tracker(Reject), Tracker(Reject)]);
+    vm.collect_garbage().unwrap();
+    let early = vm.resume(1).unwrap();
+    assert_eq!(kinds(&early), [Tracker(Handle)]);
+    assert_eq!(early.rejections[0].promise, start.rejections[0].promise);
+    let end = vm.resume(12).unwrap();
+    assert_eq!(kinds(&end), [Unhandled]);
+    assert_eq!(end.rejections[0].promise, start.rejections[1].promise);
+    assert!(vm.resume(0).unwrap().rejections.is_empty());
+    vm.resolve("gate", HostValue::Undefined).unwrap();
+    vm.collect_garbage().unwrap();
+    let mut out = vec![];
+    let last = vm
+        .resume_with_output(12, |a| out.push(a[0].to_string()))
+        .unwrap();
+    assert_eq!(kinds(&last), [Tracker(Handle)]);
+    assert_eq!(last.rejections[0].reason, start.rejections[1].reason);
+    assert_eq!(out, ["42"]);
+}
+
+#[test]
+fn graph_capability_is_observed_even_on_rejection() {
+    let vm = session(&[("main", "await globalThis.gate")], 100_000, 32);
+    vm.install_promise("gate").unwrap();
+    vm.resume(5).unwrap();
+    vm.reject("gate", HostValue::Text("stop")).unwrap();
+    let t = vm.resume(10).unwrap();
+    assert!(matches!(t.evaluation, Evaluation::Rejected(_)));
+    assert!(t.rejections.is_empty(), "{:?}", t.rejections);
+}

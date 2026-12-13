@@ -350,7 +350,7 @@ impl Tasks {
         } else {
             realm.exception("TypeError", R::text("No module loader for this script"))?
         };
-        realm.settle(&promise, true, reason)?;
+        self.resolve_slot(realm, promise.clone(), true, reason)?;
         Ok(promise)
     }
 

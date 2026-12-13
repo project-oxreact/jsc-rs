@@ -35,6 +35,24 @@ pub enum Waiting {
     Quiescent,
 }
 
+/// VM tracker operations occur immediately. Unhandled is delivered only
+/// at exhaustion of the microtask queue, never on an arbitrary quota cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectionKind {
+    Tracker(crate::jobs::RejectionOperation),
+    Unhandled,
+}
+
+/// A snapshot of a rejection notification from this VM. Values retain
+/// their original heap identities. The private entry capability is observed
+/// through [Evaluation] and does not produce unhandled notifications.
+#[derive(Debug)]
+pub struct RejectionEvent {
+    pub kind: RejectionKind,
+    pub promise: RuntimeValue,
+    pub reason: RuntimeValue,
+}
+
 /// A checkpoint between complete jobs. A settled graph may still have
 /// runnable work, including reactions queued by the entry module.
 #[derive(Debug)]
@@ -42,6 +60,7 @@ pub struct Turn {
     pub evaluation: Evaluation,
     pub runnable: bool,
     pub waiting: Option<Waiting>,
+    pub rejections: Vec<RejectionEvent>,
     /// Unsettled capabilities keep the session open even if the entry has
     /// completed. For example a dynamic import may still be awaiting one.
     pub pending_host: usize,

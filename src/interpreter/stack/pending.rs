@@ -29,7 +29,7 @@ impl<B: ScriptHost + 'static> Session<B> {
         let realm = Rc::new(Realm::default());
         realm.enable_shell(main.shell_eval.is_some(), false);
         let main = Rc::new(main);
-        let machine = Machine::new(
+        let mut machine = Machine::new(
             Code::Owned(main.clone()),
             functions
                 .into_iter()
@@ -43,6 +43,7 @@ impl<B: ScriptHost + 'static> Session<B> {
                 realm.clone(),
             ),
         )?;
+        machine.stack.tasks.tracker = Some(Box::default());
         Ok(Self {
             main,
             realm,
@@ -125,7 +126,7 @@ impl<B: ScriptHost + 'static> Session<B> {
         self.started = true;
         let allowance = self.jobs.min(limit);
         let mut left = allowance;
-        let (machine, idle) = drive(
+        let (mut machine, idle) = drive(
             self.machine.take().ok_or(Error::Heap)?,
             &self.main,
             self.realm.clone(),
@@ -136,6 +137,7 @@ impl<B: ScriptHost + 'static> Session<B> {
             #[cfg(feature = "baseline-jit")]
             None,
         )?;
+        let rejections = machine.stack.tasks.take_events();
         let jobs = allowance - left;
         self.jobs -= jobs;
         if !idle && self.jobs == 0 {
@@ -182,6 +184,7 @@ impl<B: ScriptHost + 'static> Session<B> {
             runnable: !idle,
             pending_host,
             waiting,
+            rejections,
             jobs,
             remaining_jobs: self.jobs,
             remaining_instructions,

@@ -39,6 +39,7 @@ mod capability;
 mod combinators;
 mod iteration;
 mod modules;
+mod rejections;
 mod species;
 use super::*;
 use crate::handles::Value;
@@ -182,6 +183,7 @@ pub(super) struct Tasks {
     pub(super) modules: Option<Box<Modules>>,
     pub(super) loading: Option<(String, R)>,
     pub(super) installing: Option<(String, R)>,
+    pub(super) tracker: Option<Box<rejections::Tracker>>,
     pub(super) gates: std::collections::HashMap<String, R>,
     queue: VecDeque<Job>,
     imports: VecDeque<Job>,
@@ -255,6 +257,9 @@ impl Tasks {
 
     pub(super) fn trace(&self, trace: &mut ClosureTrace<'_>, frames: &mut Vec<usize>) {
         let mut mark = |v: &R| trace.register(v);
+        if let Some(tracker) = &self.tracker {
+            tracker.trace(&mut mark);
+        }
         self.gates.values().for_each(&mut mark);
         if let Some(graph) = &self.modules {
             graph.trace(&mut mark);
@@ -433,15 +438,33 @@ impl Tasks {
         rejected: bool,
         result: R,
     ) -> Result<(), Error> {
-        let n = realm.settle(&target, rejected, result)?;
-        self.queue
-            .extend((0..n).map(|_| Job::Reaction(target.clone())));
+        self.resolve_slot(realm, target, rejected, result)?;
         self.finish(Ok(UNDEFINED));
         Ok(())
     }
 
+    fn resolve_slot(
+        &mut self,
+        realm: &Rc<Realm>,
+        target: R,
+        rejected: bool,
+        result: R,
+    ) -> Result<(), Error> {
+        let (n, notify) = realm.settle(&target, rejected, result)?;
+        if notify && let Some(tracker) = &mut self.tracker {
+            tracker.reject(&target)?;
+        }
+        self.queue
+            .extend((0..n).map(|_| Job::Reaction(target.clone())));
+        Ok(())
+    }
+
     fn attach(&mut self, realm: &Realm, source: R, reaction: Reaction) -> Result<(), Error> {
-        if realm.attach(&source, reaction)? {
+        let (ready, handled) = realm.attach(&source, reaction)?;
+        if handled && let Some(tracker) = &mut self.tracker {
+            tracker.handle(&source)?;
+        }
+        if ready {
             self.queue.push_back(Job::Reaction(source));
         }
         Ok(())

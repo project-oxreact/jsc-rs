@@ -86,6 +86,7 @@ pub(crate) enum Slot {
 
 pub(crate) struct State {
     pub status: PromiseStatus,
+    pub unhandled: bool,
     pub result: Value,
     // Jobs retain their source promise. Each dequeues exactly one reaction.
     pub reactions: VecDeque<Reaction>,
@@ -95,6 +96,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             status: PromiseStatus::Pending,
+            unhandled: false,
             result: Value::UNDEFINED,
             reactions: VecDeque::new(),
         }

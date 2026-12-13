@@ -1781,6 +1781,9 @@ fn drive<'a, B: ScriptHost>(
             stack.tasks.drop_timers();
         }
         if stack.tasks.busy() || stack.live.is_empty() {
+            if stack.live.is_empty() && !stack.tasks.busy() {
+                stack.tasks.notify_at_checkpoint(&realm)?;
+            }
             if stack.live.is_empty() && stack.tasks.idle() {
                 realm.clear_kept_objects()?;
                 if let Some(registry) = realm.next_registry()? {

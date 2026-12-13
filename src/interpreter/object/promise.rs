@@ -359,11 +359,22 @@ impl Realm {
         Ok(self.with_promise(&self.load(promise)?, context)?.0)
     }
 
-    pub(in crate::interpreter) fn attach(&self, p: &R, reaction: Reaction) -> Result<bool, Error> {
+    pub(in crate::interpreter) fn attach(
+        &self,
+        p: &R,
+        reaction: Reaction,
+    ) -> Result<(bool, bool), Error> {
         self.with_promise(p, |state| {
             state.reactions.push_back(reaction);
-            state.status != PromiseStatus::Pending
+            (
+                state.status != PromiseStatus::Pending,
+                std::mem::take(&mut state.unhandled),
+            )
         })
+    }
+
+    pub(in crate::interpreter) fn is_unhandled(&self, p: &R) -> Result<bool, Error> {
+        self.with_promise(p, |state| state.unhandled)
     }
 
     pub(in crate::interpreter) fn settle(
@@ -371,11 +382,11 @@ impl Realm {
         p: &R,
         rejected: bool,
         result: R,
-    ) -> Result<usize, Error> {
+    ) -> Result<(usize, bool), Error> {
         let result = self.store(result)?;
         self.with_promise(p, |state| {
             if state.status != PromiseStatus::Pending {
-                return 0;
+                return (0, false);
             }
             state.status = if rejected {
                 PromiseStatus::Rejected
@@ -383,7 +394,8 @@ impl Realm {
                 PromiseStatus::Fulfilled
             };
             state.result = result;
-            state.reactions.len()
+            state.unhandled = rejected && state.reactions.is_empty();
+            (state.reactions.len(), state.unhandled)
         })
     }
 
