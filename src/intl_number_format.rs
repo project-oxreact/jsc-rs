@@ -751,6 +751,9 @@ pub fn resolve_options_with_data(
     options: &NumberFormatOptions,
     data: Option<&NumberFormatData>,
 ) -> Result<ResolvedNumberFormat, NumberFormatError> {
+    if let Some(data) = data {
+        data.validate()?;
+    }
     let style = options.style.unwrap_or(Style::Decimal);
     let notation = options.notation.unwrap_or(Notation::Standard);
     let currency = data.and_then(|data| data.currency.as_ref());

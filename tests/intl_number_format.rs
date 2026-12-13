@@ -460,6 +460,12 @@ fn explicit_currency_unit_and_compact_corpus() {
         currency.format(NumberInput::Number(-1234.5)).unwrap(),
         "($1,234.50)"
     );
+    assert_eq!(
+        currency
+            .format_range(NumberInput::Number(-1.5), NumberInput::Number(1.5))
+            .unwrap(),
+        "($1.50)\u{2013}$1.50"
+    );
     let code = NumberFormat::with_data(
         options(|options| {
             options.style = Some(Style::Currency);
@@ -497,6 +503,12 @@ fn explicit_currency_unit_and_compact_corpus() {
     assert_eq!(
         compact.format(NumberInput::Number(1_234_567.0)).unwrap(),
         "1.2 million"
+    );
+    assert_eq!(
+        compact
+            .format_range(NumberInput::Number(1000.0), NumberInput::Number(2000.0))
+            .unwrap(),
+        "1 thousand\u{2013}2 thousand"
     );
 }
 
