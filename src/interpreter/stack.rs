@@ -244,6 +244,7 @@ fn typed_with_observable(
 mod dynamic;
 mod imports;
 mod persistent;
+pub(crate) use dynamic::MAX_SOURCE as MAX_DYNAMIC_SOURCE;
 pub(crate) use dynamic::{DynamicCode, DynamicGoal, DynamicSource, EvalCompiler};
 #[cfg(test)]
 pub(crate) use persistent::MAX_REQUEST_SOURCE;
@@ -337,7 +338,7 @@ pub(crate) struct Handler {
 
 // Construction and call permissions belong to the code, independently of
 // changes to the function's public properties.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) enum FunctionKind {
     #[default]
     Callable,
@@ -400,6 +401,7 @@ impl FunctionKind {
 
 /// Source positions refer to the original UTF-16 input. Parameter count
 /// excludes the first default and everything after it, including a rest.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct FunctionInfo {
     /// Sloppy simple parameters expose the invoked function via arguments.callee.
     pub needs_callee: bool,
@@ -429,6 +431,7 @@ impl<B> Block<B> {
 
 /// Immutable after emission. Each block owns its call sites and constants.
 pub(crate) struct Block<B> {
+    pub deferred: Option<(Rc<crate::compiler::DeferredFunctions<B>>, usize)>,
     pub strict: bool,
     pub module_sources: Vec<(usize, Rc<ModuleSource>)>,
     pub module_plan: Option<Box<crate::modules::ModulePlan<B>>>,
@@ -802,6 +805,7 @@ impl<'a, B> Activation<'a, B> {
 // Owning them here keeps cycles through the function object out of Rc.
 struct Stack<'a, B> {
     load_depth: usize,
+    charged_reparse: bool,
     traces: error_trace::Sources<'a>,
     budget: usize,
     builtins: HashMap<BuiltinFrame, Code<'a, B>>,
@@ -1980,6 +1984,7 @@ impl<'a, B: ScriptHost> Machine<'a, B> {
         let available = MAX_STACK_WORDS - entry.registers.len();
         let mut stack = Stack {
             load_depth: 0,
+            charged_reparse: false,
             traces,
             budget,
             builtins: HashMap::new(),
@@ -2148,6 +2153,15 @@ fn drive_in_place<B: ScriptHost>(
         }
         let id = *stack.live.last().ok_or(Error::Heap)?;
         let active = stack.frames[id].as_mut().expect("script frame");
+        // Resolve at first dispatch. Calls, property accessors and queued
+        // callbacks can all create activations from the retained headers.
+        if active.pc == 0
+            && let Code::Script(header) = &active.block
+            && let Some((family, index)) = &header.deferred
+        {
+            let linked = family.resolve(*index, &mut stack.budget, &mut stack.charged_reparse)?;
+            active.block = Code::Script(linked);
+        }
         realm.enter_global(active.global);
         active.native_call = None;
         let block = active.block.clone();

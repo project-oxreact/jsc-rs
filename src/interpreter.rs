@@ -57,8 +57,8 @@ pub(crate) use stack::{
 };
 pub(crate) use stack::{
     Block, CALLEE, Callee, DynamicCode, DynamicGoal, DynamicSource, EvalCompiler, FIRST_ARGUMENT,
-    FunctionInfo, FunctionKind, Handler, ModuleSource, NEW_TARGET, ScriptHost, Session,
-    execute_script,
+    FunctionInfo, FunctionKind, Handler, MAX_DYNAMIC_SOURCE, ModuleSource, NEW_TARGET, ScriptHost,
+    Session, execute_script,
 };
 pub(crate) use stack::{Persistent, PersistentOutcome};
 mod value;
@@ -465,7 +465,7 @@ fn bigint_thrown(realm: &Rc<object::Realm>, offset: usize, error: Error) -> Resu
 
 /// JSC attributes field initializer failures to the invoking class or
 /// constructor. A derived constructor can have several super call sites.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FieldSite {
     Base(Option<usize>),
     Derived(usize, usize),

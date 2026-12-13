@@ -93,7 +93,10 @@
 
 mod arguments;
 mod layout;
+mod lazy;
 pub use layout::{BlockLayout, ExpressionRange, HandlerLayout, SourceRegion};
+pub(crate) use lazy::DeferredFunctions;
+pub use lazy::{FunctionKey, ReparsableScript};
 mod array_at;
 mod array_concat;
 mod array_copy_within;
@@ -946,6 +949,7 @@ impl<'a> Compiler<'a> {
             level: self.level,
             module_plan: None,
             module_sources: Vec::new(),
+            deferred: None,
             strict: self.strict,
             warm_up: crate::tiering::WarmUp::for_bytecode(&code.bytes),
             code,

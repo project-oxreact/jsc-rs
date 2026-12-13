@@ -129,6 +129,7 @@ mod tests {
             shell_eval: None,
             module_plan: None,
             module_sources: Vec::new(),
+            deferred: None,
             strict: false,
             constants: vec![],
             handlers: vec![],
@@ -157,6 +158,7 @@ mod tests {
         let words = child.words();
         let mut stack = Stack {
             load_depth: 0,
+            charged_reparse: false,
             traces: error_trace::Sources::new(&[], "", false, realm.clone()),
             budget: 1000,
             builtins: HashMap::new(),

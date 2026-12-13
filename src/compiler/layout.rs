@@ -58,8 +58,14 @@ impl Script {
     /// Includes instruction bytes and branch side tables, without addresses
     /// or mutable tiering state. Inspecting a layout does not run any code.
     pub fn layout(&self) -> Vec<BlockLayout<'_>> {
+        self.layout_with(&self.functions)
+    }
+    pub(super) fn layout_with<'a>(
+        &'a self,
+        functions: &'a [Block<Builtin>],
+    ) -> Vec<BlockLayout<'a>> {
         std::iter::once(&self.main)
-            .chain(&self.functions)
+            .chain(functions)
             .map(|block| {
                 let mut expressions: Vec<_> = block
                     .expression_spans

@@ -37,7 +37,7 @@ fn range_bytes<B>(main: &Block<B>, functions: &[Block<B>]) -> usize {
         .sum()
 }
 
-pub(super) const MAX_SOURCE: usize = 16 * 1024;
+pub(crate) const MAX_SOURCE: usize = 16 * 1024;
 
 impl<B> Dynamic<B> {
     pub(super) fn new() -> Self {
