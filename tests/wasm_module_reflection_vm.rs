@@ -233,9 +233,18 @@ fn many_sections(size: usize, count: usize) -> String {
     )
 }
 
+#[cfg(feature = "system-icu")]
+#[test]
+fn custom_section_names_accept_dates() {
+    let source =
+        program(r#"t('date name',()=>WebAssembly.Module.customSections(Z,new Date(0)).length);"#);
+    assert_eq!(lines(&source), ["date name => 0"]);
+}
+
 /// Programs that run natively and require an unsupported interface here.
 const REFUSED: &[&str] = &[
     r#"t('cs slice',()=>WebAssembly.Module.customSections(Z,'a')[2].slice(1).byteLength);"#,
+    #[cfg(not(feature = "system-icu"))]
     r#"t('date name',()=>WebAssembly.Module.customSections(Z,new Date(0)).length);"#,
 ];
 
