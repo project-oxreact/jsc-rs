@@ -88,15 +88,21 @@ the function's current `prototype` and exposes the constructor through
 primitive keeps it. `instanceof` checks the prototype chain.
 
 Class declarations support explicit and default constructors, instance
-methods, static methods and inheritance between script classes. Derived
-constructors can call `super()` and methods can call `super.method()`.
-Calling a class without `new` throws a `TypeError`. Class fields, private
-methods, subclassing builtins and `Reflect.construct` remain unsupported.
+methods, static methods, public fields and inheritance between script
+classes. Computed field names are evaluated once per class. Instance
+initializers run on each construction, after `super()` in derived classes.
+Methods can call `super.method()`. Calling a class without `new` throws a
+`TypeError`. Private elements, subclassing builtins and `Reflect.construct`
+remain unsupported.
 
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
 links. Symbol keys retain their identity through property access and
-collection lookup. Maps and Sets distinguish BigInt keys from numbers.
+collection lookup. Scripts can read well-known symbols, use
+`Symbol.toStringTag` and inspect built-in iterator methods. Calling
+custom script iterators remains unsupported. `Object.fromEntries` builds
+objects from iterable key-value pairs, including symbol keys. Maps and
+Sets distinguish BigInt keys from numbers.
 `Object.groupBy` and `Map.groupBy` group iterable values by callback result.
 Arrays, numeric typed arrays, Maps and Sets have live
 iterators that work with `for...of` and `Array.from`, including its mapping
@@ -108,13 +114,16 @@ and `intersection` accept Sets and the keys of Maps.
 Scripts can parse and serialize JSON and access `ArrayBuffer` storage
 through typed arrays and `DataView`. Typed arrays support `set`, `fill`,
 `copyWithin`, `slice` and `subarray`. Numeric typed arrays also support
-`forEach`, `map` and `filter`. UTC date operations work in the
-default build. Local time requires the `system-icu` feature.
+`forEach`, `map`, `filter`, `every`, `some` and the four `find` variants.
+UTC date operations work in the default build. Local time requires the `system-icu` feature.
 
 Regular expressions support a subset of patterns in `test`, `exec`, `match`,
 `search`, `split`, `replace` and `replaceAll`. Named captures are available
 through `match.groups`, named backreferences and `$<name>` replacement
-strings. Unicode mode handles code points while reporting UTF-16 offsets.
+strings. Patterns can use positive and negative lookbehind and scoped
+modifiers such as `(?i:word)`. Legacy properties such as `RegExp.$1`
+reflect the last successful match in the current realm. Unicode mode
+handles code points while reporting UTF-16 offsets.
 Unicode property escapes and the `v` flag remain unsupported.
 Large strings can share storage through
 [ropes](src/rope.rs).
@@ -190,12 +199,20 @@ support through the system ICU library.
 Compile against the pinned JavaScriptCore headers and link with
 `-Ltarget/release -ljsc_rs`. The Linux x86-64 subset includes string
 handles, contexts, syntax checking, script evaluation, BigInt conversions,
-object, array, Date and RegExp creation, property reads and writes,
-enumeration, prototype links and JSON parsing and serialization.
+value comparisons, object, array, Date and RegExp creation, property reads
+and writes, enumeration, prototype links and JSON parsing and serialization.
+The `ForKey` functions accept primitive keys, including C-created symbols.
+
+Private APIs include reusable scripts and no-copy strings. A script can
+run repeatedly in its original context group. Each evaluation starts with
+fresh global bindings. For `JSStringCreateWithCharactersNoCopy`, keep the
+UTF-16 buffer fixed, readable and immutable through the final release
+and all outstanding reads.
 
 The C API takes snapshots of plain objects, arrays, dates, regular
-expressions, fixed-size ArrayBuffers and supported typed arrays returned
-by scripts. Views into the same buffer continue to share their bytes.
+expressions, errors, fixed-size ArrayBuffers and supported typed arrays
+returned by scripts. Error snapshots inherit names from context-owned
+prototypes. Views into the same buffer continue to share their bytes.
 See the [typed array client](src/embedding/typed.c) for an example.
 Resizable buffers, Float16 views and DataViews cannot yet cross this boundary.
 
