@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Differential tests for the pure ARM64 DFG numeric sequences.
 
-use jsc_rs::dfg::arm64_numeric::compare::{DoubleCompare, compare_sequence, reference_compare};
+use jsc_rs::dfg::arm64_numeric::compare::{
+    DoubleCompare, branch_compare, compare_sequence, reference_compare,
+};
 use jsc_rs::dfg::arm64_numeric::convert::{
     double_to_int32_checked, double_to_int32_javascript, int32_to_double, int64_to_double,
     reference_double_to_int32_checked, reference_double_to_int32_javascript, uint32_to_double,
@@ -17,6 +19,11 @@ use jsc_rs::dfg::arm64_numeric::hot_loop::{
 use jsc_rs::dfg::arm64_numeric::int32::{
     Int32Op, int32_abs, int32_negate, int32_sequence, reference_abs, reference_add, reference_mul,
     reference_negate, reference_sub,
+};
+use jsc_rs::dfg::arm64_numeric::int52::{
+    Int52Op, double_to_int52_checked, int52_sequence, reference_add as reference_int52_add,
+    reference_double_to_int52_checked as reference_double_to_int52,
+    reference_sub as reference_int52_sub,
 };
 use jsc_rs::dfg::arm64_numeric::{
     BailoutKind, Fpr, Gpr, Instruction, Machine, Recovery, RunOutcome, apple_assembly,
@@ -326,6 +333,122 @@ fn hot_double_loop_matches_reference() {
 }
 
 #[test]
+fn checked_int52_arithmetic_and_range_conversion() {
+    let values = [
+        0_i64,
+        1,
+        -1,
+        i64::MAX,
+        i64::MIN,
+        1_i64 << 52,
+        -(1_i64 << 52),
+        123_456_789,
+    ];
+    for &lhs in &values {
+        for &rhs in &values {
+            for (op, reference) in [
+                (Int52Op::Add, reference_int52_add(lhs, rhs)),
+                (Int52Op::Sub, reference_int52_sub(lhs, rhs)),
+            ] {
+                let code = int52_sequence(op, Gpr(0), Gpr(1), Gpr(2), true);
+                let mut machine = Machine::new();
+                machine.set_u64(Gpr(1), lhs as u64);
+                machine.set_u64(Gpr(2), rhs as u64);
+                let outcome = machine.run(&code);
+                if reference.1 {
+                    assert_eq!(
+                        outcome,
+                        RunOutcome::Bailed(BailoutKind::Int52Overflow),
+                        "{op:?}"
+                    );
+                } else {
+                    assert_eq!(outcome, RunOutcome::Completed, "{op:?}");
+                    assert_eq!(machine.u64(Gpr(0)) as i64, reference.0, "{op:?}");
+                }
+            }
+        }
+    }
+
+    const LIMIT: f64 = 4_503_599_627_370_496.0;
+    for value in [
+        0.0,
+        -0.0,
+        0.9,
+        -0.9,
+        LIMIT - 1.0,
+        -LIMIT,
+        LIMIT,
+        -LIMIT - 1.0,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+    ] {
+        let code = double_to_int52_checked(Gpr(0), Fpr(1), Fpr(2), Fpr(3));
+        let mut machine = Machine::new();
+        machine.set_f64(Fpr(1), value);
+        machine.set_f64(Fpr(2), -LIMIT);
+        machine.set_f64(Fpr(3), LIMIT - 1.0);
+        let outcome = machine.run(&code);
+        match reference_double_to_int52(value) {
+            Some(expected) => {
+                assert_eq!(outcome, RunOutcome::Completed, "{value:?}");
+                assert_eq!(machine.u64(Gpr(0)) as i64, expected, "{value:?}");
+            }
+            None => {
+                let kind = if value.is_nan() {
+                    BailoutKind::Nan
+                } else {
+                    BailoutKind::Int52Overflow
+                };
+                assert_eq!(outcome, RunOutcome::Bailed(kind), "{value:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn branch_compare_matches_the_reference() {
+    let kinds = [
+        DoubleCompare::LessOrdered,
+        DoubleCompare::GreaterEqOrdered,
+        DoubleCompare::NotEqualOrdered,
+        DoubleCompare::EqualOrUnordered,
+        DoubleCompare::LessOrUnordered,
+        DoubleCompare::GreaterEqOrUnordered,
+    ];
+    let values = [0.0, 1.0, -1.0, f64::NAN, f64::INFINITY, -0.0];
+    for kind in kinds {
+        for &lhs in &values {
+            for &rhs in &values {
+                let mut code = branch_compare(kind, Fpr(1), Fpr(2), 0, 3);
+                code.extend([
+                    Instruction::MovImm32 {
+                        dst: Gpr(0),
+                        value: 0,
+                    },
+                    Instruction::B { target: 2 },
+                    Instruction::Label(0),
+                    Instruction::MovImm32 {
+                        dst: Gpr(0),
+                        value: 1,
+                    },
+                    Instruction::Label(2),
+                ]);
+                let mut machine = Machine::new();
+                machine.set_f64(Fpr(1), lhs);
+                machine.set_f64(Fpr(2), rhs);
+                assert_eq!(machine.run(&code), RunOutcome::Completed);
+                assert_eq!(
+                    machine.u64(Gpr(0)) != 0,
+                    reference_compare(kind, lhs, rhs),
+                    "{kind:?} {lhs:?} {rhs:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn apple_assembler_fixtures_are_stable() {
     assert_eq!(
         apple_assembly(&double_sequence(DoubleOp::Add, Fpr(0), Fpr(1), Fpr(2))),
@@ -361,6 +484,32 @@ fn apple_assembler_fixtures_are_stable() {
             "sxtw x3, w0",
             "cmp x2, x3",
             "b.ne Lbailout // Truncation None",
+        ]
+    );
+    assert_eq!(
+        apple_assembly(&int52_sequence(Int52Op::Add, Gpr(0), Gpr(1), Gpr(2), true)),
+        vec!["add x0, x1, x2", "b.vs Lbailout // Int52Overflow None",]
+    );
+    assert_eq!(
+        apple_assembly(&branch_compare(
+            DoubleCompare::NotEqualOrdered,
+            Fpr(1),
+            Fpr(2),
+            0,
+            3
+        )),
+        vec!["fcmp d1, d2", "b.vs L3", "b.ne L0", "L3:"]
+    );
+    assert_eq!(
+        apple_assembly(&double_to_int52_checked(Gpr(0), Fpr(1), Fpr(2), Fpr(3))),
+        vec![
+            "fcmp d1, d1",
+            "b.vs Lbailout // Nan None",
+            "fcmp d1, d3",
+            "b.gt Lbailout // Int52Overflow None",
+            "fcmp d1, d2",
+            "b.lt Lbailout // Int52Overflow None",
+            "fcvtzs x0, d1",
         ]
     );
     let loop_asm = apple_assembly(&double_accumulation_loop(0x3ff0_0000_0000_0000, 3).code);

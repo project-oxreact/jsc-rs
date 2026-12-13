@@ -20,6 +20,7 @@ pub mod convert;
 pub mod double;
 pub mod hot_loop;
 pub mod int32;
+pub mod int52;
 
 use std::fmt;
 

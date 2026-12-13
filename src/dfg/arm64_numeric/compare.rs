@@ -81,6 +81,51 @@ fn condition_for(kind: DoubleCompare) -> Condition {
     }
 }
 
+/// Branch form used by hot-loop compare/branch sequences.
+///
+/// `target` is the taken label and `scratch` is a distinct label used by the
+/// two conditions that need an ordered fallback.
+pub fn branch_compare(
+    kind: DoubleCompare,
+    lhs: Fpr,
+    rhs: Fpr,
+    target: u32,
+    scratch: u32,
+) -> Vec<Instruction> {
+    match kind {
+        DoubleCompare::NotEqualOrdered => vec![
+            Instruction::Fcmp { lhs, rhs },
+            Instruction::Bcond {
+                condition: Condition::Vs,
+                target: scratch,
+            },
+            Instruction::Bcond {
+                condition: Condition::Ne,
+                target,
+            },
+            Instruction::Label(scratch),
+        ],
+        DoubleCompare::EqualOrUnordered => vec![
+            Instruction::Fcmp { lhs, rhs },
+            Instruction::Bcond {
+                condition: Condition::Vs,
+                target,
+            },
+            Instruction::Bcond {
+                condition: Condition::Eq,
+                target,
+            },
+        ],
+        _ => vec![
+            Instruction::Fcmp { lhs, rhs },
+            Instruction::Bcond {
+                condition: condition_for(kind),
+                target,
+            },
+        ],
+    }
+}
+
 /// Portable reference comparison with the same NaN semantics.
 pub fn reference_compare(kind: DoubleCompare, lhs: f64, rhs: f64) -> bool {
     let unordered = lhs.is_nan() || rhs.is_nan();
