@@ -114,3 +114,23 @@ fn math_is_shadowable() {
         "3:local".encode_utf16().collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn random_evaluates_arguments_without_coercing_them() {
+    assert_eq!(
+        script(
+            "let n=0, ok=true;
+            for(let i=0;i<256;i++){
+                let x=Math.random(++n,Symbol(),1n);
+                if(!(x>=0 && x<1 && Number.isInteger(x*9007199254740992))) ok=false;
+            }
+            ok && n===256"
+        )
+        .execute(100_000),
+        Ok(Word::TRUE)
+    );
+    assert_eq!(
+        value("function draw(Math){return Math.random()} draw({random(){return 42}})").to_number(),
+        42.0
+    );
+}

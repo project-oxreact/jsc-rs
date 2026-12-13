@@ -24,6 +24,7 @@ mod string_split;
 mod symbols;
 mod typed;
 mod wasm;
+mod weak_random;
 use super::{Error, HOST_STRING_LIMIT, PrototypeKind, RuntimeValue as R, Word, date::DateSlots};
 use crate::{
     handles::Value,
@@ -98,6 +99,7 @@ pub(super) struct Realm {
     dates: DateSlots,
     // The last successful match's legacy RegExp static values.
     legacy_regexp: RefCell<regex_legacy::LegacyRegExpState>,
+    weak_random: Cell<Option<weak_random::WeakRandom>>,
     // Compiled regular expressions belong to the realm and to the lifetime
     // of the regex object that produced them.
     regexes: regex::RegexStore,

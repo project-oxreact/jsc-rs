@@ -49,7 +49,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("map-set-check-failure.js", Passes),
     ("set-add-check-failure.js", Passes),
     // `Math.random`.
-    ("map-rehash.js", Fails("Unsupported call target")),
+    ("map-rehash.js", Passes),
     // The oversized string exceeds the host string budget before insertion.
     ("map-rehash-oom.js", Fails("StringLimit")),
     // A million calls, which exceeds the instruction budget.

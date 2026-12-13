@@ -69,6 +69,7 @@ pub(super) enum Host {
     NumberIsInteger,
     NumberIsSafeInteger,
     Math(MathMethod),
+    MathRandom,
     Object(ObjectMethod),
     ObjectPrototype(ObjectPrototypeMethod),
     Reflect(ReflectMethod),
@@ -462,6 +463,7 @@ impl Compiler<'_> {
                 }
                 "WebAssembly" => return super::wasm_builtins::resolve(key).map(Host::WebAssembly),
                 "Symbol" => return SymbolMethod::from_name(key).map(Host::Symbol),
+                "Math" if key == "random" => return Some(Host::MathRandom),
                 "Math" => {
                     return math_builtins::method(key).map(Host::Math);
                 }
@@ -1108,6 +1110,7 @@ impl Builtin {
             }
             Host::Boolean => Word::from_bool(first.truthy()),
             Host::Uri(builtin) => return uri::call(builtin, args, &runtime, site),
+            Host::MathRandom => Word::from_number_purified(runtime.random()),
             Host::Math(math) => {
                 if args.iter().any(RuntimeValue::is_bigint) {
                     return Err(Error::BigIntType(

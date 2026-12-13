@@ -21,8 +21,8 @@
 //! Callers must not assume exact bit equality across platforms or libm
 //! versions.
 //!
-//! `Math.random` and the iterable-based `Math.sumPrecise` are intentionally not
-//! part of this deterministic subset.
+//! The stateful `Math.random` path lives in the interpreter. The iterable-based
+//! `Math.sumPrecise` remains unsupported.
 
 use super::{RuntimeValue, Word};
 use crate::numeric;
