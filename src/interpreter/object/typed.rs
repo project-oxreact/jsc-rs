@@ -367,6 +367,21 @@ pub(crate) fn element_bigint(element: ElementType, value: &R) -> Result<buffers:
     })
 }
 
+fn check_alignment(
+    rt: &Runtime<'_>,
+    element: ElementType,
+    offset: u64,
+    site: Site<'_>,
+) -> Result<(), Error> {
+    if !offset.is_multiple_of(element.size() as u64) {
+        return Err(rt.throw_range_error(
+            "byteOffset modulo TypedArray.BYTES_PER_ELEMENT must be 0",
+            site,
+        ));
+    }
+    Ok(())
+}
+
 /// `ToIndex`, naming the argument in its RangeErrors.
 fn to_index(rt: &Runtime<'_>, name: &str, value: &R, site: Site<'_>) -> Result<u64, Error> {
     let number = element_number(value)?;
@@ -1286,12 +1301,7 @@ impl Runtime<'_> {
         let mut offset = 0;
         if let Some(argument) = rest.first() {
             offset = to_index(self, "byteOffset", argument, site)?;
-            if offset % element.size() as u64 != 0 {
-                return Err(self.throw_range_error(
-                    "byteOffset modulo TypedArray.BYTES_PER_ELEMENT must be 0",
-                    site,
-                ));
-            }
+            check_alignment(self, element, offset, site)?;
         }
         let mut length = None;
         if let Some(argument) = rest.get(1)

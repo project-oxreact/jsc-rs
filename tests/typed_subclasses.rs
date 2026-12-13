@@ -80,7 +80,38 @@ const CASES:&[(&str,&str)]=&[
   for(const x of [-1,{},new ArrayBuffer(2)]){try{Reflect.construct(Uint16Array,[x,1],target)}
   catch(e){print(e===42,log,e instanceof RangeError)}log=''}",
  "false  true\ntrue prototype false\ntrue prototype false"),
+("let log='';class D extends Uint8Array {}
+const a=new D({get [Symbol.iterator](){log+='i';return function(){let n=0;return {
+next(){log+='n';return {done:n++===2,get value(){log+='v';let x=n;return {valueOf(){gc();log+='c';return x}}}}},
+return(){log+='r';return {}}}}}, get length(){throw 1}});
+print(log,a[0],a[1]);
+log='';let b=new D({get length(){log+='l';return {valueOf(){log+='L';return 2}}},get 0(){log+='a';return {valueOf(){log+='A';return 3}}},get 1(){log+='b';return new Number(2)}});
+print(log,b[0],b[1])", "invnvncc 1 2\nlLaAb 3 2"),
+("for(const k of ['next','done','value','convert']){let log='';
+try{new Int8Array({[Symbol.iterator](){let n=0;return {return(){log+='r';return {}},next(){log+='n';if(k==='next')throw k;return {
+ get done(){if(k==='done')throw k;return n++>0},get value(){if(k==='value')throw k;return {valueOf(){throw k}}}
+}}}}})}catch(e){print(e,log)}}", "next n\ndone n\nvalue n\nconvert nn"),
+("class B extends BigInt64Array {}
+print(new B(new Set([1n,2n]))[1],new B(new Map([[3n,2]]).keys())[0],new B([4n].values())[0],new B([{valueOf(){return 5n}}])[0]);
+for(const x of [[{}],{length:1,0:{}},[1]]){try{new B(x)}catch(e){print(e.name)}}
+try{new Uint8Array([{toString:1}])}catch(e){print(e.name)}
+let g=createGlobalObject(); print(new g.Uint8Array(new Set([7]))[0],new g.Uint8Array({[Symbol.iterator](){return [8].values()}})[0])",
+"2 3 4 5\nSyntaxError\nSyntaxError\nTypeError\nTypeError\n7 8"),
+("let b=new ArrayBuffer(8),log='';for(const n of [1,2]){
+try{const a=new Uint16Array(b,{valueOf(){log+='o';return n}},{valueOf(){log+='l';return 2}});print(a.byteOffset,a.length)}catch(e){print(e.name)}}print(log)",
+"RangeError\n2 2\nool"),
 ];
+
+#[test]
+fn subclasses_share_budget() {
+    let src = "new Uint8Array({length:64,get 0(){gc(); return 1}})";
+    let script = compile(&src.encode_utf16().collect::<Vec<_>>()).unwrap();
+    assert!(matches!(
+        script.execute_value(500),
+        Err(Error::BudgetExceeded(_))
+    ));
+    script.execute_value(100_000).unwrap();
+}
 
 #[test]
 fn subclasses() {
@@ -102,11 +133,23 @@ fn native_subclasses() {
 fn pinned_subclasses() {
     let root =
         std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"));
-    let source =
-        std::fs::read_to_string(root.join("JSTests/stress/class-subclassing-typedarray.js"))
-            .unwrap();
-    compare(
-        &format!("'use strict';const testLoopCount=32;\n{source}"),
-        3_000_000,
-    );
+    for (name, loops) in [
+        ("class-subclassing-typedarray", 32),
+        ("typed-array-constructor-undefined", 1),
+        ("bigint-typed-array-constructor-undefined", 1),
+        ("typedarray-construct-from-array-mutated-by-tonumber", 2),
+    ] {
+        let path = root.join(format!("JSTests/stress/{name}.js"));
+        let source = std::fs::read_to_string(path).unwrap();
+        // Keep the dense mutation checks, omit the 100001-element stress allocation.
+        let source = if name == "typedarray-construct-from-array-mutated-by-tonumber" {
+            source.split_once("// A sparse index").unwrap().0
+        } else {
+            &source
+        };
+        compare(
+            &format!("'use strict';const testLoopCount={loops};\n{source}"),
+            3_000_000,
+        );
+    }
 }

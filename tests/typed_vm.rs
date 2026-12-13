@@ -873,7 +873,6 @@ fn unsupported_paths_fail_explicitly() {
         "new Uint8Array(1)[0] = {valueOf: 1}",
         // The value converts before the index is checked, so an invalid index does not excuse it.
         "new Uint8Array(1)[5] = {valueOf: 1}",
-        "new Uint8Array([{toString: 1}])",
         "new ArrayBuffer({valueOf: 1})",
         "new ArrayBuffer(1, {maxByteLength: {valueOf: 1}})",
     ] {

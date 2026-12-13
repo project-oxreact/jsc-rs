@@ -7,6 +7,9 @@ use super::*;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum TypedOp {
     CheckLength,
+    IsBuffer,
+    NeedsList,
+    Offset,
     Construct,
 }
 
@@ -18,6 +21,23 @@ impl Runtime<'_> {
                     to_index(self, "length", &args[0], site)?;
                 }
                 Ok(args[0].clone())
+            }
+            TypedOp::IsBuffer => {
+                Ok(Word::from_bool(matches!(&args[0], R::Object(o) if o.is_array_buffer())).into())
+            }
+            TypedOp::NeedsList => Ok(Word::from_bool(
+                matches!(&args[0], R::Object(o) if !o.is_typed_array() && !o.is_array_buffer()),
+            )
+            .into()),
+            TypedOp::Offset => {
+                let Some(HostConstructor::TypedArray(Some(element))) =
+                    args[0].object()?.host_constructor()
+                else {
+                    return Err(Error::Heap);
+                };
+                let offset = to_index(self, "byteOffset", &args[1], site)?;
+                check_alignment(self, element, offset, site)?;
+                Ok(Word::from_number_purified(offset as f64).into())
             }
             TypedOp::Construct => {
                 let [callee, target, prototype, inputs @ ..] = args else {

@@ -337,8 +337,6 @@ fn what_has_no_value_here_is_refused_by_name() {
         "(0.5).toLocaleString(undefined, {style: 'percent'})",
         // Calling or constructing through the function object's own methods.
         "Number.call(null, '5')",
-        // An element of a typed array would need the wrapper's conversion.
-        "new Uint8Array([new Number(2)])[0]",
     ] {
         let error = eval(source).unwrap_err();
         assert!(error.contains("Unsupported"), "{source}\n{error}");

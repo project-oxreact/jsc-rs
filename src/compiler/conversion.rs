@@ -11,6 +11,8 @@ use interpreter::{PrototypeKind, WellKnown};
 
 pub(super) enum Hint {
     Number,
+    // Preserve the primitive for either ToBigInt or ToNumber.
+    Element,
     String,
     /// String hint for `ToPropertyKey`, with the virtual object tag fallback
     /// that a property key needs.
@@ -141,7 +143,7 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jfalse"), &[Register(object)], done)?;
         let defaults = self.out.new_label();
-        if matches!(hint, Hint::Number) {
+        if matches!(hint, Hint::Number | Hint::Element) {
             let value = self.emit_call(
                 Callee::Host(Host::BorrowedSlice(array_slice::Step::WasmValue)),
                 &[input],
@@ -167,7 +169,7 @@ impl Compiler<'_> {
             ordinary,
         )?;
         let (label, methods) = match hint {
-            Hint::Number | Hint::BigInt => ("number", ["valueOf", "toString"]),
+            Hint::Number | Hint::BigInt | Hint::Element => ("number", ["valueOf", "toString"]),
             Hint::String | Hint::PropertyKey | Hint::Specifier | Hint::Join => {
                 ("string", ["toString", "valueOf"])
             }
@@ -175,7 +177,7 @@ impl Compiler<'_> {
         self.call_to_primitive(input, method, label, call, result, done)?;
 
         self.out.bind(ordinary)?;
-        if matches!(hint, Hint::Number) {
+        if matches!(hint, Hint::Number | Hint::Element) {
             let typed = self.emit_call(
                 Callee::Host(Host::BorrowedSlice(array_slice::Step::NativeDefault)),
                 &[input],
@@ -187,7 +189,7 @@ impl Compiler<'_> {
         }
         for name in methods {
             let key = self.constant(RuntimeValue::text(name))?;
-            if matches!(hint, Hint::Number | Hint::BigInt) && name == "toString" {
+            if matches!(hint, Hint::Number | Hint::BigInt | Hint::Element) && name == "toString" {
                 // valueOf has no member to read on a Date, but it still runs
                 // before toString.
                 let value = self.emit_call(
@@ -202,7 +204,12 @@ impl Compiler<'_> {
                     .branch(opcode("op_jfalse"), &[Register(object)], done)?;
             }
             let next = self.out.new_label();
-            if name == "toString" && matches!(hint, Hint::Number | Hint::Join | Hint::BigInt) {
+            if name == "toString"
+                && matches!(
+                    hint,
+                    Hint::Number | Hint::Element | Hint::Join | Hint::BigInt
+                )
+            {
                 let ordinary = self.out.new_label();
                 let virtual_array =
                     self.slice_step(array_slice::Step::ArrayString, &[input], call)?;
@@ -291,6 +298,11 @@ impl Compiler<'_> {
         }
         self.out.bind(defaults)?;
         match hint {
+            Hint::Element => {
+                let value =
+                    self.emit_call(Callee::Host(Host::SymbolForDefault), &[input], call, false)?;
+                self.mov(result, value)?;
+            }
             Hint::Number => {
                 let value = self.emit_call(
                     Callee::Host(Host::BorrowedSlice(array_slice::Step::DefaultNumber)),

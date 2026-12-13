@@ -380,20 +380,13 @@ fn every_method_of_a_bigint_view_is_refused_explicitly() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 14] = [
+const REFUSED: [&str; 8] = [
     // A value that is an object converts through its own methods, which are user code.
-    "try { print(new BigInt64Array([{}])) } catch (e) { print(e.name) }",
     "var a = new BigInt64Array(1); try { a[0] = { valueOf() { return 1n } }; print(a[0]) } catch (e) { print(e.name) }",
     "var a = new BigUint64Array(1); try { a[0] = Object(3n); print(a[0]) } catch (e) { print(e.name) }",
     "var a = new BigInt64Array(1); a[0] = new BigInt64Array([5n]); print(a[0])",
     "var a = new BigInt64Array(1); a[0] = [7n]; print(a[0])",
     "var u = new Uint8Array(1); try { u[0] = { valueOf() { return 1n } }; print(u[0]) } catch (e) { print(e.name) }",
-    "try { print(new BigInt64Array({ length: 1, 0: {} })) } catch (e) { print(e.name) }",
-    // A collection or an iterator is read through its iterator, not its length.
-    "print(new BigInt64Array(new Set([1n, 2n])) + '')",
-    "print(new BigUint64Array(new Map([[1n, 2n]]).keys()) + '')",
-    "print(new BigInt64Array([1n, 2n].values()) + '')",
-    "print(new Uint8Array(new Set([1, 2])) + '')",
     // The storage limits are those of the other typed arrays.
     "print(new BigInt64Array((1 << 21) + 1).length)",
     "print(new BigInt64Array(new ArrayBuffer((1 << 24) + 8)).length)",

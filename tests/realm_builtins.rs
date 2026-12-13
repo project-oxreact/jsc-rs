@@ -143,8 +143,6 @@ fn unsupported_native_paths_are_explicit() {
     for source in [
         "const g=createGlobalObject();g.Uint8Array.from",
         "const g=createGlobalObject();g.Int8Array.prototype.reverse",
-        "const g=createGlobalObject();new g.Uint8Array(new Set([1]))",
-        "const g=createGlobalObject();new g.Uint8Array({[Symbol.iterator](){return [1].values()}})",
         "const g=createGlobalObject();g.RegExp({[Symbol.match]:true,source:'a'})",
         "const g=createGlobalObject();Reflect.construct(g.ArrayBuffer,[2],function C(){})",
     ] {
