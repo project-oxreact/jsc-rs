@@ -199,6 +199,32 @@ fn date_snapshots_preserve_time_identity_and_own_properties() {
 }
 
 #[test]
+fn script_function_source_preserves_method_identity_without_exporting_closures() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let snapshot = |program: &str| {
+        let Completion::Normal(value) = evaluate(&source(program), 5000).unwrap() else {
+            panic!("expected normal completion")
+        };
+        ctx.store_result(value)
+    };
+    let method = snapshot("Function.prototype.toString").unwrap();
+    assert_eq!(snapshot("(() => 1).toString"), Ok(method));
+    let text = snapshot("(() => /*é*/ 1).toString()").unwrap();
+    assert!(
+        matches!(ctx.decode(text), Some(Value::String(units)) if *units == *source("() => /*é*/ 1"))
+    );
+    for program in [
+        "let t=Function.prototype.toString; t.extra=true; t",
+        "let t=Function.prototype.toString; delete t.name; t",
+        "x => x",
+    ] {
+        assert_eq!(snapshot(program), Err(Failure::Unsupported), "{program}");
+    }
+    OpaqueJSContext::release(id);
+}
+
+#[test]
 fn script_dates_share_the_context_prototype_only_when_pristine() {
     let id = OpaqueJSContext::create().unwrap();
     let ctx = OpaqueJSContext::lookup(id).unwrap();

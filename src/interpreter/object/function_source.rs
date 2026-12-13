@@ -85,7 +85,34 @@ impl Runtime<'_> {
 }
 
 impl ObjectRef {
-    pub(crate) fn script_function_text(&self) -> Option<R> {
+    // A context can represent the intrinsic after evaluation, but not a
+    // script-modified function object. Check descriptors without invoking
+    // script. No ObjectRef or execution state escapes into the C heap.
+    pub(crate) fn pristine_function_to_string(&self) -> bool {
+        if self.host_constructor() != Some(HostConstructor::Builtin(BuiltinFrame::FunctionToString))
+        {
+            return false;
+        }
+        let realm = &self.0.realm;
+        let Some(roots) = realm.prototypes.get() else {
+            return false;
+        };
+        let id = self.identity();
+        let original = |key: &str, expected: R| {
+            self.own_data_property(&key.into()).is_ok_and(|p| {
+                !p.writable && !p.enumerable && p.configurable && p.value == expected
+            })
+        };
+        realm.space.get_prototype_of(id).ok() == Some(Some(roots.function_prototype))
+            && realm.space.is_extensible(id).unwrap_or(false)
+            && self
+                .own_keys()
+                .is_ok_and(|keys| keys == [PropertyKey::from("length"), PropertyKey::from("name")])
+            && original("length", Word::from_u32(0).into())
+            && original("name", R::text("toString"))
+    }
+
+    fn script_function_text(&self) -> Option<R> {
         let index = self.callback_info()?.index;
         let sources = self.0.realm.function_sources.borrow();
         let source = sources.get(&index)?;

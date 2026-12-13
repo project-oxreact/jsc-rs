@@ -156,6 +156,9 @@ impl Snapshot {
     }
 
     fn object(&mut self, object: ObjectRef) -> Result<usize, Failure> {
+        if object.pristine_function_to_string() {
+            return Ok(self.prototypes.function_to_string);
+        }
         // A snapshot of data properties would lose these internal slots.
         if object.is_callback()
             || object.is_wasm()

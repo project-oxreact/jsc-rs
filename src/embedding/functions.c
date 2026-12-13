@@ -112,6 +112,46 @@ static void direct(void)
     JSValueUnprotect(b, f);
 }
 
+static void source_text(JSObjectRef proto)
+{
+    JSValueRef ex = NULL;
+    JSObjectRef method = JSValueToObject(a, get(a, proto, "toString"), &ex);
+    assert(!ex && method && JSObjectIsFunction(a, method));
+    assert(JSObjectGetGlobalContext(method) == b);
+    assert(get(a, inner, "toString") == method && get(b, outer, "toString") != method);
+    JSValueProtect(a, method);
+    check_string(a, get(a, method, "name"), "toString");
+    assert(JSValueToNumber(a, get(a, method, "length"), &ex) == 0 && !ex);
+    check_string(a, JSObjectCallAsFunction(a, method, outer, 0, NULL, &ex),
+                 "function caf\xc3\xa9() {\n    [native code]\n}");
+    check_string(a, JSObjectCallAsFunction(a, method, method, 0, NULL, &ex),
+                 "function toString() {\n    [native code]\n}");
+    assert(!ex && !calls);
+    assert(!JSObjectCallAsFunction(a, method, ga, 0, NULL, &ex) && ex);
+    JSObjectRef error = JSValueToObject(a, ex, NULL);
+    JSValueProtect(a, error);
+    check_string(a, get(a, error, "name"), "TypeError");
+    check_string(a, get(a, error, "message"), "Type error");
+    JSValueUnprotect(a, error);
+    ex = NULL;
+    JSStringRef key = JSStringCreateWithUTF8CString("toString");
+    JSObjectSetProperty(a, outer, key, JSValueMakeNull(a), kJSPropertyAttributeNone, &ex);
+    assert(!ex && JSValueIsNull(a, get(a, outer, "toString")));
+    check_string(a, JSObjectCallAsFunction(a, method, outer, 0, NULL, &ex),
+                 "function caf\xc3\xa9() {\n    [native code]\n}");
+    assert(!ex && JSObjectDeleteProperty(a, outer, key, &ex) && !ex);
+    JSStringRelease(key);
+    JSStringRef src = JSStringCreateWithUTF8CString("Function.prototype.toString");
+    assert(JSEvaluateScript(b, src, NULL, NULL, 1, &ex) == method && !ex);
+    JSStringRelease(src);
+    src = JSStringCreateWithUTF8CString("let f = (x => /*\xc3\xa9*/ x); Function.prototype.toString.call(f)");
+    JSValueRef result = JSEvaluateScript(b, src, NULL, NULL, 1, &ex);
+    JSStringRelease(src);
+    assert(result && !ex);
+    check_string(a, result, "x => /*\xc3\xa9*/ x");
+    JSValueUnprotect(a, method);
+}
+
 static void metadata(void)
 {
     assert(JSValueIsObject(b, outer) && JSObjectIsFunction(b, outer));
@@ -138,6 +178,7 @@ static void metadata(void)
     JSStringRelease(key);
     check_string(a, get(a, outer, "name"), "");
     check_string(a, outer, "function caf\xc3\xa9() {\n    [native code]\n}");
+    source_text(proto);
     assert(!JSValueCreateJSONString(a, outer, 0, &ex) && !ex);
     JSObjectRef array = JSObjectMakeArray(a, 1, (JSValueRef[]){ outer }, &ex);
     JSStringRef json = JSValueCreateJSONString(b, array, 0, &ex);

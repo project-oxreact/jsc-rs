@@ -44,7 +44,8 @@
 //! receive a private exception slot even if the caller ignores exceptions.
 //! A throw takes precedence over the return. A C null result means undefined.
 //! An absent implementation creates a callable object but dispatch fails.
-//! Function.prototype has per-context identity and returns undefined. Other
+//! Function.prototype and its toString method have per-context identity.
+//! The latter uses the original callable name across the group. Other
 //! function methods, script invocation of C callbacks and exporting script
 //! functions are outside this subset.
 //!

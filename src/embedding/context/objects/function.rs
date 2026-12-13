@@ -3,8 +3,9 @@
 // and JSObjectRef.cpp. See src/embedding/NOTICE for original terms.
 
 use super::{
-    Chain, Failure, MAX_UNITS, Object, OpaqueJSContext, Properties, RuntimeValue, Slot, Snapshot,
-    Value, ValueBits, Values, mutation::LENGTH, prototypes::Intrinsic, register_immediate, value,
+    Chain, Failure, Field, MAX_UNITS, Object, OpaqueJSContext, Properties, Prototypes,
+    RuntimeValue, Slot, Snapshot, Value, ValueBits, Values, mutation::LENGTH, register_immediate,
+    value,
 };
 use crate::embedding::{JSObjectCallAsFunctionCallback, JSValueRef};
 use std::sync::Arc;
@@ -16,6 +17,7 @@ const NAME: &[u16] = &[110, 97, 109, 101];
 #[derive(Clone, Copy, Debug)]
 pub(in crate::embedding) enum Target {
     Prototype,
+    ToString,
     Callback(JSObjectCallAsFunctionCallback),
 }
 
@@ -39,23 +41,28 @@ impl Value {
 
 impl Function {
     pub(super) fn primitive(&self, values: &Values, id: usize) -> Result<Value, Failure> {
-        // Only model the unshadowed Function.prototype.toString path.
         let key: Vec<_> = "toString".encode_utf16().collect();
-        for level in Chain::new(values, Some(id)) {
-            let (_, _, props) = level?;
-            if props.lookup.contains_key(key.as_slice()) {
-                break;
-            }
-            if props.intrinsic == Some(Intrinsic::Function) {
-                let text = "function "
-                    .encode_utf16()
-                    .chain(self.original_name.iter().copied())
-                    .chain("() {\n    [native code]\n}".encode_utf16())
-                    .collect();
-                return Ok(Value::String(text));
-            }
+        if let Some(Field::Data(slot)) = Chain::new(values, Some(id)).lookup(&key)?
+            && matches!(
+                value(values, slot.id)?.function().map(|f| f.target),
+                Some(Target::ToString)
+            )
+        {
+            return Ok(self.source());
         }
         Err(Failure::Unsupported)
+    }
+
+    // Use the internal label copied at creation. Formatting a function
+    // does not read its properties or enter a client's callback.
+    fn source(&self) -> Value {
+        Value::String(
+            "function "
+                .encode_utf16()
+                .chain(self.original_name.iter().copied())
+                .chain("() {\n    [native code]\n}".encode_utf16())
+                .collect(),
+        )
     }
 }
 
@@ -67,7 +74,8 @@ pub(super) fn install_prototype(
     values: &mut Values,
     props: &mut Properties,
     zero: usize,
-) -> Option<()> {
+    roots: Prototypes,
+) -> Option<Properties> {
     let name = props.prototype_string(values, "")?;
     props.add(LENGTH, descriptor(zero));
     props.add(NAME, descriptor(name));
@@ -75,7 +83,22 @@ pub(super) fn install_prototype(
         target: Target::Prototype,
         original_name: Arc::default(),
     });
-    Some(())
+    props.add(
+        &"toString".encode_utf16().collect::<Vec<_>>(),
+        Slot::data(roots.function_to_string, true, false, true),
+    );
+    let mut method = Properties {
+        prototype: Some(roots.function),
+        function: Some(Function {
+            target: Target::ToString,
+            original_name: "toString".encode_utf16().collect(),
+        }),
+        ..Properties::default()
+    };
+    let label = method.prototype_string(values, "toString")?;
+    method.add(LENGTH, descriptor(zero));
+    method.add(NAME, descriptor(label));
+    Some(method)
 }
 
 impl OpaqueJSContext {
@@ -140,6 +163,14 @@ impl OpaqueJSContext {
             }
         }
         Ok(())
+    }
+
+    pub(in crate::embedding) fn function_source(
+        &self,
+        receiver: usize,
+    ) -> Result<Option<Value>, Failure> {
+        let input = self.decode(receiver).ok_or(Failure::Unsupported)?;
+        Ok(input.function().map(Function::source))
     }
 
     pub(in crate::embedding) fn call_target(&self, id: usize) -> Option<Target> {

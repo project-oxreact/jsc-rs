@@ -138,6 +138,16 @@ pub unsafe extern "C" fn JSObjectCallAsFunction(
         let mut thrown: JSValueRef = ptr::null();
         let result = match target {
             Target::Prototype => ptr::null(),
+            Target::ToString => {
+                let frame = CallFrame::enter(function)?;
+                if let Some(source) = ctx.function_source(this_object.addr())? {
+                    value_ref(Some(ctx.allocate(source).ok_or(Failure::Execution)?))
+                } else {
+                    let owner = OpaqueJSContext::lookup(frame.0).ok_or(Failure::Execution)?;
+                    thrown = value_ref(Some(owner.make_type_error("Type error")?));
+                    ptr::null()
+                }
+            }
             Target::Callback(None) => return Err(Failure::Unsupported),
             Target::Callback(Some(callback)) => {
                 let frame = CallFrame::enter(function)?;

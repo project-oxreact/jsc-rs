@@ -29,6 +29,7 @@ pub(in crate::embedding::context) struct Prototypes {
     array: usize,
     pub(super) typed_array: usize,
     pub(super) function: usize,
+    pub(super) function_to_string: usize,
     pub(super) date: usize,
     pub(super) regexp: usize,
     errors: [usize; ERROR_KIND_COUNT],
@@ -41,6 +42,7 @@ impl Prototypes {
             self.array,
             self.typed_array,
             self.function,
+            self.function_to_string,
             self.date,
             self.regexp,
         ]
@@ -54,6 +56,7 @@ impl Prototypes {
             array: fresh_id()?,
             typed_array: fresh_id()?,
             function: fresh_id()?,
+            function_to_string: fresh_id()?,
             date: fresh_id()?,
             regexp: fresh_id()?,
             errors: [0; ERROR_KIND_COUNT],
@@ -76,12 +79,13 @@ impl Prototypes {
         array_props.add(LENGTH, Slot::plain(zero));
         let mut function_props = roots.properties(false);
         function_props.intrinsic = Some(Intrinsic::Function);
-        super::function::install_prototype(values, &mut function_props, zero)?;
+        let method = super::function::install_prototype(values, &mut function_props, zero, roots)?;
         for (id, array, properties) in [
             (roots.object, false, object_props),
             (roots.array, true, array_props),
             (roots.typed_array, false, typed_array_props),
             (roots.function, false, function_props),
+            (roots.function_to_string, false, method),
             (roots.date, false, date_props),
             (roots.regexp, false, regexp_props),
         ] {
@@ -163,6 +167,7 @@ impl Prototypes {
         id == self.object
             || id == self.array
             || id == self.function
+            || id == self.function_to_string
             || id == self.date
             || id == self.regexp
             || self.errors.contains(&id)
