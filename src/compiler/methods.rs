@@ -21,6 +21,8 @@ enum Borrowed {
     Every,
     RegExpToString,
     ForEach,
+    Find,
+    FindIndex,
 }
 
 impl Compiler<'_> {
@@ -123,9 +125,13 @@ impl Compiler<'_> {
                 self.regexp_to_string_shadow(p, *object, depth, call)?
             {
                 Some((Borrowed::RegExpToString, shadow, args))
+            } else if let Some((shadow, args)) = self.for_each_shadow(p, *object, depth, call)? {
+                Some((Borrowed::ForEach, shadow, args))
+            } else if let Some((shadow, args)) = self.find_shadow(p, *object, depth, call)? {
+                Some((Borrowed::Find, shadow, args))
             } else {
-                self.for_each_shadow(p, *object, depth, call)?
-                    .map(|(shadow, args)| (Borrowed::ForEach, shadow, args))
+                self.find_index_shadow(p, *object, depth, call)?
+                    .map(|(shadow, args)| (Borrowed::FindIndex, shadow, args))
             }
         } else if matches!(host, Some(Host::Forward(true))) {
             if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
@@ -142,9 +148,13 @@ impl Compiler<'_> {
                 Some((Borrowed::Some, shadow, args))
             } else if let Some((shadow, args)) = self.every_shadow(p, *object, depth, call)? {
                 Some((Borrowed::Every, shadow, args))
+            } else if let Some((shadow, args)) = self.for_each_shadow(p, *object, depth, call)? {
+                Some((Borrowed::ForEach, shadow, args))
+            } else if let Some((shadow, args)) = self.find_shadow(p, *object, depth, call)? {
+                Some((Borrowed::Find, shadow, args))
             } else {
-                self.for_each_shadow(p, *object, depth, call)?
-                    .map(|(shadow, args)| (Borrowed::ForEach, shadow, args))
+                self.find_index_shadow(p, *object, depth, call)?
+                    .map(|(shadow, args)| (Borrowed::FindIndex, shadow, args))
             }
         } else {
             None
@@ -396,6 +406,14 @@ impl Compiler<'_> {
                 Some((Borrowed::ForEach, _, _)) => {
                     self.borrowed_for_each(&inputs[1..], matches!(host, Host::Forward(true)), call)?
                 }
+                Some((Borrowed::Find, _, _)) => {
+                    self.borrowed_find(&inputs[1..], matches!(host, Host::Forward(true)), call)?
+                }
+                Some((Borrowed::FindIndex, _, _)) => self.borrowed_find_index(
+                    &inputs[1..],
+                    matches!(host, Host::Forward(true)),
+                    call,
+                )?,
                 None => unreachable!("intrinsic path has a borrowed method"),
             };
             self.mov(result, copy)?;
