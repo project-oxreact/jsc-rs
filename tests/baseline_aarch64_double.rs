@@ -957,3 +957,93 @@ fn double_compare_zero_loop_matches_clang() {
     assert_eq!(d0, 0.0);
     assert!(d0.is_sign_positive());
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn double_signaling_compare_matches_clang() {
+    use jsc_rs::baseline::aarch64::integer::SiteId;
+
+    let unordered = LabelId(0);
+    let instrs = [
+        DoubleInstr::Move {
+            site: SiteId(0),
+            dst: Fpr::D0,
+            src: DoubleOperand::reg(Fpr::D1),
+        },
+        DoubleInstr::Compare {
+            site: SiteId(1),
+            lhs: DoubleOperand::reg(Fpr::D0),
+            rhs: DoubleOperand::reg(Fpr::D1),
+            signaling: true,
+        },
+        DoubleInstr::CondBranch {
+            site: SiteId(2),
+            condition: Condition::Vs,
+            target: unordered,
+        },
+        DoubleInstr::Bind {
+            site: SiteId(3),
+            label: unordered,
+        },
+    ];
+    let block = lower_double_ops(&instrs, BudgetLimit::per_words(16)).unwrap();
+    let f = Fixture::new("fcmpe");
+    let expected = f.assemble("fmov d0, d1\nfcmpe d0, d1\nb.vs Lunordered\nLunordered:\n");
+    assert_eq!(block.bytes(), expected);
+}
+
+#[test]
+fn double_reference_model_unordered_edges() {
+    use jsc_rs::baseline::aarch64::integer::SiteId;
+
+    let unordered = LabelId(0);
+    let end = LabelId(1);
+    let instrs = [
+        DoubleInstr::Compare {
+            site: SiteId(0),
+            lhs: DoubleOperand::reg(Fpr::D0),
+            rhs: DoubleOperand::constant(1.0),
+            signaling: false,
+        },
+        DoubleInstr::CondBranch {
+            site: SiteId(1),
+            condition: Condition::Vs,
+            target: unordered,
+        },
+        DoubleInstr::Move {
+            site: SiteId(2),
+            dst: Fpr::D1,
+            src: DoubleOperand::constant(2.0),
+        },
+        DoubleInstr::Branch {
+            site: SiteId(3),
+            target: end,
+        },
+        DoubleInstr::Bind {
+            site: SiteId(4),
+            label: unordered,
+        },
+        DoubleInstr::Move {
+            site: SiteId(5),
+            dst: Fpr::D1,
+            src: DoubleOperand::constant(3.0),
+        },
+        DoubleInstr::Bind {
+            site: SiteId(6),
+            label: end,
+        },
+    ];
+    let get = |bits: u64| {
+        let outcome = reference_eval(&instrs, &[(Fpr::D0, bits)]).unwrap();
+        outcome
+            .doubles
+            .iter()
+            .find(|(code, _)| *code == Fpr::D1.code())
+            .map(|(_, bits)| f64::from_bits(*bits))
+            .unwrap()
+    };
+    // NaN sets V, so the unordered edge is taken.
+    assert_eq!(get(f64::NAN.to_bits()), 3.0);
+    // An ordered value does not set V.
+    assert_eq!(get(1.0f64.to_bits()), 2.0);
+}
