@@ -59,6 +59,13 @@ show("value-throws", () => attempt(() => new Set([1]).isSupersetOf({size: 1, has
 show("return-getter-throws", () => attempt(() => new Set([1]).isSupersetOf({size: 1, has() {}, keys() { return {next() { return {done: false, value: 9}; }, get return() { throw new RangeError("return-get"); }}; }})));
 show("return-call-throws", () => attempt(() => new Set([1]).isSupersetOf({size: 1, has() {}, keys() { return {next() { return {done: false, value: 9}; }, return() { throw new RangeError("return-call"); }}; }})));
 show("return-primitive", () => attempt(() => new Set([1]).isSupersetOf({size: 1, has() {}, keys() { return {next() { return {done: false, value: 9}; }, return() { return 1; }}; }})));
+show("receiver-changed", () => {
+    let set = new Set([1]);
+    return set.isSupersetOf({
+        size: 1, has() {},
+        get keys() { set.clear(); return () => { throw new Error("unexpected call"); }; }
+    });
+});
 show("set-like-value", () => { let o={size:2,has(){throw 1},keys(){let n=0;return {next(){return n++===0?{done:false,value:o}:{done:true}},return(){return {}}}}}; return new Set([o,1]).isSupersetOf(o); });
 "#;
 
@@ -80,6 +87,7 @@ value-throws:"RangeError:value"
 return-getter-throws:"RangeError:return-get"
 return-call-throws:"RangeError:return-call"
 return-primitive:"TypeError:Iterator result interface is not an object."
+receiver-changed:false
 set-like-value:true
 "#;
 

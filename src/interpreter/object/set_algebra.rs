@@ -1,12 +1,36 @@
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust code is BSD-3-Clause. Set operation order and diagnostics
+// adapted from WebKit Source/JavaScriptCore/runtime/SetPrototype.cpp.
+/*
+ * Copyright (C) 2013-2019 Apple Inc. All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
+ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
 //! `Set.prototype` algebra methods: `union`, `intersection`, `difference`,
 //! `symmetricDifference`, `isSubsetOf`, `isSupersetOf` and `isDisjointFrom`.
 //!
-//! The implementation is intentionally limited to real realm `Set` and `Map`
-//! arguments. They already store keys with SameValueZero and expose entries in
-//! insertion order through the object space, so no user code runs and no
-//! set-like `has`/`keys` protocol is consulted. Any other object argument is
-//! reported as [`Error::Unsupported`] instead of being treated as an empty set.
+//! The storage path handles realm Sets and Maps. For other objects,
+//! `isSupersetOf` uses a VM frame to observe set-like properties and iterate
+//! keys. Other methods can still refuse generic set-like arguments.
 //!
 //! Results are new `Set`s subject to [`MAX_COLLECTION_ENTRIES`]; an operation
 //! whose result would exceed that limit throws the collection `RangeError`.
@@ -86,6 +110,9 @@ impl Runtime<'_> {
         other: &R,
         site: Site<'_>,
     ) -> Result<R, Error> {
+        if receiver.collection_kind() != Some(CollectionKind::Set) {
+            return Err(self.throw_type_error("Set operation called on non-Set object", site));
+        }
         if !matches!(
             other.collection_kind(),
             Some(CollectionKind::Set | CollectionKind::Map)
