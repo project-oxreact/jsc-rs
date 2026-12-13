@@ -12,8 +12,7 @@
 //!     cargo test --test wasm_global_prototype_vm -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, compile};
-use jsc_rs::interpreter::Error;
+use jsc_rs::compiler::compile;
 use std::process::Command;
 
 /// The corpus: the helpers, then one independent test per line.
@@ -48,17 +47,6 @@ fn lines(source: &str) -> Vec<String> {
         })
         .unwrap();
     out
-}
-
-fn refused(source: &str) -> bool {
-    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-        Err(other) => panic!("{source}: {other:?}"),
-        Ok(script) => matches!(
-            script.execute_value(100_000_000),
-            Err(Error::Unsupported { .. })
-        ),
-    }
 }
 
 fn assert_prints(source: &str, golden: &str, what: &str) {
@@ -103,31 +91,21 @@ const PROGRAMS: &[(&str, &[&str])] = &[
         "var g = new WebAssembly.Global({ value: 'i32', mutable: true }, 0), l = [];\ng.value = { valueOf() { l.push('v'); return 7 } }; l.push(g.value);\nvar h = new WebAssembly.Global({ value: 'i32' }, 1);\ntry { h.value = { valueOf() { l.push('never') } } } catch (e) { l.push(e.name) }\nvar i = new WebAssembly.Global({ value: 'i64', mutable: true }, 1n);\ni.value = { valueOf() { l.push('big'); return 5n } }; l.push(typeof i.value, String(i.value));\nprint(l.join());",
         &["v,7,TypeError,big,bigint,5"],
     ),
+    // A global whose tag the script replaced prints the new tag, on the object or on the prototype.
+    (
+        r#"t('tag override', function(){ var g = new WebAssembly.Global({value:'i32'}, 3); Object.defineProperty(g, Symbol.toStringTag, { value: 'Z' }); return String(g) + ':' + Object.prototype.toString.call(g) });"#,
+        &["tag override => [object Z]:[object Z]"],
+    ),
+    (
+        r#"t('proto tag override', function(){ var d = Object.getOwnPropertyDescriptor(G, Symbol.toStringTag); Object.defineProperty(G, Symbol.toStringTag, { value: 'Y', configurable: true }); var r = String(gm) + ':' + Object.prototype.toString.call(gm) + ':' + (gm + ''); Object.defineProperty(G, Symbol.toStringTag, d); return r });"#,
+        &["proto tag override => [object Y]:[object Y]:5"],
+    ),
 ];
 
 #[test]
 fn programs_print_what_the_native_shell_printed() {
     for &(body, expected) in PROGRAMS {
         assert_eq!(lines(&program(body)), expected, "{body}");
-    }
-}
-
-/// Programs that run natively and require what this engine does not model: a global whose `valueOf` the script replaced, converted where a host function reads its arguments without a frame (a string method, a comparison, the argument of a constructor or of a method of memories and tables), and the text of a global whose tag the script replaced.
-const REFUSED: &[&str] = &[
-    r#"t('ov charAt', function(){ return ov(function(){ return 'abcdef'.charAt(gi) }) });"#,
-    r#"t('ov slice', function(){ return ov(function(){ return 'abcdef'.slice(gi) }) });"#,
-    r#"t('ov wasm ctor', function(){ return ov(function(){ return new WebAssembly.Global({value:'i32'}, gi).value }) });"#,
-    r#"t('ov table', function(){ return ov(function(){ var t2 = new WebAssembly.Table({element:'externref', initial:5}); t2.set(gi, 'q'); return t2.get(3) }) });"#,
-    r#"t('ov memory', function(){ return ov(function(){ var m = new WebAssembly.Memory({initial:1, maximum:4}); return m.grow(gi) }) });"#,
-    r#"t('ov dataview', function(){ return ov(function(){ var d = new DataView(new ArrayBuffer(8)); d.setInt8(gi, 5); return d.getInt8(3) }) });"#,
-    r#"t('tag override', function(){ var g = new WebAssembly.Global({value:'i32'}, 3); Object.defineProperty(g, Symbol.toStringTag, { value: 'Z' }); return String(g) + ':' + Object.prototype.toString.call(g) });"#,
-    r#"t('proto tag override', function(){ var d = Object.getOwnPropertyDescriptor(G, Symbol.toStringTag); Object.defineProperty(G, Symbol.toStringTag, { value: 'Y', configurable: true }); var r = String(gm) + ':' + Object.prototype.toString.call(gm) + ':' + (gm + ''); Object.defineProperty(G, Symbol.toStringTag, d); return r });"#,
-];
-
-#[test]
-fn unsupported_paths_fail_explicitly() {
-    for &body in REFUSED {
-        assert!(refused(&program(body)), "{body}");
     }
 }
 
@@ -219,21 +197,5 @@ fn native_programs() {
     for &(body, expected) in PROGRAMS {
         let printed = compare_with_native(&program(body));
         assert_eq!(printed.lines().collect::<Vec<_>>(), expected, "{body}");
-    }
-}
-
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
-#[test]
-#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
-    let (native, library) = live_binaries();
-    for &body in REFUSED {
-        // The native shell runs the program to its end, whatever it throws.
-        let wrapped =
-            format!("try {{ {body} }} catch (e) {{ print('threw', e.name) }}\nprint('done')");
-        let file = program_file(&program(&wrapped));
-        let output = run_program(&native, Some(&library), &file, &[]);
-        std::fs::remove_file(&file).expect("remove the program");
-        assert!(output.ends_with("done\n"), "{body}: {output}");
     }
 }

@@ -807,7 +807,16 @@ impl Realm {
             .space
             .new_object(Some(prototype))
             .map_err(|_| Error::Heap)?;
+        let indexed = matches!(slot, Slot::View(_));
         self.typed.insert(id, slot);
+        if indexed {
+            // The elements are answered for in prototype chain walks of the object space.
+            if !self.space.has_indexed_elements() {
+                self.space
+                    .install_indexed_elements(Rc::new(TypedElements(Rc::downgrade(self))));
+            }
+            self.space.mark_indexed(id).map_err(|_| Error::Heap)?;
+        }
         self.root(id)
     }
 
@@ -855,6 +864,66 @@ impl Realm {
             .and_then(|p| p.value())
             .ok_or(Error::Heap)?;
         self.load(*id)
+    }
+}
+
+/// The elements of the typed arrays of a realm, for the walks of its object space.
+struct TypedElements(std::rc::Weak<Realm>);
+
+impl crate::objects::IndexedElements for TypedElements {
+    fn element(&self, object: Value, key: &PropertyKey) -> Result<Option<Option<Value>>, ObjError> {
+        let Some(realm) = self.0.upgrade() else {
+            return Err(ObjError::IndexedLimit);
+        };
+        let Some(Slot::View(view)) = realm.typed.get(object) else {
+            return Ok(None);
+        };
+        let Some(number) = key.as_string().and_then(canonical_numeric) else {
+            return Ok(None);
+        };
+        let Some(index) = valid_index(number, view.length()) else {
+            return Ok(Some(None));
+        };
+        let value = realm
+            .store(element_value(&view, index))
+            .map_err(|_| ObjError::IndexedLimit)?;
+        Ok(Some(Some(value)))
+    }
+
+    fn store(&self, object: Value, key: &PropertyKey, value: Value) -> Result<(), ObjError> {
+        let Some(realm) = self.0.upgrade() else {
+            return Err(ObjError::IndexedLimit);
+        };
+        let Some(index) = key
+            .as_string()
+            .and_then(canonical_numeric)
+            .filter(|number| *number >= 0.0 && *number == number.trunc())
+        else {
+            return Ok(());
+        };
+        let value = realm.load(value).map_err(|_| ObjError::IndexedLimit)?;
+        realm
+            .typed_store_element(object, index as u64, &value)
+            .map_err(|error| match error {
+                Error::Unsupported { .. } => ObjError::ObjectToNumber,
+                _ => ObjError::IndexedLimit,
+            })
+    }
+
+    fn indices(&self, object: Value, limit: usize) -> Result<Vec<PropertyKey>, ObjError> {
+        let Some(realm) = self.0.upgrade() else {
+            return Err(ObjError::IndexedLimit);
+        };
+        let Some(Slot::View(view)) = realm.typed.get(object) else {
+            return Ok(Vec::new());
+        };
+        let length = view.length();
+        if length > limit {
+            return Err(ObjError::IndexedLimit);
+        }
+        Ok((0..length)
+            .map(|index| PropertyKey::from(index.to_string()))
+            .collect())
     }
 }
 

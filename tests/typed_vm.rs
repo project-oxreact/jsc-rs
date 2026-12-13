@@ -863,17 +863,6 @@ fn unsupported_paths_fail_explicitly() {
             other => panic!("{source}: {other:?}"),
         }
     }
-    for source in [
-        // The object space does not see the elements of a typed array in a prototype chain.
-        "Object.create(new Uint8Array(1))[0]",
-        "Object.setPrototypeOf({}, new Uint8Array(1))",
-    ] {
-        let result = script(source).execute_value(10_000);
-        assert!(
-            matches!(result, Err(Error::Unsupported { .. })),
-            "{source}: {result:?}"
-        );
-    }
     {
         // The typed array prototypes have functions this engine cannot hold.
         let source = "new Uint8Array(2).hasOwnProperty";

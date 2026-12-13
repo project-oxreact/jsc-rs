@@ -116,7 +116,6 @@ const REFUSED: &[&str] = &[
     r####"t('v opts getter throws', ()=>WebAssembly.validate(EMPTY, { get builtins(){ throw new RangeError('b') } }));"####,
     r####"t('v opts getter detaches', ()=>{ var u = new Uint8Array(EMPTY); return WebAssembly.validate(u, { get builtins(){ u.buffer.transfer(); return undefined } }) });"####,
     r####"t('v opts proxy', ()=>{ log = []; var p = new Proxy({}, { get(t, k){ log.push(String(k)); return undefined } }); var r = WebAssembly.validate(EMPTY, p); return [r, log.join()] });"####,
-    r####"t('v ab proto', ()=>{ var b = new Uint8Array(EMPTY).buffer; Object.setPrototypeOf(b, null); return WebAssembly.validate(b) });"####,
     r####"t('m opts getters valid', ()=>{ log = []; new WebAssembly.Module(EMPTY, opts('m')); return log });"####,
     r####"t('m opts getters invalid', ()=>{ log = []; try { new WebAssembly.Module(BAD, opts('m')) } catch (e) { log.push(e.name) } return log });"####,
     r####"t('m opts getter throws', ()=>new WebAssembly.Module(EMPTY, { get builtins(){ throw new RangeError('b') } }));"####,

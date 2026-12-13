@@ -378,10 +378,8 @@ impl Runtime<'_> {
         if proxy(properties) {
             return Err(super::proxy::unsupported());
         }
-        if [proto, properties]
-            .iter()
-            .any(|value| matches!(value, R::Object(object) if object.is_typed()))
-        {
+        // A typed array is a valid prototype: the object space answers for its elements.
+        if matches!(properties, R::Object(object) if object.is_typed()) {
             return Err(self.unsupported(site));
         }
         let proto = match proto {
