@@ -1034,18 +1034,44 @@ impl ObjectRef {
         if prototype != Some(buffers.views[view.element_type() as usize]) {
             return Ok(false);
         }
-        for name in ["toString", "join", "valueOf"] {
-            if self.is_own(&name.encode_utf16().collect::<Vec<_>>())? {
-                return Ok(false);
+        // The view, the prototype of its element type and the shared typed array prototype
+        // are the places a conversion hook can be written; an `@@toPrimitive` anywhere on the
+        // chain counts, since it takes precedence over the string methods.
+        let shared = realm
+            .space
+            .get_prototype_of(prototype.ok_or(Error::Heap)?)
+            .map_err(|_| Error::Heap)?;
+        for holder in [Some(self.0.id), prototype, shared].into_iter().flatten() {
+            for name in ["toString", "join", "valueOf"] {
+                let key = PropertyKey::string(name.encode_utf16().collect::<Vec<_>>());
+                match realm
+                    .space
+                    .get_own_property(holder, &key)
+                    .map_err(|_| Error::Heap)?
+                {
+                    None => {}
+                    // The shared prototype keeps the engine's own methods. Any other value
+                    // there, or any property of the view or its element prototype, is a hook.
+                    Some(crate::property::Property::Data { value, .. })
+                        if Some(holder) == shared && name != "valueOf" =>
+                    {
+                        let native = matches!(
+                            realm.load(value)?,
+                            R::Object(function) if matches!(
+                                function.host_constructor(),
+                                Some(HostConstructor::Builtin(BuiltinFrame::TypedPrototype(n, _)))
+                                    if n == name
+                            )
+                        );
+                        if !native {
+                            return Ok(false);
+                        }
+                    }
+                    Some(_) => return Ok(false),
+                }
             }
         }
-        let primitive = realm
-            .well_known_key(WellKnown::ToPrimitive)
-            .map_err(|_| Error::Heap)?;
-        Ok(!realm
-            .space
-            .has_own_property(self.0.id, &primitive)
-            .map_err(|_| Error::Heap)?)
+        Ok(!self.has_to_primitive()?)
     }
 
     /// The error of converting a view to a string or a number when its buffer was detached or

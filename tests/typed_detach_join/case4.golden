@@ -1,0 +1,110 @@
+JJ
+print subclass join => 1
+TT
+print subclass toString => 1
+print subclass detached !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+JJ
+print subclass join detached => 1
+OWN
+print own toString detached => 1
+x
+print hook detaches !! TypeError: Receiver is detached
+computed obj key !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+own
+print own toString => 1
+JJ
+own join => undefined j
+TT
+own toString => undefined t
+7,0,0
+own valueOf only => undefined 
+PRIM
+own toPrimitive => undefined tp:string
+toPrimitive returns object !! TypeError: Symbol.toPrimitive returned an object 
+toPrimitive returns symbol !! TypeError: Cannot convert a symbol to a string 
+toString returns symbol !! TypeError: Cannot convert a symbol to a string 
+VV
+toString returns object, valueOf => undefined t|v
+both return objects !! TypeError: No default value 
+toString throws !! RangeError: boom 
+[object Uint8Array]
+join non callable falls to Object toString => undefined 
+toPrimitive non callable !! TypeError: Symbol.toPrimitive is not a function, undefined, or null 
+7,0,0
+toPrimitive null => undefined 
+SJ
+subclass join => undefined subjoin
+STS
+subclass toString => undefined subts
+0,0
+subclass plain => undefined 
+JJ
+alias own join => undefined j
+SJ
+alias subclass => undefined subjoin
+SJ
+bound alias => undefined subjoin
+SJ
+method alias => undefined subjoin
+SJ
+call => undefined subjoin
+SJ z
+apply => undefined subjoin
+SJ z
+Reflect.apply => undefined subjoin
+SJ 0 SJ,STS
+STS 1 SJ,STS
+forEach => undefined subjoin|subjoin|subts|subts|subjoin|subts
+STS 0 STS
+map => 1 subts|subts
+A mid B C
+order => undefined a|b|c
+error stops later !! Error: x a
+symbol before hook !! TypeError: Cannot convert a symbol to a string 
+plain symbol !! TypeError: Cannot convert a symbol to a string 
+plain symbol alias !! TypeError: Cannot convert a symbol to a string 
+1 2 3 4 5 6 7 8 9 10 SJ 12
+many args => undefined subjoin
+x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x SJ
+thirty two args => undefined subjoin
+x
+detach in join !! TypeError: Receiver is detached d|d
+detached subclass !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds 
+detached subclass alias !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds 
+detached subclass in promise => 1 
+detached plain alias !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds 
+OWN
+detached own toString alias => undefined 
+oob length tracking !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds 
+PT
+PT
+proto toString replaced => undefined proto|proto
+PJ
+proto join replaced => undefined pj
+PTP
+typed proto toPrimitive => undefined ptp
+BJ
+bigint typed own join => undefined bj
+F!
+float subclass => undefined 
+promise then print => "queued" 
+promise reaction throws => "q" 
+J
+J
+hook runs once => 2 
+JJ
+JJ
+hook receives this and args => undefined true|0|true|true|0|true
+12 true null
+hook return coerced => undefined 
+ababab
+hook return long => undefined 
+SJ
+SJ
+print returns undefined => "undefined,undefined" subjoin|subjoin
+SJ
+typeof result => "undefined" subjoin
+SJ
+print this => undefined subjoin
+SJ
+caught inreaction

@@ -1495,6 +1495,8 @@ pub(crate) trait BaselineHook {
 pub(crate) trait ScriptHost: Copy {
     fn collection_scope(self) -> Option<crate::heap::CollectionScope>;
     fn native_frame(self) -> Option<&'static str>;
+    /// Whether this is the shell's `print`, whose arguments may need a frame to convert.
+    fn prints(self) -> bool;
     fn at_call_site(self, call: (usize, usize)) -> Self;
     fn compile_builtin(method: BuiltinFrame) -> Result<Block<Self>, Error>;
 }
@@ -2488,6 +2490,13 @@ fn execute_script_inner<B: ScriptHost>(
                 };
                 let builtin = if let Callee::Array(method) = target {
                     Some(BuiltinFrame::Array(method))
+                } else if let Callee::Host(host) = target
+                    && !construct
+                    && host.prints()
+                {
+                    // A typed array with a hook for its string form converts in a
+                    // frame of the script, which then prints the converted arguments.
+                    BuiltinFrame::print(&args)?
                 } else if construct && host_constructor == Some(HostConstructor::Iterator) {
                     Some(BuiltinFrame::Iterator(super::IteratorBuiltin::Construct))
                 } else if construct

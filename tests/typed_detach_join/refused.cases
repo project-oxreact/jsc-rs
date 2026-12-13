@@ -1,13 +1,5 @@
 t('toString non-callable', ()=>{ var T = Object.getPrototypeOf(Uint8Array.prototype); var old = T.toString; T.toString = 5; var a = new Uint8Array([1, 2]); var r; try { r = [String(a), a + ''] } catch (e) { r = e.name + e.message } T.toString = old; return r });
 t('getOwnPropertyNames', ()=>Object.getOwnPropertyNames(det(Uint8Array)));
-t('print subclass join', ()=>{ class A extends Uint8Array { join(){ return 'JJ' } } print(new A(2)); return 1 });
-t('print subclass toString', ()=>{ class A extends Uint8Array { toString(){ return 'TT' } } print(new A(2)); return 1 });
-t('print subclass detached', ()=>{ class A extends Uint8Array {} var b = new ArrayBuffer(4); var a = new A(b); b.transfer(); print(a); return 1 });
-t('print subclass join detached', ()=>{ class A extends Uint8Array { join(){ return 'JJ' } } var b = new ArrayBuffer(4); var a = new A(b); b.transfer(); print(a); return 1 });
-t('print own toString detached', ()=>{ var b = new ArrayBuffer(4); var a = new Uint8Array(b); a.toString = function(){ return 'OWN' }; b.transfer(); print(a); return 1 });
-t('print hook detaches', ()=>{ var b = new ArrayBuffer(4); var a = new Uint8Array(b); a.join = function(){ b.transfer(); return 'x' }; print(a); print(String(a)); return 1 });
-t('computed obj key', ()=>({ [det(Uint8Array)]: 1 }));
 t('hasOwnProperty arg', ()=>({}).hasOwnProperty(det(Uint8Array)));
 t('Object.defineProperty key', ()=>Object.defineProperty({}, det(Uint8Array), { value: 1 }));
 t('Intl-free localeCompare', ()=>'a'.localeCompare(det(Uint8Array)));
-t('print own toString',()=>{var a=new Uint8Array(2);a.toString=function(){return 'own'};print(a);return 1});

@@ -1251,20 +1251,27 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                         .push(After::RestoreGlobal(realm.current_global()));
                     realm.enter_global(owner);
                 }
+                let mut print_frame = None;
                 if let Some(kind) = object.promise_function() {
                     if !construct && matches!(kind, Function::Print) {
+                        // A typed array with a hook of its own converts in a frame
+                        // of the script, which prints the converted arguments.
+                        print_frame = BuiltinFrame::print(&args)?;
+                    }
+                    if !construct && matches!(kind, Function::Print) && print_frame.is_none() {
                         // A conversion can throw while formatting a shell argument.
                         // Pass that exception to the caller or promise reaction.
-                        RuntimeValue::reject_typed_print_hooks(&args)?;
                         self.tasks.finish(match print(&args) {
                             Ok(value) => Ok(value),
                             Err(error) => Err(realm.builtin_exception(error)?),
                         });
                         return Ok(());
                     }
-                    return self
-                        .tasks
-                        .intrinsic(realm, kind, receiver, &args, construct);
+                    if print_frame.is_none() {
+                        return self
+                            .tasks
+                            .intrinsic(realm, kind, receiver, &args, construct);
+                    }
                 }
                 let (receiver, args, construct, forward) = if needs_forwarding {
                     let mut forwarded = Vec::with_capacity(args.len() + 1);
@@ -1292,6 +1299,8 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                         functions.get(info.index).ok_or(Error::Heap)?.clone(),
                         Some(info.parent),
                     )
+                } else if let Some(method) = print_frame {
+                    (builtin_code(&mut self.builtins, method)?, None)
                 } else if !construct
                     && let Some(method) = BuiltinFrame::for_call(object, &args, None)
                 {

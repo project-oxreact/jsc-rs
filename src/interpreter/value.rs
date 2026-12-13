@@ -283,20 +283,37 @@ impl RuntimeValue {
         }
     }
 
-    /// Refuse arguments of `print` whose string form is a hook: the typed array with a
-    /// `toString`, `join`, `valueOf` or `Symbol.toPrimitive` of its own or of a subclass, which
-    /// the host has no frame to run. The rest convert on their own, or throw as they should.
-    pub(crate) fn reject_typed_print_hooks(args: &[Self]) -> Result<(), Error> {
-        for arg in args {
-            if let Self::Object(object) = arg
-                && object.is_typed_array()
-                && !object.has_intrinsic_string_form()?
-            {
-                return Err(Error::Unsupported {
-                    offset: 0,
-                    opcode: "print conversion",
-                });
+    /// Whether this is a typed array whose string form is a hook, or an array that holds one:
+    /// a `toString`, `join`, `valueOf` or `Symbol.toPrimitive` of its own or of a subclass. The
+    /// host has no frame to run it, so the script converts the argument before `print` sees it.
+    pub(crate) fn is_print_hook(&self) -> Result<bool, Error> {
+        match self {
+            Self::Object(object) if object.is_typed_array() => {
+                Ok(!object.has_intrinsic_string_form()?)
             }
+            Self::Object(object) if object.has_array_storage() => object.array_has_print_hook(),
+            _ => Ok(false),
+        }
+    }
+
+    /// Whether any argument of `print` is a [`Self::is_print_hook`].
+    pub(crate) fn has_print_hook(args: &[Self]) -> Result<bool, Error> {
+        for arg in args {
+            if arg.is_print_hook()? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Refuse arguments of `print` whose string form is a hook, for a host that was given them
+    /// without a conversion frame. The rest convert on their own, or throw as they should.
+    pub(crate) fn reject_typed_print_hooks(args: &[Self]) -> Result<(), Error> {
+        if Self::has_print_hook(args)? {
+            return Err(Error::Unsupported {
+                offset: 0,
+                opcode: "print conversion",
+            });
         }
         Ok(())
     }

@@ -127,6 +127,12 @@ pub(super) enum Host {
     BindFunction,
     /// Notes that a function was named from a computed key, for `bind`.
     NoteComputedName,
+    /// Whether `print` has to convert the value in the script: a typed array
+    /// whose string form is a hook.
+    PrintHook,
+    /// The arguments of `print` that come before a converted one, which the
+    /// host converts first: a symbol or a detached view throws before the hook runs.
+    PrintPrefix,
     FunctionToString,
     IteratorOp(crate::interpreter::IteratorOp),
     WeakReference(crate::interpreter::WeakOp),
@@ -1464,6 +1470,8 @@ impl Builtin {
                     // `Symbol.for` and `Symbol.keyFor` bound their own reads.
                     | Host::Symbol(_)
                     | Host::NoteComputedName
+                    | Host::PrintHook
+                    | Host::PrintPrefix
                     | Host::SumPrecisePrepare
                     | Host::SumPreciseAdd
                     | Host::SumPreciseCompute
@@ -1800,6 +1808,14 @@ impl Builtin {
             Host::BindFunction => return runtime.bind_function(args),
             Host::NoteComputedName => {
                 runtime.note_computed_name(args)?;
+                Word::UNDEFINED
+            }
+            Host::PrintHook => Word::from_bool(first.is_print_hook()?),
+            Host::PrintPrefix => {
+                // Formatting is what throws for a symbol, as the print will.
+                for value in date::printable(self.offset, args, zone)?.iter() {
+                    value.try_display(crate::interpreter::HOST_STRING_LIMIT)?;
+                }
                 Word::UNDEFINED
             }
             Host::WeakReference(op) => return runtime.weak_reference(op, args, site),
@@ -3417,6 +3433,7 @@ fn stringifies_arguments(host: Host) -> bool {
     matches!(
         host,
         Host::Print
+            | Host::PrintPrefix
             | Host::String
             | Host::ParseInt
             | Host::ParseFloat

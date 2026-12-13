@@ -394,6 +394,40 @@ impl ObjectRef {
             .collect())
     }
 
+    /// Whether an element of this array, or of an array inside it, is a typed array whose
+    /// string form is a hook, which a join of the array has to run. The walk is bounded as a
+    /// join is, so an array that a join refuses fails here in the same way.
+    pub(crate) fn array_has_print_hook(&self) -> Result<bool, Error> {
+        self.array_has_print_hook_within(&mut HashSet::new(), &mut { MAX_JOIN_ELEMENTS })
+    }
+
+    fn array_has_print_hook_within(
+        &self,
+        visited: &mut HashSet<Value>,
+        remaining: &mut u32,
+    ) -> Result<bool, Error> {
+        // A cycle or a nesting too deep is an error of the join itself.
+        if visited.len() >= 64 || !visited.insert(self.0.id) {
+            return Ok(false);
+        }
+        let length = self.array_length()?;
+        *remaining = remaining.checked_sub(length).ok_or(Error::StringLimit)?;
+        let mut found = false;
+        for index in 0..length {
+            match self.array_get(index)? {
+                R::Object(object) if object.has_array_storage() => {
+                    found = object.array_has_print_hook_within(visited, remaining)?;
+                }
+                value => found = value.is_print_hook()?,
+            }
+            if found {
+                break;
+            }
+        }
+        visited.remove(&self.0.id);
+        Ok(found)
+    }
+
     fn array_join_with(
         &self,
         separator: &R,

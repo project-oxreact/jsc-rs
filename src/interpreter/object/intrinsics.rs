@@ -27,6 +27,10 @@ pub(crate) enum BuiltinFrame {
     Addition,
     /// A template substitution that is an object: the string hint.
     Substitution,
+    /// The shell's `print` called through a function object with a typed
+    /// array argument whose string form is a hook: every argument converts in
+    /// order in this frame, and the converted strings are printed.
+    Print(u8),
     /// `a == b` and `a != b` where one side is an object and the other is
     /// not null or undefined: the object converts with the default hint and
     /// the primitives compare.
@@ -276,6 +280,25 @@ impl BuiltinFrame {
             Self::WasmCustomSections => 2,
             _ => 1,
         }
+    }
+
+    /// The most arguments a `print` frame converts.
+    pub(crate) const MAX_PRINT_ARGUMENTS: usize = 32;
+
+    /// The frame that prints `args` when one is a typed array with a hook of
+    /// its own, and nothing when the host can print them as they are. More
+    /// arguments than a frame converts are refused, never printed unconverted.
+    pub(crate) fn print(args: &[R]) -> Result<Option<Self>, Error> {
+        if !R::has_print_hook(args)? {
+            return Ok(None);
+        }
+        if args.len() > Self::MAX_PRINT_ARGUMENTS {
+            return Err(Error::Unsupported {
+                offset: 0,
+                opcode: "print conversion",
+            });
+        }
+        Ok(Some(Self::Print(args.len() as u8)))
     }
 
     pub(in crate::interpreter) fn for_call(

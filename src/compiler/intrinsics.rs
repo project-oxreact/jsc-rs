@@ -23,6 +23,10 @@ impl ScriptHost for Builtin {
         self.frame_name()
     }
 
+    fn prints(self) -> bool {
+        matches!(self.host, Host::Print)
+    }
+
     fn at_call_site(self, call: (usize, usize)) -> Self {
         Self { call, ..self }
     }
@@ -70,6 +74,52 @@ fn compile_frame(method: BuiltinFrame) -> Result<Block<Builtin>> {
 }
 
 impl Compiler<'_> {
+    /// An argument of `print`: a typed array with a hook for its string form
+    /// converts with the string hint as `String(value)` does, running each hook
+    /// as an ordinary call. Any other value is left to the host, which
+    /// formats it and throws for a symbol as it always did.
+    pub(super) fn print_argument(
+        &mut self,
+        input: i32,
+        before: &[i32],
+        call: (usize, usize),
+    ) -> Result<i32> {
+        if input >= FIRST_CONSTANT_REGISTER {
+            return Ok(input);
+        }
+        let result = self.snapshot(input)?;
+        let hook = self.emit_call(Callee::Host(Host::PrintHook), &[input], call, false)?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(hook)], done)?;
+        // The arguments before this one convert first. The host throws for a
+        // symbol among them before any hook of this one runs.
+        if !before.is_empty() {
+            self.emit_call(Callee::Host(Host::PrintPrefix), before, call, false)?;
+        }
+        let text = self.string_argument(input, call)?;
+        self.mov(result, text)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    /// `print(...)` through a function object: every argument converts left to
+    /// right, then the host prints them.
+    fn print_frame(
+        &mut self,
+        first: i32,
+        count: usize,
+        call: (usize, usize),
+    ) -> Result<(i32, usize)> {
+        let mut converted = Vec::with_capacity(count);
+        for index in 0..count {
+            let argument = self.print_argument(first + index as i32, &converted, call)?;
+            converted.push(argument);
+        }
+        let value = self.emit_call(Callee::Host(Host::Print), &converted, call, false)?;
+        Ok((value, count))
+    }
+
     /// `TypedArray.prototype.set` for an array-like source. The target is the
     /// receiver, followed by the source and optional offset. The target length
     /// is captured after offset conversion and before the source length Get,
@@ -615,6 +665,7 @@ impl Compiler<'_> {
                 };
                 return Ok((self.binary(op, left, right, 0)?, 2));
             }
+            Print(count) => return self.print_frame(first, usize::from(count), call),
             Substitution => {
                 let value = self.primitive(first, call, Hint::Join)?;
                 let text = self.local()?;
