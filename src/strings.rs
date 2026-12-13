@@ -1590,6 +1590,22 @@ function check(label, actual, expected) {
             vec![0xFFFD, 0x0061, 0xFFFD, 0xD83D, 0xDE00]
         );
         assert_eq!(to_well_formed(&[],), Vec::<u16>::new());
+
+        // Non-BMP pairs stay whole; a trail after a completed pair, and a
+        // lead followed by another lead, are both lone.
+        assert!(is_well_formed(&[0xD83D, 0xDE00, 0xD83D, 0xDE00]));
+        assert!(!is_well_formed(&[0xD83D, 0xD83D, 0xDE00]));
+        assert_eq!(
+            to_well_formed(&[0xD83D, 0xD83D, 0xDE00]),
+            vec![0xFFFD, 0xD83D, 0xDE00]
+        );
+        assert_eq!(to_well_formed(&[0xDC00, 0xD800]), vec![0xFFFD, 0xFFFD]);
+        // Well-formed input is returned unchanged, including BMP edge units.
+        assert_eq!(
+            to_well_formed(&[0xFFFF, 0xFFFE, 0xFEFF]),
+            vec![0xFFFF, 0xFFFE, 0xFEFF]
+        );
+        assert!(is_well_formed(&[0xFFFF, 0xFFFE, 0xFEFF]));
     }
 
     #[test]
