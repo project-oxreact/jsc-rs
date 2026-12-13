@@ -286,6 +286,22 @@ impl ObjectSpace {
         }
     }
 
+    /// `[[Set]]` of a strict-mode assignment to the object itself: as [`Self::set_or_throw`],
+    /// except that an index the object cannot add reports JavaScriptCore's read-only message,
+    /// as its indexed assignment path does, and a named key the not-extensible one.
+    pub fn assign_or_throw(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+        value: Value,
+        receiver: Value,
+    ) -> Result<(), ObjError> {
+        match self.set_detailed(object, key, value, receiver)? {
+            Ok(()) => Ok(()),
+            Err(refusal) => Err(ObjError::TypeError(assign_refusal_message(key, refusal))),
+        }
+    }
+
     /// `CopyDataProperties(target, source)` for an object literal spread.
     /// Every enumerable own string or symbol key becomes an own data property,
     /// reading each value only when its key is reached. There is no exclusion

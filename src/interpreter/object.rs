@@ -694,7 +694,7 @@ impl ObjectRef {
             return Ok(());
         }
         let result = if strict {
-            realm.space.set_or_throw(*id, &key, cell, receiver)
+            realm.space.assign_or_throw(*id, &key, cell, receiver)
         } else {
             realm.space.set(*id, &key, cell, receiver).map(|_| ())
         };

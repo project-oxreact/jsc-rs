@@ -38,6 +38,8 @@ impl Compiler<'_> {
             ArrayBuiltin::ToSorted => (self.sort_frame(builtins::ArrayMethod::ToSorted)?, 1),
             ArrayBuiltin::Reverse => (self.reverse_frame()?, 0),
             ArrayBuiltin::ToReversed => (self.reversed_copy_frame()?, 0),
+            ArrayBuiltin::Fill => (self.fill_frame()?, 3),
+            ArrayBuiltin::CopyWithin => (self.copy_within_frame()?, 3),
             ArrayBuiltin::SortRead => (self.sort_read(first - 1, first)?, 1),
             ArrayBuiltin::SortWrite => (self.sort_write(first - 1, first)?, 1),
             ArrayBuiltin::SortClone => (self.sort_clone(first - 1)?, 0),

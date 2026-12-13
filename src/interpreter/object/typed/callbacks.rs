@@ -131,10 +131,12 @@ pub(crate) enum TypedStep {
     /// `(this, copies)`: `ToObject` of the receiver of `Array.prototype.reverse` or
     /// `toReversed`, with the error of the pinned engine for `null` and `undefined`.
     ReverseReceiver,
-    /// `(object)`: whether the host can reverse or copy the object alone: an array with data
-    /// elements and no indexed property further up its prototype chain. Any other object
-    /// has elements that run script when they are read or written, which bytecode does.
-    ReversePlain,
+    /// `(object, length)`: whether the host can run `reverse`, `toReversed`, `fill` or
+    /// `copyWithin` on the object alone: an array with data elements and no indexed property
+    /// further up its prototype chain, whose length is still the `length` that the method
+    /// read (the argument may be left out). Any other object has elements that run script
+    /// when they are read or written, which bytecode does.
+    ArrayPlain,
     /// `(sort, result)`: the answer to the last comparison, which is ignored for the first
     /// call. Answers whether another comparison is wanted.
     SortNext,
@@ -246,7 +248,7 @@ impl Runtime<'_> {
             TypedStep::SortCheck => self.typed_sort_check(args, site),
             TypedStep::SortReceiver => self.typed_sort_receiver(args, site),
             TypedStep::ReverseReceiver => self.array_reverse_receiver(args, site),
-            TypedStep::ReversePlain => self.array_reverse_plain(args, site),
+            TypedStep::ArrayPlain => self.array_plain(args, site),
             TypedStep::SortNext => self.typed_sort_next(args, site),
             TypedStep::SortOperand => self.typed_sort_operand(args, site),
             TypedStep::SortFinish => self.typed_sort_finish(args, site),

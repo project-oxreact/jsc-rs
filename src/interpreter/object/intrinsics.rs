@@ -191,7 +191,8 @@ impl BuiltinFrame {
             Self::TypedSetArrayLike | Self::TypedSetTypedOffset => 2,
             Self::TypedFillObservable | Self::TypedCopyWithinObservable => 3,
             Self::TypedAtObservable => 1,
-            Self::TypedPrototype("slice" | "subarray" | "copyWithin" | "with", _) => 2,
+            Self::TypedPrototype("slice" | "subarray" | "copyWithin" | "with", _)
+            | Self::Array(ArrayBuiltin::CopyWithin) => 2,
             Self::TypedPrototype("reverse" | "toReversed" | "entries" | "keys" | "toString", _) => {
                 0
             }

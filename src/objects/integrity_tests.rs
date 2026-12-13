@@ -958,6 +958,24 @@ fn set_or_throw_reports_jsc_messages_for_strict_writes() {
     );
 }
 
+/// A strict assignment that cannot add an index reports the read-only message of the indexed
+/// assignment path of JavaScriptCore, and one that cannot add a name the not-extensible one.
+#[test]
+fn assign_or_throw_reports_read_only_for_an_index_it_cannot_add() {
+    let space = ObjectSpace::new();
+    let scope = space.vm().scope().unwrap();
+    let closed = plain(&space, &scope, &[("x", 1)]);
+    space.prevent_extensions(closed).unwrap();
+    let write = |target, name: &str| space.assign_or_throw(target, &key(name), num(2), target);
+    assert_eq!(write(closed, "3"), Err(ObjError::TypeError(READONLY)));
+    assert_eq!(write(closed, "y"), Err(ObjError::TypeError(NOT_EXTENSIBLE)));
+    assert_eq!(write(closed, "x"), Ok(()));
+    assert_eq!(
+        space.set_or_throw(closed, &key("3"), num(2), closed),
+        Err(ObjError::TypeError(NOT_EXTENSIBLE))
+    );
+}
+
 fn plain(space: &ObjectSpace, scope: &Scope<'_, Object>, pairs: &[(&str, i32)]) -> Value {
     let value = object(space, scope, None);
     for (name, n) in pairs {

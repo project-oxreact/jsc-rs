@@ -1,41 +1,47 @@
 // SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
-//! Lower `Array.prototype.copyWithin.call` over array-like receivers through
-//! bytecode so property gets, sets, deletes, conversions and typed-array
-//! detach or resize checks stay observable.
+//! The frame of `Array.prototype.copyWithin`. The offsets are converted in the order of the
+//! pinned engine (the receiver, its length, then the target, the start and the end), then an
+//! array of data elements whose length is still the one that was read is copied by the host,
+//! and any other receiver is read and written by bytecode, so property gets, sets, deletes,
+//! conversions and typed-array detach or resize checks stay observable.
 
 use super::array_slice::Step;
+use super::builtins::ArrayMethod;
 use super::conversion::Hint;
 use super::*;
+use crate::interpreter::TypedStep;
 
 impl Compiler<'_> {
-    pub(super) fn borrowed_copy_within(
-        &mut self,
-        inputs: &[i32],
-        call: (usize, usize),
-    ) -> Result<i32> {
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let receiver = inputs.first().copied().unwrap_or(undefined);
-        let source = self.slice_step(Step::CopyWithinReceiver, &[receiver], call)?;
+    /// The frame of `Array.prototype.copyWithin`, with `this`, the target, the start and the
+    /// end in its first four registers.
+    pub(super) fn copy_within_frame(&mut self) -> Result<i32> {
+        let call = (0, 0);
+        let first = FIRST_ARGUMENT as i32;
+        let (raw_target, raw_start, raw_end) = (first, first + 1, first + 2);
+        let source = self.slice_step(Step::CopyWithinReceiver, &[first - 1], call)?;
+        let start_of_region = self.out.position();
         let length = self.array_like_length(source, call)?;
         let zero = self.constant(Word::from_i32(0))?;
-        let target = if let Some(&raw) = inputs.get(1) {
-            let value = self.primitive(raw, call, Hint::Number)?;
-            self.slice_step(Step::Start, &[value, length], call)?
-        } else {
-            zero
-        };
-        let start = if let Some(&raw) = inputs.get(2) {
-            let value = self.primitive(raw, call, Hint::Number)?;
-            self.slice_step(Step::Start, &[value, length], call)?
-        } else {
-            zero
-        };
-        let end = if let Some(&raw) = inputs.get(3) {
-            let value = self.primitive(raw, call, Hint::Number)?;
-            self.slice_step(Step::End, &[value, length, raw], call)?
-        } else {
-            length
-        };
+        let value = self.primitive(raw_target, call, Hint::Number)?;
+        let target = self.slice_step(Step::Start, &[value, length], call)?;
+        let value = self.primitive(raw_start, call, Hint::Number)?;
+        let start = self.slice_step(Step::Start, &[value, length], call)?;
+        let value = self.primitive(raw_end, call, Hint::Number)?;
+        let end = self.slice_step(Step::End, &[value, length, raw_end], call)?;
+
+        let done = self.out.new_label();
+        let generic = self.out.new_label();
+        let plain = self.sort_step(TypedStep::ArrayPlain, &[source, length])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(plain)], generic)?;
+        self.emit_call(
+            Callee::Host(Host::ArrayMethod(ArrayMethod::CopyWithin)),
+            &[source, target, start, end],
+            call,
+            false,
+        )?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(generic)?;
 
         // count = min(length - max(target, start), end - start), floored at 0.
         let target_ge_start = self.binary(BinaryOp::Ge, target, start, call.0)?;
@@ -63,7 +69,6 @@ impl Compiler<'_> {
         self.mov(count, source_left)?;
         self.out.bind(have_count)?;
 
-        let done = self.out.new_label();
         let positive = self.binary(BinaryOp::Gt, count, zero, call.0)?;
         let forward = self.out.new_label();
         let loop_head = self.out.new_label();
@@ -141,6 +146,9 @@ impl Compiler<'_> {
         self.out.branch(opcode("op_jmp"), &[], loop_head)?;
 
         self.out.bind(done)?;
+        // A throw from a getter, a setter or a trap shows the native function in its stack.
+        self.native_frames
+            .push((start_of_region..self.out.position(), "copyWithin"));
         Ok(source)
     }
 }

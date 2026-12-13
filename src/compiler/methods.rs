@@ -30,8 +30,6 @@ enum Borrowed {
     Slice,
     Splice,
     Concat,
-    CopyWithin,
-    Fill,
     Transform(array_iteration::Iteration),
     At,
     Includes,
@@ -198,14 +196,6 @@ impl Compiler<'_> {
                 self.object_prototype_keyed_shadow(p, *object, depth, call, "propertyIsEnumerable")?
             {
                 Some((Borrowed::PropertyIsEnumerable, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.array_method_shadow(p, *object, depth, call, "fill")?
-            {
-                Some((Borrowed::Fill, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.array_method_shadow(p, *object, depth, call, "copyWithin")?
-            {
-                Some((Borrowed::CopyWithin, shadow, args))
             } else if let Some((shadow, args)) =
                 self.array_method_shadow(p, *object, depth, call, "slice")?
             {
@@ -743,30 +733,6 @@ impl Compiler<'_> {
                 self.out.bind(done)?;
                 value
             }
-            Host::ArrayMethod(ArrayMethod::Fill) => {
-                // Indexed accessors and inherited indices need script calls,
-                // which the host fast path cannot make. Keep its bounded,
-                // mutation-counted loop for plain data arrays.
-                let needs_script = self.emit_call(
-                    Callee::Host(Host::NeedsGenericFill),
-                    &inputs[..1],
-                    call,
-                    false,
-                )?;
-                let generic = self.out.new_label();
-                let done = self.out.new_label();
-                let value = self.local()?;
-                self.out
-                    .branch(opcode("op_jtrue"), &[Register(needs_script)], generic)?;
-                let intrinsic = self.emit_call(Callee::Host(host), &inputs, call, false)?;
-                self.mov(value, intrinsic)?;
-                self.out.branch(opcode("op_jmp"), &[], done)?;
-                self.out.bind(generic)?;
-                let result = self.borrowed_fill(&inputs, call)?;
-                self.mov(value, result)?;
-                self.out.bind(done)?;
-                value
-            }
             Host::ArrayMethod(ArrayMethod::Join) => self.array_join(&inputs, call)?,
             Host::ArrayMethod(ArrayMethod::ToLocaleString) => self.locale_string(&inputs, call)?,
             _ => self.emit_call(Callee::Host(host), &inputs, call, false)?,
@@ -799,10 +765,6 @@ impl Compiler<'_> {
                 )?,
                 Some((Borrowed::Concat, _, _)) => self.borrowed_concat(&inputs[1..], call)?,
                 Some((Borrowed::Splice, _, _)) => self.borrowed_splice(&inputs[1..], call)?,
-                Some((Borrowed::CopyWithin, _, _)) => {
-                    self.borrowed_copy_within(&inputs[1..], call)?
-                }
-                Some((Borrowed::Fill, _, _)) => self.borrowed_fill(&inputs[1..], call)?,
                 Some((Borrowed::Join, _, _)) => {
                     if matches!(host, Host::Forward(true)) && inputs.len() > 2 {
                         let separator = self.emit_call(

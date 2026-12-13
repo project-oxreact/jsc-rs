@@ -39,7 +39,7 @@ impl Compiler<'_> {
         let result = self.snapshot(undefined)?;
         let end = self.out.new_label();
         let generic = self.out.new_label();
-        let plain = self.sort_step(TypedStep::ReversePlain, &[object])?;
+        let plain = self.sort_step(TypedStep::ArrayPlain, &[object])?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(plain)], generic)?;
         let reversed = self.emit_call(
@@ -144,7 +144,7 @@ impl Compiler<'_> {
         let result = self.snapshot(undefined)?;
         let end = self.out.new_label();
         let generic = self.out.new_label();
-        let plain = self.sort_step(TypedStep::ReversePlain, &[object])?;
+        let plain = self.sort_step(TypedStep::ArrayPlain, &[object])?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(plain)], generic)?;
         let copy = self.emit_call(

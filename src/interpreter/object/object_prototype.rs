@@ -219,16 +219,23 @@ impl Runtime<'_> {
         home: Option<PrototypeKind>,
         site: Site<'_>,
     ) -> Result<bool, Error> {
-        // `sort`, `toSorted`, `reverse` and `toReversed` are functions of `Array.prototype`
-        // like any other: a call finds
+        // `sort`, `toSorted`, `reverse`, `toReversed`, `fill` and `copyWithin` are functions of
+        // `Array.prototype` like any other: a call finds
         // them by [[Get]] on the receiver, so an override, a deletion and a proxy trap are
         // all seen by the call and never by a stand-in for the original. On `null` that read
         // is the `TypeError` of the engine.
         if home == Some(PrototypeKind::Array) {
             let key = key.key()?;
-            if ["sort", "toSorted", "reverse", "toReversed"]
-                .iter()
-                .any(|name| key == PropertyKey::from(*name))
+            if [
+                "sort",
+                "toSorted",
+                "reverse",
+                "toReversed",
+                "fill",
+                "copyWithin",
+            ]
+            .iter()
+            .any(|name| key == PropertyKey::from(*name))
             {
                 return Ok(true);
             }

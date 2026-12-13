@@ -55,6 +55,8 @@ pub(super) struct Prototypes {
     array_to_sorted: Value,
     array_reverse: Value,
     array_to_reversed: Value,
+    array_fill: Value,
+    array_copy_within: Value,
     reflect: Value,
     pub(super) global: Value,
     pub(super) array: Value,
@@ -649,6 +651,27 @@ impl Realm {
             &"toReversed".into(),
             &Descriptor::data(Some(to_reversed), Some(true), Some(false), Some(true)),
         )?;
+        // `fill` (length 1) and `copyWithin` (length 2) the same way.
+        let fill = self.dynamic_intrinsic(
+            function_prototype,
+            "fill",
+            HostConstructor::Builtin(BuiltinFrame::Array(ArrayBuiltin::Fill)),
+        )?;
+        space.define_own_property(
+            array,
+            &"fill".into(),
+            &Descriptor::data(Some(fill), Some(true), Some(false), Some(true)),
+        )?;
+        let copy_within = self.dynamic_intrinsic(
+            function_prototype,
+            "copyWithin",
+            HostConstructor::Builtin(BuiltinFrame::Array(ArrayBuiltin::CopyWithin)),
+        )?;
+        space.define_own_property(
+            array,
+            &"copyWithin".into(),
+            &Descriptor::data(Some(copy_within), Some(true), Some(false), Some(true)),
+        )?;
         // The names a `with` statement must not capture from an array.
         let unscopables = space.new_object(None)?;
         for name in ARRAY_UNSCOPABLES {
@@ -1115,6 +1138,8 @@ impl Realm {
             array_to_sorted: to_sorted,
             array_reverse: reverse,
             array_to_reversed: to_reversed,
+            array_fill: fill,
+            array_copy_within: copy_within,
             reflect,
             object_constructor,
             disposable_prototypes,
@@ -1348,7 +1373,7 @@ impl ObjectRef {
     /// Reject a missing or modified member before sharing the context prototype.
     pub(crate) fn pristine_array_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
-        if keys.len() != 12 {
+        if keys.len() != 14 {
             return Ok(false);
         }
         let function = |key: &PropertyKey, expected: CollectionFunction| {
@@ -1363,13 +1388,15 @@ impl ObjectRef {
             .well_known_key(WellKnown::Unscopables)
             .map_err(|_| Error::Heap)?;
         let at = realm.prototypes()?.array_at;
-        let (sort, to_sorted, reverse, to_reversed) = {
+        let (sort, to_sorted, reverse, to_reversed, fill, copy_within) = {
             let roots = realm.prototypes()?;
             (
                 roots.array_sort,
                 roots.array_to_sorted,
                 roots.array_reverse,
                 roots.array_to_reversed,
+                roots.array_fill,
+                roots.array_copy_within,
             )
         };
         let untouched = |key: &PropertyKey| -> bool {
@@ -1383,6 +1410,8 @@ impl ObjectRef {
                 ("toSorted", to_sorted),
                 ("reverse", reverse),
                 ("toReversed", to_reversed),
+                ("fill", fill),
+                ("copyWithin", copy_within),
             ] {
                 if key == &PropertyKey::from(name) {
                     return matches!(self.own_data_property(key), Ok(DataProperty {

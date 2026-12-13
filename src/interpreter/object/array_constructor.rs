@@ -19,6 +19,8 @@ pub(crate) enum ArrayBuiltin {
     ToSorted,
     Reverse,
     ToReversed,
+    Fill,
+    CopyWithin,
     SortRead,
     SortWrite,
     SortClone,

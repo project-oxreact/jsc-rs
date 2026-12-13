@@ -36,9 +36,10 @@ impl Runtime<'_> {
         self.construct_object(Some(receiver), site.offset)
     }
 
-    /// Whether the host can reverse or copy `object` without running script: an array of
-    /// data elements, with no indexed property on its prototype chain for a hole to reach.
-    pub(in crate::interpreter::object) fn array_reverse_plain(
+    /// Whether the host can run an array method on `object` without running script: an array
+    /// of data elements, with no indexed property on its prototype chain for a hole to reach,
+    /// and, when `args` has a length, one that the method read and nothing has changed since.
+    pub(in crate::interpreter::object) fn array_plain(
         &self,
         args: &[R],
         site: Site<'_>,
@@ -46,7 +47,11 @@ impl Runtime<'_> {
         let Some(R::Object(object)) = args.first() else {
             return Err(self.unsupported(site));
         };
-        let plain = !object.is_proxy() && object.is_array()? && object.plain_search(None)?;
+        let mut plain = !object.is_proxy() && object.is_array()? && object.plain_search(None)?;
+        if plain && let Some(length) = args.get(1) {
+            plain = length.as_scalar().and_then(Word::as_number)
+                == Some(f64::from(object.array_length()?));
+        }
         Ok(Word::from_bool(plain).into())
     }
 }
