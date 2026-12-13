@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Checked integer lowering from DFG into B3. No executable memory.
+//!
+//! Entry ABI: one sign-extended Int32 per formal parameter, excluding
+//! `this`. Predictions are hints, never proof of an operand's type.
+//! Every intermediate must have a known representation. In particular a
+//! boolean is transported in an Int32 but is not a Number at an exit.
+use crate::{
+    b3::{self, Procedure, ValueId},
+    baseline::{THIS_ARGUMENT_REGISTER, VirtualRegister as Vr},
+    dfg::{CodeOrigin, DfgGraph, Node, NodeKind as K, ShiftOp},
+    interpreter::RuntimeValue,
+};
+use std::collections::HashMap;
+mod lower;
+
+const MAX_NODES: usize = 4096;
+const MAX_LOCALS: usize = 256;
+const FIRST: u32 = THIS_ARGUMENT_REGISTER as u32 + 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rep {
+    Int32,
+    Boolean,
+    Void,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scalar {
+    Int32(i32),
+    Boolean(bool),
+}
+impl Scalar {
+    fn rep(self) -> Rep {
+        match self {
+            Self::Int32(_) => Rep::Int32,
+            Self::Boolean(_) => Rep::Boolean,
+        }
+    }
+    fn bits(self) -> i32 {
+        match self {
+            Self::Int32(x) => x,
+            Self::Boolean(x) => i32::from(x),
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    Overflow,
+    NegativeZero,
+    DivisionByZero,
+    Inexact,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Site {
+    pub node: usize,
+    pub origin: CodeOrigin,
+    pub value: ValueId,
+    pub reason: Reason,
+}
+#[derive(Debug)]
+pub enum Error {
+    Limit,
+    InvalidGraph,
+    InvalidNode(usize),
+    Unsupported(usize, K),
+    Representation(usize),
+    Backend(b3::ValueError),
+}
+impl From<b3::ValueError> for Error {
+    fn from(e: b3::ValueError) -> Self {
+        Self::Backend(e)
+    }
+}
+
+/// Immutable pairing. Arena indices, code origins and exit descriptions
+/// are meaningful only within this procedure.
+pub struct Lowered {
+    source: Source,
+    procedure: Procedure,
+    results: Vec<ValueId>,
+    owners: Vec<usize>,
+    sites: Vec<Site>,
+}
+impl Lowered {
+    pub fn frame_size(&self) -> (usize, usize) {
+        (self.source.parameters, self.source.locals)
+    }
+    pub fn procedure(&self) -> &Procedure {
+        &self.procedure
+    }
+    pub fn exits(&self) -> &[Site] {
+        &self.sites
+    }
+    pub fn result(&self, node: usize) -> Option<(ValueId, Rep)> {
+        Some((*self.results.get(node)?, self.source.reps[node]))
+    }
+    pub fn origin(&self, id: ValueId) -> Option<(usize, CodeOrigin)> {
+        let node = *self.owners.get(id.index() as usize)?;
+        Some((node, self.source.nodes[node].origin))
+    }
+}
+struct Source {
+    nodes: Vec<Node>,
+    reps: Vec<Rep>,
+    literals: Vec<Option<Scalar>>,
+    parameters: usize,
+    locals: usize,
+}
+fn literal(value: &RuntimeValue) -> Option<Scalar> {
+    let RuntimeValue::Scalar(word) = value else {
+        return None;
+    };
+    word.as_i32()
+        .map(Scalar::Int32)
+        .or_else(|| word.as_bool().map(Scalar::Boolean))
+}
+fn operation(id: usize, kind: K, inputs: &[Rep]) -> Result<Rep, Error> {
+    use Rep::{Boolean as B, Int32 as I, Void};
+    match (kind, inputs) {
+        (K::GetLocal, [r]) if *r != Void => Ok(*r),
+        (K::Return, [I | B]) => Ok(Void),
+        (K::LogicalNot, [I | B]) => Ok(B),
+        (K::ValueBitNot | K::ValueNegate | K::ValueShift(ShiftOp::URShift), [I]) => Ok(I),
+        (
+            K::ValueAdd
+            | K::ValueSub
+            | K::ValueMul
+            | K::ValueDiv
+            | K::ValueMod
+            | K::ValueBitwise(_)
+            | K::ValueShift(_),
+            [I, I],
+        ) => Ok(I),
+        (K::Relational(_), [I, I]) | (K::StrictEq(_) | K::LooseEqual(_), [I, I] | [B, B]) => Ok(B),
+        (
+            K::GetLocal
+            | K::Return
+            | K::LogicalNot
+            | K::ValueBitNot
+            | K::ValueNegate
+            | K::ValueAdd
+            | K::ValueSub
+            | K::ValueMul
+            | K::ValueDiv
+            | K::ValueMod
+            | K::ValueBitwise(_)
+            | K::ValueShift(_)
+            | K::Relational(_)
+            | K::StrictEq(_)
+            | K::LooseEqual(_),
+            _,
+        ) => Err(Error::Representation(id)),
+        _ => Err(Error::Unsupported(id, kind)),
+    }
+}
+/// Lower an existing straight-line DFG and its frozen constant pool.
+/// Validate before allocating any B3 values. Replaced definitions cannot
+/// be used as if they still held the current bytecode register.
+pub fn lower(graph: &DfgGraph, pool: &[RuntimeValue]) -> Result<Lowered, Error> {
+    let n = graph.nodes.len();
+    if n > MAX_NODES
+        || graph.num_locals > MAX_LOCALS
+        || graph.num_parameters > b3::GPR_COUNT as usize
+    {
+        return Err(Error::Limit);
+    }
+    if n == 0 || graph.return_node != n - 1 || graph.definitions.len() > n {
+        return Err(Error::InvalidGraph);
+    }
+    let mut defs = HashMap::new();
+    let mut reps = Vec::with_capacity(n);
+    let mut literals = vec![None; n];
+    let mut offset = 0;
+    for (i, node) in graph.nodes.iter().enumerate() {
+        let bad = Error::InvalidNode(i);
+        if node.origin.offset < offset
+            || node.origin.offset > u32::MAX as usize
+            || node.children.len() > 2
+            || (node.kind == K::Return) != (i == n - 1)
+        {
+            return Err(bad);
+        }
+        offset = node.origin.offset;
+        let mut inputs = Vec::new();
+        for &child in &node.children {
+            if child >= i || graph.nodes[child].def.and_then(|r| defs.get(&r)) != Some(&child) {
+                return Err(bad);
+            }
+            inputs.push(reps[child]);
+        }
+        let rep = match (node.kind, node.def) {
+            (K::Constant, Some(Vr::Constant(slot))) if inputs.is_empty() => {
+                let value = pool
+                    .get(slot as usize)
+                    .and_then(literal)
+                    .ok_or(Error::Representation(i))?;
+                literals[i] = Some(value);
+                value.rep()
+            }
+            (K::GetArgument, Some(Vr::Argument(slot)))
+                if inputs.is_empty()
+                    && (FIRST..FIRST + graph.num_parameters as u32).contains(&slot) =>
+            {
+                Rep::Int32
+            }
+            (K::Return, None) => operation(i, node.kind, &inputs)?,
+            (_, Some(Vr::Local(slot))) if (slot as usize) < graph.num_locals => {
+                operation(i, node.kind, &inputs)?
+            }
+            _ => return Err(bad),
+        };
+        if let Some(r) = node.def
+            && defs.insert(r, i).is_some()
+            && !r.is_local()
+        {
+            return Err(bad);
+        }
+        reps.push(rep);
+    }
+    for &(r, i) in &graph.definitions {
+        if defs.remove(&r) != Some(i) {
+            return Err(Error::InvalidGraph);
+        }
+    }
+    if !defs.is_empty() {
+        return Err(Error::InvalidGraph);
+    }
+    lower::emit(Source {
+        nodes: graph.nodes.clone(),
+        reps,
+        literals,
+        parameters: graph.num_parameters,
+        locals: graph.num_locals,
+    })
+}

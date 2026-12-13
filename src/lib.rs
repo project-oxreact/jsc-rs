@@ -23,6 +23,7 @@ pub mod decimal;
 pub mod dfg;
 pub mod embedding;
 pub mod emitter;
+pub mod ftl;
 pub mod handles;
 pub mod heap;
 pub mod inline_cache;
