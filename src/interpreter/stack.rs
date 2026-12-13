@@ -459,6 +459,8 @@ struct Activation<'a, B> {
     #[cfg(feature = "baseline-jit")]
     block_id: Option<Option<usize>>,
     #[cfg(feature = "baseline-jit")]
+    activation_id: u64,
+    #[cfg(feature = "baseline-jit")]
     native_entry_attempted: bool,
     #[cfg(feature = "baseline-jit")]
     osr_attempted: bool,
@@ -535,6 +537,8 @@ impl<'a, B> Activation<'a, B> {
         Ok(Self {
             #[cfg(feature = "baseline-jit")]
             block_id: None,
+            #[cfg(feature = "baseline-jit")]
+            activation_id: 0,
             #[cfg(feature = "baseline-jit")]
             native_entry_attempted: false,
             #[cfg(feature = "baseline-jit")]
@@ -715,6 +719,8 @@ struct Stack<'a, B> {
     frames: Vec<Option<Activation<'a, B>>>,
     live: Vec<usize>,
     free: Vec<usize>,
+    #[cfg(feature = "baseline-jit")]
+    next_activation_id: u64,
     retired_words: usize,
     tasks: microtasks::Tasks,
     completion: Option<Result<RuntimeValue, Error>>,
@@ -1047,7 +1053,14 @@ impl<'a, B: Copy> Stack<'a, B> {
         Ok(())
     }
 
-    fn push(&mut self, child: Activation<'a, B>) {
+    fn push(&mut self, mut child: Activation<'a, B>) {
+        #[cfg(feature = "baseline-jit")]
+        {
+            child.activation_id = self.next_activation_id;
+            self.next_activation_id = self.next_activation_id.wrapping_add(1);
+        }
+        #[cfg(not(feature = "baseline-jit"))]
+        let _ = &mut child;
         self.load_depth += usize::from(child.block.loaded_entry());
         let id = if let Some(id) = self.free.pop() {
             self.frames[id] = Some(child);
@@ -1302,6 +1315,153 @@ impl<'a, B: Copy> Stack<'a, B> {
 }
 
 #[cfg(feature = "baseline-jit")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScopeIdentity {
+    pub frame: usize,
+    pub activation_id: u64,
+    pub version: usize,
+}
+
+#[cfg(feature = "baseline-jit")]
+pub(crate) trait ScopeAccess {
+    fn current_parent(&self) -> Option<ScopeIdentity>;
+    fn resolve_direct_owner(&self, hops: u32, slot_index: usize) -> Option<ScopeIdentity>;
+    fn is_direct_owner_valid(&self, owner: ScopeIdentity, slot_index: usize) -> bool;
+    fn direct_get_scope(
+        &mut self,
+        owner: ScopeIdentity,
+        slot_index: usize,
+        dst_local: usize,
+    ) -> bool;
+    fn direct_put_scope(
+        &mut self,
+        owner: ScopeIdentity,
+        slot_index: usize,
+        value: RuntimeValue,
+    ) -> bool;
+    fn read_active_vreg(&self, vreg: crate::baseline::VirtualRegister) -> Option<RuntimeValue>;
+}
+
+#[cfg(feature = "baseline-jit")]
+impl<B: Copy> ScopeAccess for Stack<'_, B> {
+    fn current_parent(&self) -> Option<ScopeIdentity> {
+        let active_id = *self.live.last()?;
+        let parent = self.frames.get(active_id)?.as_ref()?.parent?;
+        let parent_frame = self.frames.get(parent.frame)?.as_ref()?;
+        Some(ScopeIdentity {
+            frame: parent.frame,
+            activation_id: parent_frame.activation_id,
+            version: parent.version,
+        })
+    }
+
+    fn resolve_direct_owner(&self, hops: u32, slot_index: usize) -> Option<ScopeIdentity> {
+        if hops == 0 {
+            return None;
+        }
+        let active_id = *self.live.last()?;
+        let link = self.ancestor(hops)?;
+        if link.frame == active_id {
+            return None;
+        }
+        let owner = self.frames.get(link.frame)?.as_ref()?;
+        if !owner.saved.is_empty()
+            || owner.version != link.version
+            || slot_index >= owner.block.locals
+        {
+            return None;
+        }
+        Some(ScopeIdentity {
+            frame: link.frame,
+            activation_id: owner.activation_id,
+            version: link.version,
+        })
+    }
+
+    fn is_direct_owner_valid(&self, owner: ScopeIdentity, slot_index: usize) -> bool {
+        let Some(&active_id) = self.live.last() else {
+            return false;
+        };
+        if owner.frame == active_id {
+            return false;
+        }
+        let Some(Some(frame)) = self.frames.get(owner.frame) else {
+            return false;
+        };
+        frame.activation_id == owner.activation_id
+            && frame.saved.is_empty()
+            && frame.version == owner.version
+            && slot_index < frame.block.locals
+    }
+
+    fn direct_get_scope(
+        &mut self,
+        owner: ScopeIdentity,
+        slot_index: usize,
+        dst_local: usize,
+    ) -> bool {
+        if !self.is_direct_owner_valid(owner, slot_index) {
+            return false;
+        }
+        let Some(&active_id) = self.live.last() else {
+            return false;
+        };
+        let value = match self.frames.get(owner.frame).and_then(Option::as_ref) {
+            Some(frame) => match frame.registers[..frame.block.locals].get(slot_index) {
+                Some(v) => v.clone(),
+                None => return false,
+            },
+            None => return false,
+        };
+        let Some(Some(active)) = self.frames.get_mut(active_id) else {
+            return false;
+        };
+        let Some(slot) = active.registers[..active.block.locals].get_mut(dst_local) else {
+            return false;
+        };
+        *slot = value;
+        true
+    }
+
+    fn direct_put_scope(
+        &mut self,
+        owner: ScopeIdentity,
+        slot_index: usize,
+        value: RuntimeValue,
+    ) -> bool {
+        if !self.is_direct_owner_valid(owner, slot_index) {
+            return false;
+        }
+        let Some(Some(frame)) = self.frames.get_mut(owner.frame) else {
+            return false;
+        };
+        let Some(slot) = frame.registers[..frame.block.locals].get_mut(slot_index) else {
+            return false;
+        };
+        *slot = value;
+        true
+    }
+
+    fn read_active_vreg(&self, vreg: crate::baseline::VirtualRegister) -> Option<RuntimeValue> {
+        let active_id = *self.live.last()?;
+        let active = self.frames.get(active_id)?.as_ref()?;
+        match vreg {
+            crate::baseline::VirtualRegister::Local(index) => active.registers
+                [..active.block.locals]
+                .get(index as usize)
+                .cloned(),
+            crate::baseline::VirtualRegister::Argument(offset) => active.registers
+                [active.block.locals..]
+                .get(offset as usize)
+                .cloned(),
+            crate::baseline::VirtualRegister::Constant(index) => {
+                active.block.constants.get(index as usize).cloned()
+            }
+        }
+    }
+}
+
+#[cfg(feature = "baseline-jit")]
 pub(crate) trait BaselineHook {
     fn try_execute(
         &mut self,
@@ -1321,6 +1481,13 @@ pub(crate) trait BaselineHook {
         constants: &[RuntimeValue],
         realm: &std::rc::Rc<Realm>,
     ) -> Result<bool, Error>;
+
+    fn try_scope_fast_path(
+        &mut self,
+        block_id: Option<usize>,
+        pc: usize,
+        scope: &mut dyn ScopeAccess,
+    ) -> bool;
 }
 
 /// Generate the immutable implementation on first use in a script. This
@@ -1434,6 +1601,8 @@ fn execute_script_inner<B: ScriptHost>(
         frames: vec![Some(entry)],
         live: vec![0],
         free: Vec::new(),
+        #[cfg(feature = "baseline-jit")]
+        next_activation_id: 1,
         retired_words: 0,
         tasks: microtasks::Tasks::default(),
         completion: None,
@@ -1538,7 +1707,8 @@ fn execute_script_inner<B: ScriptHost>(
             } else {
                 None
             };
-            if let Some(entry_kind) = entry_kind
+            let mut scope_handoff = None;
+            let mut outcome = if let Some(entry_kind) = entry_kind
                 && let Some(block_id) = active.baseline_eligible()
                 && let Some(hook) = baseline.as_deref_mut()
             {
@@ -1605,13 +1775,7 @@ fn execute_script_inner<B: ScriptHost>(
                         remaining_budget,
                         ..
                     })) => {
-                        stack.budget = remaining_budget;
-                        active.pc = pc;
-                        active.baseline_resume = Some(BaselinePendingResume {
-                            handoff_pc: pc,
-                            resume_pc,
-                            kind: BaselineResumeKind::Scope,
-                        });
+                        scope_handoff = Some((block_id, pc, resume_pc, remaining_budget));
                         None
                     }
                     Some(Ok(crate::baseline::NativeExecution::SlowExit {
@@ -1630,9 +1794,35 @@ fn execute_script_inner<B: ScriptHost>(
                 }
             } else {
                 None
+            };
+            if let Some((block_id, pc, resume_pc, remaining_budget)) = scope_handoff {
+                let fast_hit = remaining_budget > 0
+                    && baseline
+                        .as_deref_mut()
+                        .is_some_and(|hook| hook.try_scope_fast_path(block_id, pc, &mut stack));
+                let active = stack.frames[id].as_mut().expect("script frame");
+                if fast_hit {
+                    stack.budget = remaining_budget - 1;
+                    active.baseline_resume = Some(BaselinePendingResume {
+                        handoff_pc: pc,
+                        resume_pc,
+                        kind: BaselineResumeKind::Scope,
+                    });
+                    outcome = Some(Ok(Exit::BaselineResume { resume: resume_pc }));
+                } else {
+                    stack.budget = remaining_budget;
+                    active.pc = pc;
+                    active.baseline_resume = Some(BaselinePendingResume {
+                        handoff_pc: pc,
+                        resume_pc,
+                        kind: BaselineResumeKind::Scope,
+                    });
+                }
             }
+            outcome
         };
 
+        let active = stack.frames[id].as_mut().expect("script frame");
         let pc = active.pc;
         #[cfg(feature = "baseline-jit")]
         let result = if let Some(native) = native_result {
@@ -1767,13 +1957,26 @@ fn execute_script_inner<B: ScriptHost>(
                             remaining_budget,
                             ..
                         })) => {
-                            stack.budget = remaining_budget;
-                            active.pc = pc;
-                            active.baseline_resume = Some(BaselinePendingResume {
-                                handoff_pc: pc,
-                                resume_pc,
-                                kind: BaselineResumeKind::Scope,
-                            });
+                            let fast_hit = remaining_budget > 0
+                                && hook.try_scope_fast_path(block_id, pc, &mut stack);
+                            let active = stack.frames[id].as_mut().expect("script frame");
+                            if fast_hit {
+                                stack.budget = remaining_budget - 1;
+                                active.pc = resume_pc;
+                                active.baseline_resume = Some(BaselinePendingResume {
+                                    handoff_pc: pc,
+                                    resume_pc,
+                                    kind: BaselineResumeKind::Scope,
+                                });
+                            } else {
+                                stack.budget = remaining_budget;
+                                active.pc = pc;
+                                active.baseline_resume = Some(BaselinePendingResume {
+                                    handoff_pc: pc,
+                                    resume_pc,
+                                    kind: BaselineResumeKind::Scope,
+                                });
+                            }
                             continue;
                         }
                         Some(Ok(crate::baseline::NativeExecution::SlowExit {

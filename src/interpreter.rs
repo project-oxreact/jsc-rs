@@ -49,7 +49,7 @@ pub(crate) use object::{
 use std::rc::Rc;
 mod stack;
 #[cfg(feature = "baseline-jit")]
-pub(crate) use stack::{BaselineHook, execute_script_with_baseline};
+pub(crate) use stack::{BaselineHook, ScopeAccess, ScopeIdentity, execute_script_with_baseline};
 pub(crate) use stack::{
     Block, CALLEE, Callee, DynamicCode, DynamicGoal, DynamicSource, EvalCompiler, FIRST_ARGUMENT,
     FunctionInfo, FunctionKind, Handler, NEW_TARGET, ScriptHost, execute_script,

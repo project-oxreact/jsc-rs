@@ -1487,4 +1487,163 @@ fn captured_lexical_closures_tdz_const_arguments_and_eval_handoff_and_resume_nat
         stats.property_cache_hits >= 100,
         "expected mixed property IC hits inside closures: {stats:?}"
     );
+    assert!(
+        stats.scope_cache_hits >= 200,
+        "expected guarded scope fast-path hits for provable closures: {stats:?}"
+    );
+    assert!(
+        stats.scope_cache_misses >= 10,
+        "expected per-iteration saved closures and aliased arguments to miss to VM: {stats:?}"
+    );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn guarded_scope_cache_hits_invalidations_megamorphic_gc_and_exact_budgets() {
+    let source = "
+        function makeCell(seed) {
+            let obj = { v: seed };
+            let count = 0;
+            function step(delta) {
+                count = count + 1;
+                obj.v = obj.v + delta;
+                return count + obj.v;
+            }
+            return step;
+        }
+
+        // 6 distinct live closure environments -> polymorphic (4) then megamorphic (>4) invalidation!
+        let cells = [];
+        for (let k = 0; k < 6; k++) {
+            cells.push(makeCell(k * 10));
+        }
+        let polyTotal = 0;
+        for (let round = 0; round < 80; round++) {
+            polyTotal = polyTotal + cells[round % 6](2);
+        }
+
+        // Mid-flight invalidation: iteration 0 closure executes while owner.saved is empty (cached!),
+        // then iteration 1 runs `reenter`, snapshotting iteration 0 into owner.saved -> cached case MUST invalidate!
+        function liveReenterInvalidation() {
+            let captured = [];
+            let trace = [];
+            for (let i = 0; i < 4; i++) {
+                function readAndBump() {
+                    let s = 0;
+                    for (let j = 0; j < 20; j++) {
+                        s = s + i;
+                    }
+                    return s;
+                }
+                captured.push(readAndBump);
+                // Warm and run iteration 0's closure BEFORE iteration 1 triggers `reenter`!
+                if (i === 0) {
+                    for (let w = 0; w < 55; w++) {
+                        readAndBump();
+                    }
+                }
+                trace.push(captured[0]());
+            }
+            // Now read all 4 captured closures after `reenter` has snapshotted every iteration.
+            for (let k = 0; k < captured.length; k++) {
+                trace.push(captured[k]());
+            }
+            return trace.join(',');
+        }
+
+        // GC survival: captured object reference replaced inside hot closure across fullGC().
+        function makeHolder() {
+            let cur = { tag: 1 };
+            function swap(next) {
+                let prev = cur.tag;
+                cur = { tag: next };
+                return prev;
+            }
+            function readTag() {
+                return cur.tag;
+            }
+            return { swap: swap, readTag: readTag };
+        }
+        let h = makeHolder();
+        let gcSum = 0;
+        for (let i = 1; i <= 60; i++) {
+            gcSum = gcSum + h.swap(i);
+            if (i % 20 === 0) fullGC();
+            gcSum = gcSum + h.readTag();
+        }
+
+        let reinv = liveReenterInvalidation();
+        print('scope_cache', polyTotal, reinv, gcSum);
+        polyTotal + gcSum;
+    ";
+
+    let interp_script = compile_js(source);
+    let mut interp_out = Vec::new();
+    let expected = interp_script
+        .execute_value_with_output(3_000_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier
+        .execute_value_with_output(3_000_000, |args| jit_out.push(args.to_vec()))
+        .unwrap();
+
+    assert_eq!(actual, expected);
+    assert_eq!(jit_out, interp_out);
+
+    let stats = tier.stats();
+    assert!(stats.scope_cache_hits >= 100, "{stats:?}");
+    assert!(stats.scope_cache_misses >= 10, "{stats:?}");
+    assert!(
+        stats.scope_cache_invalidations >= 2,
+        "expected both megamorphic and live reenter invalidations: {stats:?}"
+    );
+
+    // Exact budget sweep parity across guarded scope hits, misses, and OSR loops.
+    let budget_source = "
+        function makeAcc(seed, biasObj) {
+            let total = seed;
+            function helper(x) { return x * 2; }
+            return function run(n) {
+                let sum = 0;
+                for (let i = 0; i < n; i++) {
+                    total = total + helper(1) + biasObj.b;
+                    sum = sum + total;
+                }
+                return sum;
+            };
+        }
+        let fn = makeAcc(5, { b: 3 });
+        fn(520);
+    ";
+    let budget_script = compile_js(budget_source);
+    let mut low = 0usize;
+    let mut high = 200_000usize;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if budget_script.execute_value(mid).is_ok() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 500 && min_budget < 200_000);
+
+    let mut budgets: Vec<usize> = (0..=40).collect();
+    let tail = min_budget.saturating_sub(120);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (40..tail).step_by(97) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let interp = budget_script.execute_value(budget);
+        let jit = execute_script_with_baseline(&budget_script, budget).map(|r| r.value);
+        assert_eq!(
+            jit, interp,
+            "exact scope budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
 }

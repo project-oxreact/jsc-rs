@@ -13,11 +13,11 @@
 use super::VirtualRegister;
 use super::function::{
     CompileError, CompiledBaselineBlock, EntryKind, ExecError, NativeExecution, PropertyAccessKind,
-    SlowExitReason, compile_baseline_candidate,
+    ScopeAccessKind, SlowExitReason, compile_baseline_candidate,
 };
 use crate::compiler::Script;
 use crate::inline_cache::{AccessKind, PropertyInlineCache};
-use crate::interpreter::{self, BaselineHook, Realm, RuntimeValue};
+use crate::interpreter::{self, BaselineHook, Realm, RuntimeValue, ScopeAccess, ScopeIdentity};
 use crate::property::PropertyKey;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -38,6 +38,9 @@ pub struct BaselineStats {
     pub property_cache_invalidations: usize,
     pub native_scope_handoffs: usize,
     pub native_scope_resumes: usize,
+    pub scope_cache_hits: usize,
+    pub scope_cache_misses: usize,
+    pub scope_cache_invalidations: usize,
     pub native_returns: usize,
     pub slow_exits: usize,
     pub budget_exits: usize,
@@ -51,11 +54,27 @@ pub struct BaselineRunResult {
     pub stats: BaselineStats,
 }
 
+const SCOPE_CACHE_CAPACITY: usize = 4;
+
+#[derive(Clone, Copy, Debug)]
+struct ScopeCase {
+    parent: ScopeIdentity,
+    owner: ScopeIdentity,
+    slot_index: usize,
+}
+
+#[derive(Default, Debug)]
+struct ScopeInlineCache {
+    cases: Vec<ScopeCase>,
+    megamorphic: bool,
+}
+
 /// Opt-in Baseline compiler/executor session bound to one validated [`Script`].
 pub struct BaselineTier<'a> {
     script: &'a Script,
     cache: HashMap<Option<usize>, Result<CompiledBaselineBlock, CompileError>>,
     property_caches: HashMap<(Option<usize>, usize), PropertyInlineCache>,
+    scope_caches: HashMap<(Option<usize>, usize), ScopeInlineCache>,
     stats: BaselineStats,
 }
 
@@ -67,6 +86,7 @@ impl<'a> BaselineTier<'a> {
             script,
             cache: HashMap::new(),
             property_caches: HashMap::new(),
+            scope_caches: HashMap::new(),
             stats: BaselineStats::default(),
         }
     }
@@ -294,6 +314,125 @@ impl BaselineHook for BaselineTier<'_> {
                 }
             }
             AccessKind::In => unreachable!(),
+        }
+    }
+
+    fn try_scope_fast_path(
+        &mut self,
+        block_id: Option<usize>,
+        pc: usize,
+        scope: &mut dyn ScopeAccess,
+    ) -> bool {
+        let Some(compiled) = self.cache.get(&block_id).and_then(|r| r.as_ref().ok()) else {
+            return false;
+        };
+        let Some(&site) = compiled.scope_site(pc) else {
+            return false;
+        };
+        if !matches!(
+            site.kind,
+            ScopeAccessKind::GetFromScope | ScopeAccessKind::PutToScope
+        ) || site.hops == 0
+        {
+            self.stats.scope_cache_misses += 1;
+            return false;
+        }
+        let slot_index = site.slot_index as usize;
+        let Some(parent) = scope.current_parent() else {
+            self.stats.scope_cache_misses += 1;
+            return false;
+        };
+
+        let cache = self.scope_caches.entry((block_id, pc)).or_default();
+        if let Some(pos) = cache.cases.iter().position(|case| case.parent == parent) {
+            let owner = cache.cases[pos].owner;
+            if scope.is_direct_owner_valid(owner, slot_index) {
+                let ok = match site.kind {
+                    ScopeAccessKind::GetFromScope => {
+                        let VirtualRegister::Local(dst) = site.local_vreg else {
+                            self.stats.scope_cache_misses += 1;
+                            return false;
+                        };
+                        scope.direct_get_scope(owner, slot_index, dst as usize)
+                    }
+                    ScopeAccessKind::PutToScope => {
+                        let Some(val) = scope.read_active_vreg(site.local_vreg) else {
+                            self.stats.scope_cache_misses += 1;
+                            return false;
+                        };
+                        scope.direct_put_scope(owner, slot_index, val)
+                    }
+                    ScopeAccessKind::GetFromArguments | ScopeAccessKind::PutToArguments => {
+                        unreachable!()
+                    }
+                };
+                if ok {
+                    self.stats.scope_cache_hits += 1;
+                    return true;
+                }
+            }
+            // Cached scope owner became dead, recycled, version-advanced, or saved:
+            // invalidate and fall back cleanly to the VM interpreter.
+            cache.cases.swap_remove(pos);
+            self.stats.scope_cache_invalidations += 1;
+            self.stats.scope_cache_misses += 1;
+            return false;
+        }
+
+        if cache.megamorphic {
+            self.stats.scope_cache_misses += 1;
+            return false;
+        }
+
+        let before_prune = cache.cases.len();
+        cache
+            .cases
+            .retain(|case| scope.is_direct_owner_valid(case.owner, case.slot_index));
+        if cache.cases.len() < before_prune {
+            self.stats.scope_cache_invalidations += 1;
+        }
+
+        let Some(owner) = scope.resolve_direct_owner(site.hops, slot_index) else {
+            self.stats.scope_cache_misses += 1;
+            return false;
+        };
+
+        if cache.cases.len() >= SCOPE_CACHE_CAPACITY {
+            cache.cases.clear();
+            cache.megamorphic = true;
+            self.stats.scope_cache_invalidations += 1;
+            self.stats.scope_cache_misses += 1;
+            return false;
+        }
+
+        let ok = match site.kind {
+            ScopeAccessKind::GetFromScope => {
+                let VirtualRegister::Local(dst) = site.local_vreg else {
+                    self.stats.scope_cache_misses += 1;
+                    return false;
+                };
+                scope.direct_get_scope(owner, slot_index, dst as usize)
+            }
+            ScopeAccessKind::PutToScope => {
+                let Some(val) = scope.read_active_vreg(site.local_vreg) else {
+                    self.stats.scope_cache_misses += 1;
+                    return false;
+                };
+                scope.direct_put_scope(owner, slot_index, val)
+            }
+            ScopeAccessKind::GetFromArguments | ScopeAccessKind::PutToArguments => unreachable!(),
+        };
+        if ok {
+            cache.cases.push(ScopeCase {
+                parent,
+                owner,
+                slot_index,
+            });
+            self.stats.scope_cache_hits += 1;
+            true
+        } else {
+            self.stats.scope_cache_misses += 1;
+            false
         }
     }
 }

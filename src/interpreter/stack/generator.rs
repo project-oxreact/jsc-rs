@@ -160,6 +160,8 @@ mod tests {
             frames: vec![Some(caller), Some(child)],
             live: vec![0, 1],
             free: vec![],
+            #[cfg(feature = "baseline-jit")]
+            next_activation_id: 2,
             retired_words: 0,
             tasks: microtasks::Tasks::default(),
             completion: None,
