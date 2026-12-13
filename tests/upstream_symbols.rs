@@ -117,10 +117,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("to-this-symbol.js", Passes),
     // Subclasses and private elements.
     ("array-symbol-species-lazy-watchpoints.js", Passes),
-    (
-        "get-private-name-with-different-symbol.js",
-        Fails("Unsupported call target at UTF-16 offset 1161"),
-    ),
+    ("get-private-name-with-different-symbol.js", Passes),
     (
         "private-method-invalidate-compiled-with-constant-symbol.js",
         Passes,
