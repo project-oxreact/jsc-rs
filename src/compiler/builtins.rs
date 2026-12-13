@@ -179,6 +179,10 @@ pub(super) enum Host {
     /// Steps used by the bytecode lowering of `RegExp.prototype.test`.
     RegExpTestResult,
     RegExpTestBuiltin,
+    /// Steps used by the bytecode lowering of `RegExp.prototype.compile`.
+    RegExpCompileReceiver,
+    RegExpCompileFrom,
+    RegExpCompileNew,
     IsCallable,
     PromiseValue,
     ShellFunction(bool),
@@ -319,6 +323,7 @@ impl Host {
 pub(super) enum RegExpMethod {
     Test,
     Exec,
+    Compile,
 }
 
 #[derive(Clone, Copy)]
@@ -702,6 +707,9 @@ impl Compiler<'_> {
         }
         if key == "exec" {
             return Some(Host::RegExpMethod(RegExpMethod::Exec));
+        }
+        if key == "compile" {
+            return Some(Host::RegExpMethod(RegExpMethod::Compile));
         }
         if let Some(method) = ObjectPrototypeMethod::from_name(key) {
             return Some(Host::ObjectPrototype(method));
@@ -1928,6 +1936,10 @@ impl Builtin {
                 return match method {
                     RegExpMethod::Test => first.regex_test(&input, self.offset),
                     RegExpMethod::Exec => first.regex_exec(&input, self.offset),
+                    RegExpMethod::Compile => Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    }),
                 };
             }
             Host::ProxyIntegrity(method) => return runtime.proxy_integrity(method, args, site),
@@ -2002,6 +2014,46 @@ impl Builtin {
                     ));
                 };
                 return RuntimeValue::Object(object.clone()).regex_test(input, self.offset);
+            }
+            Host::RegExpCompileReceiver => {
+                let RuntimeValue::Object(object) = first else {
+                    return Err(regex_receiver_error(&runtime, site));
+                };
+                if object.is_regexp() {
+                    return Ok(Word::UNDEFINED.into());
+                }
+                if object.inherits_regexp_prototype()? {
+                    return Err(runtime.throw_type_error("Type error", site));
+                }
+                return Err(regex_receiver_error(&runtime, site));
+            }
+            Host::RegExpCompileFrom => {
+                let RuntimeValue::Object(object) = first else {
+                    return Err(regex_receiver_error(&runtime, site));
+                };
+                if !argument(args, 2)
+                    .as_scalar()
+                    .is_some_and(Word::is_undefined)
+                {
+                    return Err(runtime.throw_type_error(
+                        "Cannot supply flags when constructing one RegExp from another.",
+                        site,
+                    ));
+                }
+                let RuntimeValue::Object(pattern) = argument(args, 1) else {
+                    return Err(regex_receiver_error(&runtime, site));
+                };
+                return object.regex_compile_from(pattern, self.offset);
+            }
+            Host::RegExpCompileNew => {
+                let RuntimeValue::Object(object) = first else {
+                    return Err(regex_receiver_error(&runtime, site));
+                };
+                let source = runtime.regexp_string(argument(args, 1), site)?;
+                let source = source.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+                let flags = runtime.regexp_string(argument(args, 2), site)?;
+                let flags = flags.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+                return object.regex_compile_new(&source, &flags, self.offset);
             }
             Host::IsCallable => {
                 let callable = match first {

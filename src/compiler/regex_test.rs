@@ -47,7 +47,7 @@ use super::*;
 impl Compiler<'_> {
     /// Convert a RegExp method argument with the observable `ToString`
     /// sequence, then normalize it to a string.
-    fn regexp_argument(&mut self, argument: i32, call: (usize, usize)) -> Result<i32> {
+    pub(super) fn regexp_argument(&mut self, argument: i32, call: (usize, usize)) -> Result<i32> {
         let input = self.local()?;
         self.mov(input, argument)?;
         let needs = self.emit_call(

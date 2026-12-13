@@ -270,6 +270,7 @@ impl Compiler<'_> {
             Host::MapGetOrInsertComputed => self.map_get_or_insert_computed(&inputs, call)?,
             Host::RegExpMethod(RegExpMethod::Test) => self.regexp_test(&inputs, call)?,
             Host::RegExpMethod(RegExpMethod::Exec) => self.regexp_exec(&inputs, call)?,
+            Host::RegExpMethod(RegExpMethod::Compile) => self.regexp_compile(&inputs, call)?,
             Host::StringMethod(StringMethod::At) => {
                 // Arrays use the generic algorithm so a length getter or an
                 // object index conversion stays observable. Other receivers

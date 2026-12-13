@@ -572,6 +572,41 @@ impl ObjectRef {
             }
         }
     }
+
+    /// Replace this RegExp's matcher with the compiled pattern of `pattern`.
+    /// A failed compile leaves the old matcher and `lastIndex` untouched.
+    pub(crate) fn regex_compile_from(
+        &self,
+        pattern: &ObjectRef,
+        offset: usize,
+    ) -> Result<R, Error> {
+        let Some(regex) = self.0.realm.regexes.get(pattern.0.id) else {
+            return Err(unsupported(offset));
+        };
+        let regex = regex.borrow().clone();
+        self.0.realm.regexes.insert(self.0.id, regex);
+        self.set_last_index(0)?;
+        Ok(R::Object(self.clone()))
+    }
+
+    /// Replace this RegExp's matcher with one compiled from `source` and
+    /// `flags`. The old matcher and `lastIndex` survive a syntax error.
+    pub(crate) fn regex_compile_new(
+        &self,
+        source: &[u16],
+        flags: &[u16],
+        offset: usize,
+    ) -> Result<R, Error> {
+        let mut source = source.to_vec();
+        if source.is_empty() {
+            source = "(?:)".encode_utf16().collect();
+        }
+        let regex = RegExp::new_utf16(&source, flags)
+            .map_err(|error| self.0.realm.syntax_error(error, offset))?;
+        self.0.realm.regexes.insert(self.0.id, regex);
+        self.set_last_index(0)?;
+        Ok(R::Object(self.clone()))
+    }
 }
 
 impl Realm {
