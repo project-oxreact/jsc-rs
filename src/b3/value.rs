@@ -474,7 +474,10 @@ pub struct ValueId {
 }
 
 impl ValueId {
-    pub(crate) const fn new(index: u32) -> ValueId {
+    /// Low-level construction from a raw index, like holding the C++
+    /// `Value*`. Prefer the `Procedure::add_*` constructors; an
+    /// out-of-range id is rejected when used, never dereferenced.
+    pub const fn new(index: u32) -> ValueId {
         ValueId { index }
     }
 
@@ -526,12 +529,25 @@ pub enum ValueError {
     DuplicateOwner { value: ValueId },
     /// Membership check failed: the value is not in the requested block.
     NotInBlock { value: ValueId, block: BlockId },
+    /// A handle does not belong to this procedure: the block id is past
+    /// `block_len()` or the value id is past `len()` (in C++ a dangling
+    /// `BasicBlock*`/`Value*`; here detected instead of dereferenced).
+    OutOfRange { id: HandleId },
     /// Terminal placement rule from B3Validate: a block's last value must
     /// have the terminal effect, and no earlier value may.
     BadTerminalPlacement {
         block: BlockId,
         detail: &'static str,
     },
+}
+
+/// Which handle was out of range for a [`Procedure`](super::procedure::Procedure),
+/// so an invalid id is reported instead of dereferenced (the C++ equivalent
+/// of a dangling `Value*` / `BasicBlock*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandleId {
+    Value(ValueId),
+    Block(BlockId),
 }
 
 impl core::fmt::Display for ValueError {
@@ -552,6 +568,10 @@ impl core::fmt::Display for ValueError {
             ValueError::NotInBlock { value, block } => {
                 write!(f, "value {value:?} is not a member of block {block:?}")
             }
+            ValueError::OutOfRange { id } => match id {
+                HandleId::Value(value) => write!(f, "value id {value:?} is not in this procedure"),
+                HandleId::Block(block) => write!(f, "block id {block:?} is not in this procedure"),
+            },
             ValueError::BadTerminalPlacement { block, detail } => {
                 write!(f, "bad terminal placement in block {block:?}: {detail}")
             }

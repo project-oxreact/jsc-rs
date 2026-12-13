@@ -3,7 +3,7 @@
 //! ids, append-ordered iteration, explicit membership and duplicate
 //! ownership checks, and the B3Validate terminal placement rules for
 //! straight-line blocks. No branch lowering and no SSA verification here.
-use jsc_rs::b3::{BlockId, Origin, Procedure, ValueError};
+use jsc_rs::b3::{BlockId, HandleId, Origin, Procedure, ValueError, ValueId};
 
 #[test]
 fn append_block_assigns_stable_incrementing_ids() {
@@ -70,7 +70,7 @@ fn duplicate_ownership_is_rejected() {
 }
 
 #[test]
-fn membership_against_an_unknown_block_is_an_error() {
+fn out_of_range_block_id_is_rejected_without_panicking_or_mutating() {
     let mut proc = Procedure::new();
     let block = proc.append_block();
     let c = proc.add_const32(Origin::NONE, 3);
@@ -80,12 +80,53 @@ fn membership_against_an_unknown_block_is_an_error() {
     let err = proc.append_to_block(bogus, c).unwrap_err();
     assert_eq!(
         err,
-        ValueError::NotInBlock {
-            value: c,
-            block: bogus
+        ValueError::OutOfRange {
+            id: HandleId::Block(bogus)
         }
     );
     assert!(proc.block_values(block).is_empty());
+    assert_eq!(
+        proc.owner_of(c),
+        None,
+        "failed append must not take ownership"
+    );
+    assert_eq!(proc.validate_block(bogus).unwrap_err(), err);
+    assert_eq!(proc.get_block_values(bogus), None);
+    assert!(!proc.contains(bogus, c));
+}
+
+#[test]
+fn out_of_range_value_id_from_a_larger_arena_is_rejected() {
+    // Build a second, larger procedure and steal a ValueId from it: the
+    // id is valid somewhere but not in `proc`, like a dangling Value*.
+    let mut bigger = Procedure::new();
+    let foreign = bigger.add_const32(Origin::NONE, 99);
+    assert_eq!(foreign.index(), 0);
+
+    let mut proc = Procedure::new();
+    let block = proc.append_block();
+    assert_eq!(proc.len(), 0, "proc's arena is still empty here");
+    // An id guaranteed past proc's end, plus the foreign id from the
+    // larger arena (index 0 is also out of range for the empty arena).
+    let past_end = ValueId::new(proc.len() as u32 + 64);
+    for bad in [foreign, past_end] {
+        let err = proc.append_to_block(block, bad).unwrap_err();
+        assert_eq!(
+            err,
+            ValueError::OutOfRange {
+                id: HandleId::Value(bad)
+            }
+        );
+    }
+    assert!(
+        proc.block_values(block).is_empty(),
+        "no mutation on rejection"
+    );
+    assert_eq!(proc.owner_of(foreign), None);
+    assert_eq!(proc.owner_of(past_end), None);
+    assert!(!proc.contains(block, foreign));
+    assert!(proc.get_value(foreign).is_none());
+    assert!(proc.get_value(past_end).is_none());
 }
 
 #[test]

@@ -35,7 +35,7 @@ use super::common::{
     count_trailing_zeros_i64, popcount_i32, popcount_i64,
 };
 use super::value::{
-    BlockId, Kind, Opcode, Origin, Payload, Reg, Type, Value, ValueError, ValueId,
+    BlockId, HandleId, Kind, Opcode, Origin, Payload, Reg, Type, Value, ValueError, ValueId,
     num_children_for_kind, type_for,
 };
 use super::{Const32, Const64, ConstDouble, ConstFloat};
@@ -74,7 +74,18 @@ impl Procedure {
         &self.values
     }
 
+    /// Look a value up by its stable id. Returns `None` for an id that
+    /// does not belong to this arena (a dangling `Value*` in C++).
+    pub fn get_value(&self, id: ValueId) -> Option<&Value> {
+        self.values.get(id.index() as usize)
+    }
+
     /// Look a value up by its stable id.
+    ///
+    /// # Panics
+    /// Panics if `id` is out of range for this arena. The block/value
+    /// queries that must never panic use [`Procedure::get_value`] and
+    /// return `ValueError::OutOfRange` instead.
     pub fn value(&self, id: ValueId) -> &Value {
         &self.values[id.index() as usize]
     }
@@ -90,7 +101,14 @@ impl Procedure {
     ) -> Result<ValueId, ValueError> {
         let num_args = children.len();
         num_children_for_kind(kind, num_args)?;
-        let child_refs: Vec<Value> = children.iter().map(|&id| self.value(id).clone()).collect();
+        let child_refs: Vec<Value> = children
+            .iter()
+            .map(|&id| {
+                self.get_value(id)
+                    .expect("children are validated to belong to this arena")
+                    .clone()
+            })
+            .collect();
         let ty = type_for(kind, &child_refs, payload)?;
         let id = ValueId::new(self.values.len() as u32);
         self.values
@@ -119,13 +137,25 @@ impl Procedure {
     }
 
     /// The values of a block in append order, like `BasicBlock::values()`.
+    /// Returns `None` for a block id that is not in this procedure.
+    pub fn get_block_values(&self, block: BlockId) -> Option<&[ValueId]> {
+        self.blocks.get(block.index() as usize).map(Vec::as_slice)
+    }
+
+    /// The values of a block in append order, like `BasicBlock::values()`.
+    ///
+    /// # Panics
+    /// Panics if `block` is out of range for this procedure; use
+    /// [`Procedure::get_block_values`] when the id may be invalid.
     pub fn block_values(&self, block: BlockId) -> &[ValueId] {
         &self.blocks[block.index() as usize]
     }
 
-    /// The owning block of a value, like `Value::owner()`.
+    /// The owning block of a value, like `Value::owner()`. Returns
+    /// `None` both while the value is only in the arena and when the id
+    /// does not belong to this procedure.
     pub fn owner_of(&self, value: ValueId) -> Option<BlockId> {
-        self.owner[value.index() as usize]
+        self.owner.get(value.index() as usize).copied().flatten()
     }
 
     /// Explicit membership check: is `value` appended to `block`?
@@ -134,29 +164,42 @@ impl Procedure {
     }
 
     /// `BasicBlock::append`: append a value to a block and take ownership
-    /// (`value->owner = this`). Rejects duplicate ownership.
+    /// (`value->owner = this`). Rejects duplicate ownership and any handle
+    /// that does not belong to this procedure, without mutating state.
     pub fn append_to_block(&mut self, block: BlockId, value: ValueId) -> Result<(), ValueError> {
-        if (block.index() as usize) >= self.blocks.len() {
-            return Err(ValueError::NotInBlock { value, block });
-        }
-        match self.owner[value.index() as usize] {
+        let Some(slot) = self.blocks.get_mut(block.index() as usize) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Block(block),
+            });
+        };
+        let Some(owner_slot) = self.owner.get_mut(value.index() as usize) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(value),
+            });
+        };
+        match *owner_slot {
             Some(owner) if owner != block => {
                 return Err(ValueError::DuplicateOwner { value });
             }
             Some(_) => return Ok(()), // already in this block: idempotent
             None => {}
         }
-        self.blocks[block.index() as usize].push(value);
-        self.owner[value.index() as usize] = Some(block);
+        slot.push(value);
+        *owner_slot = Some(block);
         Ok(())
     }
 
     /// B3Validate block rules for straight-line blocks: a block must be
     /// non-empty, only its last value may have the terminal effect
     /// (`Return`/`Oops` in this port), and no earlier value may. Returns
-    /// the first violation found.
+    /// the first violation found, or `ValueError::OutOfRange` for a block
+    /// id that is not in this procedure.
     pub fn validate_block(&self, block: BlockId) -> Result<(), ValueError> {
-        let values = &self.blocks[block.index() as usize];
+        let Some(values) = self.get_block_values(block) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Block(block),
+            });
+        };
         if values.is_empty() {
             return Err(ValueError::BadTerminalPlacement {
                 block,
@@ -164,7 +207,14 @@ impl Procedure {
             });
         }
         for (i, &v) in values.iter().enumerate() {
-            let terminal = self.value(v).is_terminal();
+            // Values in a block always belong to this arena, but stay
+            // panic-free even if that invariant is ever broken.
+            let Some(value) = self.get_value(v) else {
+                return Err(ValueError::OutOfRange {
+                    id: HandleId::Value(v),
+                });
+            };
+            let terminal = value.is_terminal();
             if i + 1 == values.len() {
                 if !terminal {
                     return Err(ValueError::BadTerminalPlacement {

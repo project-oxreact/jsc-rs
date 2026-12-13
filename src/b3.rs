@@ -64,8 +64,8 @@ pub use const64::Const64;
 pub use float_common::{P_NAN, P_NAN_BITS, f_max, f_min, purify_nan, purify_nan_f32};
 pub use procedure::{CheckFold, CheckedFold, Folded, Procedure};
 pub use value::{
-    BlockId, COMPARE_OPCODES, GPR_COUNT, Kind, Opcode, Origin, Reg, Type, Value, ValueError,
-    ValueId,
+    BlockId, COMPARE_OPCODES, GPR_COUNT, HandleId, Kind, Opcode, Origin, Reg, Type, Value,
+    ValueError, ValueId,
 };
 
 #[cfg(test)]
