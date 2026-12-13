@@ -187,6 +187,26 @@ fn reflect_define_property_distinguishes_false_from_exceptions() {
 }
 
 #[test]
+fn invalid_accessor_redefinitions_never_call_the_callback() {
+    assert_eq!(
+        script(
+            r"
+            let o = {}, calls = 0, refused = 0;
+            Object.defineProperty(o, 'x', {value: 42});
+            let d = {get(){ calls++ }, set(v){ calls++ }};
+            try { Object.defineProperty(o, 'x', d) }
+            catch(e) { if (e.name === 'TypeError') refused++ }
+            !Reflect.defineProperty(o, 'x', d) &&
+            !Reflect.defineProperty(Object.preventExtensions({}), 'x', d) &&
+            refused === 1 && calls === 0 && o.x === 42
+            "
+        )
+        .execute(10_000),
+        Ok(Word::TRUE)
+    );
+}
+
+#[test]
 fn reflect_accessor_descriptors_are_rejected_explicitly() {
     assert!(matches!(
         script("Reflect.defineProperty({}, 'x', {get: undefined})").execute_value(10_000),
@@ -234,6 +254,13 @@ fn native_reflect() -> String {
         print(Reflect.defineProperty(frozen, 'x', {value: 1}), Reflect.set(frozen, 'x', 1));
         var nonconfig = {};
         Object.defineProperty(nonconfig, 'x', {value: 1, configurable: false});
+        for (let d of [{get(){}}, {set(v){}}, {get:()=>1, configurable:true},
+                       {set:()=>2, enumerable:true}, {get:42}, {get(){}, value:2}]) {
+            try {
+                print(Reflect.defineProperty(nonconfig, 'x', d));
+                Object.defineProperty(nonconfig, 'x', d);
+            } catch (e) { print(e.name, e.message); }
+        }
         print(Reflect.deleteProperty(nonconfig, 'x'), Reflect.deleteProperty(nonconfig, 'missing'));
         var proto = {inherited: 1};
         var child = Object.create(proto);

@@ -7,10 +7,8 @@
 //! observable, and writable/enumerable/configurable use `ToBoolean`. The actual
 //! definition and array length rules live in `ObjectSpace` and `crate::array`.
 //!
-//! Accessor descriptors are not supported yet. A valid accessor descriptor and
-//! an accessor own property are rejected explicitly instead of being silently
-//! treated as data properties. Invalid descriptor shapes still throw the
-//! JavaScriptCore `TypeError` for that shape.
+//! Accessor definitions that would succeed remain unsupported. Check for
+//! ordinary rejections first, since refusing a definition needs no callback.
 
 use super::{Runtime, Site};
 use crate::array::Error as ArrayError;
@@ -115,7 +113,10 @@ pub(super) fn to_descriptor(
             set,
         }),
         |value| *value == Value::UNDEFINED,
-        |value| space.is_callable(*value).unwrap_or(false),
+        |value| {
+            space.is_callable(*value).unwrap_or(false)
+                || matches!(realm.load(*value), Ok(R::Object(f)) if f.is_callback())
+        },
     )
     .map_err(|error| descriptor_error(runtime, error, site))
 }
@@ -181,6 +182,47 @@ fn string_descriptor(
     )
 }
 
+fn define_one(
+    runtime: &Runtime<'_>,
+    target: Value,
+    property: &PropertyKey,
+    descriptor: &Descriptor<Value>,
+    site: Site<'_>,
+    reflect: bool,
+) -> Result<bool, Error> {
+    let space = &runtime.realm().space;
+    let result = if descriptor.is_accessor() {
+        // Script callbacks live in the realm, outside ObjectSpace's native
+        // callback table. Validate without installing an unusable accessor.
+        let current = space
+            .get_own_property(target, property)
+            .map_err(|e| fail(runtime, e, site))?;
+        crate::property::validate_and_apply(
+            current.as_ref(),
+            space
+                .is_extensible(target)
+                .map_err(|e| fail(runtime, e, site))?,
+            descriptor,
+            &Value::UNDEFINED,
+            PartialEq::eq,
+            PartialEq::eq,
+        )
+        .map_err(ObjError::Define)
+        .map(|_| ())
+    } else {
+        space.define_own_property(target, property, descriptor)
+    };
+    match result {
+        Ok(()) if descriptor.is_accessor() => Err(Error::Unsupported {
+            offset: site.offset,
+            opcode: "op_call",
+        }),
+        Ok(()) => Ok(true),
+        Err(error) if reflect && error.is_rejection() => Ok(false),
+        Err(error) => Err(fail(runtime, error, site)),
+    }
+}
+
 pub(super) fn define(runtime: &Runtime<'_>, args: &[R], site: Site<'_>) -> Result<R, Error> {
     let target = argument(args, 0);
     let R::Object(object) = target else {
@@ -188,20 +230,8 @@ pub(super) fn define(runtime: &Runtime<'_>, args: &[R], site: Site<'_>) -> Resul
     };
     let property = key(argument(args, 1), site)?;
     let descriptor = to_descriptor(runtime, argument(args, 2), site)?;
-    match descriptor {
-        Descriptor::Accessor { .. } => Err(Error::Unsupported {
-            offset: site.offset,
-            opcode: "op_call",
-        }),
-        descriptor => {
-            runtime
-                .realm()
-                .space
-                .define_own_property(object.0.id, &property, &descriptor)
-                .map_err(|error| fail(runtime, error, site))?;
-            Ok(target.clone())
-        }
-    }
+    define_one(runtime, object.0.id, &property, &descriptor, site, false)?;
+    Ok(target.clone())
 }
 
 fn own_keys(runtime: &Runtime<'_>, target: &R, site: Site<'_>) -> Result<Vec<PropertyKey>, Error> {
@@ -472,24 +502,8 @@ pub(super) fn define_reflect(
     };
     let property = key(argument(args, 1), site)?;
     let descriptor = to_descriptor(runtime, argument(args, 2), site)?;
-    if matches!(descriptor, Descriptor::Accessor { .. }) {
-        return Err(Error::Unsupported {
-            offset: site.offset,
-            opcode: "op_call",
-        });
-    }
-    let result = runtime
-        .realm()
-        .space
-        .define_own_property(object.0.id, &property, &descriptor);
-    match result {
-        Ok(()) => Ok(Word::from_bool(true).into()),
-        Err(ObjError::Define(_)) => Ok(Word::from_bool(false).into()),
-        Err(ObjError::Array(error)) if error.js_name() != "RangeError" => {
-            Ok(Word::from_bool(false).into())
-        }
-        Err(error) => Err(fail(runtime, error, site)),
-    }
+    let success = define_one(runtime, object.0.id, &property, &descriptor, site, true)?;
+    Ok(Word::from_bool(success).into())
 }
 
 pub(super) fn array_of_keys(

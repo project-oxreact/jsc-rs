@@ -201,7 +201,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "dfg-put-by-val-string-or-symbol-should-check-direct.js",
-        Fails("Getter must be a function"),
+        Fails("Execution error: Unsupported { offset: 57, opcode: \"op_call\" }"),
     ),
     (
         "get-by-val-with-symbol-getter.js",
@@ -251,7 +251,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // Constructors and prototype lookups in scripts with symbol keys.
     (
         "get-by-val-with-symbol-constructor.js",
-        Fails("Getter must be a function"),
+        Fails("Execution error: Unsupported { offset: 41, opcode: \"op_call\" }"),
     ),
     (
         "out-of-memory-while-describing-symbol-for-error.js",
