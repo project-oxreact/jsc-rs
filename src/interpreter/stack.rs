@@ -1447,7 +1447,7 @@ fn execute_script_inner<B: ScriptHost>(
                     &mut available,
                 )?;
             }
-            Exit::BoundInstance {
+            Exit::InstanceCheck {
                 offset,
                 resume,
                 dst,

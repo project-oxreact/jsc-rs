@@ -51,6 +51,14 @@ fn check(cases: &[(&str, &str)], live: bool) {
 }
 const CALLS: &[(&str, &str)] = &[
     (
+        "function f(x,y){return x+y}let b=f.bind(null,2),a=[0];Object.defineProperty(a,'0',{get(){gc();return 5}});print(b.apply(null,a));let h=new Array(1);Object.setPrototypeOf(h,{get 0(){return 7}});print(b.apply(null,h))",
+        "7\n9",
+    ),
+    (
+        "function f(a,b,c){print(this.x,a,b,c)}let b=f.bind({x:1},2);let list={get length(){print('length');return 2},get 0(){gc();this[1]=4;return 3},1:7};b.apply(null,list);let apply=Function.prototype.apply.bind(b);apply(null,new Proxy(list,{get(t,k){print(k);return t[k]}}));try{apply(null,{length:2,get 0(){throw 6},get 1(){throw 9}})}catch(e){print(e)}",
+        "length\n1 2 3 4\nlength\nlength\n0\n1\n1 2 3 4\n6",
+    ),
+    (
         "print([3,1,2].sort(function(x,y){return x-y}.bind(null)).join());let f=function(x){return x}.bind(null); print(new BigInt64Array([1n]).map(f)+'');let g=function(x){return x>1n}.bind(null);print(new BigInt64Array([1n,2n]).findIndex(g))",
         "1,2,3\n1\n1",
     ),
@@ -86,6 +94,10 @@ fn live_calls() {
 }
 const CONSTRUCT: &[(&str, &str)] = &[
     (
+        "function F(){}let b=F.bind(null);let p=new Proxy(b,{get(t,k){print(k===Symbol.hasInstance?'hook':k);return t[k]}});try{print(new F() instanceof p)}catch(e){print(e instanceof TypeError)}b.prototype=F.prototype;print(new F() instanceof p);print(new F() instanceof b);",
+        "hook\nprototype\ntrue\nhook\nprototype\ntrue\ntrue",
+    ),
+    (
         "function F(a,b){this.n=a+b;this.t=new.target}let o={};let B=F.bind(o,3).bind(null);let x=new B(5);print(x.n,x.t===F,o.n,x instanceof B,x instanceof F);function G(){}let y=Reflect.construct(B,[7],G);print(y.n,y.t===G,y instanceof G,y instanceof B);let z=Reflect.construct(F,[1,2],B);print(z.t===B,Object.getPrototypeOf(z)===Object.prototype)",
         "8 true undefined true true\n10 true true false\ntrue true",
     ),
@@ -112,6 +124,10 @@ fn live_construction() {
     check(CONSTRUCT, true)
 }
 const INDIRECT: &[(&str, &str)] = &[
+    (
+        "function foo(a,b){}let p=new Proxy(foo,{});let x=p.bind(null,1);print(x.name,x.length);delete foo.length;Reflect.deleteProperty(foo,'name');let y=foo.bind(null);print(y.name==='bound ',y.length,x.name,x.length);",
+        "bound foo 1\ntrue 0 bound foo 1",
+    ),
     (
         "let k=Symbol('key');let a={[k](x){return x}};let b=a[k].bind(null);print(b.name,b.length,b(6))",
         "bound  1 6",

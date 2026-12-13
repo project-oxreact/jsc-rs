@@ -208,7 +208,7 @@ enum Exit {
         dst: i32,
         operands: Vec<RuntimeValue>,
     },
-    BoundInstance {
+    InstanceCheck {
         offset: usize,
         resume: usize,
         dst: i32,
@@ -472,7 +472,7 @@ impl Frame<'_> {
             },
         )? {
             Exit::Return(value) => value.try_into(),
-            Exit::BoundInstance { offset, .. } => Err(Error::Unsupported {
+            Exit::InstanceCheck { offset, .. } => Err(Error::Unsupported {
                 offset,
                 opcode: "op_instanceof",
             }),
@@ -994,8 +994,11 @@ where
                         .and_then(|spans| spans.get(&offset))
                         .and_then(|&(start, end)| source.text.get(start..end))
                         .unwrap_or_default();
-                    if read(2)?.object().is_ok_and(|o| o.is_bound()) {
-                        return Ok(Exit::BoundInstance {
+                    if read(2)?
+                        .object()
+                        .is_ok_and(|o| o.is_bound() || o.proxy_callable(false))
+                    {
+                        return Ok(Exit::InstanceCheck {
                             offset,
                             resume: pc,
                             dst: reg(0)?,
