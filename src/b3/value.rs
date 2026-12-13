@@ -79,6 +79,7 @@ pub enum Opcode {
     ConstFloat,
     ArgumentReg,
     Identity,
+    Opaque,
     Add,
     Sub,
     Mul,
@@ -323,6 +324,15 @@ impl Value {
         self.origin
     }
 
+    /// Whether this value is opaque to folding: `Opaque` returns true and no
+    /// constant fold may look through it (its child is never inspected by
+    /// `fold_binary`). Mirrors `Value::returnsBool`'s role as a structural
+    /// query in the pinned source, and the CSE rule that Opaque values have
+    /// a non-empty ValueKey of their own but their child is not examined.
+    pub const fn is_opaque(&self) -> bool {
+        matches!(self.kind.opcode(), Opcode::Opaque)
+    }
+
     /// `Value::numChildren()`.
     pub const fn num_children(&self) -> usize {
         self.children.len()
@@ -443,7 +453,7 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::ConstDouble
         | Opcode::ConstFloat
         | Opcode::ArgumentReg => num_args == 0,
-        Opcode::Identity => num_args == 1,
+        Opcode::Identity | Opcode::Opaque => num_args == 1,
         Opcode::Add
         | Opcode::Sub
         | Opcode::Mul
@@ -551,7 +561,18 @@ pub(crate) fn type_for(
             // ArgumentRegValue(Origin, Reg) types a GPR as pointerType().
             Type::pointer_type()
         }
-        Opcode::Identity => children[0].ty,
+        // Identity and Opaque both take the child's type (pinned typeFor);
+        // Opaque additionally requires a non-Void result (B3Validate).
+        Opcode::Identity | Opcode::Opaque => {
+            let child = children[0].ty;
+            if child == Type::Void && opcode == Opcode::Opaque {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "Opaque requires a non-Void child",
+                });
+            }
+            child
+        }
         Opcode::Add
         | Opcode::Sub
         | Opcode::Mul

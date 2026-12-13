@@ -635,6 +635,18 @@ impl Procedure {
         self.add_sext(Opcode::SExt16, origin, child)
     }
 
+    /// `Opaque`: one non-Void child (B3Validate), result type equals the
+    /// child type, origin preserved. The value is a folding barrier:
+    /// `fold_binary` never looks through it.
+    pub fn add_opaque(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
+        self.add(
+            Kind::new(Opcode::Opaque),
+            origin,
+            vec![child],
+            Payload::None,
+        )
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -809,6 +821,10 @@ impl Procedure {
                 // Value::foldIdentity).
                 self.fold_binary(value.child(0))
             }
+            // Opaque is a folding barrier: never look through it (pinned
+            // ReduceStrength only collapses Opaque(Opaque(x)); the child is
+            // otherwise opaque to every fold).
+            Opcode::Opaque => None,
             // Comparisons fold to a bool constant (Int32 0/1) through the
             // landed Const32/Const64 comparison folds, including the pinned
             // boundary shortcuts for Int32/Int64 and the unsigned Above/

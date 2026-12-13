@@ -2895,3 +2895,53 @@ fn udiv_umod_fold_unsigned_semantics_and_zero_divisor() {
     let id = proc.add_udiv(Origin::NONE, arg, b).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
+
+// ---- Opaque values (folding barrier) through the SSA representation ----
+
+#[test]
+fn opaque_validates_non_void_child_type_and_origin() {
+    let mut proc = Procedure::new();
+    let c = proc.add_const32(Origin::bytecode(3200), 42);
+    let id = proc.add_opaque(Origin::bytecode(3201), c).unwrap();
+    let v = proc.value(id);
+    assert_eq!(v.opcode(), Opcode::Opaque);
+    assert_eq!(v.num_children(), 1);
+    assert_eq!(v.ty(), Type::Int32, "Opaque keeps the child type");
+    assert!(v.is_opaque());
+    assert_eq!(v.origin().bytecode_index(), Some(3201));
+    // Double works too.
+    let d = proc.add_const_double(Origin::NONE, 1.5);
+    let id = proc.add_opaque(Origin::NONE, d).unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Double);
+    // Void child rejected (B3Validate: result type must not be Void).
+    let ret = proc.add_return(Origin::NONE, None).unwrap();
+    assert!(matches!(
+        proc.add_opaque(Origin::NONE, ret),
+        Err(ValueError::BadType {
+            opcode: Opcode::Opaque,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn opaque_never_folds_through_its_child() {
+    let mut proc = Procedure::new();
+    // A constant child under Opaque must NOT fold: the pinned source refuses
+    // to look through Opaque in constant folding.
+    let c = proc.add_const32(Origin::NONE, 42);
+    let id = proc.add_opaque(Origin::NONE, c).unwrap();
+    assert_eq!(proc.fold_binary(id), None, "Opaque is a folding barrier");
+    assert!(proc.value(id).is_opaque());
+    // Identity over the same constant DOES fold (contrast case).
+    let id2 = proc.add_identity(Origin::NONE, c);
+    assert_eq!(proc.fold_binary(id2), Some(Folded::I32(42)));
+    // Opaque over an arithmetic node also does not fold the node's children.
+    let a = proc.add_const32(Origin::NONE, 40);
+    let b = proc.add_const32(Origin::NONE, 2);
+    let sum = proc.add_add(Origin::NONE, a, b).unwrap();
+    let id3 = proc.add_opaque(Origin::NONE, sum).unwrap();
+    assert_eq!(proc.fold_binary(id3), None);
+    // ...but the inner node itself still folds on its own.
+    assert_eq!(proc.fold_binary(sum), Some(Folded::I32(42)));
+}
