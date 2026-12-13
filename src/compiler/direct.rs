@@ -336,10 +336,13 @@ impl Compiler<'_> {
             }
             return self.object_from_entries(&inputs, call);
         }
-        if let Callee::Host(Host::Object(method)) = callee
-            && matches!(method, ObjectMethod::Values | ObjectMethod::Entries)
-        {
-            return self.object_enumerable(method, &inputs, call);
+        if let Callee::Host(Host::Object(method)) = callee {
+            if method == ObjectMethod::Assign {
+                return self.object_assign(&inputs, call);
+            }
+            if matches!(method, ObjectMethod::Values | ObjectMethod::Entries) {
+                return self.object_enumerable(method, &inputs, call);
+            }
         }
         if let Callee::Host(Host::CollectionConstructor(kind)) = callee
             && construct

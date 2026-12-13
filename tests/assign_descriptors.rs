@@ -140,6 +140,108 @@ t('get-typed-index', function () {
 t('get-typed-missing', function () {
     return desc(new Uint8Array([7, 8]), 2);
 });
+t('assign-getter', function () {
+    let log = [];
+    let src = {get a(){ log.push('get a'); return this.v}, v: 1, b: 2};
+    let o = Object.assign({}, src);
+    return [o.a, o.b, log.join('+')].join(',');
+});
+t('assign-getter-symbol', function () {
+    let k = Symbol('k'), log = [];
+    let src = {};
+    Object.defineProperty(src, k, {get: function(){ log.push('get'); return 7 }, enumerable: true, configurable: true});
+    let o = Object.assign({}, src);
+    return [o[k], Object.getOwnPropertySymbols(o).length, log.join('+')].join(',');
+});
+t('assign-getter-mutation', function () {
+    let log = [];
+    let src = {get a(){ log.push('a'); delete src.b; Object.defineProperty(src, 'c', {enumerable: false}); Object.defineProperty(src, 'd', {enumerable: true}); src.e = 5; return 1 }, b: 2, c: 3, d: 4};
+    Object.defineProperty(src, 'd', {enumerable: false});
+    let o = Object.assign({}, src);
+    return [keys(o), o.a, o.b, o.c, o.d, log.join('+')].join('|');
+});
+t('assign-setter-inherited', function () {
+    let log = [];
+    let proto = {set x(v){ log.push('x' + v); this.y = v }};
+    let target = Object.create(proto);
+    Object.assign(target, {a: 1, x: 2, b: 3});
+    return [keys(target), target.a, target.y, target.x, log.join('+')].join(',');
+});
+t('assign-setter-own', function () {
+    let log = [];
+    let target = {};
+    Object.defineProperty(target, 'x', {set: function(v){ log.push('s' + v); this.y = v }, configurable: true});
+    Object.assign(target, {x: 4, z: 5});
+    return [log.join('+'), target.y, target.z, keys(target)].join(',');
+});
+t('assign-getter-throw', function () {
+    let sink = {};
+    try { Object.assign(sink, {a: 1, get b(){ throw new RangeError('x') }, c: 3}); return 'no'; }
+    catch (e) { return [e.name, keys(sink)].join(':'); }
+});
+t('assign-setter-throw', function () {
+    let log = [];
+    let target = {set b(v){ log.push('b' + v); throw new Error('set') }};
+    target.a = 0;
+    try { Object.assign(target, {a: 1, b: 2, c: 3}); return 'no'; }
+    catch (e) { return [e.name, e.message, log.join('+'), keys(target)].join(':'); }
+});
+t('assign-gc', function () {
+    function makeSource() { let token = {v: 9}; let src = {}; Object.defineProperty(src, 'a', {get: function(){ return token.v }, enumerable: true}); return src; }
+    let src = makeSource();
+    gc();
+    let out = Object.assign({}, src);
+    gc();
+    function makePair() { let value = {n: 1}; let s = {get a(){ return value }}; return [Object.assign({}, s), value]; }
+    let pair = makePair();
+    gc();
+    return [out.a, pair[0].a === pair[1]].join(',');
+});
+t('assign-setter-gc', function () {
+    let kept;
+    let target = {set a(v){ gc(); kept = v.n }};
+    Object.assign(target, {get a(){ return {n: 8} }});
+    return kept;
+});
+t('assign-multi-source', function () {
+    let log = [];
+    let k = Symbol('k');
+    let first = {get a(){ log.push('a'); return 1 }};
+    let second = {};
+    Object.defineProperty(second, 'b', {get: function(){ log.push('b'); return 2 }, enumerable: true});
+    second[k] = 3;
+    let out = Object.assign({}, first, second);
+    return [out.a, out.b, out[k], log.join('+')].join(',');
+});
+t('assign-ordered-visibility', function () {
+    let target = {};
+    let src = {get a(){ return 1 }, get b(){ return target.a + 1 }};
+    Object.assign(target, src);
+    return [target.a, target.b].join(',');
+});
+t('assign-setter-order', function () {
+    let log = [];
+    let src = {get a(){ log.push('get a'); return 1 }, get b(){ log.push('get b'); return 2 }};
+    let target = {set a(v){ log.push('set a=' + v) }, set b(v){ log.push('set b=' + v) }};
+    Object.assign(target, src);
+    return log.join('+');
+});
+t('assign-symbol-setter', function () {
+    let k = Symbol('k'), log = [];
+    let src = {};
+    Object.defineProperty(src, k, {get: function(){ log.push('get'); return 6 }, enumerable: true});
+    let target = {};
+    Object.defineProperty(target, k, {set: function(v){ log.push('set' + v); this.v = v }, configurable: true});
+    Object.assign(target, src);
+    return [target.v, log.join('+'), Object.getOwnPropertySymbols(target).length].join(',');
+});
+t('assign-proto-setter', function () {
+    let src = {};
+    Object.defineProperty(src, '__proto__', {value: {tag: 5}, enumerable: true, configurable: true, writable: true});
+    let target = {};
+    Object.assign(target, src);
+    return [Object.getPrototypeOf(target).tag, Object.hasOwn(target, '__proto__')].join(',');
+});
 "#;
 
 const EXPECTED: &[&str] = &[
@@ -169,6 +271,20 @@ const EXPECTED: &[&str] = &[
     "gopd-undefined:TypeError|undefined is not an object (evaluating 'Object.getOwnPropertyDescriptors(undefined)')",
     "get-typed-index:ok:7,true,true,true",
     "get-typed-missing:ok:none",
+    "assign-getter:ok:1,2,get a",
+    "assign-getter-symbol:ok:7,1,get",
+    "assign-getter-mutation:ok:a,d|1|||4|a",
+    "assign-setter-inherited:ok:a,y,b,1,2,,x2",
+    "assign-setter-own:ok:s4,4,5,x,y,z",
+    "assign-getter-throw:ok:RangeError:a",
+    "assign-setter-throw:ok:Error:set:b2:b,a",
+    "assign-gc:ok:9,true",
+    "assign-setter-gc:ok:8",
+    "assign-multi-source:ok:1,2,3,a+b",
+    "assign-ordered-visibility:ok:1,2",
+    "assign-setter-order:ok:get a+set a=1+get b+set b=2",
+    "assign-symbol-setter:ok:6,get+set6,1",
+    "assign-proto-setter:ok:5,false",
 ];
 
 fn run_script(shell: &OsStr, native_lib: Option<&Path>, source: &str) -> Output {

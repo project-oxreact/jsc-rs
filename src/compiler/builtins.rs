@@ -133,11 +133,14 @@ pub(super) enum Host {
     ObjectFromEntriesPrepare,
     ObjectFromEntriesEntry,
     ObjectFromEntriesAdd,
-    /// The own-key snapshot and per-key enumerable check for object spread
-    /// and for `Object.values`/`Object.entries`.
+    /// The own-key snapshot and per-key enumerable check for object spread,
+    /// `Object.values`/`Object.entries` and `Object.assign`, plus the
+    /// `Object.assign` target check and ordered write.
     ObjectSpreadKeys,
     ObjectEnumerableKeys(ObjectMethod),
     ObjectKeyAllowed,
+    ObjectAssignPrepare,
+    ObjectAssignWrite,
     /// `subarray`, which only the typed arrays have. The other typed array methods
     /// share the names of `Map.set`, `Array.fill`, `Array.copyWithin` and `slice`.
     TypedSubarray,
@@ -1469,6 +1472,19 @@ impl Builtin {
             }
             Host::ObjectKeyAllowed => {
                 return runtime.object_key_allowed(argument(args, 0), argument(args, 1), site);
+            }
+            Host::ObjectAssignPrepare => {
+                return runtime.object_assign_prepare(argument(args, 0), site);
+            }
+            Host::ObjectAssignWrite => {
+                return runtime
+                    .object_assign_write(
+                        argument(args, 0),
+                        argument(args, 1),
+                        argument(args, 2),
+                        site,
+                    )
+                    .map(|()| Word::UNDEFINED.into());
             }
             Host::CollectionMethod(method) => {
                 // A method of the other collection, or of anything else, is

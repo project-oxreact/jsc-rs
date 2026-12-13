@@ -6,9 +6,9 @@
 //! `getOwnPropertyDescriptor`, `getOwnPropertyDescriptors`,
 //! `getOwnPropertyNames` and `getOwnPropertySymbols`. `Object.fromEntries` and
 //! `Object.groupBy` live in `from_entries.rs` and `group_by.rs` because their
-//! loops run as bytecode. `Object.values` and `Object.entries` are lowered to
-//! bytecode as well, so a script getter runs in its own VM frame; the host
-//! methods below remain their dispatch fallback.
+//! loops run as bytecode. `Object.values`, `Object.entries` and `Object.assign`
+//! are lowered to bytecode as well, so script getters and setters run in their
+//! own VM frames; the host methods below remain their dispatch fallback.
 //!
 //! The behaviour, argument coercions and error messages were checked against
 //! `Source/JavaScriptCore/runtime/ObjectConstructor.cpp` in the pinned WebKit
