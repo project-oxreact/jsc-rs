@@ -47,6 +47,14 @@ printf '%s\n' 'let n = 6; n * 7' | target/release/jsc -d --print-result -
 # 42
 ```
 
+On Linux x86-64, running a script file lets that script [load another
+script](tests/shell_load.rs) with `load("./helper.js", "caller relative")`.
+The shell resolves the name from the calling script and accepts regular
+files within the entry script's directory tree. It rejects symlinks in
+resource paths. Loaded scripts share the execution budget. Inline source,
+standard input and modules have no such file access. Library callers can
+supply their own [script loader](src/compiler.rs).
+
 Use `-m` or `--module-file=FILE` to run an ECMAScript module. Supply each
 dependency with `--module-source ID=FILE`. The entry ID is the filename
 without its directory, or `main.js` for inline source and standard input.
@@ -64,6 +72,11 @@ target/release/jsc --module-source answer.js=tests/shell_modules/answer.js \
 The shell exits after the runnable jobs finish. A rejected entry module
 reports its exception. A pending entry with no runnable jobs produces no
 completion value.
+
+The shell schedules [`setTimeout` callbacks](tests/shell_timers.rs) on a
+virtual clock. It drains microtasks before running the next timer and
+uses insertion order for timers with the same deadline. Delays do not
+cause the process to sleep.
 
 The shell compiles the entire script before execution. Its default budget is
 10 million instructions per script. Change it with `--max-instructions N`.
