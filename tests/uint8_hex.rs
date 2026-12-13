@@ -57,6 +57,10 @@ attempt(() => { var b = new ArrayBuffer(8, {maxByteLength: 8}); var f = new Uint
 attempt(() => { var a = new Uint16Array(2); return a.zzz === undefined && "toHex" in a === false });
 attempt(() => { var a = new Int8Array(2); return "toHex" in a === false });
 attempt(() => { var a = new Uint8ClampedArray(2); return "toHex" in a === false });
+attempt(() => { let a=new BigInt64Array(1); try { a.toHex() } catch(e) { return e.name } });
+attempt(() => { let a=new BigInt64Array(1); try { a.setFromHex("00") } catch(e) { return e.name } });
+attempt(() => { let a=new BigUint64Array(1); try { a.toHex() } catch(e) { return e.name } });
+attempt(() => { let a=new BigUint64Array(1); try { a.setFromHex("00") } catch(e) { return e.name } });
 attempt(() => new Uint8ClampedArray(2).setFromHex("ff"));
 attempt(() => new Uint16Array(2).setFromHex("ff"));
 attempt(() => { var a = new DataView(new ArrayBuffer(2)); return "toHex" in a === false });
@@ -157,6 +161,10 @@ fn offset_views_and_wrong_receivers_follow_the_native_shell() {
             "true",
             "true",
             "true",
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            "TypeError",
             "TypeError: new Uint8ClampedArray(2).setFromHex is not a function. (In 'new Uint8ClampedArray(2).setFromHex(\"ff\")', 'new Uint8ClampedArray(2).setFromHex' is undefined)",
             "TypeError: new Uint16Array(2).setFromHex is not a function. (In 'new Uint16Array(2).setFromHex(\"ff\")', 'new Uint16Array(2).setFromHex' is undefined)",
             "true",
