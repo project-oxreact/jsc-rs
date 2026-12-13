@@ -1141,7 +1141,6 @@ where
                             Word::from_bool(!a.as_scalar().is_some_and(Word::is_undefined_or_null))
                                 .into()
                         }
-                        "is_object" => Word::from_bool(matches!(a, RuntimeValue::Object(_))).into(),
                         "is_boolean" => {
                             Word::from_bool(a.as_scalar().is_some_and(Word::is_boolean)).into()
                         }

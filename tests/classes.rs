@@ -871,6 +871,11 @@ fn class_accessors() {
 
 const PRIVATE_METHODS: &[(&str, &str)] = &[
     (
+        "class C {static #m(){} static has(o){return #m in o}}
+         print(C.has(C),C.has(/abc/),C.has({}));try{C.has(1)}catch(e){print(e.name)}",
+        "true false false\nTypeError",
+    ),
+    (
         "class C {
            before=[#m in this,this.#m(1)]; #x=2;
            constructor(v=this.#m(3)){this.v=v}
