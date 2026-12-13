@@ -93,7 +93,11 @@ impl Compiler<'_> {
             Delegate::Sync
         };
         let intrinsic = self.emit_call(
-            Callee::Host(Host::IntrinsicDelegate),
+            Callee::Host(if self.async_generator {
+                Host::IntrinsicDelegate
+            } else {
+                Host::ImplicitIterator
+            }),
             &[source],
             call,
             false,
@@ -105,8 +109,8 @@ impl Compiler<'_> {
         self.delegate_loop(kind, iterator, next, value, call)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
 
-        // Strings and unmodified typed arrays / arguments only have an
-        // intrinsic cursor. They have neither a return nor a throw hook.
+        // The adapter also uses a cursor for primitive strings. Synchronous
+        // string delegation observes the first-class iterator hooks above.
         self.out.bind(fallback)?;
         let iter = self.open_iterator(source, true)?;
         let advance = self.out.new_label();

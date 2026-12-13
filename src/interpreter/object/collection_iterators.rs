@@ -73,7 +73,11 @@ impl IteratorMethod {
             return Receiver::Missing;
         };
         match self {
-            Self::Next if object.is_collection_iterator() || object.is_array_iterator() => {
+            Self::Next
+                if object.is_collection_iterator()
+                    || object.is_array_iterator()
+                    || object.is_string_iterator() =>
+            {
                 Receiver::Valid
             }
             Self::Next => Receiver::Missing,
@@ -106,6 +110,9 @@ impl ObjectRef {
     pub(super) fn iterator_step(&self) -> Result<Option<R>, Error> {
         if self.is_array_iterator() {
             return self.array_iterator_step(None);
+        }
+        if self.is_string_iterator() {
+            return self.string_iterator_step();
         }
         if self.is_regexp_string_iterator() {
             return self.regexp_string_iterator_step_at(0);
@@ -453,10 +460,10 @@ impl Runtime<'_> {
                 return self.bigint_static(method, args, Site { offset, text: &[] });
             }
             CollectionFunction::StringIterator => {
-                return Err(Error::Unsupported {
-                    offset,
-                    opcode: "string iterator object",
-                });
+                return self.string_iterator(receiver, Site { offset, text: &[] });
+            }
+            CollectionFunction::StringNext => {
+                return self.string_next(receiver, Site { offset, text: &[] });
             }
             CollectionFunction::ArrayNext => {
                 return match receiver {
@@ -538,6 +545,7 @@ impl Runtime<'_> {
             | CollectionFunction::PrimitivePrototype(_)
             | CollectionFunction::NumberStatic(_)
             | CollectionFunction::BigIntStatic(_)
+            | CollectionFunction::StringNext
             | CollectionFunction::StringIterator => unreachable!(),
             CollectionFunction::Iterator(op) => {
                 self.iterator_method(op, std::slice::from_ref(receiver))
@@ -573,7 +581,7 @@ impl Runtime<'_> {
     }
 
     /// The `{ value, done }` object `next` returns.
-    fn iterator_result(&self, iterator: &ObjectRef) -> Result<R, Error> {
+    pub(super) fn iterator_result(&self, iterator: &ObjectRef) -> Result<R, Error> {
         let item = iterator.iterator_step()?;
         let result = self.realm().create(None)?;
         let object = result.object()?;

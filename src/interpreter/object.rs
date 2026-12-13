@@ -23,6 +23,7 @@ mod object_prototype;
 mod object_spread;
 mod private_fields;
 mod promise;
+mod string_iterator;
 pub(super) use private_fields::PrivateAccess;
 mod bigint_objects;
 mod primitive_objects;
@@ -100,8 +101,7 @@ pub(in crate::interpreter) enum CollectionFunction {
     NumberStatic(primitive_objects::NumberStatic),
     /// `BigInt.asIntN` and `BigInt.asUintN`.
     BigIntStatic(bigint_objects::BigIntStatic),
-    /// `String.prototype[Symbol.iterator]`. Iterating a string is intrinsic,
-    /// but there are no string iterator objects, so calling it is unsupported.
+    StringNext,
     StringIterator,
 }
 pub(crate) use json::JsonMethod;
@@ -124,6 +124,7 @@ pub(super) struct Realm {
     // A string stored on an object gets a traced cell. Its immutable data
     // can also be shared directly by registers without a heap lookup.
     strings: RefCell<HashMap<Value, StoredString>>,
+    string_cursors: RefCell<HashMap<Value, string_iterator::StringCursor>>,
     // BigInts are primitives but still need a traced cell when stored on an
     // object or in an array. Registers share the same immutable value.
     bigints: RefCell<HashMap<Value, Arc<crate::bigint::BigInt>>>,
@@ -260,6 +261,9 @@ impl Realm {
         self.errors
             .borrow_mut()
             .retain(|id| vm.is_live(*id).unwrap_or(true));
+        self.string_cursors
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.strings
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));

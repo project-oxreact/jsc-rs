@@ -65,7 +65,7 @@ impl Compiler<'_> {
         let source = self.snapshot(source)?;
         let undefined = self.constant(Word::UNDEFINED)?;
         let cursor_only = self.emit_call(
-            Callee::Host(Host::NeedsIteratorCursor),
+            Callee::Host(Host::ImplicitIterator),
             &[source],
             (0, 0),
             false,

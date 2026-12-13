@@ -86,7 +86,7 @@ impl Compiler<'_> {
             && !optional
             && !grouped
             && !matches!(property, Property::Private(_))
-            && self.unsupported_member_call(p, *object)
+            && self.unsupported_member_call(p, *object, property)
         {
             return Err(Error::Unsupported {
                 offset: call.0,
@@ -996,9 +996,15 @@ impl Compiler<'_> {
         )
     }
 
-    fn unsupported_member_call(&self, p: &Program, object: ExprId) -> bool {
+    fn unsupported_member_call(&self, p: &Program, object: ExprId, property: &Property) -> bool {
         match &p.expr(object).kind {
-            ExprKind::String(_) => true,
+            // A computed key can name the real Symbol.iterator method
+            // even on a string literal. Named virtual methods still need
+            // their dedicated compiler lowering.
+            ExprKind::String(_) => match property {
+                Property::Computed(key) => matches!(p.expr(*key).kind, ExprKind::String(_)),
+                _ => true,
+            },
             ExprKind::Construct { callee, .. } => matches!(
                 &p.expr(*callee).kind,
                 ExprKind::Identifier(name) if name == "Date" && self.binding(name).is_none()

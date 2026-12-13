@@ -276,6 +276,14 @@ fn constructor_overrides_are_explicit() {
 }
 
 #[test]
+fn extracted_string_iterator_requires_a_receiver() {
+    assert_eq!(
+        text("var r;var f='ab'[Symbol.iterator];try{f()}catch(e){r=e.name}r"),
+        "TypeError"
+    );
+}
+
+#[test]
 fn protocols_that_need_a_script_call_name_themselves() {
     for (source, protocol) in [
         (
@@ -307,10 +315,6 @@ fn protocols_that_need_a_script_call_name_themselves() {
             "Symbol.isConcatSpreadable",
         ),
         ("'abc'.startsWith({[Symbol.match]: false})", "Symbol.match"),
-        (
-            "var f = 'ab'[Symbol.iterator]; f()",
-            "string iterator object",
-        ),
     ] {
         let error = eval(source).unwrap_err();
         assert!(

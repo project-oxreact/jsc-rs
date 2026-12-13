@@ -190,6 +190,7 @@ fn opt_in_baseline_preserves_suspensions_and_limits() {
         .chain(ARRAY_FROM)
         .chain(CONSUMERS)
         .chain(CONSTRUCTORS)
+        .chain(STRINGS)
     {
         let mut lines = Vec::new();
         execute_script_with_baseline_and_output(&script(source), 200_000, |args| {
@@ -333,4 +334,36 @@ fn script_iterators_constructors() {
 #[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_constructors() {
     check(CONSTRUCTORS, true)
+}
+
+const STRINGS: &[(&str, &str)] = &[
+    (
+        "let it='a😀b'[Symbol.iterator]();print(it[Symbol.iterator]()===it,it.next().value);fullGC();let v=[...it];print(v.length,v[0].length,v[1],it.next().done);try{let f=it.next;f()}catch(e){print(e.name)}",
+        "true a\n2 2 b true\nTypeError",
+    ),
+    (
+        "let p=Object.getPrototypeOf(''[Symbol.iterator]());let old=p.next;let n=0;Object.defineProperty(p,'next',{get(){print('get');return function(){n++;return old.call(this)}}});p.return=function(){print('closed',this[Symbol.iterator]()===this);return {}};
+         for(let x of 'abc'){print(x);break}let [a]='ab';print(a,n);print(Array.from('xy').join(),n)",
+        "get\na\nclosed true\nget\nclosed true\na 2\nget\nx,y 5",
+    ),
+    (
+        "function* g(){yield* 'x'}let proto=Object.getPrototypeOf(''[Symbol.iterator]());proto.return=function(v){print(v);return {value:9,done:true}};let it=g();print(it.next().value);print(it.return(4).value);
+         String.prototype[Symbol.iterator]=function(){return [8].values()};print([...g()].join())",
+        "x\n4\n9\n8",
+    ),
+    (
+        "let old=String.prototype[Symbol.iterator];String.prototype[Symbol.iterator]=function(){print('method');return old.call(this)};let s=new String('ab');print([...s].join(),[...'cd'].join())",
+        "method\nmethod\na,b c,d",
+    ),
+];
+
+#[test]
+fn script_iterators_strings() {
+    check(STRINGS, false)
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_strings() {
+    check(STRINGS, true)
 }

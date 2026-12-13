@@ -91,6 +91,7 @@ pub(super) enum Host {
     ArrayFrom,
     IntrinsicDelegate,
     NeedsIteratorCursor,
+    ImplicitIterator,
     IteratorCursorMode,
     ArrayFromIteratorError,
     GroupByIteratorError(GroupByKind),
@@ -1562,6 +1563,9 @@ impl Builtin {
             Host::IteratorCursorMode => {
                 return runtime.iterator_cursor_mode(first, argument(args, 1));
             }
+            Host::ImplicitIterator => Word::from_bool(
+                matches!(first,RuntimeValue::Object(object) if object.requires_intrinsic_iteration()?),
+            ),
             Host::NeedsIteratorCursor => Word::from_bool(runtime.needs_iterator_cursor(first)?),
             Host::IntrinsicDelegate => Word::from_bool(match first {
                 RuntimeValue::Object(object) => object.requires_intrinsic_iteration()?,

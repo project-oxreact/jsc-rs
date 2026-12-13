@@ -70,6 +70,7 @@ pub(super) struct Prototypes {
     pub(super) map_iterator: Value,
     pub(super) set_iterator: Value,
     pub(super) array_iterator: Value,
+    pub(super) string_iterator: Value,
     pub(super) regexp_string_iterator: Value,
     pub(super) symbol: Value,
     /// `Symbol.prototype`, the prototype of every symbol and wrapper.
@@ -111,6 +112,7 @@ impl Prototypes {
             self.map_iterator,
             self.set_iterator,
             self.array_iterator,
+            self.string_iterator,
             self.regexp_string_iterator,
             self.symbol,
             self.symbol_prototype,
@@ -482,6 +484,18 @@ impl Realm {
             array_iterator,
             &"next".into(),
             &Descriptor::data(Some(array_next), Some(true), Some(false), Some(true)),
+        )?;
+        let string_iterator_prototype = space.new_object(Some(iterator_prototype))?;
+        self.define_tag(string_iterator_prototype, "String Iterator")?;
+        let string_next = space.new_object(Some(object))?;
+        self.collection_functions.borrow_mut().insert(
+            string_next,
+            (CollectionKind::Map, CollectionFunction::StringNext),
+        );
+        space.define_own_property(
+            string_iterator_prototype,
+            &"next".into(),
+            &Descriptor::data(Some(string_next), Some(true), Some(false), Some(true)),
         )?;
         let regexp_string_iterator = space.new_object(Some(iterator_prototype))?;
         let regexp_string_next = space.new_object(Some(object))?;
@@ -875,6 +889,7 @@ impl Realm {
             map_iterator,
             set_iterator,
             array_iterator,
+            string_iterator: string_iterator_prototype,
             regexp_string_iterator,
             errors,
             error_constructors,
