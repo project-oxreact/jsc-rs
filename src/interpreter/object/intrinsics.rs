@@ -11,6 +11,7 @@ use prototypes::Prototypes;
 pub(crate) enum BuiltinFrame {
     Iterator(IteratorBuiltin),
     Array(ArrayBuiltin),
+    TypedConstruct,
     Collection(crate::objects::CollectionKind),
     CollectionForEach(crate::objects::CollectionKind),
     MapGroupBy,
@@ -49,6 +50,9 @@ impl BuiltinFrame {
     ) -> Option<Self> {
         let input_object = matches!(args.first(), Some(R::Object(_)));
         match object.host_constructor() {
+            Some(HostConstructor::TypedArray(Some(_))) if construct => {
+                return Some(Self::TypedConstruct);
+            }
             Some(HostConstructor::Number) if input_object => {
                 return Some(Self::Number { construct });
             }

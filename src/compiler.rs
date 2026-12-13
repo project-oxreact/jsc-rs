@@ -120,6 +120,7 @@ mod group_by;
 mod hot_blocks;
 mod intrinsics;
 mod iterator_helpers;
+mod typed;
 pub use hot_blocks::{BaselineCandidate, LoopLivenessError};
 mod json_builtins;
 mod map_upsert;
@@ -1485,7 +1486,7 @@ impl<'a> Compiler<'a> {
                         | "Number" | "Boolean" | "String"
                         | "Error" | "EvalError" | "RangeError" | "ReferenceError" | "SyntaxError"
                         | "TypeError" | "URIError")
-                        || builtins::is_buffer_constructor(name))
+                        || builtins::is_buffer_constructor(name) && !(self.shell && builtins::typed_array_element(name).is_some()))
                         && self.binding(name).is_none()) =>
             {
                 self.call(p, id, next)
@@ -1501,6 +1502,7 @@ impl<'a> Compiler<'a> {
                 if let ExprKind::Identifier(name) = &p.expr(*callee).kind
                     && self.binding(name).is_none()
                     && !self.is_hidden_name(name)
+                    && !(self.shell && builtins::typed_array_element(name).is_some())
                     && !self.dynamic_name(name)
                     && !matches!(
                         name.as_str(),

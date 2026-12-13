@@ -130,6 +130,7 @@ impl Runtime<'_> {
                         Some(
                             super::HostConstructor::Collection(_)
                                 | super::HostConstructor::Iterator
+                                | super::HostConstructor::TypedArray(_)
                         )
                     )
                     || object.is_promise_constructor()
@@ -144,7 +145,6 @@ impl Runtime<'_> {
                     Some(
                         super::HostConstructor::ArrayBuffer
                             | super::HostConstructor::DataView
-                            | super::HostConstructor::TypedArray(_)
                             | super::HostConstructor::RegExp
                             | super::HostConstructor::Object
                     )

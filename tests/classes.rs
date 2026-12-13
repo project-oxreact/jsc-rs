@@ -8,6 +8,12 @@ use jsc_rs::{
 use std::{path::PathBuf, process::Command};
 
 const CASES: &[(&str, &str)] = &[
+    ("class C extends Uint8Array { constructor(n){super(n);this.target=new.target} sum(){return this[0]+this[1]} }
+      class D extends C { x=3 } let a=new D([256,5]);gc();
+      print(a.sum(),a.x,a.target===D,a instanceof C,a instanceof D,a instanceof Uint8Array,a.constructor===D)",
+     "5 3 true true true true true"),
+    ("class Wide extends BigInt64Array{} const a=new Wide([2n,-1n]);print(a[0],a[1],a instanceof Wide,a instanceof BigInt64Array)",
+     "2 -1 true true"),
     (
         "class Empty {} let a=new Empty,b=new Empty(7);
          print(typeof Empty,Empty.name,Empty.length,a!==b,a instanceof Empty,b.constructor===Empty);
@@ -1324,24 +1330,17 @@ fn declarations_emit_definitions_and_preserve_completion() {
 
 #[test]
 fn unsupported_class_features() {
-    for (source, expected) in [
-        (
-            "class C extends Error {}",
-            "class heritage from a native constructor",
+    assert!(matches!(
+        compile(
+            &"class C extends Error {}"
+                .encode_utf16()
+                .collect::<Vec<_>>()
         ),
-        (
-            "class C extends Uint8Array {}",
-            "class heritage from a native constructor",
-        ),
-    ] {
-        assert!(
-            matches!(
-                compile(&source.encode_utf16().collect::<Vec<_>>()),
-                Err(compiler::Error::Unsupported { feature, .. }) if feature == expected
-            ),
-            "{source}"
-        );
-    }
+        Err(compiler::Error::Unsupported {
+            feature: "class heritage from a native constructor",
+            ..
+        })
+    ));
     for source in [
         "let C=class eval{}",
         "let C=class {constructor(){} constructor(){}}",

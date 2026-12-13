@@ -314,6 +314,7 @@ pub(super) enum Host {
     Uint8FromBase64,
     /// A step of the loop `forEach`, `map` and `filter` run on a typed array.
     TypedIteration(TypedStep),
+    Typed(crate::interpreter::TypedOp),
     DataView,
     DataViewAccess {
         element: ElementType,
@@ -970,7 +971,7 @@ fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
 }
 
 /// The typed array constructors. BigInt elements need BigInt values.
-fn typed_array_element(name: &str) -> Option<ElementType> {
+pub(super) fn typed_array_element(name: &str) -> Option<ElementType> {
     ElementType::ALL
         .into_iter()
         .find(|element| name.strip_suffix("Array") == Some(element.name()))
@@ -1311,6 +1312,9 @@ impl Builtin {
         // Observe the original tags, before any string or object conversion.
         if let Host::Shell(op) = self.host {
             return Ok(op.call(args));
+        }
+        if let Host::Typed(op) = self.host {
+            return runtime.typed_op(op, args, site);
         }
         if let Host::FunctionString = self.host {
             // Implicit ToString throws for Symbol. Avoid flattening ropes
@@ -1918,6 +1922,7 @@ impl Builtin {
                 first.array_flat_map_append(argument(args, 1))?;
                 Word::UNDEFINED
             }
+            Host::Typed(_) => unreachable!(),
             Host::TypedIteration(step) => {
                 return runtime.typed_callback_step(step, args, site);
             }

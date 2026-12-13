@@ -118,7 +118,11 @@ impl Runtime<'_> {
                 o.is_array_constructor()
                     || matches!(
                         o.host_constructor(),
-                        Some(HostConstructor::Collection(_) | HostConstructor::Iterator)
+                        Some(
+                            HostConstructor::Collection(_)
+                                | HostConstructor::Iterator
+                                | HostConstructor::TypedArray(_)
+                        )
                     )
                     || o.is_promise_constructor()
                     || o.is_boxing_constructor()

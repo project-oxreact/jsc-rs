@@ -849,11 +849,7 @@ fn storage_is_bounded_and_reclaimed() {
 /// Every one of these must fail loudly, never read as `undefined` or act on a stand-in.
 #[test]
 fn unsupported_paths_fail_explicitly() {
-    for source in [
-        "new SharedArrayBuffer(1)",
-        "new Uint8Array(...[1, 2])",
-        "ArrayBuffer.unknown(1)",
-    ] {
+    for source in ["new SharedArrayBuffer(1)", "ArrayBuffer.unknown(1)"] {
         match compile_error(source) {
             CompileError::Unsupported { .. } | CompileError::Binding { .. } => {}
             other => panic!("{source}: {other:?}"),

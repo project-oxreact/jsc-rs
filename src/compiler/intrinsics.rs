@@ -38,6 +38,7 @@ impl Compiler<'_> {
         let (host, inputs) = match method {
             Iterator(method) => return self.iterator_frame(method),
             Array(method) => return self.array_frame(method),
+            TypedConstruct => return Ok((self.typed_construct()?, 3)),
             MapGroupBy => {
                 return Ok((
                     self.group_by(GroupByKind::Map, &[first, first + 1], call)?,

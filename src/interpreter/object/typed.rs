@@ -100,6 +100,8 @@ use crate::buffers::{self, ArrayBuffer, ElementType, TypedArray};
 
 mod base64;
 mod callbacks;
+mod construction;
+pub(crate) use construction::TypedOp;
 mod hex;
 mod methods;
 mod sorting;
@@ -452,6 +454,7 @@ impl Realm {
             HostConstructor::TypedArray(None),
             shared,
         )?;
+        self.install_species(base, function)?;
         let mut views = [Value::NULL; ElementType::ALL.len()];
         for element in ElementType::ALL {
             let prototype = self.space.new_object(Some(shared))?;
