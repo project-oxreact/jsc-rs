@@ -326,6 +326,19 @@ const CASES: &[(&str, &str)] = &[
     "#,
         "0foo|0",
     ),
+    (
+        r#"
+        if (typeof WebAssembly === 'undefined')
+            print('no wasm');
+        else {
+            WebAssembly.foo = 1;
+            let last;
+            for (const k in WebAssembly) last = k;
+            print(last);
+        }
+    "#,
+        "foo",
+    ),
 ];
 
 #[test]

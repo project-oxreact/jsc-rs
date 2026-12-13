@@ -984,11 +984,13 @@ impl ObjectRef {
     }
 
     /// Whether `for (k in object)` would list members of the object's
-    /// prototype that this engine does not model.
+    /// prototype that this engine does not model. The namespace's prototype
+    /// is the ordinary object prototype, so its enumerable members are
+    /// already represented.
     pub(crate) fn wasm_enumerates_prototype(&self) -> bool {
         matches!(
             self.wasm_slot(),
-            Some(Slot::Global(_) | Slot::Instance(_) | Slot::Namespace | Slot::Prototype(_))
+            Some(Slot::Global(_) | Slot::Instance(_) | Slot::Prototype(_))
         )
     }
 
