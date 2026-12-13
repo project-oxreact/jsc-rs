@@ -104,6 +104,9 @@ impl Lowered {
         Some((*self.results.get(node)?, self.source.reps[node]))
     }
     pub fn origin(&self, id: ValueId) -> Option<(usize, CodeOrigin)> {
+        if !id.belongs_to(self.procedure.id()) {
+            return None;
+        }
         let node = *self.owners.get(id.index() as usize)?;
         Some((node, self.source.nodes[node].origin))
     }
@@ -132,7 +135,7 @@ fn operation(id: usize, kind: K, inputs: &[Rep]) -> Result<Rep, Error> {
         (K::GetLocal, [r]) if *r != Void => Ok(*r),
         (K::Return, [I | B]) => Ok(Void),
         (K::LogicalNot, [I | B]) => Ok(B),
-        (K::ValueBitNot | K::ValueNegate | K::ValueShift(ShiftOp::URShift), [I]) => Ok(I),
+        (K::ValueBitNot | K::ValueNegate | K::UInt32ToNumber, [I]) => Ok(I),
         (
             K::ValueAdd
             | K::ValueSub
@@ -157,6 +160,7 @@ fn operation(id: usize, kind: K, inputs: &[Rep]) -> Result<Rep, Error> {
             | K::ValueMod
             | K::ValueBitwise(_)
             | K::ValueShift(_)
+            | K::UInt32ToNumber
             | K::Relational(_)
             | K::StrictEq(_)
             | K::LooseEqual(_),

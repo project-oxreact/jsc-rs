@@ -41,7 +41,7 @@ fn step(left: &mut usize) -> Result<(), Fault> {
     *left = left.checked_sub(1).ok_or(Fault::Budget)?;
     Ok(())
 }
-fn high(kind: K, x: i32, y: i32, arity: usize) -> Result<i32, Reason> {
+fn high(kind: K, x: i32, y: i32) -> Result<i32, Reason> {
     use Reason::*;
     let result = match kind {
         K::GetLocal => x,
@@ -89,7 +89,7 @@ fn high(kind: K, x: i32, y: i32, arity: usize) -> Result<i32, Reason> {
         K::ValueBitNot => !x,
         K::ValueShift(ShiftOp::LShift) => x.wrapping_shl(y as u32),
         K::ValueShift(ShiftOp::RShift) => x.wrapping_shr(y as u32),
-        K::ValueShift(ShiftOp::URShift) if arity == 1 => {
+        K::UInt32ToNumber => {
             if x < 0 {
                 return Err(Overflow);
             }
@@ -191,7 +191,7 @@ impl Lowered {
                         };
                         break;
                     }
-                    _ => match high(n.kind, x, y, n.children.len()) {
+                    _ => match high(n.kind, x, y) {
                         Ok(value) => value,
                         Err(reason) => {
                             return Ok(Outcome::Exit {
@@ -250,7 +250,7 @@ impl Lowered {
         }
         let p = &self.procedure;
         let mut values = vec![0; p.len()];
-        let mut block = b3::BlockId::new(0);
+        let mut block = p.block_id(0);
         let mut regs = [0; b3::GPR_COUNT as usize];
         regs[..args.len()].copy_from_slice(args);
         loop {

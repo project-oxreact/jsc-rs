@@ -188,7 +188,7 @@ pub(super) fn graph(
             return None;
         }
         for i in first..proc.len() {
-            proc.append_to_block(id, ValueId::new(i as u32)).ok()?;
+            proc.append_to_block(id, proc.value_id(i as u32)).ok()?;
         }
         blocks.insert(
             start,

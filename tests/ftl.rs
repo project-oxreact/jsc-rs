@@ -39,6 +39,25 @@ fn lower_function_body() {
     assert_eq!(code.origin(ValueId::new(u32::MAX)), None);
 }
 #[test]
+fn checked_values_keep_their_procedure_identity() {
+    let code = function("return a+b");
+    let other = function("return a+b");
+    let site = code.exits()[0].value;
+    let procedure = code.procedure();
+    let block = procedure.blocks().next().unwrap();
+    assert!(procedure.block_values(block).contains(&site));
+    assert_eq!(site.proc_id(), Some(procedure.id()));
+    assert!(other.origin(site).is_none());
+    assert!(matches!(
+        check(&code, &[i32::MAX, 1]),
+        Outcome::Exit {
+            reason: Reason::Overflow,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn malformed_and_effectful_are_refused() {
     let script = graph("function f(a,b){return a+b}");
     let b = script.function_block(0).unwrap();
@@ -175,6 +194,18 @@ fn diamonds_and_parallel_backedges() {
 }
 #[test]
 fn precise_loop_exit() {
+    let shifted = flow("return a>>>b");
+    assert_eq!(
+        check(&shifted, &[-1, 1]),
+        Outcome::Return(Scalar::Int32(i32::MAX))
+    );
+    assert!(matches!(
+        check(&shifted, &[-1, 0]),
+        Outcome::Exit {
+            reason: Reason::Overflow,
+            ..
+        }
+    ));
     let code = flow("let s=0;let i=0;while(i<a){s=s+b;i=i+1}return s");
     assert_eq!(check(&code, &[5, 7]), Outcome::Return(Scalar::Int32(35)));
     let Outcome::Exit { reason, frame, .. } = check(&code, &[3, i32::MAX]) else {

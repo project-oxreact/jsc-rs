@@ -80,7 +80,7 @@ pub(super) fn emit(source: Source) -> Result<Lowered, Error> {
                     input(0),
                     input(1),
                 )?,
-                K::ValueShift(ShiftOp::URShift) if node.children.len() == 1 => {
+                K::UInt32ToNumber => {
                     let zero = p.add_const32(o, 0);
                     let negative = p.add_compare(O::LessThan, o, input(0), zero)?;
                     record(p.add_check(o, negative)?, Reason::Overflow);
@@ -158,7 +158,7 @@ pub(super) fn emit(source: Source) -> Result<Lowered, Error> {
                 _ => return Err(Error::Unsupported(i, node.kind)),
             };
             for index in owners.len()..p.len() {
-                p.append_to_block(block, ValueId::new(index as u32))?;
+                p.append_to_block(block, p.value_id(index as u32))?;
                 owners.push(i);
             }
             if sites.last().is_some_and(|site| site.node == i) {
