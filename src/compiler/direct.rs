@@ -182,6 +182,9 @@ impl Compiler<'_> {
             offset,
             feature: "call target",
         };
+        if matches!(p.expr(callee).kind, ExprKind::Super) {
+            return self.super_call(p, arguments, call, next);
+        }
         let spread = spread::contains(p, arguments);
         if spread && construct {
             return Err(Error::Unsupported {
@@ -280,7 +283,7 @@ impl Compiler<'_> {
                 spread::List::Arguments,
             )?;
             let receiver = self.constant(Word::UNDEFINED)?;
-            return self.emit_varargs(target, receiver, args);
+            return self.emit_varargs(target, receiver, args, None);
         }
         for &arg in arguments {
             inputs.push(self.expr(p, arg, next)?);
@@ -387,6 +390,7 @@ impl Compiler<'_> {
             Callee::Register(target),
             receiver.unwrap_or(undefined),
             inputs.get(1).copied().unwrap_or(undefined),
+            None,
         )
     }
 
@@ -395,6 +399,7 @@ impl Compiler<'_> {
         callee: Callee<Builtin>,
         receiver: i32,
         list: i32,
+        super_call: Option<(usize, usize)>,
     ) -> Result<i32> {
         // Like op_call, static calls use a symbolic callee register.
         let target = match callee {
@@ -404,7 +409,11 @@ impl Compiler<'_> {
         let dst = self.local()?;
         let free = self.local()?;
         let site = self.out.emit(
-            opcode("op_call_varargs"),
+            opcode(if super_call.is_some() {
+                "op_super_construct_varargs"
+            } else {
+                "op_call_varargs"
+            }),
             &[
                 Register(dst),
                 Register(target),
@@ -415,6 +424,9 @@ impl Compiler<'_> {
                 Unsigned(0),
             ],
         )?;
+        if let Some(span) = super_call {
+            self.expression_spans.insert(site.offset(), span);
+        }
         self.calls.insert(site.offset(), (target, callee));
         Ok(dst)
     }
@@ -458,6 +470,22 @@ impl Compiler<'_> {
         construct: bool,
         receiver: Option<i32>,
     ) -> Result<i32> {
+        let kind = if construct {
+            CallKind::Construct
+        } else {
+            CallKind::Call
+        };
+        self.emit_call_kind(callee, inputs, call, kind, receiver)
+    }
+
+    pub(super) fn emit_call_kind(
+        &mut self,
+        callee: Callee<Host>,
+        inputs: &[i32],
+        call: (usize, usize),
+        kind: CallKind,
+        receiver: Option<i32>,
+    ) -> Result<i32> {
         // The interpreter copies arguments out of the caller before the
         // call. A last argument already at the end of the register file can
         // serve as the start of the reversed argument window directly.
@@ -480,9 +508,8 @@ impl Compiler<'_> {
             _ => self.local()?,
         };
         let argc = inputs.len() as u32 + 1;
-        let op = if construct && matches!(callee, Callee::Register(_)) {
-            self.expression_spans.insert(self.out.position(), call);
-            "op_construct"
+        let op = if matches!(callee, Callee::Register(_)) {
+            kind.opcode()
         } else {
             "op_call"
         };
@@ -501,7 +528,7 @@ impl Compiler<'_> {
                 host,
                 offset: site.offset(),
                 call,
-                construct,
+                construct: kind != CallKind::Call,
             }),
             Callee::Function(index) => Callee::Function(index),
             Callee::Register(reg) => {

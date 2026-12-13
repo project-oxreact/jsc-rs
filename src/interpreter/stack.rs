@@ -4,7 +4,7 @@
 // llint/LowLevelInterpreter{,64}.asm. See WEBKIT-LICENSES and COPYING.LIB.
 
 use super::object::{CallArguments, ClosureTrace, HostConstructor, Realm};
-use super::{Error, Exit, Frame, Runtime, RuntimeValue, Site, Word};
+use super::{CallKind, Error, Exit, Frame, Runtime, RuntimeValue, Site, Word};
 use crate::emitter::Bytecode;
 use std::collections::{BTreeMap, HashMap};
 
@@ -48,7 +48,7 @@ pub(crate) enum FunctionKind {
 }
 
 impl FunctionKind {
-    fn constructible(&self) -> bool {
+    pub(super) fn constructible(&self) -> bool {
         matches!(self, Self::Ordinary | Self::ClassConstructor(_))
     }
 }
@@ -61,6 +61,8 @@ pub(crate) struct Block<B> {
     pub locals: usize,
     pub parameters: usize,
     pub kind: FunctionKind,
+    /// Local shared by the derived constructor and arrows that can call super.
+    pub derived_this: Option<i32>,
     pub handlers: Vec<Handler>,
     pub environments: Vec<Vec<i32>>,
     pub calls: HashMap<usize, (i32, Callee<B>)>,
@@ -409,15 +411,43 @@ pub(crate) fn execute_script<B: Copy>(
                 stack.last_mut().unwrap().frame().0.write(dst, callback)?;
             }
             Exit::Return(value) => {
-                // Ordinary construction substitutes the allocated receiver
-                // only for a normal return of a primitive. Throws unwind
-                // without passing through this path.
-                let value = if active.constructing && !matches!(value, RuntimeValue::Object(_)) {
-                    active.registers[block.locals + FIRST_ARGUMENT - 1].clone()
+                // Validate a derived return after all finally clauses. Errors
+                // here belong to the caller's construct site, outside any
+                // catch in the constructor that just completed.
+                let result = if !active.constructing || matches!(value, RuntimeValue::Object(_)) {
+                    Ok(value)
+                } else if let Some(reg) = block.derived_this {
+                    let receiver = active.frame().0.read(reg)?;
+                    if !value.as_scalar().is_some_and(Word::is_undefined) {
+                        let FunctionKind::ClassConstructor(name) = &block.kind else {
+                            unreachable!()
+                        };
+                        let message = format!(
+                            "Cannot return a non-object type in the constructor of a derived class {name}."
+                        );
+                        Err(realm.exception("TypeError", RuntimeValue::text(&message))?)
+                    } else if matches!(receiver, RuntimeValue::Object(_)) {
+                        Ok(receiver)
+                    } else {
+                        Err(realm.exception(
+                            "ReferenceError",
+                            RuntimeValue::text(super::UNINITIALIZED_THIS),
+                        )?)
+                    }
                 } else {
-                    value
+                    Ok(active.registers[block.locals + FIRST_ARGUMENT - 1].clone())
                 };
                 stack.pop(&mut available);
+                let value = match result {
+                    Ok(value) => value,
+                    Err(value) => {
+                        let offset = stack.last_mut().expect("construct caller").call_site;
+                        if let Some(value) = unwind(&mut stack, &mut available, offset, value)? {
+                            return Err(Error::Thrown { offset, value });
+                        }
+                        continue;
+                    }
+                };
                 let Some(caller) = stack.last_mut() else {
                     return Ok(value);
                 };
@@ -464,13 +494,14 @@ pub(crate) fn execute_script<B: Copy>(
                 resume,
                 dst,
                 callee,
-                construct,
+                kind,
                 mut receiver,
                 args,
             } => {
+                let construct = kind != CallKind::Call;
                 let unsupported = Error::Unsupported {
                     offset,
-                    opcode: if construct { "op_construct" } else { "op_call" },
+                    opcode: kind.opcode(),
                 };
                 let Some(&(reg, target)) = block.calls.get(&offset) else {
                     return Err(unsupported);
@@ -667,12 +698,7 @@ pub(crate) fn execute_script<B: Copy>(
                                     .object()
                                     .ok()
                                     .and_then(|obj| obj.callback_info())
-                                    .filter(|info| {
-                                        !construct
-                                            || functions
-                                                .get(info.index)
-                                                .is_some_and(|block| block.kind.constructible())
-                                    })
+                                    .filter(|info| !construct || info.constructible)
                                 else {
                                     let value = if construct {
                                         let text = block
@@ -680,7 +706,11 @@ pub(crate) fn execute_script<B: Copy>(
                                             .get(&offset)
                                             .and_then(|&(start, end)| source.get(start..end))
                                             .unwrap_or_default();
-                                        realm.not_constructor(&value, text)?
+                                        realm.not_constructor(
+                                            &value,
+                                            text,
+                                            kind == CallKind::SuperConstruct,
+                                        )?
                                     } else {
                                         realm.exception(
                                             "TypeError",
@@ -743,8 +773,15 @@ pub(crate) fn execute_script<B: Copy>(
                         if let Some(identity) = identity {
                             if construct {
                                 child.constructing = true;
+                                // A super call carries the original new.target through
+                                // every derived frame. Only the base allocates this.
+                                let this = if callee.derived_this.is_some() {
+                                    Word::UNDEFINED.into()
+                                } else {
+                                    realm.construct_receiver(&receiver)?
+                                };
                                 child.registers[callee.locals + NEW_TARGET] = receiver;
-                                receiver = realm.construct_receiver(&identity)?;
+                                receiver = this;
                             }
                             child.registers[callee.locals + CALLEE] = identity;
                         }

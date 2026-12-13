@@ -66,6 +66,16 @@ impl Entry {
         }
     }
 
+    // A derived receiver is either uninitialized (undefined) or an object.
+    // Its value doubles as its own initialization flag, shared by arrows.
+    pub(super) fn derived_this(level: u32, reg: i32) -> Self {
+        let mut entry = Self::local(level, reg, false);
+        if let Binding::Local { slot, .. } = entry.binding {
+            entry.ready = Some(slot);
+        }
+        entry
+    }
+
     pub(super) fn mapped(level: u32, object: i32, index: u32) -> Self {
         Self {
             binding: Binding::Local {
@@ -428,10 +438,14 @@ impl Compiler<'_> {
             let initialized = self.out.new_label();
             self.out
                 .branch(opcode("op_jtrue"), &[Register(flag)], initialized)?;
-            self.throw_error(
-                "ReferenceError",
-                &format!("Cannot access '{name}' before initialization."),
-            )?;
+            if name == "this" {
+                self.throw_error("ReferenceError", interpreter::UNINITIALIZED_THIS)?;
+            } else {
+                self.throw_error(
+                    "ReferenceError",
+                    &format!("Cannot access '{name}' before initialization."),
+                )?;
+            }
             self.out.bind(initialized)?;
         }
         Ok(())

@@ -9,6 +9,7 @@ pub(in crate::interpreter) struct Callback {
     pub index: usize,
     pub parent: Link,
     pub(super) class_member: bool,
+    pub(in crate::interpreter) constructible: bool,
 }
 
 impl Realm {
@@ -34,6 +35,7 @@ impl Realm {
                 index,
                 parent,
                 class_member,
+                constructible: kind.constructible(),
             },
         );
         Ok(value)

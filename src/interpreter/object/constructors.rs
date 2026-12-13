@@ -48,6 +48,52 @@ impl Runtime<'_> {
         self.realm().load(id)
     }
 
+    // Both targets are fresh and unreachable from the heritage expression.
+    // Capture both prototype links before evaluating any computed method keys.
+    pub(crate) fn class_heritage(
+        &self,
+        base: &R,
+        constructor: &R,
+        prototype: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let parent = if base.as_scalar().is_some_and(Word::is_null) {
+            None
+        } else {
+            let Some(function) = base
+                .object()
+                .ok()
+                .filter(|o| o.callback_info().is_some_and(|info| info.constructible))
+            else {
+                return Err(self.throw_type_error("The superclass is not a constructor.", site));
+            };
+            let parent = match base.get(&R::text("prototype"))? {
+                R::Object(object) => Some(object.identity()),
+                R::Scalar(word) if word.is_null() => None,
+                _ => return Err(self.throw_type_error(
+                    "The value of the superclass's prototype property is not an object or null.",
+                    site,
+                )),
+            };
+            if let Some(message) = self
+                .realm
+                .change_prototype(constructor.object()?.identity(), Some(function.identity()))
+                .map_err(|e| self.fail(e, site))?
+            {
+                return Err(self.throw_type_error(message, site));
+            }
+            parent
+        };
+        if let Some(message) = self
+            .realm
+            .change_prototype(prototype.object()?.identity(), parent)
+            .map_err(|e| self.fail(e, site))?
+        {
+            return Err(self.throw_type_error(message, site));
+        }
+        Ok(Word::UNDEFINED.into())
+    }
+
     pub(crate) fn constructor_member(&self, base: &R, key: &R, site: Site<'_>) -> Result<R, Error> {
         let value = self.realm.read_property(base, key)?;
         if value.as_scalar().is_some_and(Word::is_undefined)
@@ -69,6 +115,39 @@ impl Runtime<'_> {
 }
 
 impl Realm {
+    pub(in crate::interpreter) fn parent(self: &Rc<Self>, value: &R) -> Result<R, Error> {
+        let parent = self
+            .space
+            .get_prototype_of(value.object()?.identity())
+            .map_err(|_| Error::Heap)?;
+        self.load(parent.unwrap_or(Value::NULL))
+    }
+
+    pub(in crate::interpreter) fn super_property(
+        self: &Rc<Self>,
+        base: &R,
+        receiver: R,
+        key: &R,
+    ) -> Result<R, Error> {
+        // The base determines where lookup starts. Inherited accessors
+        // (including Object.prototype.__proto__) see the original receiver.
+        let owner = base.object()?.identity();
+        let key = key.key()?;
+        let receiver = self.store(receiver)?;
+        let value = self
+            .space
+            .get(owner, &key, receiver)
+            .map_err(|error| match error {
+                ObjError::TypeError(message) => {
+                    self.refuse("TypeError", message);
+                    Error::Property
+                }
+                ObjError::NotAnObject => Error::Property,
+                _ => Error::Heap,
+            })?;
+        self.load(value)
+    }
+
     pub(in crate::interpreter) fn define_data(
         self: &Rc<Self>,
         base: &R,
@@ -126,8 +205,14 @@ impl Realm {
         self: &Rc<Self>,
         target: &R,
         source: &[u16],
+        super_call: bool,
     ) -> Result<R, Error> {
         let description = match target {
+            // A null heritage leaves the ordinary function parent in place.
+            // This VM shares that root with Object.prototype.
+            R::Object(o) if super_call && o.identity() == self.prototypes()?.object => {
+                "function".into()
+            }
             R::Object(o) if o.is_callback() => "function".into(),
             R::Object(o) if o.is_array()? => "Array".into(),
             R::Object(o) if o.is_regexp() => "RegExp".into(),
@@ -135,7 +220,11 @@ impl Realm {
             R::String(_) | R::Rope(_) => format!("\"{target}\""),
             _ => target.to_string(),
         };
-        let text = String::from_utf16_lossy(source);
+        let text = if super_call && source.is_empty() {
+            "super(...args)".into()
+        } else {
+            String::from_utf16_lossy(source)
+        };
         self.exception(
             "TypeError",
             R::text(&format!(

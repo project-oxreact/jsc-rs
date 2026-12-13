@@ -34,6 +34,26 @@ impl Compiler<'_> {
         else {
             unreachable!()
         };
+        if matches!(p.expr(*object).kind, ExprKind::Super) {
+            let (receiver, method, key) = self.super_member(p, property, call.0, depth)?;
+            if *optional {
+                self.guard_nullish(method)?;
+            }
+            if spread::contains(p, arguments) {
+                let list = self.spread_list(
+                    p,
+                    arguments.iter().copied().map(Some),
+                    depth,
+                    spread::List::Arguments,
+                )?;
+                return self.emit_varargs(Callee::Register(method), receiver, list, None);
+            }
+            let mut inputs = vec![receiver];
+            for &arg in arguments {
+                inputs.push(self.expr(p, arg, depth)?);
+            }
+            return self.script_method(method, &inputs, host.map(|_| key), call);
+        }
         let grouped = *callee != member;
         if host.is_none()
             && !optional_base
@@ -116,7 +136,7 @@ impl Compiler<'_> {
                 depth,
                 spread::List::Arguments,
             )?;
-            return self.emit_varargs(Callee::Register(function), receiver, list);
+            return self.emit_varargs(Callee::Register(function), receiver, list, None);
         }
         let mut inputs = vec![receiver];
         let skip = if host.is_some() && !grouped && !optional && !arguments.is_empty() {

@@ -59,6 +59,8 @@ pub(crate) const PROTOTYPE_ATTRIBUTES: u32 = HAS_VALUE | NO_ENUMERABLE | 2;
 pub(crate) const FUNCTION_INFO_ATTRIBUTES: u32 = HAS_VALUE | NO_ENUMERABLE | 1;
 pub(crate) const METHOD_ATTRIBUTES: u32 = FUNCTION_INFO_ATTRIBUTES | (1 << 4);
 
+pub(crate) const UNINITIALIZED_THIS: &str = "'super()' must be called in derived constructor before accessing |this| or returning non-object.";
+
 // Pinned JavaScriptCore interpreter/Interpreter.h maxArguments.
 pub(crate) const MAX_ARGUMENTS: usize = 1 << 20;
 
@@ -138,6 +140,23 @@ pub struct Frame<'a, T = Word> {
     pub jumps: &'a std::collections::BTreeMap<usize, i32>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallKind {
+    Call,
+    Construct,
+    SuperConstruct,
+}
+
+impl CallKind {
+    pub(crate) fn opcode(self) -> &'static str {
+        match self {
+            Self::Call => "op_call",
+            Self::Construct => "op_construct",
+            Self::SuperConstruct => "op_super_construct",
+        }
+    }
+}
+
 enum Exit {
     Environment {
         offset: usize,
@@ -165,7 +184,7 @@ enum Exit {
         resume: usize,
         dst: i32,
         callee: i32,
-        construct: bool,
+        kind: CallKind,
         receiver: RuntimeValue,
         args: Vec<RuntimeValue>,
     },
@@ -375,11 +394,9 @@ impl Frame<'_> {
                 offset,
                 opcode: "op_new_func_exp",
             }),
-            Exit::Call {
-                offset, construct, ..
-            } => Err(Error::Unsupported {
+            Exit::Call { offset, kind, .. } => Err(Error::Unsupported {
                 offset,
-                opcode: if construct { "op_construct" } else { "op_call" },
+                opcode: kind.opcode(),
             }),
         }
     }
@@ -541,7 +558,7 @@ where
                         }
                     }
                 }
-                "call_varargs" => {
+                "call_varargs" | "super_construct_varargs" => {
                     if inst.operands().nth(5).is_none_or(|start| start.raw != 0) {
                         return Err(unsupported);
                     }
@@ -557,12 +574,16 @@ where
                         resume: pc,
                         dst: reg(0)?,
                         callee: reg(1)?,
-                        construct: false,
+                        kind: if op == "super_construct_varargs" {
+                            CallKind::SuperConstruct
+                        } else {
+                            CallKind::Call
+                        },
                         receiver: read(2)?,
                         args,
                     });
                 }
-                "call" | "construct" => {
+                "call" | "construct" | "super_construct" => {
                     let dst = reg(0)?;
                     let callee = reg(1)?;
                     let count = inst.operands().nth(2).unwrap().raw as usize;
@@ -584,7 +605,11 @@ where
                         resume: pc,
                         dst,
                         callee,
-                        construct: op == "construct",
+                        kind: match op {
+                            "construct" => CallKind::Construct,
+                            "super_construct" => CallKind::SuperConstruct,
+                            _ => CallKind::Call,
+                        },
                         receiver: self.read(!(end as i32))?,
                         args,
                     });
@@ -769,7 +794,12 @@ where
                     let result = realm.instance_of(&read(1)?, &read(2)?, offset, text, budget)?;
                     self.write(reg(0)?, Word::from_bool(result).into())?;
                 }
-                "get_by_val" | "put_by_val_direct" | "put_by_val" | "del_by_val" | "in_by_val" => {
+                "get_by_val"
+                | "get_by_val_with_this"
+                | "put_by_val_direct"
+                | "put_by_val"
+                | "del_by_val"
+                | "in_by_val" => {
                     if op == "in_by_val" {
                         let base = read(1)?;
                         let RuntimeValue::Object(object) = &base else {
@@ -799,6 +829,9 @@ where
                     let property_result = (|| -> Result<Option<RuntimeValue>, Error> {
                         let strict = || inst.operands().nth(3).is_some_and(|x| x.raw == 0);
                         match op {
+                            "get_by_val_with_this" => realm
+                                .super_property(&read(1)?, read(2)?, &read(3)?)
+                                .map(Some),
                             "get_by_val" => realm.read_property(&read(1)?, &read(2)?).map(Some),
                             "put_by_val_direct" | "put_by_val" => {
                                 let base = read(0)?;
@@ -894,6 +927,7 @@ where
                     let value = match op {
                         "mov" => a,
                         "typeof" => a.type_name(),
+                        "get_prototype_of" => realm.parent(&a)?,
                         // A symbol key keeps its identity. Other primitives
                         // become strings. Object coercion can run user code.
                         "to_property_key" if matches!(a, RuntimeValue::Symbol(_)) => a,

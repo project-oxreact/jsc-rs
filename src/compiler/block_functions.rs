@@ -30,7 +30,7 @@ impl Compiler<'_> {
         self.hidden_in_default(name) || (self.block_names.contains(name) && !self.host_global(name))
     }
 
-    fn host_global(&self, name: &str) -> bool {
+    pub(super) fn host_global(&self, name: &str) -> bool {
         self.builtin(name).is_some()
             || matches!(
                 name,

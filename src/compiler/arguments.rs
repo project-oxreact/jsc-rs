@@ -12,6 +12,9 @@ pub(super) struct References {
     arguments: bool,
     receiver: bool,
     new_target: bool,
+    uses_super: bool,
+    derived: bool,
+    static_method: bool,
     pub(super) kind: FunctionKind,
 }
 
@@ -25,6 +28,7 @@ pub(super) fn references(p: &Program) -> Vec<References> {
         Arguments,
         Receiver,
         NewTarget,
+        Super,
     }
     let mut events = Vec::new();
     for expr in &p.expressions {
@@ -32,6 +36,7 @@ pub(super) fn references(p: &Program) -> Vec<References> {
             ExprKind::Identifier(name) if name == "arguments" => {
                 events.push((expr.span.start.offset, Event::Arguments))
             }
+            ExprKind::Super => events.push((expr.span.start.offset, Event::Super)),
             ExprKind::NewTarget => events.push((expr.span.start.offset, Event::NewTarget)),
             ExprKind::This => events.push((expr.span.start.offset, Event::Receiver)),
             ExprKind::ObjectLiteral(properties) => {
@@ -80,6 +85,9 @@ pub(super) fn references(p: &Program) -> Vec<References> {
                         }
                         _ => continue,
                     };
+                    needed[id.0].derived = class.extends.is_some()
+                        && matches!(kind, FunctionKind::ClassConstructor(_));
+                    needed[id.0].static_method = element.is_static;
                     needed[id.0].kind = kind;
                     events.push((start, Event::Enter(id)));
                 }
@@ -98,6 +106,10 @@ pub(super) fn references(p: &Program) -> Vec<References> {
         }
         match (event, enclosing.last()) {
             (Event::Enter(id), _) => enclosing.push(id),
+            (Event::Super, Some(id)) => {
+                needed[id.0].uses_super = true;
+                needed[id.0].receiver = true;
+            }
             (Event::Receiver, Some(id)) => needed[id.0].receiver = true,
             (Event::Arguments, Some(id)) => needed[id.0].arguments = true,
             (Event::NewTarget, Some(id)) => needed[id.0].new_target = true,
@@ -179,12 +191,42 @@ impl Compiler<'_> {
         // including supplied undefined values, before any initializer runs.
         let mut mapped = None;
         let refs = &self.argument_references[id.0];
-        if refs.new_target {
+        if refs.uses_super {
+            if !matches!(
+                refs.kind,
+                FunctionKind::ClassConstructor(_) | FunctionKind::ClassMethod
+            ) {
+                return Err(Error::Unsupported {
+                    offset: p.function(id).span.start.offset,
+                    feature: "super outside class methods",
+                });
+            }
+            // Capture the defining object, not its current prototype. Arrows
+            // keep this binding even when the method is detached or returns.
+            let key = if refs.static_method {
+                "class.constructor"
+            } else {
+                "class.prototype"
+            };
+            let home = self.identifier(key, p.function(id).span.start.offset)?;
+            self.scopes[self.base]
+                .insert("super.home".into(), Entry::local(self.level, home, false));
+        }
+        if refs.new_target || refs.derived {
             let target = self.snapshot(interpreter::NEW_TARGET as i32)?;
             self.scopes[self.base]
                 .insert("new.target".into(), Entry::local(self.level, target, false));
         }
-        if refs.receiver {
+        if refs.derived {
+            let callee = self.snapshot(interpreter::CALLEE as i32)?;
+            self.scopes[self.base].insert(
+                "super.callee".into(),
+                Entry::local(self.level, callee, false),
+            );
+            let receiver = self.local()?;
+            self.derived_this = Some(receiver);
+            self.scopes[self.base].insert("this".into(), Entry::derived_this(self.level, receiver));
+        } else if refs.receiver {
             let receiver = self.snapshot(FIRST_ARGUMENT as i32 - 1)?;
             if !self.strict {
                 self.convert_receiver(receiver)?;

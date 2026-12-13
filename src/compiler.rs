@@ -29,9 +29,11 @@
 //! Script construction snapshots the callee before arguments, then uses
 //! the current prototype for the receiver. Ordinary functions can construct.
 //! Arrows and concise methods remain callable even without that capability.
-//! Base class declarations use strict constructors and public methods.
-//! Their constructor can only be invoked with new. Heritage, super, fields,
-//! private elements, accessors, static blocks and class expressions are unsupported.
+//! Class declarations use strict constructors and public methods. Derived
+//! constructors forward new.target and initialize this on a successful super
+//! call. Super property reads and calls use the method's home object. Native
+//! subclassing, super writes, fields, private elements, accessors, static
+//! blocks and class expressions are unsupported.
 //! Only ordinary instanceof is supported, without custom Symbol.hasInstance.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!
@@ -84,7 +86,9 @@ use crate::bytecode::{
 };
 use crate::emitter::{Bytecode, EmitError, Emitter, Label};
 pub use crate::interpreter::RuntimeValue;
-use crate::interpreter::{self, Block, Callee, FIRST_ARGUMENT, FunctionKind, GroupByKind};
+use crate::interpreter::{
+    self, Block, CallKind, Callee, FIRST_ARGUMENT, FunctionKind, GroupByKind,
+};
 use crate::parser::{
     self, AssignOp, BinaryOp, DeclKind, Declaration, ExprId, ExprKind, ForInit, Program, StmtId,
     StmtKind, UnaryOp, UpdateOp,
@@ -235,6 +239,7 @@ struct Compiler<'a> {
     finalizers: Vec<finally::Finally>,
     handlers: Vec<interpreter::Handler>,
     completion: i32,
+    derived_this: Option<i32>,
     // Source spans for exceptions from calls, constructors, in and instanceof.
     expression_spans: HashMap<usize, (usize, usize)>,
     spread_sites: Vec<usize>,
@@ -330,6 +335,7 @@ impl<'a> Compiler<'a> {
             finalizers: vec![],
             handlers: vec![],
             completion: -1,
+            derived_this: None,
             expression_spans: HashMap::new(),
             spread_sites: Vec::new(),
         }
@@ -345,6 +351,7 @@ impl<'a> Compiler<'a> {
             locals: self.locals as usize,
             parameters,
             kind,
+            derived_this: self.derived_this,
             calls: self.calls,
             handlers: self.handlers,
             expression_spans: self.expression_spans,
@@ -716,6 +723,10 @@ impl<'a> Compiler<'a> {
             ExprKind::Member {
                 object, property, ..
             } => {
+                if matches!(p.expr(*object).kind, ExprKind::Super) {
+                    let (_, value, _) = self.super_member(p, property, offset, next)?;
+                    return Ok(value);
+                }
                 if let Some(kind) = self.prototype_kind(p, *object, property) {
                     return self.emit_call(
                         Callee::Host(Host::Prototype(kind)),

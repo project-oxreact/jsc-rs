@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Base class declarations. The outer name behaves like a let binding.
+//! Script class declarations. The outer name behaves like a let binding.
 //! Methods capture a separate immutable name, even if that binding is
 //! reassigned after the declaration.
 
@@ -14,12 +14,6 @@ impl Compiler<'_> {
         offset: usize,
         depth: u16,
     ) -> Result<()> {
-        if class.extends.is_some() {
-            return Err(Error::Unsupported {
-                offset,
-                feature: "class heritage",
-            });
-        }
         let name = class.name.as_deref().expect("declaration has a name");
         let outer_strict = self.strict;
         self.strict = true;
@@ -29,6 +23,29 @@ impl Compiler<'_> {
         }
         self.reserve_class_name(name, false)?;
 
+        let heritage = if let Some(id) = class.extends {
+            if let ExprKind::Identifier(name) = &p.expr(id).kind
+                && self.binding(name).is_none()
+                && self.host_global(name)
+                && !matches!(
+                    name.as_str(),
+                    "undefined" | "Infinity" | "NaN" | "globalThis"
+                )
+            {
+                return Err(Error::Unsupported {
+                    offset: p.expr(id).span.start.offset,
+                    feature: "class heritage from a native constructor",
+                });
+            }
+            Some(self.expr(p, id, depth)?)
+        } else {
+            None
+        };
+        let prototype = self.local()?;
+        self.scopes.last_mut().unwrap().insert(
+            "class.prototype".into(),
+            Entry::local(self.level, prototype, false),
+        );
         let constructor = class
             .elements
             .iter()
@@ -38,12 +55,23 @@ impl Compiler<'_> {
             });
         let index = match constructor {
             Some(id) => self.direct_function(p, id, None, depth)?,
-            None => self.default_constructor(name)?,
+            None => self.default_constructor(name, heritage.is_some())?,
         };
         let class_name = self.constant(RuntimeValue::text(name))?;
         let function = self.class_function(p, constructor, index, class_name)?;
-        let prototype = self.local()?;
+        self.scopes.last_mut().unwrap().insert(
+            "class.constructor".into(),
+            Entry::local(self.level, function, false),
+        );
         self.emit("op_new_object", &[Register(prototype), Unsigned(0)])?;
+        if let Some(base) = heritage {
+            self.emit_call(
+                Callee::Host(Host::ClassHeritage),
+                &[base, function, prototype],
+                (offset, offset),
+                false,
+            )?;
+        }
         let key = self.constant(RuntimeValue::text("prototype"))?;
         self.define_data(function, key, prototype, interpreter::PROTOTYPE_ATTRIBUTES)?;
         let key = self.constant(RuntimeValue::text("constructor"))?;
@@ -87,9 +115,9 @@ impl Compiler<'_> {
         self.initialize_name(DeclKind::Let, name, offset, function)
     }
 
-    // The implicit base constructor has an empty body. Returning undefined
-    // lets op_construct keep the allocated receiver as usual.
-    fn default_constructor(&mut self, name: &str) -> Result<usize> {
+    // The default derived constructor forwards all actual arguments without
+    // invoking user iteration. A base constructor keeps its allocated receiver.
+    fn default_constructor(&mut self, name: &str, derived: bool) -> Result<usize> {
         let index = self.reserve_function();
         let mut child = Compiler::new(
             self.scopes,
@@ -101,7 +129,21 @@ impl Compiler<'_> {
         child.level = self.level + 1;
         child.strict = true;
         child.emit("op_enter", &[])?;
-        let result = child.constant(Word::UNDEFINED)?;
+        let result = if derived {
+            let parent = child.get_parent(interpreter::CALLEE as i32)?;
+            let args = child.local()?;
+            child.emit("op_create_rest", &[Register(args), Unsigned(0)])?;
+            let receiver = child.emit_varargs(
+                Callee::Register(parent),
+                interpreter::NEW_TARGET as i32,
+                args,
+                Some((0, 0)),
+            )?;
+            child.derived_this = Some(receiver);
+            receiver
+        } else {
+            child.constant(Word::UNDEFINED)?
+        };
         child.emit("op_ret", &[Register(result)])?;
         self.functions[index] = Some(child.finish(0, FunctionKind::ClassConstructor(name.into()))?);
         Ok(index)
@@ -147,5 +189,108 @@ impl Compiler<'_> {
                 Register(attributes),
             ],
         )
+    }
+    fn get_parent(&mut self, object: i32) -> Result<i32> {
+        let parent = self.local()?;
+        self.emit(
+            "op_get_prototype_of",
+            &[Register(parent), Register(object), Unsigned(0)],
+        )?;
+        Ok(parent)
+    }
+
+    pub(super) fn super_call(
+        &mut self,
+        p: &Program,
+        arguments: &[ExprId],
+        call: (usize, usize),
+        depth: u16,
+    ) -> Result<i32> {
+        let callee = self.identifier("super.callee", call.0)?;
+        let parent = self.get_parent(callee)?;
+        let target = self.identifier("new.target", call.0)?;
+        let result = if spread::contains(p, arguments) {
+            let args = self.spread_list(
+                p,
+                arguments.iter().copied().map(Some),
+                depth,
+                spread::List::Arguments,
+            )?;
+            self.emit_varargs(Callee::Register(parent), target, args, Some(call))?
+        } else {
+            let args = arguments
+                .iter()
+                .map(|&id| self.expr(p, id, depth))
+                .collect::<Result<Vec<_>>>()?;
+            self.emit_call_kind(
+                Callee::Register(parent),
+                &args,
+                call,
+                CallKind::SuperConstruct,
+                Some(target),
+            )?
+        };
+
+        // BindThisValue happens after construction, even for a second call.
+        // The call itself can throw or initialize this through a nested arrow.
+        let Some(Binding::Local { slot, .. }) = self.binding("this") else {
+            return Err(Error::Unsupported {
+                offset: call.0,
+                feature: "super binding",
+            });
+        };
+        let current = self.load(slot)?;
+        let initialize = self.out.new_label();
+        self.out.branch(
+            opcode("op_jundefined_or_null"),
+            &[Register(current)],
+            initialize,
+        )?;
+        self.throw_error(
+            "ReferenceError",
+            "'super()' can't be called more than once in a constructor.",
+        )?;
+        self.out.bind(initialize)?;
+        self.store(slot, result)?;
+        Ok(result)
+    }
+
+    // Resolve a data property on the current parent of the defining object.
+    // A call uses the actual this value, even when invoked through an alias.
+    pub(super) fn super_member(
+        &mut self,
+        p: &Program,
+        property: &parser::Property,
+        offset: usize,
+        depth: u16,
+    ) -> Result<(i32, i32, i32)> {
+        let receiver = self.identifier("this", offset)?;
+        let key = match property {
+            parser::Property::Named(name) => self.constant(RuntimeValue::text(name))?,
+            parser::Property::Computed(id) => {
+                let raw = self.expr(p, *id, depth)?;
+                self.property_key(raw)?
+            }
+            parser::Property::Private(_) => {
+                return Err(Error::Unsupported {
+                    offset,
+                    feature: "private super property",
+                });
+            }
+        };
+        let home = self.identifier("super.home", offset)?;
+        let base = self.get_parent(home)?;
+        let value = self.local()?;
+        self.emit(
+            "op_get_by_val_with_this",
+            &[
+                Register(value),
+                Register(base),
+                Register(receiver),
+                Register(key),
+                Unsigned(0),
+            ],
+        )?;
+        Ok((receiver, value, key))
     }
 }

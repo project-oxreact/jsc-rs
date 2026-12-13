@@ -302,7 +302,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "private-method-polymorphic-with-constant-symbol.js",
-        Fails("Unsupported class heritage"),
+        Fails("Unsupported private class method"),
     ),
     (
         "symbol-instanceof.js",

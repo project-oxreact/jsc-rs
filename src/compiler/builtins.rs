@@ -91,6 +91,7 @@ pub(super) enum Host {
     CheckMethod,
     CheckOptionalKey,
     ConstructorMember,
+    ClassHeritage,
     CheckFunctionMethod,
     Forward(bool),
     FlatMapAppend,
@@ -741,6 +742,9 @@ impl Builtin {
             offset: self.offset,
             text: source.get(self.call.0..self.call.1).unwrap_or_default(),
         };
+        if let Host::ClassHeritage = self.host {
+            return runtime.class_heritage(first, argument(args, 1), argument(args, 2), site);
+        }
         if let Host::ConstructorMember = self.host {
             return runtime.constructor_member(first, argument(args, 1), site);
         }
@@ -1074,6 +1078,7 @@ impl Builtin {
             | Host::HasMethod { .. }
             | Host::CheckMethod
             | Host::CheckOptionalKey
+            | Host::ClassHeritage
             | Host::ConstructorMember
             | Host::Forward(_)
             | Host::CheckFunctionMethod => unreachable!(),
