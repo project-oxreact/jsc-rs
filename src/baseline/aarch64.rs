@@ -49,8 +49,15 @@
 //!   forward and backward branch fixups with per-form (`imm26`/`imm19`) range
 //!   checks, complementing the explicit-offset `emit_branch_fixup`/`link_branch`.
 //!
+//! The [`lower`] submodule consumes one [`BinaryArithPlan`](crate::baseline::BinaryArithPlan)
+//! and emits a bounded Int32 `op_add`/`op_sub` code block (guarded fast path,
+//! checked arithmetic with overflow exits, `JSVALUE64` boxing and slow-exit
+//! metadata) under a validated register/ABI contract.
+//!
 //! All instruction words are little-endian in the byte buffer, matching AArch64
 //! little-endian (`arm64e`/`arm64-apple-darwin`) code.
+
+pub mod lower;
 
 use std::fmt;
 
