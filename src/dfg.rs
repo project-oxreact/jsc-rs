@@ -53,6 +53,7 @@ mod cfg;
 mod div;
 mod dominators;
 mod eval;
+mod eval_heap;
 mod frontiers;
 mod graph;
 mod heap;
@@ -104,8 +105,13 @@ pub use dominators::{
     DominatorError, Dominators, MAX_NODES_FOR_SEMI_NCA, NONE, naive_dominator_sets,
 };
 pub use eval::{
-    DEFAULT_EVAL_STEP_BUDGET, EvalOutcome, EvalTrace, EvalValue, OsrExitEvent,
-    evaluate_compiled_plan, evaluate_ssa_graph,
+    DEFAULT_EVAL_STEP_BUDGET, EvalOutcome, EvalTrace, EvalValue, MAX_EVAL_CALL_DEPTH, OsrExitEvent,
+    evaluate_compiled_plan, evaluate_compiled_plan_with_heap, evaluate_ssa_graph,
+    evaluate_ssa_graph_with_heap, evaluate_ssa_graph_with_receiver_and_heap,
+};
+pub use eval_heap::{
+    ArrId, CallableBody, EffectEvent, EvalHeap, HeapArray, HeapObject, NativeEffectKind, ObjId,
+    PropertySlot,
 };
 pub use frontiers::DominanceFrontiers;
 pub use graph::{

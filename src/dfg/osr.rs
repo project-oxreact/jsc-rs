@@ -26,6 +26,7 @@
 
 use super::arith_mode::{should_check_negative_zero, should_check_overflow};
 use super::graph::ConstantValue;
+use super::heap::{ArrayMode, CalleeId, DfgProfileData, PrototypeChainId, StructureId};
 use super::ir::{
     BlockId, ByteOffset, GraphBudget, IrBuildError, IrOp, NodeId, NodeOrigin, SkippedSite,
     SsaBuildOutcome, SsaGraph, UseKind, VReg, build_ssa_graph_or_skip, build_ssa_graph_with_budget,
@@ -48,6 +49,23 @@ pub enum SpeculationGuardKind {
     NegativeZero,
     /// Int32 division exactness / divide-by-zero check (`b == 0 || a % b != 0`).
     Int32DivExactness,
+    /// Object hidden-class / prototype-chain watchpoint guard (`CheckStructure`).
+    StructureCheck {
+        base: NodeId,
+        expected: StructureId,
+        prototype_chain: Option<PrototypeChainId>,
+    },
+    /// Dense array indexing-type / shape guard (`CheckArray`).
+    ArrayCheck { base: NodeId, expected: ArrayMode },
+    /// Dense array index bounds check (`CheckInBounds`).
+    BoundsCheck { index: NodeId, length: NodeId },
+    /// Dense array hole check (`CheckNotHole` or hole-checking `GetByVal`/`PutByVal`).
+    HoleCheck { node: NodeId },
+    /// Monomorphic callee identity guard (`CheckFunction`).
+    FunctionCheck { callee: NodeId, expected: CalleeId },
+    /// Generic effectful site (`GetById`/`PutById`/`GetByVal`/`PutByVal`/`Call`)
+    /// that may throw or bail out to the interpreter on unsupported re-entry.
+    ExceptionOrReentry { node: NodeId },
 }
 
 /// How one live bytecode register is reconstructed on OSR exit (`ValueRecovery`).
@@ -278,6 +296,77 @@ pub fn build_osr_exit_descriptors(graph: &SsaGraph) -> Result<OsrExitTable, OsrV
             ) {
                 guards.push((ExitKind::Overflow, SpeculationGuardKind::Int32DivExactness));
             }
+            match &node.op {
+                IrOp::CheckStructure {
+                    base,
+                    expected,
+                    prototype_chain,
+                } => {
+                    guards.push((
+                        ExitKind::BadCache,
+                        SpeculationGuardKind::StructureCheck {
+                            base: base.node,
+                            expected: *expected,
+                            prototype_chain: *prototype_chain,
+                        },
+                    ));
+                }
+                IrOp::CheckArray { base, array_mode } => {
+                    guards.push((
+                        ExitKind::BadIndexingType,
+                        SpeculationGuardKind::ArrayCheck {
+                            base: base.node,
+                            expected: *array_mode,
+                        },
+                    ));
+                }
+                IrOp::CheckInBounds { index, length } => {
+                    guards.push((
+                        ExitKind::OutOfBounds,
+                        SpeculationGuardKind::BoundsCheck {
+                            index: index.node,
+                            length: length.node,
+                        },
+                    ));
+                }
+                IrOp::CheckNotHole(_) => {
+                    guards.push((
+                        ExitKind::Hole,
+                        SpeculationGuardKind::HoleCheck { node: nid },
+                    ));
+                }
+                IrOp::CheckFunction { callee, expected } => {
+                    guards.push((
+                        ExitKind::BadFunction,
+                        SpeculationGuardKind::FunctionCheck {
+                            callee: callee.node,
+                            expected: *expected,
+                        },
+                    ));
+                }
+                IrOp::GetByVal { array_mode, .. } | IrOp::PutByVal { array_mode, .. } => {
+                    if array_mode.is_dense() && array_mode.is_in_bounds() {
+                        if array_mode.hole_check_required {
+                            guards.push((
+                                ExitKind::Hole,
+                                SpeculationGuardKind::HoleCheck { node: nid },
+                            ));
+                        }
+                    } else {
+                        guards.push((
+                            ExitKind::Exception,
+                            SpeculationGuardKind::ExceptionOrReentry { node: nid },
+                        ));
+                    }
+                }
+                IrOp::GetById { .. } | IrOp::PutById { .. } | IrOp::Call { .. } => {
+                    guards.push((
+                        ExitKind::Exception,
+                        SpeculationGuardKind::ExceptionOrReentry { node: nid },
+                    ));
+                }
+                _ => {}
+            }
 
             if !guards.is_empty() {
                 let live_recovery: Vec<(VReg, ValueRecovery)> = avail.values().copied().collect();
@@ -411,6 +500,24 @@ pub enum InvalidationReason {
     GenerationMismatch { expected: u64, actual: u64 },
     /// Explicit watchpoint / assumption invalidation.
     WatchpointFired { label: &'static str },
+    /// A cached object structure transitioned on a property write/addition.
+    StructureTransition {
+        structure: StructureId,
+        property: String,
+    },
+    /// A prototype-chain watchpoint was invalidated by mutating a prototype object.
+    PrototypeChainMutated { chain: PrototypeChainId },
+    /// An array indexing mode transitioned (e.g. Int32 -> Double/Contiguous/Generic).
+    ArrayModeTransition {
+        site_offset: ByteOffset,
+        from: ArrayMode,
+        to: ArrayMode,
+    },
+    /// A monomorphic call site observed a different callee target.
+    CallTargetChanged {
+        site_offset: ByteOffset,
+        expected: CalleeId,
+    },
 }
 
 /// Lifecycle state of a [`CompiledDfgPlan`].
@@ -465,6 +572,7 @@ pub struct CompiledDfgPlan {
     pub report: PlanReport,
     pub osr_table: OsrExitTable,
     pub exit_profile: ExitProfile,
+    pub profiles: DfgProfileData,
     pub profile_snapshot: Vec<(usize, u16)>,
     pub state: CompilationState,
     pub generation: u64,
@@ -472,14 +580,39 @@ pub struct CompiledDfgPlan {
 
 impl CompiledDfgPlan {
     /// Compile a `BlockView` through `build_ssa_graph` -> `DfgPlan::run` ->
-    /// `build_osr_exit_descriptors` at generation `1`.
+    /// `build_osr_exit_descriptors` at generation `1` without inline-cache profiles.
     pub fn compile(
         block: &BlockView<'_>,
         exit_profile: ExitProfile,
         argument_predictions: BTreeMap<i32, SpeculatedType>,
         budget: GraphBudget,
     ) -> Result<Self, PlanCompileError> {
-        Self::compile_generation(block, exit_profile, argument_predictions, budget, 1)
+        Self::compile_generation(
+            block,
+            DfgProfileData::empty(),
+            exit_profile,
+            argument_predictions,
+            budget,
+            1,
+        )
+    }
+
+    /// Compile a `BlockView` with explicit property, array, and call inline-cache profiles.
+    pub fn compile_with_profiles(
+        block: &BlockView<'_>,
+        profiles: DfgProfileData,
+        exit_profile: ExitProfile,
+        argument_predictions: BTreeMap<i32, SpeculatedType>,
+        budget: GraphBudget,
+    ) -> Result<Self, PlanCompileError> {
+        Self::compile_generation(
+            block,
+            profiles,
+            exit_profile,
+            argument_predictions,
+            budget,
+            1,
+        )
     }
 
     /// Compile or explicitly report a [`SkippedSite`] when the block contains
@@ -487,6 +620,24 @@ impl CompiledDfgPlan {
     #[must_use]
     pub fn compile_or_skip(
         block: &BlockView<'_>,
+        exit_profile: ExitProfile,
+        argument_predictions: BTreeMap<i32, SpeculatedType>,
+        budget: GraphBudget,
+    ) -> CompileOutcome {
+        Self::compile_or_skip_with_profiles(
+            block,
+            DfgProfileData::empty(),
+            exit_profile,
+            argument_predictions,
+            budget,
+        )
+    }
+
+    /// Compile with explicit inline-cache profiles or report a [`SkippedSite`].
+    #[must_use]
+    pub fn compile_or_skip_with_profiles(
+        block: &BlockView<'_>,
+        profiles: DfgProfileData,
         exit_profile: ExitProfile,
         argument_predictions: BTreeMap<i32, SpeculatedType>,
         budget: GraphBudget,
@@ -503,7 +654,7 @@ impl CompiledDfgPlan {
                 let mut transformed = (*original).clone();
                 let plan = DfgPlan {
                     exit_profile: exit_profile.clone(),
-                    profiles: super::heap::DfgProfileData::empty(),
+                    profiles: profiles.clone(),
                     argument_predictions,
                     validate_each_phase: true,
                 };
@@ -550,6 +701,7 @@ impl CompiledDfgPlan {
                     report,
                     osr_table,
                     exit_profile,
+                    profiles,
                     profile_snapshot,
                     state: CompilationState::Valid { generation: 1 },
                     generation: 1,
@@ -560,6 +712,7 @@ impl CompiledDfgPlan {
 
     fn compile_generation(
         block: &BlockView<'_>,
+        profiles: DfgProfileData,
         exit_profile: ExitProfile,
         argument_predictions: BTreeMap<i32, SpeculatedType>,
         budget: GraphBudget,
@@ -570,7 +723,7 @@ impl CompiledDfgPlan {
         let mut transformed_graph = original_graph.clone();
         let plan = DfgPlan {
             exit_profile: exit_profile.clone(),
-            profiles: super::heap::DfgProfileData::empty(),
+            profiles: profiles.clone(),
             argument_predictions,
             validate_each_phase: true,
         };
@@ -590,6 +743,7 @@ impl CompiledDfgPlan {
             report,
             osr_table,
             exit_profile,
+            profiles,
             profile_snapshot,
             state: CompilationState::Valid { generation },
             generation,
@@ -647,9 +801,78 @@ impl CompiledDfgPlan {
         drifted
     }
 
+    /// Invalidate this plan if any structure/prototype guard depends on `chain`,
+    /// recording `BadCache` on all dependent origins so recompilation drops the
+    /// stale prototype specialization.
+    pub fn invalidate_prototype_chain(&mut self, chain: PrototypeChainId) -> bool {
+        let dependent_origins: Vec<ByteOffset> = self
+            .osr_table
+            .descriptors
+            .iter()
+            .filter_map(|d| match d.guard {
+                SpeculationGuardKind::StructureCheck {
+                    prototype_chain: Some(c),
+                    ..
+                } if c == chain => Some(d.origin.semantic),
+                _ => None,
+            })
+            .collect();
+        if dependent_origins.is_empty() {
+            return false;
+        }
+        for origin in dependent_origins {
+            self.exit_profile.record(origin, ExitKind::BadCache);
+        }
+        self.invalidate(InvalidationReason::PrototypeChainMutated { chain });
+        true
+    }
+
+    /// Invalidate this plan if any `CheckStructure` / `GetByOffset` / `PutByOffset`
+    /// node depends on `structure`, recording `BadCache` on dependent origins so
+    /// recompilation falls back cleanly.
+    pub fn invalidate_structure(&mut self, structure: StructureId, property: &str) -> bool {
+        let dependent_origins: Vec<ByteOffset> = self
+            .transformed_graph
+            .nodes
+            .iter()
+            .filter_map(|n| {
+                if !n.alive {
+                    return None;
+                }
+                match &n.op {
+                    IrOp::CheckStructure { expected, .. } if *expected == structure => {
+                        Some(n.origin.semantic)
+                    }
+                    IrOp::GetByOffset {
+                        structure: s,
+                        prototype_holder,
+                        ..
+                    } if *s == structure || *prototype_holder == Some(structure) => {
+                        Some(n.origin.semantic)
+                    }
+                    IrOp::PutByOffset { structure: s, .. } if *s == structure => {
+                        Some(n.origin.semantic)
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        if dependent_origins.is_empty() {
+            return false;
+        }
+        for origin in dependent_origins {
+            self.exit_profile.record(origin, ExitKind::BadCache);
+        }
+        self.invalidate(InvalidationReason::StructureTransition {
+            structure,
+            property: property.to_owned(),
+        });
+        true
+    }
+
     /// Recompile into the next generation (`self.generation + 1`) carrying the
-    /// accumulated [`ExitProfile`] forward so previously failing speculations
-    /// are relaxed.
+    /// accumulated [`ExitProfile`] and [`DfgProfileData`] forward so previously
+    /// failing speculations are relaxed.
     pub fn recompile(
         &self,
         block: &BlockView<'_>,
@@ -657,6 +880,24 @@ impl CompiledDfgPlan {
     ) -> Result<Self, PlanCompileError> {
         Self::compile_generation(
             block,
+            self.profiles.clone(),
+            self.exit_profile.clone(),
+            argument_predictions,
+            self.original_graph.budget,
+            self.generation.saturating_add(1),
+        )
+    }
+
+    /// Recompile into the next generation with updated inline-cache profiles.
+    pub fn recompile_with_profiles(
+        &self,
+        block: &BlockView<'_>,
+        profiles: DfgProfileData,
+        argument_predictions: BTreeMap<i32, SpeculatedType>,
+    ) -> Result<Self, PlanCompileError> {
+        Self::compile_generation(
+            block,
+            profiles,
             self.exit_profile.clone(),
             argument_predictions,
             self.original_graph.budget,

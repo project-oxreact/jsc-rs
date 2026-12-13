@@ -11,7 +11,11 @@
 
 use super::arith_mode::{should_check_negative_zero, should_check_overflow};
 use super::bitwise::BitOp;
+use super::eval_heap::{
+    ArrId, CallableBody, EffectEvent, EvalHeap, NativeEffectKind, ObjId, PropertySlot,
+};
 use super::graph::{ConstantValue, ConvKind, IsPred, RelOp, TypeTestKind};
+use super::heap::{ArrayShape, CalleeId, PropertyOffset};
 use super::ir::{BlockId, Edge, IrOp, NodeId, NodeOrigin, SsaGraph, UseKind, VReg};
 use super::osr::{CompiledDfgPlan, OsrExitTable, SpeculationGuardKind, ValueRecovery};
 use super::plan::ExitKind;
@@ -24,6 +28,9 @@ use std::collections::BTreeMap;
 
 /// Default step budget for bounded IR evaluation.
 pub const DEFAULT_EVAL_STEP_BUDGET: usize = 100_000;
+
+/// Maximum nested call depth for bounded re-entrant IR evaluation.
+pub const MAX_EVAL_CALL_DEPTH: usize = 32;
 
 /// Canonical quiet NaN bit pattern for `exact_bits_eq`.
 const CANONICAL_NAN_BITS: u64 = f64::NAN.to_bits();
@@ -42,6 +49,14 @@ pub enum EvalValue {
     BigInt(i64),
     String(String),
     Symbol,
+    /// Deterministic heap object reference (`EvalHeap::objects`).
+    Object(ObjId),
+    /// Deterministic heap array reference (`EvalHeap::arrays`).
+    Array(ArrId),
+    /// Deterministic callable function handle (`EvalHeap::callables`).
+    Function(CalleeId),
+    /// Internal dense-array hole sentinel (never exposed as a JS result).
+    Hole,
     Other,
 }
 
@@ -137,9 +152,13 @@ impl EvalValue {
             (Self::Null, Self::Null)
             | (Self::Undefined, Self::Undefined)
             | (Self::Symbol, Self::Symbol)
+            | (Self::Hole, Self::Hole)
             | (Self::Other, Self::Other) => true,
             (Self::BigInt(a), Self::BigInt(b)) => a == b,
             (Self::String(a), Self::String(b)) => a == b,
+            (Self::Object(a), Self::Object(b)) => a == b,
+            (Self::Array(a), Self::Array(b)) => a == b,
+            (Self::Function(a), Self::Function(b)) => a == b,
             _ => false,
         }
     }
@@ -182,7 +201,9 @@ impl EvalValue {
             }
             Self::BigInt(_) => Err("Cannot convert a BigInt value to a number"),
             Self::Symbol => Err("Cannot convert a Symbol value to a number"),
-            Self::Other => Ok(f64::NAN),
+            Self::Object(_) | Self::Array(_) | Self::Function(_) | Self::Hole | Self::Other => {
+                Ok(f64::NAN)
+            }
         }
     }
 
@@ -196,10 +217,12 @@ impl EvalValue {
                 d != 0.0 && !d.is_nan()
             }
             Self::Boolean(b) => *b,
-            Self::Null | Self::Undefined => false,
+            Self::Null | Self::Undefined | Self::Hole => false,
             Self::BigInt(n) => *n != 0,
             Self::String(s) => !s.is_empty(),
-            Self::Symbol | Self::Other => true,
+            Self::Symbol | Self::Object(_) | Self::Array(_) | Self::Function(_) | Self::Other => {
+                true
+            }
         }
     }
 
@@ -225,11 +248,12 @@ impl EvalValue {
             }
             Self::Boolean(b) => Ok(if *b { "true" } else { "false" }.to_string()),
             Self::Null => Ok("null".to_string()),
-            Self::Undefined => Ok("undefined".to_string()),
+            Self::Undefined | Self::Hole => Ok("undefined".to_string()),
             Self::BigInt(n) => Ok(n.to_string()),
             Self::String(s) => Ok(s.clone()),
             Self::Symbol => Err("Cannot convert a Symbol value to a string"),
-            Self::Other => Ok("[object Object]".to_string()),
+            Self::Function(_) => Ok("function() {}".to_string()),
+            Self::Object(_) | Self::Array(_) | Self::Other => Ok("[object Object]".to_string()),
         }
     }
 
@@ -239,12 +263,12 @@ impl EvalValue {
         match self {
             Self::Int32(_) | Self::Double(_) => "number",
             Self::Boolean(_) => "boolean",
-            Self::Null => "object",
-            Self::Undefined => "undefined",
+            Self::Null | Self::Object(_) | Self::Array(_) | Self::Other => "object",
+            Self::Undefined | Self::Hole => "undefined",
             Self::BigInt(_) => "bigint",
             Self::String(_) => "string",
             Self::Symbol => "symbol",
-            Self::Other => "object",
+            Self::Function(_) => "function",
         }
     }
 }
@@ -273,35 +297,49 @@ pub enum EvalOutcome {
     UnsupportedOp { node: NodeId },
 }
 
-/// Execution trace produced by [`evaluate_ssa_graph`].
+/// Execution trace produced by [`evaluate_ssa_graph`] and
+/// [`evaluate_ssa_graph_with_heap`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvalTrace {
     pub blocks_visited: Vec<BlockId>,
     pub steps: usize,
     pub checks_passed: usize,
+    pub effects: Vec<EffectEvent>,
     pub outcome: EvalOutcome,
 }
 
 /// Convenience wrapper evaluating `plan.transformed_graph` with its validated
-/// `plan.osr_table`.
+/// `plan.osr_table` against an empty heap.
 #[must_use]
 pub fn evaluate_compiled_plan(
     plan: &CompiledDfgPlan,
     args: &[EvalValue],
     step_budget: usize,
 ) -> EvalTrace {
-    evaluate_ssa_graph(
+    let mut heap = EvalHeap::new();
+    evaluate_compiled_plan_with_heap(plan, args, &mut heap, step_budget)
+}
+
+/// Evaluate `plan.transformed_graph` with its validated `plan.osr_table` against
+/// a caller-supplied deterministic [`EvalHeap`].
+#[must_use]
+pub fn evaluate_compiled_plan_with_heap(
+    plan: &CompiledDfgPlan,
+    args: &[EvalValue],
+    heap: &mut EvalHeap,
+    step_budget: usize,
+) -> EvalTrace {
+    evaluate_ssa_graph_with_heap(
         &plan.transformed_graph,
         Some(&plan.osr_table),
         args,
+        heap,
         step_budget,
     )
 }
 
 /// Evaluate an [`SsaGraph`] with incoming formal arguments `args` (`this` is
-/// `Undefined`), enforcing speculative [`UseKind`] / overflow / negative-zero
-/// guards and materializing [`OsrExitEvent`] recovery frames when `osr_table`
-/// is provided.
+/// `Undefined`) against an empty heap.
 #[must_use]
 pub fn evaluate_ssa_graph(
     graph: &SsaGraph,
@@ -309,15 +347,75 @@ pub fn evaluate_ssa_graph(
     args: &[EvalValue],
     step_budget: usize,
 ) -> EvalTrace {
+    let mut heap = EvalHeap::new();
+    evaluate_ssa_graph_with_heap(graph, osr_table, args, &mut heap, step_budget)
+}
+
+/// Evaluate an [`SsaGraph`] with incoming formal arguments `args` against a
+/// deterministic [`EvalHeap`], recording all observable [`EffectEvent`]s.
+#[must_use]
+pub fn evaluate_ssa_graph_with_heap(
+    graph: &SsaGraph,
+    osr_table: Option<&OsrExitTable>,
+    args: &[EvalValue],
+    heap: &mut EvalHeap,
+    step_budget: usize,
+) -> EvalTrace {
+    evaluate_inner(
+        graph,
+        osr_table,
+        &EvalValue::Undefined,
+        args,
+        heap,
+        step_budget,
+        0,
+    )
+}
+
+/// Evaluate an [`SsaGraph`] with an explicit `receiver` (`this`) and `args`
+/// against a deterministic [`EvalHeap`].
+#[must_use]
+pub fn evaluate_ssa_graph_with_receiver_and_heap(
+    graph: &SsaGraph,
+    osr_table: Option<&OsrExitTable>,
+    receiver: &EvalValue,
+    args: &[EvalValue],
+    heap: &mut EvalHeap,
+    step_budget: usize,
+) -> EvalTrace {
+    evaluate_inner(graph, osr_table, receiver, args, heap, step_budget, 0)
+}
+
+fn evaluate_inner(
+    graph: &SsaGraph,
+    osr_table: Option<&OsrExitTable>,
+    receiver: &EvalValue,
+    args: &[EvalValue],
+    heap: &mut EvalHeap,
+    step_budget: usize,
+    call_depth: usize,
+) -> EvalTrace {
     let mut blocks_visited = Vec::new();
     let mut steps = 0usize;
     let mut checks_passed = 0usize;
+    let mut effects = Vec::new();
+
+    if call_depth > MAX_EVAL_CALL_DEPTH {
+        return EvalTrace {
+            blocks_visited,
+            steps,
+            checks_passed,
+            effects,
+            outcome: EvalOutcome::BudgetExceeded { steps },
+        };
+    }
 
     if graph.blocks.is_empty() {
         return EvalTrace {
             blocks_visited,
             steps,
             checks_passed,
+            effects,
             outcome: EvalOutcome::Returned(EvalValue::Undefined),
         };
     }
@@ -342,6 +440,7 @@ pub fn evaluate_ssa_graph(
                     blocks_visited,
                     steps,
                     checks_passed,
+                    effects,
                     outcome: EvalOutcome::BudgetExceeded { steps },
                 };
             }
@@ -368,6 +467,11 @@ pub fn evaluate_ssa_graph(
                     edge: edge.node,
                     expected: edge.use_kind,
                 };
+                effects.push(EffectEvent::GuardFailed {
+                    node: nid,
+                    origin: node.origin.semantic,
+                    exit_kind: ExitKind::BadType,
+                });
                 let event = build_exit_event(
                     nid,
                     current_block,
@@ -376,12 +480,14 @@ pub fn evaluate_ssa_graph(
                     guard,
                     osr_table,
                     &node_values,
+                    receiver,
                     args,
                 );
                 return EvalTrace {
                     blocks_visited,
                     steps,
                     checks_passed,
+                    effects,
                     outcome: EvalOutcome::OsrExit(event),
                 };
             }
@@ -395,7 +501,7 @@ pub fn evaluate_ssa_graph(
 
             // 2. Execute node operation.
             let produced: Option<EvalValue> = match node.op.clone() {
-                IrOp::GetArgument { vreg } => Some(read_argument(vreg, args)),
+                IrOp::GetArgument { vreg } => Some(read_argument(vreg, receiver, args)),
                 IrOp::JSConstant(cv) => Some(EvalValue::from_constant(cv)),
                 IrOp::Phi { .. } => Some(phi_pending.remove(&nid).unwrap_or(EvalValue::Undefined)),
                 IrOp::Upsilon { value, phi } => {
@@ -418,12 +524,14 @@ pub fn evaluate_ssa_graph(
                                 guard,
                                 osr_table,
                                 &node_values,
+                                receiver,
                                 args,
                             );
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
                                 checks_passed,
+                                effects,
                                 outcome: EvalOutcome::OsrExit(ev),
                             };
                         }
@@ -436,6 +544,7 @@ pub fn evaluate_ssa_graph(
                             blocks_visited,
                             steps,
                             checks_passed,
+                            effects,
                             outcome: EvalOutcome::RuntimeError(msg),
                         };
                     }
@@ -452,12 +561,14 @@ pub fn evaluate_ssa_graph(
                                 guard,
                                 osr_table,
                                 &node_values,
+                                receiver,
                                 args,
                             );
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
                                 checks_passed,
+                                effects,
                                 outcome: EvalOutcome::OsrExit(ev),
                             };
                         }
@@ -470,6 +581,7 @@ pub fn evaluate_ssa_graph(
                             blocks_visited,
                             steps,
                             checks_passed,
+                            effects,
                             outcome: EvalOutcome::RuntimeError(msg),
                         };
                     }
@@ -486,12 +598,14 @@ pub fn evaluate_ssa_graph(
                                 guard,
                                 osr_table,
                                 &node_values,
+                                receiver,
                                 args,
                             );
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
                                 checks_passed,
+                                effects,
                                 outcome: EvalOutcome::OsrExit(ev),
                             };
                         }
@@ -504,6 +618,7 @@ pub fn evaluate_ssa_graph(
                             blocks_visited,
                             steps,
                             checks_passed,
+                            effects,
                             outcome: EvalOutcome::RuntimeError(msg),
                         };
                     }
@@ -520,12 +635,14 @@ pub fn evaluate_ssa_graph(
                                 guard,
                                 osr_table,
                                 &node_values,
+                                receiver,
                                 args,
                             );
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
                                 checks_passed,
+                                effects,
                                 outcome: EvalOutcome::OsrExit(ev),
                             };
                         }
@@ -538,6 +655,7 @@ pub fn evaluate_ssa_graph(
                             blocks_visited,
                             steps,
                             checks_passed,
+                            effects,
                             outcome: EvalOutcome::RuntimeError(msg),
                         };
                     }
@@ -550,6 +668,7 @@ pub fn evaluate_ssa_graph(
                             blocks_visited,
                             steps,
                             checks_passed,
+                            effects,
                             outcome: EvalOutcome::RuntimeError(msg),
                         };
                     }
@@ -562,6 +681,7 @@ pub fn evaluate_ssa_graph(
                             blocks_visited,
                             steps,
                             checks_passed,
+                            effects,
                             outcome: EvalOutcome::RuntimeError(msg),
                         };
                     }
@@ -580,12 +700,14 @@ pub fn evaluate_ssa_graph(
                                 guard,
                                 osr_table,
                                 &node_values,
+                                receiver,
                                 args,
                             );
                             return EvalTrace {
                                 blocks_visited,
                                 steps,
                                 checks_passed,
+                                effects,
                                 outcome: EvalOutcome::OsrExit(ev),
                             };
                         }
@@ -598,6 +720,7 @@ pub fn evaluate_ssa_graph(
                             blocks_visited,
                             steps,
                             checks_passed,
+                            effects,
                             outcome: EvalOutcome::RuntimeError(msg),
                         };
                     }
@@ -609,6 +732,7 @@ pub fn evaluate_ssa_graph(
                             blocks_visited,
                             steps,
                             checks_passed,
+                            effects,
                             outcome: EvalOutcome::RuntimeError(msg),
                         };
                     }
@@ -620,6 +744,7 @@ pub fn evaluate_ssa_graph(
                             blocks_visited,
                             steps,
                             checks_passed,
+                            effects,
                             outcome: EvalOutcome::RuntimeError(msg),
                         };
                     }
@@ -633,6 +758,7 @@ pub fn evaluate_ssa_graph(
                             blocks_visited,
                             steps,
                             checks_passed,
+                            effects,
                             outcome: EvalOutcome::RuntimeError(msg),
                         };
                     }
@@ -646,6 +772,7 @@ pub fn evaluate_ssa_graph(
                                 blocks_visited,
                                 steps,
                                 checks_passed,
+                                effects,
                                 outcome: EvalOutcome::RuntimeError(msg),
                             };
                         }
@@ -659,6 +786,7 @@ pub fn evaluate_ssa_graph(
                                 blocks_visited,
                                 steps,
                                 checks_passed,
+                                effects,
                                 outcome: EvalOutcome::RuntimeError(msg),
                             };
                         }
@@ -672,6 +800,7 @@ pub fn evaluate_ssa_graph(
                                 blocks_visited,
                                 steps,
                                 checks_passed,
+                                effects,
                                 outcome: EvalOutcome::RuntimeError(msg),
                             };
                         }
@@ -685,6 +814,7 @@ pub fn evaluate_ssa_graph(
                                 blocks_visited,
                                 steps,
                                 checks_passed,
+                                effects,
                                 outcome: EvalOutcome::RuntimeError(msg),
                             };
                         }
@@ -701,12 +831,14 @@ pub fn evaluate_ssa_graph(
                             SpeculationGuardKind::Int32Overflow,
                             osr_table,
                             &node_values,
+                            receiver,
                             args,
                         );
                         return EvalTrace {
                             blocks_visited,
                             steps,
                             checks_passed,
+                            effects,
                             outcome: EvalOutcome::OsrExit(ev),
                         };
                     } else {
@@ -729,6 +861,7 @@ pub fn evaluate_ssa_graph(
                             blocks_visited,
                             steps,
                             checks_passed,
+                            effects,
                             outcome: EvalOutcome::RuntimeError(msg),
                         };
                     }
@@ -755,13 +888,20 @@ pub fn evaluate_ssa_graph(
                         TypeTestKind::IsNumber => {
                             matches!(v, EvalValue::Int32(_) | EvalValue::Double(_))
                         }
-                        TypeTestKind::IsObject => matches!(v, EvalValue::Other),
+                        TypeTestKind::IsObject => matches!(
+                            v,
+                            EvalValue::Object(_)
+                                | EvalValue::Array(_)
+                                | EvalValue::Function(_)
+                                | EvalValue::Other
+                        ),
                     };
                     Some(EvalValue::Boolean(b))
                 }
-                IrOp::Pred(pred, _) => {
+                IrOp::Pred(pred, e) => {
                     let b = match pred {
-                        IsPred::IsEmpty | IsPred::IsCallable => false,
+                        IsPred::IsEmpty => false,
+                        IsPred::IsCallable => matches!(get(e), EvalValue::Function(_)),
                     };
                     Some(EvalValue::Boolean(b))
                 }
@@ -772,6 +912,7 @@ pub fn evaluate_ssa_graph(
                             blocks_visited,
                             steps,
                             checks_passed,
+                            effects,
                             outcome: EvalOutcome::RuntimeError(msg),
                         };
                     }
@@ -785,6 +926,7 @@ pub fn evaluate_ssa_graph(
                                 blocks_visited,
                                 steps,
                                 checks_passed,
+                                effects,
                                 outcome: EvalOutcome::RuntimeError(msg),
                             };
                         }
@@ -797,6 +939,7 @@ pub fn evaluate_ssa_graph(
                             blocks_visited,
                             steps,
                             checks_passed,
+                            effects,
                             outcome: EvalOutcome::RuntimeError(msg),
                         };
                     }
@@ -813,6 +956,7 @@ pub fn evaluate_ssa_graph(
                                     blocks_visited,
                                     steps,
                                     checks_passed,
+                                    effects,
                                     outcome: EvalOutcome::RuntimeError(msg),
                                 };
                             }
@@ -830,6 +974,7 @@ pub fn evaluate_ssa_graph(
                                 blocks_visited,
                                 steps,
                                 checks_passed,
+                                effects,
                                 outcome: EvalOutcome::RuntimeError(msg),
                             };
                         }
@@ -858,35 +1003,1086 @@ pub fn evaluate_ssa_graph(
                         blocks_visited,
                         steps,
                         checks_passed,
+                        effects,
                         outcome: EvalOutcome::Returned(get(e).clone()),
                     };
                 }
                 IrOp::Throw(e) | IrOp::ThrowStaticError { message: e, .. } => {
+                    let val = get(e).clone();
+                    effects.push(EffectEvent::ExceptionThrown {
+                        node: nid,
+                        value: val.clone(),
+                    });
                     return EvalTrace {
                         blocks_visited,
                         steps,
                         checks_passed,
-                        outcome: EvalOutcome::Thrown(get(e).clone()),
+                        effects,
+                        outcome: EvalOutcome::Thrown(val),
                     };
                 }
-                IrOp::GetById { .. }
-                | IrOp::PutById { .. }
-                | IrOp::GetArrayLength { .. }
-                | IrOp::GetByVal { .. }
-                | IrOp::PutByVal { .. }
-                | IrOp::Call { .. }
-                | IrOp::CheckStructure { .. }
-                | IrOp::CheckArray { .. }
-                | IrOp::CheckInBounds { .. }
-                | IrOp::CheckNotHole(_)
-                | IrOp::CheckFunction { .. }
-                | IrOp::GetByOffset { .. }
-                | IrOp::PutByOffset { .. }
-                | IrOp::Unreachable => {
+                // --- Structure / Prototype / Array / Bounds / Hole / Function Guards ---
+                IrOp::CheckStructure {
+                    base,
+                    expected,
+                    prototype_chain,
+                } => {
+                    let ok = match get(base) {
+                        EvalValue::Object(oid) => heap.object(*oid).is_some_and(|obj| {
+                            obj.structure == expected
+                                && prototype_chain.is_none_or(|c| {
+                                    obj.prototype_chain == c
+                                        && !heap.invalidated_chains.contains(&c)
+                                })
+                        }),
+                        _ => false,
+                    };
+                    if ok {
+                        checks_passed += 1;
+                        effects.push(EffectEvent::GuardPassed {
+                            node: nid,
+                            origin: node.origin.semantic,
+                            guard: "CheckStructure",
+                        });
+                        None
+                    } else {
+                        effects.push(EffectEvent::GuardFailed {
+                            node: nid,
+                            origin: node.origin.semantic,
+                            exit_kind: ExitKind::BadCache,
+                        });
+                        let ev = build_exit_event(
+                            nid,
+                            current_block,
+                            node.origin,
+                            ExitKind::BadCache,
+                            SpeculationGuardKind::StructureCheck {
+                                base: base.node,
+                                expected,
+                                prototype_chain,
+                            },
+                            osr_table,
+                            &node_values,
+                            receiver,
+                            args,
+                        );
+                        return EvalTrace {
+                            blocks_visited,
+                            steps,
+                            checks_passed,
+                            effects,
+                            outcome: EvalOutcome::OsrExit(ev),
+                        };
+                    }
+                }
+                IrOp::CheckArray { base, array_mode } => {
+                    let ok = match get(base) {
+                        EvalValue::Array(aid) => heap.array(*aid).is_some_and(|arr| {
+                            arr.shape == array_mode.shape
+                                && (!array_mode.sane_chain || arr.sane_chain)
+                        }),
+                        _ => false,
+                    };
+                    if ok {
+                        checks_passed += 1;
+                        effects.push(EffectEvent::GuardPassed {
+                            node: nid,
+                            origin: node.origin.semantic,
+                            guard: "CheckArray",
+                        });
+                        None
+                    } else {
+                        effects.push(EffectEvent::GuardFailed {
+                            node: nid,
+                            origin: node.origin.semantic,
+                            exit_kind: ExitKind::BadIndexingType,
+                        });
+                        let ev = build_exit_event(
+                            nid,
+                            current_block,
+                            node.origin,
+                            ExitKind::BadIndexingType,
+                            SpeculationGuardKind::ArrayCheck {
+                                base: base.node,
+                                expected: array_mode,
+                            },
+                            osr_table,
+                            &node_values,
+                            receiver,
+                            args,
+                        );
+                        return EvalTrace {
+                            blocks_visited,
+                            steps,
+                            checks_passed,
+                            effects,
+                            outcome: EvalOutcome::OsrExit(ev),
+                        };
+                    }
+                }
+                IrOp::CheckInBounds { index, length } => {
+                    let ok = match (get(index), get(length)) {
+                        (EvalValue::Int32(i), EvalValue::Int32(len)) => *i >= 0 && *i < *len,
+                        _ => false,
+                    };
+                    if ok {
+                        checks_passed += 1;
+                        effects.push(EffectEvent::GuardPassed {
+                            node: nid,
+                            origin: node.origin.semantic,
+                            guard: "CheckInBounds",
+                        });
+                        None
+                    } else {
+                        effects.push(EffectEvent::GuardFailed {
+                            node: nid,
+                            origin: node.origin.semantic,
+                            exit_kind: ExitKind::OutOfBounds,
+                        });
+                        let ev = build_exit_event(
+                            nid,
+                            current_block,
+                            node.origin,
+                            ExitKind::OutOfBounds,
+                            SpeculationGuardKind::BoundsCheck {
+                                index: index.node,
+                                length: length.node,
+                            },
+                            osr_table,
+                            &node_values,
+                            receiver,
+                            args,
+                        );
+                        return EvalTrace {
+                            blocks_visited,
+                            steps,
+                            checks_passed,
+                            effects,
+                            outcome: EvalOutcome::OsrExit(ev),
+                        };
+                    }
+                }
+                IrOp::CheckNotHole(e) => {
+                    if matches!(get(e), EvalValue::Hole) {
+                        effects.push(EffectEvent::GuardFailed {
+                            node: nid,
+                            origin: node.origin.semantic,
+                            exit_kind: ExitKind::Hole,
+                        });
+                        let ev = build_exit_event(
+                            nid,
+                            current_block,
+                            node.origin,
+                            ExitKind::Hole,
+                            SpeculationGuardKind::HoleCheck { node: nid },
+                            osr_table,
+                            &node_values,
+                            receiver,
+                            args,
+                        );
+                        return EvalTrace {
+                            blocks_visited,
+                            steps,
+                            checks_passed,
+                            effects,
+                            outcome: EvalOutcome::OsrExit(ev),
+                        };
+                    }
+                    checks_passed += 1;
+                    effects.push(EffectEvent::GuardPassed {
+                        node: nid,
+                        origin: node.origin.semantic,
+                        guard: "CheckNotHole",
+                    });
+                    None
+                }
+                IrOp::CheckFunction { callee, expected } => {
+                    if matches!(get(callee), EvalValue::Function(cid) if *cid == expected) {
+                        checks_passed += 1;
+                        effects.push(EffectEvent::GuardPassed {
+                            node: nid,
+                            origin: node.origin.semantic,
+                            guard: "CheckFunction",
+                        });
+                        None
+                    } else {
+                        effects.push(EffectEvent::GuardFailed {
+                            node: nid,
+                            origin: node.origin.semantic,
+                            exit_kind: ExitKind::BadFunction,
+                        });
+                        let ev = build_exit_event(
+                            nid,
+                            current_block,
+                            node.origin,
+                            ExitKind::BadFunction,
+                            SpeculationGuardKind::FunctionCheck {
+                                callee: callee.node,
+                                expected,
+                            },
+                            osr_table,
+                            &node_values,
+                            receiver,
+                            args,
+                        );
+                        return EvalTrace {
+                            blocks_visited,
+                            steps,
+                            checks_passed,
+                            effects,
+                            outcome: EvalOutcome::OsrExit(ev),
+                        };
+                    }
+                }
+                // --- Specialized Fixed-Offset Property Access ---
+                IrOp::GetByOffset {
+                    base,
+                    property,
+                    offset,
+                    structure,
+                    prototype_holder,
+                } => {
+                    let prop_name = graph
+                        .property_name(property)
+                        .unwrap_or("<unknown>")
+                        .to_owned();
+                    let found = match get(base) {
+                        EvalValue::Object(oid) => {
+                            let loaded = if let Some(holder_s) = prototype_holder {
+                                load_proto_offset(heap, *oid, holder_s, &prop_name, offset)
+                            } else {
+                                load_own_offset(heap, *oid, structure, &prop_name, offset)
+                            };
+                            loaded.map(|v| (*oid, v))
+                        }
+                        _ => None,
+                    };
+                    match found {
+                        Some((oid, val)) => {
+                            effects.push(EffectEvent::PropertyLoad {
+                                node: nid,
+                                base: oid,
+                                property: prop_name,
+                                via_offset: true,
+                            });
+                            Some(val)
+                        }
+                        None => {
+                            // Never fabricate a value if structure/offset invariant was broken.
+                            let ev = build_exit_event(
+                                nid,
+                                current_block,
+                                node.origin,
+                                ExitKind::BadCache,
+                                SpeculationGuardKind::StructureCheck {
+                                    base: base.node,
+                                    expected: structure,
+                                    prototype_chain: None,
+                                },
+                                osr_table,
+                                &node_values,
+                                receiver,
+                                args,
+                            );
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::OsrExit(ev),
+                            };
+                        }
+                    }
+                }
+                IrOp::PutByOffset {
+                    base,
+                    property,
+                    offset,
+                    value,
+                    structure,
+                    transition_to,
+                } => {
+                    let prop_name = graph
+                        .property_name(property)
+                        .unwrap_or("<unknown>")
+                        .to_owned();
+                    let new_val = get(value).clone();
+                    let stored = match get(base) {
+                        EvalValue::Object(oid) => {
+                            let oid = *oid;
+                            if let Some(obj) = heap.object_mut(oid)
+                                && obj.structure == structure
+                            {
+                                if let Some(next_s) = transition_to {
+                                    obj.own_properties.insert(
+                                        prop_name.clone(),
+                                        PropertySlot::Data {
+                                            value: new_val,
+                                            writable: true,
+                                            offset,
+                                        },
+                                    );
+                                    obj.structure = next_s;
+                                    Some(oid)
+                                } else if let Some(PropertySlot::Data {
+                                    value: slot_val,
+                                    writable: true,
+                                    offset: slot_off,
+                                }) = obj.own_properties.get_mut(&prop_name)
+                                    && *slot_off == offset
+                                {
+                                    *slot_val = new_val;
+                                    Some(oid)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    match stored {
+                        Some(oid) => {
+                            effects.push(EffectEvent::PropertyStore {
+                                node: nid,
+                                base: oid,
+                                property: prop_name,
+                                via_offset: true,
+                                transitioned_to: transition_to,
+                            });
+                            None
+                        }
+                        None => {
+                            let ev = build_exit_event(
+                                nid,
+                                current_block,
+                                node.origin,
+                                ExitKind::BadCache,
+                                SpeculationGuardKind::StructureCheck {
+                                    base: base.node,
+                                    expected: structure,
+                                    prototype_chain: None,
+                                },
+                                osr_table,
+                                &node_values,
+                                receiver,
+                                args,
+                            );
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::OsrExit(ev),
+                            };
+                        }
+                    }
+                }
+                // --- Generic Named Property Access ---
+                IrOp::GetById { base, property } => {
+                    let prop_name = graph
+                        .property_name(property)
+                        .unwrap_or("<unknown>")
+                        .to_owned();
+                    let base_val = get(base).clone();
+                    match eval_get_property(
+                        nid,
+                        &base_val,
+                        &prop_name,
+                        heap,
+                        &mut effects,
+                        step_budget.saturating_sub(steps),
+                        call_depth,
+                    ) {
+                        HeapOpResult::Value(v, sub_steps) => {
+                            steps += sub_steps;
+                            Some(v)
+                        }
+                        HeapOpResult::Thrown(ex, sub_steps) => {
+                            steps += sub_steps;
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::Thrown(ex),
+                            };
+                        }
+                        HeapOpResult::Bail => {
+                            let ev = build_exit_event(
+                                nid,
+                                current_block,
+                                node.origin,
+                                ExitKind::Exception,
+                                SpeculationGuardKind::ExceptionOrReentry { node: nid },
+                                osr_table,
+                                &node_values,
+                                receiver,
+                                args,
+                            );
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::OsrExit(ev),
+                            };
+                        }
+                        HeapOpResult::BudgetExceeded(sub_steps) => {
+                            steps += sub_steps;
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::BudgetExceeded { steps },
+                            };
+                        }
+                    }
+                }
+                IrOp::PutById {
+                    base,
+                    property,
+                    value,
+                    strict,
+                    direct,
+                } => {
+                    let prop_name = graph
+                        .property_name(property)
+                        .unwrap_or("<unknown>")
+                        .to_owned();
+                    let base_val = get(base).clone();
+                    let new_val = get(value).clone();
+                    match eval_put_property(
+                        nid,
+                        &base_val,
+                        &prop_name,
+                        new_val,
+                        strict,
+                        direct,
+                        heap,
+                        &mut effects,
+                        step_budget.saturating_sub(steps),
+                        call_depth,
+                    ) {
+                        HeapOpResult::Value(_, sub_steps) => {
+                            steps += sub_steps;
+                            None
+                        }
+                        HeapOpResult::Thrown(ex, sub_steps) => {
+                            steps += sub_steps;
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::Thrown(ex),
+                            };
+                        }
+                        HeapOpResult::Bail => {
+                            let ev = build_exit_event(
+                                nid,
+                                current_block,
+                                node.origin,
+                                ExitKind::Exception,
+                                SpeculationGuardKind::ExceptionOrReentry { node: nid },
+                                osr_table,
+                                &node_values,
+                                receiver,
+                                args,
+                            );
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::OsrExit(ev),
+                            };
+                        }
+                        HeapOpResult::BudgetExceeded(sub_steps) => {
+                            steps += sub_steps;
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::BudgetExceeded { steps },
+                            };
+                        }
+                    }
+                }
+                // --- Array Length & Indexed Element Access ---
+                IrOp::GetArrayLength { base, array_mode } => match get(base).clone() {
+                    EvalValue::Array(aid) => {
+                        if let Some(arr) = heap.array(aid) {
+                            Some(EvalValue::from_js_number(arr.elements.len() as f64))
+                        } else {
+                            let ev = build_exit_event(
+                                nid,
+                                current_block,
+                                node.origin,
+                                ExitKind::BadIndexingType,
+                                SpeculationGuardKind::ArrayCheck {
+                                    base: base.node,
+                                    expected: array_mode,
+                                },
+                                osr_table,
+                                &node_values,
+                                receiver,
+                                args,
+                            );
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::OsrExit(ev),
+                            };
+                        }
+                    }
+                    other if !array_mode.is_dense() => {
+                        match eval_get_property(
+                            nid,
+                            &other,
+                            "length",
+                            heap,
+                            &mut effects,
+                            step_budget.saturating_sub(steps),
+                            call_depth,
+                        ) {
+                            HeapOpResult::Value(v, sub) => {
+                                steps += sub;
+                                Some(v)
+                            }
+                            HeapOpResult::Thrown(ex, sub) => {
+                                steps += sub;
+                                return EvalTrace {
+                                    blocks_visited,
+                                    steps,
+                                    checks_passed,
+                                    effects,
+                                    outcome: EvalOutcome::Thrown(ex),
+                                };
+                            }
+                            HeapOpResult::Bail => {
+                                let ev = build_exit_event(
+                                    nid,
+                                    current_block,
+                                    node.origin,
+                                    ExitKind::Exception,
+                                    SpeculationGuardKind::ExceptionOrReentry { node: nid },
+                                    osr_table,
+                                    &node_values,
+                                    receiver,
+                                    args,
+                                );
+                                return EvalTrace {
+                                    blocks_visited,
+                                    steps,
+                                    checks_passed,
+                                    effects,
+                                    outcome: EvalOutcome::OsrExit(ev),
+                                };
+                            }
+                            HeapOpResult::BudgetExceeded(sub) => {
+                                steps += sub;
+                                return EvalTrace {
+                                    blocks_visited,
+                                    steps,
+                                    checks_passed,
+                                    effects,
+                                    outcome: EvalOutcome::BudgetExceeded { steps },
+                                };
+                            }
+                        }
+                    }
+                    _ => {
+                        let ev = build_exit_event(
+                            nid,
+                            current_block,
+                            node.origin,
+                            ExitKind::BadIndexingType,
+                            SpeculationGuardKind::ArrayCheck {
+                                base: base.node,
+                                expected: array_mode,
+                            },
+                            osr_table,
+                            &node_values,
+                            receiver,
+                            args,
+                        );
+                        return EvalTrace {
+                            blocks_visited,
+                            steps,
+                            checks_passed,
+                            effects,
+                            outcome: EvalOutcome::OsrExit(ev),
+                        };
+                    }
+                },
+                IrOp::GetByVal {
+                    base,
+                    index,
+                    array_mode,
+                } => {
+                    let base_val = get(base).clone();
+                    let idx_val = get(index).clone();
+                    if array_mode.is_dense() && array_mode.is_in_bounds() {
+                        let (EvalValue::Array(aid), EvalValue::Int32(i)) = (&base_val, &idx_val)
+                        else {
+                            let ev = build_exit_event(
+                                nid,
+                                current_block,
+                                node.origin,
+                                ExitKind::BadIndexingType,
+                                SpeculationGuardKind::ArrayCheck {
+                                    base: base.node,
+                                    expected: array_mode,
+                                },
+                                osr_table,
+                                &node_values,
+                                receiver,
+                                args,
+                            );
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::OsrExit(ev),
+                            };
+                        };
+                        let elem = heap.array(*aid).and_then(|arr| {
+                            usize::try_from(*i)
+                                .ok()
+                                .and_then(|u| arr.elements.get(u).cloned())
+                        });
+                        match elem {
+                            Some(Some(val)) => {
+                                effects.push(EffectEvent::ArrayLoad {
+                                    node: nid,
+                                    array: *aid,
+                                    index: *i,
+                                    dense: true,
+                                });
+                                Some(val)
+                            }
+                            Some(None) => {
+                                if array_mode.hole_check_required {
+                                    effects.push(EffectEvent::GuardFailed {
+                                        node: nid,
+                                        origin: node.origin.semantic,
+                                        exit_kind: ExitKind::Hole,
+                                    });
+                                    let ev = build_exit_event(
+                                        nid,
+                                        current_block,
+                                        node.origin,
+                                        ExitKind::Hole,
+                                        SpeculationGuardKind::HoleCheck { node: nid },
+                                        osr_table,
+                                        &node_values,
+                                        receiver,
+                                        args,
+                                    );
+                                    return EvalTrace {
+                                        blocks_visited,
+                                        steps,
+                                        checks_passed,
+                                        effects,
+                                        outcome: EvalOutcome::OsrExit(ev),
+                                    };
+                                }
+                                effects.push(EffectEvent::ArrayLoad {
+                                    node: nid,
+                                    array: *aid,
+                                    index: *i,
+                                    dense: true,
+                                });
+                                Some(EvalValue::Undefined)
+                            }
+                            None => {
+                                let ev = build_exit_event(
+                                    nid,
+                                    current_block,
+                                    node.origin,
+                                    ExitKind::OutOfBounds,
+                                    SpeculationGuardKind::BoundsCheck {
+                                        index: index.node,
+                                        length: base.node,
+                                    },
+                                    osr_table,
+                                    &node_values,
+                                    receiver,
+                                    args,
+                                );
+                                return EvalTrace {
+                                    blocks_visited,
+                                    steps,
+                                    checks_passed,
+                                    effects,
+                                    outcome: EvalOutcome::OsrExit(ev),
+                                };
+                            }
+                        }
+                    } else {
+                        // Generic indexed / computed property read.
+                        match eval_generic_get_by_val(
+                            nid,
+                            &base_val,
+                            &idx_val,
+                            heap,
+                            &mut effects,
+                            step_budget.saturating_sub(steps),
+                            call_depth,
+                        ) {
+                            HeapOpResult::Value(v, sub) => {
+                                steps += sub;
+                                Some(v)
+                            }
+                            HeapOpResult::Thrown(ex, sub) => {
+                                steps += sub;
+                                return EvalTrace {
+                                    blocks_visited,
+                                    steps,
+                                    checks_passed,
+                                    effects,
+                                    outcome: EvalOutcome::Thrown(ex),
+                                };
+                            }
+                            HeapOpResult::Bail => {
+                                let ev = build_exit_event(
+                                    nid,
+                                    current_block,
+                                    node.origin,
+                                    ExitKind::Exception,
+                                    SpeculationGuardKind::ExceptionOrReentry { node: nid },
+                                    osr_table,
+                                    &node_values,
+                                    receiver,
+                                    args,
+                                );
+                                return EvalTrace {
+                                    blocks_visited,
+                                    steps,
+                                    checks_passed,
+                                    effects,
+                                    outcome: EvalOutcome::OsrExit(ev),
+                                };
+                            }
+                            HeapOpResult::BudgetExceeded(sub) => {
+                                steps += sub;
+                                return EvalTrace {
+                                    blocks_visited,
+                                    steps,
+                                    checks_passed,
+                                    effects,
+                                    outcome: EvalOutcome::BudgetExceeded { steps },
+                                };
+                            }
+                        }
+                    }
+                }
+                IrOp::PutByVal {
+                    base,
+                    index,
+                    value,
+                    array_mode,
+                    strict,
+                    direct,
+                } => {
+                    let base_val = get(base).clone();
+                    let idx_val = get(index).clone();
+                    let new_val = get(value).clone();
+                    if array_mode.is_dense() && array_mode.is_in_bounds() {
+                        let (EvalValue::Array(aid), EvalValue::Int32(i)) = (&base_val, &idx_val)
+                        else {
+                            let ev = build_exit_event(
+                                nid,
+                                current_block,
+                                node.origin,
+                                ExitKind::BadIndexingType,
+                                SpeculationGuardKind::ArrayCheck {
+                                    base: base.node,
+                                    expected: array_mode,
+                                },
+                                osr_table,
+                                &node_values,
+                                receiver,
+                                args,
+                            );
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::OsrExit(ev),
+                            };
+                        };
+                        let u = match usize::try_from(*i) {
+                            Ok(u) => u,
+                            Err(_) => {
+                                let ev = build_exit_event(
+                                    nid,
+                                    current_block,
+                                    node.origin,
+                                    ExitKind::OutOfBounds,
+                                    SpeculationGuardKind::BoundsCheck {
+                                        index: index.node,
+                                        length: base.node,
+                                    },
+                                    osr_table,
+                                    &node_values,
+                                    receiver,
+                                    args,
+                                );
+                                return EvalTrace {
+                                    blocks_visited,
+                                    steps,
+                                    checks_passed,
+                                    effects,
+                                    outcome: EvalOutcome::OsrExit(ev),
+                                };
+                            }
+                        };
+                        let Some(arr) = heap.array_mut(*aid) else {
+                            let ev = build_exit_event(
+                                nid,
+                                current_block,
+                                node.origin,
+                                ExitKind::BadIndexingType,
+                                SpeculationGuardKind::ArrayCheck {
+                                    base: base.node,
+                                    expected: array_mode,
+                                },
+                                osr_table,
+                                &node_values,
+                                receiver,
+                                args,
+                            );
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::OsrExit(ev),
+                            };
+                        };
+                        if u >= arr.elements.len() {
+                            let ev = build_exit_event(
+                                nid,
+                                current_block,
+                                node.origin,
+                                ExitKind::OutOfBounds,
+                                SpeculationGuardKind::BoundsCheck {
+                                    index: index.node,
+                                    length: base.node,
+                                },
+                                osr_table,
+                                &node_values,
+                                receiver,
+                                args,
+                            );
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::OsrExit(ev),
+                            };
+                        }
+                        if arr.elements[u].is_none() && array_mode.hole_check_required {
+                            effects.push(EffectEvent::GuardFailed {
+                                node: nid,
+                                origin: node.origin.semantic,
+                                exit_kind: ExitKind::Hole,
+                            });
+                            let ev = build_exit_event(
+                                nid,
+                                current_block,
+                                node.origin,
+                                ExitKind::Hole,
+                                SpeculationGuardKind::HoleCheck { node: nid },
+                                osr_table,
+                                &node_values,
+                                receiver,
+                                args,
+                            );
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::OsrExit(ev),
+                            };
+                        }
+                        arr.elements[u] = Some(new_val);
+                        effects.push(EffectEvent::ArrayStore {
+                            node: nid,
+                            array: *aid,
+                            index: *i,
+                            dense: true,
+                        });
+                        None
+                    } else {
+                        match eval_generic_put_by_val(
+                            nid,
+                            &base_val,
+                            &idx_val,
+                            new_val,
+                            strict,
+                            direct,
+                            heap,
+                            &mut effects,
+                            step_budget.saturating_sub(steps),
+                            call_depth,
+                        ) {
+                            HeapOpResult::Value(_, sub) => {
+                                steps += sub;
+                                None
+                            }
+                            HeapOpResult::Thrown(ex, sub) => {
+                                steps += sub;
+                                return EvalTrace {
+                                    blocks_visited,
+                                    steps,
+                                    checks_passed,
+                                    effects,
+                                    outcome: EvalOutcome::Thrown(ex),
+                                };
+                            }
+                            HeapOpResult::Bail => {
+                                let ev = build_exit_event(
+                                    nid,
+                                    current_block,
+                                    node.origin,
+                                    ExitKind::Exception,
+                                    SpeculationGuardKind::ExceptionOrReentry { node: nid },
+                                    osr_table,
+                                    &node_values,
+                                    receiver,
+                                    args,
+                                );
+                                return EvalTrace {
+                                    blocks_visited,
+                                    steps,
+                                    checks_passed,
+                                    effects,
+                                    outcome: EvalOutcome::OsrExit(ev),
+                                };
+                            }
+                            HeapOpResult::BudgetExceeded(sub) => {
+                                steps += sub;
+                                return EvalTrace {
+                                    blocks_visited,
+                                    steps,
+                                    checks_passed,
+                                    effects,
+                                    outcome: EvalOutcome::BudgetExceeded { steps },
+                                };
+                            }
+                        }
+                    }
+                }
+                // --- Function Call (Generic & Monomorphic) ---
+                IrOp::Call {
+                    callee,
+                    receiver: call_recv,
+                    args: call_args,
+                    monomorphic_target,
+                } => {
+                    let callee_val = get(callee).clone();
+                    let recv_val = get(call_recv).clone();
+                    let arg_vals: Vec<EvalValue> =
+                        call_args.iter().map(|&e| get(e).clone()).collect();
+                    let EvalValue::Function(cid) = callee_val else {
+                        let err =
+                            EvalValue::String("TypeError: callee is not a function".to_owned());
+                        effects.push(EffectEvent::ExceptionThrown {
+                            node: nid,
+                            value: err.clone(),
+                        });
+                        return EvalTrace {
+                            blocks_visited,
+                            steps,
+                            checks_passed,
+                            effects,
+                            outcome: EvalOutcome::Thrown(err),
+                        };
+                    };
+                    effects.push(EffectEvent::CallEntered {
+                        node: nid,
+                        callee: cid,
+                        argc: arg_vals.len(),
+                        monomorphic: monomorphic_target.is_some(),
+                    });
+                    match eval_invoke_callable(
+                        nid,
+                        cid,
+                        &recv_val,
+                        &arg_vals,
+                        heap,
+                        &mut effects,
+                        step_budget.saturating_sub(steps),
+                        call_depth,
+                    ) {
+                        HeapOpResult::Value(v, sub) => {
+                            steps += sub;
+                            effects.push(EffectEvent::CallReturned {
+                                node: nid,
+                                callee: cid,
+                            });
+                            Some(v)
+                        }
+                        HeapOpResult::Thrown(ex, sub) => {
+                            steps += sub;
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::Thrown(ex),
+                            };
+                        }
+                        HeapOpResult::Bail => {
+                            let ev = build_exit_event(
+                                nid,
+                                current_block,
+                                node.origin,
+                                ExitKind::Exception,
+                                SpeculationGuardKind::ExceptionOrReentry { node: nid },
+                                osr_table,
+                                &node_values,
+                                receiver,
+                                args,
+                            );
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::OsrExit(ev),
+                            };
+                        }
+                        HeapOpResult::BudgetExceeded(sub) => {
+                            steps += sub;
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::BudgetExceeded { steps },
+                            };
+                        }
+                    }
+                }
+                IrOp::Unreachable => {
                     return EvalTrace {
                         blocks_visited,
                         steps,
                         checks_passed,
+                        effects,
                         outcome: EvalOutcome::UnsupportedOp { node: nid },
                     };
                 }
@@ -904,6 +2100,7 @@ pub fn evaluate_ssa_graph(
                     blocks_visited,
                     steps,
                     checks_passed,
+                    effects,
                     outcome: EvalOutcome::Returned(EvalValue::Undefined),
                 };
             }
@@ -911,8 +2108,9 @@ pub fn evaluate_ssa_graph(
     }
 }
 
-fn read_argument(vreg: VReg, args: &[EvalValue]) -> EvalValue {
+fn read_argument(vreg: VReg, receiver: &EvalValue, args: &[EvalValue]) -> EvalValue {
     match vreg {
+        VirtualRegister::Argument(5) => receiver.clone(),
         VirtualRegister::Argument(slot) if slot >= 6 => args
             .get((slot - 6) as usize)
             .cloned()
@@ -958,6 +2156,7 @@ fn build_exit_event(
     guard: SpeculationGuardKind,
     osr_table: Option<&OsrExitTable>,
     node_values: &[Option<EvalValue>],
+    receiver: &EvalValue,
     args: &[EvalValue],
 ) -> OsrExitEvent {
     let recovered_frame = osr_table
@@ -976,7 +2175,7 @@ fn build_exit_event(
                             .cloned()
                             .unwrap_or(EvalValue::Undefined),
                         ValueRecovery::Constant(cv) => EvalValue::from_constant(cv),
-                        ValueRecovery::Argument(av) => read_argument(av, args),
+                        ValueRecovery::Argument(av) => read_argument(av, receiver, args),
                     };
                     (vreg, val)
                 })
@@ -1454,5 +2653,702 @@ fn eval_rel(op: RelOp, l: &EvalValue, r: &EvalValue) -> Result<bool, &'static st
                 RelOp::GreaterEq => a >= b,
             })
         }
+    }
+}
+
+enum HeapOpResult {
+    Value(EvalValue, usize),
+    Thrown(EvalValue, usize),
+    Bail,
+    BudgetExceeded(usize),
+}
+
+fn load_own_offset(
+    heap: &EvalHeap,
+    oid: ObjId,
+    expected_structure: super::heap::StructureId,
+    prop_name: &str,
+    offset: PropertyOffset,
+) -> Option<EvalValue> {
+    let obj = heap.object(oid)?;
+    if obj.structure != expected_structure {
+        return None;
+    }
+    match obj.own_properties.get(prop_name)? {
+        PropertySlot::Data {
+            value,
+            offset: slot_off,
+            ..
+        } if *slot_off == offset => Some(value.clone()),
+        _ => None,
+    }
+}
+
+fn load_proto_offset(
+    heap: &EvalHeap,
+    oid: ObjId,
+    holder_structure: super::heap::StructureId,
+    prop_name: &str,
+    offset: PropertyOffset,
+) -> Option<EvalValue> {
+    let mut cur = heap.object(oid)?.prototype;
+    for _ in 0..32 {
+        let pid = cur?;
+        let proto = heap.object(pid)?;
+        if proto.structure == holder_structure {
+            return match proto.own_properties.get(prop_name)? {
+                PropertySlot::Data {
+                    value,
+                    offset: slot_off,
+                    ..
+                } if *slot_off == offset => Some(value.clone()),
+                _ => None,
+            };
+        }
+        cur = proto.prototype;
+    }
+    None
+}
+
+fn eval_get_property(
+    nid: NodeId,
+    base: &EvalValue,
+    prop_name: &str,
+    heap: &mut EvalHeap,
+    effects: &mut Vec<EffectEvent>,
+    remaining_budget: usize,
+    call_depth: usize,
+) -> HeapOpResult {
+    match base {
+        EvalValue::Null | EvalValue::Undefined => {
+            let err = EvalValue::String(format!(
+                "TypeError: Cannot read property '{prop_name}' of null or undefined"
+            ));
+            effects.push(EffectEvent::ExceptionThrown {
+                node: nid,
+                value: err.clone(),
+            });
+            HeapOpResult::Thrown(err, 0)
+        }
+        EvalValue::Array(aid) => {
+            if prop_name == "length" {
+                return match heap.array(*aid) {
+                    Some(arr) => {
+                        HeapOpResult::Value(EvalValue::from_js_number(arr.elements.len() as f64), 0)
+                    }
+                    None => HeapOpResult::Bail,
+                };
+            }
+            if let Ok(idx) = prop_name.parse::<usize>()
+                && let Some(arr) = heap.array(*aid)
+                && idx < arr.elements.len()
+                && let Some(val) = arr.elements[idx].clone()
+            {
+                effects.push(EffectEvent::ArrayLoad {
+                    node: nid,
+                    array: *aid,
+                    index: idx as i32,
+                    dense: false,
+                });
+                return HeapOpResult::Value(val, 0);
+            }
+            let proto = heap.array(*aid).and_then(|a| a.prototype);
+            if let Some(pid) = proto {
+                return eval_get_property(
+                    nid,
+                    &EvalValue::Object(pid),
+                    prop_name,
+                    heap,
+                    effects,
+                    remaining_budget,
+                    call_depth,
+                );
+            }
+            HeapOpResult::Value(EvalValue::Undefined, 0)
+        }
+        EvalValue::Object(oid) => {
+            let mut cur = Some(*oid);
+            for _ in 0..32 {
+                let Some(obj_id) = cur else {
+                    break;
+                };
+                let Some(obj) = heap.object(obj_id) else {
+                    return HeapOpResult::Bail;
+                };
+                let slot = obj.own_properties.get(prop_name).cloned();
+                let next_proto = obj.prototype;
+                if let Some(slot) = slot {
+                    effects.push(EffectEvent::PropertyLoad {
+                        node: nid,
+                        base: *oid,
+                        property: prop_name.to_owned(),
+                        via_offset: false,
+                    });
+                    return match slot {
+                        PropertySlot::Data { value, .. } => HeapOpResult::Value(value, 0),
+                        PropertySlot::Accessor {
+                            getter: Some(cid), ..
+                        } => eval_invoke_callable(
+                            nid,
+                            cid,
+                            &EvalValue::Object(*oid),
+                            &[],
+                            heap,
+                            effects,
+                            remaining_budget,
+                            call_depth,
+                        ),
+                        PropertySlot::Accessor { getter: None, .. } => {
+                            HeapOpResult::Value(EvalValue::Undefined, 0)
+                        }
+                    };
+                }
+                cur = next_proto;
+            }
+            effects.push(EffectEvent::PropertyLoad {
+                node: nid,
+                base: *oid,
+                property: prop_name.to_owned(),
+                via_offset: false,
+            });
+            HeapOpResult::Value(EvalValue::Undefined, 0)
+        }
+        _ => HeapOpResult::Bail,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_put_property(
+    nid: NodeId,
+    base: &EvalValue,
+    prop_name: &str,
+    new_val: EvalValue,
+    strict: bool,
+    direct: bool,
+    heap: &mut EvalHeap,
+    effects: &mut Vec<EffectEvent>,
+    remaining_budget: usize,
+    call_depth: usize,
+) -> HeapOpResult {
+    match base {
+        EvalValue::Null | EvalValue::Undefined => {
+            let err = EvalValue::String(format!(
+                "TypeError: Cannot set property '{prop_name}' of null or undefined"
+            ));
+            effects.push(EffectEvent::ExceptionThrown {
+                node: nid,
+                value: err.clone(),
+            });
+            HeapOpResult::Thrown(err, 0)
+        }
+        EvalValue::Object(oid) => {
+            let Some(own_slot) = heap
+                .object(*oid)
+                .map(|o| o.own_properties.get(prop_name).cloned())
+            else {
+                return HeapOpResult::Bail;
+            };
+            if let Some(slot) = own_slot {
+                match slot {
+                    PropertySlot::Data { writable: true, .. } => {
+                        if let Some(PropertySlot::Data { value, .. }) = heap
+                            .object_mut(*oid)
+                            .and_then(|o| o.own_properties.get_mut(prop_name))
+                        {
+                            *value = new_val;
+                        }
+                        effects.push(EffectEvent::PropertyStore {
+                            node: nid,
+                            base: *oid,
+                            property: prop_name.to_owned(),
+                            via_offset: false,
+                            transitioned_to: None,
+                        });
+                        return HeapOpResult::Value(EvalValue::Undefined, 0);
+                    }
+                    PropertySlot::Data {
+                        writable: false, ..
+                    } => {
+                        if strict {
+                            let err = EvalValue::String(format!(
+                                "TypeError: Cannot assign to read only property '{prop_name}'"
+                            ));
+                            effects.push(EffectEvent::ExceptionThrown {
+                                node: nid,
+                                value: err.clone(),
+                            });
+                            return HeapOpResult::Thrown(err, 0);
+                        }
+                        return HeapOpResult::Value(EvalValue::Undefined, 0);
+                    }
+                    PropertySlot::Accessor { setter, .. } if !direct => {
+                        if let Some(cid) = setter {
+                            return eval_invoke_callable(
+                                nid,
+                                cid,
+                                &EvalValue::Object(*oid),
+                                &[new_val],
+                                heap,
+                                effects,
+                                remaining_budget,
+                                call_depth,
+                            );
+                        }
+                        if strict {
+                            let err = EvalValue::String(format!(
+                                "TypeError: Cannot set property '{prop_name}' which has only a getter"
+                            ));
+                            effects.push(EffectEvent::ExceptionThrown {
+                                node: nid,
+                                value: err.clone(),
+                            });
+                            return HeapOpResult::Thrown(err, 0);
+                        }
+                        return HeapOpResult::Value(EvalValue::Undefined, 0);
+                    }
+                    PropertySlot::Accessor { .. } => {}
+                }
+            }
+
+            // Check prototype chain for inherited setter/non-writable unless `direct`.
+            if !direct {
+                let mut cur = heap.object(*oid).and_then(|o| o.prototype);
+                for _ in 0..32 {
+                    let Some(pid) = cur else {
+                        break;
+                    };
+                    let Some(proto) = heap.object(pid) else {
+                        return HeapOpResult::Bail;
+                    };
+                    let slot = proto.own_properties.get(prop_name).cloned();
+                    let next = proto.prototype;
+                    if let Some(slot) = slot {
+                        match slot {
+                            PropertySlot::Accessor { setter, .. } => {
+                                if let Some(cid) = setter {
+                                    return eval_invoke_callable(
+                                        nid,
+                                        cid,
+                                        &EvalValue::Object(*oid),
+                                        &[new_val],
+                                        heap,
+                                        effects,
+                                        remaining_budget,
+                                        call_depth,
+                                    );
+                                }
+                                if strict {
+                                    let err = EvalValue::String(format!(
+                                        "TypeError: Cannot set property '{prop_name}' which has only a getter"
+                                    ));
+                                    effects.push(EffectEvent::ExceptionThrown {
+                                        node: nid,
+                                        value: err.clone(),
+                                    });
+                                    return HeapOpResult::Thrown(err, 0);
+                                }
+                                return HeapOpResult::Value(EvalValue::Undefined, 0);
+                            }
+                            PropertySlot::Data {
+                                writable: false, ..
+                            } => {
+                                if strict {
+                                    let err = EvalValue::String(format!(
+                                        "TypeError: Cannot assign to read only property '{prop_name}'"
+                                    ));
+                                    effects.push(EffectEvent::ExceptionThrown {
+                                        node: nid,
+                                        value: err.clone(),
+                                    });
+                                    return HeapOpResult::Thrown(err, 0);
+                                }
+                                return HeapOpResult::Value(EvalValue::Undefined, 0);
+                            }
+                            PropertySlot::Data { writable: true, .. } => break,
+                        }
+                    }
+                    cur = next;
+                }
+            }
+
+            // Add new own data property and transition the receiver's structure.
+            let new_struct = heap.alloc_structure_id();
+            let obj = heap.object_mut(*oid).expect("checked above");
+            let offset = PropertyOffset(obj.own_properties.len() as u32);
+            obj.own_properties.insert(
+                prop_name.to_owned(),
+                PropertySlot::Data {
+                    value: new_val,
+                    writable: true,
+                    offset,
+                },
+            );
+            obj.structure = new_struct;
+            effects.push(EffectEvent::PropertyStore {
+                node: nid,
+                base: *oid,
+                property: prop_name.to_owned(),
+                via_offset: false,
+                transitioned_to: Some(new_struct),
+            });
+            HeapOpResult::Value(EvalValue::Undefined, 0)
+        }
+        _ => HeapOpResult::Bail,
+    }
+}
+
+fn eval_generic_get_by_val(
+    nid: NodeId,
+    base: &EvalValue,
+    index: &EvalValue,
+    heap: &mut EvalHeap,
+    effects: &mut Vec<EffectEvent>,
+    remaining_budget: usize,
+    call_depth: usize,
+) -> HeapOpResult {
+    match base {
+        EvalValue::Null | EvalValue::Undefined => {
+            let err = EvalValue::String("TypeError: null or undefined is not an object".to_owned());
+            effects.push(EffectEvent::ExceptionThrown {
+                node: nid,
+                value: err.clone(),
+            });
+            HeapOpResult::Thrown(err, 0)
+        }
+        EvalValue::Array(aid) => {
+            let idx_opt = match index {
+                EvalValue::Int32(i) if *i >= 0 => Some(*i as usize),
+                EvalValue::Double(bits) => {
+                    let d = f64::from_bits(*bits);
+                    if d >= 0.0 && d.fract() == 0.0 && d < (u32::MAX as f64) {
+                        Some(d as usize)
+                    } else {
+                        None
+                    }
+                }
+                EvalValue::String(s) => s.parse::<usize>().ok(),
+                _ => None,
+            };
+            if let Some(u) = idx_opt {
+                let Some(arr) = heap.array(*aid) else {
+                    return HeapOpResult::Bail;
+                };
+                if u < arr.elements.len()
+                    && let Some(val) = arr.elements[u].clone()
+                {
+                    effects.push(EffectEvent::ArrayLoad {
+                        node: nid,
+                        array: *aid,
+                        index: u as i32,
+                        dense: false,
+                    });
+                    return HeapOpResult::Value(val, 0);
+                }
+                // Hole or out-of-bounds: walk array prototype chain if present.
+                let proto = arr.prototype;
+                if let Some(pid) = proto {
+                    return eval_get_property(
+                        nid,
+                        &EvalValue::Object(pid),
+                        &u.to_string(),
+                        heap,
+                        effects,
+                        remaining_budget,
+                        call_depth,
+                    );
+                }
+                effects.push(EffectEvent::ArrayLoad {
+                    node: nid,
+                    array: *aid,
+                    index: u as i32,
+                    dense: false,
+                });
+                return HeapOpResult::Value(EvalValue::Undefined, 0);
+            }
+            let Ok(key) = index.to_js_string() else {
+                return HeapOpResult::Bail;
+            };
+            eval_get_property(nid, base, &key, heap, effects, remaining_budget, call_depth)
+        }
+        EvalValue::Object(_) => {
+            let Ok(key) = index.to_js_string() else {
+                return HeapOpResult::Bail;
+            };
+            eval_get_property(nid, base, &key, heap, effects, remaining_budget, call_depth)
+        }
+        _ => HeapOpResult::Bail,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_generic_put_by_val(
+    nid: NodeId,
+    base: &EvalValue,
+    index: &EvalValue,
+    new_val: EvalValue,
+    strict: bool,
+    direct: bool,
+    heap: &mut EvalHeap,
+    effects: &mut Vec<EffectEvent>,
+    remaining_budget: usize,
+    call_depth: usize,
+) -> HeapOpResult {
+    match base {
+        EvalValue::Null | EvalValue::Undefined => {
+            let err = EvalValue::String("TypeError: null or undefined is not an object".to_owned());
+            effects.push(EffectEvent::ExceptionThrown {
+                node: nid,
+                value: err.clone(),
+            });
+            HeapOpResult::Thrown(err, 0)
+        }
+        EvalValue::Array(aid) => {
+            let idx_opt = match index {
+                EvalValue::Int32(i) if *i >= 0 => Some(*i as usize),
+                EvalValue::Double(bits) => {
+                    let d = f64::from_bits(*bits);
+                    if d >= 0.0 && d.fract() == 0.0 && d < 10_000.0 {
+                        Some(d as usize)
+                    } else {
+                        None
+                    }
+                }
+                EvalValue::String(s) => s.parse::<usize>().ok().filter(|&u| u < 10_000),
+                _ => None,
+            };
+            if let Some(u) = idx_opt {
+                let Some(arr) = heap.array_mut(*aid) else {
+                    return HeapOpResult::Bail;
+                };
+                if u >= arr.elements.len() {
+                    arr.elements.resize(u + 1, None);
+                }
+                // Widen array shape when storing a value incompatible with the current shape.
+                arr.shape = match (arr.shape, &new_val) {
+                    (ArrayShape::Int32, EvalValue::Int32(_)) => ArrayShape::Int32,
+                    (ArrayShape::Int32, EvalValue::Double(_)) => ArrayShape::Double,
+                    (ArrayShape::Double, EvalValue::Int32(_) | EvalValue::Double(_)) => {
+                        ArrayShape::Double
+                    }
+                    (ArrayShape::Generic, _) => ArrayShape::Generic,
+                    _ => ArrayShape::Contiguous,
+                };
+                arr.elements[u] = Some(new_val);
+                effects.push(EffectEvent::ArrayStore {
+                    node: nid,
+                    array: *aid,
+                    index: u as i32,
+                    dense: false,
+                });
+                return HeapOpResult::Value(EvalValue::Undefined, 0);
+            }
+            let Ok(key) = index.to_js_string() else {
+                return HeapOpResult::Bail;
+            };
+            eval_put_property(
+                nid,
+                base,
+                &key,
+                new_val,
+                strict,
+                direct,
+                heap,
+                effects,
+                remaining_budget,
+                call_depth,
+            )
+        }
+        EvalValue::Object(_) => {
+            let Ok(key) = index.to_js_string() else {
+                return HeapOpResult::Bail;
+            };
+            eval_put_property(
+                nid,
+                base,
+                &key,
+                new_val,
+                strict,
+                direct,
+                heap,
+                effects,
+                remaining_budget,
+                call_depth,
+            )
+        }
+        _ => HeapOpResult::Bail,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_invoke_callable(
+    nid: NodeId,
+    callee: CalleeId,
+    receiver: &EvalValue,
+    args: &[EvalValue],
+    heap: &mut EvalHeap,
+    effects: &mut Vec<EffectEvent>,
+    remaining_budget: usize,
+    call_depth: usize,
+) -> HeapOpResult {
+    if call_depth >= MAX_EVAL_CALL_DEPTH {
+        return HeapOpResult::BudgetExceeded(0);
+    }
+    let Some(body) = heap.callables.get(&callee).cloned() else {
+        // Never fabricate return values for unknown callees: bail to interpreter.
+        return HeapOpResult::Bail;
+    };
+    match body {
+        CallableBody::Graph(callee_graph) => {
+            let sub = evaluate_inner(
+                &callee_graph,
+                None,
+                receiver,
+                args,
+                heap,
+                remaining_budget,
+                call_depth + 1,
+            );
+            effects.extend(sub.effects);
+            match sub.outcome {
+                EvalOutcome::Returned(v) => HeapOpResult::Value(v, sub.steps),
+                EvalOutcome::Thrown(ex) => HeapOpResult::Thrown(ex, sub.steps),
+                EvalOutcome::BudgetExceeded { .. } => HeapOpResult::BudgetExceeded(sub.steps),
+                EvalOutcome::OsrExit(_)
+                | EvalOutcome::RuntimeError(_)
+                | EvalOutcome::UnsupportedOp { .. } => HeapOpResult::Bail,
+            }
+        }
+        CallableBody::CompiledPlan(plan) => {
+            let sub = evaluate_inner(
+                &plan.transformed_graph,
+                Some(&plan.osr_table),
+                receiver,
+                args,
+                heap,
+                remaining_budget,
+                call_depth + 1,
+            );
+            effects.extend(sub.effects);
+            match sub.outcome {
+                EvalOutcome::Returned(v) => HeapOpResult::Value(v, sub.steps),
+                EvalOutcome::Thrown(ex) => HeapOpResult::Thrown(ex, sub.steps),
+                EvalOutcome::BudgetExceeded { .. } => HeapOpResult::BudgetExceeded(sub.steps),
+                EvalOutcome::OsrExit(_)
+                | EvalOutcome::RuntimeError(_)
+                | EvalOutcome::UnsupportedOp { .. } => HeapOpResult::Bail,
+            }
+        }
+        CallableBody::NativeEffect(effect) => match effect {
+            NativeEffectKind::MutateProperty {
+                target,
+                property,
+                value,
+                transition_to,
+                return_value,
+            } => {
+                if let Some(obj) = heap.object_mut(target) {
+                    let offset = obj
+                        .own_properties
+                        .get(&property)
+                        .and_then(|s| match s {
+                            PropertySlot::Data { offset, .. } => Some(*offset),
+                            PropertySlot::Accessor { .. } => None,
+                        })
+                        .unwrap_or(PropertyOffset(obj.own_properties.len() as u32));
+                    obj.own_properties.insert(
+                        property.clone(),
+                        PropertySlot::Data {
+                            value,
+                            writable: true,
+                            offset,
+                        },
+                    );
+                    if let Some(s) = transition_to {
+                        obj.structure = s;
+                    }
+                    effects.push(EffectEvent::PropertyStore {
+                        node: nid,
+                        base: target,
+                        property,
+                        via_offset: false,
+                        transitioned_to: transition_to,
+                    });
+                }
+                HeapOpResult::Value(return_value, 1)
+            }
+            NativeEffectKind::MutateArg0Property {
+                property,
+                value,
+                transition_to,
+                return_value,
+            } => {
+                let target_val = args.first().unwrap_or(receiver);
+                if let EvalValue::Object(oid) = target_val
+                    && let Some(obj) = heap.object_mut(*oid)
+                {
+                    let offset = obj
+                        .own_properties
+                        .get(&property)
+                        .and_then(|s| match s {
+                            PropertySlot::Data { offset, .. } => Some(*offset),
+                            PropertySlot::Accessor { .. } => None,
+                        })
+                        .unwrap_or(PropertyOffset(obj.own_properties.len() as u32));
+                    obj.own_properties.insert(
+                        property.clone(),
+                        PropertySlot::Data {
+                            value,
+                            writable: true,
+                            offset,
+                        },
+                    );
+                    if let Some(s) = transition_to {
+                        obj.structure = s;
+                    }
+                    effects.push(EffectEvent::PropertyStore {
+                        node: nid,
+                        base: *oid,
+                        property,
+                        via_offset: false,
+                        transitioned_to: transition_to,
+                    });
+                }
+                HeapOpResult::Value(return_value, 1)
+            }
+            NativeEffectKind::MutateArg0ArrayElement {
+                index,
+                value,
+                new_shape,
+                return_value,
+            } => {
+                let target_val = args.first().unwrap_or(receiver);
+                if let EvalValue::Array(aid) = target_val
+                    && let Some(arr) = heap.array_mut(*aid)
+                {
+                    if index >= arr.elements.len() {
+                        arr.elements.resize(index + 1, None);
+                    }
+                    arr.elements[index] = value;
+                    if let Some(sh) = new_shape {
+                        arr.shape = sh;
+                    }
+                    effects.push(EffectEvent::ArrayStore {
+                        node: nid,
+                        array: *aid,
+                        index: index as i32,
+                        dense: false,
+                    });
+                }
+                HeapOpResult::Value(return_value, 1)
+            }
+            NativeEffectKind::ThrowValue(ex) => {
+                effects.push(EffectEvent::ExceptionThrown {
+                    node: nid,
+                    value: ex.clone(),
+                });
+                HeapOpResult::Thrown(ex, 1)
+            }
+            NativeEffectKind::ReturnConstant(v) => HeapOpResult::Value(v, 1),
+        },
     }
 }
