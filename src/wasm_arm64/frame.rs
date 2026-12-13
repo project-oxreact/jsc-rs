@@ -24,6 +24,8 @@ use super::encoder::{AArch64Encoder, DataSize, EncodeError, Gpr, MemOp, MemSize,
 pub const MEMORY_BASE: Gpr = Gpr::X27;
 /// Length of linear memory in bytes during a function body.
 pub const MEMORY_LEN: Gpr = Gpr::X28;
+/// One past the last addressable byte (`base + length`) during a body.
+pub const MEMORY_END: Gpr = Gpr::X26;
 /// Return-value register.
 pub const RETURN: Gpr = Gpr::X0;
 /// First scratch register.
@@ -84,6 +86,8 @@ pub struct FrameLayout {
     pub locals: u32,
     /// Number of 8-byte operand-stack spill slots.
     pub stack_slots: u32,
+    /// Number of 8-byte branch-join slots.
+    pub join_slots: u32,
     /// Total frame size, 16-byte aligned.
     pub bytes: u32,
 }
@@ -92,12 +96,20 @@ impl FrameLayout {
     /// Lays out `locals` and `stack_slots` after the saved registers.
     #[must_use]
     pub fn new(locals: u32, stack_slots: u32) -> Self {
+        Self::with_joins(locals, stack_slots, 0)
+    }
+
+    /// Lays out `locals`, operand spill slots and branch-join slots.
+    #[must_use]
+    pub fn with_joins(locals: u32, stack_slots: u32, join_slots: u32) -> Self {
         let used = SAVED_BYTES
             .saturating_add(locals.saturating_mul(8))
-            .saturating_add(stack_slots.saturating_mul(8));
+            .saturating_add(stack_slots.saturating_mul(8))
+            .saturating_add(join_slots.saturating_mul(8));
         Self {
             locals,
             stack_slots,
+            join_slots,
             bytes: used.saturating_add(15) & !15,
         }
     }
@@ -112,6 +124,12 @@ impl FrameLayout {
     #[must_use]
     pub const fn stack_offset(&self, index: u32) -> u32 {
         SAVED_BYTES + self.locals * 8 + index * 8
+    }
+
+    /// Offset of a branch-join slot from `x29`.
+    #[must_use]
+    pub const fn join_offset(&self, index: u32) -> u32 {
+        SAVED_BYTES + self.locals * 8 + self.stack_slots * 8 + index * 8
     }
 }
 
@@ -217,6 +235,7 @@ pub fn emit_prologue(enc: &mut AArch64Encoder, layout: &FrameLayout) -> Result<(
     enc.mov_reg(DataSize::X, Gpr::FP, Gpr::SP);
     enc.mov_reg(DataSize::X, MEMORY_BASE, Gpr::X0);
     enc.mov_reg(DataSize::X, MEMORY_LEN, Gpr::X1);
+    enc.add_reg(DataSize::X, MEMORY_END, Gpr::X0, Gpr::X1, Shift::Lsl, 0)?;
     Ok(())
 }
 

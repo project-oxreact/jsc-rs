@@ -57,7 +57,7 @@ pub fn evaluate_memory(
             }
             Op::Unreachable => return Err(TrapKind::Unreachable),
             Op::Return => return Ok(result(&stack)),
-            Op::Block { .. } | Op::Loop { .. } | Op::End => {}
+            Op::Block { .. } | Op::Loop { .. } | Op::End { .. } => {}
             Op::If { else_target, .. } => {
                 let (_, condition) = pop(&mut stack)?;
                 if condition as i32 == 0 {
@@ -65,23 +65,54 @@ pub fn evaluate_memory(
                     continue;
                 }
             }
-            Op::Else { end } => {
+            Op::Else { end, .. } => {
                 pc = end;
                 continue;
             }
-            Op::Br { target, drop } => {
-                for _ in 0..drop {
-                    stack.pop();
+            Op::Br {
+                target,
+                value,
+                target_base,
+                ..
+            } => {
+                let carried = if value.is_some() {
+                    Some(pop(&mut stack)?)
+                } else {
+                    None
+                };
+                stack.truncate(target_base as usize);
+                if let Some(carried) = carried {
+                    stack.push(carried);
                 }
                 pc = target;
                 continue;
             }
-            Op::BrIf { target } => {
+            Op::BrIf {
+                target,
+                value,
+                target_base,
+                ..
+            } => {
                 let (_, condition) = pop(&mut stack)?;
                 if condition as i32 != 0 {
+                    let carried = if value.is_some() {
+                        Some(pop(&mut stack)?)
+                    } else {
+                        None
+                    };
+                    stack.truncate(target_base as usize);
+                    if let Some(carried) = carried {
+                        stack.push(carried);
+                    }
                     pc = target;
                     continue;
                 }
+            }
+            Op::Select(ty) => {
+                let (_, condition) = pop(&mut stack)?;
+                let (_, rhs) = pop(&mut stack)?;
+                let (_, lhs) = pop(&mut stack)?;
+                stack.push((ty, if condition as i32 != 0 { lhs } else { rhs }));
             }
             Op::Load {
                 size,
@@ -110,6 +141,73 @@ pub fn evaluate_memory(
             }
             Op::MemorySize => {
                 push_i32(&mut stack, (memory.len() / 65536) as i32);
+            }
+            Op::F64Const(bits) => stack.push((ValType::F64, bits as i64)),
+            Op::F64ConvertI32S => {
+                let (_, value) = pop(&mut stack)?;
+                let converted = (value as i32) as f64;
+                stack.push((ValType::F64, converted.to_bits() as i64));
+            }
+            Op::F64ConvertI32U => {
+                let (_, value) = pop(&mut stack)?;
+                let converted = (value as u32) as f64;
+                stack.push((ValType::F64, converted.to_bits() as i64));
+            }
+            Op::F64ConvertI64S => {
+                let (_, value) = pop(&mut stack)?;
+                let converted = value as f64;
+                stack.push((ValType::F64, converted.to_bits() as i64));
+            }
+            Op::F64ConvertI64U => {
+                let (_, value) = pop(&mut stack)?;
+                let converted = (value as u64) as f64;
+                stack.push((ValType::F64, converted.to_bits() as i64));
+            }
+            Op::I32TruncF64S => {
+                let (_, value) = pop(&mut stack)?;
+                let x = f64::from_bits(value as u64);
+                let truncated = x.trunc();
+                if x.is_nan() || !(-2147483648.0..2147483648.0).contains(&truncated) {
+                    return Err(TrapKind::OutOfBoundsTrunc);
+                }
+                push_i32(&mut stack, truncated as i32);
+            }
+            Op::I32TruncF64U => {
+                let (_, value) = pop(&mut stack)?;
+                let x = f64::from_bits(value as u64);
+                let truncated = x.trunc();
+                if x.is_nan() || !(0.0..4294967296.0).contains(&truncated) {
+                    return Err(TrapKind::OutOfBoundsTrunc);
+                }
+                push_i32(&mut stack, truncated as u32 as i32);
+            }
+            Op::I64TruncF64S => {
+                let (_, value) = pop(&mut stack)?;
+                let x = f64::from_bits(value as u64);
+                let truncated = x.trunc();
+                if x.is_nan()
+                    || !(-9223372036854775808.0..9223372036854775808.0).contains(&truncated)
+                {
+                    return Err(TrapKind::OutOfBoundsTrunc);
+                }
+                stack.push((ValType::I64, truncated as i64));
+            }
+            Op::I64TruncF64U => {
+                let (_, value) = pop(&mut stack)?;
+                let x = f64::from_bits(value as u64);
+                let truncated = x.trunc();
+                if x.is_nan() || !(0.0..18446744073709551616.0).contains(&truncated) {
+                    return Err(TrapKind::OutOfBoundsTrunc);
+                }
+                stack.push((ValType::I64, truncated as u64 as i64));
+            }
+            Op::I64ReinterpretF64 => {
+                let (_, value) = pop(&mut stack)?;
+                stack.push((ValType::I64, value));
+            }
+            Op::F64ReinterpretI64 => {
+                let (_, value) = pop(&mut stack)?;
+                stack.push((ValType::F64, value));
             }
             Op::I32Eqz => {
                 let (_, value) = pop(&mut stack)?;

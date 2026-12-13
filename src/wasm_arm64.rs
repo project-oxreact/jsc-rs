@@ -16,11 +16,17 @@
 //! trap exits, and records per-site metadata. It never allocates executable
 //! memory, publishes code or executes native code.
 //!
+//! [`emulate`] is a separate, bounded decoder and execution model for the words
+//! this backend emits. Tests use it to exercise the actual output — frame
+//! spills, branches, memory guards and trap sites — without running native code.
+//!
 //! The default entry points are the checked 32-bit Wasm semantics. 64-bit
 //! memory/table modules are out of scope here; the validator and module parser
 //! own those widths.
 
+pub mod emulate;
 pub mod encoder;
+pub mod fp;
 pub mod frame;
 pub mod lower;
 pub mod reference;
