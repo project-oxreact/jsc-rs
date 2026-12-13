@@ -403,6 +403,26 @@ impl Parser<'_> {
         let mut base_start;
         let mut base = loop {
             base_start = self.token.span.start;
+            if self.word("import") {
+                self.bump();
+                if self.eat(".") {
+                    if self.lexer.mode != Mode::Module || !self.contextual("meta") {
+                        return Err(self.error("expected import.meta in module code"));
+                    }
+                    self.bump();
+                    break self.add_expr(base_start, ExprKind::ImportMeta);
+                }
+                if !constructors.is_empty() {
+                    return Err(self.error("cannot construct import directly"));
+                }
+                self.expect("(")?;
+                let specifier = self.expression(ASSIGN, true)?;
+                if self.eat(",") && !self.at(")") {
+                    return Err(self.error("dynamic import options are unsupported"));
+                }
+                self.expect(")")?;
+                break self.add_expr(base_start, ExprKind::DynamicImport(specifier));
+            }
             if !self.word("new") {
                 break self.primary(base_start)?;
             }

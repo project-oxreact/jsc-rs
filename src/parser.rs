@@ -19,7 +19,7 @@
 //! but do not implement the full Yarr grammar.
 //!
 //! Block functions are lexical, with Annex B aliases in sloppy code.
-//! Excludes dynamic import, import attributes, decorators,
+//! Excludes dynamic import options, import attributes, decorators,
 //! destructuring assignments, catch patterns and labels.
 //! Assignment and update targets must be identifiers or members, even in
 //! sloppy scripts where JSC defers certain call-target errors to runtime.

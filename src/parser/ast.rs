@@ -94,6 +94,8 @@ pub enum ExprKind {
     /// Base of a property access, or the callee of a derived constructor's super call.
     Super,
     NewTarget,
+    ImportMeta,
+    DynamicImport(ExprId),
     Class(Class),
     /// A private brand check, distinct from a normal binary `in`.
     PrivateIn {

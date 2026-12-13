@@ -80,7 +80,12 @@ pub fn parse_module(source: &[u16]) -> Result<Module, ParseError> {
     p.await_mode = KeywordMode::Operator;
     let mut record = Record::default();
     while p.token.kind != TokenKind::Eof {
-        if p.word("import") {
+        if p.word("import")
+            && !matches!(
+                p.lexer.clone().next_token().kind,
+                TokenKind::Punctuator("(" | ".")
+            )
+        {
             p.bump();
             p.import_clause(&mut record)?;
         } else if p.word("export") {
@@ -172,9 +177,6 @@ impl Parser<'_> {
     }
 
     fn import_clause(&mut self, record: &mut Record) -> Parsed<()> {
-        if self.at("(") || self.at(".") {
-            return Err(self.error("dynamic import and import.meta are unsupported"));
-        }
         if matches!(self.token.kind, TokenKind::String(_)) {
             self.request(record, false)?;
             return Ok(());
