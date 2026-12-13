@@ -185,3 +185,83 @@ fn journal_prefix_is_copied_only_for_attached_fixed_buffers() {
             .unwrap_or_else(|e| panic!("{source} {e:?}"));
     }
 }
+
+#[test]
+#[ignore = "requires OXREACT_SOURCE, Node and installed OxReact dependencies"]
+fn journal_growth_reuse_and_snapshot_match_node() {
+    use std::fmt::Write;
+
+    const BUILD: &str = r#"
+const result = require("esbuild").buildSync({
+  stdin: { contents: process.argv[1], resolveDir: process.cwd() },
+  bundle: true, write: false, format: "iife", target: "es2022"
+});
+const code = result.outputFiles[0].text;
+if (code.length > 500000) throw Error("unexpected bundle size");
+const batches = [];
+require("node:vm").runInNewContext(code, {
+  flushOxJournal(buffer, len) {
+    const bytes = Buffer.from(buffer,0,len);
+    batches.push(bytes.toString("hex"));
+    return bytes.readUInt32LE() / 16;
+  }
+}, {timeout: 5000});
+if (batches.length !== 3) throw Error("expected two flushes and a snapshot");
+process.stdout.write(batches.join("\n") + "\n" + code);
+"#;
+
+    const APP: &str = r#"
+import { AtomKind, Journal, Opcode } from "./packages/@oxreact/dom/src/journal.ts";
+const journal = new Journal((buffer, length) => flushOxJournal(buffer, length));
+const tag = journal.intern(AtomKind.Tag, "div");
+const attr = journal.intern(AtomKind.Attribute, "data-testid");
+journal.record(Opcode.CreateElement, 2, tag, 0);
+journal.record(Opcode.SetAttr, 2, attr, "inc");
+journal.record(Opcode.CreateText, 3, "count: 0 — " + "x".repeat(260), 0);
+journal.record(Opcode.Insert, 1, 2, 0);
+journal.record(Opcode.Insert, 2, 3, 0);
+const first = journal.flush();
+journal.record(Opcode.SetText, 3, "count: 1", 0);
+const second = journal.flush();
+journal.record(Opcode.SetText, 3, "snap", 0);
+const snap = journal.snapshot();
+if (first !== 7 || second !== 1 || !journal.hasPendingRecords) throw Error("invalid flush");
+flushOxJournal(snap, snap.byteLength);
+"#;
+
+    let output = std::process::Command::new("timeout")
+        .args(["20s", "node", "--max-old-space-size=192", "-e", BUILD, APP])
+        .current_dir(std::env::var_os("OXREACT_SOURCE").expect("set OXREACT_SOURCE"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let response = String::from_utf8(output.stdout).unwrap();
+    let mut parts = response.splitn(4, '\n');
+    let expected: Vec<_> = parts.by_ref().take(3).collect();
+    let mut batches = Vec::new();
+    let mut scratch = Vec::new();
+    let mut app = Context::new(&[("flushOxJournal", 2)], &[], |_, args| {
+        let length = args[1].as_scalar().unwrap().as_number().unwrap();
+        assert!((16.0..=4096.0).contains(&length) && length.fract() == 0.0);
+        scratch.resize(length as usize, 0);
+        assert!(args[0].copy_fixed_buffer_into(0, &mut scratch));
+        let mut hex = String::new();
+        for byte in &scratch {
+            write!(hex, "{byte:02x}").unwrap();
+        }
+        batches.push(hex);
+        let bytes = u32::from_le_bytes(scratch[..4].try_into().unwrap());
+        Ok(Primitive::Number(f64::from(bytes / 16)))
+    })
+    .unwrap();
+    app.evaluate(&units(parts.next().unwrap()), 500_000)
+        .unwrap();
+    drop(app);
+    assert_eq!(batches, expected);
+    assert!(batches[0].len() > 2 * 256);
+    assert_eq!(batches[2].len(), 2 * 48);
+}
