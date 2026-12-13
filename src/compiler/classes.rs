@@ -137,7 +137,8 @@ impl Compiler<'_> {
                 Callee::Register(parent),
                 interpreter::NEW_TARGET as i32,
                 args,
-                Some((0, 0)),
+                (0, 0),
+                CallKind::SuperConstruct,
             )?;
             child.derived_this = Some(receiver);
             receiver
@@ -216,7 +217,13 @@ impl Compiler<'_> {
                 depth,
                 spread::List::Arguments,
             )?;
-            self.emit_varargs(Callee::Register(parent), target, args, Some(call))?
+            self.emit_varargs(
+                Callee::Register(parent),
+                target,
+                args,
+                call,
+                CallKind::SuperConstruct,
+            )?
         } else {
             let args = arguments
                 .iter()

@@ -316,10 +316,10 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "symbol-toprimitive-errors.js",
         Fails("Unsupported symbol property key"),
     ),
-    // Spread in method calls.
+    // Math.random is unavailable.
     (
         "has-own-property-name-cache-symbols-and-strings.js",
-        Fails("Unsupported spread in constructor or method call"),
+        Fails("Unsupported call target at UTF-16 offset 324"),
     ),
     // Ten million iterations that each make an object and a symbol, which exhausts the default instruction budget.
     (

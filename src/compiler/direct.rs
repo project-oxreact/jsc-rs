@@ -189,7 +189,7 @@ impl Compiler<'_> {
         if spread && construct {
             return Err(Error::Unsupported {
                 offset,
-                feature: "spread in constructor or method call",
+                feature: "spread in host constructor",
             });
         }
         // Parentheses preserve a member reference, but a chain ending in
@@ -208,12 +208,6 @@ impl Compiler<'_> {
                 object, property, ..
             } => {
                 let host = self.method(p, *object, property);
-                if spread && host.is_some() {
-                    return Err(Error::Unsupported {
-                        offset,
-                        feature: "spread in constructor or method call",
-                    });
-                }
                 match host {
                     Some(host) if !host.takes_receiver() => Callee::Host(host),
                     _ => return self.member_call(p, id, member, host, next),
@@ -276,14 +270,9 @@ impl Compiler<'_> {
                     });
                 }
             };
-            let args = self.spread_list(
-                p,
-                arguments.iter().copied().map(Some),
-                next,
-                spread::List::Arguments,
-            )?;
+            let args = self.spread_arguments(p, arguments, next)?;
             let receiver = self.constant(Word::UNDEFINED)?;
-            return self.emit_varargs(target, receiver, args, None);
+            return self.emit_varargs(target, receiver, args, call, CallKind::Call);
         }
         for &arg in arguments {
             inputs.push(self.expr(p, arg, next)?);
@@ -390,7 +379,8 @@ impl Compiler<'_> {
             Callee::Register(target),
             receiver.unwrap_or(undefined),
             inputs.get(1).copied().unwrap_or(undefined),
-            None,
+            call,
+            CallKind::Call,
         )
     }
 
@@ -399,7 +389,8 @@ impl Compiler<'_> {
         callee: Callee<Builtin>,
         receiver: i32,
         list: i32,
-        super_call: Option<(usize, usize)>,
+        call: (usize, usize),
+        kind: CallKind,
     ) -> Result<i32> {
         // Like op_call, static calls use a symbolic callee register.
         let target = match callee {
@@ -409,10 +400,10 @@ impl Compiler<'_> {
         let dst = self.local()?;
         let free = self.local()?;
         let site = self.out.emit(
-            opcode(if super_call.is_some() {
-                "op_super_construct_varargs"
-            } else {
-                "op_call_varargs"
+            opcode(match kind {
+                CallKind::Call => "op_call_varargs",
+                CallKind::Construct => "op_construct_varargs",
+                CallKind::SuperConstruct => "op_super_construct_varargs",
             }),
             &[
                 Register(dst),
@@ -424,9 +415,7 @@ impl Compiler<'_> {
                 Unsigned(0),
             ],
         )?;
-        if let Some(span) = super_call {
-            self.expression_spans.insert(site.offset(), span);
-        }
+        self.expression_spans.insert(site.offset(), call);
         self.calls.insert(site.offset(), (target, callee));
         Ok(dst)
     }

@@ -43,10 +43,10 @@
 //! results use a persistent rope bounded by JavaScriptCore's JSString::MaxLength.
 //! For-in snapshots enumerable string keys and rechecks each before use.
 //! For-of, array patterns and spread use intrinsic iteration over arrays,
-//! arguments, strings, Map, Set and collection iterators. Spread in array
-//! literals and ordinary script calls is bounded to 2^20 output slots.
-//! Custom iterators, typed array iteration, object spread and spread into
-//! constructors and calls with intrinsic dispatch are unsupported.
+//! arguments, strings, numeric typed arrays, Map, Set and their iterators.
+//! Spread in array literals, script calls and construction is bounded to
+//! 2^20 output slots. Custom iterators, object spread and spread into
+//! statically dispatched host calls and constructors are unsupported.
 //! Object rest copies enumerable own string keys, with work charged to the
 //! instruction and key snapshot budgets.
 //! Date is described in the `date` module: UTC always, local time with `system-icu`.
@@ -928,9 +928,19 @@ impl<'a> Compiler<'a> {
                     // Keep unsupported built-in constructors explicit.
                     return self.construct_date(p, *callee, arguments, call, next);
                 }
-                // Capture the function before arguments run. Its current
-                // prototype is only consulted by op_construct afterwards.
+                // The same captured function supplies the callee and new.target.
+                // Its current prototype is consulted only after expansion.
                 let target = self.constructor_operand(p, *callee, next)?;
+                if spread::contains(p, arguments) {
+                    let list = self.spread_arguments(p, arguments, next)?;
+                    return self.emit_varargs(
+                        Callee::Register(target),
+                        target,
+                        list,
+                        call,
+                        CallKind::Construct,
+                    );
+                }
                 let mut args = Vec::with_capacity(arguments.len());
                 for &arg in arguments {
                     args.push(self.expr(p, arg, next)?);

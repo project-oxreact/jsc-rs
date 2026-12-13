@@ -46,7 +46,13 @@ impl Compiler<'_> {
                     depth,
                     spread::List::Arguments,
                 )?;
-                return self.emit_varargs(Callee::Register(method), receiver, list, None);
+                return self.emit_varargs(
+                    Callee::Register(method),
+                    receiver,
+                    list,
+                    call,
+                    CallKind::Call,
+                );
             }
             let mut inputs = vec![receiver];
             for &arg in arguments {
@@ -55,7 +61,9 @@ impl Compiler<'_> {
             return self.script_method(method, &inputs, host.map(|_| key), call);
         }
         let grouped = *callee != member;
-        if host.is_none()
+        let spread = spread::contains(p, arguments);
+        if !spread
+            && host.is_none()
             && !optional_base
             && !optional
             && !grouped
@@ -80,7 +88,7 @@ impl Compiler<'_> {
         // Resolve the function before arguments can change the base, key,
         // property or prototype. An intrinsic has no function register to
         // test, but a script shadow (including undefined) takes precedence.
-        let dispatch = if let Some(host) = host {
+        let dispatch = if let Some(host) = host.filter(|_| !spread) {
             let found = self.emit_call(
                 Callee::Host(Host::HasMethod {
                     home: host.method_home(),
@@ -95,21 +103,23 @@ impl Compiler<'_> {
                 .branch(opcode("op_jfalse"), &[Register(found)], absent)?;
             Some((host, found, absent))
         } else {
-            None
-        };
-        let function = self.get_member((receiver, key))?;
-        if *optional {
-            if host.is_none()
-                && let Property::Computed(id) = property
-                && !matches!(p.expr(*id).kind, ExprKind::String(_) | ExprKind::Number(_))
-            {
+            // Spread needs a callable value, even when the name suggests a
+            // built-in. A virtual method must not look like a missing optional
+            // callee, but an explicit undefined shadow can short-circuit.
+            let dynamic_key = matches!(property, Property::Computed(id)
+                if !matches!(p.expr(*id).kind, ExprKind::String(_) | ExprKind::Number(_)));
+            if (spread || *optional) && (host.is_some() || dynamic_key) {
                 self.emit_call(
-                    Callee::Host(Host::CheckOptionalKey),
-                    &[function, receiver, key],
+                    Callee::Host(Host::CheckVirtualMethod),
+                    &[receiver, key],
                     call,
                     false,
                 )?;
             }
+            None
+        };
+        let function = self.get_member((receiver, key))?;
+        if *optional {
             self.guard_nullish(function)?;
         }
         if let Some((_, _, absent)) = dispatch {
@@ -129,14 +139,23 @@ impl Compiler<'_> {
             self.out.bind(ready)?;
         }
 
-        if spread::contains(p, arguments) {
-            let list = self.spread_list(
-                p,
-                arguments.iter().copied().map(Some),
-                depth,
-                spread::List::Arguments,
+        if spread {
+            let list = self.spread_arguments(p, arguments, depth)?;
+            // Like a fixed-arity call, diagnose a non-callable value only
+            // after every argument and iterator step has completed.
+            self.emit_call(
+                Callee::Host(Host::CheckMethod),
+                &[function, receiver],
+                call,
+                false,
             )?;
-            return self.emit_varargs(Callee::Register(function), receiver, list, None);
+            return self.emit_varargs(
+                Callee::Register(function),
+                receiver,
+                list,
+                call,
+                CallKind::Call,
+            );
         }
         let mut inputs = vec![receiver];
         let skip = if host.is_some() && !grouped && !optional && !arguments.is_empty() {

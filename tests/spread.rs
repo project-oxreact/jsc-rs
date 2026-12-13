@@ -124,6 +124,113 @@ const CASES: &[(&str, &str)] = &[
       print(f(...Array(300).fill(1)))",
         "301",
     ),
+    (
+        "let log='',xs=[1,2],o={v:4,push(...ys){log+='m';return this.v+':'+ys.join()}};
+         function base(){log+='b';return o}
+         function key(){log+='k';return 'push'}
+         function arg(){log+='a';return xs}
+         function change(){log+='c';o.push=null;o=null;xs[0]=8;return 3}
+         print(base()[key()](0,...arg(),change(),...arg()),log)",
+        "4:0,1,2,3,8,2 bkacam",
+    ),
+    (
+        "let obj={v:3,map(a,...r){return this.v+a+r.length},call(){return this.v}};
+         let child=Object.create(obj);child.v=7;
+         print(obj.map(...[2,3]),child?.map?.(...[2,3]),(child?.['map'])(...[1]),obj.call(...[]));
+         let a=[1];a.push=function(x){return this[0]+x};print(a.push(...[8]))",
+        "6 10 8 3\n9",
+    ),
+    (
+        "let k=Symbol('m');let o={[k](...xs){return this===o && xs[0]===k}};
+         print(o?.[k]?.(...new Set([k])));
+         function C(x){this.x=x}o[k]=C;print(new o[k](...[k]).x===k);
+         C.call=function(x){return this===C && x};print(C.call(...[3]))",
+        "true\ntrue\n3",
+    ),
+    (
+        "let o={m(...xs){return xs.join()}},it=[1,2].values();
+         print(o.m(...it,it.next().done,...it));
+         let xs=[3,4];function C(...args){this.args=args}
+         let c=new C(...xs,xs.pop(),...xs);print(c.args.join())",
+        "1,2,true\n3,4,4,3",
+    ),
+    (
+        "let n=0,it=[1,2].values(),o={push:null};
+         print(null?.[n++](...it).x,o.push?.(...it,n++),(null?.push)?.(...null),n);
+         print(it.next().value);
+         try{(null?.push)(...it,n++)}catch(e){print(e.name,n,it.next().done)}
+         try{null.push?.(...[n++])}catch(e){print(e.name,n)}
+         try{({push:0}).push?.(...[n++])}catch(e){print(e.name,n)}",
+        "undefined undefined undefined 0\n1\nTypeError 1 true\nTypeError 1\nTypeError 2",
+    ),
+    (
+        "let n=0,o={m:42};try{o.m(...[n++])}catch(e){print(e.message,n)}
+         try{o.m(...null,n++)}catch(e){print(e.name,e.message,n)}
+         try{new o.m(...{},n++)}catch(e){print(e.name,e.message,n)}",
+        "o.m is not a function. (In 'o.m(...[n++])', 'o.m' is 42) 1\nTypeError Spread syntax requires ...iterable not be null or undefined 1\nTypeError Spread syntax requires ...iterable[Symbol.iterator] to be a function 1",
+    ),
+    (
+        "let log='';function C(a,...rest){log+='C';this.args=[a,...rest];this.t=new.target}
+         function B(){log+='B'}let obj={C};
+         function base(){log+='b';return obj}function key(){log+='k';return 'C'}
+         function arg(){log+='s';obj.C=B;C.prototype={v:8};return [1,2]}
+         let c=new (base()[key()])(...arg(),3,...'xy');
+         print(log,c.args.join(),c.t===C,c.v,c instanceof C,c instanceof B)",
+        "bksC 1,2,3,x,y true 8 true false",
+    ),
+    (
+        "function C(x=7,...r){this.x=x;this.n=arguments.length;this.r=r;return 1}
+         let a=new C(...[]),b=new C(...[,3],...new Set([4,5,4]));
+         print(a.x,a.n,b.x,b.n,b.r.join());
+         function F(x){return {n:x}}print(new F(...[9]).n);
+         let factory=()=>C;print(new (factory())(...[6]).x)",
+        "7 0 7 4 3,4,5\n9\n6",
+    ),
+    (
+        "class Box { constructor(x,...r){this.x=x;this.r=r;this.t=new.target}
+           static of(...a){return new this(...a)}
+           map(...a){return this.x+this.r.length+a.length} }
+         let b=Box.of(...new Uint8Array([4,5,6]));
+         print(b instanceof Box,b.t===Box,b.map(...'hi'),b?.map?.(...[]))",
+        "true true 8 6",
+    ),
+    (
+        "function Array(x){this.x=x}let c=new Array(...[9]);print(c.x,c instanceof Array);
+         function C(x){this.x=x}let obj={C};print(new (obj?.C)(...[2]).x);
+         let n=0;try{new (null?.C)(...[++n])}catch(e){print(e.name,n)}
+         try{new X(...[++n])}catch(e){print(e.name,n)}let X=C",
+        "9 true\n2\nTypeError 1\nReferenceError 1",
+    ),
+    (
+        "let n=0,f=()=>++n;try{new f(...[n++])}catch(e){print(e.name,n)}
+         let o={m(){n++}};try{new o.m(...[n++])}catch(e){print(e.name,n)}
+         function Bad(x){this.x=x;throw this}
+         try{new Bad(...[3])}catch(e){print(e.x,e instanceof Bad)}",
+        "TypeError 1\nTypeError 2\n3 true",
+    ),
+    (
+        "let log='';function C(){log+='C'}let o={m(){log+='m'}};
+         function fail(){log+='x';throw 42}
+         try{new C(log+='a',...fail(),log+='b')}catch(e){log+=e}finally{log+='!'}
+         try{o?.m?.(...[1],...fail(),log+='y')}catch(e){log+=e}print(log)",
+        "ax42!x42",
+    ),
+    (
+        "let b=new ArrayBuffer(4,{maxByteLength:8}),v=new Uint8Array(b,0,4),it=v.values();
+         let n=0;function C(){n++}let o={m:C};b.resize(0);
+         try{o.m(...it,n++)}catch(e){print(e.name,n)}
+         try{new C(...it,n++)}catch(e){print(e.name,n)}
+         b.resize(4);v[0]=7;print(it.next().value)",
+        "TypeError 0\nTypeError 0\n7",
+    ),
+    (
+        "let log='';function C(){log+='c'}let obj={m:C};
+         function f(){arguments.length=1n;
+           try{new C(...arguments,log+='x')}catch(e){log+=e.name}
+           try{obj.m(...arguments,log+='y')}catch(e){log+=e.name}}
+         f(1);print(log)",
+        "TypeErrorTypeError",
+    ),
 ];
 
 #[test]
@@ -146,16 +253,27 @@ fn spread_in_arrays_and_calls() {
 
 #[test]
 fn expansion_uses_iterator_bytecode_and_shared_limits() {
-    let code = script("function f(...xs){return xs.length} f(0,...[1],...['a'])");
+    let code = script(
+        "function F(...xs){this.xs=xs} F.prototype.m=function(){return this.xs.length};
+        function f(x){return x} f(...[new F(0,...[1],...['a']).m(...[])])",
+    );
+    assert_eq!(code.execute(1000).unwrap().get_u32(), Some(3));
     let ops = jsc_rs::bytecode::instructions(&code.bytecode().bytes)
         .map(|i| i.unwrap().opcode().name)
         .collect::<Vec<_>>();
-    for op in ["op_iterator_open", "op_iterator_next", "op_call_varargs"] {
+    for op in [
+        "op_iterator_open",
+        "op_iterator_next",
+        "op_call_varargs",
+        "op_construct_varargs",
+    ] {
         assert!(ops.contains(&op), "{ops:?}");
     }
     for source in [
         "let a=[];a.length=4294967295;[...a]",
         "function f(){} let a=[];a.length=4294967295;f(...a)",
+        "function F(){} new F(...Array(100))",
+        "({m(){}}).m(...Array(100))",
     ] {
         assert!(
             matches!(
@@ -177,9 +295,10 @@ fn unsupported_spreads() {
     for source in [
         "print(...[1])",
         "Math.max(...[1])",
-        "function f(){} f.call(null,...[])",
         "new Array(...[])",
         "new Set(...[[1]])",
+        "function C(){} new C(...{[Symbol.iterator](){throw 1}})",
+        "({m(){}}).m(...{[Symbol.iterator](){throw 1}})",
         "({...{a:1}})",
     ] {
         assert!(
@@ -190,8 +309,31 @@ fn unsupported_spreads() {
             "{source}"
         );
     }
-    {
-        let source = "let it=new Set().values();it.next=()=>({done:true});[...it]";
+    // These keys may resolve to script shadows. Reject virtual builtins
+    // at lookup, before a missing value can silently short-circuit.
+    for source in [
+        "function f(){} f.call(null,...[])",
+        "let k='push'; [][k](...[1])",
+        "[].push?.(...[1])",
+        "({}).hasOwnProperty(...['x'])",
+        "new Map().getOrInsertComputed?.(...[1,()=>2])",
+    ] {
+        assert!(
+            matches!(
+                script(source).execute_value(1000),
+                Err(Error::Unsupported {
+                    opcode: "op_call",
+                    ..
+                })
+            ),
+            "{source}"
+        );
+    }
+    for source in [
+        "let it=new Set().values();it.next=()=>({done:true});[...it]",
+        "let it=[1].values();it.next=()=>{throw 1};({m(){}}).m(...it)",
+        "let it=new Set([1]).values();it.next=()=>{throw 2};function C(){}new C(...it)",
+    ] {
         assert!(
             matches!(
                 script(source).execute_value(1000),
@@ -251,6 +393,34 @@ fn upstream_spread() {
         assert_eq!(
             run(env!("CARGO_BIN_EXE_jsc").as_ref(), &args),
             run(&native, &args),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE, NATIVE_JSC and timeout"]
+fn upstream_constructor_spread() {
+    let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+    let stress = PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
+        .join("JSTests/stress");
+    for name in [
+        "construct-spread-overwritten-variable.js",
+        "construct-spread-overwritten-variable-2.js",
+        "construct-forward-varargs-for-inlined-escaped-arguments.js",
+        "construct-varargs-inline-smaller-Foo.js",
+        "construct-varargs-inline.js",
+        "construct-varargs-no-inline.js",
+    ] {
+        let source = std::fs::read_to_string(stress.join(name)).unwrap();
+        // Exercise all six arities without the JIT warm-up count.
+        let source = format!(
+            "var testLoopCount = 8; if (testLoopCount !== 8) throw 'loop count';\n{source}"
+        );
+        let args = ["-e".as_ref(), source.as_ref()];
+        assert!(run(&native, &args).is_empty(), "{name}");
+        assert!(
+            run(env!("CARGO_BIN_EXE_jsc").as_ref(), &args).is_empty(),
             "{name}"
         );
     }

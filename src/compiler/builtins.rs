@@ -89,7 +89,7 @@ pub(super) enum Host {
         optional: bool,
     },
     CheckMethod,
-    CheckOptionalKey,
+    CheckVirtualMethod,
     ConstructorMember,
     ClassHeritage,
     CheckFunctionMethod,
@@ -762,15 +762,10 @@ impl Builtin {
             let lookup = concrete || (optional && virtual_method(receiver, first).is_none());
             return Ok(Word::from_bool(lookup).into());
         }
-        if let Host::CheckOptionalKey = self.host {
-            // A dynamic key can select a virtual intrinsic. An undefined
-            // shadow short-circuits, but an unrepresented native function
-            // must remain explicit, just as for an ordinary computed call.
-            let receiver = argument(args, 1);
-            let key = argument(args, 2);
-            if first.as_scalar().is_some_and(Word::is_undefined)
-                && let Some(host) = virtual_method(receiver, key)
-                && !runtime.has_method(receiver, key, host.method_home(), site)?
+        if let Host::CheckVirtualMethod = self.host {
+            let key = argument(args, 1);
+            if let Some(host) = virtual_method(first, key)
+                && !runtime.has_method(first, key, host.method_home(), site)?
             {
                 return Err(Error::Unsupported {
                     offset: self.offset,
@@ -1077,8 +1072,8 @@ impl Builtin {
             | Host::MapGetOrInsertComputed
             | Host::HasMethod { .. }
             | Host::CheckMethod
-            | Host::CheckOptionalKey
             | Host::ClassHeritage
+            | Host::CheckVirtualMethod
             | Host::ConstructorMember
             | Host::Forward(_)
             | Host::CheckFunctionMethod => unreachable!(),

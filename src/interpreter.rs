@@ -558,7 +558,7 @@ where
                         }
                     }
                 }
-                "call_varargs" | "super_construct_varargs" => {
+                "call_varargs" | "construct_varargs" | "super_construct_varargs" => {
                     if inst.operands().nth(5).is_none_or(|start| start.raw != 0) {
                         return Err(unsupported);
                     }
@@ -574,10 +574,10 @@ where
                         resume: pc,
                         dst: reg(0)?,
                         callee: reg(1)?,
-                        kind: if op == "super_construct_varargs" {
-                            CallKind::SuperConstruct
-                        } else {
-                            CallKind::Call
+                        kind: match op {
+                            "construct_varargs" => CallKind::Construct,
+                            "super_construct_varargs" => CallKind::SuperConstruct,
+                            _ => CallKind::Call,
                         },
                         receiver: read(2)?,
                         args,

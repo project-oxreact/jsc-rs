@@ -17,6 +17,20 @@ pub(super) fn contains<'a>(p: &Program, ids: impl IntoIterator<Item = &'a ExprId
 }
 
 impl Compiler<'_> {
+    pub(super) fn spread_arguments(
+        &mut self,
+        p: &Program,
+        arguments: &[ExprId],
+        depth: u16,
+    ) -> Result<i32> {
+        self.spread_list(
+            p,
+            arguments.iter().copied().map(Some),
+            depth,
+            List::Arguments,
+        )
+    }
+
     // A call uses a private array, so later argument expressions cannot
     // change already expanded values. Each spread runs to exhaustion before
     // evaluation of the next expression starts.
@@ -33,7 +47,7 @@ impl Compiler<'_> {
         let index = self.snapshot(zero)?;
         // Bound materialization like Array.from and Interpreter::maxArguments.
         // Never allocate based on the (possibly sparse) input's length.
-        // For calls, keep one extra item to signal overflow to op_call_varargs.
+        // For calls, keep one extra item to signal overflow at the call.
         // Continue evaluating all remaining arguments before it throws.
         let limit = self.constant(Word::from_i32(match list {
             List::Array { .. } => 1 << 20,
