@@ -453,8 +453,11 @@ const UPSTREAM: &[(&str, Option<&str>)] = &[
         Some("Invalid or unsupported binding json1"),
     ),
     ("json-fast-stringifier-on-cyclic-structure.js", None),
-    // The optional chain parses. The shell lacks createGlobalObject().
-    ("json-range-error.js", Some("Unsupported call target")),
+    // The script uses direct eval with a declaration that shadows a host global.
+    (
+        "json-range-error.js",
+        Some("Unsupported eval replacing a host global"),
+    ),
 ];
 
 #[test]
