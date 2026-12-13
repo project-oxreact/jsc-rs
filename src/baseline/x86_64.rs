@@ -96,10 +96,22 @@ const OP_JMP_REL32: u8 = 0xe9;
 const OP_GROUP3_EV: u8 = 0xf7;
 const OP_GROUP5_EV: u8 = 0xff;
 
+const OP2_CVTSI2SD_VSD_ED: u8 = 0x2a;
+const OP2_CVTTSD2SI_GD_WSD: u8 = 0x2c;
+const OP2_UCOMISD_VSD_WSD: u8 = 0x2e;
+const OP2_ADDSD_VSD_WSD: u8 = 0x58;
+const OP2_MULSD_VSD_WSD: u8 = 0x59;
+const OP2_SUBSD_VSD_WSD: u8 = 0x5c;
+const OP2_DIVSD_VSD_WSD: u8 = 0x5e;
+const OP2_MOVD_VD_ED: u8 = 0x6e;
+const OP2_MOVD_ED_VD: u8 = 0x7e;
 const OP2_JCC_REL32: u8 = 0x80;
 const OP2_SETCC: u8 = 0x90;
 const OP2_IMUL_GV_EV: u8 = 0xaf;
 const OP2_MOVZX_GV_EB: u8 = 0xb6;
+
+const PRE_SSE_66: u8 = 0x66;
+const PRE_SSE_F2: u8 = 0xf2;
 
 const GROUP1_OP_ADD: u8 = 0;
 const GROUP1_OP_OR: u8 = 1;
@@ -136,6 +148,7 @@ pub enum Condition {
     BelowOrEqual = 0x6,
     Signed = 0x8,
     NotSigned = 0x9,
+    Parity = 0xa,
     Less = 0xc,
     GreaterOrEqual = 0xd,
     LessOrEqual = 0xe,
@@ -245,6 +258,77 @@ impl Gpr {
 impl fmt::Display for Gpr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
+    }
+}
+
+/// x86-64 SSE2 scalar floating-point register (`assembler/X86_64Registers.h`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Xmm {
+    Xmm0 = 0,
+    Xmm1 = 1,
+    Xmm2 = 2,
+    Xmm3 = 3,
+    Xmm4 = 4,
+    Xmm5 = 5,
+    Xmm6 = 6,
+    Xmm7 = 7,
+    Xmm8 = 8,
+    Xmm9 = 9,
+    Xmm10 = 10,
+    Xmm11 = 11,
+    Xmm12 = 12,
+    Xmm13 = 13,
+    Xmm14 = 14,
+    Xmm15 = 15,
+}
+
+impl Xmm {
+    /// Hardware XMM register encoding (`0..=15`).
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    /// Low 3 bits encoded into ModR/M `reg` or `r/m`.
+    #[must_use]
+    pub const fn low3(self) -> u8 {
+        self.code() & 0b111
+    }
+
+    /// High bit (`xmm8..=xmm15`) encoded into `REX.R` or `REX.B`.
+    #[must_use]
+    pub const fn rex_bit(self) -> u8 {
+        self.code() >> 3
+    }
+
+    /// Whether using this XMM register requires a REX prefix.
+    #[must_use]
+    pub const fn requires_rex(self) -> bool {
+        self.code() >= 8
+    }
+
+    /// Canonical Intel-syntax register name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Xmm0 => "xmm0",
+            Self::Xmm1 => "xmm1",
+            Self::Xmm2 => "xmm2",
+            Self::Xmm3 => "xmm3",
+            Self::Xmm4 => "xmm4",
+            Self::Xmm5 => "xmm5",
+            Self::Xmm6 => "xmm6",
+            Self::Xmm7 => "xmm7",
+            Self::Xmm8 => "xmm8",
+            Self::Xmm9 => "xmm9",
+            Self::Xmm10 => "xmm10",
+            Self::Xmm11 => "xmm11",
+            Self::Xmm12 => "xmm12",
+            Self::Xmm13 => "xmm13",
+            Self::Xmm14 => "xmm14",
+            Self::Xmm15 => "xmm15",
+        }
     }
 }
 
@@ -649,6 +733,21 @@ impl X86_64Encoder {
     /// Emit `addl src, dst` (`OP_ADD_EvGv = 0x01`), zero-extending bits 32..63 (`X86Assembler::addl_rr`).
     pub fn addl_rr(&mut self, src: Gpr, dst: Gpr) {
         self.one_byte_op32_rr(OP_ADD_EV_GV, src.code(), dst);
+    }
+
+    /// Emit `addq src, dst` (`OP_ADD_EvGv = 0x01`, 64-bit, `X86Assembler::addq_rr`).
+    pub fn addq_rr(&mut self, src: Gpr, dst: Gpr) {
+        self.one_byte_op64_rr(OP_ADD_EV_GV, src.code(), dst);
+    }
+
+    /// Emit `subq src, dst` (`OP_SUB_EvGv = 0x29`, 64-bit, `X86Assembler::subq_rr`).
+    pub fn subq_rr(&mut self, src: Gpr, dst: Gpr) {
+        self.one_byte_op64_rr(OP_SUB_EV_GV, src.code(), dst);
+    }
+
+    /// Emit `xorq src, dst` (`OP_XOR_EvGv = 0x31`, 64-bit, `X86Assembler::xorq_rr`).
+    pub fn xorq_rr(&mut self, src: Gpr, dst: Gpr) {
+        self.one_byte_op64_rr(OP_XOR_EV_GV, src.code(), dst);
     }
 
     /// Emit `addl imm32, dst` (`X86Assembler::addl_ir`).
@@ -1059,6 +1158,74 @@ impl X86_64Encoder {
         self.jcc_rel32(CONDITION_OVERFLOW, BranchKind::JoRel32)
     }
 
+    /// Emit `jp rel32` (`0F 8A 00 00 00 00`, parity / unordered NaN branch, `X86Assembler::jp`).
+    pub fn jp_rel32(&mut self) -> BranchSite {
+        self.jcc_rel32_cond(Condition::Parity)
+    }
+
+    /// Emit `movq dst_xmm, src_gpr` (`66 REX.W 0F 6E /r`, `X86Assembler::movq_rr(RegisterID, XMMRegisterID)`).
+    pub fn movq_gpr_xmm(&mut self, src: Gpr, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, true, OP2_MOVD_VD_ED, dst.code(), src.code());
+    }
+
+    /// Emit `movq dst_gpr, src_xmm` (`66 REX.W 0F 7E /r`, `X86Assembler::movq_rr(XMMRegisterID, RegisterID)`).
+    pub fn movq_xmm_gpr(&mut self, src: Xmm, dst: Gpr) {
+        self.sse_two_byte_rr(PRE_SSE_66, true, OP2_MOVD_ED_VD, src.code(), dst.code());
+    }
+
+    /// Emit `cvtsi2sd dst_xmm, src_gpr32` (`F2 0F 2A /r`, `X86Assembler::cvtsi2sd_rr`).
+    pub fn cvtsi2sd_rr(&mut self, src: Gpr, dst: Xmm) {
+        self.sse_two_byte_rr(
+            PRE_SSE_F2,
+            false,
+            OP2_CVTSI2SD_VSD_ED,
+            dst.code(),
+            src.code(),
+        );
+    }
+
+    /// Emit `cvttsd2si dst_gpr32, src_xmm` (`F2 0F 2C /r`, `X86Assembler::cvttsd2si_rr`).
+    pub fn cvttsd2si_rr(&mut self, src: Xmm, dst: Gpr) {
+        self.sse_two_byte_rr(
+            PRE_SSE_F2,
+            false,
+            OP2_CVTTSD2SI_GD_WSD,
+            dst.code(),
+            src.code(),
+        );
+    }
+
+    /// Emit `addsd dst, src` (`F2 0F 58 /r`, `dst = dst + src`, `X86Assembler::addsd_rr`).
+    pub fn addsd_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_F2, false, OP2_ADDSD_VSD_WSD, dst.code(), src.code());
+    }
+
+    /// Emit `subsd dst, src` (`F2 0F 5C /r`, `dst = dst - src`, `X86Assembler::subsd_rr`).
+    pub fn subsd_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_F2, false, OP2_SUBSD_VSD_WSD, dst.code(), src.code());
+    }
+
+    /// Emit `mulsd dst, src` (`F2 0F 59 /r`, `dst = dst * src`, `X86Assembler::mulsd_rr`).
+    pub fn mulsd_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_F2, false, OP2_MULSD_VSD_WSD, dst.code(), src.code());
+    }
+
+    /// Emit `divsd dst, src` (`F2 0F 5E /r`, `dst = dst / src`, `X86Assembler::divsd_rr`).
+    pub fn divsd_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_F2, false, OP2_DIVSD_VSD_WSD, dst.code(), src.code());
+    }
+
+    /// Emit `ucomisd dst, src` (`66 0F 2E /r`, unordered compare `dst` vs `src`, `X86Assembler::ucomisd_rr`).
+    pub fn ucomisd_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(
+            PRE_SSE_66,
+            false,
+            OP2_UCOMISD_VSD_WSD,
+            dst.code(),
+            src.code(),
+        );
+    }
+
     /// Patch a `rel32` displacement inside this encoder's own buffer.
     pub fn patch_rel32(
         &mut self,
@@ -1115,6 +1282,106 @@ impl X86_64Encoder {
         self.jb_rel32()
     }
 
+    /// Macro-assembler helper: `AssemblyHelpers::branchIfNotNumber(gpr)` using `number_tag`
+    /// (`jit/AssemblyHelpers.h:595-605`). Under `JSVALUE64`, a word is a Number (Int32 or
+    /// boxed IEEE-754 double) iff `(word & NUMBER_TAG) != 0`.
+    pub fn branch_if_not_number(&mut self, gpr: Gpr, number_tag: Gpr) -> BranchSite {
+        self.testq_rr(number_tag, gpr);
+        self.je_rel32()
+    }
+
+    /// Macro-assembler helper: `AssemblyHelpers::unboxDouble(src, scratch, dst)` using `number_tag`
+    /// (`NUMBER_TAG == (-DOUBLE_ENCODE_OFFSET) mod 2^64`). Preserves `src` when `src != scratch`.
+    pub fn unbox_double(&mut self, src: Gpr, scratch: Gpr, dst: Xmm, number_tag: Gpr) {
+        debug_assert!(scratch != number_tag);
+        self.move64_if_needed(src, scratch);
+        self.addq_rr(number_tag, scratch);
+        self.movq_gpr_xmm(scratch, dst);
+    }
+
+    /// Guard that `src` holds a boxed `JSVALUE64` Number (Int32 or Double) and extract its exact
+    /// IEEE-754 `f64` value into `dst`, returning the slow-exit branch site taken when `src` is not
+    /// a Number. Preserves `src` when `src != scratch`.
+    pub fn extract_number_to_xmm(
+        &mut self,
+        src: Gpr,
+        scratch: Gpr,
+        dst: Xmm,
+        number_tag: Gpr,
+    ) -> Result<BranchSite, LinkError> {
+        debug_assert!(scratch != number_tag && src != number_tag);
+        let not_number = self.branch_if_not_number(src, number_tag);
+        let is_double = self.branch_if_not_int32(src, number_tag);
+        self.cvtsi2sd_rr(src, dst);
+        let done = self.jmp_rel32();
+
+        let double_path = self.len();
+        self.patch_rel32(is_double, double_path)?;
+        self.unbox_double(src, scratch, dst, number_tag);
+
+        let after = self.len();
+        self.patch_rel32(done, after)?;
+        Ok(not_number)
+    }
+
+    /// Box an IEEE-754 `f64` in `src` to canonical, NaN-safe `JSVALUE64` bits in `dst`, matching
+    /// [`ValueBits::from_number_purified`]:
+    /// - Any NaN is purified to canonical [`ValueBits::nan()`] (`PNAN_BITS + DOUBLE_ENCODE_OFFSET`).
+    /// - Exact signed 32-bit integers (excluding `-0.0`) are boxed as Int32 (`orq number_tag, dst`).
+    /// - All other finite/infinite values and `-0.0` are boxed as Double (`subq number_tag, dst`).
+    pub fn box_number_purified(
+        &mut self,
+        src: Xmm,
+        scratch_xmm: Xmm,
+        dst: Gpr,
+        scratch_gpr: Gpr,
+        number_tag: Gpr,
+    ) -> Result<(), LinkError> {
+        debug_assert!(src != scratch_xmm);
+        debug_assert!(dst != scratch_gpr && dst != number_tag && scratch_gpr != number_tag);
+
+        // 1. NaN check: `ucomisd src, src` sets PF=1 iff `src` is NaN.
+        self.ucomisd_rr(src, src);
+        let is_nan = self.jp_rel32();
+
+        // 2. Round-trip strict Int32 check (`try_convert_to_strict_int32`).
+        self.cvttsd2si_rr(src, dst);
+        self.cvtsi2sd_rr(dst, scratch_xmm);
+        self.ucomisd_rr(src, scratch_xmm);
+        let not_int32 = self.jne_rel32();
+
+        // 3. Reject `-0.0` from Int32 boxing by checking IEEE sign bit when `dst == 0`.
+        self.testl_rr(dst, dst);
+        let non_zero_int = self.jne_rel32();
+        self.movq_xmm_gpr(src, scratch_gpr);
+        self.testq_rr(scratch_gpr, scratch_gpr);
+        let neg_zero = self.js_rel32();
+
+        // Box canonical Int32 (upper 32 bits of `dst` already zeroed by `cvttsd2si`).
+        let box_int_label = self.len();
+        self.patch_rel32(non_zero_int, box_int_label)?;
+        self.orq_rr(number_tag, dst);
+        let done_from_int = self.jmp_rel32();
+
+        // Box canonical Double (`ieee_bits + DOUBLE_ENCODE_OFFSET == ieee_bits - NUMBER_TAG`).
+        let box_double_label = self.len();
+        self.patch_rel32(not_int32, box_double_label)?;
+        self.patch_rel32(neg_zero, box_double_label)?;
+        self.movq_xmm_gpr(src, dst);
+        self.subq_rr(number_tag, dst);
+        let done_from_double = self.jmp_rel32();
+
+        // Box canonical purified NaN.
+        let nan_label = self.len();
+        self.patch_rel32(is_nan, nan_label)?;
+        self.movq_i64r(ValueBits::nan().raw(), dst);
+
+        let after = self.len();
+        self.patch_rel32(done_from_int, after)?;
+        self.patch_rel32(done_from_double, after)?;
+        Ok(())
+    }
+
     /// Macro-assembler helper: `AssemblyHelpers::boxInt32(int_gpr, boxed_gpr)` using `number_tag`
     /// (`jit/AssemblyHelpers.h:1174-1180`, `MacroAssemblerX86_64.h:5820-5830`).
     ///
@@ -1144,6 +1411,18 @@ impl X86_64Encoder {
     fn emit_rex(&mut self, w: bool, reg_field: u8, rm: Gpr) {
         let rex = PRE_REX | (u8::from(w) << 3) | ((reg_field >> 3) << 2) | rm.rex_bit();
         self.bytes.push(rex);
+    }
+
+    fn sse_two_byte_rr(&mut self, prefix: u8, w: bool, op2: u8, reg_field: u8, rm_code: u8) {
+        self.bytes.push(prefix);
+        if w || reg_field >= 8 || rm_code >= 8 {
+            let rex = PRE_REX | (u8::from(w) << 3) | ((reg_field >> 3) << 2) | (rm_code >> 3);
+            self.bytes.push(rex);
+        }
+        self.bytes.push(OP_2BYTE_ESCAPE);
+        self.bytes.push(op2);
+        self.bytes
+            .push(MOD_RM_REGISTER | ((reg_field & 0b111) << 3) | (rm_code & 0b111));
     }
 
     fn one_byte_op32_rr(&mut self, opcode: u8, reg_field: u8, rm: Gpr) {

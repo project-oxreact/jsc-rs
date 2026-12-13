@@ -3,7 +3,7 @@
 
 use jsc_rs::baseline::x86_64::{
     BranchKind, EncodeError, EncodedFastPath, Gpr, LinkError, NUMBER_TAG, RegisterContract,
-    SlowExitLabel, X86_64Encoder, encode_arith, encode_arith_with_contract, patch_rel32,
+    SlowExitLabel, X86_64Encoder, Xmm, encode_arith, encode_arith_with_contract, patch_rel32,
 };
 use jsc_rs::baseline::{
     AddInput, AddStepOutcome, BinaryArithOp, BinaryArithPlan, BinaryArithProfile, DirectSlowReason,
@@ -1541,4 +1541,94 @@ fn mul_div_mod_encodings_match_gnu_as() {
     assert_eq!(disasm.len(), 2);
     assert_eq!(disasm[0].text, "jns 0xc");
     assert_eq!(disasm[1].text, "jbe 0xc");
+}
+
+#[test]
+fn sse2_number_extraction_and_purified_boxing_encodings_match_gnu_as() {
+    let mut enc = X86_64Encoder::new();
+    let mut asm = String::new();
+
+    for (src, dst) in [
+        (Gpr::R14, Gpr::Rax),
+        (Gpr::Rdx, Gpr::Rcx),
+        (Gpr::R10, Gpr::R15),
+    ] {
+        enc.addq_rr(src, dst);
+        asm.push_str(&format!("add {}, {}\n", dst.name(), src.name()));
+        enc.subq_rr(src, dst);
+        asm.push_str(&format!("sub {}, {}\n", dst.name(), src.name()));
+        enc.xorq_rr(src, dst);
+        asm.push_str(&format!("xor {}, {}\n", dst.name(), src.name()));
+    }
+
+    for gpr in [Gpr::Rax, Gpr::Rsi, Gpr::R10, Gpr::R15] {
+        for xmm in [Xmm::Xmm0, Xmm::Xmm1, Xmm::Xmm8, Xmm::Xmm15] {
+            enc.movq_gpr_xmm(gpr, xmm);
+            asm.push_str(&format!("movq {}, {}\n", xmm.name(), gpr.name()));
+            enc.movq_xmm_gpr(xmm, gpr);
+            asm.push_str(&format!("movq {}, {}\n", gpr.name(), xmm.name()));
+            enc.cvtsi2sd_rr(gpr, xmm);
+            asm.push_str(&format!("cvtsi2sd {}, {}\n", xmm.name(), gpr_name_32(gpr)));
+            enc.cvttsd2si_rr(xmm, gpr);
+            asm.push_str(&format!("cvttsd2si {}, {}\n", gpr_name_32(gpr), xmm.name()));
+        }
+    }
+
+    for (src, dst) in [
+        (Xmm::Xmm1, Xmm::Xmm0),
+        (Xmm::Xmm8, Xmm::Xmm0),
+        (Xmm::Xmm1, Xmm::Xmm9),
+        (Xmm::Xmm15, Xmm::Xmm14),
+    ] {
+        enc.addsd_rr(src, dst);
+        asm.push_str(&format!("addsd {}, {}\n", dst.name(), src.name()));
+        enc.subsd_rr(src, dst);
+        asm.push_str(&format!("subsd {}, {}\n", dst.name(), src.name()));
+        enc.mulsd_rr(src, dst);
+        asm.push_str(&format!("mulsd {}, {}\n", dst.name(), src.name()));
+        enc.divsd_rr(src, dst);
+        asm.push_str(&format!("divsd {}, {}\n", dst.name(), src.name()));
+        enc.ucomisd_rr(src, dst);
+        asm.push_str(&format!("ucomisd {}, {}\n", dst.name(), src.name()));
+    }
+
+    let expected = assemble_x86_64_intel(&asm);
+    assert_eq!(enc.bytes(), expected.as_slice());
+
+    // Verify macro helpers (`extract_number_to_xmm` + `box_number_purified`) disassemble cleanly
+    // with `jp` NaN purification and `testq` number-tag guard.
+    let mut helper_enc = X86_64Encoder::new();
+    let not_num = helper_enc
+        .extract_number_to_xmm(Gpr::Rsi, Gpr::Rcx, Xmm::Xmm0, Gpr::R14)
+        .expect("encode extract_number_to_xmm");
+    helper_enc
+        .box_number_purified(Xmm::Xmm0, Xmm::Xmm1, Gpr::Rax, Gpr::Rcx, Gpr::R14)
+        .expect("encode box_number_purified");
+    let end = helper_enc.len();
+    helper_enc
+        .patch_rel32(not_num, end)
+        .expect("patch not_number branch");
+
+    let disasm = disassemble_x86_64(helper_enc.bytes());
+    let texts: Vec<&str> = disasm.iter().map(|i| i.text.as_str()).collect();
+    assert!(
+        texts.iter().any(|t| t.starts_with("test rsi,r14")),
+        "missing branchIfNotNumber guard: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.starts_with("cvtsi2sd xmm0,esi")),
+        "missing int32->double conversion: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.starts_with("ucomisd xmm0,xmm0")),
+        "missing NaN check: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.starts_with("jp ")),
+        "missing NaN jp branch: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("0x7ffa000000000000")),
+        "missing purified NaN constant: {texts:?}"
+    );
 }

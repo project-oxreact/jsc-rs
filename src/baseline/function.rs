@@ -1626,13 +1626,15 @@ fn compile_validated_block(
                 emit_store_local(&mut enc, Gpr::Rax, dst)?;
             }
             "op_to_numeric" | "op_to_number" => {
+                // Any boxed Number (Int32 or IEEE-754 Double) is already numeric and passes
+                // through untouched; non-numbers (strings, booleans, BigInt, objects) slow-exit.
                 let dst = expect_local(inst, 0, locals)?;
                 let src = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
                 emit_load_vreg(&mut enc, src, Gpr::Rsi)?;
-                let not_int = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                let not_num = enc.branch_if_not_number(Gpr::Rsi, Gpr::R14);
                 pending_slows.push(PendingSlow {
-                    site: not_int,
+                    site: not_num,
                     pc,
                     reason: SlowExitReason::LhsNotInt32,
                 });
