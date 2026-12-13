@@ -96,34 +96,56 @@ impl ObjectRef {
             }
             return Err(Error::StackOverflow);
         }
-        let params = vec![];
-        let kind = match op {
-            Reflect::GetPrototypeOf => Kind::GetPrototype,
-            Reflect::SetPrototypeOf => return Err(unsupported()),
-            Reflect::IsExtensible => Kind::IsExtensible,
-            Reflect::PreventExtensions => Kind::PreventExtensions(object.is_some()),
-            _ => return Err(unsupported()),
-        };
-        let target = self.prepare(kind, params, true)?;
-        let forwarded = vec![R::Object(target)];
-        if let Some(method) = object {
-            let result = runtime.object_method(method, &forwarded, site)?;
-            if method == Object::PreventExtensions {
-                return Ok(R::Object(self.clone()));
+        if op == Reflect::IsExtensible {
+            let mut current = self.clone();
+            for _ in 0..super::MAX_PROXY_CHAIN {
+                let target = current.prepare(Kind::IsExtensible, vec![], true)?;
+                if !target.is_proxy() {
+                    let forwarded = [R::Object(target)];
+                    return if let Some(method) = object {
+                        runtime.object_method(method, &forwarded, site)
+                    } else {
+                        reflect_call(op, &forwarded, &runtime, site)
+                    };
+                }
+                current = target;
             }
-            Ok(result)
-        } else {
-            reflect_call(op, &forwarded, &runtime, site)
+            return Err(Error::StackOverflow);
         }
+        if op == Reflect::PreventExtensions {
+            let outer = object.map(|_| R::Object(self.clone()));
+            let mut current = self.clone();
+            for _ in 0..super::MAX_PROXY_CHAIN {
+                let kind = Kind::PreventExtensions {
+                    object: object.is_some(),
+                    result: outer.clone().map(Box::new),
+                };
+                let target = current.prepare(kind, vec![], true)?;
+                if !target.is_proxy() {
+                    let forwarded = [R::Object(target)];
+                    return if let Some(method) = object {
+                        runtime.object_method(method, &forwarded, site)?;
+                        Ok(outer.unwrap_or_else(|| R::Object(self.clone())))
+                    } else {
+                        reflect_call(op, &forwarded, &runtime, site)
+                    };
+                }
+                current = target;
+            }
+            return Err(Error::StackOverflow);
+        }
+        Err(unsupported())
     }
 }
 
 impl Trap {
     pub(super) fn finish_meta(&self, result: R) -> Completion {
         let success = result.truthy();
-        let mutator = |object: bool| {
+        let mutator = |object: bool, outer: Option<&R>| {
             Ok(Ok(if object {
-                R::Object(self.proxy.clone())
+                outer
+                    .cloned()
+                    .unwrap_or_else(|| R::Object(self.proxy.clone()))
             } else {
                 Word::from_bool(success).into()
             }))
@@ -139,14 +161,14 @@ impl Trap {
                 }
                 Ok(Ok(Word::from_bool(success).into()))
             }
-            Kind::PreventExtensions(object) => {
+            Kind::PreventExtensions { object, ref result } => {
                 if success && self.extensible()? {
                     return self.fail("Proxy's 'preventExtensions' trap returned true even though its target is extensible. It should have returned false");
                 }
                 if !success && object {
                     return self.fail("Unable to prevent extension in Object.preventExtensions");
                 }
-                mutator(object)
+                mutator(object, result.as_deref())
             }
             Kind::GetPrototype => {
                 if !prototype(&result) {

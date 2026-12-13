@@ -128,13 +128,14 @@ impl Trap {
                     status
                 }
             }
-            Kind::PreventExtensions(object) => {
+            Kind::PreventExtensions { object, ref result } => {
+                let outer = result.as_deref().cloned();
                 let status = reflect(Reflect::PreventExtensions)?;
                 if object {
                     if !status.truthy() {
                         return self.fail("Cannot set prototype of a non-extensible object");
                     }
-                    R::Object(self.proxy.clone())
+                    outer.unwrap_or_else(|| R::Object(self.proxy.clone()))
                 } else {
                     status
                 }

@@ -342,7 +342,11 @@ enum Kind {
         result: Option<Box<R>>,
     },
     IsExtensible,
-    PreventExtensions(bool),
+    PreventExtensions {
+        object: bool,
+        /// The outermost proxy for a forwarded Object.preventExtensions.
+        result: Option<Box<R>>,
+    },
 }
 
 impl Kind {
@@ -373,7 +377,7 @@ impl Kind {
             Self::GetPrototype => trap!("getPrototypeOf"),
             Self::SetPrototype { .. } => trap!("setPrototypeOf"),
             Self::IsExtensible => trap!("isExtensible"),
-            Self::PreventExtensions(_) => trap!("preventExtensions"),
+            Self::PreventExtensions { .. } => trap!("preventExtensions"),
         }
     }
 }
@@ -472,7 +476,7 @@ impl Trap {
             Kind::GetPrototype
             | Kind::SetPrototype { .. }
             | Kind::IsExtensible
-            | Kind::PreventExtensions(_) => return self.finish_meta(result),
+            | Kind::PreventExtensions { .. } => return self.finish_meta(result),
             _ => {}
         }
         let write = matches!(self.kind, Kind::Set(_)).then(|| &self.args[1]);
