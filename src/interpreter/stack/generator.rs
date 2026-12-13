@@ -120,6 +120,7 @@ mod tests {
             locals: 2,
             parameters: 0,
             kind: FunctionKind::default(),
+            function_info: None,
             derived_this: None,
             global_eval: None,
             shell_eval: None,
