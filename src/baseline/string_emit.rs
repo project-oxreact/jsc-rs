@@ -14,8 +14,8 @@
 
 use super::VirtualRegister;
 use super::function::{
-    CompileError, PendingBudget, PendingCall, PendingJump, PendingProperty, RefusalReason,
-    emit_budget_check, emit_load_vreg, emit_store_local,
+    CompileError, PendingBudget, PendingCall, PendingJump, PendingProperty, PendingSlow,
+    RefusalReason, SlowExitReason, emit_budget_check, emit_load_vreg, emit_store_local,
 };
 use super::platform::{
     CTX_ASCII_BASE_OFFSET, CTX_CELL_DATA_PTR_OFFSET, CTX_CELLS_LEN_OFFSET, CTX_CELLS_PTR_OFFSET,
@@ -23,12 +23,12 @@ use super::platform::{
     CTX_UTF16_CACHE_PTR_OFFSET,
 };
 use super::string_fast_path::{
-    DESC_KIND_CHAR_AT, DESC_KIND_CHAR_CODE_AT, DESC_KIND_CODE_POINT_AT, DESC_KIND_ENDS_WITH,
-    DESC_KIND_FLAT_STRING, DESC_KIND_INCLUDES, DESC_KIND_INDEX_OF, DESC_KIND_ROPE_STRING,
-    DESC_KIND_STARTS_WITH, DESC_KIND_SUBSTR, DESC_KIND_SUBSTRING, StringMethodSlot,
-    UTF16_CACHE_SLOTS,
+    DESC_KIND_CHAR_AT, DESC_KIND_CHAR_CODE_AT, DESC_KIND_CODE_POINT_AT, DESC_KIND_CONCAT,
+    DESC_KIND_ENDS_WITH, DESC_KIND_FLAT_STRING, DESC_KIND_INCLUDES, DESC_KIND_INDEX_OF,
+    DESC_KIND_ROPE_STRING, DESC_KIND_STARTS_WITH, DESC_KIND_SUBSTR, DESC_KIND_SUBSTRING,
+    StringMethodSlot, UTF16_CACHE_SLOTS,
 };
-use super::x86_64::{BranchSite, Condition, Gpr, NUMBER_TAG, X86_64Encoder};
+use super::x86_64::{BranchSite, Condition, Gpr, NUMBER_TAG, X86_64Encoder, Xmm};
 use crate::interpreter::RuntimeValue;
 use crate::values::{
     NOT_CELL_MASK, UNDEFINED_TAG, VALUE_FALSE, VALUE_NULL, VALUE_TRUE, VALUE_UNDEFINED, ValueBits,
@@ -50,6 +50,18 @@ const NATIVE_MULTI_FIND_SPAN_LIMIT: u32 = 512;
 
 /// Maximum needle length scanned natively in multi-unit `includes` / `indexOf`.
 const NATIVE_MULTI_FIND_NEEDLE_LIMIT: u32 = 64;
+
+/// Maximum candidate start positions scanned natively in single-unit rope
+/// `includes` / `indexOf` before falling back to bounded interpreter rope search.
+const NATIVE_ROPE_FIND_SINGLE_LIMIT: u32 = 1024;
+
+/// Maximum candidate start positions scanned natively in multi-unit rope
+/// `includes` / `indexOf` before falling back to bounded interpreter rope search.
+const NATIVE_ROPE_FIND_MULTI_LIMIT: u32 = 256;
+
+/// Explicit maximum DAG descent hops permitted per rope leaf lookup in native
+/// Baseline search before bailing out safely to the interpreter.
+const NATIVE_ROPE_DESCEND_DEPTH_LIMIT: i32 = 64;
 
 /// Comparison relation for native Baseline string-vs-string fast paths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,6 +222,14 @@ pub(super) fn const_string_method_slot(
         b't' as u16,
         b'r' as u16,
     ];
+    const CONCAT: &[u16] = &[
+        b'c' as u16,
+        b'o' as u16,
+        b'n' as u16,
+        b'c' as u16,
+        b'a' as u16,
+        b't' as u16,
+    ];
     let units = vreg
         .constant_index()
         .and_then(|index| constants.get(index as usize))
@@ -224,6 +244,7 @@ pub(super) fn const_string_method_slot(
         INDEX_OF => Some(StringMethodSlot::IndexOf),
         SUBSTRING => Some(StringMethodSlot::Substring),
         SUBSTR => Some(StringMethodSlot::Substr),
+        CONCAT => Some(StringMethodSlot::Concat),
         _ => None,
     }
 }
@@ -635,15 +656,11 @@ fn emit_string_compare_core(
         None
     };
 
-    // Require flat strings (`kind == 1`) on both sides for code-unit scan.
+    // Load rooted flat UTF-16 payload pointers (or unwrap single-leaf Node::Slice
+    // ropes directly to their contiguous `*const u16` pointer) into Rsi (lhs)
+    // and Rdx (rhs). Multi-leaf or unindexed ropes jump to `not_handled`.
     enc.shrq_i8r(32, Gpr::Rax);
-    enc.cmpl_ir(DESC_KIND_FLAT_STRING as i32, Gpr::Rax);
-    not_handled.push(enc.jne_rel32());
     enc.shrq_i8r(32, Gpr::Rdi);
-    enc.cmpl_ir(DESC_KIND_FLAT_STRING as i32, Gpr::Rdi);
-    not_handled.push(enc.jne_rel32());
-
-    // Load rooted flat UTF-16 payload pointers into Rsi (lhs) and Rdx (rhs).
     enc.movq_mr(CTX_CELL_DATA_PTR_OFFSET, Gpr::R15, Gpr::Rcx);
     enc.shlq_i8r(3, Gpr::R8);
     enc.addq_rr(Gpr::Rcx, Gpr::R8);
@@ -651,6 +668,8 @@ fn emit_string_compare_core(
     enc.shlq_i8r(3, Gpr::R9);
     enc.addq_rr(Gpr::Rcx, Gpr::R9);
     enc.movq_mr(0, Gpr::R9, Gpr::Rdx);
+    emit_unwrap_single_leaf_rope(enc, Gpr::Rax, Gpr::Rsi, Gpr::Rcx, Gpr::R8, not_handled)?;
+    emit_unwrap_single_leaf_rope(enc, Gpr::Rdi, Gpr::Rdx, Gpr::Rcx, Gpr::R9, not_handled)?;
 
     // Fast path 3: identical flat Arc buffer pointer -> compare lengths directly.
     enc.cmpq_rr(Gpr::Rdx, Gpr::Rsi);
@@ -912,6 +931,7 @@ pub(super) fn emit_string_call_fast_path(
     resume_pc: usize,
     pending_budgets: &mut Vec<PendingBudget>,
     pending_calls: &mut Vec<PendingCall>,
+    pending_strings: &mut Vec<PendingProperty>,
 ) -> Result<(), CompileError> {
     let allow_char = arg1_local.is_none();
     let allow_search = arg0_local.is_some();
@@ -920,9 +940,10 @@ pub(super) fn emit_string_call_fast_path(
     emit_budget_check(enc, pc, pending_budgets);
     let mut guards = Vec::new();
     let mut commit_jumps = Vec::new();
+    let mut deferred_handoffs = Vec::new();
 
     // 1. Guard callee is a synthetic cell tagged as a supported pristine
-    //    String.prototype builtin (`3..=5` for char*, `6..=7` for startsWith/includes).
+    //    String.prototype builtin (`3..=5` char*, `6..=9` search, `10..=11` slice, `12` concat).
     emit_load_vreg(enc, callee, Gpr::Rax)?;
     enc.movq_i64r(NOT_CELL_MASK, Gpr::Rcx);
     enc.testq_rr(Gpr::Rcx, Gpr::Rax);
@@ -951,10 +972,12 @@ pub(super) fn emit_string_call_fast_path(
     };
     enc.cmpl_ir(min_kind as i32, Gpr::Rdi);
     guards.push(enc.jb_rel32());
-    enc.cmpl_ir(DESC_KIND_SUBSTR as i32, Gpr::Rdi);
+    enc.cmpl_ir(DESC_KIND_CONCAT as i32, Gpr::Rdi);
     guards.push(enc.ja_rel32());
 
-    // Route `10..=11` (`substring` / `substr`) for 0, 1, or 2 args.
+    // Route `12` (`concat`) and `10..=11` (`substring` / `substr`) for 0, 1, or 2 args.
+    enc.cmpl_ir(DESC_KIND_CONCAT as i32, Gpr::Rdi);
+    let to_concat = enc.je_rel32();
     enc.cmpl_ir(DESC_KIND_SUBSTRING as i32, Gpr::Rdi);
     let to_slice = enc.jae_rel32();
 
@@ -1144,6 +1167,20 @@ pub(super) fn emit_string_call_fast_path(
         arg1_local,
         &mut guards,
         &mut commit_jumps,
+        &mut deferred_handoffs,
+    )?;
+
+    let concat_entry = enc.len();
+    enc.patch_rel32(to_concat, concat_entry)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    emit_string_concat_body(
+        enc,
+        receiver_local,
+        arg0_local,
+        arg1_local,
+        &mut guards,
+        &mut commit_jumps,
+        &mut deferred_handoffs,
     )?;
 
     // 7. Commit: charge exact 1-unit op_call budget (matching interpreter
@@ -1158,7 +1195,24 @@ pub(super) fn emit_string_call_fast_path(
     emit_store_local(enc, Gpr::R10, dst_local)?;
     let done = enc.jmp_rel32();
 
-    // 8. Guard miss: hand off to the VM call dispatcher with untouched pre-call budget.
+    // 8a. Validated deferred materialization (`substring`/`substr` multi-unit
+    //     range or non-empty `concat`): hand off via `StringHandoff` (zero-copy
+    //     `Node::Slice` / bounded `Rope`) and resume directly at `resume_pc`.
+    if !deferred_handoffs.is_empty() {
+        let deferred_offset = enc.len();
+        let string_handoff = enc.jmp_rel32();
+        for site in deferred_handoffs {
+            enc.patch_rel32(site, deferred_offset)
+                .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+        }
+        pending_strings.push(PendingProperty {
+            site: string_handoff,
+            pc,
+            resume_pc,
+        });
+    }
+
+    // 8b. Guard miss: hand off to the VM call dispatcher with untouched pre-call budget.
     let handoff_offset = enc.len();
     let handoff = enc.jmp_rel32();
     for guard in guards {
@@ -1177,15 +1231,15 @@ pub(super) fn emit_string_call_fast_path(
 }
 
 /// Native x86-64 body for `String.prototype.includes` (`Rdi == 8`) and
-/// `String.prototype.indexOf` (`Rdi == 9`) on flat primitive strings.
+/// `String.prototype.indexOf` (`Rdi == 9`) on flat strings, zero-copy
+/// single-leaf `Node::Slice` ropes, and bounded multi-leaf `Node::Concat` ropes.
 ///
-/// Guards both receiver and `search` as flat primitive strings (automatically
-/// rejecting `RegExp`, objects with `Symbol.match`, wrappers, Symbols, and
-/// ropes to `CallHandoff`), clamps optional Int32/`undefined`/`null` position
-/// into `[0, hay_len]`, specializes single-unit scan (`span <= 4096`) and
-/// first+last-unit filtered multi-unit scan (`span <= 512`, `needle <= 64`),
-/// and writes `VALUE_TRUE`/`VALUE_FALSE` (`includes`) or boxed Int32 index/`-1`
-/// (`indexOf`) into `R10`.
+/// Guards both receiver and `search` as primitive strings (automatically
+/// rejecting `RegExp`, objects with `Symbol.match`, wrappers, and Symbols to
+/// `CallHandoff`), unwraps single-leaf sliced ropes directly to contiguous
+/// pointers, and executes multi-leaf rope searches with an explicit DAG descent
+/// depth bound (`<= 64`) and scan work bound (`<= 1024` single-unit, `<= 256`
+/// multi-unit) without flattening or copying.
 fn emit_string_find_body(
     enc: &mut X86_64Encoder,
     receiver_local: u32,
@@ -1194,27 +1248,56 @@ fn emit_string_find_body(
     guards: &mut Vec<BranchSite>,
     commit_jumps: &mut Vec<BranchSite>,
 ) -> Result<(), CompileError> {
-    // Guard receiver is a flat string: `R10 = hay_len`, `R11 = hay_ptr`.
+    // Guard receiver is a primitive flat string or native-indexed rope:
+    // `R10 = hay_len`, `R11 = hay_ptr` (flat / single-leaf rope) or `rope_root_idx`,
+    // `Rdi bit 16` marks multi-leaf rope mode (`0` = contiguous flat/slice pointer).
     emit_load_vreg(enc, VirtualRegister::Local(receiver_local), Gpr::Rax)?;
     emit_guard_string_cell(enc, guards);
-    enc.cmpl_ir(DESC_KIND_FLAT_STRING as i32, Gpr::Rsi);
-    guards.push(enc.jne_rel32());
     enc.movl_rr(Gpr::Rcx, Gpr::R10);
     enc.movq_mr(CTX_CELL_DATA_PTR_OFFSET, Gpr::R15, Gpr::R8);
     enc.shlq_i8r(3, Gpr::R9);
     enc.addq_rr(Gpr::R8, Gpr::R9);
     enc.movq_mr(0, Gpr::R9, Gpr::R11);
 
-    // Guard search argument is a flat string: `R8 = needle_len`, `Rsi = needle_ptr`.
+    let mut hay_is_multi_rope = Vec::new();
+    emit_unwrap_single_leaf_rope(
+        enc,
+        Gpr::Rsi,
+        Gpr::R11,
+        Gpr::R8,
+        Gpr::R9,
+        &mut hay_is_multi_rope,
+    )?;
+    let hay_contiguous_done = enc.jmp_rel32();
+
+    let hay_multi_off = enc.len();
+    for site in hay_is_multi_rope {
+        enc.patch_rel32(site, hay_multi_off)
+            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    }
+    // Reject unindexed ropes (`data == u64::MAX`) or missing rope node table.
+    enc.cmpq_ir(-1, Gpr::R11);
+    guards.push(enc.je_rel32());
+    enc.movq_mr(CTX_ROPE_NODES_PTR_OFFSET, Gpr::R15, Gpr::R8);
+    enc.testq_rr(Gpr::R8, Gpr::R8);
+    guards.push(enc.je_rel32());
+    enc.orl_ir(0x10000, Gpr::Rdi);
+
+    let hay_ready_off = enc.len();
+    enc.patch_rel32(hay_contiguous_done, hay_ready_off)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+
+    // Guard search argument is a contiguous flat string or single-leaf sliced rope:
+    // `R8 = needle_len`, `Rsi = needle_ptr`.
     emit_load_vreg(enc, VirtualRegister::Local(needle_local), Gpr::Rax)?;
     emit_guard_string_cell(enc, guards);
-    enc.cmpl_ir(DESC_KIND_FLAT_STRING as i32, Gpr::Rsi);
-    guards.push(enc.jne_rel32());
     enc.movl_rr(Gpr::Rcx, Gpr::R8);
     enc.movq_mr(CTX_CELL_DATA_PTR_OFFSET, Gpr::R15, Gpr::Rax);
     enc.shlq_i8r(3, Gpr::R9);
     enc.addq_rr(Gpr::Rax, Gpr::R9);
-    enc.movq_mr(0, Gpr::R9, Gpr::Rsi);
+    enc.movq_mr(0, Gpr::R9, Gpr::Rax);
+    emit_unwrap_single_leaf_rope(enc, Gpr::Rsi, Gpr::Rax, Gpr::Rcx, Gpr::R9, guards)?;
+    enc.movq_rr(Gpr::Rax, Gpr::Rsi);
 
     // Load and clamp optional Int32/`undefined`/`null` `pos` into `[0, hay_len]` in `Rdx`.
     emit_load_optional_int32_index(enc, pos_local, guards)?;
@@ -1243,12 +1326,19 @@ fn emit_string_find_body(
     enc.cmpl_rr(Gpr::R8, Gpr::R10);
     miss_jumps.push(enc.jb_rel32());
 
-    // Advance `hay_ptr` (`R11`) by `pos * 2`; `span = avail - needle_len + 1` in `R10`.
+    // `span = avail - needle_len + 1` in `R10`.
+    enc.subl_rr(Gpr::R8, Gpr::R10);
+    enc.addl_ir(1, Gpr::R10);
+
+    // Split multi-leaf rope receiver (`Rdi & 0x10000`) from contiguous flat/slice receiver.
+    enc.movl_rr(Gpr::Rdi, Gpr::Rax);
+    enc.andl_ir(0x10000, Gpr::Rax);
+    let to_rope_find = enc.jne_rel32();
+
+    // --- Contiguous flat or single-leaf sliced rope receiver ---
     enc.movl_rr(Gpr::Rdx, Gpr::Rax);
     enc.addq_rr(Gpr::Rax, Gpr::Rax);
     enc.addq_rr(Gpr::Rax, Gpr::R11);
-    enc.subl_rr(Gpr::R8, Gpr::R10);
-    enc.addl_ir(1, Gpr::R10);
 
     enc.cmpl_ir(1, Gpr::R8);
     let to_multi = enc.jne_rel32();
@@ -1333,12 +1423,236 @@ fn emit_string_find_body(
         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
     miss_jumps.push(enc.jmp_rel32());
 
+    // --- Multi-leaf native-indexed rope receiver (`Xmm0` = kind, `Xmm1` = root_idx) ---
+    let rope_find_entry = enc.len();
+    enc.patch_rel32(to_rope_find, rope_find_entry)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    enc.andl_ir(0xFFFF, Gpr::Rdi);
+    enc.movq_gpr_xmm(Gpr::Rdi, Xmm::Xmm0);
+    enc.movq_gpr_xmm(Gpr::R11, Xmm::Xmm1);
+
+    let mut rope_found_jumps = Vec::new();
+    let mut rope_miss_jumps = Vec::new();
+
+    enc.cmpl_ir(1, Gpr::R8);
+    let to_rope_multi = enc.jne_rel32();
+
+    // Single-unit rope scan (`span <= NATIVE_ROPE_FIND_SINGLE_LIMIT`, depth <= 64).
+    enc.cmpl_ir(NATIVE_ROPE_FIND_SINGLE_LIMIT as i32, Gpr::R10);
+    guards.push(enc.ja_rel32());
+    let rope_single_outer = enc.len();
+    emit_rope_descend_bounded(enc, Gpr::Rdx, guards)?;
+    // `R11 = leaf_ptr + local * 2`, `Rdi = leaf_avail`.
+    // `Rcx = min(leaf_avail, span)`.
+    enc.movl_rr(Gpr::Rdi, Gpr::Rcx);
+    enc.cmpl_rr(Gpr::R10, Gpr::Rcx);
+    let rs_avail_le = enc.jbe_rel32();
+    enc.movl_rr(Gpr::R10, Gpr::Rcx);
+    let rs_avail_off = enc.len();
+    enc.patch_rel32(rs_avail_le, rs_avail_off)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+
+    enc.movzwl_mr(0, Gpr::Rsi, Gpr::R9);
+    let rope_single_inner = enc.len();
+    enc.movzwl_mr(0, Gpr::R11, Gpr::Rax);
+    enc.cmpl_rr(Gpr::R9, Gpr::Rax);
+    rope_found_jumps.push(enc.je_rel32());
+    enc.addq_ir(2, Gpr::R11);
+    enc.addl_ir(1, Gpr::Rdx);
+    enc.subl_ir(1, Gpr::R10);
+    enc.subl_ir(1, Gpr::Rcx);
+    let rs_inner_next = enc.jne_rel32();
+    enc.patch_rel32(rs_inner_next, rope_single_inner)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    enc.testl_rr(Gpr::R10, Gpr::R10);
+    rope_miss_jumps.push(enc.je_rel32());
+    let rs_outer_back = enc.jmp_rel32();
+    enc.patch_rel32(rs_outer_back, rope_single_outer)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+
+    // Multi-unit rope scan (`span <= NATIVE_ROPE_FIND_MULTI_LIMIT`, `needle_len <= 64`, depth <= 64).
+    let rope_multi_entry = enc.len();
+    enc.patch_rel32(to_rope_multi, rope_multi_entry)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    enc.cmpl_ir(NATIVE_ROPE_FIND_MULTI_LIMIT as i32, Gpr::R10);
+    guards.push(enc.ja_rel32());
+    enc.cmpl_ir(NATIVE_MULTI_FIND_NEEDLE_LIMIT as i32, Gpr::R8);
+    guards.push(enc.ja_rel32());
+
+    let rope_multi_outer = enc.len();
+    emit_rope_descend_bounded(enc, Gpr::Rdx, guards)?;
+    // `R11 = leaf_ptr + local * 2`, `Rdi = leaf_avail` (>= 1).
+    let rope_multi_leaf_loop = enc.len();
+    enc.movzwl_mr(0, Gpr::Rsi, Gpr::Rax);
+    enc.movzwl_mr(0, Gpr::R11, Gpr::Rcx);
+    enc.cmpl_rr(Gpr::Rax, Gpr::Rcx);
+    let rm_miss_first = enc.jne_rel32();
+
+    // If `leaf_avail >= needle_len`, verify entire needle directly inside current leaf.
+    enc.cmpl_rr(Gpr::R8, Gpr::Rdi);
+    let rm_cross_leaf = enc.jb_rel32();
+
+    enc.movl_rr(Gpr::R8, Gpr::R9);
+    enc.subl_ir(1, Gpr::R9);
+    enc.addq_rr(Gpr::R9, Gpr::R9);
+    enc.movq_rr(Gpr::Rsi, Gpr::Rax);
+    enc.addq_rr(Gpr::R9, Gpr::Rax);
+    enc.movzwl_mr(0, Gpr::Rax, Gpr::Rax);
+    enc.movq_rr(Gpr::R11, Gpr::Rcx);
+    enc.addq_rr(Gpr::R9, Gpr::Rcx);
+    enc.movzwl_mr(0, Gpr::Rcx, Gpr::Rcx);
+    enc.cmpl_rr(Gpr::Rax, Gpr::Rcx);
+    let rm_miss_last = enc.jne_rel32();
+
+    enc.cmpl_ir(2, Gpr::R8);
+    rope_found_jumps.push(enc.je_rel32());
+
+    let rm_in_leaf = enc.len();
+    enc.subq_ir(2, Gpr::R9);
+    rope_found_jumps.push(enc.je_rel32());
+    enc.movq_rr(Gpr::Rsi, Gpr::Rax);
+    enc.addq_rr(Gpr::R9, Gpr::Rax);
+    enc.movzwl_mr(0, Gpr::Rax, Gpr::Rax);
+    enc.movq_rr(Gpr::R11, Gpr::Rcx);
+    enc.addq_rr(Gpr::R9, Gpr::Rcx);
+    enc.movzwl_mr(0, Gpr::Rcx, Gpr::Rcx);
+    enc.cmpl_rr(Gpr::Rax, Gpr::Rcx);
+    let rm_miss_mid = enc.jne_rel32();
+    let rm_in_leaf_back = enc.jmp_rel32();
+    enc.patch_rel32(rm_in_leaf_back, rm_in_leaf)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+
+    // Cross-leaf verification: `Rdi < R8` (`needle[0]` already matched at `R11[0]`).
+    let rm_cross_off = enc.len();
+    enc.patch_rel32(rm_cross_leaf, rm_cross_off)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    // First verify remaining `Rdi - 1` units inside current leaf.
+    enc.movl_rr(Gpr::Rdi, Gpr::R9);
+    enc.subl_ir(1, Gpr::R9);
+    enc.testl_rr(Gpr::R9, Gpr::R9);
+    let rm_head_done = enc.je_rel32();
+    enc.addq_rr(Gpr::R9, Gpr::R9);
+    let rm_head_loop = enc.len();
+    enc.movq_rr(Gpr::Rsi, Gpr::Rax);
+    enc.addq_rr(Gpr::R9, Gpr::Rax);
+    enc.movzwl_mr(0, Gpr::Rax, Gpr::Rax);
+    enc.movq_rr(Gpr::R11, Gpr::Rcx);
+    enc.addq_rr(Gpr::R9, Gpr::Rcx);
+    enc.movzwl_mr(0, Gpr::Rcx, Gpr::Rcx);
+    enc.cmpl_rr(Gpr::Rax, Gpr::Rcx);
+    let rm_miss_head = enc.jne_rel32();
+    enc.subq_ir(2, Gpr::R9);
+    let rm_head_next = enc.jne_rel32();
+    enc.patch_rel32(rm_head_next, rm_head_loop)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+
+    let rm_head_done_off = enc.len();
+    enc.patch_rel32(rm_head_done, rm_head_done_off)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+
+    // Save outer scan state in `Xmm2..Xmm6` and verify `needle[Rdi..R8]` across
+    // subsequent rope leaves without flattening.
+    enc.movq_gpr_xmm(Gpr::R11, Xmm::Xmm2);
+    enc.movq_gpr_xmm(Gpr::Rdi, Xmm::Xmm3);
+    enc.movq_gpr_xmm(Gpr::Rdx, Xmm::Xmm4);
+    enc.movq_gpr_xmm(Gpr::R10, Xmm::Xmm5);
+    enc.movq_gpr_xmm(Gpr::Rsi, Xmm::Xmm6);
+
+    // `R10 = needle_rem = R8 - Rdi`, `Rdx = next_hay_idx = Rdx + Rdi`, `Rsi = needle_ptr + Rdi * 2`.
+    enc.movl_rr(Gpr::R8, Gpr::R10);
+    enc.subl_rr(Gpr::Rdi, Gpr::R10);
+    enc.addl_rr(Gpr::Rdi, Gpr::Rdx);
+    enc.movq_rr(Gpr::Rdi, Gpr::Rax);
+    enc.addq_rr(Gpr::Rax, Gpr::Rax);
+    enc.addq_rr(Gpr::Rax, Gpr::Rsi);
+
+    let rm_cont_outer = enc.len();
+    emit_rope_descend_bounded(enc, Gpr::Rdx, guards)?;
+    // `R11 = cont_leaf_ptr`, `Rdi = cont_leaf_avail`. `Rcx = min(Rdi, R10)`.
+    enc.movl_rr(Gpr::Rdi, Gpr::Rcx);
+    enc.cmpl_rr(Gpr::R10, Gpr::Rcx);
+    let rm_cont_le = enc.jbe_rel32();
+    enc.movl_rr(Gpr::R10, Gpr::Rcx);
+    let rm_cont_le_off = enc.len();
+    enc.patch_rel32(rm_cont_le, rm_cont_le_off)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+
+    let rm_cont_inner = enc.len();
+    enc.movzwl_mr(0, Gpr::R11, Gpr::Rax);
+    enc.movzwl_mr(0, Gpr::Rsi, Gpr::R9);
+    enc.cmpl_rr(Gpr::R9, Gpr::Rax);
+    let rm_cont_mismatch = enc.jne_rel32();
+    enc.addq_ir(2, Gpr::R11);
+    enc.addq_ir(2, Gpr::Rsi);
+    enc.addl_ir(1, Gpr::Rdx);
+    enc.subl_ir(1, Gpr::R10);
+    enc.subl_ir(1, Gpr::Rcx);
+    let rm_cont_inner_next = enc.jne_rel32();
+    enc.patch_rel32(rm_cont_inner_next, rm_cont_inner)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    enc.testl_rr(Gpr::R10, Gpr::R10);
+    let rm_cont_more = enc.jne_rel32();
+    enc.patch_rel32(rm_cont_more, rm_cont_outer)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+
+    // Cross-leaf match succeeded: restore `Rdx` (start index) and jump to `rope_found`.
+    enc.movq_xmm_gpr(Xmm::Xmm4, Gpr::Rdx);
+    rope_found_jumps.push(enc.jmp_rel32());
+
+    // Cross-leaf mismatch: restore outer scan state and advance.
+    let rm_cont_mismatch_off = enc.len();
+    enc.patch_rel32(rm_cont_mismatch, rm_cont_mismatch_off)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    enc.movq_xmm_gpr(Xmm::Xmm2, Gpr::R11);
+    enc.movq_xmm_gpr(Xmm::Xmm3, Gpr::Rdi);
+    enc.movq_xmm_gpr(Xmm::Xmm4, Gpr::Rdx);
+    enc.movq_xmm_gpr(Xmm::Xmm5, Gpr::R10);
+    enc.movq_xmm_gpr(Xmm::Xmm6, Gpr::Rsi);
+
+    let rm_advance = enc.len();
+    enc.patch_rel32(rm_miss_first, rm_advance)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    enc.patch_rel32(rm_miss_last, rm_advance)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    enc.patch_rel32(rm_miss_mid, rm_advance)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    enc.patch_rel32(rm_miss_head, rm_advance)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    enc.addq_ir(2, Gpr::R11);
+    enc.addl_ir(1, Gpr::Rdx);
+    enc.subl_ir(1, Gpr::R10);
+    rope_miss_jumps.push(enc.je_rel32());
+    enc.subl_ir(1, Gpr::Rdi);
+    let rm_leaf_next = enc.jne_rel32();
+    enc.patch_rel32(rm_leaf_next, rope_multi_leaf_loop)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    let rm_outer_back = enc.jmp_rel32();
+    enc.patch_rel32(rm_outer_back, rope_multi_outer)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+
+    let rope_found_off = enc.len();
+    for site in rope_found_jumps {
+        enc.patch_rel32(site, rope_found_off)
+            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    }
+    enc.movq_xmm_gpr(Xmm::Xmm0, Gpr::Rdi);
+    found_jumps.push(enc.jmp_rel32());
+
+    let rope_miss_off = enc.len();
+    for site in rope_miss_jumps {
+        enc.patch_rel32(site, rope_miss_off)
+            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    }
+    enc.movq_xmm_gpr(Xmm::Xmm0, Gpr::Rdi);
+    miss_jumps.push(enc.jmp_rel32());
+
     // Match found (`Rdx` = exact match index).
     let found_off = enc.len();
     for site in found_jumps {
         enc.patch_rel32(site, found_off)
             .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
     }
+    enc.andl_ir(0xFFFF, Gpr::Rdi);
     enc.cmpl_ir(DESC_KIND_INCLUDES as i32, Gpr::Rdi);
     let hit_index_of = enc.jne_rel32();
     enc.movl_i32r(VALUE_TRUE as i32, Gpr::R10);
@@ -1358,6 +1672,7 @@ fn emit_string_find_body(
         enc.patch_rel32(site, miss_off)
             .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
     }
+    enc.andl_ir(0xFFFF, Gpr::Rdi);
     enc.cmpl_ir(DESC_KIND_INCLUDES as i32, Gpr::Rdi);
     let miss_index_of = enc.jne_rel32();
     enc.movl_i32r(VALUE_FALSE as i32, Gpr::R10);
@@ -1368,6 +1683,102 @@ fn emit_string_find_body(
     enc.movl_i32r(-1, Gpr::R10);
     enc.orq_rr(Gpr::R14, Gpr::R10);
     commit_jumps.push(enc.jmp_rel32());
+    Ok(())
+}
+
+/// If `kind_reg == DESC_KIND_FLAT_STRING`, leaves `data_reg` (`*const u16`)
+/// unchanged. If `kind_reg == DESC_KIND_ROPE_STRING` and the rope is a single
+/// leaf (`Node::Leaf` or zero-copy `Node::Slice`, `word0 & 1 == 1`), replaces
+/// `data_reg` with its contiguous `*const u16` payload pointer. Otherwise jumps
+/// to `not_contiguous`.
+fn emit_unwrap_single_leaf_rope(
+    enc: &mut X86_64Encoder,
+    kind_reg: Gpr,
+    data_reg: Gpr,
+    scratch1: Gpr,
+    scratch2: Gpr,
+    not_contiguous: &mut Vec<BranchSite>,
+) -> Result<(), CompileError> {
+    enc.cmpl_ir(DESC_KIND_FLAT_STRING as i32, kind_reg);
+    let already_flat = enc.je_rel32();
+    enc.cmpl_ir(DESC_KIND_ROPE_STRING as i32, kind_reg);
+    not_contiguous.push(enc.jne_rel32());
+    enc.cmpq_ir(-1, data_reg);
+    not_contiguous.push(enc.je_rel32());
+    enc.movq_mr(CTX_ROPE_NODES_PTR_OFFSET, Gpr::R15, scratch1);
+    enc.testq_rr(scratch1, scratch1);
+    not_contiguous.push(enc.je_rel32());
+    enc.movq_rr(data_reg, scratch2);
+    enc.shlq_i8r(4, scratch2);
+    enc.addq_rr(scratch1, scratch2);
+    enc.movq_mr(0, scratch2, scratch1);
+    enc.andl_ir(1, scratch1);
+    not_contiguous.push(enc.je_rel32());
+    enc.movq_mr(8, scratch2, data_reg);
+    let done = enc.len();
+    enc.patch_rel32(already_flat, done)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    Ok(())
+}
+
+/// Bounded native rope DAG descent for `indexOf` / `includes`:
+/// - Input: `Xmm1` = `rope_root_idx`, `pos_reg` = logical index (`< hay_len`),
+///   `CTX_ROPE_NODES_PTR_OFFSET` verified non-null.
+/// - Output: `R11 = leaf_ptr + local_offset * 2`, `Rdi = leaf_avail` (`>= 1`).
+/// - Clobbers: `Rax`, `Rcx`, `R9`, `R11`, `Rdi`. Preserves `Rdx` (unless
+///   `pos_reg` is overwritten — `pos_reg` is read-only), `R8`, `R10`, `Rsi`.
+/// - Enforces an explicit descent depth limit (`<= NATIVE_ROPE_DESCEND_DEPTH_LIMIT`),
+///   bailing out safely to `guards` if exceeded.
+fn emit_rope_descend_bounded(
+    enc: &mut X86_64Encoder,
+    pos_reg: Gpr,
+    guards: &mut Vec<BranchSite>,
+) -> Result<(), CompileError> {
+    enc.movq_xmm_gpr(Xmm::Xmm1, Gpr::R9);
+    enc.movl_rr(pos_reg, Gpr::R11);
+    enc.movl_i32r(NATIVE_ROPE_DESCEND_DEPTH_LIMIT, Gpr::Rdi);
+
+    let loop_top = enc.len();
+    enc.subl_ir(1, Gpr::Rdi);
+    guards.push(enc.js_rel32());
+    enc.movq_mr(CTX_ROPE_NODES_PTR_OFFSET, Gpr::R15, Gpr::Rcx);
+    enc.movq_rr(Gpr::R9, Gpr::Rax);
+    enc.shlq_i8r(4, Gpr::Rax);
+    enc.addq_rr(Gpr::Rcx, Gpr::Rax);
+    enc.movq_mr(0, Gpr::Rax, Gpr::Rcx);
+    enc.movq_mr(8, Gpr::Rax, Gpr::Rax);
+    enc.movl_rr(Gpr::Rcx, Gpr::R9);
+    enc.andl_ir(1, Gpr::R9);
+    let at_leaf = enc.jne_rel32();
+
+    // Concat node: `Rcx = left_len << 1`, `Rax = left_idx | (right_idx << 32)`.
+    enc.shrq_i8r(1, Gpr::Rcx);
+    enc.cmpl_rr(Gpr::Rcx, Gpr::R11);
+    let go_left = enc.jb_rel32();
+    enc.subl_rr(Gpr::Rcx, Gpr::R11);
+    enc.shrq_i8r(32, Gpr::Rax);
+    enc.movl_rr(Gpr::Rax, Gpr::R9);
+    let back_right = enc.jmp_rel32();
+    enc.patch_rel32(back_right, loop_top)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+
+    let go_left_off = enc.len();
+    enc.patch_rel32(go_left, go_left_off)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    enc.movl_rr(Gpr::Rax, Gpr::R9);
+    let back_left = enc.jmp_rel32();
+    enc.patch_rel32(back_left, loop_top)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+
+    // Leaf reached: `Rcx = (leaf_len << 1) | 1`, `Rax = leaf_ptr`, `R11 = local_offset`.
+    let at_leaf_off = enc.len();
+    enc.patch_rel32(at_leaf, at_leaf_off)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    enc.shrq_i8r(1, Gpr::Rcx);
+    enc.movl_rr(Gpr::Rcx, Gpr::Rdi);
+    enc.subl_rr(Gpr::R11, Gpr::Rdi);
+    enc.addq_rr(Gpr::R11, Gpr::R11);
+    enc.addq_rr(Gpr::Rax, Gpr::R11);
     Ok(())
 }
 
@@ -1387,6 +1798,7 @@ fn emit_string_slice_body(
     arg1_local: Option<u32>,
     guards: &mut Vec<BranchSite>,
     commit_jumps: &mut Vec<BranchSite>,
+    deferred_handoffs: &mut Vec<BranchSite>,
 ) -> Result<(), CompileError> {
     // Guard receiver is a primitive flat string or rope (`R8 = len`).
     emit_load_vreg(enc, VirtualRegister::Local(receiver_local), Gpr::Rax)?;
@@ -1562,12 +1974,13 @@ fn emit_string_slice_body(
     commit_jumps.push(enc.jmp_rel32());
 
     // Case 3: single-unit slice (`slice_len == 1`) -> zero-copy ASCII / UTF-16 cache lookup.
-    // Multi-unit proper sub-slices hand off to guarded interpreter `try_string_method_call`.
+    // Multi-unit proper sub-slices (`slice_len >= 2`) defer zero-copy `Node::Slice`
+    // materialization to `StringHandoff` and resume natively at `resume_pc`.
     let not_full_off = enc.len();
     enc.patch_rel32(not_full, not_full_off)
         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
     enc.cmpl_ir(1, Gpr::Rcx);
-    guards.push(enc.jne_rel32());
+    deferred_handoffs.push(enc.jne_rel32());
 
     // Reload receiver descriptor kind (`Rsi`) and payload/root (`R10`); `Rdx = from` preserved.
     emit_load_vreg(enc, VirtualRegister::Local(receiver_local), Gpr::Rax)?;
@@ -1588,6 +2001,190 @@ fn emit_string_slice_body(
     emit_load_unit_flat_or_rope(enc, guards)?;
     emit_unit_to_single_char_word(enc, guards)?;
     commit_jumps.push(enc.jmp_rel32());
+    Ok(())
+}
+
+/// Native x86-64 fast path for `String.prototype.concat` (`Rdi == 12`, 0-2 args).
+///
+/// 0-arg and empty-identity cases return the primitive string handle natively
+/// with zero handoffs and zero copies. Validated non-empty primitive string
+/// concatenations within `MAX_STRING_LENGTH` defer materialization to
+/// `StringHandoff` (zero-copy balanced `Rope`) and resume natively at `resume_pc`.
+/// Non-string operands or length overflows fall back cleanly to `CallHandoff`.
+fn emit_string_concat_body(
+    enc: &mut X86_64Encoder,
+    receiver_local: u32,
+    arg0_local: Option<u32>,
+    arg1_local: Option<u32>,
+    guards: &mut Vec<BranchSite>,
+    commit_jumps: &mut Vec<BranchSite>,
+    deferred_handoffs: &mut Vec<BranchSite>,
+) -> Result<(), CompileError> {
+    // Guard receiver is a primitive flat string or rope (`R8 = receiver_len`).
+    emit_load_vreg(enc, VirtualRegister::Local(receiver_local), Gpr::Rax)?;
+    emit_guard_string_cell(enc, guards);
+    enc.movl_rr(Gpr::Rcx, Gpr::R8);
+
+    let Some(a0_local) = arg0_local else {
+        // 0-arg `s.concat()` -> return receiver unchanged.
+        emit_load_vreg(enc, VirtualRegister::Local(receiver_local), Gpr::R10)?;
+        commit_jumps.push(enc.jmp_rel32());
+        return Ok(());
+    };
+
+    // Guard arg0 is a primitive string/rope (`R11 = arg0_len`).
+    emit_load_vreg(enc, VirtualRegister::Local(a0_local), Gpr::Rax)?;
+    emit_guard_string_cell(enc, guards);
+    enc.movl_rr(Gpr::Rcx, Gpr::R11);
+
+    if let Some(a1_local) = arg1_local {
+        // 2-arg `s.concat(a0, a1)`: guard arg1 is primitive string/rope (`Rdx = arg1_len`).
+        emit_load_vreg(enc, VirtualRegister::Local(a1_local), Gpr::Rax)?;
+        emit_guard_string_cell(enc, guards);
+        enc.movl_rr(Gpr::Rcx, Gpr::Rdx);
+
+        // If `arg0_len == 0 && arg1_len == 0`, return receiver natively.
+        enc.movl_rr(Gpr::R11, Gpr::Rax);
+        enc.orl_rr(Gpr::Rdx, Gpr::Rax);
+        let non_empty_args = enc.jne_rel32();
+        emit_load_vreg(enc, VirtualRegister::Local(receiver_local), Gpr::R10)?;
+        commit_jumps.push(enc.jmp_rel32());
+
+        let non_empty_off = enc.len();
+        enc.patch_rel32(non_empty_args, non_empty_off)
+            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+
+        // Check `receiver_len + arg0_len + arg1_len <= i32::MAX` (64-bit unsigned).
+        enc.addq_rr(Gpr::R11, Gpr::R8);
+        enc.addq_rr(Gpr::Rdx, Gpr::R8);
+        enc.movq_i64r(i32::MAX as u64, Gpr::Rax);
+        enc.cmpq_rr(Gpr::Rax, Gpr::R8);
+        guards.push(enc.ja_rel32());
+        deferred_handoffs.push(enc.jmp_rel32());
+        return Ok(());
+    }
+
+    // 1-arg `s.concat(a0)`:
+    // If `arg0_len == 0` -> return receiver natively.
+    enc.testl_rr(Gpr::R11, Gpr::R11);
+    let a0_nonempty = enc.jne_rel32();
+    emit_load_vreg(enc, VirtualRegister::Local(receiver_local), Gpr::R10)?;
+    commit_jumps.push(enc.jmp_rel32());
+
+    let a0_nonempty_off = enc.len();
+    enc.patch_rel32(a0_nonempty, a0_nonempty_off)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    // If `receiver_len == 0` -> return arg0 natively.
+    enc.testl_rr(Gpr::R8, Gpr::R8);
+    let recv_nonempty = enc.jne_rel32();
+    emit_load_vreg(enc, VirtualRegister::Local(a0_local), Gpr::R10)?;
+    commit_jumps.push(enc.jmp_rel32());
+
+    let recv_nonempty_off = enc.len();
+    enc.patch_rel32(recv_nonempty, recv_nonempty_off)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    // Check `receiver_len + arg0_len <= i32::MAX`.
+    enc.addq_rr(Gpr::R11, Gpr::R8);
+    enc.movq_i64r(i32::MAX as u64, Gpr::Rax);
+    enc.cmpq_rr(Gpr::Rax, Gpr::R8);
+    guards.push(enc.ja_rel32());
+    deferred_handoffs.push(enc.jmp_rel32());
+    Ok(())
+}
+
+/// Native x86-64 fast path for `op_add` on primitive strings (flat or rope).
+///
+/// Assumes the caller has already emitted `emit_budget_check` for `pc`.
+/// - `"" + rhs` or `lhs + ""` writes the non-empty operand directly into
+///   `dst_local`, charges 1 budget unit, and stays 100% native.
+/// - Non-empty primitive string concatenation within `MAX_STRING_LENGTH` defers
+///   materialization to `StringHandoff` (`ConcatAdd` -> zero-copy bounded
+///   `Rope`) and resumes natively at `resume_pc`.
+/// - Any non-string operand or string overflow (`> i32::MAX`) takes a precise
+///   `SlowExit(slow_reason)` with untouched budget.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_string_add_fast_path(
+    enc: &mut X86_64Encoder,
+    lhs: VirtualRegister,
+    rhs: VirtualRegister,
+    dst_local: u32,
+    pc: usize,
+    resume_pc: usize,
+    slow_reason: SlowExitReason,
+    pending_slows: &mut Vec<PendingSlow>,
+    pending_strings: &mut Vec<PendingProperty>,
+) -> Result<(), CompileError> {
+    let mut guards = Vec::new();
+    let mut commit_jumps = Vec::new();
+
+    // Guard lhs is a primitive flat string or rope (`R8 = lhs_len`).
+    emit_load_vreg(enc, lhs, Gpr::Rax)?;
+    emit_guard_string_cell(enc, &mut guards);
+    enc.movl_rr(Gpr::Rcx, Gpr::R8);
+
+    // Guard rhs is a primitive flat string or rope (`R11 = rhs_len`).
+    emit_load_vreg(enc, rhs, Gpr::Rax)?;
+    emit_guard_string_cell(enc, &mut guards);
+    enc.movl_rr(Gpr::Rcx, Gpr::R11);
+
+    // Empty lhs -> return rhs natively.
+    enc.testl_rr(Gpr::R8, Gpr::R8);
+    let lhs_nonempty = enc.jne_rel32();
+    emit_load_vreg(enc, rhs, Gpr::R10)?;
+    commit_jumps.push(enc.jmp_rel32());
+
+    let lhs_nonempty_off = enc.len();
+    enc.patch_rel32(lhs_nonempty, lhs_nonempty_off)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    // Empty rhs -> return lhs natively.
+    enc.testl_rr(Gpr::R11, Gpr::R11);
+    let rhs_nonempty = enc.jne_rel32();
+    emit_load_vreg(enc, lhs, Gpr::R10)?;
+    commit_jumps.push(enc.jmp_rel32());
+
+    let rhs_nonempty_off = enc.len();
+    enc.patch_rel32(rhs_nonempty, rhs_nonempty_off)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    // Verify combined length `<= i32::MAX` (64-bit unsigned add).
+    enc.addq_rr(Gpr::R11, Gpr::R8);
+    enc.movq_i64r(i32::MAX as u64, Gpr::Rax);
+    enc.cmpq_rr(Gpr::Rax, Gpr::R8);
+    guards.push(enc.ja_rel32());
+
+    // Validated non-empty string concat -> defer materialization to StringHandoff.
+    let handoff = enc.jmp_rel32();
+    pending_strings.push(PendingProperty {
+        site: handoff,
+        pc,
+        resume_pc,
+    });
+
+    // Native commit for empty-string identity.
+    let commit_off = enc.len();
+    for site in commit_jumps {
+        enc.patch_rel32(site, commit_off)
+            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    }
+    enc.decq_r(Gpr::R13);
+    emit_store_local(enc, Gpr::R10, dst_local)?;
+    let done = enc.jmp_rel32();
+
+    // Guard miss or overflow -> precise SlowExit.
+    let slow_off = enc.len();
+    let slow = enc.jmp_rel32();
+    for guard in guards {
+        enc.patch_rel32(guard, slow_off)
+            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    }
+    pending_slows.push(PendingSlow {
+        site: slow,
+        pc,
+        reason: slow_reason,
+    });
+
+    let after = enc.len();
+    enc.patch_rel32(done, after)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
     Ok(())
 }
 
@@ -1771,17 +2368,18 @@ fn emit_string_search_body(
     enc.addq_rr(Gpr::R8, Gpr::R9);
     enc.movq_mr(0, Gpr::R9, Gpr::R11);
 
-    // Guard search argument is a flat string (rejects RegExp, Symbol, objects, ropes):
+    // Guard search argument is a contiguous flat string or single-leaf sliced rope
+    // (rejects RegExp, Symbol, objects, multi-leaf ropes):
     // `R8 = needle_len`, `Rsi = needle_ptr`. `Rdi`, `R10`, `R11` are preserved.
     emit_load_vreg(enc, VirtualRegister::Local(needle_local), Gpr::Rax)?;
     emit_guard_string_cell(enc, guards);
-    enc.cmpl_ir(DESC_KIND_FLAT_STRING as i32, Gpr::Rsi);
-    guards.push(enc.jne_rel32());
     enc.movl_rr(Gpr::Rcx, Gpr::R8);
     enc.movq_mr(CTX_CELL_DATA_PTR_OFFSET, Gpr::R15, Gpr::Rax);
     enc.shlq_i8r(3, Gpr::R9);
     enc.addq_rr(Gpr::Rax, Gpr::R9);
-    enc.movq_mr(0, Gpr::R9, Gpr::Rsi);
+    enc.movq_mr(0, Gpr::R9, Gpr::Rax);
+    emit_unwrap_single_leaf_rope(enc, Gpr::Rsi, Gpr::Rax, Gpr::Rcx, Gpr::R9, guards)?;
+    enc.movq_rr(Gpr::Rax, Gpr::Rsi);
 
     let mut true_jumps = Vec::new();
     let mut false_jumps = Vec::new();

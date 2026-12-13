@@ -26,13 +26,13 @@ use super::profile::BinaryArithProfile;
 use super::runtime::{CELL_CALLABLE_BIT, CELL_OBJECT_BIT, FrameScratch, Incoming};
 use super::string_emit::{
     StringCompareKind, const_string_length_key, const_string_method_slot,
-    emit_check_method_fast_path, emit_shared_has_method_fast_path, emit_string_call_fast_path,
-    emit_string_compare_branch, emit_string_compare_value, emit_string_index_fast_path,
-    emit_string_length_fast_path, emit_string_method_load_fast_path,
+    emit_check_method_fast_path, emit_shared_has_method_fast_path, emit_string_add_fast_path,
+    emit_string_call_fast_path, emit_string_compare_branch, emit_string_compare_value,
+    emit_string_index_fast_path, emit_string_length_fast_path, emit_string_method_load_fast_path,
     emit_typed_needs_script_fast_path, native_index_key,
 };
 use super::string_fast_path::{
-    ActivationStringTables, PRISTINE_STRING_METHOD_COUNT, StringMethodSlot,
+    ActivationStringTables, PRISTINE_STRING_METHOD_COUNT, StringHandoffSite, StringMethodSlot,
 };
 use super::typed_window::{NativeTypedStats, TypedPlan};
 use super::x86_64::{
@@ -252,6 +252,7 @@ pub enum PropertyAccessKind {
     PutByValDirect,
     InByVal,
     ToPropertyKey,
+    StringMaterialization,
 }
 
 /// Static operand metadata for a compiled property access site.
@@ -441,6 +442,7 @@ pub struct CompiledBaselineBlock {
     call_resume_entries: BTreeMap<usize, usize>,
     property_resume_entries: BTreeMap<usize, usize>,
     property_sites: BTreeMap<usize, PropertySite>,
+    pub(super) string_sites: BTreeMap<usize, StringHandoffSite>,
     scope_resume_entries: BTreeMap<usize, usize>,
     scope_sites: BTreeMap<usize, ScopeSite>,
     slow_resume_targets: BTreeMap<usize, usize>,
@@ -909,7 +911,9 @@ impl CompiledBaselineBlock {
         if let Some(active) = window.as_mut() {
             active.bind(locals, arguments, &scratch.words);
         }
-        let string_tables = if self.needs_string_tables {
+        let string_tables = if self.needs_string_tables
+            || (!self.string_sites.is_empty() && !scratch.non_scalars.is_empty())
+        {
             Some(
                 ActivationStringTables::build_from_scratch(
                     scratch,
@@ -1043,15 +1047,26 @@ impl CompiledBaselineBlock {
             }
             EXIT_KIND_PROPERTY_HANDOFF => {
                 let resume_pc = usize::try_from(ctx.exit_reason).unwrap_or(usize::MAX);
-                let Some(site) = self.property_sites.get(&exit_pc) else {
-                    return Err(ExecError::CorruptNativeExit {
-                        exit_kind: ctx.exit_kind,
-                        exit_reason: ctx.exit_reason,
-                    });
+                let (expected, kind) = match (
+                    self.property_sites.get(&exit_pc),
+                    self.string_sites.get(&exit_pc),
+                ) {
+                    (Some(site), _) => (site.resume_pc, site.kind),
+                    (
+                        _,
+                        Some(
+                            StringHandoffSite::Call { resume_pc, .. }
+                            | StringHandoffSite::ConcatAdd { resume_pc, .. },
+                        ),
+                    ) => (*resume_pc, PropertyAccessKind::StringMaterialization),
+                    _ => {
+                        return Err(ExecError::CorruptNativeExit {
+                            exit_kind: ctx.exit_kind,
+                            exit_reason: ctx.exit_reason,
+                        });
+                    }
                 };
-                if site.resume_pc != resume_pc
-                    || !self.property_resume_entries.contains_key(&resume_pc)
-                {
+                if expected != resume_pc || !self.property_resume_entries.contains_key(&resume_pc) {
                     return Err(ExecError::CorruptNativeExit {
                         exit_kind: ctx.exit_kind,
                         exit_reason: ctx.exit_reason,
@@ -1060,7 +1075,7 @@ impl CompiledBaselineBlock {
                 Ok(NativeExecution::PropertyHandoff {
                     pc: exit_pc,
                     resume_pc,
-                    kind: site.kind,
+                    kind,
                     remaining_budget,
                 })
             }
@@ -1264,10 +1279,10 @@ pub(super) struct PendingJump {
     pub target_bc: usize,
 }
 
-struct PendingSlow {
-    site: BranchSite,
-    pc: usize,
-    reason: SlowExitReason,
+pub(super) struct PendingSlow {
+    pub site: BranchSite,
+    pub pc: usize,
+    pub reason: SlowExitReason,
 }
 
 pub(super) struct PendingCall {
@@ -1413,6 +1428,7 @@ fn compile_validated_block(
     let mut pending_calls: Vec<PendingCall> = Vec::new();
     let mut call_sites: BTreeMap<usize, CallSite> = BTreeMap::new();
     let mut pending_properties: Vec<PendingProperty> = Vec::new();
+    let mut string_sites = BTreeMap::new();
     let mut property_sites: BTreeMap<usize, PropertySite> = BTreeMap::new();
     let mut pending_scopes: Vec<PendingScope> = Vec::new();
     let mut scope_sites: BTreeMap<usize, ScopeSite> = BTreeMap::new();
@@ -1591,6 +1607,7 @@ fn compile_validated_block(
                     },
                 ))?;
 
+                let resume_pc = pc + inst.size();
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
 
                 match plan.slow_path.entry {
@@ -1598,29 +1615,59 @@ fn compile_validated_block(
                         DirectSlowReason::StaticNonNumberOperand
                         | DirectSlowReason::ObservedNonNumberProfile,
                     ) => {
-                        let jmp = enc.jmp_rel32();
-                        pending_slows.push(PendingSlow {
-                            site: jmp,
-                            pc,
-                            reason: SlowExitReason::DirectSlowCall,
-                        });
+                        if opcode.name == "op_add" {
+                            string_sites.insert(
+                                pc,
+                                StringHandoffSite::ConcatAdd {
+                                    dst_local,
+                                    lhs: plan.lhs,
+                                    rhs: plan.rhs,
+                                    resume_pc,
+                                },
+                            );
+                            emit_string_add_fast_path(
+                                &mut enc,
+                                plan.lhs,
+                                plan.rhs,
+                                dst_local,
+                                pc,
+                                resume_pc,
+                                SlowExitReason::DirectSlowCall,
+                                &mut pending_slows,
+                                &mut pending_properties,
+                            )?;
+                        } else {
+                            let jmp = enc.jmp_rel32();
+                            pending_slows.push(PendingSlow {
+                                site: jmp,
+                                pc,
+                                reason: SlowExitReason::DirectSlowCall,
+                            });
+                        }
                     }
                     SlowPathEntry::DirectSlowCall(DirectSlowReason::DeferredDoubleProfile) => {
-                        emit_double_binary_op(
-                            &mut enc,
-                            double_op,
-                            plan.lhs,
-                            plan.rhs,
-                            dst_local,
-                            pc,
-                            block.constants(),
-                            &mut pending_slows,
-                        )?;
-                    }
-                    SlowPathEntry::FromSlowCases => {
-                        if const_double_only(plan.lhs, block.constants())
-                            || const_double_only(plan.rhs, block.constants())
-                        {
+                        if opcode.name == "op_add" {
+                            string_sites.insert(
+                                pc,
+                                StringHandoffSite::ConcatAdd {
+                                    dst_local,
+                                    lhs: plan.lhs,
+                                    rhs: plan.rhs,
+                                    resume_pc,
+                                },
+                            );
+                            emit_double_add_with_string_fallback(
+                                &mut enc,
+                                plan.lhs,
+                                plan.rhs,
+                                dst_local,
+                                pc,
+                                resume_pc,
+                                block.constants(),
+                                &mut pending_slows,
+                                &mut pending_properties,
+                            )?;
+                        } else {
                             emit_double_binary_op(
                                 &mut enc,
                                 double_op,
@@ -1631,6 +1678,45 @@ fn compile_validated_block(
                                 block.constants(),
                                 &mut pending_slows,
                             )?;
+                        }
+                    }
+                    SlowPathEntry::FromSlowCases => {
+                        if const_double_only(plan.lhs, block.constants())
+                            || const_double_only(plan.rhs, block.constants())
+                        {
+                            if opcode.name == "op_add" {
+                                string_sites.insert(
+                                    pc,
+                                    StringHandoffSite::ConcatAdd {
+                                        dst_local,
+                                        lhs: plan.lhs,
+                                        rhs: plan.rhs,
+                                        resume_pc,
+                                    },
+                                );
+                                emit_double_add_with_string_fallback(
+                                    &mut enc,
+                                    plan.lhs,
+                                    plan.rhs,
+                                    dst_local,
+                                    pc,
+                                    resume_pc,
+                                    block.constants(),
+                                    &mut pending_slows,
+                                    &mut pending_properties,
+                                )?;
+                            } else {
+                                emit_double_binary_op(
+                                    &mut enc,
+                                    double_op,
+                                    plan.lhs,
+                                    plan.rhs,
+                                    dst_local,
+                                    pc,
+                                    block.constants(),
+                                    &mut pending_slows,
+                                )?;
+                            }
                         } else {
                             let encoded = encode_arith(&plan)
                                 .map_err(|e| CompileError::Refused(RefusalReason::Encode(e)))?;
@@ -1671,16 +1757,39 @@ fn compile_validated_block(
                                 enc.patch_rel32(site, double_path)
                                     .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                             }
-                            emit_double_binary_op(
-                                &mut enc,
-                                double_op,
-                                plan.lhs,
-                                plan.rhs,
-                                dst_local,
-                                pc,
-                                block.constants(),
-                                &mut pending_slows,
-                            )?;
+                            if opcode.name == "op_add" {
+                                string_sites.insert(
+                                    pc,
+                                    StringHandoffSite::ConcatAdd {
+                                        dst_local,
+                                        lhs: plan.lhs,
+                                        rhs: plan.rhs,
+                                        resume_pc,
+                                    },
+                                );
+                                emit_double_add_with_string_fallback(
+                                    &mut enc,
+                                    plan.lhs,
+                                    plan.rhs,
+                                    dst_local,
+                                    pc,
+                                    resume_pc,
+                                    block.constants(),
+                                    &mut pending_slows,
+                                    &mut pending_properties,
+                                )?;
+                            } else {
+                                emit_double_binary_op(
+                                    &mut enc,
+                                    double_op,
+                                    plan.lhs,
+                                    plan.rhs,
+                                    dst_local,
+                                    pc,
+                                    block.constants(),
+                                    &mut pending_slows,
+                                )?;
+                            }
 
                             let after = enc.len();
                             enc.patch_rel32(done, after)
@@ -4504,6 +4613,17 @@ fn compile_validated_block(
                                     let receiver_local = end as u32;
                                     let arg0_local = (count_usize >= 2).then_some((end - 1) as u32);
                                     let arg1_local = (count_usize >= 3).then_some((end - 2) as u32);
+                                    string_sites.insert(
+                                        pc,
+                                        StringHandoffSite::Call {
+                                            dst_local: dst,
+                                            callee,
+                                            receiver_local,
+                                            arg0_local,
+                                            arg1_local,
+                                            resume_pc,
+                                        },
+                                    );
                                     emit_string_call_fast_path(
                                         &mut enc,
                                         dst,
@@ -4515,6 +4635,7 @@ fn compile_validated_block(
                                         resume_pc,
                                         &mut pending_budgets,
                                         &mut pending_calls,
+                                        &mut pending_properties,
                                     )?;
                                     Some(enc.jmp_rel32())
                                 } else {
@@ -4596,6 +4717,17 @@ fn compile_validated_block(
                         let receiver_local = end as u32;
                         let arg0_local = (count_usize >= 2).then_some((end - 1) as u32);
                         let arg1_local = (count_usize >= 3).then_some((end - 2) as u32);
+                        string_sites.insert(
+                            pc,
+                            StringHandoffSite::Call {
+                                dst_local: dst,
+                                callee,
+                                receiver_local,
+                                arg0_local,
+                                arg1_local,
+                                resume_pc,
+                            },
+                        );
                         emit_string_call_fast_path(
                             &mut enc,
                             dst,
@@ -4607,6 +4739,7 @@ fn compile_validated_block(
                             resume_pc,
                             &mut pending_budgets,
                             &mut pending_calls,
+                            &mut pending_properties,
                         )?;
                     } else {
                         emit_budget_check(&mut enc, pc, &mut pending_budgets);
@@ -5048,6 +5181,7 @@ fn compile_validated_block(
         call_resume_entries,
         property_resume_entries,
         property_sites,
+        string_sites,
         scope_resume_entries,
         scope_sites,
         slow_resume_targets,
@@ -6425,6 +6559,71 @@ fn emit_double_binary_op(
         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
     enc.decq_r(Gpr::R13);
     emit_store_local(enc, Gpr::Rax, dst)?;
+    Ok(())
+}
+
+/// Double addition for `op_add` that routes a non-number `lhs` into the guarded
+/// primitive-string concatenation fast path (`"" + s` native, non-empty
+/// `StringHandoff`, non-string `rhs` or overflow -> `SlowExit(LhsNotInt32)`).
+#[allow(clippy::too_many_arguments)]
+fn emit_double_add_with_string_fallback(
+    enc: &mut X86_64Encoder,
+    lhs: VirtualRegister,
+    rhs: VirtualRegister,
+    dst: u32,
+    pc: usize,
+    resume_pc: usize,
+    constants: &[RuntimeValue],
+    pending_slows: &mut Vec<PendingSlow>,
+    pending_properties: &mut Vec<PendingProperty>,
+) -> Result<(), CompileError> {
+    let lhs_not_num = if let Some(c) = const_number(lhs, constants) {
+        enc.movq_i64r(c.to_bits(), Gpr::Rcx);
+        enc.movq_gpr_xmm(Gpr::Rcx, Xmm::Xmm0);
+        None
+    } else {
+        emit_load_vreg(enc, lhs, Gpr::Rsi)?;
+        Some(
+            enc.extract_number_to_xmm(Gpr::Rsi, Gpr::Rcx, Xmm::Xmm0, Gpr::R14)
+                .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?,
+        )
+    };
+    emit_load_number_to_xmm(
+        enc,
+        rhs,
+        Gpr::Rdx,
+        Xmm::Xmm1,
+        pc,
+        SlowExitReason::RhsNotInt32,
+        constants,
+        pending_slows,
+    )?;
+    enc.addsd_rr(Xmm::Xmm1, Xmm::Xmm0);
+    enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, Gpr::Rax, Gpr::Rcx, Gpr::R14)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    enc.decq_r(Gpr::R13);
+    emit_store_local(enc, Gpr::Rax, dst)?;
+
+    if let Some(to_str) = lhs_not_num {
+        let done = enc.jmp_rel32();
+        let str_entry = enc.len();
+        enc.patch_rel32(to_str, str_entry)
+            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+        emit_string_add_fast_path(
+            enc,
+            lhs,
+            rhs,
+            dst,
+            pc,
+            resume_pc,
+            SlowExitReason::LhsNotInt32,
+            pending_slows,
+            pending_properties,
+        )?;
+        let after = enc.len();
+        enc.patch_rel32(done, after)
+            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    }
     Ok(())
 }
 

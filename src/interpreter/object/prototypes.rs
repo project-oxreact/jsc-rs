@@ -1787,18 +1787,18 @@ impl Realm {
         self.read_primitive(base, &property.key()?)
     }
 
-    /// Snapshot the nine hot `String.prototype` builtins (`charCodeAt`,
+    /// Snapshot the ten hot `String.prototype` builtins (`charCodeAt`,
     /// `charAt`, `codePointAt`, `startsWith`, `endsWith`, `includes`,
-    /// `indexOf`, `substring`, `substr`) when each own property on the active
-    /// global's `String.prototype` is still its pristine realm builtin data
-    /// property. Any overridden, deleted, or accessor slot returns `None`,
-    /// forcing Baseline native sites to fall back.
+    /// `indexOf`, `substring`, `substr`, `concat`) when each own property on
+    /// the active global's `String.prototype` is still its pristine realm
+    /// builtin data property. Any overridden, deleted, or accessor slot returns
+    /// `None`, forcing Baseline native sites to fall back.
     #[cfg(feature = "baseline-jit")]
-    pub(crate) fn pristine_string_methods(self: &Rc<Self>) -> [Option<R>; 9] {
+    pub(crate) fn pristine_string_methods(self: &Rc<Self>) -> [Option<R>; 10] {
         let Ok(roots) = self.prototypes() else {
             return std::array::from_fn(|_| None);
         };
-        const SPECS: [(&str, u64); 9] = [
+        const SPECS: [(&str, u64); 10] = [
             ("charCodeAt", 3),
             ("charAt", 4),
             ("codePointAt", 5),
@@ -1808,8 +1808,9 @@ impl Realm {
             ("indexOf", 9),
             ("substring", 10),
             ("substr", 11),
+            ("concat", 12),
         ];
-        let mut methods: [Option<R>; 9] = std::array::from_fn(|_| None);
+        let mut methods: [Option<R>; 10] = std::array::from_fn(|_| None);
         for (slot, (name, expected_kind)) in SPECS.iter().enumerate() {
             if let Ok(Some(Property::Data { value, .. })) =
                 self.space.get_own_property(roots.string, &(*name).into())

@@ -15,8 +15,9 @@
 //! with zero JS heap references, so observing fast-path activity never extends
 //! GC object lifetimes.
 
-use super::{BuiltinFrame, Error, HOST_STRING_LIMIT, MAX_FLAT_STRING_LENGTH, RuntimeValue};
+use super::{BuiltinFrame, Error, HOST_STRING_LIMIT, RuntimeValue};
 use crate::property::parse_array_index;
+use crate::rope::{Rope, should_share_slice};
 use crate::values::ValueBits as Word;
 use std::cell::Cell;
 use std::sync::{Arc, OnceLock};
@@ -24,6 +25,10 @@ use std::sync::{Arc, OnceLock};
 /// Maximum argument count accepted by the inline `String.prototype.concat`
 /// fast path; larger calls fall back to the VM frame.
 pub(crate) const MAX_FAST_CONCAT_ARGS: usize = 8;
+
+/// Maximum rope-needle UTF-16 length accepted by bounded rope search without
+/// heap-flattening the needle.
+const MAX_STACK_ROPE_NEEDLE: usize = 256;
 
 const LENGTH_UTF16: &[u16] = &[
     b'l' as u16,
@@ -120,9 +125,20 @@ pub struct StringFastPathCounters {
     pub relational_hits: u64,
     pub relational_rope_hits: u64,
     pub relational_fallbacks: u64,
+    /// Multi-unit slices served via zero-copy validated range descriptors
+    /// (`Rope::from_shared_slice` / `Rope::slice`) with deferred flat
+    /// materialization.
+    pub slice_deferred_hits: u64,
+    /// Non-empty concatenations served via zero-copy balanced ropes with
+    /// deferred flat materialization.
+    pub concat_deferred_hits: u64,
+    /// Bounded multi-unit rope searches (`indexOf`/`includes`/`lastIndexOf`)
+    /// served without flattening the haystack rope.
+    pub rope_search_hits: u64,
     /// Total UTF-16 payload bytes copied by fast-path slicing, non-ASCII
-    /// single-unit extraction, and bounded flattening. Zero for ASCII/empty/
-    /// identity hits and zero-copy rope prefix/suffix/single-unit searches.
+    /// single-unit extraction, small flat concatenation, and bounded
+    /// flattening. Zero for ASCII/empty/identity hits, zero-copy range-slice
+    /// descriptors, deferred rope concatenations, and rope searches.
     pub copied_bytes: u64,
 }
 
@@ -167,6 +183,19 @@ impl StringFastPathCounters {
             .saturating_add(self.last_index_of_fallbacks)
             .saturating_add(self.equality_fallbacks)
             .saturating_add(self.relational_fallbacks)
+    }
+
+    /// Fraction of guarded string fast-path checks that hit (`0.0..=1.0`), or
+    /// `1.0` when no fast-path checks were recorded.
+    #[must_use]
+    pub fn hit_rate(self) -> f64 {
+        let hits = self.total_hits();
+        let total = hits.saturating_add(self.total_fallbacks());
+        if total == 0 {
+            1.0
+        } else {
+            hits as f64 / total as f64
+        }
     }
 }
 
@@ -333,15 +362,23 @@ fn clamp_slice_index(value: f64, len: usize) -> usize {
     }
 }
 
-/// Materialize the `[from, to)` range of a guarded primitive string.
+/// Materialize the validated `[from, to)` range of a guarded primitive string,
+/// preferring zero-copy validated range descriptors (`Rope::from_shared_slice`
+/// / `Rope::slice`) over flat buffer copies when within the backing retention
+/// policy.
 ///
-/// Returns `None` only when a rope range cannot be flattened within the host
-/// limit, so the caller falls back to the observable `StringMethod` frame.
-fn string_range(receiver: &RuntimeValue, from: usize, to: usize) -> Option<(RuntimeValue, bool)> {
+/// Returns `None` only when `receiver` is not a primitive string or the range
+/// is invalid.
+pub(crate) fn slice_validated_range(
+    receiver: &RuntimeValue,
+    from: usize,
+    to: usize,
+) -> Option<(RuntimeValue, bool)> {
     if from >= to {
         return Some((empty_string(), true));
     }
-    if from == 0 && to == receiver.string_len()? {
+    let len = receiver.string_len()?;
+    if from == 0 && to == len {
         return Some((receiver.clone(), true));
     }
     if to - from == 1 {
@@ -354,23 +391,115 @@ fn string_range(receiver: &RuntimeValue, from: usize, to: usize) -> Option<(Runt
     }
     match receiver {
         RuntimeValue::String(units) => {
-            let copied = ((to - from) as u64).saturating_mul(2);
+            let slice_len = to - from;
+            if should_share_slice(units.len(), slice_len)
+                && let Some(sliced) = Rope::from_shared_slice(Arc::clone(units), from, to)
+            {
+                update_counters(|c| {
+                    c.slice_deferred_hits = c.slice_deferred_hits.saturating_add(1);
+                });
+                return Some((RuntimeValue::Rope(sliced), true));
+            }
+            let copied = (slice_len as u64).saturating_mul(2);
             update_counters(|c| c.copied_bytes = c.copied_bytes.saturating_add(copied));
             Some((RuntimeValue::String(Arc::from(&units[from..to])), false))
         }
         RuntimeValue::Rope(rope) => {
-            let sliced = rope.slice(from, to).unwrap_or_default();
-            if sliced.len() <= MAX_FLAT_STRING_LENGTH {
-                let units = sliced.flatten(sliced.len()).ok()?;
-                let copied = (units.len() as u64).saturating_mul(2);
-                update_counters(|c| c.copied_bytes = c.copied_bytes.saturating_add(copied));
-                Some((RuntimeValue::String(units.into()), false))
-            } else {
-                Some((RuntimeValue::Rope(sliced), false))
-            }
+            let sliced = rope.slice(from, to)?;
+            update_counters(|c| {
+                c.slice_deferred_hits = c.slice_deferred_hits.saturating_add(1);
+            });
+            Some((RuntimeValue::Rope(sliced), true))
         }
         _ => None,
     }
+}
+
+/// Concatenate two validated primitive strings via deferred zero-copy rope
+/// materialization (used by Baseline `StringHandoff`).
+///
+/// Returns `None` on non-string operands or string length overflow so the
+/// caller falls back to the exact observable VM path / `RangeError`.
+#[cfg(feature = "baseline-jit")]
+pub(crate) fn concat_validated_strings(
+    lhs: &RuntimeValue,
+    rhs: &RuntimeValue,
+) -> Option<RuntimeValue> {
+    if !lhs.is_string_like() || !rhs.is_string_like() {
+        update_counters(|c| c.concat_fallbacks = c.concat_fallbacks.saturating_add(1));
+        return None;
+    }
+    let any_rope = lhs.is_rope() || rhs.is_rope();
+    let (joined, copied) = match lhs.concat_deferred(rhs) {
+        Ok(pair) => pair,
+        Err(_) => {
+            update_counters(|c| c.concat_fallbacks = c.concat_fallbacks.saturating_add(1));
+            return None;
+        }
+    };
+    let is_deferred_rope = copied == 0 && joined.is_rope();
+    update_counters(|c| {
+        c.concat_hits = c.concat_hits.saturating_add(1);
+        if copied == 0 {
+            c.concat_zero_alloc_hits = c.concat_zero_alloc_hits.saturating_add(1);
+        }
+        if any_rope || joined.is_rope() {
+            c.concat_rope_hits = c.concat_rope_hits.saturating_add(1);
+        }
+        if is_deferred_rope {
+            c.concat_deferred_hits = c.concat_deferred_hits.saturating_add(1);
+        }
+        c.copied_bytes = c.copied_bytes.saturating_add(copied);
+    });
+    Some(joined)
+}
+
+/// Record a guarded `substring` or `substr` hit from a Baseline validated-range
+/// handoff.
+#[cfg(feature = "baseline-jit")]
+pub(crate) fn record_baseline_slice_hit(substring: bool, is_rope: bool, zero_alloc: bool) {
+    update_counters(|c| {
+        if substring {
+            c.substring_hits = c.substring_hits.saturating_add(1);
+            if zero_alloc {
+                c.substring_zero_alloc_hits = c.substring_zero_alloc_hits.saturating_add(1);
+            }
+            if is_rope {
+                c.substring_rope_hits = c.substring_rope_hits.saturating_add(1);
+            }
+        } else {
+            c.substr_hits = c.substr_hits.saturating_add(1);
+            if zero_alloc {
+                c.substr_zero_alloc_hits = c.substr_zero_alloc_hits.saturating_add(1);
+            }
+            if is_rope {
+                c.substr_rope_hits = c.substr_rope_hits.saturating_add(1);
+            }
+        }
+    });
+}
+
+/// Extract a needle's UTF-16 units without heap allocation: borrows contiguous
+/// `String` or single-slice `Rope` storage directly, or copies a bounded
+/// multi-leaf rope needle (`<= MAX_STACK_ROPE_NEEDLE`) into caller stack space.
+fn borrow_or_stack_needle<'a>(
+    search: &'a RuntimeValue,
+    stack_buf: &'a mut [u16; MAX_STACK_ROPE_NEEDLE],
+) -> Option<&'a [u16]> {
+    if let Some(units) = search.as_utf16() {
+        return Some(units);
+    }
+    if let RuntimeValue::Rope(rope) = search
+        && rope.len() <= MAX_STACK_ROPE_NEEDLE
+    {
+        let mut len = 0usize;
+        for chunk in rope.chunks() {
+            stack_buf[len..len + chunk.len()].copy_from_slice(chunk);
+            len += chunk.len();
+        }
+        return Some(&stack_buf[..len]);
+    }
+    None
 }
 
 /// Guarded fast path for plain primitive string `charAt`, `charCodeAt`,
@@ -537,7 +666,7 @@ pub(crate) fn try_string_method_call(
             };
             let from = clamp_slice_index(start, len);
             let to = clamp_slice_index(end, len);
-            let Some((result, zero_alloc)) = string_range(receiver, from, to) else {
+            let Some((result, zero_alloc)) = slice_validated_range(receiver, from, to) else {
                 update_counters(|c| c.slice_fallbacks = c.slice_fallbacks.saturating_add(1));
                 return Ok(None);
             };
@@ -586,7 +715,7 @@ pub(crate) fn try_string_method_call(
             } else {
                 crate::strings::substr_range(len, start, second)
             };
-            let Some((result, zero_alloc)) = string_range(receiver, from, to) else {
+            let Some((result, zero_alloc)) = slice_validated_range(receiver, from, to) else {
                 update_counters(|c| {
                     if substring {
                         c.substring_fallbacks = c.substring_fallbacks.saturating_add(1);
@@ -625,6 +754,8 @@ pub(crate) fn try_string_method_call(
             let mut acc = receiver.clone();
             let mut any_rope = is_rope;
             let mut zero_alloc = true;
+            let mut copied_total = 0u64;
+            let mut deferred_rope = false;
             for arg in args {
                 if arg.is_rope() {
                     any_rope = true;
@@ -636,9 +767,14 @@ pub(crate) fn try_string_method_call(
                     acc = arg.clone();
                     continue;
                 }
-                zero_alloc = false;
-                match acc.concat(arg) {
-                    Ok(joined) => {
+                match acc.concat_deferred(arg) {
+                    Ok((joined, copied)) => {
+                        if copied > 0 {
+                            zero_alloc = false;
+                            copied_total = copied_total.saturating_add(copied);
+                        } else if joined.is_rope() {
+                            deferred_rope = true;
+                        }
                         if joined.is_rope() {
                             any_rope = true;
                         }
@@ -663,6 +799,10 @@ pub(crate) fn try_string_method_call(
                 if any_rope {
                     c.concat_rope_hits = c.concat_rope_hits.saturating_add(1);
                 }
+                if deferred_rope {
+                    c.concat_deferred_hits = c.concat_deferred_hits.saturating_add(1);
+                }
+                c.copied_bytes = c.copied_bytes.saturating_add(copied_total);
             });
             Ok(Some(acc))
         }
@@ -821,21 +961,32 @@ pub(crate) fn try_string_method_call(
             } else {
                 pos.min(len as f64) as usize
             };
+            let mut needle_stack = [0u16; MAX_STACK_ROPE_NEEDLE];
+            let mut used_rope_search = false;
             let matched = if search_len == 0 {
                 true
             } else if len - start < search_len {
                 false
-            } else if let (RuntimeValue::String(hay), RuntimeValue::String(needle)) =
-                (receiver, search)
-            {
+            } else if let (Some(hay), Some(needle)) = (
+                receiver.as_utf16(),
+                borrow_or_stack_needle(search, &mut needle_stack),
+            ) {
                 crate::strings::includes(hay, needle, Some(start as f64))
-            } else if search_len == 1
-                && let RuntimeValue::Rope(rope) = receiver
-                && len - start <= HOST_STRING_LIMIT
-                && let Some(target) = search.code_unit_at(0)
-                && let Some(sliced) = rope.slice(start, len)
+            } else if let RuntimeValue::Rope(rope) = receiver
+                && let Some(needle) = borrow_or_stack_needle(search, &mut needle_stack)
             {
-                sliced.chunks().any(|chunk| chunk.contains(&target))
+                match rope.find_units_bounded(needle, start, HOST_STRING_LIMIT) {
+                    Ok(hit) => {
+                        used_rope_search = true;
+                        hit.is_some()
+                    }
+                    Err(_) => {
+                        update_counters(|c| {
+                            c.includes_fallbacks = c.includes_fallbacks.saturating_add(1);
+                        });
+                        return Ok(None);
+                    }
+                }
             } else {
                 update_counters(|c| {
                     c.includes_fallbacks = c.includes_fallbacks.saturating_add(1);
@@ -847,6 +998,9 @@ pub(crate) fn try_string_method_call(
                 c.includes_hits = c.includes_hits.saturating_add(1);
                 if any_rope {
                     c.includes_rope_hits = c.includes_rope_hits.saturating_add(1);
+                }
+                if used_rope_search {
+                    c.rope_search_hits = c.rope_search_hits.saturating_add(1);
                 }
             });
             Ok(Some(Word::from_bool(matched).into()))
@@ -870,30 +1024,32 @@ pub(crate) fn try_string_method_call(
             } else {
                 pos.min(len as f64) as usize
             };
+            let mut needle_stack = [0u16; MAX_STACK_ROPE_NEEDLE];
+            let mut used_rope_search = false;
             let found = if search_len == 0 {
                 Some(start)
             } else if len - start < search_len {
                 None
-            } else if let (RuntimeValue::String(hay), RuntimeValue::String(needle)) =
-                (receiver, search)
-            {
+            } else if let (Some(hay), Some(needle)) = (
+                receiver.as_utf16(),
+                borrow_or_stack_needle(search, &mut needle_stack),
+            ) {
                 crate::strings::find_from(hay, needle, start)
-            } else if search_len == 1
-                && let RuntimeValue::Rope(rope) = receiver
-                && len - start <= HOST_STRING_LIMIT
-                && let Some(target) = search.code_unit_at(0)
-                && let Some(sliced) = rope.slice(start, len)
+            } else if let RuntimeValue::Rope(rope) = receiver
+                && let Some(needle) = borrow_or_stack_needle(search, &mut needle_stack)
             {
-                let mut offset = start;
-                let mut hit = None;
-                for chunk in sliced.chunks() {
-                    if let Some(delta) = chunk.iter().position(|&unit| unit == target) {
-                        hit = Some(offset + delta);
-                        break;
+                match rope.find_units_bounded(needle, start, HOST_STRING_LIMIT) {
+                    Ok(hit) => {
+                        used_rope_search = true;
+                        hit
                     }
-                    offset += chunk.len();
+                    Err(_) => {
+                        update_counters(|c| {
+                            c.index_of_fallbacks = c.index_of_fallbacks.saturating_add(1);
+                        });
+                        return Ok(None);
+                    }
                 }
-                hit
             } else {
                 update_counters(|c| {
                     c.index_of_fallbacks = c.index_of_fallbacks.saturating_add(1);
@@ -905,6 +1061,9 @@ pub(crate) fn try_string_method_call(
                 c.index_of_hits = c.index_of_hits.saturating_add(1);
                 if any_rope {
                     c.index_of_rope_hits = c.index_of_rope_hits.saturating_add(1);
+                }
+                if used_rope_search {
+                    c.rope_search_hits = c.rope_search_hits.saturating_add(1);
                 }
             });
             let result = match found {
@@ -943,16 +1102,50 @@ pub(crate) fn try_string_method_call(
                     return Ok(None);
                 }
             };
-            let (RuntimeValue::String(hay), RuntimeValue::String(needle)) = (receiver, search)
-            else {
+            let mut needle_stack = [0u16; MAX_STACK_ROPE_NEEDLE];
+            let Some(needle) = borrow_or_stack_needle(search, &mut needle_stack) else {
                 update_counters(|c| {
                     c.last_index_of_fallbacks = c.last_index_of_fallbacks.saturating_add(1);
                 });
                 return Ok(None);
             };
-            let found = crate::strings::last_index_of(hay, needle, pos);
+            let mut used_rope_search = false;
+            let found = if let Some(hay) = receiver.as_utf16() {
+                crate::strings::last_index_of(hay, needle, pos)
+            } else if let RuntimeValue::Rope(rope) = receiver {
+                let max_start = match pos {
+                    None => len,
+                    Some(n) if n.is_nan() => len,
+                    Some(n) if n <= 0.0 => 0,
+                    Some(n) => n.trunc().min(len as f64) as usize,
+                };
+                match rope.rfind_units_bounded(needle, max_start, HOST_STRING_LIMIT) {
+                    Ok(hit) => {
+                        used_rope_search = true;
+                        hit
+                    }
+                    Err(_) => {
+                        update_counters(|c| {
+                            c.last_index_of_fallbacks = c.last_index_of_fallbacks.saturating_add(1);
+                        });
+                        return Ok(None);
+                    }
+                }
+            } else {
+                update_counters(|c| {
+                    c.last_index_of_fallbacks = c.last_index_of_fallbacks.saturating_add(1);
+                });
+                return Ok(None);
+            };
+            let any_rope = is_rope || search.is_rope();
             update_counters(|c| {
                 c.last_index_of_hits = c.last_index_of_hits.saturating_add(1);
+                if any_rope {
+                    c.last_index_of_rope_hits = c.last_index_of_rope_hits.saturating_add(1);
+                }
+                if used_rope_search {
+                    c.rope_search_hits = c.rope_search_hits.saturating_add(1);
+                }
             });
             let result = match found {
                 Some(index) => Word::from_number_purified(index as f64),

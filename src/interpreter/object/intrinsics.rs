@@ -1214,6 +1214,7 @@ impl ObjectRef {
             HostConstructor::Builtin(BuiltinFrame::StringIndexOf) => Some(9),
             HostConstructor::Builtin(BuiltinFrame::StringSubstring) => Some(10),
             HostConstructor::Builtin(BuiltinFrame::StringSubstr) => Some(11),
+            HostConstructor::Builtin(BuiltinFrame::StringConcat(_)) => Some(12),
             _ => None,
         }
     }

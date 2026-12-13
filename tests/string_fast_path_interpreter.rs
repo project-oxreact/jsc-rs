@@ -444,7 +444,10 @@ fn guarded_index_of_last_index_of_and_copied_bytes_accounting() {
                hay.lastIndexOf("missing"),
                rope.indexOf("X"),
                rope.indexOf("X", 40001),
+               rope.indexOf("67X89"),
                rope.includes("X"),
+               rope.includes("67X89"),
+               rope.lastIndexOf("67X89"),
                hay.slice(0, hay.length).length,
                hay.slice(5, 5).length,
                hay.slice(0, 1),
@@ -453,27 +456,76 @@ fn guarded_index_of_last_index_of_and_copied_bytes_accounting() {
     );
     assert_eq!(
         res,
-        text("0|21|12|26|-1|21|0|21|-1|40000|-1|true|26|0|a|alpha")
+        text("0|21|12|26|-1|21|0|21|-1|40000|-1|39998|true|true|39998|26|0|a|alpha")
     );
     let stats = string_fast_path_counters();
-    assert!(stats.index_of_hits >= 7, "indexOf hits: {stats:?}");
+    assert!(stats.index_of_hits >= 8, "indexOf hits: {stats:?}");
     assert!(
-        stats.index_of_rope_hits >= 2,
+        stats.index_of_rope_hits >= 3,
         "indexOf rope hits: {stats:?}"
     );
-    assert!(stats.last_index_of_hits >= 4, "lastIndexOf hits: {stats:?}");
+    assert!(stats.last_index_of_hits >= 5, "lastIndexOf hits: {stats:?}");
     assert!(
-        stats.includes_rope_hits >= 1,
+        stats.last_index_of_rope_hits >= 1,
+        "lastIndexOf rope hits: {stats:?}"
+    );
+    assert!(
+        stats.includes_rope_hits >= 2,
         "includes rope hits: {stats:?}"
+    );
+    assert!(
+        stats.rope_search_hits >= 5,
+        "multi-unit and single-unit rope searches: {stats:?}"
+    );
+    assert!(
+        stats.slice_deferred_hits >= 1,
+        "shared zero-copy slice descriptor hit: {stats:?}"
     );
     assert_eq!(stats.index_of_fallbacks, 0, "indexOf fallbacks: {stats:?}");
     assert_eq!(
         stats.last_index_of_fallbacks, 0,
         "lastIndexOf fallbacks: {stats:?}"
     );
-    // Only `hay.slice(0, 5)` copied bytes (5 UTF-16 units = 10 bytes); all
-    // searches, identity slice, empty slice, and ASCII single-unit slice copied 0.
-    assert_eq!(stats.copied_bytes, 10, "exact copied bytes: {stats:?}");
+    assert_eq!(stats.hit_rate(), 1.0, "hit rate: {stats:?}");
+    // All searches, identity/empty/ASCII slices, and zero-copy range slices copied 0 bytes.
+    assert_eq!(stats.copied_bytes, 0, "exact copied bytes: {stats:?}");
+
+    // Bounded retention policy: a tiny 4-unit slice of a 4100-unit flat string
+    // detaches (8 copied bytes) rather than pinning the oversized backing buffer.
+    reset_string_fast_path_counters();
+    let detached = value(
+        r#"var big = "abcdefgh";
+           for (var i = 0; i < 8; i++) big = big + big;
+           big = big + "1234" + big;
+           big.slice(2048, 2052)"#,
+    );
+    assert_eq!(detached, text("1234"));
+    let detach_stats = string_fast_path_counters();
+    assert_eq!(
+        detach_stats.copied_bytes, 8,
+        "tiny slice from oversized flat buffer must detach (8 bytes): {detach_stats:?}"
+    );
+
+    // Deferred zero-copy concat on >256-unit accumulation copies 0 bytes once rope-backed.
+    reset_string_fast_path_counters();
+    let cat = value(
+        r#"var chunk = "0123456789abcdef".repeat(20);
+           var acc = chunk.concat(chunk, chunk);
+           acc.length"#,
+    );
+    assert_eq!(
+        cat,
+        RuntimeValue::Scalar(jsc_rs::values::ValueBits::from_i32(960))
+    );
+    let cat_stats = string_fast_path_counters();
+    assert!(
+        cat_stats.concat_deferred_hits >= 1,
+        "expected deferred rope concat hit: {cat_stats:?}"
+    );
+    assert_eq!(
+        cat_stats.copied_bytes, 0,
+        "expected zero copied bytes on deferred rope concat: {cat_stats:?}"
+    );
 
     // Misuse fallbacks: object search/position, detached call alias with non-string receiver.
     reset_string_fast_path_counters();

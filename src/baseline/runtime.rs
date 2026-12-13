@@ -177,6 +177,9 @@ pub struct BaselineStats {
     pub array_index_misses: usize,
     pub array_index_invalidations: usize,
     /// Primitive string `length` and index reads answered by the guarded host fast path.
+    pub string_slice_handoffs: usize,
+    pub string_concat_handoffs: usize,
+    pub string_fast_misses: usize,
     pub string_fast_hits: usize,
     /// `op_to_property_key` conversions the host did without leaving the compiled block.
     pub property_key_conversions: usize,
@@ -215,6 +218,22 @@ pub struct BaselineStats {
     /// Handoffs of typed host functions that the normal dispatch took.
     pub host_call_declines: usize,
     pub last_slow_exit: Option<(Option<usize>, usize, SlowExitReason)>,
+}
+
+impl BaselineStats {
+    /// Guarded string handoff hit rate (`0.0..=1.0`), or `1.0` when no string
+    /// handoffs were recorded.
+    #[must_use]
+    pub fn string_guarded_hit_rate(&self) -> f64 {
+        let total = self
+            .string_fast_hits
+            .saturating_add(self.string_fast_misses);
+        if total == 0 {
+            1.0
+        } else {
+            self.string_fast_hits as f64 / total as f64
+        }
+    }
 }
 
 /// Completion value and tiering statistics from [`execute_script_with_baseline`].
@@ -319,7 +338,7 @@ pub struct BaselineTier<'a> {
     recovery: super::deopt::Mode,
     writes: super::deopt::WriteStats,
     weak: super::weak::CodeRoots,
-    pristine_string_methods: Option<[Option<RuntimeValue>; 9]>,
+    pristine_string_methods: Option<[Option<RuntimeValue>; 10]>,
 }
 
 impl<'a> BaselineTier<'a> {
@@ -1359,6 +1378,19 @@ impl BaselineHook for BaselineTier<'_> {
         let Some(compiled) = self.compiled_block(block_id) else {
             return Ok(false);
         };
+        if let Some(site) = compiled.string_sites.get(&pc) {
+            use super::string_fast_path::{StringHandoffKind, try_string_handoff};
+            match try_string_handoff(site, locals, arguments, constants) {
+                Some(StringHandoffKind::Slice) => self.stats.string_slice_handoffs += 1,
+                Some(StringHandoffKind::Concat) => self.stats.string_concat_handoffs += 1,
+                None => {
+                    self.stats.string_fast_misses += 1;
+                    return Ok(false);
+                }
+            }
+            self.stats.string_fast_hits += 1;
+            return Ok(true);
+        }
         let Some(&site) = compiled.property_site(pc) else {
             return Ok(false);
         };
@@ -1586,6 +1618,7 @@ impl BaselineHook for BaselineTier<'_> {
             PropertyAccessKind::PutById | PropertyAccessKind::PutByVal => AccessKind::Put,
             PropertyAccessKind::PutByValDirect
             | PropertyAccessKind::InByVal
+            | PropertyAccessKind::StringMaterialization
             | PropertyAccessKind::ToPropertyKey => {
                 self.stats.property_cache_misses += 1;
                 self.counters_mut(block_id).property_cache_misses += 1;
@@ -1809,7 +1842,7 @@ impl BaselineHook for BaselineTier<'_> {
             .is_none_or(CompiledBaselineBlock::needs_string_methods)
     }
 
-    fn set_pristine_string_methods(&mut self, methods: [Option<RuntimeValue>; 9]) {
+    fn set_pristine_string_methods(&mut self, methods: [Option<RuntimeValue>; 10]) {
         self.pristine_string_methods = Some(methods);
     }
 }

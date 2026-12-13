@@ -120,14 +120,15 @@ impl RuntimeValue {
         }
     }
 
-    /// Borrow flat string storage. Rope storage returns `None`; use
-    /// [`Self::try_string_units`] or [`Self::as_rope`] for ropes.
+    /// Borrow flat or single-slice contiguous UTF-16 string storage without
+    /// flattening. Multi-leaf ropes return `None`; use [`Self::try_string_units`]
+    /// or [`Self::as_rope`] for arbitrary ropes.
     pub fn as_utf16(&self) -> Option<&[u16]> {
         match self {
             Self::String(text) => Some(text),
+            Self::Rope(rope) => rope.as_contiguous_units(),
             Self::Scalar(_)
             | Self::Object(_)
-            | Self::Rope(_)
             | Self::BigInt(_)
             | Self::Symbol(_)
             | Self::RegExp { .. } => None,
@@ -222,6 +223,8 @@ impl RuntimeValue {
             Self::Rope(rope) => {
                 if rope.len() > limit {
                     Err(Error::StringLimit)
+                } else if let Some(units) = rope.as_contiguous_units() {
+                    Ok(Cow::Borrowed(units))
                 } else {
                     rope.flatten(limit).map(Cow::Owned).map_err(rope_error)
                 }
@@ -452,7 +455,7 @@ impl RuntimeValue {
     pub(crate) fn into_rope(self) -> Result<Rope, Error> {
         match self {
             Self::Rope(rope) => Ok(rope),
-            Self::String(units) => Rope::from_units(&units).map_err(rope_error),
+            Self::String(units) => Rope::from_shared_units(units).map_err(rope_error),
             Self::Scalar(_)
             | Self::Object(_)
             | Self::BigInt(_)
@@ -468,8 +471,9 @@ impl RuntimeValue {
         match value {
             Self::String(units) => output.extend_from_slice(units),
             Self::Rope(rope) => {
-                let units = rope.flatten(rope.len()).map_err(rope_error)?;
-                output.extend_from_slice(&units);
+                for chunk in rope.chunks() {
+                    output.extend_from_slice(chunk);
+                }
             }
             Self::Scalar(_)
             | Self::Object(_)
@@ -480,6 +484,55 @@ impl RuntimeValue {
             }
         }
         Ok(())
+    }
+
+    /// Concatenates two primitive strings while deferring flat materialization
+    /// to balanced zero-copy ropes once the combined length exceeds
+    /// `FLAT_DEFERRED_CONCAT_THRESHOLD` or either operand is already a rope.
+    ///
+    /// Returns `(result, copied_bytes)` so callers can account for actual UTF-16
+    /// payload bytes copied.
+    pub(crate) fn concat_deferred(&self, other: &Self) -> Result<(Self, u64), Error> {
+        /// Small combined strings stay flat to avoid rope node overhead;
+        /// larger loop accumulations defer materialization into zero-copy ropes.
+        const FLAT_DEFERRED_CONCAT_THRESHOLD: usize = 256;
+
+        let left_len = self.string_len().expect("left operand is a string");
+        let right_len = other.string_len().expect("right operand is a string");
+        if left_len == 0 {
+            return Ok((other.clone(), 0));
+        }
+        if right_len == 0 {
+            return Ok((self.clone(), 0));
+        }
+        let length = left_len
+            .checked_add(right_len)
+            .ok_or(Error::StringOverflow)?;
+        if length > MAX_STRING_LENGTH {
+            return Err(Error::StringOverflow);
+        }
+
+        if length <= FLAT_DEFERRED_CONCAT_THRESHOLD
+            && let (Some(l_units), Some(r_units)) = (self.as_utf16(), other.as_utf16())
+        {
+            let mut output = Vec::new();
+            output
+                .try_reserve_exact(length)
+                .map_err(|_| Error::StringLimit)?;
+            output.extend_from_slice(l_units);
+            output.extend_from_slice(r_units);
+            return Ok((
+                Self::String(output.into()),
+                (length as u64).saturating_mul(2),
+            ));
+        }
+
+        let rope = self
+            .clone()
+            .into_rope()?
+            .try_concat(&other.clone().into_rope()?)
+            .map_err(rope_error)?;
+        Ok((Self::Rope(rope), 0))
     }
 
     pub(super) fn concat(&self, other: &Self) -> Result<Self, Error> {

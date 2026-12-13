@@ -129,6 +129,7 @@ use std::fmt;
 use std::hash::Hasher;
 use std::iter::FusedIterator;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The maximum number of UTF-16 code units in a JavaScript string.
 ///
@@ -146,6 +147,18 @@ pub(crate) const MAX_UTF16_VIEW_LENGTH: usize = {
 
 /// The maximum number of UTF-16 code units stored in one flat leaf.
 pub const MAX_LEAF_LENGTH: usize = 64;
+
+/// Maximum explicit traversal depth permitted during bounded rope search before
+/// bailing out cleanly with [`RopeError::LimitExceeded`].
+pub const MAX_ROPE_SEARCH_DEPTH: usize = 128;
+
+/// Maximum backing-buffer length that a zero-copy [`Node::Slice`] may retain
+/// unconditionally regardless of slice length (4 KiB = 2048 UTF-16 code units).
+const MAX_UNCONDITIONAL_SLICE_BACKING: usize = 2048;
+
+/// Maximum ratio of backing-buffer length to slice length when pinning a larger
+/// backing buffer via a zero-copy [`Node::Slice`].
+const MAX_SLICE_PIN_RATIO: usize = 16;
 
 /// A failure from a rope construction or traversal operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -186,12 +199,40 @@ pub struct Rope {
 
 enum Node {
     Leaf(Box<[u16]>),
+    /// Validated zero-copy range descriptor (`start..start + len`) over a
+    /// shared immutable UTF-16 buffer.
+    Slice {
+        units: Arc<[u16]>,
+        start: usize,
+        len: usize,
+    },
     Concat {
         left: Rc<Node>,
         right: Rc<Node>,
         length: usize,
         height: u32,
     },
+}
+
+impl Node {
+    #[inline]
+    fn as_slice(&self) -> Option<&[u16]> {
+        match self {
+            Self::Leaf(units) => Some(units),
+            Self::Slice { units, start, len } => Some(&units[*start..*start + *len]),
+            Self::Concat { .. } => None,
+        }
+    }
+}
+
+/// Whether retaining `backing_len` via a zero-copy slice of `slice_len` units
+/// stays within the bounded retention policy.
+#[inline]
+#[must_use]
+pub fn should_share_slice(backing_len: usize, slice_len: usize) -> bool {
+    slice_len >= 2
+        && (backing_len <= MAX_UNCONDITIONAL_SLICE_BACKING
+            || backing_len <= slice_len.saturating_mul(MAX_SLICE_PIN_RATIO))
 }
 
 impl Rope {
@@ -232,6 +273,58 @@ impl Rope {
             length: units.len(),
             repeated,
         })
+    }
+
+    /// Creates a zero-copy rope backed by an immutable shared UTF-16 buffer.
+    pub fn from_shared_units(units: Arc<[u16]>) -> Result<Self, RopeError> {
+        let len = units.len();
+        if len > MAX_STRING_LENGTH {
+            return Err(RopeError::LengthOverflow);
+        }
+        if len == 0 {
+            return Ok(Self::empty());
+        }
+        Ok(Self {
+            root: Some(Rc::new(Node::Slice {
+                units,
+                start: 0,
+                len,
+            })),
+            length: len,
+            repeated: None,
+        })
+    }
+
+    /// Creates a zero-copy rope holding the validated range descriptor
+    /// `start..end` over `units`, or `None` when the range is out of bounds or
+    /// exceeds [`MAX_STRING_LENGTH`].
+    #[must_use]
+    pub fn from_shared_slice(units: Arc<[u16]>, start: usize, end: usize) -> Option<Self> {
+        if start > end || end > units.len() {
+            return None;
+        }
+        let len = end - start;
+        if len > MAX_STRING_LENGTH {
+            return None;
+        }
+        if len == 0 {
+            return Some(Self::empty());
+        }
+        Some(Self {
+            root: Some(Rc::new(Node::Slice { units, start, len })),
+            length: len,
+            repeated: None,
+        })
+    }
+
+    /// Returns the contiguous UTF-16 slice when this rope is empty or backed by
+    /// a single flat/sliced leaf, without copying or flattening.
+    #[must_use]
+    pub fn as_contiguous_units(&self) -> Option<&[u16]> {
+        match self.root.as_deref() {
+            None => Some(&[]),
+            Some(node) => node.as_slice(),
+        }
     }
 
     /// Creates a rope from a Rust string.
@@ -289,7 +382,9 @@ impl Rope {
         let mut index = index;
         loop {
             match node {
-                Node::Leaf(units) => return units.get(index).copied(),
+                Node::Leaf(_) | Node::Slice { .. } => {
+                    return node.as_slice().and_then(|u| u.get(index).copied());
+                }
                 Node::Concat { left, right, .. } => {
                     let left_length = node_length(left);
                     if index < left_length {
@@ -390,7 +485,8 @@ impl Rope {
                 continue;
             }
             match &**node {
-                Node::Leaf(units) => {
+                Node::Leaf(_) | Node::Slice { .. } => {
+                    let units = node.as_slice().expect("leaf or slice has units");
                     if out.len() >= max_nodes {
                         return None;
                     }
@@ -451,7 +547,8 @@ impl Rope {
                 continue;
             }
             match &**node {
-                Node::Leaf(units) => {
+                Node::Leaf(_) | Node::Slice { .. } => {
+                    let units = node.as_slice().expect("leaf or slice has units");
                     for &unit in units.iter() {
                         if scanned >= max_scan || out.len() >= max_units {
                             break;
@@ -528,22 +625,22 @@ impl Rope {
                             right_stack.pop();
                             continue;
                         }
-                        match (&**left_node, &**right_node) {
-                            (Node::Leaf(left_units), Node::Leaf(right_units)) => {
+                        match (left_node.as_slice(), right_node.as_slice()) {
+                            (Some(left_units), Some(right_units)) => {
                                 left_stack.pop();
                                 right_stack.pop();
                                 left_slice = left_units;
                                 right_slice = right_units;
                             }
-                            (Node::Concat { .. }, Node::Leaf(_)) => {
+                            (None, Some(_)) => {
                                 expand_top(&mut left_stack);
                                 continue;
                             }
-                            (Node::Leaf(_), Node::Concat { .. }) => {
+                            (Some(_), None) => {
                                 expand_top(&mut right_stack);
                                 continue;
                             }
-                            (Node::Concat { .. }, Node::Concat { .. }) => {
+                            (None, None) => {
                                 let left_len = node_length(left_node);
                                 let right_len = node_length(right_node);
                                 if left_len >= right_len {
@@ -662,7 +759,8 @@ impl Rope {
                 continue;
             }
             match &**node {
-                Node::Leaf(units) => {
+                Node::Leaf(_) | Node::Slice { .. } => {
+                    let units = node.as_slice().expect("leaf or slice has units");
                     let check = units.len().min(remaining);
                     if !units_are_latin1(&units[..check]) {
                         return Ok(false);
@@ -710,6 +808,430 @@ impl Rope {
         self.hash_into_bounded(&mut hasher, limit)?;
         Ok(hasher.finish())
     }
+
+    /// Searches forward from `start` for `needle` without flattening the rope.
+    ///
+    /// Uses optimized leaf search inside each leaf slice and streaming
+    /// zero-copy cross-leaf matching at leaf boundaries, bounded by
+    /// [`MAX_ROPE_SEARCH_DEPTH`] and `max_steps` inspected code units.
+    pub fn find_units_bounded(
+        &self,
+        needle: &[u16],
+        start: usize,
+        max_steps: usize,
+    ) -> Result<Option<usize>, RopeError> {
+        if start > self.length {
+            return Ok(None);
+        }
+        if needle.is_empty() {
+            return Ok(Some(start));
+        }
+        if self.length - start < needle.len() {
+            return Ok(None);
+        }
+        let Some(root) = self.root.as_deref() else {
+            return Ok(None);
+        };
+        if let Some(units) = root.as_slice() {
+            let span = self.length - start;
+            if span > max_steps {
+                let cap = start
+                    .saturating_add(max_steps)
+                    .saturating_add(needle.len() - 1)
+                    .min(units.len());
+                if let Some(hit) = crate::strings::find_from(&units[..cap], needle, start) {
+                    return Ok(Some(hit));
+                }
+                return Err(RopeError::LimitExceeded);
+            }
+            return Ok(crate::strings::find_from(units, needle, start));
+        }
+
+        let max_pos = self.length - needle.len();
+        let mut cursor = RopeForwardCursor::at(root, start, MAX_ROPE_SEARCH_DEPTH)?;
+        let mut offset = start;
+        let mut remaining = max_steps;
+
+        while let Some(chunk) = cursor.next_chunk(MAX_ROPE_SEARCH_DEPTH)? {
+            if offset > max_pos {
+                return Ok(None);
+            }
+            if remaining == 0 {
+                return Err(RopeError::LimitExceeded);
+            }
+            if needle.len() == 1 {
+                let target = needle[0];
+                let scan_len = chunk.len().min(remaining);
+                if let Some(delta) = chunk[..scan_len].iter().position(|&unit| unit == target) {
+                    return Ok(Some(offset + delta));
+                }
+                remaining -= scan_len;
+                if scan_len < chunk.len() {
+                    return Err(RopeError::LimitExceeded);
+                }
+                offset += chunk.len();
+                continue;
+            }
+
+            // 1. In-chunk matches via optimized Latin-1 / UTF-16 Horspool search.
+            if chunk.len() >= needle.len() {
+                let in_chunk_limit = chunk.len() - needle.len() + 1;
+                if in_chunk_limit > remaining {
+                    let cap = (remaining + needle.len() - 1).min(chunk.len());
+                    if let Some(delta) = crate::strings::find_from(&chunk[..cap], needle, 0) {
+                        return Ok(Some(offset + delta));
+                    }
+                    return Err(RopeError::LimitExceeded);
+                }
+                if let Some(delta) = crate::strings::find_from(chunk, needle, 0) {
+                    return Ok(Some(offset + delta));
+                }
+                remaining -= in_chunk_limit;
+            }
+
+            // 2. Cross-leaf boundary matches starting in the tail of `chunk`.
+            let tail_start = chunk.len().saturating_sub(needle.len() - 1);
+            let first = needle[0];
+            for pos in tail_start..chunk.len() {
+                if offset + pos > max_pos {
+                    return Ok(None);
+                }
+                if remaining == 0 {
+                    return Err(RopeError::LimitExceeded);
+                }
+                remaining -= 1;
+                if chunk[pos] != first {
+                    continue;
+                }
+                let head = &chunk[pos..];
+                if head != &needle[..head.len()] {
+                    continue;
+                }
+                if matches_continuation(&cursor, &needle[head.len()..], &mut remaining)? {
+                    return Ok(Some(offset + pos));
+                }
+            }
+            offset += chunk.len();
+        }
+        Ok(None)
+    }
+
+    /// Searches backward from `max_start` for `needle` without flattening the
+    /// rope, bounded by [`MAX_ROPE_SEARCH_DEPTH`] and `max_steps` inspected
+    /// code units.
+    pub fn rfind_units_bounded(
+        &self,
+        needle: &[u16],
+        max_start: usize,
+        max_steps: usize,
+    ) -> Result<Option<usize>, RopeError> {
+        if needle.is_empty() {
+            return Ok(Some(max_start.min(self.length)));
+        }
+        if needle.len() > self.length {
+            return Ok(None);
+        }
+        let max_pos = max_start.min(self.length - needle.len());
+        let Some(root) = self.root.as_deref() else {
+            return Ok(None);
+        };
+        if let Some(units) = root.as_slice() {
+            if max_pos + 1 > max_steps {
+                if max_steps == 0 {
+                    return Err(RopeError::LimitExceeded);
+                }
+                let floor = max_pos + 1 - max_steps;
+                if let Some(delta) =
+                    crate::strings::rfind_from(&units[floor..], needle, max_pos - floor)
+                {
+                    return Ok(Some(floor + delta));
+                }
+                return Err(RopeError::LimitExceeded);
+            }
+            return Ok(crate::strings::rfind_from(units, needle, max_pos));
+        }
+
+        let mut cursor = RopeReverseCursor::before(root, max_pos + 1, MAX_ROPE_SEARCH_DEPTH)?;
+        let mut remaining = max_steps;
+
+        while let Some((chunk_start, chunk, chunk_full_len)) =
+            cursor.prev_chunk(MAX_ROPE_SEARCH_DEPTH)?
+        {
+            if remaining == 0 {
+                return Err(RopeError::LimitExceeded);
+            }
+            // `chunk` is `&leaf[..valid_end]` where `chunk_start + valid_end <= max_pos + 1`,
+            // while `chunk_full_len` is the full leaf length in the rope.
+            if needle.len() == 1 {
+                let target = needle[0];
+                let scan_len = chunk.len().min(remaining);
+                let slice_start = chunk.len() - scan_len;
+                if let Some(delta) = chunk[slice_start..]
+                    .iter()
+                    .rposition(|&unit| unit == target)
+                {
+                    return Ok(Some(chunk_start + slice_start + delta));
+                }
+                remaining -= scan_len;
+                if scan_len < chunk.len() {
+                    return Err(RopeError::LimitExceeded);
+                }
+                continue;
+            }
+
+            // 1. Cross-boundary starts in descending order (strictly > all in-leaf starts).
+            let full_leaf = leaf_slice_at(root, chunk_start, MAX_ROPE_SEARCH_DEPTH)?;
+            let first_in_leaf_tail = chunk_full_len.saturating_sub(needle.len() - 1);
+            let max_local = (max_pos - chunk_start).min(chunk.len() - 1);
+            if max_local >= first_in_leaf_tail {
+                let first = needle[0];
+                for pos in (first_in_leaf_tail..=max_local).rev() {
+                    if remaining == 0 {
+                        return Err(RopeError::LimitExceeded);
+                    }
+                    remaining -= 1;
+                    if full_leaf[pos] != first {
+                        continue;
+                    }
+                    let head = &full_leaf[pos..];
+                    if head.len() >= needle.len() {
+                        if &head[..needle.len()] == needle {
+                            return Ok(Some(chunk_start + pos));
+                        }
+                        continue;
+                    }
+                    if head != &needle[..head.len()] {
+                        continue;
+                    }
+                    let cont_start = chunk_start + chunk_full_len;
+                    let cont_cursor =
+                        RopeForwardCursor::at(root, cont_start, MAX_ROPE_SEARCH_DEPTH)?;
+                    if matches_continuation(&cont_cursor, &needle[head.len()..], &mut remaining)? {
+                        return Ok(Some(chunk_start + pos));
+                    }
+                }
+            }
+
+            // 2. In-leaf matches via optimized `rfind_from`.
+            if full_leaf.len() >= needle.len() {
+                let in_leaf_max = max_local.min(full_leaf.len() - needle.len());
+                let count = in_leaf_max + 1;
+                if count > remaining {
+                    if remaining == 0 {
+                        return Err(RopeError::LimitExceeded);
+                    }
+                    let floor = in_leaf_max + 1 - remaining;
+                    if let Some(delta) =
+                        crate::strings::rfind_from(&full_leaf[floor..], needle, in_leaf_max - floor)
+                    {
+                        return Ok(Some(chunk_start + floor + delta));
+                    }
+                    return Err(RopeError::LimitExceeded);
+                }
+                if let Some(delta) = crate::strings::rfind_from(full_leaf, needle, in_leaf_max) {
+                    return Ok(Some(chunk_start + delta));
+                }
+                remaining -= count;
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[derive(Clone)]
+struct RopeForwardCursor<'a> {
+    stack: Vec<&'a Node>,
+    pending_head: Option<&'a [u16]>,
+}
+
+impl<'a> RopeForwardCursor<'a> {
+    fn at(root: &'a Node, start: usize, max_depth: usize) -> Result<Self, RopeError> {
+        let mut stack = Vec::new();
+        let mut node = root;
+        let mut offset = start;
+        let mut depth = 0usize;
+        loop {
+            depth += 1;
+            if depth > max_depth {
+                return Err(RopeError::LimitExceeded);
+            }
+            match node {
+                Node::Leaf(_) | Node::Slice { .. } => {
+                    let units = node.as_slice().expect("leaf or slice has units");
+                    let head = (offset < units.len()).then_some(&units[offset..]);
+                    return Ok(Self {
+                        stack,
+                        pending_head: head,
+                    });
+                }
+                Node::Concat { left, right, .. } => {
+                    let left_len = node_length(left);
+                    if offset < left_len {
+                        stack.push(right.as_ref());
+                        node = left.as_ref();
+                    } else {
+                        offset -= left_len;
+                        node = right.as_ref();
+                    }
+                }
+            }
+        }
+    }
+
+    fn next_chunk(&mut self, max_depth: usize) -> Result<Option<&'a [u16]>, RopeError> {
+        if let Some(head) = self.pending_head.take() {
+            return Ok(Some(head));
+        }
+        while let Some(node) = self.stack.pop() {
+            match node {
+                Node::Leaf(_) | Node::Slice { .. } => return Ok(node.as_slice()),
+                Node::Concat { left, right, .. } => {
+                    if self.stack.len() + 2 > max_depth {
+                        return Err(RopeError::LimitExceeded);
+                    }
+                    self.stack.push(right.as_ref());
+                    self.stack.push(left.as_ref());
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn matches_continuation(
+    cursor: &RopeForwardCursor<'_>,
+    mut tail: &[u16],
+    remaining: &mut usize,
+) -> Result<bool, RopeError> {
+    if tail.is_empty() {
+        return Ok(true);
+    }
+    let mut probe = cursor.clone();
+    while !tail.is_empty() {
+        let Some(next) = probe.next_chunk(MAX_ROPE_SEARCH_DEPTH)? else {
+            return Ok(false);
+        };
+        if *remaining == 0 {
+            return Err(RopeError::LimitExceeded);
+        }
+        let step = next.len().min(tail.len());
+        if step > *remaining {
+            return Err(RopeError::LimitExceeded);
+        }
+        *remaining -= step;
+        if next[..step] != tail[..step] {
+            return Ok(false);
+        }
+        tail = &tail[step..];
+    }
+    Ok(true)
+}
+
+type ReverseChunk<'a> = (usize, &'a [u16], usize);
+
+struct RopeReverseCursor<'a> {
+    /// `(node_start_offset, node)` for remaining nodes strictly left of the
+    /// current position.
+    stack: Vec<(usize, &'a Node)>,
+    pending_tail: Option<ReverseChunk<'a>>,
+}
+
+impl<'a> RopeReverseCursor<'a> {
+    /// Positions the cursor to yield chunks covering `[0, end_exclusive)` in
+    /// strictly reverse order.
+    fn before(root: &'a Node, end_exclusive: usize, max_depth: usize) -> Result<Self, RopeError> {
+        if end_exclusive == 0 {
+            return Ok(Self {
+                stack: Vec::new(),
+                pending_tail: None,
+            });
+        }
+        let mut stack = Vec::new();
+        let mut node = root;
+        let mut node_start = 0usize;
+        let mut rel_end = end_exclusive;
+        let mut depth = 0usize;
+        loop {
+            depth += 1;
+            if depth > max_depth {
+                return Err(RopeError::LimitExceeded);
+            }
+            match node {
+                Node::Leaf(_) | Node::Slice { .. } => {
+                    let units = node.as_slice().expect("leaf or slice has units");
+                    let take = rel_end.min(units.len());
+                    return Ok(Self {
+                        stack,
+                        pending_tail: (take > 0).then_some((
+                            node_start,
+                            &units[..take],
+                            units.len(),
+                        )),
+                    });
+                }
+                Node::Concat { left, right, .. } => {
+                    let left_len = node_length(left);
+                    if rel_end <= left_len {
+                        node = left.as_ref();
+                    } else {
+                        stack.push((node_start, left.as_ref()));
+                        node_start += left_len;
+                        rel_end -= left_len;
+                        node = right.as_ref();
+                    }
+                }
+            }
+        }
+    }
+
+    fn prev_chunk(&mut self, max_depth: usize) -> Result<Option<ReverseChunk<'a>>, RopeError> {
+        if let Some(tail) = self.pending_tail.take() {
+            return Ok(Some(tail));
+        }
+        while let Some((node_start, node)) = self.stack.pop() {
+            match node {
+                Node::Leaf(_) | Node::Slice { .. } => {
+                    let units = node.as_slice().expect("leaf or slice has units");
+                    return Ok(Some((node_start, units, units.len())));
+                }
+                Node::Concat { left, right, .. } => {
+                    if self.stack.len() + 2 > max_depth {
+                        return Err(RopeError::LimitExceeded);
+                    }
+                    let left_len = node_length(left);
+                    self.stack.push((node_start, left.as_ref()));
+                    self.stack.push((node_start + left_len, right.as_ref()));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn leaf_slice_at(root: &Node, leaf_start: usize, max_depth: usize) -> Result<&[u16], RopeError> {
+    let mut node = root;
+    let mut offset = leaf_start;
+    let mut depth = 0usize;
+    loop {
+        depth += 1;
+        if depth > max_depth {
+            return Err(RopeError::LimitExceeded);
+        }
+        match node {
+            Node::Leaf(_) | Node::Slice { .. } => {
+                return Ok(node.as_slice().expect("leaf or slice has units"));
+            }
+            Node::Concat { left, right, .. } => {
+                let left_len = node_length(left);
+                if offset < left_len {
+                    node = left.as_ref();
+                } else {
+                    offset -= left_len;
+                    node = right.as_ref();
+                }
+            }
+        }
+    }
 }
 
 /// Returns whether every UTF-16 code unit in `units` is Latin-1 (`<= 0x00FF`).
@@ -748,7 +1270,7 @@ impl<'a> Iterator for RopeChunks<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         while let Some(node) = self.stack.pop() {
             match node {
-                Node::Leaf(units) => return Some(units),
+                Node::Leaf(_) | Node::Slice { .. } => return node.as_slice(),
                 Node::Concat { left, right, .. } => {
                     self.stack.push(right);
                     self.stack.push(left);
@@ -774,7 +1296,7 @@ fn expand_top(stack: &mut Vec<&Rc<Node>>) {
 fn next_leaf<'a>(stack: &mut Vec<&'a Rc<Node>>) -> Option<&'a [u16]> {
     while let Some(node) = stack.pop() {
         match &**node {
-            Node::Leaf(units) => return Some(units),
+            Node::Leaf(_) | Node::Slice { .. } => return node.as_slice(),
             Node::Concat { left, right, .. } => {
                 stack.push(right);
                 stack.push(left);
@@ -815,7 +1337,7 @@ impl Drop for Rope {
                     stack.push(left);
                     stack.push(right);
                 }
-                Ok(Node::Leaf(_)) => {}
+                Ok(Node::Leaf(_) | Node::Slice { .. }) => {}
                 Err(shared) => drop(shared),
             }
         }
@@ -825,13 +1347,14 @@ impl Drop for Rope {
 fn node_length(node: &Rc<Node>) -> usize {
     match &**node {
         Node::Leaf(units) => units.len(),
+        Node::Slice { len, .. } => *len,
         Node::Concat { length, .. } => *length,
     }
 }
 
 fn node_height(node: &Rc<Node>) -> u32 {
     match &**node {
-        Node::Leaf(_) => 1,
+        Node::Leaf(_) | Node::Slice { .. } => 1,
         Node::Concat { height, .. } => *height,
     }
 }
@@ -851,7 +1374,7 @@ fn make_node(left: Rc<Node>, right: Rc<Node>) -> Rc<Node> {
 fn children(node: &Rc<Node>) -> (Rc<Node>, Rc<Node>) {
     match &**node {
         Node::Concat { left, right, .. } => (Rc::clone(left), Rc::clone(right)),
-        Node::Leaf(_) => unreachable!("a leaf has no children"),
+        Node::Leaf(_) | Node::Slice { .. } => unreachable!("a leaf has no children"),
     }
 }
 
@@ -941,6 +1464,28 @@ fn slice_node(mut node: &Rc<Node>, mut start: usize, mut end: usize) -> Option<R
                     units[start..end].to_vec().into_boxed_slice(),
                 )));
             }
+            Node::Slice {
+                units, start: base, ..
+            } => {
+                let slice_len = end - start;
+                if should_share_slice(units.len(), slice_len) {
+                    return Some(Rc::new(Node::Slice {
+                        units: Arc::clone(units),
+                        start: base + start,
+                        len: slice_len,
+                    }));
+                }
+                let slice = &units[base + start..base + end];
+                return Some(if slice_len <= MAX_LEAF_LENGTH {
+                    Rc::new(Node::Leaf(slice.to_vec().into_boxed_slice()))
+                } else {
+                    Rc::new(Node::Slice {
+                        units: Arc::from(slice),
+                        start: 0,
+                        len: slice_len,
+                    })
+                });
+            }
             Node::Concat { left, right, .. } => {
                 let left_length = node_length(left);
                 if end <= left_length {
@@ -995,6 +1540,10 @@ mod tests {
                     assert!(!units.is_empty());
                     assert!(units.len() <= MAX_LEAF_LENGTH);
                 }
+                Node::Slice { units, start, len } => {
+                    assert!(*len > 0);
+                    assert!(*start + *len <= units.len());
+                }
                 Node::Concat { left, right, .. } => {
                     stack.push(right);
                     stack.push(left);
@@ -1006,6 +1555,7 @@ mod tests {
     fn assert_balanced(node: &Node) -> (usize, u32) {
         match node {
             Node::Leaf(units) => (units.len(), 1),
+            Node::Slice { len, .. } => (*len, 1),
             Node::Concat {
                 left,
                 right,
@@ -1734,5 +2284,97 @@ for (let index = 0; index < count; index++) {
             Err(RopeError::LimitExceeded)
         );
         assert_eq!(big.hash_bounded(1024), Err(RopeError::LimitExceeded));
+    }
+
+    #[test]
+    fn shared_slice_descriptors_export_natively_and_search_across_boundaries() {
+        use std::collections::HashMap;
+        use std::sync::Arc;
+
+        // Build a mixed Latin-1 / UTF-16 / surrogate-pair backing buffer and slice it
+        // repeatedly without copying.
+        let backing: Arc<[u16]> = Arc::from(vec![
+            b'A' as u16,
+            b'B' as u16,
+            0x03B1,
+            0xD83D,
+            0xDE00,
+            b'-' as u16,
+            b'X' as u16,
+            b'Y' as u16,
+            0xD83D,
+            0xDE80,
+            b'!' as u16,
+        ]);
+        let r1 = Rope::from_shared_slice(Arc::clone(&backing), 1, 9).unwrap();
+        assert_eq!(r1.as_contiguous_units(), Some(&backing[1..9]));
+        let r2 = r1.slice(1, 7).unwrap();
+        assert_eq!(r2.as_contiguous_units(), Some(&backing[2..8]));
+        // Native export points directly into the original backing slice without copying.
+        let mut nodes = Vec::new();
+        let mut visited = HashMap::new();
+        let root_idx = r2
+            .export_native_nodes(&mut nodes, &mut visited, 16)
+            .unwrap();
+        assert_eq!(root_idx, 0);
+        assert_eq!(nodes[0][0], ((6u64) << 1) | 1);
+        assert_eq!(nodes[0][1], backing[2..8].as_ptr() as u64);
+
+        // Multi-leaf rope with a surrogate pair split right across a leaf boundary.
+        let part_a = Rope::from_units(&[b'a' as u16, b'b' as u16, 0xD83D]).unwrap();
+        let part_b = Rope::from_units(&[0xDE00, b'c' as u16, b'd' as u16]).unwrap();
+        let part_c = Rope::from_shared_slice(Arc::clone(&backing), 2, 10).unwrap();
+        let rope = part_a
+            .try_concat(&part_b)
+            .unwrap()
+            .try_concat(&part_c)
+            .unwrap()
+            .try_concat(&part_a)
+            .unwrap()
+            .try_concat(&part_b)
+            .unwrap();
+        let flat = flatten(&rope);
+
+        let needles: &[&[u16]] = &[
+            &[],
+            &[0xD83D],
+            &[0xDE00],
+            &[0xD83D, 0xDE00],
+            &[b'b' as u16, 0xD83D, 0xDE00, b'c' as u16],
+            &[b'd' as u16, 0x03B1, 0xD83D, 0xDE00, b'-' as u16],
+            &[0xD83D, 0xDE80, b'a' as u16, b'b' as u16, 0xD83D, 0xDE00],
+            &[b'z' as u16, b'q' as u16],
+        ];
+        for needle in needles {
+            for start in 0..=flat.len() + 1 {
+                let expected_fwd = crate::strings::find_from(&flat, needle, start);
+                let actual_fwd = rope.find_units_bounded(needle, start, 10_000).unwrap();
+                assert_eq!(
+                    actual_fwd, expected_fwd,
+                    "fwd needle={needle:?} start={start}"
+                );
+
+                let expected_rev = crate::strings::rfind_from(&flat, needle, start);
+                let actual_rev = rope.rfind_units_bounded(needle, start, 10_000).unwrap();
+                assert_eq!(
+                    actual_rev, expected_rev,
+                    "rev needle={needle:?} start={start}"
+                );
+            }
+        }
+
+        // Strict step-bound bailout on large repeated rope.
+        let mut big = Rope::from_text("abcdefgh").unwrap();
+        for _ in 0..14 {
+            big = big.try_concat(&big).unwrap();
+        }
+        assert_eq!(
+            big.find_units_bounded(&utf16("xyz"), 0, 512),
+            Err(RopeError::LimitExceeded)
+        );
+        assert_eq!(
+            big.rfind_units_bounded(&utf16("xyz"), big.len(), 512),
+            Err(RopeError::LimitExceeded)
+        );
     }
 }

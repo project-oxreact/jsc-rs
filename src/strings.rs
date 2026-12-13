@@ -414,7 +414,7 @@ pub(crate) fn find_from(haystack: &[u16], needle: &[u16], start: usize) -> Optio
 }
 
 /// Finds the last occurrence of `needle` whose start is at most `max_start`.
-fn rfind_from(haystack: &[u16], needle: &[u16], max_start: usize) -> Option<usize> {
+pub(crate) fn rfind_from(haystack: &[u16], needle: &[u16], max_start: usize) -> Option<usize> {
     let n = needle.len();
     if n == 0 {
         return Some(max_start.min(haystack.len()));

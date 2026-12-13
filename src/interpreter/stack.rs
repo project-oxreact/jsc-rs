@@ -1877,7 +1877,7 @@ pub(crate) trait BaselineHook {
         false
     }
 
-    fn set_pristine_string_methods(&mut self, _methods: [Option<RuntimeValue>; 9]) {}
+    fn set_pristine_string_methods(&mut self, _methods: [Option<RuntimeValue>; 10]) {}
 }
 
 /// Generate the immutable implementation on first use in a script. This

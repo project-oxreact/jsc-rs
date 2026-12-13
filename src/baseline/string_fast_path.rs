@@ -29,6 +29,7 @@ pub(super) const DESC_KIND_INCLUDES: u64 = 8;
 pub(super) const DESC_KIND_INDEX_OF: u64 = 9;
 pub(super) const DESC_KIND_SUBSTRING: u64 = 10;
 pub(super) const DESC_KIND_SUBSTR: u64 = 11;
+pub(super) const DESC_KIND_CONCAT: u64 = 12;
 
 /// Sentinel stored in `cell_data[idx]` for a rope whose DAG exceeds
 /// [`MAX_NATIVE_ROPE_NODES`] or is empty, instructing native code to fall back.
@@ -49,7 +50,7 @@ const MAX_UTF16_CACHE_UNITS: usize = 32;
 const MAX_UTF16_CACHE_SCAN: usize = 512;
 
 /// Number of pristine `String.prototype` method slots tracked per activation.
-pub(super) const PRISTINE_STRING_METHOD_COUNT: usize = 9;
+pub(super) const PRISTINE_STRING_METHOD_COUNT: usize = 10;
 
 /// Slot indices into the per-activation `string_methods` handle table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +65,38 @@ pub(super) enum StringMethodSlot {
     IndexOf = 6,
     Substring = 7,
     Substr = 8,
+    Concat = 9,
+}
+
+/// Category of a guarded Baseline string handoff site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StringHandoffSite {
+    /// Validated `substring`, `substr`, or `concat` call deferred to VM handoff
+    /// (zero-copy `Rope::from_shared_slice` / `Rope::slice` or bounded `Rope`
+    /// concatenation).
+    Call {
+        dst_local: u32,
+        callee: VirtualRegister,
+        receiver_local: u32,
+        arg0_local: Option<u32>,
+        arg1_local: Option<u32>,
+        resume_pc: usize,
+    },
+    /// Validated `op_add` primitive string concatenation deferred to VM
+    /// handoff (bounded zero-copy `Rope` via `concat_deferred`).
+    ConcatAdd {
+        dst_local: u32,
+        lhs: VirtualRegister,
+        rhs: VirtualRegister,
+        resume_pc: usize,
+    },
+}
+
+/// Classification of a successful Baseline string handoff for stats accounting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StringHandoffKind {
+    Slice,
+    Concat,
 }
 
 /// Read-only per-activation string metadata tables handed to native x86-64
@@ -259,8 +292,112 @@ fn read_vreg<'a>(
     }
 }
 
-/// Attempt the guarded primitive string property read fast path for a
-/// Baseline `PropertyHandoff` (`op_get_by_val`) site.
+/// Apply a compiled guarded Baseline string handoff (validated `Slice`,
+/// or deferred `ConcatAdd` / `ConcatCall`) to the exact handoff frame.
+///
+/// Returns `Some(kind)` when the guard verified and wrote the destination local
+/// so the caller charges 1 budget unit and resumes native code at `resume_pc`.
+/// Returns `None` on any guard miss or overflow so the interpreter runs the
+/// original instruction observably.
+pub(crate) fn try_string_handoff(
+    site: &StringHandoffSite,
+    locals: &mut [RuntimeValue],
+    arguments: &[RuntimeValue],
+    constants: &[RuntimeValue],
+) -> Option<StringHandoffKind> {
+    match *site {
+        StringHandoffSite::Call {
+            dst_local,
+            callee,
+            receiver_local,
+            arg0_local,
+            arg1_local,
+            ..
+        } => {
+            let callee_val = read_vreg(callee, locals, arguments, constants)?;
+            let RuntimeValue::Object(obj) = callee_val else {
+                return None;
+            };
+            match obj.baseline_string_builtin_kind() {
+                Some(kind @ (DESC_KIND_SUBSTRING | DESC_KIND_SUBSTR)) => {
+                    let substring = kind == DESC_KIND_SUBSTRING;
+                    let receiver = locals.get(receiver_local as usize)?;
+                    let len = receiver.string_len()?;
+                    let is_rope = receiver.is_rope();
+                    let arg0 = arg0_local.and_then(|idx| locals.get(idx as usize));
+                    let arg1 = arg1_local.and_then(|idx| locals.get(idx as usize));
+                    let start =
+                        crate::interpreter::string_fast_path::fast_scalar_to_integer_or_infinity(
+                            arg0,
+                        )?;
+                    let second = match arg1 {
+                        None => None,
+                        Some(RuntimeValue::Scalar(word)) if word.is_undefined() => None,
+                        other => Some(
+                            crate::interpreter::string_fast_path::fast_scalar_to_integer_or_infinity(
+                                other,
+                            )?,
+                        ),
+                    };
+                    let (from, to) = if substring {
+                        crate::strings::substring_range(len, start, second)
+                    } else {
+                        crate::strings::substr_range(len, start, second)
+                    };
+                    let (result, zero_alloc) =
+                        crate::interpreter::string_fast_path::slice_validated_range(
+                            receiver, from, to,
+                        )?;
+                    crate::interpreter::string_fast_path::record_baseline_slice_hit(
+                        substring, is_rope, zero_alloc,
+                    );
+                    let slot = locals.get_mut(dst_local as usize)?;
+                    *slot = result;
+                    Some(StringHandoffKind::Slice)
+                }
+                Some(DESC_KIND_CONCAT) => {
+                    let receiver = locals.get(receiver_local as usize)?;
+                    if !receiver.is_string_like() {
+                        return None;
+                    }
+                    let mut acc = receiver.clone();
+                    if let Some(a0_idx) = arg0_local {
+                        let a0 = locals.get(a0_idx as usize)?;
+                        acc = crate::interpreter::string_fast_path::concat_validated_strings(
+                            &acc, a0,
+                        )?;
+                    }
+                    if let Some(a1_idx) = arg1_local {
+                        let a1 = locals.get(a1_idx as usize)?;
+                        acc = crate::interpreter::string_fast_path::concat_validated_strings(
+                            &acc, a1,
+                        )?;
+                    }
+                    let slot = locals.get_mut(dst_local as usize)?;
+                    *slot = acc;
+                    Some(StringHandoffKind::Concat)
+                }
+                _ => None,
+            }
+        }
+        StringHandoffSite::ConcatAdd {
+            dst_local,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let lhs_val = read_vreg(lhs, locals, arguments, constants)?;
+            let rhs_val = read_vreg(rhs, locals, arguments, constants)?;
+            let result =
+                crate::interpreter::string_fast_path::concat_validated_strings(lhs_val, rhs_val)?;
+            let slot = locals.get_mut(dst_local as usize)?;
+            *slot = result;
+            Some(StringHandoffKind::Concat)
+        }
+    }
+}
+
+/// Apply the interpreter's guarded primitive-string read to a Baseline site.
 ///
 /// Only handles plain primitive `String`/`Rope` `length` and canonical
 /// in-bounds UTF-16 index reads. Returns `true` after writing the destination
