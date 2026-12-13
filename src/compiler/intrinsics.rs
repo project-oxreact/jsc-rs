@@ -538,9 +538,11 @@ impl Compiler<'_> {
                     2,
                 ));
             }
-            MapGetOrInsertComputed => {
+            MapGetOrInsertComputed
+            | WeakMethod(_, interpreter::WeakMethod::GetOrInsertComputed) => {
+                let weak = matches!(method, WeakMethod(..));
                 return Ok((
-                    self.map_get_or_insert_computed(&[first - 1, first, first + 1], call)?,
+                    self.map_get_or_insert_computed([first - 1, first, first + 1], call, weak)?,
                     2,
                 ));
             }

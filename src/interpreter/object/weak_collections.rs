@@ -12,6 +12,8 @@ pub(crate) enum WeakMethod {
     Has,
     Set,
     Add,
+    GetOrInsert,
+    GetOrInsertComputed,
 }
 
 impl WeakMethod {
@@ -22,12 +24,14 @@ impl WeakMethod {
             Self::Has => "has",
             Self::Set => "set",
             Self::Add => "add",
+            Self::GetOrInsert => "getOrInsert",
+            Self::GetOrInsertComputed => "getOrInsertComputed",
         }
     }
 
     pub(crate) fn length(self) -> u32 {
         match self {
-            Self::Set => 2,
+            Self::Set | Self::GetOrInsert | Self::GetOrInsertComputed => 2,
             _ => 1,
         }
     }
@@ -43,7 +47,7 @@ impl Realm {
         use WeakMethod::*;
         let proto = self.space.new_object(Some(object))?;
         let methods: &[WeakMethod] = match kind {
-            CollectionKind::Map => &[Delete, Get, Has, Set],
+            CollectionKind::Map => &[Delete, Get, Has, Set, GetOrInsert, GetOrInsertComputed],
             CollectionKind::Set => &[Delete, Has, Add],
         };
         for &method in methods {
@@ -100,7 +104,7 @@ impl Runtime<'_> {
             return match method {
                 Delete | Has => Ok(Word::FALSE.into()),
                 Get => Ok(Word::UNDEFINED.into()),
-                Set | Add => Err(self.throw_type_error(
+                Set | Add | GetOrInsert | GetOrInsertComputed => Err(self.throw_type_error(
                     match kind {
                         CollectionKind::Map => {
                             "WeakMap keys must be objects or non-registered symbols"
@@ -132,8 +136,26 @@ impl Runtime<'_> {
                 }
                 realm.load(value.unwrap_or(Value::UNDEFINED))
             }
-            Set | Add => {
-                let value = if method == Set {
+            // The computed method uses this operation as its preflight.
+            // Validate in receiver, key, callback order even for a hit.
+            // Bytecode invokes the callback only on a miss, then does a
+            // fresh set because the callback can mutate the table.
+            GetOrInsertComputed => {
+                if !matches!(&args[2],R::Object(o) if o.is_callable()?) {
+                    return Err(self.throw_type_error("WeakMap.prototype.getOrInsertComputed requires the callback argument to be callable.",site));
+                }
+                Ok(args[1].clone())
+            }
+            Set | Add | GetOrInsert => {
+                if method == GetOrInsert
+                    && let Some(value) = realm
+                        .space
+                        .weak_collection_get(table, key)
+                        .map_err(|_| Error::Heap)?
+                {
+                    return realm.load(value);
+                }
+                let value = if method != Add {
                     realm.store(args[2].clone())?
                 } else {
                     Value::UNDEFINED
@@ -145,7 +167,11 @@ impl Runtime<'_> {
                 {
                     return Err(self.throw_range_error("Out of memory", site));
                 }
-                Ok(args[0].clone())
+                Ok(if method == GetOrInsert {
+                    args[2].clone()
+                } else {
+                    args[0].clone()
+                })
             }
         }
     }

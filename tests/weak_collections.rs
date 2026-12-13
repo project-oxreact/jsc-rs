@@ -43,6 +43,30 @@ const CASES: &[(&str, &str)] = &[
         "let a=new Map([[1,2]]),b=new Set([1]),k={};for(let f of [()=>Map.prototype.get.call(new WeakMap,k),()=>Set.prototype.add.call(new WeakSet,k),()=>WeakMap.prototype.get.call(a,k),()=>WeakSet.prototype.add.call(b,k)])try{f()}catch(e){print(e.name)}print(a.get(1),b.has(1))",
         "TypeError\nTypeError\nTypeError\nTypeError\n2 true",
     ),
+    (
+        "let m=new WeakMap;for(let f of [()=>m.getOrInsertComputed(1,1),()=>m.getOrInsertComputed({},1),()=>new WeakMap([2]),()=>new WeakMap(4),()=>new WeakSet(true)])try{f()}catch(e){print(e.message)}let k={};print(m.getOrInsertComputed(k,function(a){'use strict';print(this===undefined,k===a);m.set(a,1);return 2}),m.get(k))",
+        "WeakMap keys must be objects or non-registered symbols\nWeakMap.prototype.getOrInsertComputed requires the callback argument to be callable.\nWeakMap requires that an entry be an Object.\nType error\nType error\ntrue true\n2 2",
+    ),
+    (
+        "let k=Symbol('key'),m=new WeakMap([[k,undefined]]);print(m.getOrInsert(k,3),m.getOrInsertComputed(k,()=>4),m.has(k));try{m.getOrInsertComputed(k,1)}catch(e){print(e.name)}m.delete(k);try{m.getOrInsertComputed(k,x=>{m.set(x,7);throw 'no'})}catch(e){print(e,m.get(k))}print(m.getOrInsert(k,4));try{m.getOrInsert(Symbol.for('x'),1)}catch(e){print(e.message)}",
+        "undefined undefined true\nTypeError\nno 7\n7\nWeakMap keys must be objects or non-registered symbols",
+    ),
+    (
+        "let g=createGlobalObject(),f=g.WeakMap.prototype.getOrInsertComputed,k={},m=new WeakMap;for(let name of ['has','get','set'])Object.defineProperty(m,name,{get(){throw 'bad'}});let v=f.call(m,k,x=>{gc();return {a:42}});gc();print(v===f.call(m,k,()=>0),v.a);try{f.call(m,k,0)}catch(e){print(e instanceof g.TypeError)}let count=0;try{f.call({},k,()=>count++)}catch(e){print(e instanceof g.TypeError,count)}",
+        "true 42\ntrue\ntrue 0",
+    ),
+    (
+        "let m=new WeakMap,k={},v=m.getOrInsertComputed(k,x=>{print(m.getOrInsertComputed(x,()=>1));for(let j=0;j<8;j++)m.set({},j);m.delete(x);fullGC();return 3});print(v,m.get(k));let p=new Proxy(k,{get(){throw 3}});print(m.getOrInsertComputed(p,x=>x===p),m.get(k))",
+        "1\n3 3\ntrue 3",
+    ),
+    (
+        "for(let C of [WeakMap,WeakSet]){let p=C.prototype;print(C.name,C.length,Reflect.ownKeys(p).map(String).join(),Object.prototype.toString.call(new C),C[Symbol.species]);let a=Object.getOwnPropertyDescriptor(C,'prototype'),b=Object.getOwnPropertyDescriptor(p,'constructor');print(a.writable,a.configurable,a.enumerable,b.writable,b.configurable,b.enumerable,b.value===C);for(let n of Object.getOwnPropertyNames(p)){if(n==='constructor')continue;let d=Object.getOwnPropertyDescriptor(p,n);print(d.value.name,d.value.length,d.enumerable,d.writable,d.configurable)}print(Reflect.ownKeys(new C()).length,p.size,p[Symbol.iterator])}",
+        "WeakMap 0 delete,get,has,set,getOrInsert,getOrInsertComputed,constructor,Symbol(Symbol.toStringTag) [object WeakMap] undefined\nfalse false false true true false true\ndelete 1 false true true\nget 1 false true true\nhas 1 false true true\nset 2 false true true\ngetOrInsert 2 false true true\ngetOrInsertComputed 2 false true true\n0 undefined undefined\nWeakSet 0 delete,has,add,constructor,Symbol(Symbol.toStringTag) [object WeakSet] undefined\nfalse false false true true false true\ndelete 1 false true true\nhas 1 false true true\nadd 1 false true true\n0 undefined undefined",
+    ),
+    (
+        "let k={},m=new WeakMap;let z=m.getOrInsertComputed(k,()=>undefined);print(z,m.has(k),m.getOrInsert(k,5));let s=Symbol();let a=m.getOrInsert(s,12n);print(a===12n,m.getOrInsert(s,13n)===a)",
+        "undefined true undefined\ntrue true",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {
@@ -126,6 +150,8 @@ fn stress(name: &str) -> String {
 #[ignore = "requires bounded NATIVE_JSC and WEBKIT_SOURCE"]
 fn native_weak_stress() {
     for name in [
+        "weakmap-getOrInsert",
+        "weakmap-getOrInsertComputed",
         "basic-weakmap",
         "weakmap-gc",
         "weak-map-constructor",
@@ -165,4 +191,18 @@ fn native_weak_subclass_prototype() {
     let (_, rest) = rest.split_once("].forEach").unwrap();
     let (body, _) = rest.split_once("\nshouldThrow(() =>").unwrap();
     compare(&format!("{prefix}[WeakMap,WeakSet].forEach{body}"), "");
+}
+
+#[test]
+fn computed_callback_uses_the_callers_budget() {
+    let code = script(
+        "let m=new WeakMap;m.getOrInsertComputed({},key=>{print('entered');for(let i=0;i<48;i++)m.set(key,i);return 1})",
+    );
+    let mut entered = false;
+    let result = code.execute_value_with_output(250, |_| entered = true);
+    assert!(entered);
+    assert!(matches!(
+        result,
+        Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+    ));
 }
