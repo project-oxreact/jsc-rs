@@ -6,14 +6,21 @@ use super::*;
 use parser::FunctionId;
 use std::collections::HashSet;
 
+pub(super) struct BlockNames<'a> {
+    hidden: HashSet<&'a str>,
+    pub(super) has_classes: bool,
+}
+
 // A strict block function can be referred to outside its block. If no
 // enclosing binding resolves, reads and calls then throw at runtime.
-pub(super) fn block_names(p: &Program) -> HashSet<&str> {
+pub(super) fn block_names(p: &Program) -> BlockNames<'_> {
     let mut names = HashSet::new();
+    let mut has_classes = false;
+    for class in classes::definitions(p) {
+        has_classes = true;
+        names.extend(class.name.as_deref());
+    }
     for stmt in &p.statements {
-        if let StmtKind::Class(class) = &stmt.kind {
-            names.extend(class.name.as_deref());
-        }
         if let StmtKind::Block(body) = &stmt.kind {
             for &id in body {
                 if let StmtKind::Function(f) = p.stmt(id).kind {
@@ -22,12 +29,16 @@ pub(super) fn block_names(p: &Program) -> HashSet<&str> {
             }
         }
     }
-    names
+    BlockNames {
+        hidden: names,
+        has_classes,
+    }
 }
 
 impl Compiler<'_> {
     pub(super) fn is_hidden_name(&self, name: &str) -> bool {
-        self.hidden_in_default(name) || (self.block_names.contains(name) && !self.host_global(name))
+        self.hidden_in_default(name)
+            || (self.block_names.hidden.contains(name) && !self.host_global(name))
     }
 
     pub(super) fn host_global(&self, name: &str) -> bool {

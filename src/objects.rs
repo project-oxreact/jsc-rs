@@ -220,11 +220,21 @@ struct Function {
     captures: Vec<Value>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum FunctionName {
+    Unset,
+    Pending,
+    Reified,
+}
+
 /// The payload of every cell in an [`ObjectSpace`]: an ordinary object that may
 /// also be callable. Obtain and inspect objects through [`ObjectSpace`].
 pub struct Object {
     proto: Option<Handle>,
     extensible: bool,
+    // The VM installs a placeholder for an anonymous class's name. A
+    // computed key can replace it only until script observes that slot.
+    function_name: StdCell<FunctionName>,
     props: PropertyMap,
     function: Option<Function>,
     /// Present for array exotic objects: indexed elements and `length`.
@@ -246,6 +256,16 @@ impl fmt::Debug for Object {
 }
 
 impl Object {
+    fn observe_key(&self, key: &PropertyKey) {
+        if self.function_name.get() == FunctionName::Pending
+            && key
+                .as_string()
+                .is_some_and(|s| s.iter().copied().eq("name".encode_utf16()))
+        {
+            self.function_name.set(FunctionName::Reified);
+        }
+    }
+
     /// Strong edges used both by the tracing heap and when determining
     /// which suspended lexical environments remain reachable from scripts.
     pub(crate) fn visit_values(&self, visit: &mut impl FnMut(Value)) {
@@ -491,6 +511,7 @@ impl ObjectSpace {
         Ok(self.vm.alloc(Object {
             proto,
             extensible: true,
+            function_name: StdCell::new(FunctionName::Unset),
             props: PropertyMap::default(),
             function,
             array,
@@ -558,7 +579,10 @@ impl ObjectSpace {
     }
 
     fn own(&self, object: Handle, key: &PropertyKey) -> Result<Option<Property<Value>>, ObjError> {
-        Ok(self.vm.read(Value::Cell(object), |o| o.get_own(key))?)
+        Ok(self.vm.read(Value::Cell(object), |o| {
+            o.observe_key(key);
+            o.get_own(key)
+        })?)
     }
 
     fn proto_of(&self, object: Handle) -> Result<Option<Handle>, ObjError> {
@@ -621,6 +645,24 @@ impl ObjectSpace {
         self.own(handle, key)
     }
 
+    // JSFunction::setFunctionName preserves a name reified by an earlier
+    // read, definition, deletion or key enumeration during class evaluation.
+    pub(crate) fn set_function_name(&self, object: Value, value: Value) -> Result<(), ObjError> {
+        self.object(object)?;
+        self.require_live(value)?;
+        self.vm.write(object, |o| {
+            let state = match o.function_name.get() {
+                FunctionName::Unset => FunctionName::Pending,
+                FunctionName::Pending => FunctionName::Reified,
+                FunctionName::Reified => return Ok(()),
+            };
+            let descriptor = Descriptor::data(Some(value), Some(false), Some(false), Some(true));
+            o.define_own(&"name".into(), &descriptor)?;
+            o.function_name.set(state);
+            Ok(())
+        })?
+    }
+
     /// `[[DefineOwnProperty]]`. A rejected definition is [`ObjError::Define`]
     /// carrying JavaScriptCore's reason; `Reflect.defineProperty` would report
     /// `false` for it.
@@ -647,7 +689,10 @@ impl ObjectSpace {
         if !callable_or_undefined(descriptor.setter())? {
             return Err(ObjError::Descriptor(DescriptorError::SetterNotCallable));
         }
-        self.vm.write(object, |o| o.define_own(key, descriptor))?
+        self.vm.write(object, |o| {
+            o.observe_key(key);
+            o.define_own(key, descriptor)
+        })?
     }
 
     /// `CreateDataProperty`: defines a writable, enumerable, configurable data
@@ -830,14 +875,20 @@ impl ObjectSpace {
     /// non-configurable.
     pub fn delete(&self, object: Value, key: &PropertyKey) -> Result<bool, ObjError> {
         self.object(object)?;
-        Ok(self.vm.write(object, |o| o.delete_own(key))?)
+        Ok(self.vm.write(object, |o| {
+            o.observe_key(key);
+            o.delete_own(key)
+        })?)
     }
 
     /// `[[OwnPropertyKeys]]`: integer indices ascending, then strings, then
     /// symbols, each in insertion order; non-enumerable keys included.
     pub fn own_keys(&self, object: Value) -> Result<Vec<PropertyKey>, ObjError> {
         self.object(object)?;
-        Ok(self.vm.read(object, Object::own_keys)?)
+        Ok(self.vm.read(object, |o| {
+            o.function_name.set(FunctionName::Reified);
+            o.own_keys()
+        })?)
     }
 
     /// The enumerable own string keys, as `Object.keys` lists them.
@@ -852,6 +903,7 @@ impl ObjectSpace {
 
     fn own_string_keys(&self, object: Handle) -> Result<Vec<(PropertyKey, bool)>, ObjError> {
         Ok(self.vm.read(Value::Cell(object), |o| {
+            o.function_name.set(FunctionName::Reified);
             o.own_keys()
                 .into_iter()
                 .filter(|key| key.as_string().is_some())

@@ -77,7 +77,12 @@ impl Compiler<'_> {
                 &[Register(value), Register(undefined)],
                 skip,
             )?;
-            let fallback = self.expr(p, id, depth)?;
+            let fallback = match &element.pattern {
+                BindingPattern::Identifier(name) => {
+                    self.expr_with_name(p, id, depth, InferredName::Binding(name))?
+                }
+                _ => self.expr(p, id, depth)?,
+            };
             self.mov(value, fallback)?;
             self.out.bind(skip)?;
         }

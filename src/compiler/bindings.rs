@@ -238,7 +238,7 @@ impl Compiler<'_> {
             return self.mark_initialized(name, offset);
         }
         let value = match init {
-            Some(id) => self.expr(p, id, depth)?,
+            Some(id) => self.expr_with_name(p, id, depth, InferredName::Binding(name))?,
             None => self.constant(Word::UNDEFINED)?,
         };
         self.initialize_name(kind, name, offset, value)
@@ -344,8 +344,8 @@ impl Compiler<'_> {
     // information is complete only after compiling the entire scope.
     pub(super) fn fresh_environment(&mut self) -> Result<()> {
         // A class with just fields still creates closures, even when the
-        // parser's function arena is empty. block_names includes class names.
-        if self.argument_references.is_empty() && self.block_names.is_empty() {
+        // parser's function arena is empty and the class is anonymous.
+        if self.argument_references.is_empty() && !self.block_names.has_classes {
             return Ok(());
         }
         let index = self.environments.len();
@@ -443,6 +443,13 @@ impl Compiler<'_> {
             if name == "this" {
                 self.throw_error("ReferenceError", interpreter::UNINITIALIZED_THIS)?;
             } else {
+                // Pinned JSC reports an empty identifier for a direct TDZ
+                // read from a synthesized field initializer.
+                let name = if self.field_initializer && ready.level < self.level {
+                    ""
+                } else {
+                    name
+                };
                 self.throw_error(
                     "ReferenceError",
                     &format!("Cannot access '{name}' before initialization."),
@@ -665,14 +672,14 @@ impl Compiler<'_> {
             return self.expr(p, value, depth);
         };
         let Some((index, entry)) = self.reference(name) else {
-            return self.expr(p, value, depth);
+            return self.expr_with_name(p, value, depth, InferredName::Binding(name));
         };
         let Some(ready) = entry.ready else {
-            return self.expr(p, value, depth);
+            return self.expr_with_name(p, value, depth, InferredName::Binding(name));
         };
         if index != 0 && index < self.base {
             self.check_tdz(name, entry)?;
-            return self.expr(p, value, depth);
+            return self.expr_with_name(p, value, depth, InferredName::Binding(name));
         }
         let check = self.out.new_label();
         if index != 0 {
@@ -694,7 +701,7 @@ impl Compiler<'_> {
                 .branch(opcode("op_jtrue"), &[Register(marker)], check)?;
             self.out.bind(evaluate)?;
         }
-        let rhs = self.expr(p, value, depth)?;
+        let rhs = self.expr_with_name(p, value, depth, InferredName::Binding(name))?;
         self.out.bind(check)?;
         self.check_tdz(name, entry)?;
         Ok(rhs)
@@ -738,7 +745,12 @@ impl Compiler<'_> {
                 };
                 let done = self.out.new_label();
                 self.out.branch(opcode(skip), &[Register(left)], done)?;
-                let rhs = self.expr(p, value, depth)?;
+                let rhs = match target {
+                    Target::Name(name, _) => {
+                        self.expr_with_name(p, value, depth, InferredName::Binding(name))?
+                    }
+                    Target::Member(_) => self.expr(p, value, depth)?,
+                };
                 self.write_target(target, rhs)?;
                 self.mov(left, rhs)?;
                 self.out.bind(done)?;

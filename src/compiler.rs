@@ -25,16 +25,16 @@
 //! computed keys or arguments and retain the receiver for grouped calls.
 //! Known intrinsic names fall back to host dispatch when no script property
 //! shadows them.
-//! Computed method keys support primitive values, excluding symbols.
+//! Computed method keys support primitive values, including symbols.
 //! Script construction snapshots the callee before arguments, then uses
 //! the current prototype for the receiver. Ordinary functions can construct.
 //! Arrows and concise methods remain callable even without that capability.
-//! Class declarations use strict constructors and public methods. Derived
-//! constructors forward new.target and initialize this on a successful super
-//! call. Public field keys are evaluated during class definition. Strict
-//! initializers run once for the class or once per instance. Super reads
+//! Class declarations and expressions use strict constructors and public
+//! methods. Derived constructors forward new.target and initialize this on
+//! a successful super call. Field keys are evaluated during class definition.
+//! Strict initializers run once per class or instance. Super reads
 //! and calls use the defining home object. Native subclassing, super writes,
-//! private elements, accessors, static blocks and class expressions are unsupported.
+//! private elements, accessors and static blocks are unsupported.
 //! Only ordinary instanceof is supported, without custom Symbol.hasInstance.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!
@@ -81,6 +81,7 @@ mod uri;
 mod wasm_builtins;
 use bindings::{Binding, Entry, Scope};
 use builtins::{Builtin, Host};
+use classes::InferredName;
 
 use crate::bytecode::{
     FIRST_CONSTANT_REGISTER, OPCODES,
@@ -231,7 +232,7 @@ enum Control {
 }
 
 struct Compiler<'a> {
-    block_names: &'a std::collections::HashSet<&'a str>,
+    block_names: &'a block_functions::BlockNames<'a>,
     // Names local to a body whose parameter initializers are being emitted.
     // These are consulted only after lexical and global resolution fails.
     hidden_body_names: Option<&'a std::collections::HashSet<&'a str>>,
@@ -259,6 +260,7 @@ struct Compiler<'a> {
     derived_this: Option<i32>,
     // Also inherited by arrows that may invoke super() for this constructor.
     instance_fields: Option<usize>,
+    field_initializer: bool,
     // Source spans for exceptions from calls, constructors, in and instanceof.
     expression_spans: HashMap<usize, (usize, usize)>,
     spread_sites: Vec<usize>,
@@ -339,7 +341,7 @@ impl<'a> Compiler<'a> {
         functions: &'a mut Vec<Option<Block<Builtin>>>,
         shell: bool,
         argument_references: &'a [arguments::References],
-        block_names: &'a std::collections::HashSet<&'a str>,
+        block_names: &'a block_functions::BlockNames<'a>,
     ) -> Self {
         let base = scopes.len();
         scopes.push(Scope::new());
@@ -367,6 +369,7 @@ impl<'a> Compiler<'a> {
             completion: -1,
             derived_this: None,
             instance_fields: None,
+            field_initializer: false,
             expression_spans: HashMap::new(),
             spread_sites: Vec::new(),
             arithmetic_profiles: Vec::new(),
@@ -745,6 +748,18 @@ impl<'a> Compiler<'a> {
     }
 
     fn expr(&mut self, p: &Program, id: ExprId, depth: u16) -> Result<i32> {
+        self.expr_with_name(p, id, depth, InferredName::None)
+    }
+
+    // Named evaluation applies to the initializer itself, never to a
+    // class nested inside a conditional, comma expression or call.
+    fn expr_with_name(
+        &mut self,
+        p: &Program,
+        id: ExprId,
+        depth: u16,
+        inferred_name: InferredName<'_>,
+    ) -> Result<i32> {
         if depth > 96 {
             return Err(Error::Limit);
         }
@@ -1017,10 +1032,7 @@ impl<'a> Compiler<'a> {
                     Some(target),
                 )
             }
-            ExprKind::Class(_) => Err(Error::Unsupported {
-                offset,
-                feature: "class expression",
-            }),
+            ExprKind::Class(class) => self.class_definition(p, class, offset, next, inferred_name),
             ExprKind::Super => Err(Error::Unsupported {
                 offset,
                 feature: "super",
@@ -1270,15 +1282,16 @@ impl<'a> Compiler<'a> {
                 if header == Some(DeclKind::Let) {
                     self.fresh_environment()?;
                 }
+                // A class expression in the test or update also needs a
+                // fresh environment on each evaluation.
+                self.controls.push(Control::Loop { stop, step });
                 self.out.bind(start)?;
                 if let Some(test) = test {
                     let check = self.expr(p, test, next)?;
                     self.out
                         .branch(opcode("op_jfalse"), &[Register(check)], stop)?;
                 }
-                self.controls.push(Control::Loop { stop, step });
                 self.statement(p, *body, next)?;
-                self.controls.pop();
                 self.out.bind(step)?;
                 if header == Some(DeclKind::Let) {
                     self.fresh_environment()?;
@@ -1293,6 +1306,7 @@ impl<'a> Compiler<'a> {
                 } else {
                     self.out.branch(opcode("op_jmp"), &[], start)?;
                 }
+                self.controls.pop();
                 self.out.bind(stop)?;
                 self.leave_scope();
             }

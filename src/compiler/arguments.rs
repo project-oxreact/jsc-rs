@@ -61,49 +61,44 @@ pub(super) fn references(p: &Program) -> Vec<References> {
         }
     }
     for stmt in &p.statements {
-        match &stmt.kind {
-            StmtKind::Function(id) => {
-                needed[id.0].kind = FunctionKind::Ordinary;
-                events.push((p.function(*id).span.start.offset, Event::Enter(*id)));
-            }
-            StmtKind::Class(class) => {
-                use parser::{ClassElementKind, ClassKey, ObjectKey};
-                for element in &class.elements {
-                    let (id, kind, start) = match &element.kind {
-                        ClassElementKind::Constructor(id) => (
-                            *id,
-                            FunctionKind::ClassConstructor(class.name.clone().unwrap()),
-                            p.function(*id).span.start.offset,
-                        ),
-                        ClassElementKind::Method { function, key, .. } => {
-                            let start = match key {
-                                ClassKey::Public(ObjectKey::Computed(id)) => {
-                                    p.expr(*id).span.end.offset
-                                }
-                                _ => p.function(*function).span.start.offset,
-                            };
-                            (*function, FunctionKind::ClassMethod, start)
-                        }
-                        ClassElementKind::Field {
-                            initializer: Some(id),
-                            ..
-                        } => {
-                            // A field initializer has its own this, super and
-                            // new.target. Its computed key stays in the outer scope.
-                            let span = p.expr(*id).span;
-                            events.push((span.start.offset, Event::Field(span.end.offset)));
-                            continue;
-                        }
-                        _ => continue,
+        if let StmtKind::Function(id) = &stmt.kind {
+            needed[id.0].kind = FunctionKind::Ordinary;
+            events.push((p.function(*id).span.start.offset, Event::Enter(*id)));
+        }
+    }
+    for class in classes::definitions(p) {
+        use parser::{ClassElementKind, ClassKey, ObjectKey};
+        for element in &class.elements {
+            let (id, kind, start) = match &element.kind {
+                ClassElementKind::Constructor(id) => (
+                    *id,
+                    FunctionKind::ClassConstructor(class.name.clone()),
+                    p.function(*id).span.start.offset,
+                ),
+                ClassElementKind::Method { function, key, .. } => {
+                    let start = match key {
+                        ClassKey::Public(ObjectKey::Computed(id)) => p.expr(*id).span.end.offset,
+                        _ => p.function(*function).span.start.offset,
                     };
-                    needed[id.0].derived = class.extends.is_some()
-                        && matches!(kind, FunctionKind::ClassConstructor(_));
-                    needed[id.0].static_method = element.is_static;
-                    needed[id.0].kind = kind;
-                    events.push((start, Event::Enter(id)));
+                    (*function, FunctionKind::ClassMethod, start)
                 }
-            }
-            _ => {}
+                ClassElementKind::Field {
+                    initializer: Some(id),
+                    ..
+                } => {
+                    // A field initializer has its own this, super and
+                    // new.target. Its computed key stays in the outer scope.
+                    let span = p.expr(*id).span;
+                    events.push((span.start.offset, Event::Field(span.end.offset)));
+                    continue;
+                }
+                _ => continue,
+            };
+            needed[id.0].derived =
+                class.extends.is_some() && matches!(kind, FunctionKind::ClassConstructor(_));
+            needed[id.0].static_method = element.is_static;
+            needed[id.0].kind = kind;
+            events.push((start, Event::Enter(id)));
         }
     }
     // An initializer can start at the exact offset of a reference or function.

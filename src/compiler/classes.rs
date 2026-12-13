@@ -1,10 +1,39 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Script class declarations. The outer name behaves like a let binding.
-//! Methods capture a separate immutable name, even if that binding is
-//! reassigned after the declaration.
+//! Script class definitions. A declaration also initializes an outer let
+//! binding. Only an explicit name introduces an immutable inner binding,
+//! independently of the constructor's inferred name property.
 
 use super::*;
 use parser::{Class, ClassElementKind, ClassKey, FunctionId, MethodKind, ObjectKey};
+
+pub(super) fn definitions(p: &Program) -> impl Iterator<Item = &Class> {
+    let declarations = p.statements.iter().filter_map(|stmt| match &stmt.kind {
+        StmtKind::Class(class) => Some(class),
+        _ => None,
+    });
+    let expressions = p.expressions.iter().filter_map(|expr| match &expr.kind {
+        ExprKind::Class(class) => Some(class),
+        _ => None,
+    });
+    declarations.chain(expressions)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum InferredName<'a> {
+    None,
+    Binding(&'a str),
+    Property(i32),
+    Computed(i32),
+}
+
+impl InferredName<'_> {
+    pub(super) fn property(key: &ObjectKey, reg: i32) -> Self {
+        match key {
+            ObjectKey::Computed(_) => Self::Computed(reg),
+            _ => Self::Property(reg),
+        }
+    }
+}
 
 struct Field<'a> {
     key: &'a ObjectKey,
@@ -20,13 +49,28 @@ impl Compiler<'_> {
         depth: u16,
     ) -> Result<()> {
         let name = class.name.as_deref().expect("declaration has a name");
+        let function = self.class_definition(p, class, offset, depth, InferredName::None)?;
+        self.initialize_name(DeclKind::Let, name, offset, function)
+    }
+
+    pub(super) fn class_definition(
+        &mut self,
+        p: &Program,
+        class: &Class,
+        offset: usize,
+        depth: u16,
+        inferred_name: InferredName<'_>,
+    ) -> Result<i32> {
+        let name = class.name.as_deref();
         let outer_strict = self.strict;
         self.strict = true;
         self.scopes.push(Scope::new());
         if !self.controls.is_empty() {
             self.fresh_environment()?;
         }
-        self.reserve_class_name(name, false)?;
+        if let Some(name) = name {
+            self.reserve_class_name(name, false)?;
+        }
 
         let heritage = if let Some(id) = class.extends {
             if let ExprKind::Identifier(name) = &p.expr(id).kind
@@ -81,7 +125,11 @@ impl Compiler<'_> {
             None => self.default_constructor(name, heritage.is_some())?,
         };
         self.instance_fields = enclosing_fields;
-        let class_name = self.constant(RuntimeValue::text(name))?;
+        let class_name = match (name, inferred_name) {
+            (None, InferredName::Binding(name)) => self.constant(RuntimeValue::text(name))?,
+            (None, InferredName::Property(key)) => key,
+            _ => self.constant(RuntimeValue::text(name.unwrap_or_default()))?,
+        };
         let function = self.class_function(p, constructor, index, class_name)?;
         self.scopes.last_mut().unwrap().insert(
             "class.constructor".into(),
@@ -101,8 +149,8 @@ impl Compiler<'_> {
         let key = self.constant(RuntimeValue::text("constructor"))?;
         self.define_data(prototype, key, function, interpreter::METHOD_ATTRIBUTES)?;
 
-        // Compute keys in source order with both class bindings still in
-        // their TDZ. A computed "constructor" is an ordinary method.
+        // Evaluate keys in source order while the inner name is in its
+        // TDZ. A computed "constructor" is an ordinary method.
         let mut instance = Vec::new();
         let mut statics = Vec::new();
         for element in &class.elements {
@@ -160,7 +208,9 @@ impl Compiler<'_> {
             };
             self.define_data(owner, key, method, interpreter::METHOD_ATTRIBUTES)?;
         }
-        self.initialize_name(DeclKind::Const, name, offset, function)?;
+        if let Some(name) = name {
+            self.initialize_name(DeclKind::Const, name, offset, function)?;
+        }
         // A static initializer can instantiate its own class. All methods
         // and the instance initializer must already be available at that point.
         if let Some(index) = instance_fields {
@@ -177,14 +227,20 @@ impl Compiler<'_> {
                 Some(function),
             )?;
         }
+        // A computed property provides its name only after evaluating
+        // the entire class, including static initializers. SetFunctionName
+        // preserves a name already observed or defined by the class.
+        if let (None, InferredName::Computed(key)) = (name, inferred_name) {
+            self.emit("op_set_function_name", &[Register(function), Register(key)])?;
+        }
         self.leave_scope();
         self.strict = outer_strict;
-        self.initialize_name(DeclKind::Let, name, offset, function)
+        Ok(function)
     }
 
     // The default derived constructor forwards all actual arguments without
     // invoking user iteration. A base constructor keeps its allocated receiver.
-    fn default_constructor(&mut self, name: &str, derived: bool) -> Result<usize> {
+    fn default_constructor(&mut self, name: Option<&str>, derived: bool) -> Result<usize> {
         let index = self.reserve_function();
         let mut child = Compiler::new(
             self.scopes,
@@ -216,7 +272,8 @@ impl Compiler<'_> {
             child.constant(Word::UNDEFINED)?
         };
         child.emit("op_ret", &[Register(result)])?;
-        self.functions[index] = Some(child.finish(0, FunctionKind::ClassConstructor(name.into()))?);
+        self.functions[index] =
+            Some(child.finish(0, FunctionKind::ClassConstructor(name.map(str::to_owned)))?);
         Ok(index)
     }
 
@@ -430,6 +487,7 @@ impl Compiler<'_> {
         child.level = self.level + 1;
         child.strict = true;
         child.hidden_body_names = self.hidden_body_names;
+        child.field_initializer = true;
         child.emit("op_enter", &[])?;
         let receiver = child.snapshot(FIRST_ARGUMENT as i32 - 1)?;
         let home = child.identifier(home, 0)?;
@@ -450,7 +508,7 @@ impl Compiler<'_> {
                 key => child.literal_key(p, key, depth)?,
             };
             let value = match field.initializer {
-                Some(id) => child.field_value(p, id, key, depth)?,
+                Some(id) => child.field_value(p, id, field.key, key, depth)?,
                 None => undefined,
             };
             child.define_data(receiver, key, value, interpreter::FIELD_ATTRIBUTES)?;
@@ -460,12 +518,19 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn field_value(&mut self, p: &Program, id: ExprId, key: i32, depth: u16) -> Result<i32> {
-        // Only a function literal receives the field name. Never rename an
+    fn field_value(
+        &mut self,
+        p: &Program,
+        id: ExprId,
+        source_key: &ObjectKey,
+        key: i32,
+        depth: u16,
+    ) -> Result<i32> {
+        // Only a literal receives the field name. Never rename an
         // existing function obtained by evaluating an arbitrary expression.
         let (ExprKind::Function(function) | ExprKind::Arrow { function, .. }) = p.expr(id).kind
         else {
-            return self.expr(p, id, depth);
+            return self.expr_with_name(p, id, depth, InferredName::property(source_key, key));
         };
         let index = self.direct_function(p, function, None, depth + 1)?;
         let name = match &p.function(function).name {

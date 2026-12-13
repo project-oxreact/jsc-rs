@@ -401,6 +401,151 @@ fn public_fields() {
     }
 }
 
+const EXPRESSIONS: &[(&str, &str)] = &[
+    (
+        "let Inner=8, Outer=class Inner {
+            static self=Inner; static make(){return new Inner}
+            who=()=>Inner; read(){return Inner} assign(){Inner=3}
+            constructor(n=Inner){this.n=n}
+         };
+         let C=Outer;Outer=null;let x=C.make();
+         print(Inner,C.name,C.self===C,x.n===C,x.who()===C,x.read()===C);
+         try{x.assign()}catch(e){print(e.name,e.message)}print(x.read()===C,Inner)",
+        "8 Inner true true true true\nTypeError Attempted to assign to readonly property.\ntrue 8",
+    ),
+    (
+        "let a=class Local{static f(){return Local}};
+         print(a.f()===a,typeof Local);
+         try{print(Local)}catch(e){print(e.name,e.message)}
+         try{new Local}catch(e){print(e.name,e.message)}
+         let b=class {owner=()=>b;static self=this;static label=this.name};
+         let B=b;b=7;print(B.name,B.label,B.self===B,new B().owner())",
+        "true undefined\nReferenceError Can't find variable: Local\nReferenceError Can't find variable: Local\nb b true 7",
+    ),
+    (
+        "let C=1;
+         try{C=class C extends C{}}catch(e){print(e.name,e.message)}
+         try{C=class C{static [C](){}}}catch(e){print(e.name,e.message)}
+         try{let D=class{static x=D}}catch(e){print(e.name,e.message)}
+         try{let E=class Z{[(E=2)](){}}}catch(e){print(e.name,e.message)}
+         let get;let X=class Y{[(get=()=>Y,'a')]=Y};
+         print(C,get()===X,new X().a===X)",
+        "ReferenceError Cannot access 'C' before initialization.\nReferenceError Cannot access 'C' before initialization.\nReferenceError Cannot access '' before initialization.\nReferenceError Cannot access 'E' before initialization.\n1 true true",
+    ),
+    (
+        "const A=class {};var B=(class{});let C;C=class{};let D;D ||= class{};let E;E ??= class{};
+         let [F=class{}]=[];let {x:G=class{}}={};
+         function label(H=class{}){return H.name}
+         print(A.name,B.name,C.name,D.name,E.name,F.name,G.name,label());
+         let t=true?class{}:null, a=[class{}],o={};o.m=class{};
+         print(t.name==='',a[0].name==='',o.m.name==='',(class{}).name==='');
+         let d=Object.getOwnPropertyDescriptor(A,'name');
+         print(d.value,d.writable,d.enumerable,d.configurable)",
+        "A B C D E F G H\ntrue true true true\nA false false true",
+    ),
+    (
+        "let k='key',s=Symbol('tag'),u=Symbol();
+         let o={foo:class {static v=this.name}, 3:class{}, [k]:class{},[s]:class{},[u]:class{},z:class Named{}};
+         class Box {static a=class{}; b=class{static v=this.name}; [s]=class{};static [k]=class{}}
+         let b=new Box;
+         print(o.foo.name,o.foo.v,o[3].name,o.key.name,o[s].name,o[u].name==='',o.z.name);
+         print(Box.a.name,b.b.name,b.b.v,b[s].name,Box.key.name)",
+        "foo foo 3 key [tag] true Named\na b b [tag] key",
+    ),
+    (
+        "let o={['read']:class{static label=this.name},['a']:class{static name=3},
+            ['b']:class{static name(){return 7}}, ['c']:class{static key=Object.getOwnPropertyDescriptor(this,'name').value},
+            ['d']:class{static x=0},e:class{static name=11}};
+         print(o.read.label==='',o.read.name==='',o.a.name,o.b.name(),o.c.key==='',o.c.name==='',o.d.name,o.e.name);
+         let T=class{static ['inner']=class{static label=this.name}};
+         print(T.inner.label==='',T.inner.name==='')",
+        "true true 3 7 true true d 11\ntrue true",
+    ),
+    (
+        "let log=''; function key(x){log+=x;return x}
+         let A=class extends class Base{
+            constructor(x){this.x=x;this.t=new.target;log+='b'}
+            m(){return this.x} static f(){return this.value}
+         } {
+            [key('a')]=super.m()+1; static [key('s')]=key('i'); [key('m')](){return this.a+1}
+            static value=5;static fn=()=>super.f(); static example=new this(4)
+         };
+         let B=class extends A{z=super.m();constructor(x){super(x);log+='B'}};
+         let b=new B(8);print(log,A.name,B.name,A.example.m(),A.fn(),b.z,b.t===B,b instanceof A,b instanceof B)",
+        "asmibbB A B 6 5 10 true true true",
+    ),
+    (
+        "function factory(k){
+           return class Self { [this.key]=eleven(); [arguments[0]](){return this.v}
+             v=k;ref=()=>Self;static make(){return new Self} }
+         }
+         function eleven(){return 11}
+         let A=factory.call({key:'field'},'a'), B=factory.call({key:'other'},'b');
+         print(A!==B,A.make().field,B.make().other,A.make().a(),B.make().b(),A.make().ref()===A,B.make().ref()===B)",
+        "true 11 11 a b true true",
+    ),
+    (
+        "let all=[];for(let i=0;i<4;i++)all.push(class { [i]=i; static [i]=this; x=i });
+         let a=new all[0],b=new all[3];
+         print(a.x,a[0],a[3],b.x,b[3],all[0][0]===all[0],all[3][3]===all[3])",
+        "0 0 undefined 3 3 true true",
+    ),
+    (
+        "let tests=[],steps=[];
+         for(let n=0; n<3 && tests.push(class T {ref=T; id=n});steps.push(class S{ref=S; id=n})) {n++}
+         print(new tests[0]().ref===tests[0],new tests[1]().id,new steps[0]().ref===steps[0],new steps[1]().id)",
+        "true 2 true 3",
+    ),
+    (
+        "let a=[]; for(let i=0;i<4;i++){a.push(class C {static make(){return new C};v=i;ref=()=>C})}
+         print(a[1].make().v,a[2].make().v,a[0].make().ref()===a[0],a[1]!==a[2]);
+         let X=class Outer {static Inner=class Inner {outer=Outer;inner=Inner}; child=class extends Outer {}};
+         let x=new X.Inner; print(x.outer===X,x.inner===X.Inner,new (new X().child) instanceof X)",
+        "1 2 true true\ntrue true true",
+    ),
+    (
+        "let n=0;let A=class{constructor(x=++n){n++}},B=class Named{};
+         for(let C of [A,B])try{C()}catch(e){print(e.name,e.message,n)}
+         let D=class extends A{constructor(){return 1}};
+         try{new D()}catch(e){print(e.name,e.message)}
+         try{(class {})()}catch(e){print(e.name,e.message)}",
+        "TypeError Cannot call a class constructor without |new| 0\nTypeError Cannot call a class constructor Named without |new| 0\nTypeError Cannot return a non-object type in the constructor of a derived class.\nTypeError Cannot call a class constructor without |new|",
+    ),
+    (
+        "let save=5,log='';function fail(){log+='!';throw 9}
+         try{save=class C{static a=fail();[log+='k']=0}}catch(e){print(e,save,log)}
+         try{save=class C{static a=fail();[fail()]=0}}catch(e){print(e,save,log)}
+         try{save=class C extends 1{[fail()]=0}}catch(e){print(e.name,e.message,save,log)}
+         let ok=new class{v=7;read(){return this.v}};print(ok.read())",
+        "9 5 k!\n9 5 k!!\nTypeError The superclass is not a constructor. 5 k!!\n7",
+    ),
+];
+
+#[test]
+fn class_expressions() {
+    for &(source, expected) in EXPRESSIONS {
+        assert_eq!(output(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn class_expression_limits() {
+    let source = "let A=class extends class{} { static x=new this; y=1 }; A.x.y";
+    let class = script(source);
+    assert!(matches!(class.execute(10), Err(Error::BudgetExceeded(_))));
+    assert_eq!(class.execute(1_000).unwrap().get_u32(), Some(1));
+
+    let recursive = "new (class Recur { next=new Recur })";
+    assert!(matches!(
+        script(recursive).execute_value(100_000),
+        Err(Error::StackOverflow)
+    ));
+    assert_eq!(
+        output("try{new (class Recur {next=new Recur})}catch(e){print(e.name,e.message)}"),
+        "RangeError Maximum call stack size exceeded."
+    );
+}
+
 fn script(source: &str) -> compiler::Script {
     compile(&source.encode_utf16().collect::<Vec<_>>())
         .unwrap_or_else(|e| panic!("{source}\n{e:?}"))
@@ -466,7 +611,13 @@ fn unsupported_class_features() {
             "class C extends Uint8Array {}",
             "class heritage from a native constructor",
         ),
-        ("let C=class {}", "class expression"),
+        ("let C=class { #x }", "private class field"),
+        ("let C=class Inner {static {}}", "class static block"),
+        ("let C=class {get x(){}}", "class accessor"),
+        (
+            "let C=class extends Array{}",
+            "class heritage from a native constructor",
+        ),
         ("class C { #x }", "private class field"),
         ("class C { static #x=1 }", "private class field"),
         ("class C { #f(){} }", "private class method"),
@@ -484,6 +635,9 @@ fn unsupported_class_features() {
         );
     }
     for source in [
+        "let C=class eval{}",
+        "let C=class {constructor(){} constructor(){}}",
+        "let C=class {m(a,a){}}",
         "class C{constructor(){} constructor(){}}",
         "class C{m(x,x){}}",
         "class C{constructor(eval){}}",
@@ -524,12 +678,16 @@ fn native_classes() {
         let expected = String::from_utf8(reference.stdout).unwrap();
         assert_eq!(output(source), expected.trim_end_matches('\n'), "{source}");
     };
-    for &(source, _) in CASES.iter().chain(DERIVED).chain(FIELDS) {
+    for &(source, _) in CASES.iter().chain(DERIVED).chain(FIELDS).chain(EXPRESSIONS) {
         compare(source);
     }
     let root = PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"));
     for file in [
         "array-literal-lexing-for-class-public-fields.js",
+        "class-expression-assignment.js",
+        "class-expression-generates-environment.js",
+        "class-expression-should-be-tdz-in-heritage.js",
+        "class-fields-function-name.js",
         "class-syntax-block-scoping.js",
         "super-dot-call-and-apply.js",
     ] {

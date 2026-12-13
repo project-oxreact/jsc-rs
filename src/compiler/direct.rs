@@ -250,7 +250,8 @@ impl Compiler<'_> {
                 },
                 _ => return Err(unsupported()),
             },
-            ExprKind::Construct { .. }
+            ExprKind::Class(_)
+            | ExprKind::Construct { .. }
             | ExprKind::Call { .. }
             | ExprKind::Conditional { .. }
             | ExprKind::OptionalChain(_) => Callee::Register(self.expr(p, callee, next)?),

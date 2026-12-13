@@ -166,7 +166,7 @@ impl Compiler<'_> {
             ExprKind::Object(items) => {
                 for (name, id) in items {
                     let key = self.constant(RuntimeValue::String(name.as_slice().into()))?;
-                    let value = self.expr(p, *id, depth)?;
+                    let value = self.expr_with_name(p, *id, depth, InferredName::Property(key))?;
                     self.set_member((dst, key), value, true)?;
                 }
             }
@@ -174,8 +174,9 @@ impl Compiler<'_> {
                 for item in items {
                     let (key, value) = match item {
                         ObjectProperty::Data { key, value } => {
-                            let key = self.literal_key(p, key, depth)?;
-                            (key, self.expr(p, *value, depth)?)
+                            let reg = self.literal_key(p, key, depth)?;
+                            let name = InferredName::property(key, reg);
+                            (reg, self.expr_with_name(p, *value, depth, name)?)
                         }
                         ObjectProperty::Method {
                             key,

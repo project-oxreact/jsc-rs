@@ -43,8 +43,14 @@ pub(crate) enum FunctionKind {
     #[default]
     Callable,
     Ordinary,
-    ClassConstructor(String),
+    ClassConstructor(Option<String>),
     ClassMethod,
+}
+
+// JSC includes only the lexical name in constructor errors. Inference
+// and user changes to the name property have no effect on diagnostics.
+fn class_suffix(name: Option<&str>) -> String {
+    name.map(|name| format!(" {name}")).unwrap_or_default()
 }
 
 impl FunctionKind {
@@ -424,8 +430,9 @@ pub(crate) fn execute_script<B: Copy>(
                         let FunctionKind::ClassConstructor(name) = &block.kind else {
                             unreachable!()
                         };
+                        let name = class_suffix(name.as_deref());
                         let message = format!(
-                            "Cannot return a non-object type in the constructor of a derived class {name}."
+                            "Cannot return a non-object type in the constructor of a derived class{name}."
                         );
                         Err(realm.exception("TypeError", RuntimeValue::text(&message))?)
                     } else if matches!(receiver, RuntimeValue::Object(_)) {
@@ -734,8 +741,9 @@ pub(crate) fn execute_script<B: Copy>(
                         // Reject even indirect calls before parameter initializers
                         // or any other user code in the constructor can execute.
                         if !construct && let FunctionKind::ClassConstructor(name) = &callee.kind {
+                            let name = class_suffix(name.as_deref());
                             let message =
-                                format!("Cannot call a class constructor {name} without |new|");
+                                format!("Cannot call a class constructor{name} without |new|");
                             let value =
                                 realm.exception("TypeError", RuntimeValue::text(&message))?;
                             if let Some(value) = unwind(&mut stack, &mut available, offset, value)?

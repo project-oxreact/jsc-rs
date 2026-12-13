@@ -172,17 +172,18 @@ impl Realm {
             }
         };
         let owner = base.object()?.identity();
-        let descriptor = Descriptor::data(
-            Some(self.store(value)?),
-            Some(writable),
-            enumerable,
-            configurable,
-        );
-        self.space
-            .define_own_property(owner, &key.key()?, &descriptor)
-            .map_err(|error| {
-                define_property::fail(&Runtime::new(self), error, Site { offset, text: &[] })
-            })
+        let value = self.store(value)?;
+        let key = key.key()?;
+        let result = if attributes == FUNCTION_INFO_ATTRIBUTES && key == PropertyKey::from("name") {
+            self.space.set_function_name(owner, value)
+        } else {
+            let descriptor =
+                Descriptor::data(Some(value), Some(writable), enumerable, configurable);
+            self.space.define_own_property(owner, &key, &descriptor)
+        };
+        result.map_err(|error| {
+            define_property::fail(&Runtime::new(self), error, Site { offset, text: &[] })
+        })
     }
 
     pub(super) fn install_prototype(self: &Rc<Self>, function: Value) -> Result<(), Error> {
