@@ -175,14 +175,29 @@ pub fn to_string(value: f64) -> String {
     }
 
     let negative = value.is_sign_negative();
-    let decimal = exact_decimal(value.abs());
-    let (digits, exponent) = shortest_components(&decimal, value.abs());
+    let (digits, exponent) = shortest_decimal_parts(value.abs());
     let mut result = String::new();
     if negative {
         result.push('-');
     }
     result.push_str(&format_shortest(&digits, exponent));
     result
+}
+
+/// Returns the shortest significant digits and scientific exponent.
+///
+/// Common inputs take a checked fast path and everything else falls back to the
+/// exact big-integer expansion. The fast paths never round: they either give
+/// the uniquely shortest digits for an integer below 2^53, or expose an exact
+/// decimal expansion that fits a `u128` for the existing selector to reduce.
+fn shortest_decimal_parts(magnitude: f64) -> (String, i32) {
+    if let Some(parts) = shortest_integer_parts(magnitude) {
+        return parts;
+    }
+    if let Some(decimal) = compact_exact_decimal(magnitude) {
+        return shortest_components(&decimal, magnitude);
+    }
+    shortest_components(&exact_decimal(magnitude), magnitude)
 }
 
 /// Formats `value` like `Number.prototype.toString(radix)`.
@@ -840,6 +855,116 @@ fn exact_decimal(value: f64) -> ExactDecimal {
     }
 }
 
+/// Decomposes a finite value into `significand * 2^exponent`.
+///
+/// The significand keeps the implicit bit for normals; subnormals use the
+/// fraction field directly with the minimum exponent.
+fn decompose_binary64(value: f64) -> (u64, i32) {
+    let bits = value.to_bits();
+    let biased_exponent = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1_u64 << 52) - 1);
+    if biased_exponent == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1_u64 << 52), biased_exponent - 1075)
+    }
+}
+
+/// Like [`decompose_binary64`], but removes factors of two from the
+/// significand so the fast paths see the smallest binary denominator.
+fn decompose_normalized(value: f64) -> (u64, i32) {
+    let (significand, exponent) = decompose_binary64(value);
+    if significand == 0 {
+        return (0, exponent);
+    }
+    let trailing = significand.trailing_zeros();
+    (significand >> trailing, exponent + trailing as i32)
+}
+
+/// Multiplies by `5^power`, returning `None` if the result does not fit `u128`.
+fn mul_pow5_checked(value: u128, mut power: u32) -> Option<u128> {
+    // 5^27 is the largest power of five below 2^64.
+    const POW5_27: u128 = 7_450_580_596_923_828_125;
+    let mut result = value;
+    while power >= 27 {
+        result = result.checked_mul(POW5_27)?;
+        power -= 27;
+    }
+    if power > 0 {
+        result = result.checked_mul(5_u128.pow(power))?;
+    }
+    Some(result)
+}
+
+/// Expands a finite, positive value exactly when the decimal coefficient fits a
+/// `u128`.
+///
+/// This is the fast form of [`exact_decimal`]: for small binary exponents the
+/// exact decimal expansion is a single `u128` instead of a `BigUint`. Every
+/// multiplication is checked, so an oversized coefficient returns `None` and
+/// the caller uses the big-integer path.
+fn compact_exact_decimal(value: f64) -> Option<ExactDecimal> {
+    let (significand, exponent) = decompose_normalized(value);
+    if significand == 0 {
+        return Some(ExactDecimal {
+            digits: String::from("0"),
+            exponent: 0,
+        });
+    }
+    if exponent >= 0 {
+        let shift = exponent as u32;
+        if shift >= 128 {
+            return None;
+        }
+        let integer = u128::from(significand).checked_mul(1_u128 << shift)?;
+        Some(ExactDecimal {
+            digits: integer.to_string(),
+            exponent: 0,
+        })
+    } else {
+        let integer = mul_pow5_checked(u128::from(significand), (-exponent) as u32)?;
+        Some(ExactDecimal {
+            digits: integer.to_string(),
+            exponent,
+        })
+    }
+}
+
+/// Returns the exact integer value of a finite non-negative binary64 below
+/// `2^128` that has no fractional part.
+fn integral_u128(value: f64) -> Option<u128> {
+    if value < 0.0 || value >= 2_f64.powi(128) || value.fract() != 0.0 {
+        return None;
+    }
+    let integer = value as u128;
+    if (integer as f64).to_bits() == value.to_bits() {
+        Some(integer)
+    } else {
+        None
+    }
+}
+
+/// Returns the shortest digits and scientific exponent of a positive integer
+/// below `2^53`, or `None` for any other value.
+///
+/// Such an integer is exactly representable, and the spacing to the adjacent
+/// doubles is at most one. Any representation with fewer significant digits is
+/// a multiple of ten, so unless the integer itself ends in zeros its distance
+/// is at least one, beyond half a gap; dropping trailing zeros is therefore the
+/// minimal significant-digit count.
+fn shortest_integer_parts(magnitude: f64) -> Option<(String, i32)> {
+    if !(magnitude > 0.0) || magnitude >= 2_f64.powi(53) || magnitude.fract() != 0.0 {
+        return None;
+    }
+    let integer = magnitude as u64;
+    let mut digits = integer.to_string();
+    let exponent = digits.len() as i32 - 1;
+    while digits.len() > 1 && digits.ends_with('0') {
+        digits.pop();
+    }
+    Some((digits, exponent))
+}
+
 /// Returns the scientific exponent `e` such that `10^(e-1) <= value < 10^e`.
 fn highest_exponent(decimal: &ExactDecimal) -> i32 {
     decimal.digits.len() as i32 + decimal.exponent
@@ -1272,6 +1397,115 @@ mod tests {
         assert_eq!(to_string(1113178120592002.2), "1113178120592002.2");
         assert_eq!(to_string(2152548015248394.2), "2152548015248394.2");
         assert_eq!(to_string(233891771783429.62), "233891771783429.62");
+    }
+
+    /// The pre-fast-path shortest formatter, kept as the exact oracle.
+    fn to_string_exact(value: f64) -> String {
+        let negative = value.is_sign_negative();
+        let magnitude = value.abs();
+        let decimal = exact_decimal(magnitude);
+        let (digits, exponent) = shortest_components(&decimal, magnitude);
+        let mut result = String::new();
+        if negative {
+            result.push('-');
+        }
+        result.push_str(&format_shortest(&digits, exponent));
+        result
+    }
+
+    #[test]
+    fn shortest_fast_paths_match_the_exact_formatter() {
+        let values = [
+            1.0,
+            2.0,
+            10.0,
+            1200.0,
+            255.0,
+            4096.0,
+            123_456_789.0,
+            4_294_967_295.0,
+            9_007_199_254_740_991.0, // 2^53 - 1
+            0.5,
+            1.5,
+            2.25,
+            0.125,
+            255.5,
+            0.1,
+            1.005,
+            1.0 / 3.0,
+            123.456,
+            2f64.powi(53),
+            1e21,
+            1e-7,
+            2.2250738585072014e-308,
+            5e-324,
+            f64::MAX,
+            1113178120592002.2,
+            2152548015248394.2,
+        ];
+        for value in values {
+            assert_eq!(to_string(value), to_string_exact(value), "value {value:?}");
+            assert_eq!(
+                to_string(-value),
+                to_string_exact(-value),
+                "value {:?}",
+                -value
+            );
+        }
+        assert_eq!(to_string(0.0), "0");
+        assert_eq!(to_string(-0.0), "0");
+        assert_eq!(to_string(f64::NAN), "NaN");
+        assert_eq!(to_string(f64::NEG_INFINITY), "-Infinity");
+    }
+
+    #[test]
+    fn shortest_fast_path_covers_common_values() {
+        // Count how many representative ordinary inputs avoid the big integer.
+        let values = [
+            0.0,
+            1.0,
+            2.0,
+            42.0,
+            255.0,
+            1000.0,
+            65_536.0,
+            65_537.0,
+            1e15,
+            0.5,
+            1.5,
+            2.25,
+            0.125,
+            255.5,
+            0.75,
+            3.5,
+            0.5 + 0.25,
+            2f64.powi(20),
+        ];
+        let mut fast = 0;
+        for value in values {
+            if value == 0.0
+                || shortest_integer_parts(value.abs()).is_some()
+                || compact_exact_decimal(value.abs()).is_some()
+            {
+                fast += 1;
+            }
+        }
+        assert_eq!(fast, values.len(), "all representative values are fast");
+    }
+
+    #[test]
+    fn shortest_integer_parts_rejects_large_or_fractional_values() {
+        assert_eq!(
+            shortest_integer_parts(1200.0),
+            Some((String::from("12"), 3))
+        );
+        assert_eq!(
+            shortest_integer_parts(9_007_199_254_740_991.0),
+            Some((String::from("9007199254740991"), 15))
+        );
+        assert_eq!(shortest_integer_parts(2f64.powi(53)), None);
+        assert_eq!(shortest_integer_parts(1.5), None);
+        assert_eq!(shortest_integer_parts(0.0), None);
     }
 
     #[test]
