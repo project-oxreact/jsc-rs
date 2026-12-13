@@ -27,7 +27,7 @@ impl Compiler<'_> {
             .branch(opcode("op_jfalse"), &[Register(more)], done)?;
         let key = self.get_member((keys, index))?;
         let allowed = self.emit_call(
-            Callee::Host(Host::ObjectSpreadAllowed),
+            Callee::Host(Host::ObjectKeyAllowed),
             &[source, key],
             call,
             false,

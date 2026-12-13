@@ -14,6 +14,7 @@ mod collection_iterators;
 mod collections;
 mod define_property;
 mod iteration;
+mod object_enumerable;
 mod object_prototype;
 mod object_spread;
 mod prototypes;

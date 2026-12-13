@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+//
+// Original jsc-rs code is distributed under the BSD 3-Clause license in
+// LICENSE.
+//
+// The null check, the own string-key snapshot and the order of the per-key
+// existence and enumerability checks below are adapted from WebKit at
+// revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+//
+//   Source/JavaScriptCore/runtime/ObjectConstructor.cpp
+//     objectConstructorEntries
+//     objectConstructorValues
+//
+// That file is covered by the BSD 2-Clause license below. The BSD 3-Clause
+// license above applies to the original jsc-rs work in this file; it does not
+// replace or override the WebKit license terms.
+//
+// ---------------------------------------------------------------------------
+// Source/JavaScriptCore/runtime/ObjectConstructor.cpp
+// ---------------------------------------------------------------------------
+/*
+ * Copyright (C) 2009 Apple Inc. All rights reserved.
+ * Copyright (C) 2016 Oleksandr Skachkov (gskachkov@gmail.com).
+ * Copyright (C) 2015 Jordan Harband. All rights reserved.
+ * Copyright (C) 2018 Yusuke Suzuki <yusukesuzuki@slowstart.org>.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
+ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+//! `Object.values` and `Object.entries`: the own string-key snapshot they loop
+//! over. Symbols are excluded at snapshot time, while non-enumerable keys stay
+//! in it so the per-key check can decide after earlier getters have run. The
+//! value reads and result writes are emitted as ordinary bytecode by
+//! `compiler/object_enumerable.rs`, which is what lets a script getter resume
+//! in its own VM frame on the shared instruction budget.
+//!
+//! # Limits
+//!
+//! The subject is not boxed into a wrapper object. A string contributes its
+//! indexed code units, a number, boolean, bigint or symbol contributes nothing,
+//! and a typed array contributes its virtual elements followed by any ordinary
+//! own string properties. A `RegExp` metadata value is not a script value.
+
+use super::*;
+
+fn unsupported(site: Site<'_>) -> Error {
+    Error::Unsupported {
+        offset: site.offset,
+        opcode: "op_call",
+    }
+}
+
+impl Runtime<'_> {
+    /// Validate the subject and snapshot its own string keys in property order.
+    /// Non-enumerable keys are included for the per-key recheck; symbols are
+    /// not, since `EnumerableOwnProperties` only visits strings.
+    pub(crate) fn object_enumerable_keys(
+        &self,
+        method: ObjectMethod,
+        source: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        if let R::Scalar(word) = source
+            && word.is_undefined_or_null()
+        {
+            let message = match method {
+                ObjectMethod::Values => {
+                    "Object.values requires that input parameter not be null or undefined"
+                }
+                ObjectMethod::Entries => {
+                    "Object.entries requires that input parameter not be null or undefined"
+                }
+                _ => unreachable!("only Object.values and Object.entries snapshot keys"),
+            };
+            return Err(self.throw_type_error(message, site));
+        }
+        let mut keys = Vec::new();
+        match source {
+            R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => {}
+            R::String(text) => {
+                for index in 0..text.len() {
+                    keys.push(R::text(&index.to_string()));
+                }
+            }
+            R::Rope(_) => {
+                let units = source.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+                for index in 0..units.len() {
+                    keys.push(R::text(&index.to_string()));
+                }
+            }
+            R::Object(object) => {
+                // A typed array's indexed elements are virtual own properties.
+                if let Some(length) = object.typed_array_length() {
+                    for index in 0..length {
+                        keys.push(R::text(&index.to_string()));
+                    }
+                }
+                let realm = self.realm();
+                for key in realm.space.own_keys(object.0.id).map_err(|_| Error::Heap)? {
+                    if let PropertyKey::String(units) = key {
+                        keys.push(R::String(units.into()));
+                    }
+                }
+            }
+            R::RegExp { .. } => return Err(unsupported(site)),
+        }
+        self.array(keys)
+    }
+}

@@ -7,6 +7,7 @@
 //! at its definition, even when invoked by a sibling or recursive caller.
 
 use super::*;
+use crate::interpreter::ObjectMethod;
 use crate::parser::FunctionId;
 
 impl Compiler<'_> {
@@ -302,6 +303,11 @@ impl Compiler<'_> {
                 return Err(unsupported());
             }
             return self.object_from_entries(&inputs, call);
+        }
+        if let Callee::Host(Host::Object(method)) = callee
+            && matches!(method, ObjectMethod::Values | ObjectMethod::Entries)
+        {
+            return self.object_enumerable(method, &inputs, call);
         }
         if let Callee::Host(Host::CollectionConstructor(kind)) = callee
             && construct

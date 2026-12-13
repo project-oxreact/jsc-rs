@@ -60,7 +60,8 @@ impl Runtime<'_> {
 
     /// Whether the snapshot key is still an enumerable own property when its
     /// turn arrives. Typed array indices are always enumerable while in range.
-    pub(crate) fn object_spread_allowed(
+    /// Object spread and `Object.values`/`Object.entries` share this check.
+    pub(crate) fn object_key_allowed(
         &self,
         source: &R,
         key: &R,

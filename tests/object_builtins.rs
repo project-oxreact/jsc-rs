@@ -14,6 +14,7 @@
 //! outlives its timeout.
 
 use jsc_rs::compiler::{RuntimeValue, compile};
+use jsc_rs::interpreter::Error;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -139,6 +140,67 @@ var shadow=Object.setPrototypeOf({v:'own'}, {v:'inherited', w:'up'}); print(shad
 var viaProto={}; viaProto.__proto__=base; print(protoOf(viaProto)===base, viaProto.q);
 "#;
 
+const GETTERS: &str = r#"
+var log=[], order=[];
+var basic={get b(){order.push('b:'+(this===basic));return 2},1:'one',get a(){order.push('a:'+(this===basic));return 1}};
+print(show(Object.values(basic)), order.join(','));
+order=[];
+print(entriesOf(basic), order.join(','));
+
+// A getter can delete, hide, reveal or add keys after the snapshot.
+var mutate={get a(){log.push('a');delete mutate.b;Object.defineProperty(mutate,'c',{enumerable:false});Object.defineProperty(mutate,'d',{enumerable:true});mutate.f=6;return 1}};
+Object.defineProperty(mutate,'b',{value:2,enumerable:true,configurable:true});
+Object.defineProperty(mutate,'c',{value:3,enumerable:true,configurable:true});
+Object.defineProperty(mutate,'d',{value:4,enumerable:false,configurable:true});
+print(show(Object.values(mutate)), log.join(','), Object.keys(mutate).join(','));
+log=[];
+var mutate2={get a(){log.push('a');delete mutate2.b;Object.defineProperty(mutate2,'c',{enumerable:false});Object.defineProperty(mutate2,'d',{enumerable:true});mutate2.f=6;return 1}};
+Object.defineProperty(mutate2,'b',{value:2,enumerable:true,configurable:true});
+Object.defineProperty(mutate2,'c',{value:3,enumerable:true,configurable:true});
+Object.defineProperty(mutate2,'d',{value:4,enumerable:false,configurable:true});
+print(entriesOf(mutate2), log.join(','));
+
+// A deleted own key is skipped even when its prototype has the same name.
+var proto={b:99};
+var inherited={get a(){delete inherited.b;return 1}};
+Object.setPrototypeOf(inherited, proto);
+Object.defineProperty(inherited,'b',{value:2,enumerable:true,configurable:true});
+print(show(Object.values(inherited)), show(Object.entries(inherited)));
+
+// A later key is read after an earlier getter updates it.
+var update={get a(){update.b=9;return 1},b:2};
+print(show(Object.values(update)), update.b);
+
+// Symbols are excluded from the snapshot, so their getters never run.
+var sym=Symbol('s'), symbolLog=[];
+var withSymbol={get a(){symbolLog.push('a');return 1}};
+Object.defineProperty(withSymbol, sym, {value: 5, enumerable: true, configurable: true});
+print(show(Object.values(withSymbol)), show(Object.entries(withSymbol)), symbolLog.join(','), Object.getOwnPropertySymbols(withSymbol).length);
+
+// A throw reaches the caller and stops the walk.
+var throwLog=[];
+var throwing={get a(){throwLog.push('a');return 1},get b(){throwLog.push('b');throw new Error('boom')},c:3};
+try{Object.values(throwing)}catch(e){print(e.name+'|'+e.message+'|'+throwLog.join(','))}
+throwLog=[];
+try{Object.entries(throwing)}catch(e){print(e.name+'|'+e.message+'|'+throwLog.join(','))}
+
+// A getter may call Object.values again.
+var reentrant={get a(){return Object.values({x:1})[0]},b:2};
+print(show(Object.values(reentrant)), entriesOf(reentrant));
+
+// Primitives keep their direct paths.
+print(show(Object.values('ab')), entriesOf('ab'));
+var units=Object.values('a\ud83d\ude00');
+print(units.length, units[0], units[1].charCodeAt(0), units[2].charCodeAt(0));
+print(show(Object.values(5)), show(Object.values(true)), show(Object.values(1n)), show(Object.values(Symbol('x'))), entriesOf(0));
+
+// Arrays skip holes and length; typed arrays keep virtual indices first.
+var array=[5,,7]; array.x=9;
+print(show(Object.values(array)), entriesOf(array));
+var typed=new Uint8Array([7,8]); typed.x=1;
+print(show(Object.values(typed)), entriesOf(typed), typed[2]);
+"#;
+
 fn scripts() -> Vec<(&'static str, String)> {
     [
         ("enumeration", ENUMERATION),
@@ -147,6 +209,7 @@ fn scripts() -> Vec<(&'static str, String)> {
         ("writes", WRITES),
         ("identity", IDENTITY),
         ("prototypes", PROTOTYPES),
+        ("getters", GETTERS),
     ]
     .into_iter()
     .map(|(name, body)| (name, format!("{PRELUDE}\n{body}")))
@@ -175,6 +238,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ("writes", include_str!("object_builtins/writes.txt")),
     ("identity", include_str!("object_builtins/identity.txt")),
     ("prototypes", include_str!("object_builtins/prototypes.txt")),
+    ("getters", include_str!("object_builtins/getters.txt")),
 ];
 
 #[test]
@@ -292,6 +356,20 @@ fn unknown_object_functions_and_unsupported_wrappers_are_rejected_not_faked() {
     ] {
         assert!(eval(source).is_err(), "{source}");
     }
+}
+
+#[test]
+fn enumerable_getter_walks_share_the_instruction_budget() {
+    let source = "let o={get x(){return o.x}};try{Object.values(o)}catch(e){e.name}";
+    let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    assert!(matches!(
+        code.execute_value(48),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert_eq!(
+        code.execute_value(20_000).unwrap().to_string(),
+        "RangeError"
+    );
 }
 
 #[test]

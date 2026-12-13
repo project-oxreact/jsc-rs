@@ -73,6 +73,7 @@ mod map_upsert;
 mod math_builtins;
 mod methods;
 mod object_builtins;
+mod object_enumerable;
 mod object_spread;
 mod properties;
 mod regex_literal;

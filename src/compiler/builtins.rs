@@ -127,9 +127,11 @@ pub(super) enum Host {
     ObjectFromEntriesPrepare,
     ObjectFromEntriesEntry,
     ObjectFromEntriesAdd,
-    /// The own-key snapshot and per-key enumerable check for object spread.
+    /// The own-key snapshot and per-key enumerable check for object spread
+    /// and for `Object.values`/`Object.entries`.
     ObjectSpreadKeys,
-    ObjectSpreadAllowed,
+    ObjectEnumerableKeys(ObjectMethod),
+    ObjectKeyAllowed,
     /// `subarray`, which only the typed arrays have. The other typed array methods
     /// share the names of `Map.set`, `Array.fill`, `Array.copyWithin` and `slice`.
     TypedSubarray,
@@ -1406,8 +1408,11 @@ impl Builtin {
             Host::ObjectSpreadKeys => {
                 return runtime.object_spread_keys(argument(args, 0), site);
             }
-            Host::ObjectSpreadAllowed => {
-                return runtime.object_spread_allowed(argument(args, 0), argument(args, 1), site);
+            Host::ObjectEnumerableKeys(method) => {
+                return runtime.object_enumerable_keys(method, argument(args, 0), site);
+            }
+            Host::ObjectKeyAllowed => {
+                return runtime.object_key_allowed(argument(args, 0), argument(args, 1), site);
             }
             Host::CollectionMethod(method) => {
                 // A method of the other collection, or of anything else, is
