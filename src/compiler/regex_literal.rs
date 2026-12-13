@@ -760,6 +760,30 @@ mod tests {
         );
     }
 
+    const NAMED_ESCAPE_ERROR_SCRIPT: &str = r#"
+        let e1="";
+        try { new RegExp("\\k<\\u{110000}>") } catch(err) { e1=err.name+": "+err.message }
+        print(e1);
+        let e2="";
+        try { new RegExp("(?<\\u{110000}>x)") } catch(err) { e2=err.name+": "+err.message }
+        print(e2);
+        let e3="";
+        try { new RegExp("\\k<\\x>") } catch(err) { e3=err.name+": "+err.message }
+        print(e3);
+    "#;
+
+    #[test]
+    fn malformed_group_name_escapes_use_pinned_messages() {
+        assert_eq!(
+            run(NAMED_ESCAPE_ERROR_SCRIPT),
+            [
+                "SyntaxError: Invalid regular expression: invalid Unicode code point \\u{} escape",
+                "SyntaxError: Invalid regular expression: invalid Unicode code point \\u{} escape",
+                "SyntaxError: Invalid regular expression: invalid Unicode \\u escape",
+            ]
+        );
+    }
+
     #[test]
     #[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
     fn native_capture_semantics_match() {

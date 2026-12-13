@@ -1909,31 +1909,42 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_group_name_escape(&mut self) -> Result<u32, CompileError> {
+    /// Parse the part of a `\u` escape after the `u` inside a group name.
+    ///
+    /// Mirrors `YarrParser::tryConsumeUnicodeEscape` in `GroupName` context:
+    /// braced escapes report `InvalidUnicodeCodePointEscape`, four-digit
+    /// escapes report the `\u` escape error, and a lone surrogate is
+    /// returned as its raw code unit so the caller can reject it as a name
+    /// character instead of treating it as an escape syntax error.
+    fn parse_group_name_escape_code_point(&mut self) -> Result<u32, CompileError> {
         if self.eat(b'{') {
             let mut value = 0u32;
             let mut digits = 0usize;
-            while let Some(ch) = self.peek() {
+            loop {
+                let Some(ch) = self.peek() else {
+                    return Err(CompileError::InvalidUnicodeCodePointEscape);
+                };
                 if ch == b'}' as u16 {
                     break;
                 }
-                let digit = hex_value(ch).ok_or(CompileError::InvalidUnicodeEscapeSequence)?;
+                let Some(digit) = hex_value(ch) else {
+                    return Err(CompileError::InvalidUnicodeCodePointEscape);
+                };
                 value = value
                     .checked_mul(16)
                     .and_then(|value| value.checked_add(digit))
                     .filter(|&value| value <= MAX_CODE_POINT)
-                    .ok_or(CompileError::InvalidUnicodeEscapeSequence)?;
+                    .ok_or(CompileError::InvalidUnicodeCodePointEscape)?;
                 digits += 1;
                 self.index += 1;
             }
-            if digits == 0 || !self.eat(b'}') {
-                return Err(CompileError::InvalidUnicodeEscapeSequence);
+            if digits == 0 {
+                return Err(CompileError::InvalidUnicodeCodePointEscape);
             }
-            if (0xd800..=0xdfff).contains(&value) {
-                return Err(CompileError::ParenthesesTypeInvalid);
-            }
+            self.index += 1;
             return Ok(value);
         }
+
         let value = self
             .try_hex(4)
             .ok_or(CompileError::InvalidUnicodeEscapeSequence)?;
@@ -1950,12 +1961,16 @@ impl<'a> Parser<'a> {
                 }
                 self.index = saved;
             }
-            return Err(CompileError::ParenthesesTypeInvalid);
-        }
-        if is_low_surrogate(value) {
-            return Err(CompileError::ParenthesesTypeInvalid);
         }
         Ok(u32::from(value))
+    }
+
+    fn parse_group_name_escape(&mut self) -> Result<u32, CompileError> {
+        let value = self.parse_group_name_escape_code_point()?;
+        if (0xd800..=0xdfff).contains(&value) {
+            return Err(CompileError::ParenthesesTypeInvalid);
+        }
+        Ok(value)
     }
 
     /// Consume a `GroupName` for `\k<...>` and the closing `>`.
@@ -1984,11 +1999,10 @@ impl<'a> Parser<'a> {
             let code_point = if ch == b'\\' as u16 {
                 self.index += 1;
                 if self.peek() != Some(b'u' as u16) {
-                    self.index = start;
-                    return Ok(None);
+                    return Err(CompileError::InvalidUnicodeEscapeSequence);
                 }
                 self.index += 1;
-                self.parse_group_name_escape()?
+                self.parse_group_name_escape_code_point()?
             } else {
                 let Some((code_point, width)) = group_name_code_point(self.pattern, self.index)
                 else {
@@ -4273,6 +4287,84 @@ mod tests {
             span(&exec(r"(?<𐐀>x)\k<\u{10400}>", "u", "xx")),
             Some((0, 2))
         );
+    }
+
+    #[test]
+    fn malformed_group_name_escapes_report_pinned_errors() {
+        // Braced escapes inside a declaration or a reference report the code
+        // point error; four-digit escapes report the \u error.
+        for pattern in [r"(?<\u{110000}>x)", r"(?<a\u{110000}>x)"] {
+            assert_eq!(
+                Regex::new(pattern, "").unwrap_err(),
+                CompileError::InvalidUnicodeCodePointEscape,
+                "{pattern}"
+            );
+        }
+        for pattern in [r"\k<\u{110000}>", r"(?<a>x)\k<\u{110000}>"] {
+            assert_eq!(
+                Regex::new(pattern, "").unwrap_err(),
+                CompileError::InvalidUnicodeCodePointEscape,
+                "{pattern}"
+            );
+        }
+        for pattern in [r"(?<\u12>x)", r"(?<a\u12>x)"] {
+            assert_eq!(
+                Regex::new(pattern, "").unwrap_err(),
+                CompileError::InvalidUnicodeEscapeSequence,
+                "{pattern}"
+            );
+        }
+        for pattern in [r"\k<\u12>", r"\k<a\u12>"] {
+            assert_eq!(
+                Regex::new(pattern, "").unwrap_err(),
+                CompileError::InvalidUnicodeEscapeSequence,
+                "{pattern}"
+            );
+        }
+
+        // A backslash that does not start a Unicode escape is a syntax error
+        // inside a group name, unlike a plain malformed name character.
+        for pattern in [
+            r"(?<a\x>x)",
+            r"\k<a\x>",
+            r"\k<a\x>(?<a>x)",
+            r"\k<\>",
+            r"\k<a\",
+        ] {
+            assert_eq!(
+                Regex::new(pattern, "").unwrap_err(),
+                CompileError::InvalidUnicodeEscapeSequence,
+                "{pattern}"
+            );
+        }
+
+        // Lone surrogates are not identifier characters. A reference name
+        // they begin is not consumed, so `\k` stays literal without names.
+        assert!(Regex::new(r"\k<\ud800>", "").is_ok());
+        let pattern = utf16(r"\k<\ud800>");
+        let input = [b'k' as u16, b'<' as u16, 0xd800, b'>' as u16];
+        assert_eq!(span(&exec_units(&pattern, "", &input)), Some((0, 4)));
+        let pattern = utf16(r"\k<\ud801\udc00>");
+        let input = utf16("k<𐐀>");
+        assert_eq!(span(&exec_units(&pattern, "", &input)), Some((0, 5)));
+        assert_eq!(
+            Regex::new(r"\k<\ud800>(?<a>x)", "").unwrap_err(),
+            CompileError::InvalidNamedBackreference
+        );
+        assert_eq!(
+            Regex::new(r"\k<\ud800>", "u").unwrap_err(),
+            CompileError::InvalidUnicodeEscape
+        );
+
+        // Declarations reject the same surrogates as invalid names.
+        for pattern in [r"(?<\ud800>x)", r"(?<\udc00>x)", r"(?<\u{d800}>x)"] {
+            assert_eq!(
+                Regex::new(pattern, "").unwrap_err(),
+                CompileError::ParenthesesTypeInvalid,
+                "{pattern}"
+            );
+        }
+        assert!(Regex::new(r"(?<\ud801\udc00>x)", "").is_ok());
     }
 
     #[test]
