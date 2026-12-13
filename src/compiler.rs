@@ -1883,11 +1883,12 @@ impl<'a> Compiler<'a> {
             }
             // Preserve construction mode for RegExp identity and specialize only
             // direct construction of unshadowed globals.
-            ExprKind::Construct { callee, .. }
+            ExprKind::Construct { callee, arguments }
                 if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name)
                     if (matches!(name.as_str(), "RegExp" | "BigInt" | "Symbol"
                         | "Number" | "Boolean" | "String")
                         || builtins::is_buffer_constructor(name) && !(self.shell && builtins::constructs_by_frame(name)))
+                        && !(spread::contains(p, arguments) && matches!(name.as_str(), "Number" | "BigInt"))
                         && self.binding(name).is_none() && !self.dynamic_name(name)) =>
             {
                 self.call(p, id, next)
@@ -1920,6 +1921,12 @@ impl<'a> Compiler<'a> {
                             | "Promise"
                             | "Array"
                             | "Proxy"
+                            | "Number"
+                            | "BigInt"
+                            | "parseInt"
+                            | "parseFloat"
+                            | "isNaN"
+                            | "isFinite"
                     )
                 {
                     // Keep unsupported built-in constructors explicit.

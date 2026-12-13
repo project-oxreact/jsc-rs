@@ -781,9 +781,11 @@ impl Runtime<'_> {
                     .map_err(|error| fail(error, RADIX_ERROR))
             }
             PrimitiveMethod::NumberToLocaleString => {
-                // Only the default locale and options have data here.
+                // Only the default locale and options have data here; arguments
+                // beyond `(locales, options)` are ignored by the specification.
                 if args
                     .iter()
+                    .take(2)
                     .any(|argument| argument.as_scalar() != Some(Word::UNDEFINED))
                 {
                     return Err(Error::Unsupported {

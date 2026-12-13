@@ -425,3 +425,32 @@ fn bigint_to_string_object_returning_undefined_throws_range_error() {
         "10|10|RangeError:toString() radix argument must be between 2 and 36|RangeError:toString() radix argument must be between 2 and 36|ff|TypeError:Conversion from 'BigInt' to 'number' is not allowed.|TypeError:Cannot convert a symbol to a number"
     );
 }
+
+#[test]
+fn bigint_statics_inherit_function_prototype_and_support_spread_and_bind() {
+    assert_eq!(
+        text(
+            r#"
+            let obj4 = { valueOf() { return 4; } };
+            let obj15 = { valueOf() { return 15n; } };
+            let objNeg1 = { valueOf() { return -1n; } };
+            let newAsIntErr;
+            try { new BigInt.asIntN(4, 1n); newAsIntErr = "no error"; } catch (e) { newAsIntErr = e.name; }
+            let newBigSpreadErr;
+            try { new BigInt(...[1]); newBigSpreadErr = "no error"; } catch (e) { newBigSpreadErr = e.name; }
+            [
+                Object.getPrototypeOf(BigInt.asIntN) === Function.prototype,
+                Object.getPrototypeOf(BigInt.asUintN) === Function.prototype,
+                BigInt.asIntN.bind(null, obj4)(obj15),
+                BigInt.asUintN.bind(null, obj4)(objNeg1),
+                BigInt.asIntN(...[obj4, obj15]),
+                BigInt.asUintN(...[obj4, objNeg1]),
+                newAsIntErr,
+                newBigSpreadErr,
+                (1234n).toLocaleString(undefined, undefined, 1),
+            ].join("|")
+            "#
+        ),
+        "true|true|-1|15|-1|15|TypeError|TypeError|1,234"
+    );
+}

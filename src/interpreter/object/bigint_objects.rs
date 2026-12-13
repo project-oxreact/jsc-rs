@@ -201,8 +201,9 @@ impl Runtime<'_> {
                 Ok(R::text(&text))
             }
             PrimitiveMethod::BigIntToLocaleString => {
-                // Only the default locale and options have data here.
-                if args.iter().any(|argument| {
+                // Only the default locale and options have data here; arguments
+                // beyond `(locales, options)` are ignored by the specification.
+                if args.iter().take(2).any(|argument| {
                     argument.as_scalar() != Some(crate::interpreter::Word::UNDEFINED)
                 }) {
                     return Err(Error::Unsupported {

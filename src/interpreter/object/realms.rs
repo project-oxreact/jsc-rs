@@ -317,6 +317,7 @@ impl Realm {
                         Some((
                             _,
                             CollectionFunction::NumberStatic(_)
+                                | CollectionFunction::BigIntStatic(_)
                                 | CollectionFunction::PrimitivePrototype(_)
                         ))
                     );

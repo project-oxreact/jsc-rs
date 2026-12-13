@@ -420,3 +420,42 @@ fn numeric_builtins_work_as_proxy_targets_traps_and_accessors() {
         "42|object|true|42|123|TypeError|TypeError|RangeError|TypeError|16|3.25|true|true|false|true|true|true|-1|255|9|ff|7|ff|0|true|true|true|false|TypeError|TypeError|true|false"
     );
 }
+
+#[test]
+fn numeric_spread_construct_and_locale_extra_args() {
+    assert_eq!(
+        text(
+            r#"
+            let errs = [];
+            for (let fn of [
+                () => new parseInt("1"),
+                () => new parseFloat("1"),
+                () => new isNaN(1),
+                () => new isFinite(1),
+                () => new Number.isNaN(1),
+                () => new Number.parseInt("1"),
+                () => new Math.abs(1),
+            ]) {
+                try { fn(); errs.push("ok"); } catch (e) { errs.push(e.name); }
+            }
+            let nObj = new Number(...[{ valueOf() { return 42; } }]);
+            let nEmpty = new Number(...[]);
+            [
+                errs.join(","),
+                typeof nObj,
+                nObj.valueOf(),
+                nEmpty.valueOf(),
+                Number.isNaN(...[NaN]),
+                Number.isFinite(...[42]),
+                Number.isInteger(...[4]),
+                Number.isSafeInteger(...[42]),
+                Number.parseInt(...[{ toString() { return "ff"; } }, { valueOf() { return 16; } }]),
+                Number.parseFloat(...[{ toString() { return "3.25"; } }]),
+                Math.hypot(...[3, 4]),
+                (1234).toLocaleString(undefined, undefined, 1),
+            ].join("|")
+            "#
+        ),
+        "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError|object|42|0|true|true|true|true|255|3.25|5|1,234"
+    );
+}

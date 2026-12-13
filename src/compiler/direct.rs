@@ -288,9 +288,20 @@ impl Compiler<'_> {
             } => {
                 let host = self.method(p, *object, property);
                 match host {
-                    // A spread cannot feed a direct host call. The namespace
-                    // is a real object, so its functions are read and called.
-                    Some(Host::WebAssembly(_)) if spread => {
+                    // A spread cannot feed a direct host call. These namespaces
+                    // are real objects, so their functions are read and called.
+                    Some(
+                        Host::WebAssembly(_)
+                        | Host::BigIntAsIntN
+                        | Host::BigIntAsUintN
+                        | Host::NumberIsNaN
+                        | Host::NumberIsFinite
+                        | Host::NumberIsInteger
+                        | Host::NumberIsSafeInteger
+                        | Host::ParseInt
+                        | Host::ParseFloat
+                        | Host::Math(_),
+                    ) if spread => {
                         return self.member_call(p, id, member, None, next);
                     }
                     Some(host) if !host.takes_receiver() => Callee::Host(host),
