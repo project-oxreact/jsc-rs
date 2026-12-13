@@ -144,9 +144,26 @@ impl Machine {
         self.fregs[register.code() as usize]
     }
 
-    /// Write one XMM register's low 64-bit lane.
+    /// Write one XMM register's low 64-bit lane; the upper vector lane is
+    /// preserved.
     pub fn set_xmm(&mut self, register: Xmm, value: u64) {
-        self.fregs[register.code() as usize] = value;
+        let index = register.code() as usize;
+        self.fregs[index] = value;
+        self.vregs[index] = (self.vregs[index] & !u128::from(u64::MAX)) | u128::from(value);
+    }
+
+    /// Read the full 128-bit vector register.
+    #[must_use]
+    pub fn vector(&self, register: Xmm) -> u128 {
+        self.vregs[register.code() as usize]
+    }
+
+    /// Write the full 128-bit vector register; the low lane is visible to the
+    /// scalar-double operations.
+    pub fn set_vector(&mut self, register: Xmm, value: u128) {
+        let index = register.code() as usize;
+        self.vregs[index] = value;
+        self.fregs[index] = value as u64;
     }
 
     fn load_vector(&self, address: i64) -> Result<u128, ModelError> {
@@ -619,7 +636,7 @@ impl Machine {
                         self.load_vector(address)?
                     }
                 };
-                self.vregs[dst.code() as usize] = value;
+                self.set_vector(dst, value);
             }
             GprInst::VecStore {
                 src, base, disp, ..
@@ -631,11 +648,12 @@ impl Machine {
             GprInst::VecLogical { op, dst, src } => {
                 let left = self.vregs[dst.code() as usize];
                 let right = self.vregs[src.code() as usize];
-                self.vregs[dst.code() as usize] = match op {
+                let value = match op {
                     VecLogicalOp::Xor => left ^ right,
                     VecLogicalOp::And => left & right,
                     VecLogicalOp::Or => left | right,
                 };
+                self.set_vector(dst, value);
             }
             GprInst::VecArith { op, dst, src } => {
                 let left = self.vregs[dst.code() as usize];
@@ -652,7 +670,7 @@ impl Machine {
                         left_high.wrapping_sub(right_high),
                     ),
                 };
-                self.vregs[dst.code() as usize] = u128::from(low) | (u128::from(high) << 64);
+                self.set_vector(dst, u128::from(low) | (u128::from(high) << 64));
             }
             GprInst::FpMove { dst, src } => {
                 let value = match src {

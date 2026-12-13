@@ -2762,7 +2762,7 @@ fn mixed_gp_fp_stack_call_stages_arguments_and_preserves_callers() {
         fp_return: vec![42.0f64.to_bits()],
         gp_clobbers: vec![(Gpr::R12, 0x7777), (Gpr::R13, 0x8888)],
         fp_clobbers: vec![(Xmm::Xmm9, 0x1111), (Xmm::Xmm10, 0x2222)],
-        children: Vec::new(),
+        ..CallbackRecord::default()
     };
     let observation = simulate_call(&sequence, &mut machine, &record).unwrap();
     assert_eq!(observation.gp_args, gp_values[..6]);
@@ -3332,4 +3332,372 @@ fn allocated_vector_temporaries_lower_to_xmm_or_sixteen_byte_spills() {
             "this vector move form"
         )))
     );
+}
+
+#[test]
+fn float_vector_and_composite_call_arguments_are_placed_and_observed() {
+    let gp_sources = [Gpr::R10, Gpr::R11];
+    let float_sources = [Xmm::Xmm0, Xmm::Xmm1, Xmm::Xmm2];
+    let double_sources = [Xmm::Xmm3, Xmm::Xmm4, Xmm::Xmm5];
+    let vec_sources = [Xmm::Xmm6, Xmm::Xmm7, Xmm::Xmm8];
+    let float_bits = [1.5f32.to_bits(), 2.5f32.to_bits(), 3.5f32.to_bits()];
+    let double_bits = [1.5f64.to_bits(), 2.5f64.to_bits(), 3.5f64.to_bits()];
+    let vec_values = [
+        0x0123_4567_89ab_cdef_fedc_ba98_7654_3210_u128,
+        0x1111_2222_3333_4444_aaaa_bbbb_cccc_dddd_u128,
+        0x9999_8888_7777_6666_5555_4444_3333_2222_u128,
+    ];
+    let mut arguments = Vec::new();
+    for source in gp_sources {
+        arguments.push(CallArgument {
+            value: CValue::Int64,
+            source: CallSource::Gp(source),
+        });
+    }
+    for source in float_sources {
+        arguments.push(CallArgument {
+            value: CValue::Float,
+            source: CallSource::Xmm(source),
+        });
+    }
+    for source in double_sources {
+        arguments.push(CallArgument {
+            value: CValue::Double,
+            source: CallSource::Xmm(source),
+        });
+    }
+    for source in vec_sources {
+        arguments.push(CallArgument {
+            value: CValue::V128,
+            source: CallSource::Xmm(source),
+        });
+    }
+    let arg_slots = [-8, -16, -24, -32, -40, -48, -56, -64, -128, -144, -160];
+    let sequence = plan_call(
+        CallingConvention::LinuxX64SysV,
+        CallTarget::Reg(Gpr::Rax),
+        &arguments,
+        CReturn::Pair(CValue::Double, CValue::Double),
+        &arg_slots,
+        &[(Gpr::R12, -72)],
+        &[(Xmm::Xmm9, -80)],
+        Gpr::R11,
+        Xmm::Xmm15,
+    )
+    .unwrap();
+    assert!(sequence.plan.args.iter().any(|place| matches!(
+        place,
+        CPlace::Stack {
+            bank: Bank::Fp,
+            width: 16,
+            ..
+        }
+    )));
+    assert_eq!(
+        sequence
+            .plan
+            .args
+            .iter()
+            .filter(|place| matches!(place, CPlace::Stack { .. }))
+            .count(),
+        1
+    );
+
+    let mut machine = Machine::default();
+    machine.set_gp(Gpr::R10, 0x100);
+    machine.set_gp(Gpr::R11, 0x200);
+    for (index, source) in float_sources.iter().enumerate() {
+        machine.set_xmm(*source, u64::from(float_bits[index]));
+    }
+    for (index, source) in double_sources.iter().enumerate() {
+        machine.set_xmm(*source, double_bits[index]);
+    }
+    for (index, source) in vec_sources.iter().enumerate() {
+        machine.set_vector(*source, vec_values[index]);
+    }
+    machine.set_gp(Gpr::R12, 0xdead);
+    machine.set_xmm(Xmm::Xmm9, 0xbeef);
+
+    let record = CallbackRecord {
+        gp_args: vec![0x100, 0x200],
+        float_args: float_bits.iter().map(|bits| u64::from(*bits)).collect(),
+        fp_args: double_bits.to_vec(),
+        vec_args: vec_values.to_vec(),
+        fp_return: vec![4.5f64.to_bits(), 5.5f64.to_bits()],
+        gp_clobbers: vec![(Gpr::R12, 0)],
+        fp_clobbers: vec![(Xmm::Xmm9, 0)],
+        ..CallbackRecord::default()
+    };
+    let observation = simulate_call(&sequence, &mut machine, &record).unwrap();
+    assert_eq!(observation.gp_args, vec![0x100, 0x200]);
+    assert_eq!(
+        observation.float_args,
+        float_bits
+            .iter()
+            .map(|bits| u64::from(*bits))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(observation.fp_args, double_bits.to_vec());
+    assert_eq!(observation.vec_args, vec_values.to_vec());
+    assert_eq!(machine.regs[Gpr::R12 as usize], 0xdead);
+    assert_eq!(machine.fregs[Xmm::Xmm9.code() as usize], 0xbeef);
+    assert_eq!(f64::from_bits(machine.fregs[0]), 4.5);
+    assert_eq!(f64::from_bits(machine.fregs[1]), 5.5);
+
+    let instructions = sequence.instructions();
+    let encoded = encode_gpr(&instructions).unwrap();
+    let lines: Vec<String> = instructions
+        .iter()
+        .map(|inst| att_instruction(*inst).expect("mixed ABI instruction"))
+        .collect();
+    assert_eq!(encoded.bytes, assemble(&lines));
+}
+
+#[test]
+fn vector_call_results_and_alignment_refusals_are_checked() {
+    let arguments = [CallArgument {
+        value: CValue::V128,
+        source: CallSource::Xmm(Xmm::Xmm0),
+    }];
+    let sequence = plan_call(
+        CallingConvention::LinuxX64SysV,
+        CallTarget::Reg(Gpr::Rax),
+        &arguments,
+        CReturn::Value(CValue::V128),
+        &[-16],
+        &[],
+        &[],
+        Gpr::R11,
+        Xmm::Xmm15,
+    )
+    .unwrap();
+    assert_eq!(sequence.plan.results.len(), 1);
+    assert_eq!(sequence.plan.results[0].width(), 16);
+    let mut machine = Machine::default();
+    machine.set_vector(Xmm::Xmm0, 0x1234_5678_9abc_def0_1122_3344_5566_7788);
+    let record = CallbackRecord {
+        vec_args: vec![0x1234_5678_9abc_def0_1122_3344_5566_7788],
+        vec_return: vec![0xaaaa_bbbb_cccc_dddd_eeee_ffff_0000_1111],
+        ..CallbackRecord::default()
+    };
+    simulate_call(&sequence, &mut machine, &record).unwrap();
+    assert_eq!(
+        machine.vector(Xmm::Xmm0),
+        0xaaaa_bbbb_cccc_dddd_eeee_ffff_0000_1111
+    );
+
+    let mut nine = Vec::new();
+    for _ in 0..9 {
+        nine.push(CallArgument {
+            value: CValue::V128,
+            source: CallSource::Xmm(Xmm::Xmm0),
+        });
+    }
+    let slots: Vec<i32> = (0..9).map(|index| -16 - 16 * index).collect();
+    let nine = plan_call(
+        CallingConvention::LinuxX64SysV,
+        CallTarget::Reg(Gpr::Rax),
+        &nine,
+        CReturn::Value(CValue::Void),
+        &slots,
+        &[],
+        &[],
+        Gpr::R11,
+        Xmm::Xmm15,
+    )
+    .unwrap();
+    let mut misaligned = Machine::default();
+    misaligned.set_gp(Gpr::Rsp, 8);
+    let record = CallbackRecord::default();
+    assert_eq!(
+        simulate_call(&nine, &mut misaligned, &record),
+        Err(CallError::StackAlignment(8))
+    );
+
+    assert_eq!(
+        plan_call(
+            CallingConvention::LinuxX64SysV,
+            CallTarget::Reg(Gpr::Rax),
+            &[CallArgument {
+                value: CValue::V128,
+                source: CallSource::Xmm(Xmm::Xmm0),
+            }],
+            CReturn::Value(CValue::Void),
+            &[-8],
+            &[],
+            &[],
+            Gpr::R11,
+            Xmm::Xmm15,
+        ),
+        Err(CallError::Alignment(-8))
+    );
+}
+
+#[test]
+fn composite_return_places_follow_ss_e_classification() {
+    let argument = [CallArgument {
+        value: CValue::Int64,
+        source: CallSource::Gp(Gpr::R10),
+    }];
+    let mixed = plan_call(
+        CallingConvention::LinuxX64SysV,
+        CallTarget::Reg(Gpr::Rax),
+        &argument,
+        CReturn::Pair(CValue::Int64, CValue::Double),
+        &[-8],
+        &[],
+        &[],
+        Gpr::R11,
+        Xmm::Xmm15,
+    )
+    .unwrap();
+    assert_eq!(mixed.plan.results.len(), 2);
+    assert_eq!(mixed.plan.results[0].bank(), Bank::Gp);
+    assert_eq!(mixed.plan.results[1].bank(), Bank::Fp);
+    let mut machine = Machine::default();
+    machine.set_gp(Gpr::R10, 1);
+    let record = CallbackRecord {
+        gp_args: vec![1],
+        gp_return: vec![0x55],
+        fp_return: vec![6.5f64.to_bits()],
+        ..CallbackRecord::default()
+    };
+    simulate_call(&mixed, &mut machine, &record).unwrap();
+    assert_eq!(machine.register(Gpr::Rax), 0x55);
+    assert_eq!(f64::from_bits(machine.fregs[0]), 6.5);
+
+    assert_eq!(
+        plan_call(
+            CallingConvention::LinuxX64SysV,
+            CallTarget::Reg(Gpr::Rax),
+            &argument,
+            CReturn::Pair(CValue::V128, CValue::Double),
+            &[-8],
+            &[],
+            &[],
+            Gpr::R11,
+            Xmm::Xmm15,
+        ),
+        Err(CallError::Unsupported("this composite return"))
+    );
+    assert_eq!(
+        plan_call(
+            CallingConvention::LinuxX64SysV,
+            CallTarget::Reg(Gpr::Rax),
+            &argument,
+            CReturn::Value(CValue::Tuple),
+            &[-8],
+            &[],
+            &[],
+            Gpr::R11,
+            Xmm::Xmm15,
+        ),
+        Err(CallError::Unsupported("a composite return"))
+    );
+}
+
+#[test]
+fn callback_exceptions_and_cancellation_restore_preserved_state() {
+    let arguments = [CallArgument {
+        value: CValue::Int64,
+        source: CallSource::Gp(Gpr::R10),
+    }];
+    let sequence = plan_call(
+        CallingConvention::LinuxX64SysV,
+        CallTarget::Reg(Gpr::Rax),
+        &arguments,
+        CReturn::Value(CValue::Void),
+        &[-8],
+        &[(Gpr::R12, -16)],
+        &[(Xmm::Xmm9, -24)],
+        Gpr::R11,
+        Xmm::Xmm15,
+    )
+    .unwrap();
+    for (record, expected) in [
+        (
+            CallbackRecord {
+                gp_args: vec![5],
+                exception: Some(0xdead),
+                gp_clobbers: vec![(Gpr::R12, 0)],
+                fp_clobbers: vec![(Xmm::Xmm9, 0)],
+                ..CallbackRecord::default()
+            },
+            CallError::CallbackException(0xdead),
+        ),
+        (
+            CallbackRecord {
+                gp_args: vec![5],
+                cancel: true,
+                gp_clobbers: vec![(Gpr::R12, 0)],
+                fp_clobbers: vec![(Xmm::Xmm9, 0)],
+                ..CallbackRecord::default()
+            },
+            CallError::Cancelled,
+        ),
+    ] {
+        let mut machine = Machine::default();
+        machine.set_gp(Gpr::R10, 5);
+        machine.set_gp(Gpr::R12, 0x1234);
+        machine.set_xmm(Xmm::Xmm9, 0x5678);
+        assert_eq!(
+            simulate_call(&sequence, &mut machine, &record),
+            Err(expected)
+        );
+        assert_eq!(machine.regs[Gpr::R12 as usize], 0x1234);
+        assert_eq!(machine.fregs[Xmm::Xmm9.code() as usize], 0x5678);
+    }
+}
+
+fn nested_chain(depth: usize, sequence: &CallSequence) -> CallbackRecord {
+    let mut record = CallbackRecord::default();
+    if depth > 0 {
+        record
+            .nested_calls
+            .push((sequence.clone(), nested_chain(depth - 1, sequence)));
+    }
+    record
+}
+
+#[test]
+fn nested_marshaling_is_depth_bounded_and_restores_the_outer_caller() {
+    let nested = plan_call(
+        CallingConvention::LinuxX64SysV,
+        CallTarget::Reg(Gpr::Rax),
+        &[],
+        CReturn::Value(CValue::Void),
+        &[],
+        &[],
+        &[],
+        Gpr::R11,
+        Xmm::Xmm15,
+    )
+    .unwrap();
+    let outer = plan_call(
+        CallingConvention::LinuxX64SysV,
+        CallTarget::Reg(Gpr::Rax),
+        &[],
+        CReturn::Value(CValue::Void),
+        &[],
+        &[(Gpr::R12, -8)],
+        &[],
+        Gpr::R11,
+        Xmm::Xmm15,
+    )
+    .unwrap();
+    let mut machine = Machine::default();
+    machine.set_gp(Gpr::R12, 0xabcd);
+    let record = nested_chain(MAX_CALL_DEPTH, &nested);
+    let observation = simulate_call(&outer, &mut machine, &record).unwrap();
+    assert_eq!(observation.records, MAX_CALL_DEPTH + 1);
+    assert_eq!(machine.regs[Gpr::R12 as usize], 0xabcd);
+
+    let mut machine = Machine::default();
+    machine.set_gp(Gpr::R12, 0xabcd);
+    let too_deep = nested_chain(MAX_CALL_DEPTH + 1, &nested);
+    assert_eq!(
+        simulate_call(&outer, &mut machine, &too_deep),
+        Err(CallError::Depth)
+    );
+    assert_eq!(machine.regs[Gpr::R12 as usize], 0xabcd);
 }

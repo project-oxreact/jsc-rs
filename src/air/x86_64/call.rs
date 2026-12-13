@@ -20,10 +20,14 @@
 //! every preserved caller register is exact.
 
 use super::{
-    Gpr, GprInst, GprWidth, Machine, ModelError, ModelFlags, Xmm, gpr_from_index, xmm_from_index,
+    FpOperand, Gpr, GprInst, GprOperand, GprWidth, Machine, ModelError, ModelFlags, VecOperand,
+    Xmm, gpr_from_index, xmm_from_index,
 };
 use crate::air::{
-    Bank, CCallError, CCallPlan, CPlace, CReturn, CValue, CallingConvention, place_c_call,
+    Bank, CCALL_CLOBBERS_FP, CCALL_CLOBBERS_GP, CCallError, CCallPlan, CPlace, CReturn, CValue,
+    CallingConvention, FP_ARGUMENT_REGISTERS, GP_ARGUMENT_REGISTERS, MAX_C_ARGUMENTS, RETURN_FPR,
+    RETURN_GPR, RETURN_GPR2, SCALAR_CALLER_SAVES_FP, SCALAR_CALLER_SAVES_GP, STACK_ALIGNMENT_BYTES,
+    Tmp,
 };
 use std::collections::BTreeMap;
 
@@ -62,6 +66,14 @@ pub enum CallError {
     Slot(i32),
     /// Two required slots overlap.
     SlotOverlap(i32),
+    /// A 16-byte vector slot or preserve slot is not 16-byte aligned.
+    Alignment(i32),
+    /// The outgoing stack pointer is not 16-byte aligned for a vector argument.
+    StackAlignment(u64),
+    /// The callback cancelled the enclosing call.
+    Cancelled,
+    /// The callback raised an exception with this payload.
+    CallbackException(u64),
     /// The scratch GP register is a destination or a stack pointer.
     ScratchConflict(Gpr),
     ScratchFpConflict(Xmm),
@@ -96,6 +108,16 @@ impl std::fmt::Display for CallError {
             Self::Unsupported(what) => write!(f, "{what} is not supported by call lowering"),
             Self::Slot(slot) => write!(f, "slot {slot} is not a negative frame displacement"),
             Self::SlotOverlap(slot) => write!(f, "slot {slot} is used twice"),
+            Self::Alignment(slot) => {
+                write!(f, "slot {slot} is not 16-byte aligned for a vector")
+            }
+            Self::StackAlignment(rsp) => {
+                write!(f, "stack pointer {rsp:#x} is not 16-byte aligned")
+            }
+            Self::Cancelled => write!(f, "the callback cancelled the call"),
+            Self::CallbackException(payload) => {
+                write!(f, "the callback raised exception {payload:#x}")
+            }
             Self::ScratchConflict(register) => {
                 write!(
                     f,
@@ -149,6 +171,17 @@ impl CallSequence {
     }
 }
 
+fn round_up(value: u32, alignment: u32) -> Result<u32, CallError> {
+    let excess = value % alignment;
+    if excess == 0 {
+        Ok(value)
+    } else {
+        value
+            .checked_add(alignment - excess)
+            .ok_or(CallError::Unsupported("a stack offset overflow"))
+    }
+}
+
 fn check_slots(slots: &[(i32, &'static str)]) -> Result<(), CallError> {
     let mut ranges: Vec<(i64, i64)> = Vec::new();
     for (slot, _) in slots {
@@ -170,20 +203,29 @@ fn check_slots(slots: &[(i32, &'static str)]) -> Result<(), CallError> {
 
 fn width_of(value: CValue) -> Result<u32, CallError> {
     match value {
-        CValue::Int32 => Ok(4),
+        CValue::Int32 | CValue::Float => Ok(4),
         CValue::Int64 | CValue::Double => Ok(8),
-        CValue::Void | CValue::Float | CValue::V128 | CValue::Tuple => {
-            Err(CallError::Unsupported("this scalar call argument"))
-        }
+        CValue::V128 => Ok(16),
+        CValue::Void | CValue::Tuple => Err(CallError::Unsupported("this call argument")),
     }
+}
+
+fn value_bank(value: CValue) -> Result<Bank, CallError> {
+    Ok(match value {
+        CValue::Int32 | CValue::Int64 => Bank::Gp,
+        CValue::Float | CValue::Double | CValue::V128 => Bank::Fp,
+        CValue::Void | CValue::Tuple => {
+            return Err(CallError::Unsupported("this call argument"));
+        }
+    })
 }
 
 fn source_register(value: CValue, source: CallSource) -> Result<bool, CallError> {
     match (value, source) {
         (CValue::Int32 | CValue::Int64, CallSource::Gp(_)) => Ok(true),
         (CValue::Int32 | CValue::Int64, CallSource::Imm(_) | CallSource::Stack { .. }) => Ok(false),
-        (CValue::Double, CallSource::Xmm(_)) => Ok(true),
-        (CValue::Double, CallSource::Stack { .. }) => Ok(false),
+        (CValue::Float | CValue::Double | CValue::V128, CallSource::Xmm(_)) => Ok(true),
+        (CValue::Float | CValue::Double | CValue::V128, CallSource::Stack { .. }) => Ok(false),
         _ => Err(CallError::Unsupported("the argument source bank")),
     }
 }
@@ -209,12 +251,12 @@ fn gp_value_inst(
         (CallSource::Gp(src), None) => GprInst::Move {
             width: gpr_width,
             dst,
-            src: super::GprOperand::Reg(src),
+            src: GprOperand::Reg(src),
         },
         (CallSource::Imm(imm), None) => GprInst::Move {
             width: gpr_width,
             dst,
-            src: super::GprOperand::Imm(imm),
+            src: GprOperand::Imm(imm),
         },
         (CallSource::Stack { disp }, None) => GprInst::Load {
             width: gpr_width,
@@ -234,24 +276,157 @@ fn fp_value_inst(dst: Xmm, source: CallSource, staged: Option<i32>) -> Result<Gp
     Ok(match (source, staged) {
         (_, Some(disp)) => GprInst::FpMove {
             dst,
-            src: super::FpOperand::Memory {
+            src: FpOperand::Memory {
                 base: Gpr::Rbp,
                 disp,
             },
         },
         (CallSource::Xmm(src), None) => GprInst::FpMove {
             dst,
-            src: super::FpOperand::Reg(src),
+            src: FpOperand::Reg(src),
         },
         (CallSource::Stack { disp }, None) => GprInst::FpMove {
             dst,
-            src: super::FpOperand::Memory {
+            src: FpOperand::Memory {
                 base: Gpr::Rbp,
                 disp,
             },
         },
         _ => return Err(CallError::Unsupported("this floating argument source")),
     })
+}
+
+fn place_extended_call(
+    convention: CallingConvention,
+    args: &[CValue],
+    result: CReturn,
+) -> Result<CCallPlan, CallError> {
+    if convention != CallingConvention::LinuxX64SysV {
+        return Err(CallError::Placement(CCallError::Convention { convention }));
+    }
+    if args.len() > MAX_C_ARGUMENTS {
+        return Err(CallError::Placement(CCallError::ArgLimit {
+            count: args.len(),
+        }));
+    }
+    let mut gp_count = 0usize;
+    let mut fp_count = 0usize;
+    let mut stack_offset = 0u32;
+    let mut slot = 0u32;
+    let mut placed = Vec::with_capacity(args.len());
+    for value in args.iter().copied() {
+        let width = width_of(value)?;
+        let bank = value_bank(value)?;
+        let register = match bank {
+            Bank::Gp if gp_count < GP_ARGUMENT_REGISTERS.len() => {
+                let register = GP_ARGUMENT_REGISTERS[gp_count];
+                gp_count += 1;
+                Some(Tmp::gp(register))
+            }
+            Bank::Fp if fp_count < FP_ARGUMENT_REGISTERS.len() => {
+                let register = FP_ARGUMENT_REGISTERS[fp_count];
+                fp_count += 1;
+                Some(Tmp::fp(register))
+            }
+            _ => None,
+        };
+        if let Some(tmp) = register {
+            placed.push(CPlace::Reg { tmp, width });
+            continue;
+        }
+        let alignment = if value == CValue::V128 { 16 } else { 8 };
+        stack_offset = round_up(stack_offset, alignment)?;
+        if value == CValue::V128 && !stack_offset.is_multiple_of(16) {
+            return Err(CallError::Alignment(stack_offset as i32));
+        }
+        if i32::try_from(stack_offset).is_err() {
+            return Err(CallError::Unsupported("a stack offset"));
+        }
+        let size = if value == CValue::V128 { 16 } else { 8 };
+        placed.push(CPlace::Stack {
+            bank,
+            offset: stack_offset,
+            slot,
+            width,
+        });
+        stack_offset = stack_offset
+            .checked_add(size)
+            .ok_or(CallError::Unsupported("a stack offset overflow"))?;
+        slot = slot
+            .checked_add(1)
+            .ok_or(CallError::Unsupported("a stack slot overflow"))?;
+    }
+    let call_arg_area = round_up(stack_offset, STACK_ALIGNMENT_BYTES)?;
+    Ok(CCallPlan {
+        convention,
+        args: placed,
+        results: result_places(result)?,
+        stack_bytes: stack_offset,
+        call_arg_area,
+        caller_saves_gp: SCALAR_CALLER_SAVES_GP.to_vec(),
+        caller_saves_fp: SCALAR_CALLER_SAVES_FP.to_vec(),
+        clobbers_gp: CCALL_CLOBBERS_GP.to_vec(),
+        clobbers_fp: CCALL_CLOBBERS_FP.to_vec(),
+    })
+}
+
+fn result_places(result: CReturn) -> Result<Vec<CPlace>, CallError> {
+    match result {
+        CReturn::Value(CValue::Void) => Ok(Vec::new()),
+        CReturn::Value(CValue::Int32) => Ok(vec![CPlace::Reg {
+            tmp: Tmp::gp(RETURN_GPR),
+            width: 4,
+        }]),
+        CReturn::Value(CValue::Int64) => Ok(vec![CPlace::Reg {
+            tmp: Tmp::gp(RETURN_GPR),
+            width: 8,
+        }]),
+        CReturn::Value(CValue::Float) => Ok(vec![CPlace::Reg {
+            tmp: Tmp::fp(RETURN_FPR),
+            width: 4,
+        }]),
+        CReturn::Value(CValue::Double) => Ok(vec![CPlace::Reg {
+            tmp: Tmp::fp(RETURN_FPR),
+            width: 8,
+        }]),
+        CReturn::Value(CValue::V128) => Ok(vec![CPlace::Reg {
+            tmp: Tmp::fp(RETURN_FPR),
+            width: 16,
+        }]),
+        CReturn::Value(CValue::Tuple) => Err(CallError::Unsupported("a composite return")),
+        CReturn::Pair(first, second) => {
+            if matches!(first, CValue::V128 | CValue::Tuple | CValue::Void)
+                || matches!(second, CValue::V128 | CValue::Tuple | CValue::Void)
+            {
+                return Err(CallError::Unsupported("this composite return"));
+            }
+            let mut gp_index = 0usize;
+            let mut fp_index = 0usize;
+            let mut places = Vec::with_capacity(2);
+            for value in [first, second] {
+                if value_bank(value)? == Bank::Gp {
+                    let register = if gp_index == 0 {
+                        RETURN_GPR
+                    } else {
+                        RETURN_GPR2
+                    };
+                    gp_index += 1;
+                    places.push(CPlace::Reg {
+                        tmp: Tmp::gp(register),
+                        width: 8,
+                    });
+                } else {
+                    let register = if fp_index == 0 { RETURN_FPR } else { 1 };
+                    fp_index += 1;
+                    places.push(CPlace::Reg {
+                        tmp: Tmp::fp(register),
+                        width: 8,
+                    });
+                }
+            }
+            Ok(places)
+        }
+    }
 }
 
 /// Plan argument moves, a call, and the restore of preserved caller registers.
@@ -275,7 +450,7 @@ pub fn plan_call(
     scratch_fp: Xmm,
 ) -> Result<CallSequence, CallError> {
     let values: Vec<CValue> = args.iter().map(|arg| arg.value).collect();
-    let plan = place_c_call(convention, &values, result)?;
+    let plan = place_extended_call(convention, &values, result)?;
     if plan.args.len() != args.len() || arg_slots.len() != args.len() {
         return Err(CallError::ArgumentCount);
     }
@@ -357,11 +532,25 @@ pub fn plan_call(
                     base: Gpr::Rbp,
                     disp,
                 }),
-                CallSource::Xmm(register) => setup.push(GprInst::FpStore {
-                    src: register,
-                    base: Gpr::Rbp,
-                    disp,
-                }),
+                CallSource::Xmm(register) => {
+                    if argument.value == CValue::V128 {
+                        if disp % 16 != 0 {
+                            return Err(CallError::Alignment(disp));
+                        }
+                        setup.push(GprInst::VecStore {
+                            src: register,
+                            base: Gpr::Rbp,
+                            disp,
+                            aligned: false,
+                        });
+                    } else {
+                        setup.push(GprInst::FpStore {
+                            src: register,
+                            base: Gpr::Rbp,
+                            disp,
+                        });
+                    }
+                }
                 CallSource::Imm(_) | CallSource::Stack { .. } => {
                     unreachable!("source_register only stages registers")
                 }
@@ -382,7 +571,29 @@ pub fn plan_call(
                 Bank::Fp => {
                     let dst = xmm_from_index(tmp.index)
                         .map_err(|_| CallError::Unsupported("an FP call destination"))?;
-                    setup.push(fp_value_inst(dst, argument.source, staged_slot)?);
+                    if argument.value == CValue::V128 {
+                        let src = match (argument.source, staged_slot) {
+                            (_, Some(disp)) => VecOperand::Memory {
+                                base: Gpr::Rbp,
+                                disp,
+                            },
+                            (CallSource::Xmm(src), None) => VecOperand::Reg(src),
+                            (CallSource::Stack { disp }, None) => VecOperand::Memory {
+                                base: Gpr::Rbp,
+                                disp,
+                            },
+                            _ => {
+                                return Err(CallError::Unsupported("this vector argument source"));
+                            }
+                        };
+                        setup.push(GprInst::VecMove {
+                            dst,
+                            src,
+                            aligned: false,
+                        });
+                    } else {
+                        setup.push(fp_value_inst(dst, argument.source, staged_slot)?);
+                    }
                 }
             },
             CPlace::Stack {
@@ -427,7 +638,7 @@ pub fn plan_call(
                                         }
                                     },
                                     dst: scratch_gp,
-                                    src: super::GprOperand::Imm(imm),
+                                    src: GprOperand::Imm(imm),
                                 },
                                 CallSource::Stack { disp } => GprInst::Load {
                                     width: match slot_width {
@@ -467,35 +678,71 @@ pub fn plan_call(
                         });
                     }
                     Bank::Fp => {
-                        let slot = match staged_slot {
-                            Some(disp) => GprInst::FpMove {
-                                dst: scratch_fp,
-                                src: super::FpOperand::Memory {
-                                    base: Gpr::Rbp,
-                                    disp,
-                                },
-                            },
-                            None => match argument.source {
-                                CallSource::Stack { disp } => GprInst::FpMove {
+                        if argument.value == CValue::V128 {
+                            if offset % 16 != 0 {
+                                return Err(CallError::Alignment(offset));
+                            }
+                            let slot = match (argument.source, staged_slot) {
+                                (_, Some(disp)) => GprInst::VecMove {
                                     dst: scratch_fp,
-                                    src: super::FpOperand::Memory {
+                                    src: VecOperand::Memory {
+                                        base: Gpr::Rbp,
+                                        disp,
+                                    },
+                                    aligned: false,
+                                },
+                                (CallSource::Stack { disp }, None) => GprInst::VecMove {
+                                    dst: scratch_fp,
+                                    src: VecOperand::Memory {
+                                        base: Gpr::Rbp,
+                                        disp,
+                                    },
+                                    aligned: false,
+                                },
+                                _ => {
+                                    return Err(CallError::Unsupported(
+                                        "this vector stack argument source",
+                                    ));
+                                }
+                            };
+                            setup.push(slot);
+                            setup.push(GprInst::VecStore {
+                                src: scratch_fp,
+                                base: Gpr::Rsp,
+                                disp: offset,
+                                aligned: false,
+                            });
+                        } else {
+                            let slot = match staged_slot {
+                                Some(disp) => GprInst::FpMove {
+                                    dst: scratch_fp,
+                                    src: FpOperand::Memory {
                                         base: Gpr::Rbp,
                                         disp,
                                     },
                                 },
-                                _ => {
-                                    return Err(CallError::Unsupported(
-                                        "this floating stack argument source",
-                                    ));
-                                }
-                            },
-                        };
-                        setup.push(slot);
-                        setup.push(GprInst::FpStore {
-                            src: scratch_fp,
-                            base: Gpr::Rsp,
-                            disp: offset,
-                        });
+                                None => match argument.source {
+                                    CallSource::Stack { disp } => GprInst::FpMove {
+                                        dst: scratch_fp,
+                                        src: FpOperand::Memory {
+                                            base: Gpr::Rbp,
+                                            disp,
+                                        },
+                                    },
+                                    _ => {
+                                        return Err(CallError::Unsupported(
+                                            "this floating stack argument source",
+                                        ));
+                                    }
+                                },
+                            };
+                            setup.push(slot);
+                            setup.push(GprInst::FpStore {
+                                src: scratch_fp,
+                                base: Gpr::Rsp,
+                                disp: offset,
+                            });
+                        }
                     }
                 }
             }
@@ -514,7 +761,7 @@ pub fn plan_call(
     for (register, disp) in preserved_fp {
         restore.push(GprInst::FpMove {
             dst: *register,
-            src: super::FpOperand::Memory {
+            src: FpOperand::Memory {
                 base: Gpr::Rbp,
                 disp: *disp,
             },
@@ -537,12 +784,20 @@ pub fn plan_call(
 pub struct CallbackRecord {
     pub gp_args: Vec<u64>,
     pub fp_args: Vec<u64>,
+    pub float_args: Vec<u64>,
+    pub vec_args: Vec<u128>,
     pub stack_args: Vec<u64>,
     pub gp_return: Vec<u64>,
     pub fp_return: Vec<u64>,
+    pub vec_return: Vec<u128>,
     pub gp_clobbers: Vec<(Gpr, u64)>,
     pub fp_clobbers: Vec<(Xmm, u64)>,
     pub children: Vec<CallbackRecord>,
+    /// Fully marshaled nested calls, each with its own setup, record, and
+    /// restore. The depth limit applies to every nesting level.
+    pub nested_calls: Vec<(CallSequence, CallbackRecord)>,
+    pub exception: Option<u64>,
+    pub cancel: bool,
 }
 
 /// The exact visible state immediately before the call.
@@ -572,6 +827,8 @@ pub struct CallObservation {
     pub deopt: DeoptState,
     pub gp_args: Vec<u64>,
     pub fp_args: Vec<u64>,
+    pub float_args: Vec<u64>,
+    pub vec_args: Vec<u128>,
     pub stack_args: Vec<u64>,
     pub records: usize,
 }
@@ -579,6 +836,8 @@ pub struct CallObservation {
 struct ObservedArguments {
     gp: Vec<u64>,
     fp: Vec<u64>,
+    float: Vec<u64>,
+    vec: Vec<u128>,
     stack: Vec<u64>,
 }
 
@@ -586,19 +845,42 @@ fn read_arguments(plan: &CCallPlan, machine: &Machine) -> Result<ObservedArgumen
     let mut observed = ObservedArguments {
         gp: Vec::new(),
         fp: Vec::new(),
+        float: Vec::new(),
+        vec: Vec::new(),
         stack: Vec::new(),
     };
     for place in &plan.args {
         match *place {
-            CPlace::Reg { tmp, .. } => match tmp.bank {
-                Bank::Gp => observed.gp.push(machine.regs[tmp.index as usize]),
-                Bank::Fp => observed.fp.push(machine.fregs[tmp.index as usize]),
+            CPlace::Reg { tmp, width } => match (tmp.bank, width) {
+                (Bank::Gp, _) => observed.gp.push(machine.regs[tmp.index as usize]),
+                (Bank::Fp, 4) => observed
+                    .float
+                    .push(machine.fregs[tmp.index as usize] & 0xffff_ffff),
+                (Bank::Fp, 16) => observed.vec.push(machine.vregs[tmp.index as usize]),
+                (Bank::Fp, _) => observed.fp.push(machine.fregs[tmp.index as usize]),
             },
-            CPlace::Stack { offset, .. } => {
+            CPlace::Stack {
+                bank,
+                offset,
+                width,
+                ..
+            } => {
                 let address =
                     (machine.regs[Gpr::Rsp.code() as usize] as i64).wrapping_add(i64::from(offset));
                 let value = machine.memory.get(&address).copied().unwrap_or(0);
-                observed.stack.push(value);
+                match (bank, width) {
+                    (Bank::Fp, 16) => {
+                        let high = machine.memory.get(&(address + 8)).copied().unwrap_or(0);
+                        observed
+                            .vec
+                            .push(u128::from(value) | (u128::from(high) << 64));
+                    }
+                    (Bank::Fp, 4) => {
+                        observed.stack.push(value);
+                        observed.float.push(value & 0xffff_ffff);
+                    }
+                    _ => observed.stack.push(value),
+                }
             }
         }
     }
@@ -639,6 +921,17 @@ fn apply_record(
     for &(register, value) in &record.fp_clobbers {
         machine.set_xmm(register, value);
     }
+    for (index, value) in record.vec_return.iter().enumerate() {
+        if let Ok(register) = xmm_from_index(index as u32) {
+            machine.set_vector(register, *value);
+        }
+    }
+    if record.cancel {
+        return Err(CallError::Cancelled);
+    }
+    if let Some(payload) = record.exception {
+        return Err(CallError::CallbackException(payload));
+    }
     Ok(())
 }
 
@@ -665,19 +958,44 @@ fn simulate_at(
     if depth > MAX_CALL_DEPTH {
         return Err(CallError::Depth);
     }
+    let rsp = machine.regs[Gpr::Rsp.code() as usize];
+    if sequence
+        .plan
+        .args
+        .iter()
+        .any(|place| matches!(place, CPlace::Stack { width: 16, .. }))
+        && !rsp.is_multiple_of(16)
+    {
+        return Err(CallError::StackAlignment(rsp));
+    }
     machine.execute(&sequence.setup)?;
     let deopt = DeoptState::capture(machine);
     let observed = read_arguments(&sequence.plan, machine)?;
-    if !record.gp_args.is_empty() && record.gp_args != observed.gp {
-        return Err(CallError::CallbackArgument { index: 0 });
+    let result = (|| {
+        if !record.gp_args.is_empty() && record.gp_args != observed.gp {
+            return Err(CallError::CallbackArgument { index: 0 });
+        }
+        if !record.fp_args.is_empty() && record.fp_args != observed.fp {
+            return Err(CallError::CallbackArgument { index: 0 });
+        }
+        if !record.float_args.is_empty() && record.float_args != observed.float {
+            return Err(CallError::CallbackArgument { index: 0 });
+        }
+        if !record.vec_args.is_empty() && record.vec_args != observed.vec {
+            return Err(CallError::CallbackArgument { index: 0 });
+        }
+        if !record.stack_args.is_empty() && record.stack_args != observed.stack {
+            return Err(CallError::CallbackArgument { index: 0 });
+        }
+        for (nested, nested_record) in &record.nested_calls {
+            simulate_at(nested, machine, nested_record, depth + 1, applied)?;
+        }
+        apply_record(machine, record, depth, applied)
+    })();
+    if let Err(error) = result {
+        let _ = machine.execute(&sequence.restore);
+        return Err(error);
     }
-    if !record.fp_args.is_empty() && record.fp_args != observed.fp {
-        return Err(CallError::CallbackArgument { index: 0 });
-    }
-    if !record.stack_args.is_empty() && record.stack_args != observed.stack {
-        return Err(CallError::CallbackArgument { index: 0 });
-    }
-    apply_record(machine, record, depth, applied)?;
     machine.execute(&sequence.restore)?;
     for (index, (register, disp)) in sequence.preserved_gp.iter().enumerate() {
         let address =
@@ -699,6 +1017,8 @@ fn simulate_at(
         deopt,
         gp_args: observed.gp,
         fp_args: observed.fp,
+        float_args: observed.float,
+        vec_args: observed.vec,
         stack_args: observed.stack,
         records: *applied,
     })
