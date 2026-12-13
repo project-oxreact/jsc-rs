@@ -1374,3 +1374,114 @@ fn compare_folds_match_signed_and_unsigned_semantics() {
         .unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
+
+// ---- Select node through the SSA representation ----
+
+#[test]
+fn select_validates_condition_and_arm_types() {
+    let mut proc = Procedure::new();
+    let cond = proc.add_const32(Origin::bytecode(200), 1);
+    let a32 = proc.add_const32(Origin::bytecode(201), 10);
+    let b32 = proc.add_const32(Origin::bytecode(202), 20);
+    let id = proc
+        .add_select(Origin::bytecode(203), cond, a32, b32)
+        .unwrap();
+    let v = proc.value(id);
+    assert_eq!(v.opcode(), Opcode::Select);
+    assert_eq!(v.num_children(), 3);
+    assert_eq!(v.ty(), Type::Int32, "Select result type is the arm type");
+    assert!(!v.returns_bool());
+    assert_eq!(v.origin().bytecode_index(), Some(203));
+    // Int64 arms work too.
+    let a64 = proc.add_const64(Origin::NONE, 5);
+    let b64 = proc.add_const64(Origin::NONE, 6);
+    let id = proc.add_select(Origin::NONE, cond, a64, b64).unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Int64);
+    // Condition must be Int32: an Int64 condition is rejected.
+    assert!(matches!(
+        proc.add_select(Origin::NONE, a64, a32, b32),
+        Err(ValueError::BadType {
+            opcode: Opcode::Select,
+            ..
+        })
+    ));
+    // Arms must share a type and be non-Void.
+    assert!(matches!(
+        proc.add_select(Origin::NONE, cond, a32, b64),
+        Err(ValueError::BadType {
+            opcode: Opcode::Select,
+            ..
+        })
+    ));
+    let ret = proc.add_return(Origin::NONE, None).unwrap();
+    assert!(matches!(
+        proc.add_select(Origin::NONE, cond, a32, ret),
+        Err(ValueError::BadType {
+            opcode: Opcode::Select,
+            ..
+        })
+    ));
+    // Wrong child count rejected (add_select with a 2-child shape is not
+    // expressible, so exercise the arity rule through a compare shape):
+    // Select itself always takes 3; verify via a Double arm mismatch is
+    // already covered above. Here: Float arms are rejected (non-Int but the
+    // rule is same-type non-Void; Float arms match each other).
+    let fa = proc.add_const_float(Origin::NONE, 1.5);
+    let fb = proc.add_const_float(Origin::NONE, 2.5);
+    let fid = proc.add_select(Origin::NONE, cond, fa, fb).unwrap();
+    assert_eq!(
+        proc.value(fid).ty(),
+        Type::Float,
+        "Float arms keep Float type"
+    );
+}
+
+#[test]
+fn select_folds_known_condition_bit_exactly() {
+    let mut proc = Procedure::new();
+    // cond=1 picks the true arm; cond=0 the false arm; both arms constants.
+    for (c, expect_true) in [(1i32, true), (0, false), (-5, true), (i32::MIN, true)] {
+        let cond = proc.add_const32(Origin::NONE, c);
+        let t = proc.add_const32(Origin::NONE, 0x1234_5678u32 as i32);
+        let f = proc.add_const32(Origin::NONE, i32::MIN);
+        let id = proc.add_select(Origin::NONE, cond, t, f).unwrap();
+        let expected = if expect_true {
+            0x1234_5678u32 as i32
+        } else {
+            i32::MIN
+        };
+        assert_eq!(
+            proc.fold_binary(id),
+            Some(Folded::I32(expected)),
+            "Select({c}, ...)"
+        );
+    }
+    // Both arms the same value: folds regardless of the condition (even a
+    // non-constant one), bit-exact.
+    let cond_arg = proc.add_const32(Origin::NONE, 7); // constant here, but identity-wrapped below
+    let idc = proc.add_identity(Origin::NONE, cond_arg);
+    let x = proc.add_const64(Origin::NONE, -99);
+    let id = proc.add_select(Origin::NONE, idc, x, x).unwrap();
+    assert_eq!(proc.fold_binary(id), Some(Folded::I64(-99)));
+    // Unknown (non-constant) condition: no fold, but arms may still fold
+    // individually through their own nodes.
+    let arg = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    // ArgumentReg is Int64; build an Int32 condition via Identity over a const
+    // is constant... use a comparison node as a genuinely unknown Int32 condition.
+    let c1 = proc.add_const32(Origin::NONE, 1);
+    let c2 = proc.add_const32(Origin::NONE, 2);
+    let unknown = proc
+        .add_compare(Opcode::LessThan, Origin::NONE, c1, c2)
+        .unwrap();
+    let t = proc.add_const32(Origin::NONE, 11);
+    let f = proc.add_const32(Origin::NONE, 22);
+    let id = proc.add_select(Origin::NONE, unknown, t, f).unwrap();
+    assert_eq!(
+        proc.fold_binary(id),
+        None,
+        "unknown condition does not fold"
+    );
+    assert_eq!(proc.fold_binary(t), Some(Folded::I32(11)));
+    assert_eq!(proc.fold_binary(f), Some(Folded::I32(22)));
+    let _ = arg;
+}

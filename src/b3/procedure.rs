@@ -299,6 +299,26 @@ impl Procedure {
         self.add_binary(opcode, false, origin, left, right)
     }
 
+    /// `root->appendNew<Value>(proc, Select, origin, cond, true_value, false_value)`.
+    /// The condition must be Int32 (bool); both arms share a non-Void type and
+    /// the result type is the arm type (pinned `typeFor` returns
+    /// `secondChild->type()`).
+    pub fn add_select(
+        &mut self,
+        origin: Origin,
+        cond: ValueId,
+        when_true: ValueId,
+        when_false: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        let kind = Kind::new(Opcode::Select);
+        self.add(
+            kind,
+            origin,
+            vec![cond, when_true, when_false],
+            Payload::None,
+        )
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -536,6 +556,24 @@ impl Procedure {
                             }
                             _ => None,
                         }
+                    }
+                    _ => None,
+                }
+            }
+            // Select folds to the arm chosen by a known Int32 condition
+            // (pinned `Select(constant, a, b) -> constant ? a : b`), and to
+            // either arm when both arms are the same value. The fold returns
+            // the chosen child's folded value bit-exactly.
+            Opcode::Select => {
+                let (cond, when_true, when_false) =
+                    (value.child(0), value.child(1), value.child(2));
+                if when_true == when_false {
+                    return self.fold_binary(when_true);
+                }
+                let cv = self.value(cond);
+                match cv.payload() {
+                    Payload::Const32(c) => {
+                        self.fold_binary(if c != 0 { when_true } else { when_false })
                     }
                     _ => None,
                 }
