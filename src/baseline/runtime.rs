@@ -504,6 +504,11 @@ impl<'a> BaselineTier<'a> {
         self.host_calls.functions.push(function);
     }
 
+    /// Install a bounded numeric entry with an owner local to this tier.
+    pub fn install_numeric_kernel(&mut self, kernel: crate::domjit::NumericKernel) {
+        self.host_calls.kernels.push(kernel);
+    }
+
     /// What one compiled call site has seen, by block (`None` is the script
     /// entry) and bytecode offset.
     #[must_use]
@@ -1392,6 +1397,10 @@ impl BaselineHook for BaselineTier<'_> {
 
     fn host_functions(&self) -> Vec<crate::domjit::HostFunction> {
         self.host_calls.functions.clone()
+    }
+
+    fn numeric_kernels(&self) -> Vec<crate::domjit::NumericKernel> {
+        self.host_calls.kernels.clone()
     }
 
     fn record_direct_stats(&mut self, stats: crate::domjit::DirectStats) {

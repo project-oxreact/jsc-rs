@@ -309,8 +309,7 @@ fn resolved(tag: i32) -> ResolvedHost {
     }
     ResolvedHost {
         signature: adder(),
-        fast,
-        scalar: None,
+        entry: HostEntry::Direct(fast),
         slow: SlowPath::Reject,
         revocation: (tag > 0).then(Revocation::new),
     }

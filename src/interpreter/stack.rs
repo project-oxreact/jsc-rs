@@ -1878,6 +1878,10 @@ pub(crate) trait BaselineHook {
         Vec::new()
     }
 
+    fn numeric_kernels(&self) -> Vec<crate::domjit::NumericKernel> {
+        Vec::new()
+    }
+
     /// What the run's calls to those functions came to.
     fn record_direct_stats(&mut self, _stats: crate::domjit::DirectStats) {}
 
@@ -2575,7 +2579,12 @@ pub(crate) fn execute_script_with_baseline<B: ScriptHost>(
         .map(BaselineHook::host_functions)
         .unwrap_or_default();
     let mut direct = crate::domjit::DirectStats::default();
+    let kernels = baseline
+        .as_deref()
+        .map(BaselineHook::numeric_kernels)
+        .unwrap_or_default();
     let setup = HostSetup {
+        kernels: &kernels,
         functions: &host_functions,
         stats: Some(&mut direct),
     };
@@ -2620,7 +2629,7 @@ fn execute_script_inner<B: ScriptHost>(
     let realm = std::rc::Rc::new(Realm::with_agent(agent));
     let agents = realm.agent.guard();
     realm.enable_shell(main.shell_eval.is_some(), loader.is_some());
-    realm.install_typed_functions(setup.functions)?;
+    realm.install_typed_functions(setup.functions, setup.kernels)?;
     #[cfg(feature = "baseline-jit")]
     if let Some(hook) = baseline.as_deref() {
         realm.attach_tier_session(hook.tier_session());

@@ -15,7 +15,8 @@
 
 use super::*;
 use crate::domjit::{
-    Call, ClassId, DirectStats, GuardFailure, HostFunction, ResolvedHost, SlowPath,
+    Call, ClassId, DirectStats, GuardFailure, HostEntry, HostFunction, NumericKernel, ResolvedHost,
+    SlowPath,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -44,6 +45,7 @@ pub(crate) enum Direct {
 #[derive(Default)]
 pub(crate) struct HostSetup<'a> {
     pub(crate) functions: &'a [HostFunction],
+    pub(crate) kernels: &'a [NumericKernel],
     pub(crate) stats: Option<&'a mut DirectStats>,
 }
 
@@ -54,11 +56,20 @@ impl Realm {
     pub(crate) fn install_typed_functions(
         self: &Rc<Self>,
         functions: &[HostFunction],
+        kernels: &[NumericKernel],
     ) -> Result<(), Error> {
         for (id, host) in functions.iter().enumerate() {
             let id = u32::try_from(id).map_err(|_| Error::Heap)?;
             let function = self.typed_function(id, host, false)?;
             let name: Vec<u16> = host.name.encode_utf16().collect();
+            self.define_global_builtin(&name, &function)?;
+        }
+        for (id, kernel) in (functions.len()..).zip(kernels) {
+            let id = u32::try_from(id).map_err(|_| Error::Heap)?;
+            let name: Vec<u16> = kernel.name.encode_utf16().collect();
+            let resolved = kernel.resolve();
+            let length = resolved.signature.arguments().len() as u32;
+            let function = self.install_resolved(id, &name, length, resolved)?;
             self.define_global_builtin(&name, &function)?;
         }
         Ok(())
@@ -75,9 +86,24 @@ impl Realm {
         embedder_answers: bool,
     ) -> Result<R, Error> {
         let name: Vec<u16> = host.name.encode_utf16().collect();
-        let function = self.embedded_function(id, &name, f64::from(host.length), false)?;
-        let resolved = Rc::new(ResolvedHost::new(host, embedder_answers));
-        if resolved.scalar.is_some() {
+        self.install_resolved(
+            id,
+            &name,
+            host.length,
+            ResolvedHost::new(host, embedder_answers),
+        )
+    }
+
+    fn install_resolved(
+        self: &Rc<Self>,
+        id: u32,
+        name: &[u16],
+        length: u32,
+        resolved: ResolvedHost,
+    ) -> Result<R, Error> {
+        let function = self.embedded_function(id, name, f64::from(length), false)?;
+        let resolved = Rc::new(resolved);
+        if resolved.entry.is_scalar() {
             self.typed_cells
                 .borrow_mut()
                 .insert(function.object()?.identity(), resolved.clone());
@@ -236,13 +262,13 @@ impl Realm {
         let Some(host) = self.typed_cells.borrow().get(&object.identity()).cloned() else {
             return Ok(None);
         };
-        let Some(scalar) = host.scalar else {
+        if !host.entry.is_scalar() {
             return Ok(None);
-        };
+        }
         if host.is_revoked() || host.signature.check_scalars(words).is_err() {
             return Ok(None);
         }
-        Ok(Some(match scalar(words) {
+        Ok(Some(match host.entry.call_scalar(words) {
             Ok(word) if host.signature.check_scalar_result(word).is_ok() => {
                 self.count(|s| {
                     s.direct += 1;
@@ -292,7 +318,6 @@ impl Realm {
     fn attempt_scalar(
         self: &Rc<Self>,
         host: &ResolvedHost,
-        scalar: crate::domjit::ScalarFunction,
         call: &Call<'_>,
     ) -> Result<Attempt, Error> {
         let mut words = [crate::values::ValueBits::UNDEFINED; crate::domjit::MAX_ARGUMENTS];
@@ -312,7 +337,7 @@ impl Realm {
         if let Err(failure) = host.signature.check_scalars(words) {
             return Ok(Attempt::Refused(Some(failure)));
         }
-        Ok(Attempt::Ran(match scalar(words) {
+        Ok(Attempt::Ran(match host.entry.call_scalar(words) {
             Ok(word) if host.signature.check_scalar_result(word).is_ok() => {
                 self.count(|s| s.direct += 1);
                 Direct::Value(R::Scalar(word))
@@ -342,9 +367,9 @@ impl Realm {
         if !host.signature.is_direct_eligible() {
             return Ok(Attempt::Refused(None));
         }
-        if let Some(scalar) = host.scalar {
-            return self.attempt_scalar(host, scalar, call);
-        }
+        let HostEntry::Direct(fast) = &host.entry else {
+            return self.attempt_scalar(host, call);
+        };
         // Only a class receiver needs the embedder's tag looked up.
         let class = match host.signature.receiver() {
             crate::domjit::Receiver::Class(_) => self.host_class_of(call.receiver),
@@ -353,7 +378,7 @@ impl Realm {
         if let Err(failure) = host.signature.check(class, call.receiver, call.arguments) {
             return Ok(Attempt::Refused(Some(failure)));
         }
-        Ok(Attempt::Ran(match (host.fast)(call) {
+        Ok(Attempt::Ran(match fast(call) {
             Ok(value) => {
                 if host.signature.check_result(&value).is_err() {
                     self.count(|s| s.result_exits += 1);

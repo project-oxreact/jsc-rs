@@ -65,6 +65,7 @@ impl CallCache {
 #[derive(Default)]
 pub(crate) struct HostCalls {
     pub(crate) functions: Vec<HostFunction>,
+    pub(crate) kernels: Vec<crate::domjit::NumericKernel>,
     sites: HashMap<(Option<usize>, usize), CallCache>,
     scratch: Scratch,
 }

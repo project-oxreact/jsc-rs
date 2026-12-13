@@ -821,6 +821,19 @@ impl Script {
         &self,
         budget: usize,
         functions: &[crate::domjit::HostFunction],
+        print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
+    ) -> std::result::Result<HostRun, interpreter::Error> {
+        self.execute_with_kernels(budget, functions, &[], print)
+    }
+
+    /// Install numeric kernels alongside typed hosts. Read them from globalThis.
+    /// Guard nonnumeric inputs in script to retain JavaScript coercion or
+    /// fallback behavior. An unguarded signature mismatch throws TypeError.
+    pub fn execute_with_kernels(
+        &self,
+        budget: usize,
+        functions: &[crate::domjit::HostFunction],
+        kernels: &[crate::domjit::NumericKernel],
         mut print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
     ) -> std::result::Result<HostRun, interpreter::Error> {
         let mut zone = date::Zone::default();
@@ -841,6 +854,7 @@ impl Script {
             },
             interpreter::HostSetup {
                 functions,
+                kernels,
                 stats: Some(&mut stats),
             },
         )?;
