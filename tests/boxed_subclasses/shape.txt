@@ -1,0 +1,99 @@
+proto chain N true true true true true
+proto chain S true true true
+proto chain B true true true
+names N0S0B0 object/false/false/false function/true/false/true constructor
+own props N 0 0
+own props S 0,1,2,length|0,1,2|"h"/false/true/false|number/false/false/false|none
+own props S surrogate 3 1 56832 0,1,2 128512
+own props B 0
+S write index aq20,1,5
+S write index strict TypeError: Attempted to assign to readonly property.
+S write length 2
+S delete false true a
+S delete strict TypeError: Unable to delete property.
+S define 0,1,51
+S define existing TypeError: Attempting to change value of a readonly property.
+S freeze truea2
+S for-in 0,1,x
+S spread a-b
+S for-of 1,2
+S methods HELLO WORLD4ellllo World22211dtruetrueHello World!!Hello World?
+S replace a+b-ca+b+c2b
+S valueOf toString ababstringtrue
+S conv abcabababtruefalsetrueab1
+S as key k1truetrue
+S num 12 6 16 true12
+S ctor args 0 9 null 12true1,2[object Object]10
+S ctor symbol TypeError: Cannot convert a symbol to a string
+S2 3ab!truetruetrue0,1,2
+SB 3ab!truetruetruetrue
+N conv 6 10 -5 5 true false true 5555ttt
+N inc number6number3
+N ctor symbol TypeError: Cannot convert a symbol to a number
+N no new TypeError: Cannot call a class constructor N without |new|
+S no new TypeError: Cannot call a class constructor S without |new|
+B no new TypeError: Cannot call a class constructor B without |new|
+N2 10n2truetruetruetag11
+N3 10n2truetruetruefalse
+B conv tfalsefalsefalsetrue1falsefalsefalse1false
+B ctor args false false true false truefalsetrue
+N statics true 1.5 9007199254740991 true2.220446049250313e-16true
+new.target true true
+new.target arrow true,false,false,true
+super before this ReferenceError: 'super()' must be called in derived constructor before accessing |this| or returning non-object.
+super twice ReferenceError: 'super()' can't be called more than once in a constructor.
+no super ReferenceError: 'super()' must be called in derived constructor before accessing |this| or returning non-object.
+return obj 1 false false
+return prim TypeError: Cannot return a non-object type in the constructor of a derived class X.
+return undefined 8
+super args 2
+super spread abzz
+super call computed q
+fields 3 5 f
+fields S index TypeError: Attempting to change configurable attribute of unconfigurable property.
+fields S other 0,1,5,gq1
+fields S length TypeError: Attempting to change configurable attribute of unconfigurable property.
+private 3 truefalse
+accessor method 8 8
+static method true 3
+super method 5.0 101 5
+super method B truetrue
+super prop functionundefined
+override toFixed own1e+0
+mixin m3truetrue
+mixin S z
+variable base 9 true
+variable base S 1
+class expr true X
+class expr anon true
+shadowed Number 1 true
+Reflect.construct true 5 true
+Reflect.construct S true 2 b
+Reflect.construct B true false
+Reflect.construct own true 5
+Reflect.construct cross TypeError: Type error
+Reflect.construct nonobj proto true 5
+Reflect.construct nonobj proto S true 2
+Reflect.construct fn target true true function
+Reflect.construct bad TypeError: Reflect.construct requires the third argument be a constructor if present
+Reflect.construct arrow TypeError: Reflect.construct requires the third argument be a constructor if present
+new.target fn proto true true
+hasInstance TypeError: Cannot convert a symbol to a string
+cross unbox 8strue
+cross unbox bad TypeError: thisNumberValue called on incompatible object
+cross unbox bad2 TypeError: Type error
+sloppy this true object
+Object() true true
+Object.keys etc a{"a":{"value":1,"writable":true,"enumerable":true,"configurable":true}}a,1
+assign 4
+spread obj {"0":"a","1":"b"}
+spread obj N {"q":1}
+gc 1690
+gc keep v39240
+toString tag 1atrue4
+array 2,3a,b2
+Map key 1 undefined 3
+accessor prototype TypeError: Attempting to change access mechanism for an unconfigurable property.
+typeof functionobjectfunctionobjectfunctionobject
+default ctor length 2
+derived default via call TypeError: Cannot call a class constructor N without |new|

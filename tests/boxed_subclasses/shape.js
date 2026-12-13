@@ -1,0 +1,108 @@
+function show(label, f) { try { print(label, f()); } catch (e) { print(label, e.name + ": " + e.message); } }
+function d(o, k) { var x = Object.getOwnPropertyDescriptor(o, k); if (x === undefined) return "none"; return [typeof x.value === "string" ? JSON.stringify(x.value) : typeof x.value, x.writable, x.enumerable, x.configurable].join("/"); }
+class N extends Number {}
+class S extends String {}
+class B extends Boolean {}
+class N2 extends N { constructor(v) { super(v * 2); this.tag = "n2"; } }
+class N3 extends N2 {}
+class S2 extends S { constructor(v) { super(v + "!"); } }
+class SB extends S2 { extra() { return this.length; } }
+show("proto chain N", function () { var n = new N(1); return (Object.getPrototypeOf(n) === N.prototype) + " " + (Object.getPrototypeOf(N.prototype) === Number.prototype) + " " + (Object.getPrototypeOf(N) === Number) + " " + (N.prototype.constructor === N) + " " + (n.constructor === N); });
+show("proto chain S", function () { var n = new S("a"); return (Object.getPrototypeOf(n) === S.prototype) + " " + (Object.getPrototypeOf(S.prototype) === String.prototype) + " " + (Object.getPrototypeOf(S) === String); });
+show("proto chain B", function () { var n = new B(1); return (Object.getPrototypeOf(n) === B.prototype) + " " + (Object.getPrototypeOf(B.prototype) === Boolean.prototype) + " " + (Object.getPrototypeOf(B) === Boolean); });
+show("names", function () { return N.name + N.length + S.name + S.length + B.name + B.length + " " + d(N, "prototype") + " " + d(N.prototype, "constructor") + " " + Object.getOwnPropertyNames(N.prototype).join(); });
+show("own props N", function () { var n = new N(3); return Object.getOwnPropertyNames(n).length + Object.keys(n).length + " " + Reflect.ownKeys(n).length; });
+show("own props S", function () { var s = new S("héy"); return Object.getOwnPropertyNames(s).join() + "|" + Object.keys(s).join() + "|" + d(s, "0") + "|" + d(s, "length") + "|" + d(s, "3"); });
+show("own props S surrogate", function () { var s = new S("😀x"); return s.length + " " + s[0].length + " " + s.charCodeAt(1) + " " + Object.keys(s).join() + " " + s.codePointAt(0); });
+show("own props B", function () { return Object.getOwnPropertyNames(new B(1)).length; });
+show("S write index", function () { var s = new S("ab"); s[0] = "z"; s[5] = "q"; return s[0] + s[5] + s.length + Object.keys(s).join(); });
+show("S write index strict", function () { "use strict"; var s = new S("ab"); s[0] = "z"; return s[0]; });
+show("S write length", function () { var s = new S("ab"); s.length = 9; return s.length; });
+show("S delete", function () { var s = new S("ab"); return delete s[0] + " " + delete s[7] + " " + s[0]; });
+show("S delete strict", function () { "use strict"; var s = new S("ab"); return delete s[0]; });
+show("S define", function () { var s = new S("ab"); Object.defineProperty(s, "5", {value: 1, enumerable: true}); return Object.keys(s).join() + s[5]; });
+show("S define existing", function () { var s = new S("ab"); Object.defineProperty(s, "0", {value: "q"}); });
+show("S freeze", function () { var s = Object.freeze(new S("ab")); return Object.isFrozen(s) + s[0] + s.length; });
+show("S for-in", function () { var s = new S("ab"); s.x = 1; var r = []; for (var k in s) r.push(k); return r.join(); });
+show("S spread", function () { return [...new S("ab")].join("-"); });
+show("S for-of", function () { var r = []; for (var c of new S("a😀")) r.push(c.length); return r.join(); });
+show("S methods", function () { var s = new S("Hello World"); return s.toUpperCase() + s.indexOf("o") + s.slice(1, 4) + s.substring(2) + s.split(" ").length + s.repeat(2).length + s.trim().length + s.at(-1) + s.includes("lo") + s.startsWith("He") + s.padEnd(13, "!") + s.concat("?"); });
+show("S replace", function () { var s = new S("a-b-c"); return s.replace("-", "+") + s.replaceAll("-", "+") + s.search("b") + s.match("b")[0]; });
+show("S valueOf toString", function () { var s = new S("ab"); return s.valueOf() + s.toString() + typeof s.valueOf() + (s.valueOf() === "ab"); });
+show("S conv", function () { var s = new S("ab"); return s + "c" + `${s}` + String(s) + [s].join() + (s == "ab") + (s === "ab") + (s < "b") + (s + 1); });
+show("S as key", function () { var o = {}; o[new S("k")] = 1; return Object.keys(o).join() + o.k + ("k" in o) + (new S("k") in o); });
+show("S num", function () { return +new S("12") + " " + (new S("3") * 2) + " " + Number(new S("0x10")) + " " + isNaN(new S("x")) + parseInt(new S("12px")); });
+show("S ctor args", function () { return new S().length + " " + new S(undefined).length + " " + new S(null) + " " + new S(12) + new S(true) + new S([1,2]) + new S({}) + new S(1n) + new S(-0); });
+show("S ctor symbol", function () { return new S(Symbol()); });
+show("S2", function () { var s = new S2("ab"); return s.length + s + (s instanceof S) + (s instanceof S2) + (s instanceof String) + Object.keys(s).join(); });
+show("SB", function () { var s = new SB("ab"); return s.extra() + s + (s instanceof SB) + (s instanceof S2) + (s instanceof S) + (Object.getPrototypeOf(SB.prototype) === S2.prototype); });
+show("N conv", function () { var n = new N(5); return (n + 1) + " " + (n * 2) + " " + (-n) + " " + (+n) + " " + (n == 5) + " " + (n === 5) + " " + (n < 6) + " " + `${n}` + String(n) + Number(n) + [n].join() + (n ? "t" : "f") + (new N(0) ? "t" : "f") + (new N(NaN) ? "t" : "f"); });
+show("N inc", function () { var n = new N(5); n++; var m = new N(1); m += 2; return typeof n + n + typeof m + m; });
+show("N ctor symbol", function () { return new N(Symbol()); });
+show("N no new", function () { return N(1); });
+show("S no new", function () { return S("a"); });
+show("B no new", function () { return B(1); });
+show("N2", function () { var n = new N2(5); return n.valueOf() + n.tag + (n instanceof N2) + (n instanceof N) + (n instanceof Number) + Object.keys(n).join() + (n + 1); });
+show("N3", function () { var n = new N3(5); return n.valueOf() + n.tag + (n instanceof N3) + (n instanceof N2) + (n.constructor === N3) + (Object.getPrototypeOf(Object.getPrototypeOf(Object.getPrototypeOf(N3.prototype))) === N.prototype); });
+show("B conv", function () { var b = new B(false); return (b ? "t" : "f") + (!b) + b.valueOf() + b.toString() + (b == false) + (b && 1) + (b || 2) + String(b) + `${b}` + (b + 1) + (b + ""); });
+show("B ctor args", function () { return new B().valueOf() + " " + new B("").valueOf() + " " + new B("a").valueOf() + " " + new B(0n).valueOf() + " " + new B({}).valueOf() + new B(NaN).valueOf() + new B(Symbol()).valueOf(); });
+show("N statics", function () { return N.isInteger(3) + " " + N.parseFloat("1.5") + " " + N.MAX_SAFE_INTEGER + " " + (N.isNaN === Number.isNaN) + N.EPSILON + (N.parseInt === Number.parseInt); });
+show("new.target", function () { var seen; class X extends Number { constructor() { super(1); seen = new.target; } } class Y extends X {} new X; var a = seen === X; new Y; return a + " " + (seen === Y); });
+show("new.target arrow", function () { var seen = []; class X extends String { constructor() { var f = () => new.target; super("a"); seen.push(f() === X, f() === Y); } } class Y extends X {} new X; new Y; return seen.join(); });
+show("super before this", function () { class X extends Number { constructor() { this.x = 1; super(1); } } return new X; });
+show("super twice", function () { class X extends Number { constructor() { super(1); super(2); } } return new X; });
+show("no super", function () { class X extends Number { constructor() { } } return new X; });
+show("return obj", function () { class X extends Number { constructor() { super(1); return {a: 1}; } } var x = new X; return x.a + " " + (x instanceof X) + " " + (x instanceof Number); });
+show("return prim", function () { class X extends Number { constructor() { super(1); return 5; } } return new X; });
+show("return undefined", function () { class X extends Number { constructor() { super(7); return undefined; } } return new X + 1; });
+show("super args", function () { class X extends Number { constructor(a, b, c) { super(b, a, c); } } return new X(1, 2, 3).valueOf(); });
+show("super spread", function () { class X extends String { constructor(...a) { super(...a); } } return new X("ab", "cd") + new X(...["zz"]); });
+show("super call computed", function () { var args = ["q"]; class X extends String { constructor() { super(...args); } } return new X + ""; });
+show("fields", function () { class X extends Number { f = this.valueOf() + 1; static s = 5; } var x = new X(2); return x.f + " " + X.s + " " + Object.keys(x).join(); });
+show("fields S index", function () { class X extends String { 0 = "q"; } return new X("ab"); });
+show("fields S other", function () { class X extends String { 5 = "q"; g = 1; } var x = new X("ab"); return Object.keys(x).join() + x[5] + x.g; });
+show("fields S length", function () { class X extends String { length = 9; } return new X("ab"); });
+show("private", function () { class X extends Number { #p = 3; get p() { return this.#p; } static has(o) { return #p in o; } } var x = new X(1); return x.p + " " + X.has(x) + X.has(new Number(1)); });
+show("accessor method", function () { class X extends Number { get double() { return this * 2; } twice() { return this.valueOf() * 2; } } var x = new X(4); return x.double + " " + x.twice(); });
+show("static method", function () { class X extends Number { static make(v) { return new this(v); } } var x = X.make(3); return (x instanceof X) + " " + x.valueOf(); });
+show("super method", function () { class X extends Number { fixed() { return super.toFixed(1); } str() { return super.toString(2); } val() { return super.valueOf(); } } var x = new X(5); return x.fixed() + " " + x.str() + " " + x.val(); });
+show("super method B", function () { class X extends Boolean { s() { return super.toString(); } v() { return super.valueOf(); } } var x = new X(1); return x.s() + x.v(); });
+show("super prop", function () { class X extends Number { m() { return typeof super.toFixed + typeof super.nope; } } return new X(1).m(); });
+show("override toFixed", function () { class X extends Number { toFixed() { return "own"; } } return new X(1).toFixed() + new X(1).toExponential(); });
+show("mixin", function () { var M = function (Base) { return class extends Base { mixed() { return "m" + this.valueOf(); } }; }; class X extends M(Number) {} var x = new X(3); return x.mixed() + (x instanceof Number) + (x instanceof X); });
+show("mixin S", function () { var M = (Base) => class extends Base { tail() { return this[this.length - 1]; } }; class X extends M(String) {} return new X("xyz").tail(); });
+show("variable base", function () { var Base = Number; class X extends Base {} return new X(9).valueOf() + " " + (Object.getPrototypeOf(X) === Number); });
+show("variable base S", function () { var Base = String; class X extends Base {} return new X("9").length; });
+show("class expr", function () { var X = class extends Boolean {}; return new X(1).valueOf() + " " + X.name; });
+show("class expr anon", function () { return (class extends Number {}).name === "" ; });
+show("shadowed Number", function () { function Number() { this.z = 1; } class X extends Number {} return new X().z + " " + (Object.getPrototypeOf(X) === Number); });
+show("Reflect.construct", function () { var x = Reflect.construct(Number, [5], N); return (x instanceof N) + " " + x.valueOf() + " " + (Object.getPrototypeOf(x) === N.prototype); });
+show("Reflect.construct S", function () { var x = Reflect.construct(String, ["ab"], S2); return (x instanceof S2) + " " + x.length + " " + x[1]; });
+show("Reflect.construct B", function () { var x = Reflect.construct(Boolean, [0], B); return (x instanceof B) + " " + x.valueOf(); });
+show("Reflect.construct own", function () { var x = Reflect.construct(N, [5]); return (x instanceof N) + " " + x.valueOf(); });
+show("Reflect.construct cross", function () { var x = Reflect.construct(N, [5], S); return (x instanceof S) + " " + (x instanceof N) + " " + (x instanceof Number) + " " + typeof x.valueOf() + " " + Object.getOwnPropertyNames(x).length; });
+show("Reflect.construct nonobj proto", function () { function F() {} F.prototype = 1; var x = Reflect.construct(Number, [5], F); return (Object.getPrototypeOf(x) === Number.prototype) + " " + x.valueOf(); });
+show("Reflect.construct nonobj proto S", function () { function F() {} F.prototype = null; var x = Reflect.construct(String, ["ab"], F); return (Object.getPrototypeOf(x) === String.prototype) + " " + x.length; });
+show("Reflect.construct fn target", function () { function F() { this.t = new.target === N; } var x = Reflect.construct(F, [], N); return x.t + " " + (x instanceof N) + " " + typeof x.valueOf; });
+show("Reflect.construct bad", function () { return Reflect.construct(Number, [1], {}); });
+show("Reflect.construct arrow", function () { return Reflect.construct(Number, [1], () => 1); });
+show("new.target fn proto", function () { function F() {} var x = Reflect.construct(Number, [2], F); return (Object.getPrototypeOf(x) === F.prototype) + " " + (x instanceof F); });
+show("hasInstance", function () { return Object.getOwnPropertyNames(N).join() + Symbol.hasInstance in N; });
+show("cross unbox", function () { return Number.prototype.valueOf.call(new N(8)) + String.prototype.valueOf.call(new S("s")) + Boolean.prototype.valueOf.call(new B(1)); });
+show("cross unbox bad", function () { return Number.prototype.valueOf.call(new S("s")); });
+show("cross unbox bad2", function () { return String.prototype.toString.call(new N(1)); });
+show("sloppy this", function () { function f() { return this; } var n = new N(1); return (f.call(n) === n) + " " + typeof f.call(n); });
+show("Object()", function () { var n = new N(1); return (Object(n) === n) + " " + (new Object(n) === n); });
+show("Object.keys etc", function () { var n = new N(3); n.a = 1; return Object.keys(n).join() + JSON.stringify(Object.getOwnPropertyDescriptors(n)) + Object.entries(n).join(); });
+show("assign", function () { var n = Object.assign(new N(3), {a: 1}); return n.a + n.valueOf(); });
+show("spread obj", function () { var s = new S("ab"); return JSON.stringify({...s}); });
+show("spread obj N", function () { var n = new N(3); n.q = 1; return JSON.stringify({...n}); });
+show("gc", function () { var n = 0; for (var i = 0; i < 300; i++) { var x = new N2(i); n += x.valueOf() % 3; var s = new S2("k" + i); n += s.length; } return n; });
+show("gc keep", function () { var keep = []; for (var i = 0; i < 40; i++) keep.push(new S("v" + i)); for (var j = 0; j < 300; j++) new N(j); return keep[39] + keep[0].length + keep.length; });
+show("toString tag", function () { return String(new N(1)) + String(new S("a")) + String(new B(1)) + `${new N2(2)}`; });
+show("array", function () { return [new N(1), new N(2)].map(function (x) { return x + 1; }).join() + [new S("b"), new S("a")].sort().join() + [new N(1)].concat(new N(2)).length; });
+show("Map key", function () { var k = new N(1); var m = new Map([[k, 1]]); return m.get(k) + " " + m.get(1) + " " + new Set([k, new N(1), 1]).size; });
+show("accessor prototype", function () { function F() {} Object.defineProperty(F, "prototype", {get: function () { return {}; }}); return Reflect.construct(Number, [1], F); });
+show("typeof", function () { return typeof N + typeof new N + typeof S + typeof new S("") + typeof B + typeof new B; });
+show("default ctor length", function () { class X extends Number { constructor(a, b) { super(a); } } return X.length; });
+show("derived default via call", function () { return Reflect.apply(N, undefined, [1]); });

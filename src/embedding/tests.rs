@@ -269,6 +269,8 @@ fn snapshots_refuse_values_with_unsupported_internal_slots() {
         "Symbol.prototype",
         "Object(1)",
         "Object(1n)",
+        "new (class extends Number {})(1)",
+        "[new (class extends String {})('a')]",
         "[Object(2n)]",
         "({held: Object(3n)})",
         "BigInt",

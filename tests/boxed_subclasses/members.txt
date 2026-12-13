@@ -1,0 +1,29 @@
+instanceof true,false,true,false,true,false,true,true,false,false,false,false,false
+S override method call own
+S added method A!
+S added method idx ac
+S getter length 6
+S this in ctor 4
+S keys with extra 0,1,7,z
+S own names order 0,1,length,z
+N Object.keys extra z["z"]
+acc proto TypeError: Attempting to change access mechanism for an unconfigurable property.
+acc proto S TypeError: Attempting to change access mechanism for an unconfigurable property.
+proto replaced later function
+class heritage prototype changed false
+heritage Number.prototype swap true
+extends Number.prototype error TypeError: The superclass is not a constructor.
+extends null proto Number null
+super in fn ctor chain true 3
+static inheritance 1 truefalse
+class prototype desc false false false
+toString.call etc true
+Number.prototype members via sub true
+sub proto valueOf TypeError: thisNumberValue called on incompatible object
+sub proto valueOf S TypeError: Type error
+sub proto valueOf recv TypeError: thisNumberValue called on incompatible object
+exotic length on S.prototype 0
+S sub proto idx undefined
+N async function
+N gen a,b,c
+S iter custom
