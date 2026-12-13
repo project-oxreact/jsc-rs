@@ -166,7 +166,6 @@ fn set_algebra_guards_unsupported_set_like_protocols() {
         "new Set([1]).union({})",
         "new Set([1]).intersection({ size: 0, has: function () {}, keys: function () {} })",
         "new Set([1]).difference([1])",
-        "new Set([1]).isSubsetOf({})",
     ] {
         let result = compile(&source.encode_utf16().collect::<Vec<_>>())
             .unwrap()

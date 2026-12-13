@@ -189,6 +189,11 @@ impl Realm {
                     F::BuiltinFrame(BuiltinFrame::MapGetOrInsertComputed),
                 )?),
                 "getOrInsertComputed" => continue,
+                "isSubsetOf" if !map => data(method(
+                    name,
+                    1,
+                    F::BuiltinFrame(BuiltinFrame::SetIsSubsetOf),
+                )?),
                 "isSupersetOf" if !map => data(method(
                     name,
                     1,

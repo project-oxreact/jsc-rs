@@ -37,7 +37,7 @@
 //! whose result would exceed that limit throws the collection `RangeError`.
 
 use super::*;
-use crate::objects::{CollectionKind, IterationKind};
+use crate::objects::{CollectionKind, IterationKind, IterationStep};
 
 const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
 
@@ -126,6 +126,28 @@ impl Runtime<'_> {
         realm.load(id)
     }
 
+    /// Advance an internal Set keys iterator without consulting its `next`
+    /// property. Returns `[done, value]`.
+    pub(crate) fn set_internal_iterator_next(
+        &self,
+        iterator: &R,
+        _site: Site<'_>,
+    ) -> Result<R, Error> {
+        let R::Object(object) = iterator else {
+            return Err(Error::Heap);
+        };
+        let (done, value) = match self
+            .realm()
+            .space
+            .collection_iterator_next(object.0.id)
+            .map_err(|_| Error::Heap)?
+        {
+            IterationStep::Done => (Word::TRUE, UNDEFINED),
+            IterationStep::Item { key, .. } => (Word::FALSE, self.realm().load(key)?),
+        };
+        self.array(vec![done.into(), value])
+    }
+
     /// The real-Set/Map fast path, or `undefined` when the argument needs the
     /// generic set-like protocol.
     pub(crate) fn set_superset_real(
@@ -146,6 +168,31 @@ impl Runtime<'_> {
         }
         self.set_algebra(
             CollectionMethod::IsSupersetOf,
+            &[receiver.clone(), other.clone()],
+            site,
+        )
+    }
+
+    /// The real-Set/Map fast path for `isSubsetOf`, or `undefined` when the
+    /// argument needs the generic set-like protocol.
+    pub(crate) fn set_subset_real(
+        &self,
+        receiver: &R,
+        other: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        if receiver.collection_kind() != Some(CollectionKind::Set) {
+            return Err(self.throw_type_error("Set operation called on non-Set object", site));
+        }
+        if !matches!(
+            other.collection_kind(),
+            Some(CollectionKind::Set | CollectionKind::Map)
+        ) || !self.set_superset_storage_safe(other)?
+        {
+            return Ok(UNDEFINED);
+        }
+        self.set_algebra(
+            CollectionMethod::IsSubsetOf,
             &[receiver.clone(), other.clone()],
             site,
         )

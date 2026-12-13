@@ -102,6 +102,7 @@ show("live-delete-reinsert", () => runLive("delete-reinsert", s => { s.delete(2)
 show("live-reinsert-visited", () => runLive("reinsert-visited", s => { s.delete(1); s.add(1); }));
 show("live-clear-add", () => runLive("clear-add", s => { s.clear(); s.add(9); }));
 show("live-delete-all-add", () => runLive("delete-all-add", s => { s.delete(1); s.delete(2); s.delete(3); s.delete(4); s.add(9); }));
+show("next-protected", () => { let proto=Object.getPrototypeOf(new Set().keys()); let saved=proto.next; proto.next=function(){throw new Error("replaced")}; try { return new Set([1,2]).isDisjointFrom({size:3,has(v){return v===9},keys(){throw new Error("keys")}}); } finally { proto.next=saved; } });
 show("pristine-set", () => [new Set([1]).isDisjointFrom(new Set([2])), new Set([1]).isDisjointFrom(new Set([1]))]);
 show("pristine-map", () => [new Set([1]).isDisjointFrom(new Map([[2, "x"]])), new Set([1]).isDisjointFrom(new Map([[1, "x"]]))]);
 "#;
@@ -124,6 +125,7 @@ live-delete-reinsert:["delete-reinsert",true,["has:1","has:3","has:4","has:2"],[
 live-reinsert-visited:["reinsert-visited",true,["has:1","has:2","has:3","has:4","has:1"],[2,3,4,1]]
 live-clear-add:["clear-add",true,["has:1","has:9"],[9]]
 live-delete-all-add:["delete-all-add",true,["has:1","has:9"],[9]]
+next-protected:true
 pristine-set:[true,false]
 pristine-map:[true,false]
 "#;

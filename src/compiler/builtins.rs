@@ -282,7 +282,9 @@ pub(super) enum Host {
     /// Steps of `Set.prototype.isSupersetOf`'s set-like path.
     SetInternalSize,
     SetInternalKeysIterator,
+    SetInternalIteratorNext,
     SetSupersetReal,
+    SetSubsetReal,
     SetDisjointReal,
     SetLikeObject,
     SetLikeSize,
@@ -2817,11 +2819,17 @@ impl Builtin {
             Host::SetInternalKeysIterator => {
                 return runtime.set_internal_keys_iterator(first, site);
             }
+            Host::SetInternalIteratorNext => {
+                return runtime.set_internal_iterator_next(first, site);
+            }
             Host::SetSupersetReal => {
                 return runtime.set_superset_real(first, argument(args, 1), site);
             }
             Host::SetDisjointReal => {
                 return runtime.set_disjoint_real(first, argument(args, 1), site);
+            }
+            Host::SetSubsetReal => {
+                return runtime.set_subset_real(first, argument(args, 1), site);
             }
             Host::SetLikeObject => return runtime.set_like_object(first, site),
             Host::SetLikeSize => return runtime.set_like_size(first, site),

@@ -25,13 +25,13 @@
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-//! The set-like-key paths of `Set.prototype.isSupersetOf` and
-//! `Set.prototype.isDisjointFrom`.
+//! The set-like-key paths of `Set.prototype.isSubsetOf`,
+//! `isSupersetOf` and `isDisjointFrom`.
 //!
 //! Real Set/Map arguments keep the internal storage fast path. Any other
-//! object follows GetSetRecord and uses the generic keys iterator. The
-//! disjoint predicate chooses the smaller side and closes `keys` when a shared
-//! key ends the operation early.
+//! object follows GetSetRecord. Subset walks the receiver's protected live
+//! internal iterator, disjoint chooses the smaller side and closes `keys` when
+//! a shared key ends the operation early.
 
 use super::conversion::Hint;
 use super::*;
@@ -149,20 +149,22 @@ impl Compiler<'_> {
             call,
             false,
         )?;
-        let own_next = self.iterator_member(own_iterator, "next")?;
-        let own_iter = self.direct_iterator(own_iterator, own_next)?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let one = self.constant(Word::from_i32(1))?;
         let own_loop = self.out.new_label();
         self.out.bind(own_loop)?;
-        self.iterator_next(&own_iter)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(own_iter.done)], true_done)?;
-        let other_has = self.emit_call_with_receiver(
-            Callee::Register(has),
-            &[own_iter.item],
+        let step = self.emit_call(
+            Callee::Host(Host::SetInternalIteratorNext),
+            &[own_iterator],
             call,
             false,
-            Some(first),
         )?;
+        let step_done = self.get_member((step, zero))?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(step_done)], true_done)?;
+        let item = self.get_member((step, one))?;
+        let other_has =
+            self.emit_call_with_receiver(Callee::Register(has), &[item], call, false, Some(first))?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(other_has)], own_false)?;
         self.out.branch(opcode("op_jmp"), &[], own_loop)?;
@@ -198,6 +200,75 @@ impl Compiler<'_> {
         self.out.bind(keys_false)?;
         // A shared key from keys() closes the iterator before returning false.
         self.close_iterator(iter.state, call)?;
+        let false_value = self.constant(Word::FALSE)?;
+        self.mov(result, false_value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(true_done)?;
+        let true_value = self.constant(Word::TRUE)?;
+        self.mov(result, true_value)?;
+        self.out.bind(done)?;
+        Ok((result, 1))
+    }
+
+    pub(super) fn set_is_subset_of(&mut self, call: (usize, usize)) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        let receiver = first - 1;
+        let fast = self.emit_call(
+            Callee::Host(Host::SetSubsetReal),
+            &[receiver, first],
+            call,
+            false,
+        )?;
+        let generic = self.out.new_label();
+        let done = self.out.new_label();
+        let result = self.local()?;
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(fast)], generic)?;
+        self.mov(result, fast)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(generic)?;
+
+        let (other_size, has, _keys) = self.set_like_record(call, "Set.prototype.isSubsetOf")?;
+        // Reading size, has and keys may have changed the receiver.
+        let this_size = self.emit_call(
+            Callee::Host(Host::SetInternalSize),
+            &[receiver],
+            call,
+            false,
+        )?;
+        let false_done = self.out.new_label();
+        let true_done = self.out.new_label();
+        let larger = self.binary(BinaryOp::Gt, this_size, other_size, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(larger)], false_done)?;
+
+        let iterator = self.emit_call(
+            Callee::Host(Host::SetInternalKeysIterator),
+            &[receiver],
+            call,
+            false,
+        )?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let one = self.constant(Word::from_i32(1))?;
+        let step_loop = self.out.new_label();
+        self.out.bind(step_loop)?;
+        let step = self.emit_call(
+            Callee::Host(Host::SetInternalIteratorNext),
+            &[iterator],
+            call,
+            false,
+        )?;
+        let done_value = self.get_member((step, zero))?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(done_value)], true_done)?;
+        let item = self.get_member((step, one))?;
+        let other_has =
+            self.emit_call_with_receiver(Callee::Register(has), &[item], call, false, Some(first))?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(other_has)], false_done)?;
+        self.out.branch(opcode("op_jmp"), &[], step_loop)?;
+
+        self.out.bind(false_done)?;
         let false_value = self.constant(Word::FALSE)?;
         self.mov(result, false_value)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
