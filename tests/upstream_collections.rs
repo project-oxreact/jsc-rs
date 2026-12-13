@@ -46,11 +46,11 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // Building a map from a symbol is not supported.
     (
         "map-constructor.js",
-        Fails("Unsupported { offset: 92, opcode: \"op_call\" }"),
+        Fails("Unsupported { offset: 258, opcode: \"op_call\" }"),
     ),
     (
         "set-constructor.js",
-        Fails("Unsupported { offset: 70, opcode: \"op_call\" }"),
+        Fails("Unsupported { offset: 236, opcode: \"op_call\" }"),
     ),
     ("map-set-check-failure.js", Passes),
     ("set-add-check-failure.js", Passes),
