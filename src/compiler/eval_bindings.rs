@@ -71,7 +71,7 @@ impl Compiler<'_> {
             if self.scopes[scope].contains_key(name) {
                 continue;
             }
-            if name == "eval" && !self.eval {
+            if matches!(name, "eval" | "Function") && !self.eval {
                 continue;
             }
             if self.host_global(name) {
@@ -143,7 +143,7 @@ impl Compiler<'_> {
         name != "this"
             && !name.contains('.')
             && self.var_objects(name).next().is_some()
-            && (name == "eval" || !self.host_global(name))
+            && (matches!(name, "eval" | "Function") || !self.host_global(name))
     }
 
     // Resolve before the RHS. A call on the RHS may itself add a closer

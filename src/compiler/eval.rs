@@ -100,7 +100,7 @@ impl Compiler<'_> {
 impl Context {
     fn compile(
         &self,
-        source: &[u16],
+        input: &interpreter::DynamicSource,
         runtime: Runtime<'_>,
         offset: usize,
         budget: &mut usize,
@@ -110,7 +110,14 @@ impl Context {
             .checked_sub(self.cost)
             .ok_or(VmError::BudgetExceeded(offset))?;
         let new_target = self.scopes.iter().any(|s| s.contains_key("new.target"));
-        let tree = parser::parse_script(source, self.strict, new_target).map_err(|err| {
+        let source = &input.text;
+        let (tree, constructor) = match input.parameters.clone() {
+            Some(range) => {
+                parser::parse_dynamic_function(source, range).map(|(tree, id)| (tree, Some(id)))
+            }
+            None => parser::parse_script(source, self.strict, new_target).map(|tree| (tree, None)),
+        }
+        .map_err(|err| {
             if err.message.contains("limit exceeded")
                 || err.message.contains("unsupported")
                 || err.message.contains("super")
@@ -129,7 +136,7 @@ impl Context {
                 },
             )
         })?;
-        if !tree.strict {
+        if !tree.strict && constructor.is_none() {
             if tree.sloppy_hoists.contains_key(&None) {
                 return Err(VmError::Unsupported {
                     offset,
@@ -165,7 +172,7 @@ impl Context {
             }
         }
         let unit = self
-            .lower(&tree, base)
+            .lower(&tree, base, constructor)
             .map_err(|error| VmError::Unsupported {
                 offset,
                 opcode: match error {
@@ -180,7 +187,12 @@ impl Context {
         Ok(unit)
     }
 
-    fn lower(&self, tree: &Program, base: usize) -> Result<DynamicCode<Builtin>> {
+    fn lower(
+        &self,
+        tree: &Program,
+        base: usize,
+        constructor: Option<parser::FunctionId>,
+    ) -> Result<DynamicCode<Builtin>> {
         let mut scopes = self.scopes.clone();
         let mut functions = FunctionTable {
             base: Some(base),
@@ -193,7 +205,15 @@ impl Context {
         eval.strict = tree.strict;
         eval.eval = true;
         eval.emit("op_enter", &[])?;
-        eval.body(tree, &tree.body, None, 0)?;
+        if let Some(id) = constructor {
+            // The public name does not create an "anonymous" binding.
+            let slot = eval.direct_function(tree, id, None, 0)?;
+            let name = eval.constant(RuntimeValue::text("anonymous"))?;
+            let function = eval.named_function(tree, Some(id), slot, name)?;
+            eval.emit("op_ret", &[Register(function)])?;
+        } else {
+            eval.body(tree, &tree.body, None, 0)?;
+        }
         let main = eval.finish(0, FunctionKind::Callable)?;
         let scope_cost = functions.scope_cost;
         let functions = functions.finish();

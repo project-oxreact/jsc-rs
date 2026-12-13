@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 mod dynamic;
-pub(crate) use dynamic::{DynamicCode, EvalCompiler};
+pub(crate) use dynamic::{DynamicCode, DynamicSource, EvalCompiler};
 
 // A suspended eval frame owns its bytecode and source. Cloning the handle
 // keeps both stable while calls push, pop or reclaim frames.
@@ -764,20 +764,29 @@ pub(crate) fn execute_script<B: Copy>(
                     }
                     _ => None,
                 };
-                if matches!(host_constructor, Some(HostConstructor::Eval)) && !construct {
-                    let input = args
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| Word::UNDEFINED.into());
-                    if input.string_len().is_none() {
-                        active.frame().0.write(dst, input)?;
-                        continue;
+                let request = match host_constructor {
+                    Some(HostConstructor::Eval) if !construct => {
+                        let Some(input) = args.first().filter(|v| v.string_len().is_some()) else {
+                            active.frame().0.write(
+                                dst,
+                                args.into_iter()
+                                    .next()
+                                    .unwrap_or_else(|| Word::UNDEFINED.into()),
+                            )?;
+                            continue;
+                        };
+                        Some((dynamic::Input::Eval(input), block.eval_sites.get(&offset)))
                     }
-                    let direct = block.eval_sites.get(&offset);
+                    Some(HostConstructor::Function) => {
+                        Some((dynamic::Input::Function(&args), None))
+                    }
+                    _ => None,
+                };
+                if let Some((input, direct)) = request {
                     let compiler = direct.or(main.global_eval.as_ref());
                     let code = match dynamic.compile(
                         compiler,
-                        &input,
+                        input,
                         &mut functions,
                         Runtime::new(&realm),
                         offset,
@@ -838,6 +847,7 @@ pub(crate) fn execute_script<B: Copy>(
                             .and_then(|&(start, end)| source.get(start..end))
                             .unwrap_or_default();
                         Some(match host_constructor.expect("checked above") {
+                            HostConstructor::Function => unreachable!(),
                             HostConstructor::Eval => Err(Runtime::new(&realm).throw_type_error(
                                 "eval is not a constructor",
                                 Site { offset, text },

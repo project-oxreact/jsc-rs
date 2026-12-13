@@ -82,6 +82,29 @@ const CASES: &[(&str, &str)] = &[
       try{e('throw 22')}catch(n){print(n)}try{new eval('2')}catch(err){print(err.name)}",
       "ReferenceError\n5 6 undefined\n22\nTypeError"),
     ("let x=1; function f(){let x=7;print(eval(...['x']),eval('x'),(eval)('x'))}f()", "7 7 7"),
+    ("let x=1;function make(){'use strict';let x=4;
+        return Function('a','b','return [a+b,x,typeof anonymous,this===globalThis,arguments.length].join()')}
+       let f=make();x=2;print(f(3,4),f.name,f.length,typeof f,Function.length,Function.name,Function===globalThis.Function)",
+       "7,2,undefined,true,2 anonymous 2 function 1 Function true"),
+    ("let F=Function;let C=new F('a,b','this.sum=a+b; this.ctor=new.target');
+       let c=new C(3,4);print(c.sum,c.ctor===C,c instanceof C,Function()(),new Function('return 9')())",
+       "7 true true undefined 9"),
+    ("let f=Function('a','b=2','...r','return [a,b,r.length,arguments.length].join()');
+       print(f.length,f(3),f(1,3,5),Function('\"use strict\";return this')(), Function('a','a','return a')(1,2))",
+       "1 3,2,0,1 1,3,1,3 undefined 2"),
+    ("let x=2; let f=eval('Function(\"x\", \"return eval(code)\")');let code='x+=3; x';
+       print(f(5),x,Function('return ()=>++x')()(),x);",
+       "8 2 3 3"),
+    ("let n=0;function check(a,b){try{Function(a,b)}catch(e){print(e.name)}}
+       check('a,b','return )');check('a,a','\"use strict\";');check('a=2','\"use strict\";');
+       check('a) { n++ } //','return 4');check('a/*','*/ n++');check('x','} n++; {');
+       check(Symbol(),'');print(n)",
+       "SyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nTypeError\n0"),
+    ("let log=''; function part(n,s){log+=n;return s}
+       let f=new Function(...[part(1,'x'),part(2,'return x+1')]);print(log,f(4));
+       try{Function('throw 8')()}catch(e){print(e)}",
+       "12 5\n8"),
+    ("let f=Function('a// end','return a // end');print(f(4),Function(3)(),Function(null)(),Function('return this.x').call({x:2}))","4 undefined undefined 2"),
 ];
 
 fn script(source: &str) -> Script {
@@ -118,6 +141,8 @@ fn direct_eval_limits() {
         assert_eq!(repeat.execute_value(1000).unwrap().to_string(), "4");
     }
     for source in [
+        "Function('let n=200;while(n-->0){}')()",
+        "Function(' '.repeat(300))",
         "eval('let n=200;while(n-->0){}')",
         "eval(' '.repeat(300))",
         "let s='eval(s)';eval(s)",
@@ -139,6 +164,7 @@ fn direct_eval_limits() {
     );
     for (source, expected) in [
         ("eval(' '.repeat(17000))", "eval source limit"),
+        ("Function(' '.repeat(17000))", "eval source limit"),
         ("eval('var Math=1')", "eval replacing a host global"),
         (
             "function f(x=eval('var y')){}f()",

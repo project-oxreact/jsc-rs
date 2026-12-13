@@ -72,6 +72,16 @@ pub(crate) fn parse_script(
     inherited_strict: bool,
     new_target: bool,
 ) -> Result<Program, ParseError> {
+    let mut parser = script_parser(source, inherited_strict, new_target);
+    parser.program.body = parser.statement_list()?;
+    if parser.token.kind != TokenKind::Eof {
+        return Err(parser.error("unexpected closing brace"));
+    }
+    parser.finish_hoists(None, &[]);
+    Ok(parser.program)
+}
+
+fn script_parser(source: &[u16], inherited_strict: bool, new_target: bool) -> Parser<'_> {
     let mut lexer = Lexer::utf16(source);
     let strict = inherited_strict || strict_prologue(lexer.clone());
     if strict {
@@ -80,7 +90,7 @@ pub(crate) fn parse_script(
     let end = lexer.position();
     let before_token = lexer.clone();
     let token = lexer.next_token();
-    let mut parser = Parser {
+    Parser {
         lexer,
         before_token,
         token,
@@ -102,13 +112,31 @@ pub(crate) fn parse_script(
         loops: 0,
         depth: 0,
         arrow_heads: HashMap::new(),
-    };
-    parser.program.body = parser.statement_list()?;
-    if parser.token.kind != TokenKind::Eof {
-        return Err(parser.error("unexpected closing brace"));
     }
-    parser.finish_hoists(None, &[]);
-    Ok(parser.program)
+}
+
+/// Validate the parameter list independently so a token or comment cannot
+/// consume the delimiter separating the two user-controlled fragments.
+pub(crate) fn parse_dynamic_function(
+    source: &[u16],
+    parameters: std::ops::Range<usize>,
+) -> Parsed<(Program, FunctionId)> {
+    let mut formals = script_parser(&source[parameters], false, true);
+    formals.parameters(MethodKind::Ordinary)?;
+    if formals.token.kind != TokenKind::Eof {
+        return Err(formals.error("unexpected input after function parameters"));
+    }
+    let mut parser = script_parser(source, false, false);
+    let start = parser.token.span.start;
+    let id = parser.function(false)?;
+    if parser.token.kind != TokenKind::Eof || parser.end.offset != source.len() {
+        return Err(parser.error("unexpected input after function body"));
+    }
+    parser.program.expressions.push(Expr {
+        kind: ExprKind::Function(id),
+        span: parser.span_since(start),
+    });
+    Ok((parser.program, id))
 }
 
 // Probe just the directive prologue, then lex it in the chosen mode. This

@@ -142,7 +142,7 @@ impl Compiler<'_> {
             (None, InferredName::Property(key)) => key,
             _ => self.constant(RuntimeValue::text(name.unwrap_or_default()))?,
         };
-        let function = self.class_function(p, constructor, index, class_name)?;
+        let function = self.named_function(p, constructor, index, class_name)?;
         if let Some(brand) = brands.constructor {
             self.mov(brand, function)?;
         }
@@ -184,7 +184,7 @@ impl Compiler<'_> {
                     let index = self.direct_function(p, *function, None, depth)?;
                     let value = if *kind == MethodKind::Ordinary {
                         let label = self.constant(RuntimeValue::text(name))?;
-                        self.class_function(p, Some(*function), index, label)?
+                        self.named_function(p, Some(*function), index, label)?
                     } else {
                         self.function_value(index, false)?
                     };
@@ -229,7 +229,7 @@ impl Compiler<'_> {
                 prototype
             };
             if kind == MethodKind::Ordinary {
-                let method = self.class_function(p, Some(id), index, key)?;
+                let method = self.named_function(p, Some(id), index, key)?;
                 self.define_data(owner, key, method, interpreter::METHOD_ATTRIBUTES)?;
             } else {
                 let accessor = self.function_value(index, false)?;
@@ -316,7 +316,7 @@ impl Compiler<'_> {
         Ok(index)
     }
 
-    fn class_function(
+    pub(super) fn named_function(
         &mut self,
         p: &Program,
         id: Option<FunctionId>,
@@ -704,6 +704,6 @@ impl Compiler<'_> {
             Some(name) => self.constant(RuntimeValue::text(name))?,
             None => key,
         };
-        self.class_function(p, Some(function), index, name)
+        self.named_function(p, Some(function), index, name)
     }
 }

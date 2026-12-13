@@ -202,9 +202,11 @@ pub(super) fn references(p: &Program) -> References {
     References {
         functions: needed,
         direct_eval,
-        dynamic: p.expressions.iter().any(|expr|match &expr.kind {
-            ExprKind::Identifier(name) | ExprKind::Member{property:parser::Property::Named(name),..}=>name=="eval",
-            ExprKind::Member{property:parser::Property::Computed(key),..}=>matches!(&p.expr(*key).kind,ExprKind::String(name) if name.iter().copied().eq("eval".encode_utf16())),
+        dynamic: p.expressions.iter().any(|expr| match &expr.kind {
+            ExprKind::Identifier(name) | ExprKind::Member {property:parser::Property::Named(name),..} => matches!(name.as_str(),"eval"|"Function"),
+            ExprKind::Member {property:parser::Property::Computed(key),..} => {
+                matches!(&p.expr(*key).kind,ExprKind::String(name) if ["eval","Function"].iter().any(|key| name.iter().copied().eq(key.encode_utf16())))
+            }
             _=>false,
         }),
         block_arguments,

@@ -9,8 +9,9 @@ pub(crate) struct DynamicCode<B> {
     pub cost: usize,
 }
 
-pub(crate) type EvalCompiler<B> =
-    Box<dyn Fn(&[u16], Runtime<'_>, usize, &mut usize, usize) -> Result<DynamicCode<B>, Error>>;
+pub(crate) type EvalCompiler<B> = Box<
+    dyn Fn(&DynamicSource, Runtime<'_>, usize, &mut usize, usize) -> Result<DynamicCode<B>, Error>,
+>;
 
 pub(super) struct Dynamic {
     remaining_functions: usize,
@@ -32,7 +33,7 @@ impl Dynamic {
     pub(super) fn compile<'a, B>(
         &mut self,
         compiler: Option<&EvalCompiler<B>>,
-        input: &RuntimeValue,
+        input: Input<'_>,
         functions: &mut Vec<Code<'a, B>>,
         runtime: Runtime<'_>,
         offset: usize,
@@ -42,20 +43,10 @@ impl Dynamic {
             offset,
             opcode: "unplanned global compilation",
         })?;
-        let len = input.string_len().ok_or(Error::Heap)?;
-        if len > MAX_SOURCE {
-            return Err(Error::Unsupported {
-                offset,
-                opcode: "eval source limit",
-            });
-        }
-        // Charge before flattening ropes or entering the parser.
-        *budget = budget
-            .checked_sub(len)
-            .ok_or(Error::BudgetExceeded(offset))?;
-        let units = input.try_string_units(MAX_SOURCE)?;
-        let unit = compile(&units, runtime, offset, budget, functions.len())?;
-        let source: Rc<[u16]> = units.into_owned().into();
+        let input = input.prepare(&runtime, offset, budget)?;
+        let unit = compile(&input, runtime, offset, budget, functions.len())?;
+        let len = input.text.len();
+        let source: Rc<[u16]> = input.text.into();
         if !unit.functions.is_empty() {
             let limit = Error::Unsupported {
                 offset,
@@ -76,5 +67,95 @@ impl Dynamic {
             );
         }
         Ok(Code::Eval(Rc::new((unit.main, source))))
+    }
+}
+
+pub(crate) struct DynamicSource {
+    pub text: Vec<u16>,
+    pub parameters: Option<std::ops::Range<usize>>,
+}
+
+pub(super) enum Input<'a> {
+    Eval(&'a RuntimeValue),
+    Function(&'a [RuntimeValue]),
+}
+
+impl Input<'_> {
+    fn prepare(
+        self,
+        runtime: &Runtime<'_>,
+        offset: usize,
+        budget: &mut usize,
+    ) -> Result<DynamicSource, Error> {
+        let limit = Error::Unsupported {
+            offset,
+            opcode: "eval source limit",
+        };
+        let mut text = Vec::new();
+        let mut append = |value: &RuntimeValue, text: &mut Vec<u16>| -> Result<(), Error> {
+            let string = match value {
+                RuntimeValue::Symbol(_) => {
+                    return Err(runtime.throw_type_error(
+                        "Cannot convert a symbol to a string",
+                        Site { offset, text: &[] },
+                    ));
+                }
+                RuntimeValue::Object(_) => {
+                    return Err(Error::Unsupported {
+                        offset,
+                        opcode: "Function object argument",
+                    });
+                }
+                _ => value.to_js_string(),
+            };
+            let len = string.string_len().ok_or(Error::Heap)?;
+            if len > MAX_SOURCE.saturating_sub(text.len()) {
+                return Err(limit.clone());
+            }
+            // Charge before flattening ropes or entering the parser.
+            *budget = budget
+                .checked_sub(len)
+                .ok_or(Error::BudgetExceeded(offset))?;
+            text.extend_from_slice(&string.try_string_units(MAX_SOURCE)?);
+            Ok(())
+        };
+        let parameters = match self {
+            Self::Eval(value) => {
+                append(value, &mut text)?;
+                None
+            }
+            Self::Function(args) => {
+                if args.len() > MAX_SOURCE {
+                    return Err(limit);
+                }
+                let (body, params) = args
+                    .split_last()
+                    .map_or((None, &[][..]), |(last, params)| (Some(last), params));
+                text.extend("function".encode_utf16());
+                let start = text.len();
+                text.push(b'(' as u16);
+                for (i, param) in params.iter().enumerate() {
+                    if i != 0 {
+                        text.push(b',' as u16);
+                    }
+                    append(param, &mut text)?;
+                }
+                text.extend("\n)".encode_utf16());
+                let end = text.len();
+                text.extend(" {\n".encode_utf16());
+                if let Some(body) = body {
+                    append(body, &mut text)?;
+                }
+                text.extend("\n}".encode_utf16());
+                if text.len() > MAX_SOURCE {
+                    return Err(limit);
+                }
+                *budget = budget
+                    .checked_sub(end)
+                    .ok_or(Error::BudgetExceeded(offset))?;
+                Some(start..end)
+            }
+        };
+        Ok(DynamicSource { text, parameters })
     }
 }
