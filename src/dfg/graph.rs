@@ -8,7 +8,7 @@
 
 //! Minimal straight-line DFG graph built from interpreter bytecode.
 //!
-//! Only `op_enter`, `op_mov`, `op_add`, `op_sub`, `op_mul`, `op_div`, `op_mod`, `op_negate` and `op_ret` are supported,
+//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise ops (`op_bitand`/`op_bitor`/`op_bitxor`) and `op_ret` are supported,
 //! which covers a function body of moves, arithmetic over arguments/constants
 //! and a single return value. Everything else is a structured
 //! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
@@ -49,6 +49,9 @@ pub const OP_MUL: u8 = 162;
 pub const OP_DIV: u8 = 163;
 pub const OP_MOD: u8 = 158;
 pub const OP_NEGATE: u8 = 185;
+pub const OP_BITAND: u8 = 165;
+pub const OP_BITOR: u8 = 166;
+pub const OP_BITXOR: u8 = 167;
 pub const OP_RET: u8 = 107;
 
 /// `CodeOrigin` for a node: the bytecode offset of the instruction that
@@ -90,6 +93,9 @@ pub enum NodeKind {
     ValueMod,
     /// `ValueNegate` before fixup; carries the unary negate prediction.
     ValueNegate,
+    /// `ValueBitAnd`/`ValueBitOr`/`ValueBitXor` before fixup; carries the
+    /// bitwise prediction.
+    ValueBitwise(super::bitwise::BitOp),
     /// Terminal `Return` (`DFGNodeType.h` `Return`).
     Return,
 }
@@ -118,6 +124,7 @@ pub enum Prediction {
     Div(AddResultPrediction),
     Mod(AddResultPrediction),
     Negate(AddResultPrediction),
+    Bitwise(AddResultPrediction),
 }
 
 /// The built graph: nodes in creation order plus the definition map
@@ -414,7 +421,7 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     prediction: Some(prediction),
                 });
             }
-            OP_ADD | OP_SUB | OP_MUL | OP_DIV => {
+            OP_BITAND | OP_BITOR | OP_BITXOR | OP_ADD | OP_SUB | OP_MUL | OP_DIV => {
                 let mut operands = inst.operands();
                 let mismatch = || GraphError::SchemaMismatch {
                     offset,
@@ -461,27 +468,41 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     })?;
                 let lhs_node = builder.get(offset, lhs_reg)?;
                 let rhs_node = builder.get(offset, rhs_reg)?;
-                let prediction = match id {
-                    OP_ADD => Prediction::Add(super::predict_add(
+                let bitop = match id {
+                    OP_BITAND => Some(super::bitwise::BitOp::And),
+                    OP_BITOR => Some(super::bitwise::BitOp::Or),
+                    OP_BITXOR => Some(super::bitwise::BitOp::Xor),
+                    _ => None,
+                };
+                let prediction = match bitop {
+                    Some(op) => Prediction::Bitwise(super::bitwise::predict_bitwise(
+                        op,
                         operand_types,
                         Some(profile),
                         super::NodeFlags::empty(),
                     )),
-                    OP_SUB => Prediction::Sub(super::predict_sub(
-                        operand_types,
-                        Some(profile),
-                        super::NodeFlags::empty(),
-                    )),
-                    OP_MUL => Prediction::Mul(super::mul::predict_mul(
-                        operand_types,
-                        Some(profile),
-                        super::NodeFlags::empty(),
-                    )),
-                    _ => Prediction::Div(super::div::predict_div(
-                        operand_types,
-                        Some(profile),
-                        super::NodeFlags::empty(),
-                    )),
+                    None => match id {
+                        OP_ADD => Prediction::Add(super::predict_add(
+                            operand_types,
+                            Some(profile),
+                            super::NodeFlags::empty(),
+                        )),
+                        OP_SUB => Prediction::Sub(super::predict_sub(
+                            operand_types,
+                            Some(profile),
+                            super::NodeFlags::empty(),
+                        )),
+                        OP_MUL => Prediction::Mul(super::mul::predict_mul(
+                            operand_types,
+                            Some(profile),
+                            super::NodeFlags::empty(),
+                        )),
+                        _ => Prediction::Div(super::div::predict_div(
+                            operand_types,
+                            Some(profile),
+                            super::NodeFlags::empty(),
+                        )),
+                    },
                 };
                 let _ = profile_index;
                 let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
@@ -489,6 +510,9 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     OP_ADD => NodeKind::ValueAdd,
                     OP_SUB => NodeKind::ValueSub,
                     OP_MUL => NodeKind::ValueMul,
+                    OP_BITAND => NodeKind::ValueBitwise(super::bitwise::BitOp::And),
+                    OP_BITOR => NodeKind::ValueBitwise(super::bitwise::BitOp::Or),
+                    OP_BITXOR => NodeKind::ValueBitwise(super::bitwise::BitOp::Xor),
                     _ => NodeKind::ValueDiv,
                 };
                 builder.push(Node {

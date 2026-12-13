@@ -600,3 +600,93 @@ fn predict_negate_int32_negzero_and_overflow_cases() {
     assert_eq!(p.kind, ResultKind::Value);
     assert!(!p.speculates_int32());
 }
+
+#[test]
+fn graph_bitwise_int32_unchecked_prediction() {
+    for (expression, op) in [
+        ("6 & 3", jsc_rs::dfg::BitOp::And),
+        ("6 | 3", jsc_rs::dfg::BitOp::Or),
+        ("6 ^ 3", jsc_rs::dfg::BitOp::Xor),
+    ] {
+        let program = script(&format!("let x = {expression}; x"));
+        program.execute(100).unwrap();
+        let graph = build_script_graph(&program).unwrap();
+        let node = graph
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, NodeKind::ValueBitwise(k) if k == op))
+            .expect("bitwise node");
+        assert!(
+            matches!(node.kind, NodeKind::ValueBitwise(k) if k == op),
+            "{expression}"
+        );
+        let Prediction::Bitwise(pred) = node.prediction.unwrap() else {
+            panic!("bitwise prediction")
+        };
+        assert_eq!(pred.kind, ResultKind::Int32Checked, "{expression}");
+        assert_eq!(
+            pred.arith_mode,
+            jsc_rs::dfg::ArithMode::Unchecked,
+            "{expression}"
+        );
+        assert!(pred.speculates_int32(), "{expression}");
+        assert_eq!(
+            pred.result.bits(),
+            SpeculatedType::INT32_ONLY,
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn graph_bitwise_bigint_and_mixed_operands() {
+    // 1n & 3n warmed -> heap BigInt.
+    let program = script(
+        "function f(a,b){ return a & b } let r=1n; for(let i=0;i<30;i++) r=f(r,3n); Number(r)",
+    );
+    program.execute_value(1_000).unwrap();
+    let graph = build_function_graph(&program, 0).unwrap();
+    let node = graph
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, NodeKind::ValueBitwise(_)))
+        .unwrap();
+    let Prediction::Bitwise(pred) = node.prediction.unwrap() else {
+        panic!("bitwise prediction")
+    };
+    assert_eq!(pred.kind, ResultKind::HeapBigInt);
+    assert_eq!(pred.result.bits(), SpeculatedType::HEAP_BIGINT);
+
+    // Mixed: 6 & 'a' coerces ('a' -> NaN -> 0), result still number; with a
+    // non-number operand observed the prediction is conservative generic.
+    let program = script("function f(a,b){ return a & b } f(6,'a'); f(1,2)");
+    program.execute_value(1_000).unwrap();
+    let graph = build_function_graph(&program, 0).unwrap();
+    let node = graph
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, NodeKind::ValueBitwise(_)))
+        .unwrap();
+    let Prediction::Bitwise(pred) = node.prediction.unwrap() else {
+        panic!("bitwise prediction")
+    };
+    assert_ne!(pred.kind, ResultKind::String);
+    assert_ne!(pred.result.bits(), SpeculatedType::STRING);
+}
+
+#[test]
+fn graph_bitwise_cold_is_conservative() {
+    let program = script("6 & 3");
+    let graph = build_script_graph(&program).unwrap();
+    let node = graph
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, NodeKind::ValueBitwise(_)))
+        .unwrap();
+    let Prediction::Bitwise(pred) = node.prediction.unwrap() else {
+        panic!("bitwise prediction")
+    };
+    // Empty profile slot: operands unknown -> conservative value path.
+    assert_eq!(pred.kind, ResultKind::Value);
+    assert!(!pred.speculates_int32());
+}
