@@ -4,11 +4,11 @@
 //! This module implements the observable behavior of `Number.prototype`
 //! `toString`, `toFixed`, `toExponential`, and `toPrecision`. Radix 10 uses the
 //! full shortest/fixed/precision paths. `toString` also supports exact
-//! conversion for integral values of any magnitude, up to the largest finite
-//! binary64, in radices 2 through 36, and exact fractional conversion in the
-//! power-of-two radices 2, 4, 8, 16 and 32. Other fractional non-decimal
-//! values report [`NumberFormatError::Unsupported`]. The formatting rules come
-//! from ECMA-262 (Number::toString and the three prototype methods), and the
+//! conversion for every finite binary64 in radices 2 through 36: integrals of
+//! any magnitude up to the largest finite value, and fractions. Fractions use
+//! an exact terminating expansion in the power-of-two radices and the
+//! reference shortfall/rounding loop elsewhere. The formatting rules come from
+//! ECMA-262 (Number::toString and the three prototype methods), and the
 //! results are checked against the WebKit shell built from the reference
 //! revision below.
 //!
@@ -38,6 +38,10 @@
 //! - `Source/JavaScriptCore/runtime/NumberPrototype.cpp`: argument coercion,
 //!   range checks, special values, `toStringWithRadix`, and the three
 //!   prototype methods.
+//! - `Source/JavaScriptCore/runtime/Uint16WithFraction.h` (BSD-2-Clause,
+//!   Apple Inc.): the exact fraction comparisons and the half-delta stopping
+//!   and rounding decisions reproduced by [`format_general_fraction`]. Only
+//!   the observed behavior is reimplemented here; no source text is copied.
 //! - `Source/WTF/wtf/dtoa/double-conversion.cc`,
 //!   `Source/WTF/wtf/dtoa/bignum-dtoa.cc`, and the associated headers:
 //!   shortest/fixed/precision digit generation and the ECMAScript thresholds
@@ -133,7 +137,8 @@ pub enum NumberFormatError {
     /// The requested number of digits or radix is outside the ECMAScript range.
     Range,
     /// The requested conversion is valid JavaScript but outside this port's
-    /// exact integer-radix support.
+    /// exact support. The radix formatter no longer produces it; the variant
+    /// remains for callers that map unsupported formatting requests.
     Unsupported,
 }
 
@@ -183,12 +188,11 @@ pub fn to_string(value: f64) -> String {
 /// Formats `value` like `Number.prototype.toString(radix)`.
 ///
 /// Radix 10 always uses [`to_string`]. For radices 2 through 36 this port
-/// supports every finite integral binary64 exactly, including values at and
-/// above 2^128 up to the largest finite value. Fractional values are supported
-/// exactly in the power-of-two radices 2, 4, 8, 16 and 32; other fractional
-/// non-decimal values return [`NumberFormatError::Unsupported`]. Non-finite
-/// values use [`to_string`], as JavaScriptCore does, and signed zero formats
-/// as `0`. A radix outside `2..=36` returns [`NumberFormatError::Range`].
+/// supports every finite binary64 exactly: integrals of any magnitude,
+/// including values at and above 2^128 up to the largest finite value, and
+/// fractions in every radix. Non-finite values use [`to_string`], as
+/// JavaScriptCore does, and signed zero formats as `0`. A radix outside
+/// `2..=36` returns [`NumberFormatError::Range`].
 pub fn to_string_radix(value: f64, radix: i32) -> Result<String, NumberFormatError> {
     if !(2..=36).contains(&radix) {
         return Err(NumberFormatError::Range);
@@ -202,17 +206,19 @@ pub fn to_string_radix(value: f64, radix: i32) -> Result<String, NumberFormatErr
 
     let magnitude = value.abs();
     if magnitude.fract() != 0.0 {
-        // Every binary64 fraction is a dyadic rational, so a power-of-two radix
-        // terminates exactly. Other radices may need infinitely repeating
-        // digits and are not handled yet.
-        if !(radix as u32).is_power_of_two() {
-            return Err(NumberFormatError::Unsupported);
-        }
+        // A power-of-two radix terminates exactly; the others use the
+        // reference shortfall/rounding loop.
+        let radix = radix as u32;
+        let digits = if radix.is_power_of_two() {
+            format_power_of_two_fraction(magnitude, radix)
+        } else {
+            format_general_fraction(magnitude, radix)
+        };
         let mut result = String::new();
         if value < 0.0 {
             result.push('-');
         }
-        result.push_str(&format_power_of_two_fraction(magnitude, radix as u32));
+        result.push_str(&digits);
         return Ok(result);
     }
 
@@ -278,28 +284,7 @@ fn format_power_of_two_fraction(value: f64, radix: u32) -> String {
 
     let bits_per_digit = radix.trailing_zeros();
     let digit_mask = (1_u64 << bits_per_digit) - 1;
-
-    let bits = value.to_bits();
-    let biased_exponent = ((bits >> 52) & 0x7ff) as i32;
-    let fraction_bits = bits & ((1_u64 << 52) - 1);
-    let (significand, exponent) = if biased_exponent == 0 {
-        (fraction_bits, -1074_i32)
-    } else {
-        (fraction_bits | (1_u64 << 52), biased_exponent - 1075)
-    };
-    debug_assert!(exponent < 0);
-    let shift = (-exponent) as u32;
-
-    // Split `significand / 2^shift` into an integer quotient and the remaining
-    // `shift` fractional bits. `significand` has at most 53 bits, so the
-    // quotient is zero whenever `shift` reaches that width.
-    let integer_part = if shift >= 64 { 0 } else { significand >> shift };
-    let fraction_part = if shift >= 64 {
-        significand
-    } else {
-        significand & ((1_u64 << shift) - 1)
-    };
-    debug_assert!(fraction_part != 0);
+    let (integer_part, fraction_part, shift) = split_fraction(value);
 
     let mut result = String::new();
     let mut integer = u128::from(integer_part);
@@ -342,6 +327,342 @@ fn format_power_of_two_fraction(value: f64, radix: u32) -> String {
     }
 
     result
+}
+
+/// Splits a finite positive binary64 with a fractional part into
+/// `integer_part + fraction_part / 2^shift`.
+///
+/// The binary exponent is negative for such a value, so `shift` is at least
+/// one and `fraction_part` is non-zero. The significand has at most 53 bits, so
+/// the integer quotient is zero once `shift` reaches that width.
+fn split_fraction(value: f64) -> (u64, u64, u32) {
+    debug_assert!(value > 0.0 && value.is_finite() && value.fract() != 0.0);
+    let bits = value.to_bits();
+    let biased_exponent = ((bits >> 52) & 0x7ff) as i32;
+    let fraction_bits = bits & ((1_u64 << 52) - 1);
+    let (significand, exponent) = if biased_exponent == 0 {
+        (fraction_bits, -1074_i32)
+    } else {
+        (fraction_bits | (1_u64 << 52), biased_exponent - 1075)
+    };
+    debug_assert!(exponent < 0);
+    let shift = (-exponent) as u32;
+    let integer_part = if shift >= 64 { 0 } else { significand >> shift };
+    let fraction_part = if shift >= 64 {
+        significand
+    } else {
+        significand & ((1_u64 << shift) - 1)
+    };
+    debug_assert!(fraction_part != 0);
+    (integer_part, fraction_part, shift)
+}
+
+/// Number of 64-bit limbs used for the exact fraction accumulator.
+///
+/// A subnormal fraction needs `shift = 1074` bits and the rounding comparison
+/// adds two more, so 18 limbs (1152 bits) leave a comfortable margin without
+/// any heap allocation.
+const FRACTION_LIMBS: usize = 18;
+
+/// A fixed-width non-negative integer used by the repeated-digit loop.
+#[derive(Clone, Copy)]
+struct FractionBig {
+    limbs: [u64; FRACTION_LIMBS],
+}
+
+impl FractionBig {
+    const ZERO: Self = Self {
+        limbs: [0; FRACTION_LIMBS],
+    };
+
+    fn from_u64(value: u64) -> Self {
+        let mut big = Self::ZERO;
+        big.limbs[0] = value;
+        big
+    }
+
+    /// Returns `self * multiplier` and whether the product outgrew the limbs.
+    fn multiply_small(&self, multiplier: u64) -> (Self, bool) {
+        let mut product = Self::ZERO;
+        let mut carry = 0_u128;
+        for index in 0..FRACTION_LIMBS {
+            let value = u128::from(self.limbs[index]) * u128::from(multiplier) + carry;
+            product.limbs[index] = value as u64;
+            carry = value >> 64;
+        }
+        (product, carry != 0)
+    }
+
+    /// Returns `self + addend` and whether the sum outgrew the limbs.
+    fn add(&self, addend: &Self) -> (Self, bool) {
+        let mut sum = Self::ZERO;
+        let mut carry = 0_u128;
+        for index in 0..FRACTION_LIMBS {
+            let value = u128::from(self.limbs[index]) + u128::from(addend.limbs[index]) + carry;
+            sum.limbs[index] = value as u64;
+            carry = value >> 64;
+        }
+        (sum, carry != 0)
+    }
+
+    /// Returns `self * 4` and whether the result outgrew the limbs.
+    fn shift_left_two(&self) -> (Self, bool) {
+        let mut shifted = Self::ZERO;
+        let mut carry = 0_u64;
+        for index in 0..FRACTION_LIMBS {
+            shifted.limbs[index] = (self.limbs[index] << 2) | carry;
+            carry = self.limbs[index] >> 62;
+        }
+        (shifted, carry != 0)
+    }
+
+    fn compare(&self, other: &Self) -> Ordering {
+        for index in (0..FRACTION_LIMBS).rev() {
+            match self.limbs[index].cmp(&other.limbs[index]) {
+                Ordering::Equal => {}
+                ordering => return ordering,
+            }
+        }
+        Ordering::Equal
+    }
+
+    /// Returns true when any bit at or above `exponent` is set.
+    fn at_least_power_of_two(&self, exponent: u32) -> bool {
+        let index = (exponent / 64) as usize;
+        let bit = exponent % 64;
+        self.limbs[index + 1..].iter().any(|limb| *limb != 0) || (self.limbs[index] >> bit) & 1 != 0
+    }
+
+    /// Returns true when `self > 2^exponent`.
+    fn greater_than_power_of_two(&self, exponent: u32) -> bool {
+        let index = (exponent / 64) as usize;
+        let bit = exponent % 64;
+        if self.limbs[index + 1..].iter().any(|limb| *limb != 0) {
+            return true;
+        }
+        if bit != 63 && self.limbs[index] >> (bit + 1) != 0 {
+            return true;
+        }
+        if (self.limbs[index] >> bit) & 1 == 0 {
+            return false;
+        }
+        let low_mask = if bit == 0 { 0 } else { (1_u64 << bit) - 1 };
+        if self.limbs[index] & low_mask != 0 {
+            return true;
+        }
+        self.limbs[..index].iter().any(|limb| *limb != 0)
+    }
+
+    /// Compares `self` with `1 / 2`, where `self` is a numerator over `2^shift`.
+    fn compare_half(&self, shift: u32) -> Ordering {
+        let exponent = shift - 1;
+        let index = (exponent / 64) as usize;
+        let bit = exponent % 64;
+        if (self.limbs[index] >> bit) & 1 == 0 {
+            return Ordering::Less;
+        }
+        let low_mask = if bit == 0 { 0 } else { (1_u64 << bit) - 1 };
+        let mut lower = self.limbs[index] & low_mask;
+        for limb in &self.limbs[..index] {
+            lower |= *limb;
+        }
+        if lower != 0 {
+            Ordering::Greater
+        } else {
+            Ordering::Equal
+        }
+    }
+
+    /// Multiplies by `radix`, returns the bits shifted past `shift`, and keeps
+    /// the remaining `shift` bits as the new remainder.
+    fn multiply_and_extract_digit(&mut self, radix: u64, shift: u32) -> u64 {
+        let (product, _) = self.multiply_small(radix);
+        let nlimbs = (shift as usize).div_ceil(64);
+        let bit = shift % 64;
+        let digit = if bit == 0 {
+            product.limbs[nlimbs]
+        } else {
+            (product.limbs[nlimbs - 1] >> bit) | (product.limbs[nlimbs] << (64 - bit))
+        };
+        let mut remainder = Self::ZERO;
+        if bit == 0 {
+            remainder.limbs[..nlimbs].copy_from_slice(&product.limbs[..nlimbs]);
+        } else {
+            remainder.limbs[..nlimbs - 1].copy_from_slice(&product.limbs[..nlimbs - 1]);
+            remainder.limbs[nlimbs - 1] = product.limbs[nlimbs - 1] & ((1_u64 << bit) - 1);
+        }
+        *self = remainder;
+        digit
+    }
+}
+
+/// Formats a finite, positive binary64 with a fractional part in a radix that
+/// is not a power of two, without a sign.
+///
+/// This follows the reference `toStringWithRadixInternal` loop: emit digits
+/// until the truncated prefix is within half of the gap to an adjacent double,
+/// then round up or trim trailing zeros. Exact integer arithmetic over a fixed
+/// `2^shift` denominator replaces the reference's 32-bit limb fraction, so the
+/// comparison decisions match while the working set stays bounded. `scale`
+/// tracks `radix^d` and saturates once it exceeds the rounding threshold.
+fn format_general_fraction(value: f64, radix: u32) -> String {
+    debug_assert!(value > 0.0 && value.is_finite() && value.fract() != 0.0);
+    debug_assert!(!radix.is_power_of_two() && (2..=36).contains(&radix));
+
+    let (mut integer_part, fraction_part, shift) = split_fraction(value);
+    let radix_u64 = u64::from(radix);
+
+    // `delta_next` and `delta_last` are the distances to the adjacent doubles.
+    // They differ only at a power of two, where the lower gap is half as wide.
+    let delta_next = next_up_positive(value) - value;
+    let delta_last = value - next_down_positive(value);
+    let up_coefficient = rounding_coefficient(delta_next, shift);
+    let down_coefficient = rounding_coefficient(delta_last, shift);
+
+    let mut remainder = FractionBig::from_u64(fraction_part);
+    let mut scale = FractionBig::from_u64(1);
+    let mut saturated = false;
+    let mut round_up = false;
+    let mut previous_digit = (integer_part & 1) as u32;
+    let mut odd_in_odd_radix = previous_digit != 0;
+    let mut digits = Vec::with_capacity(shift as usize + 2);
+
+    loop {
+        let take_upper = match remainder.compare_half(shift) {
+            Ordering::Greater => true,
+            Ordering::Less => false,
+            Ordering::Equal => {
+                if radix % 2 == 1 {
+                    odd_in_odd_radix
+                } else {
+                    previous_digit & 1 != 0
+                }
+            }
+        };
+
+        if take_upper {
+            // Round up when the next grid point is within half the delta.
+            let stop = saturated || {
+                let (four_remainder, remainder_overflow) = remainder.shift_left_two();
+                let (half_delta, _) = scale.multiply_small(up_coefficient);
+                let (sum, sum_overflow) = four_remainder.add(&half_delta);
+                remainder_overflow || sum_overflow || sum.greater_than_power_of_two(shift + 2)
+            };
+            if stop {
+                round_up = true;
+                break;
+            }
+        } else {
+            // Round down when the remainder is already within half the delta.
+            let stop = saturated || {
+                let (four_remainder, _) = remainder.shift_left_two();
+                let (half_delta, _) = scale.multiply_small(down_coefficient);
+                four_remainder.compare(&half_delta) == Ordering::Less
+            };
+            if stop {
+                break;
+            }
+        }
+
+        let digit = remainder.multiply_and_extract_digit(radix_u64, shift);
+        debug_assert!(digit < radix_u64);
+        digits.push(RADIX_DIGITS[digit as usize]);
+        if digit & 1 != 0 {
+            odd_in_odd_radix = !odd_in_odd_radix;
+        }
+        previous_digit = digit as u32;
+
+        if !saturated {
+            let (next_scale, _) = scale.multiply_small(radix_u64);
+            scale = next_scale;
+            saturated = scale.at_least_power_of_two(shift + 2);
+        }
+
+        // The loop provably stops within `shift + 2` digits once `scale`
+        // saturates, so this bound only guards against a future mistake.
+        debug_assert!(digits.len() <= shift as usize + 2);
+    }
+
+    if round_up {
+        let maximum = RADIX_DIGITS[radix as usize - 1];
+        while digits.last() == Some(&maximum) {
+            digits.pop();
+        }
+        if let Some(last) = digits.last_mut() {
+            if *last == b'9' {
+                *last = b'a';
+            } else {
+                *last += 1;
+            }
+        } else {
+            integer_part += 1;
+        }
+    } else {
+        while digits.last() == Some(&b'0') {
+            digits.pop();
+        }
+    }
+
+    let mut result = String::new();
+    let mut integer = u128::from(integer_part);
+    let radix = u128::from(radix);
+    let mut integer_digits = Vec::with_capacity(64);
+    loop {
+        integer_digits.push(RADIX_DIGITS[(integer % radix) as usize]);
+        integer /= radix;
+        if integer == 0 {
+            break;
+        }
+    }
+    integer_digits.reverse();
+    result.push_str(std::str::from_utf8(&integer_digits).expect("radix digits are ASCII"));
+    if !digits.is_empty() {
+        result.push('.');
+        result.push_str(std::str::from_utf8(&digits).expect("radix digits are ASCII"));
+    }
+    result
+}
+
+/// Returns the next representable double above a positive finite value.
+fn next_up_positive(value: f64) -> f64 {
+    debug_assert!(value > 0.0 && value.is_finite());
+    f64::from_bits(value.to_bits() + 1)
+}
+
+/// Returns the next representable double below a positive finite value,
+/// saturating at positive zero for the smallest subnormal.
+fn next_down_positive(value: f64) -> f64 {
+    debug_assert!(value > 0.0 && value.is_finite());
+    let bits = value.to_bits();
+    if bits == 0 {
+        0.0
+    } else {
+        f64::from_bits(bits - 1)
+    }
+}
+
+/// Returns `p` for a positive power of two `2^p`, including subnormal powers.
+fn power_of_two_exponent(value: f64) -> i32 {
+    let bits = value.to_bits();
+    let biased_exponent = ((bits >> 52) & 0x7ff) as i32;
+    if biased_exponent == 0 {
+        let mantissa = bits & ((1_u64 << 52) - 1);
+        -1074 + (63 - mantissa.leading_zeros() as i32)
+    } else {
+        biased_exponent - 1023
+    }
+}
+
+/// Returns the small coefficient that turns the `radix^d` scale into the
+/// doubled half-delta comparison used by [`format_general_fraction`].
+///
+/// With `delta = 2^p` and a fraction denominator `2^shift`, the comparison is
+/// `4 * remainder + 2^(p + shift + 1) * radix^d > 2^(shift + 2)`. The exponent
+/// is -1 or -2 for every finite binary64, so the coefficient is 2 or 1.
+fn rounding_coefficient(delta: f64, shift: u32) -> u64 {
+    let exponent = power_of_two_exponent(delta) + shift as i32 + 1;
+    debug_assert!((0..=2).contains(&exponent));
+    1_u64 << exponent as u32
 }
 
 /// Formats `value` like `Number.prototype.toFixed(fraction_digits)`.
@@ -1056,7 +1377,10 @@ mod tests {
         assert_eq!(to_string_radix(f64::INFINITY, 36).unwrap(), "Infinity");
         assert_eq!(to_string_radix(1.0, 1), Err(NumberFormatError::Range));
         assert_eq!(to_string_radix(1.0, 37), Err(NumberFormatError::Range));
-        assert_eq!(to_string_radix(1.5, 3), Err(NumberFormatError::Unsupported));
+        assert_eq!(
+            to_string_radix(1.5, 3).unwrap(),
+            "1.111111111111111111111111111111111"
+        );
     }
 
     #[test]
@@ -1210,25 +1534,88 @@ mod tests {
     }
 
     #[test]
-    fn fractional_non_power_of_two_radices_stay_unsupported() {
-        // Radices that are not powers of two can need repeating digits; they
-        // remain explicitly unsupported rather than returning a truncation.
-        for radix in [3, 5, 6, 7, 9, 11, 36] {
-            assert_eq!(
-                to_string_radix(0.5, radix),
-                Err(NumberFormatError::Unsupported),
-                "radix {radix}"
-            );
-            assert_eq!(
-                to_string_radix(-1.5, radix),
-                Err(NumberFormatError::Unsupported),
-                "radix {radix}"
-            );
-        }
+    fn fractional_general_radix_formatting() {
+        // Radices that are not powers of two repeat or round to the shortest
+        // prefix that parses back to the same binary64.
+        assert_eq!(
+            to_string_radix(1.5, 3).unwrap(),
+            "1.111111111111111111111111111111111"
+        );
+        assert_eq!(
+            to_string_radix(2.5, 3).unwrap(),
+            "2.111111111111111111111111111111112"
+        );
+        assert_eq!(
+            to_string_radix(0.1, 3).unwrap(),
+            "0.0022002200220022002200220022002201"
+        );
+        assert_eq!(to_string_radix(0.1, 7).unwrap(), "0.04620462046204620463");
+        assert_eq!(to_string_radix(0.1, 36).unwrap(), "0.3lllllllllm");
+        assert_eq!(
+            to_string_radix(255.5, 3).unwrap(),
+            "100110.11111111111111111111111111111"
+        );
+        assert_eq!(to_string_radix(255.5, 7).unwrap(), "513.33333333333333333");
+        assert_eq!(
+            to_string_radix(1.0 / 3.0, 7).unwrap(),
+            "0.2222222222222222222"
+        );
+        assert_eq!(to_string_radix(123.456, 36).unwrap(), "3f.gez4w97ry");
+        assert_eq!(
+            to_string_radix(-0.1, 3).unwrap(),
+            "-0.0022002200220022002200220022002201"
+        );
+    }
+
+    #[test]
+    fn fractional_general_radix_rounding_and_boundaries() {
+        // A power of two has unequal gaps above and below; 0.5 exercises the
+        // asymmetric half-delta path and rounds the repeating tail up.
+        assert_eq!(
+            to_string_radix(0.5, 3).unwrap(),
+            "0.11111111111111111111111111111111112"
+        );
+        assert_eq!(
+            to_string_radix(0.25, 3).unwrap(),
+            "0.02020202020202020202020202020202021"
+        );
+        // Rounding the digit `9` up in a radix above ten must produce `a`.
+        assert_eq!(to_string_radix(0.5, 19).unwrap(), "0.999999999999a");
+        // A value just below one rounds up within its last fraction digit.
+        assert_eq!(
+            to_string_radix(0.9999999999999999, 3).unwrap(),
+            "0.2222222222222222222222222222222221"
+        );
+        // A large odd part keeps the fraction independent of the integer.
+        assert_eq!(
+            to_string_radix(2f64.powi(52) - 0.5, 3).unwrap(),
+            "210212120220220211102011121012020.1"
+        );
+    }
+
+    #[test]
+    fn fractional_general_radix_subnormal_extremes() {
+        // The smallest subnormal rounds to a single final digit in these
+        // radices, after hundreds of leading zero digits.
+        let min_subnormal = f64::from_bits(1);
+        assert_eq!(
+            to_string_radix(min_subnormal, 3).unwrap(),
+            format!("0.{}2", "0".repeat(677))
+        );
+        assert_eq!(
+            to_string_radix(min_subnormal, 7).unwrap(),
+            format!("0.{}2", "0".repeat(382))
+        );
+        assert_eq!(
+            to_string_radix(min_subnormal, 36).unwrap(),
+            format!("0.{}3", "0".repeat(207))
+        );
+        // Signed zero and non-finite values are unchanged in general radices.
+        assert_eq!(to_string_radix(-0.0, 19).unwrap(), "0");
+        assert_eq!(to_string_radix(f64::NAN, 19).unwrap(), "NaN");
+        assert_eq!(to_string_radix(f64::NEG_INFINITY, 19).unwrap(), "-Infinity");
         assert_eq!(to_string_radix(0.5, 1), Err(NumberFormatError::Range));
         assert_eq!(to_string_radix(0.5, 37), Err(NumberFormatError::Range));
-        assert_eq!(to_string_radix(f64::NAN, 2).unwrap(), "NaN");
-        assert_eq!(to_string_radix(f64::NEG_INFINITY, 32).unwrap(), "-Infinity");
     }
 
     #[test]

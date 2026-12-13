@@ -4050,7 +4050,6 @@ mod array_tests {
 mod number_tests {
     use crate::compiler::compile;
     use crate::interpreter::{self, RuntimeValue};
-    use crate::number_format::NumberFormatError;
 
     fn thrown(result: Result<RuntimeValue, interpreter::Error>) -> (String, String) {
         let Err(interpreter::Error::Thrown {
@@ -4199,16 +4198,6 @@ mod number_tests {
             assert_eq!(
                 thrown(script.execute_value(10_000)),
                 (name.to_owned(), message.to_owned()),
-                "{source}"
-            );
-        }
-        for source in ["let n=1.5; n.toString(3);", "let n=-0.25; n.toString(3);"] {
-            let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
-            assert_eq!(
-                script.execute_value(10_000),
-                Err(interpreter::Error::NumberFormat(
-                    NumberFormatError::Unsupported
-                )),
                 "{source}"
             );
         }

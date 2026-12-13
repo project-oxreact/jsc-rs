@@ -217,20 +217,27 @@ fn a_hook_may_collect_garbage_while_the_receiver_is_held() {
 }
 
 #[test]
-fn a_fractional_non_power_of_two_radix_stays_unsupported() {
-    // Radices that are not powers of two can need repeating digits; the call
-    // stops with the explicit error rather than a wrong text, hooks or not.
-    for source in [
-        "(2.5).toString(3)",
-        "(2.5).toString({ valueOf() { return 3; } })",
-        "Number.prototype.toString.call(0.1, 3)",
-    ] {
-        let error = eval(source).expect_err(source);
-        assert!(
-            error.contains("NumberFormat(Unsupported)"),
-            "{source}\n{error}"
-        );
-    }
+fn a_fractional_general_radix_formats_exactly() {
+    // Radices that are not powers of two repeat or round to the shortest
+    // prefix that parses back to the same binary64.
+    assert_eq!(
+        text("(1.5).toString(3)"),
+        "1.111111111111111111111111111111111"
+    );
+    assert_eq!(
+        text("(2.5).toString({ valueOf() { return 3; } })"),
+        "2.111111111111111111111111111111112"
+    );
+    assert_eq!(
+        text("Number.prototype.toString.call(0.1, 7)"),
+        "0.04620462046204620463"
+    );
+    assert_eq!(text("(0.5).toString(19)"), "0.999999999999a");
+    assert_eq!(text("(-123.456).toString(36)"), "-3f.gez4w97ry");
+    assert_eq!(
+        text("(Number.MIN_VALUE).toString(3)"),
+        format!("0.{}2", "0".repeat(677))
+    );
 }
 
 #[test]
