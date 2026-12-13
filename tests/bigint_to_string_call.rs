@@ -81,6 +81,13 @@ show("storedAfterReplacement", () => {
         BigInt.prototype.toString = original;
     }
 });
+show("forwardedRadix", () => {
+    let count = 0;
+    let radix = { valueOf() { ++count; return 16; } };
+    let saved = toString.bind(255n);
+    return [toString.apply(255n, [radix]), Reflect.apply(toString, 255n, [radix]),
+            saved(radix), count];
+});
 show("restored", () => [
     toString.call(Object(255n), 36),
     (255n).toString(16)
@@ -111,6 +118,7 @@ const EXPECTED: &[&str] = &[
     r#"receiverBeforeRadix:"""#,
     r#"wrapperIgnoresValueOf:"255""#,
     r#"storedAfterReplacement:["replaced","11111111","radix"]"#,
+    r#"forwardedRadix:["ff","ff","ff",3]"#,
     r#"restored:["73","ff"]"#,
 ];
 

@@ -213,6 +213,9 @@ impl Compiler<'_> {
                 )?;
                 return Ok((self.regexp_exec(&[receiver, first], call)?, 1));
             }
+            BigIntToString => {
+                return Ok((self.bigint_to_string_call(&[first - 1, first], call)?, 1));
+            }
             NumberToString => {
                 // Check the receiver before invoking a radix conversion hook.
                 let number = self.emit_call(

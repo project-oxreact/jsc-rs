@@ -74,6 +74,7 @@ pub(crate) enum BuiltinFrame {
         pattern: bool,
         flags: bool,
     },
+    BigIntToString,
     NumberToString,
     Number {
         construct: bool,
@@ -198,6 +199,11 @@ impl BuiltinFrame {
             CollectionFunction::BuiltinFrame(method) => Some(method),
             CollectionFunction::Symbol(SymbolMethod::Create) => Some(Self::SymbolCreate),
             CollectionFunction::Symbol(SymbolMethod::For) => Some(Self::SymbolFor),
+            CollectionFunction::PrimitivePrototype(PrimitiveMethod::BigIntToString)
+                if input_object && !construct =>
+            {
+                Some(Self::BigIntToString)
+            }
             CollectionFunction::PrimitivePrototype(PrimitiveMethod::NumberToString)
                 if matches!(
                     args.first(),

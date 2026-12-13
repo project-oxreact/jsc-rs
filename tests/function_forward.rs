@@ -69,6 +69,20 @@ fn forward_script_calls() {
 }
 
 #[test]
+fn shadowed_call_and_apply_use_the_override() {
+    let source = r#"
+        function target() { return "target"; }
+        function own() { return "own"; }
+        target.call = own;
+        let proto = function () { return "target"; };
+        Object.setPrototypeOf(proto, { call: function () { return "proto"; } });
+        [target.call(), proto.call()].join("|")
+    "#;
+    let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    assert_eq!(script.execute_value(1000).unwrap().to_string(), "own|proto");
+}
+
+#[test]
 fn plain_arguments_are_charged_once() {
     let source = "function f(x){return x} let a=new Array(1200); a[0]=42; f.apply(null,a)";
     let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
