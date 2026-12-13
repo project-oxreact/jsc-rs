@@ -21,3 +21,5 @@ array length 3
 big array NaN NaN
 arguments obj NaN
 string conv 0|0|1000|0|Infinity|3|NaN
+proxy receiver 9 NaN 12 5
+proxy revoked TypeError

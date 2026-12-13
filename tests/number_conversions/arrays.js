@@ -25,3 +25,5 @@ show("array length", function () { var a = [3]; a.length = 1; return +a; });
 show("big array", function () { var a = []; for (var i = 0; i < 200; i++) a.push(0); return +a + " " + Number(new Array(500)); });
 show("arguments obj", function () { return (function () { return +arguments; })(); });
 show("string conv", function () { return [+"", +" ", +"1e3", +"-0", +"Infinity", +"0b11", +"1_0"].join("|"); });
+show("proxy receiver", function () { var a = [9], p = new Proxy(a, {}); var result = +p + " " + Number(new Proxy({}, {})); a.join = function () { return this === p ? "12" : "3"; }; result += " " + +p; a.toString = function () { return this === p ? "5" : "4"; }; return result + " " + Number(p); });
+show("proxy revoked", function () { var q = Proxy.revocable([], {}); q.revoke(); try { return +q.proxy; } catch (e) { return e.name; } });

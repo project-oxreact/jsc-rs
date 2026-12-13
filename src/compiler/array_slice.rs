@@ -78,8 +78,12 @@ impl Step {
             Self::ArrayString => {
                 // A concrete override (even undefined) shadows the virtual
                 // Array.prototype.toString. Never fetch an accessor here.
+                let is_array = match first {
+                    RuntimeValue::Object(proxy) if proxy.is_proxy() => proxy.proxy_is_array()?,
+                    _ => first.is_array(),
+                };
                 return Ok(Word::from_bool(
-                    first.is_array()
+                    is_array
                         && !runtime.has_method(
                             first,
                             &RuntimeValue::text("toString"),
@@ -154,7 +158,13 @@ impl Step {
                 if first.is_array() {
                     return Err(runtime.throw_type_error("No default value", site));
                 }
-                first.try_to_number()?
+                // The proxy has no native conversion slots of its own. Its
+                // observable methods have already run with the proxy as this.
+                if matches!(first, RuntimeValue::Object(o) if o.is_proxy()) {
+                    f64::NAN
+                } else {
+                    first.try_to_number()?
+                }
             }
             Self::Species => {
                 return Ok(Word::from_bool(runtime.array_species_is_default(first, site)?).into());
