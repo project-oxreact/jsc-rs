@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
 //
 // Original jsc-rs code is BSD 3-Clause (see LICENSE). The receiver and index
-// conversion order of `String.prototype.at` and `String.prototype.charAt` is
-// adapted from WebKit at revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+// conversion order of `String.prototype.at`, `charAt`, `charCodeAt` and
+// `codePointAt` is adapted from WebKit at revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
 //
 //   Source/JavaScriptCore/runtime/StringPrototype.cpp
 //     stringProtoFuncAt
 //     stringProtoFuncCharAt
+//     stringProtoFuncCharCodeAt
+//     stringProtoFuncCodePointAt
 //
 // That file is available under the GNU Lesser General Public License, version
 // 2 or later. See COPYING.LIB in this repository.
@@ -36,10 +38,11 @@
  *
  */
 
-//! Lower the explicit `String.prototype.at.call`/`.apply` and
-//! `.charAt.call`/`.apply` forms. The receiver is converted with ToString
-//! (observable for objects) and the index with ToIntegerOrInfinity, then the
-//! existing string method implementation produces the UTF-16 code unit.
+//! Lower the explicit `String.prototype.at`, `charAt`, `charCodeAt` and
+//! `codePointAt` `.call`/`.apply` forms. The receiver is converted with
+//! ToString (observable for objects) and the index with ToIntegerOrInfinity,
+//! then the existing string method implementation produces the UTF-16 code
+//! unit or supplementary code point.
 
 use super::builtins::StringMethod;
 use super::conversion::Hint;

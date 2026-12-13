@@ -4,7 +4,7 @@
 // FunctionCallBracketNode and MethodDefinitionNode). See WEBKIT-LICENSES
 // and ../interpreter/COPYING.LIB.
 
-use super::builtins::{ArrayMethod, RegExpMethod, StringMethod};
+use super::builtins::{ArrayMethod, DYNAMIC_STRING_METHOD_COUNT, RegExpMethod, StringMethod};
 use super::conversion::Hint;
 use super::*;
 use crate::interpreter::{
@@ -41,6 +41,8 @@ enum Borrowed {
     ReduceRight,
     StringAt,
     StringCharAt,
+    StringCharCodeAt,
+    StringCodePointAt,
 }
 
 impl Compiler<'_> {
@@ -205,9 +207,17 @@ impl Compiler<'_> {
                 self.string_at_shadow(p, *object, depth, call, "at")?
             {
                 Some((Borrowed::StringAt, shadow, args))
-            } else {
+            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "charAt")?
-                    .map(|(shadow, args)| (Borrowed::StringCharAt, shadow, args))
+            {
+                Some((Borrowed::StringCharAt, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "charCodeAt")?
+            {
+                Some((Borrowed::StringCharCodeAt, shadow, args))
+            } else {
+                self.string_at_shadow(p, *object, depth, call, "codePointAt")?
+                    .map(|(shadow, args)| (Borrowed::StringCodePointAt, shadow, args))
             }
         } else if matches!(host, Some(Host::Forward(true))) {
             if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
@@ -246,9 +256,17 @@ impl Compiler<'_> {
                 self.string_at_shadow(p, *object, depth, call, "at")?
             {
                 Some((Borrowed::StringAt, shadow, args))
-            } else {
+            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "charAt")?
-                    .map(|(shadow, args)| (Borrowed::StringCharAt, shadow, args))
+            {
+                Some((Borrowed::StringCharAt, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "charCodeAt")?
+            {
+                Some((Borrowed::StringCharCodeAt, shadow, args))
+            } else {
+                self.string_at_shadow(p, *object, depth, call, "codePointAt")?
+                    .map(|(shadow, args)| (Borrowed::StringCodePointAt, shadow, args))
             }
         } else {
             None
@@ -588,6 +606,18 @@ impl Compiler<'_> {
                 )?,
                 Some((Borrowed::StringCharAt, _, _)) => self.borrowed_string_at(
                     StringMethod::CharAt,
+                    &inputs[1..],
+                    matches!(host, Host::Forward(true)),
+                    call,
+                )?,
+                Some((Borrowed::StringCharCodeAt, _, _)) => self.borrowed_string_at(
+                    StringMethod::CharCodeAt,
+                    &inputs[1..],
+                    matches!(host, Host::Forward(true)),
+                    call,
+                )?,
+                Some((Borrowed::StringCodePointAt, _, _)) => self.borrowed_string_at(
+                    StringMethod::CodePointAt,
                     &inputs[1..],
                     matches!(host, Host::Forward(true)),
                     call,
@@ -1396,6 +1426,8 @@ impl Compiler<'_> {
         let native_substr = self.out.new_label();
         let native_at = self.out.new_label();
         let native_char_at = self.out.new_label();
+        let native_char_code_at = self.out.new_label();
+        let native_code_point_at = self.out.new_label();
         let done = self.out.new_label();
         let result = self.local()?;
         let zero = self.constant(Word::from_i32(0))?;
@@ -1404,10 +1436,12 @@ impl Compiler<'_> {
         let three = self.constant(Word::from_i32(3))?;
         let four = self.constant(Word::from_i32(4))?;
         let five = self.constant(Word::from_i32(5))?;
+        let six = self.constant(Word::from_i32(6))?;
+        let count = self.constant(Word::from_i32(DYNAMIC_STRING_METHOD_COUNT))?;
         let not_applicable = self.binary(BinaryOp::Lt, mode, zero, call.0)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(not_applicable)], script)?;
-        let undefined = self.binary(BinaryOp::Ge, mode, five, call.0)?;
+        let undefined = self.binary(BinaryOp::Ge, mode, count, call.0)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(undefined)], shadow_undefined)?;
         let slice = self.binary(BinaryOp::StrictEq, mode, zero, call.0)?;
@@ -1425,6 +1459,18 @@ impl Compiler<'_> {
         let char_at = self.binary(BinaryOp::StrictEq, mode, four, call.0)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(char_at)], native_char_at)?;
+        let char_code_at = self.binary(BinaryOp::StrictEq, mode, five, call.0)?;
+        self.out.branch(
+            opcode("op_jtrue"),
+            &[Register(char_code_at)],
+            native_char_code_at,
+        )?;
+        let code_point_at = self.binary(BinaryOp::StrictEq, mode, six, call.0)?;
+        self.out.branch(
+            opcode("op_jtrue"),
+            &[Register(code_point_at)],
+            native_code_point_at,
+        )?;
         self.out.branch(opcode("op_jmp"), &[], native_substr)?;
 
         self.out.bind(native_slice)?;
@@ -1473,6 +1519,28 @@ impl Compiler<'_> {
         let value = self.emit_call(
             Callee::Host(Host::StringMethod(StringMethod::CharAt)),
             &char_at_inputs,
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(native_char_code_at)?;
+        let char_code_at_inputs = self.string_at_inputs(inputs, call)?;
+        let value = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::CharCodeAt)),
+            &char_code_at_inputs,
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(native_code_point_at)?;
+        let code_point_at_inputs = self.string_at_inputs(inputs, call)?;
+        let value = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::CodePointAt)),
+            &code_point_at_inputs,
             call,
             false,
         )?;

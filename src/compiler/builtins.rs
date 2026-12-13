@@ -311,6 +311,11 @@ pub(super) enum Host {
     SymbolObject,
 }
 
+/// Number of virtual string methods the dynamic-key dispatcher recognizes.
+/// Native codes occupy `0..COUNT`; explicit-undefined shadows use
+/// `COUNT..2*COUNT`.
+pub(super) const DYNAMIC_STRING_METHOD_COUNT: i32 = 7;
+
 impl Host {
     // A virtual builtin wins over a property farther up the chain, but
     // a concrete property on the builtin's own prototype replaces it.
@@ -1243,14 +1248,18 @@ impl Builtin {
         if let Host::DynamicStringMethodCheck = self.host {
             let key = argument(args, 1);
             let method = if key.is_string_like() {
-                key.try_string_units(9).ok().and_then(|units| match *units {
-                    [115, 108, 105, 99, 101] => Some(0),
-                    [115, 117, 98, 115, 116, 114, 105, 110, 103] => Some(1),
-                    [115, 117, 98, 115, 116, 114] => Some(2),
-                    [97, 116] => Some(3),
-                    [99, 104, 97, 114, 65, 116] => Some(4),
-                    _ => None,
-                })
+                key.try_string_units(11)
+                    .ok()
+                    .and_then(|units| match *units {
+                        [115, 108, 105, 99, 101] => Some(0),
+                        [115, 117, 98, 115, 116, 114, 105, 110, 103] => Some(1),
+                        [115, 117, 98, 115, 116, 114] => Some(2),
+                        [97, 116] => Some(3),
+                        [99, 104, 97, 114, 65, 116] => Some(4),
+                        [99, 104, 97, 114, 67, 111, 100, 101, 65, 116] => Some(5),
+                        [99, 111, 100, 101, 80, 111, 105, 110, 116, 65, 116] => Some(6),
+                        _ => None,
+                    })
             } else {
                 None
             };
@@ -1273,7 +1282,12 @@ impl Builtin {
             let undefined = argument(args, 2)
                 .as_scalar()
                 .is_some_and(Word::is_undefined);
-            return Ok(Word::from_i32(if undefined { method + 5 } else { -1 }).into());
+            return Ok(Word::from_i32(if undefined {
+                method + DYNAMIC_STRING_METHOD_COUNT
+            } else {
+                -1
+            })
+            .into());
         }
         if let Host::StringMethodReceiver = self.host {
             if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
