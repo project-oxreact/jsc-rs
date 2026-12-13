@@ -328,7 +328,7 @@ const REFUSED: [&str; 11] = [
     "print(typeof new Uint8Array(2).subarray)",
     "print(typeof new Uint8Array(2).set)",
     "print(typeof new Uint8Array(2).fill)",
-    "print(new Uint8Array([1, 2]).reverse())",
+    "print(new Uint8Array([1, 2]).at({valueOf: function () { return 1 }}))",
     "print(new Uint8Array(4).fill({valueOf: function () { return 7 }}) + '')",
     "print(new Uint8Array(4).fill(1, {valueOf: function () { return 1 }}) + '')",
     "new Uint8Array(4).set([{valueOf: function () { return 7 }}]); print('set')",

@@ -54,8 +54,8 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 
-//! The prototype methods `set`, `fill`, `copyWithin`, `slice` and `subarray` of the typed
-//! arrays, and `at`, `includes`, `indexOf`, `lastIndexOf` and `reverse` of the BigInt ones.
+//! The prototype methods `set`, `fill`, `copyWithin`, `slice`, `subarray`, `at`, `includes`,
+//! `indexOf`, `lastIndexOf` and `reverse` of the typed arrays.
 //!
 //! The byte-level algorithms are in [`crate::typed_methods`]. This file converts the
 //! script's arguments the way JavaScriptCore does, in its order, and turns the results
@@ -64,8 +64,9 @@
 //!
 //! The BigInt views take and give BigInts. A value they store goes through `ToBigInt` and
 //! wraps to 64 bits, a Number is a TypeError, and a search for anything but a BigInt finds
-//! nothing, as nothing is equal to an element but the BigInt of the same value. The
-//! numeric views have no `at`, `includes`, `indexOf`, `lastIndexOf` or `reverse` here yet.
+//! nothing. The numeric views do the same with Numbers: a search finds an element only when
+//! the Number is exactly its value, so `1.5` is in no integer view and a string, a boolean or
+//! a BigInt is in none.
 //!
 //! Conversions here run no user code. An argument that needs it (an object with its own
 //! `valueOf` or `toString`) is `Unsupported`, as everywhere else in this engine.
@@ -103,14 +104,6 @@ impl TypedMethod {
             Self::Reverse => "reverse",
         }
     }
-
-    /// Whether only the BigInt views have the method here.
-    const fn bigint_only(self) -> bool {
-        matches!(
-            self,
-            Self::At | Self::Includes | Self::IndexOf | Self::LastIndexOf | Self::Reverse
-        )
-    }
 }
 
 /// `ToIntegerOrInfinity` of a value that needs no user code.
@@ -135,16 +128,46 @@ fn element_value_of(view: &TypedArray, value: &R) -> Result<ElementValue, Error>
     }
 }
 
-/// The element a search for `value` can find in `view`: a BigInt, and only if the element
-/// type can hold it. Nothing else is strictly equal to an element.
-fn search_target(view: &TypedArray, value: &R) -> Option<ElementValue> {
-    let R::BigInt(big) = value else {
-        return None;
-    };
-    if view.element_type() == ElementType::BigInt64 {
-        big.to_i64().map(ElementValue::BigInt64)
-    } else {
-        big.to_u64().map(ElementValue::BigUint64)
+/// What a search compares the elements of a view with.
+#[derive(Clone, Copy)]
+enum Target {
+    /// A BigInt the element type can hold.
+    Element(ElementValue),
+    /// A Number, which is equal to an element of a numeric view that has its value.
+    Number(f64),
+}
+
+impl Target {
+    /// What a search for `value` can find in `view`. Nothing is strictly equal to an element
+    /// but a value of its own kind: a BigInt in a BigInt view, a Number in a numeric view. A
+    /// value the element type cannot hold, such as 1.5 for an integer view or a BigInt
+    /// past 64 bits, matches nothing, and neither does a string, a boolean or `undefined`.
+    fn of(view: &TypedArray, value: &R) -> Option<Self> {
+        if let R::BigInt(big) = value {
+            return match view.element_type() {
+                ElementType::BigInt64 => big.to_i64().map(ElementValue::BigInt64),
+                ElementType::BigUint64 => big.to_u64().map(ElementValue::BigUint64),
+                _ => None,
+            }
+            .map(Self::Element);
+        }
+        if view.element_type().is_bigint() {
+            return None;
+        }
+        value.as_scalar()?.as_number().map(Self::Number)
+    }
+
+    /// Whether the element at `index` is the target. `includes` uses SameValueZero, which
+    /// finds a NaN; `indexOf` and `lastIndexOf` use strict equality, which does not. A signed
+    /// zero is equal to either zero in both.
+    fn is_at(self, view: &TypedArray, index: usize, same_value_zero: bool) -> bool {
+        match (self, view.get(index as u64)) {
+            (Self::Element(target), Some(element)) => element == target,
+            (Self::Number(target), Some(ElementValue::Number(element))) => {
+                element == target || (same_value_zero && element.is_nan() && target.is_nan())
+            }
+            _ => false,
+        }
     }
 }
 
@@ -179,10 +202,6 @@ impl Runtime<'_> {
         let Some(Slot::View(view)) = receiver.typed_slot() else {
             return Err(self.unsupported(site));
         };
-        let bigint = view.element_type().is_bigint();
-        if method.bigint_only() && !bigint {
-            return Err(self.unsupported(site));
-        }
         let arg = |index: usize| args.get(index).unwrap_or(&UNDEFINED);
         match method {
             TypedMethod::Set => {
@@ -254,7 +273,7 @@ impl Runtime<'_> {
         Ok(element_value(view, absolute as u64))
     }
 
-    /// `includes`, `indexOf` and `lastIndexOf`: strict equality against the elements. An
+    /// `includes`, `indexOf` and `lastIndexOf`: equality against the elements. An
     /// empty view answers before its `fromIndex` is converted, as JavaScriptCore does.
     fn typed_search(
         &self,
@@ -290,16 +309,14 @@ impl Runtime<'_> {
             },
             _ => clamp(index_argument(args.get(1).unwrap_or(&UNDEFINED))?, length),
         };
-        // Only a BigInt of the element's range is equal to an element.
-        let Some(target) = search_target(view, args.first().unwrap_or(&UNDEFINED)) else {
+        let Some(target) = Target::of(view, args.first().unwrap_or(&UNDEFINED)) else {
             return Ok(missing);
         };
+        let zero = method == TypedMethod::Includes;
         let found = if method == TypedMethod::LastIndexOf {
-            (0..=from)
-                .rev()
-                .find(|&at| view.get(at as u64) == Some(target))
+            (0..=from).rev().find(|&at| target.is_at(view, at, zero))
         } else {
-            (from..length).find(|&at| view.get(at as u64) == Some(target))
+            (from..length).find(|&at| target.is_at(view, at, zero))
         };
         Ok(match (method, found) {
             (TypedMethod::Includes, found) => Word::from_bool(found.is_some()).into(),

@@ -307,33 +307,6 @@ fn the_other_methods_of_a_bigint_view_are_refused_explicitly() {
     }
 }
 
-/// The numeric views do not have `at`, `includes`, `indexOf`, `lastIndexOf` and `reverse` in
-/// this engine yet, and the BigInt views having them must not change that.
-fn numeric_programs() -> Vec<String> {
-    let mut programs = Vec::new();
-    for constructor in ["Uint8Array", "Int32Array", "Float64Array"] {
-        for call in [
-            "at(0)",
-            "includes(1)",
-            "indexOf(1)",
-            "lastIndexOf(1)",
-            "reverse()",
-        ] {
-            programs.push(format!(
-                "var a = new {constructor}([3, 1, 2]); try {{ print(a.{call}) }} catch (e) {{ print(e) }}"
-            ));
-        }
-    }
-    programs
-}
-
-#[test]
-fn the_numeric_views_still_refuse_what_only_the_bigint_views_have() {
-    for program in numeric_programs() {
-        assert!(refused(&program), "{program}");
-    }
-}
-
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
 const REFUSED: [&str; 12] = [
@@ -478,7 +451,6 @@ fn native_runs_what_this_engine_refuses() {
         .iter()
         .map(|source| (*source).to_owned())
         .chain(method_programs())
-        .chain(numeric_programs())
         .collect();
     for source in &programs {
         let file = program_file(source);
