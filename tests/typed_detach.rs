@@ -295,12 +295,16 @@ fn a_growing_buffer_is_detached_with_the_views_that_follow_it() {
     assert_eq!(lines(GROW), GROW_OUT);
 }
 
+const DETACHED_KEY: &str = "var b = new ArrayBuffer(8); var a = new Uint8Array(b); b.transfer(); try { print(a in {}) } catch (e) { print(e.name) }";
+
+#[test]
+fn detached_key() {
+    assert_eq!(lines(DETACHED_KEY), ["TypeError"]);
+}
+
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 4] = [
-    // A detached view as the left side of `in`, or as an element of a typed array, needs the
-    // object conversion this engine does not run.
-    "var b = new ArrayBuffer(8); var a = new Uint8Array(b); b.transfer(); try { print(a in {}) } catch (e) { print(e.name) }",
+const REFUSED: [&str; 3] = [
     "var b = new ArrayBuffer(8); var a = new Uint8Array(b); b.transfer(); try { print(new BigInt64Array([a])) } catch (e) { print(e.name) }",
     // The methods are no values, so they cannot be read or applied to another receiver.
     "var f = new ArrayBuffer(8).transfer; print(typeof f)",
@@ -394,6 +398,7 @@ fn native_corpus() {
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_programs() {
+    assert_eq!(compare_with_native(DETACHED_KEY), "TypeError\n");
     for (program, expected) in [
         (TRANSFER, &TRANSFER_OUT[..]),
         (VIEWS, &VIEWS_OUT[..]),

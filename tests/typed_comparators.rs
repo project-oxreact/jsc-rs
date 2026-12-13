@@ -477,13 +477,18 @@ fn a_sort_reserves_storage_and_gives_it_back() {
     assert_eq!(out, ["9 9"]);
 }
 
+const MATH_CALLBACK: &str = "print(new Uint8Array(2).sort(Math.max) + '')";
+
+#[test]
+fn math_callback() {
+    assert_eq!(lines(MATH_CALLBACK), ["0,0"]);
+}
+
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 8] = [
+const REFUSED: [&str; 7] = [
     // A result that is an object converts through its own methods.
     "print(new Uint8Array([3, 1, 2]).sort(function (x, y) { return { valueOf() { return x - y } } }) + '')",
-    // Functions of the language are no values.
-    "print(new Uint8Array(2).sort(Math.max) + '')",
     // The methods are no values, and a replacement on Object.prototype is not on the chain.
     "print(typeof new Uint8Array(2).sort)",
     "print(typeof new Uint8Array(2).toSorted)",
@@ -580,6 +585,7 @@ fn native_corpus() {
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_programs() {
+    assert_eq!(compare_with_native(MATH_CALLBACK), "0,0\n");
     for (program, expected) in [
         (CALLS, &CALLS_OUT[..]),
         (RESULTS, &RESULTS_OUT[..]),

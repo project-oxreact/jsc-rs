@@ -192,21 +192,10 @@ fn sum_precise_shadowed_member_and_computed_key() {
 }
 
 #[test]
-fn sum_precise_construct_is_refused() {
-    // `new` on a script-level identifier named Math is a binding error in this
-    // engine, so exercise the construct path through a shadowed global object
-    // the compiler can still resolve: a member of an unshadowed global is not
-    // constructible and reports unsupported explicitly.
-    match compile(
-        &"new Math.sumPrecise([1])"
-            .encode_utf16()
-            .collect::<Vec<_>>(),
-    ) {
-        Err(jsc_rs::compiler::Error::Unsupported { .. })
-        | Err(jsc_rs::compiler::Error::Binding { .. }) => {}
-        Err(other) => panic!("expected compile Unsupported/Binding, got {other:?}"),
-        Ok(_) => panic!("expected a compile error, got a script"),
-    }
+fn sum_precise_is_not_a_constructor() {
+    let source =
+        "let result; try { new Math.sumPrecise([1]) } catch (e) { result = e.name } result";
+    assert_eq!(text(source), "TypeError");
 }
 
 /// Run the native pinned jsc on `script`, twice, requiring identical output.
