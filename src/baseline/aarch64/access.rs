@@ -22,7 +22,16 @@
 //!   `x6` tagged store value.
 //! - `x0` holds the tagged loaded value on success.
 //!
-//! [`AccessPlan::execute`] is a bounded software model of the emitted words.
+//! Typed views cover signed and unsigned 8/16/32-bit elements, clamped Uint8
+//! and Float32/Float64. The model stores memory byte-addressed so overlapping
+//! aliases see each other; integer stores wrap, clamped stores clamp, floats
+//! preserve signed zero and decline NaN through the guard path.
+//!
+//! [`PlanMode::StableShape`] omits shape, prototype and length guards after a
+//! [`StableGuard`] has been checked at a loop entry; [`StableDescriptorCache`]
+//! reuses those plans and drops them at call or collector exits;
+//! [`AccessCounters`] records validated loads/stores and declined paths. [`AccessPlan::execute`] is a
+//! bounded software model of the emitted words.
 //! It is not native execution; it exists to prove guard, bounds, hole,
 //! detachment, key and invalidation behaviour without publishing code.
 
@@ -32,10 +41,15 @@ use crate::bytecode::{DecodeError, Value, instructions};
 use crate::compiler::BlockView;
 use crate::values::{DOUBLE_ENCODE_OFFSET, NUMBER_TAG, ValueBits};
 
+use super::double::{
+    Fpr, fcmp_word, fcvt_d_to_s_word, fcvt_s_to_d_word, fmov_from_gpr_word, fmov_to_gpr_word,
+    scvtf_w_word, ucvtf_w_word,
+};
 use super::{
     AArch64Encoder, AddOp, Condition, DataSize, EncodeError, Gpr, LabelError, LogicalOp, MemOp,
     MemSize, MoveWideOp, Shift, add_sub_imm_word, add_sub_reg_word, compare_imm_word,
-    compare_reg_word, load_store_unsigned_word, logical_shifted_reg_word, move_wide_word, ret_word,
+    compare_reg_word, fp_load_store_unsigned_word_32, load_signed_unsigned_word,
+    load_store_unsigned_word, logical_shifted_reg_word, move_wide_word, ret_word,
 };
 
 /// Largest accepted dense-array or typed-view element count.
@@ -83,6 +97,9 @@ pub enum AccessError {
     StoreNeedsBarrier {
         kind: DenseKind,
     },
+    CacheFull {
+        limit: usize,
+    },
     Decode(DecodeError),
     Encode(EncodeError),
     Label(LabelError),
@@ -100,7 +117,8 @@ pub enum DenseKind {
 }
 
 impl DenseKind {
-    fn element_size(self) -> u8 {
+    #[must_use]
+    pub fn element_size(self) -> u8 {
         match self {
             Self::Int32 => 4,
             Self::Float64 | Self::Value => 8,
@@ -118,23 +136,56 @@ impl DenseKind {
 /// A typed-view element representation supported by the word lowerer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TypedKind {
+    Int8,
+    Uint8,
+    Uint8Clamped,
+    Int16,
+    Uint16,
     Int32,
+    Uint32,
+    Float32,
     Float64,
 }
 
 impl TypedKind {
-    fn element_size(self) -> u8 {
+    #[must_use]
+    pub fn element_size(self) -> u8 {
         match self {
-            Self::Int32 => 4,
+            Self::Int8 | Self::Uint8 | Self::Uint8Clamped => 1,
+            Self::Int16 | Self::Uint16 => 2,
+            Self::Int32 | Self::Uint32 | Self::Float32 => 4,
             Self::Float64 => 8,
         }
     }
 
-    fn shift(self) -> u8 {
-        match self {
-            Self::Int32 => 2,
-            Self::Float64 => 3,
+    pub fn shift(self) -> u8 {
+        match self.element_size() {
+            1 => 0,
+            2 => 1,
+            4 => 2,
+            _ => 3,
         }
+    }
+
+    #[must_use]
+    pub fn is_float(self) -> bool {
+        matches!(self, Self::Float32 | Self::Float64)
+    }
+
+    #[must_use]
+    pub fn is_signed(self) -> bool {
+        matches!(
+            self,
+            Self::Int8 | Self::Int16 | Self::Int32 | Self::Float32 | Self::Float64
+        )
+    }
+
+    #[must_use]
+    pub fn is_unsigned_integer(self) -> bool {
+        matches!(
+            self,
+            Self::Uint8 | Self::Uint8Clamped | Self::Uint16 | Self::Uint32
+        )
     }
 }
 
@@ -315,7 +366,151 @@ pub enum AccessGuard {
     InBounds { length: u32 },
     Hole { sentinel: u64 },
     StoreValueKind,
+    NaN,
     Unknown,
+}
+
+/// Guard selection for a plan. `StableShape` omits the shape, prototype and
+/// length guards; the caller must check [`StableGuard`] once at a loop entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanMode {
+    Full,
+    StableShape,
+}
+
+/// The guard that authorizes a reduced [`PlanMode::StableShape`] plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StableGuard {
+    pub epoch: u64,
+    pub shape: u32,
+    pub prototype: u32,
+    pub length: u32,
+}
+
+impl StableGuard {
+    #[must_use]
+    pub fn new(descriptor: AccessDescriptor, epoch: u64) -> Self {
+        Self {
+            epoch,
+            shape: descriptor.shape(),
+            prototype: descriptor.prototype(),
+            length: descriptor.length(),
+        }
+    }
+
+    #[must_use]
+    pub fn check(&self, context: &AccessContext) -> bool {
+        context.epoch == self.epoch
+            && context.shape_id == self.shape
+            && context.prototype_id == self.prototype
+            && context.length == self.length
+    }
+}
+
+/// Largest number of plans a [`StableDescriptorCache`] may retain.
+pub const MAX_CACHED_PLANS: usize = 32;
+
+/// A bounded, reusable cache for one stable descriptor shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StableDescriptorCache {
+    descriptor: AccessDescriptor,
+    epoch: u64,
+    entries: BTreeMap<(usize, u8), AccessPlan>,
+    max_entries: usize,
+    invalidations: usize,
+}
+
+impl StableDescriptorCache {
+    pub fn new(
+        descriptor: AccessDescriptor,
+        epoch: u64,
+        max_entries: usize,
+    ) -> Result<Self, AccessError> {
+        if max_entries == 0 || max_entries > MAX_CACHED_PLANS {
+            return Err(AccessError::CacheFull {
+                limit: MAX_CACHED_PLANS,
+            });
+        }
+        Ok(Self {
+            descriptor,
+            epoch,
+            entries: BTreeMap::new(),
+            max_entries,
+            invalidations: 0,
+        })
+    }
+
+    #[must_use]
+    pub fn guard(&self) -> StableGuard {
+        StableGuard::new(self.descriptor, self.epoch)
+    }
+
+    #[must_use]
+    pub fn cached_plans(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[must_use]
+    pub fn invalidations(&self) -> usize {
+        self.invalidations
+    }
+
+    /// Invalidate every cached plan after a call or collector exit.
+    pub fn invalidate(&mut self) {
+        self.epoch = self.epoch.saturating_add(1);
+        self.entries.clear();
+        self.invalidations = self.invalidations.saturating_add(1);
+    }
+
+    /// Install a refreshed descriptor and drop stale plans.
+    pub fn refresh(&mut self, descriptor: AccessDescriptor) {
+        self.descriptor = descriptor;
+        self.epoch = self.epoch.saturating_add(1);
+        self.entries.clear();
+        self.invalidations = self.invalidations.saturating_add(1);
+    }
+
+    /// Compile or reuse a reduced plan for a stable descriptor.
+    pub fn plan(&mut self, kind: AccessKind, pc: usize) -> Result<AccessPlan, AccessError> {
+        let key = (pc, kind as u8);
+        if let Some(plan) = self.entries.get(&key) {
+            return Ok(plan.clone());
+        }
+        if self.entries.len() >= self.max_entries {
+            return Err(AccessError::CacheFull {
+                limit: self.max_entries,
+            });
+        }
+        let plan =
+            compile_plan_with_mode(self.descriptor, kind, pc, self.epoch, PlanMode::StableShape)?;
+        self.entries.insert(key, plan.clone());
+        Ok(plan)
+    }
+
+    /// Execute a cached plan after checking the loop-entry stable guard.
+    pub fn execute(
+        &mut self,
+        kind: AccessKind,
+        pc: usize,
+        context: &AccessContext,
+        budget: usize,
+    ) -> AccessOutcome {
+        if !self.guard().check(context) {
+            return AccessOutcome::Fallback {
+                pc,
+                budget_before: budget,
+                budget_after: budget,
+            };
+        }
+        match self.plan(kind, pc) {
+            Ok(plan) => plan.execute(context, budget),
+            Err(_) => AccessOutcome::Fallback {
+                pc,
+                budget_before: budget,
+                budget_after: budget,
+            },
+        }
+    }
 }
 
 /// A lowered, non-executable indexed access plan.
@@ -612,6 +807,248 @@ impl Lowering<'_> {
         Ok(())
     }
 
+    fn tag_int32(&mut self) -> Result<(), AccessError> {
+        let word = logical_shifted_reg_word(
+            DataSize::X,
+            LogicalOp::Orr,
+            BASE,
+            BASE,
+            TAG,
+            Shift::Lsl,
+            0,
+            false,
+        )
+        .map_err(AccessError::Encode)?;
+        self.enc.emit_instruction_word(word);
+        Ok(())
+    }
+
+    fn encode_double_from_fpr(&mut self, fpr: Fpr) -> Result<(), AccessError> {
+        self.enc.emit_instruction_word(fmov_to_gpr_word(BASE, fpr));
+        materialize(self.enc, DOUBLE_ENCODE_OFFSET, SCRATCH2).map_err(AccessError::Encode)?;
+        let word = add_sub_reg_word(DataSize::X, AddOp::Add, BASE, BASE, SCRATCH2, Shift::Lsl, 0)
+            .map_err(AccessError::Encode)?;
+        self.enc.emit_instruction_word(word);
+        Ok(())
+    }
+
+    fn typed_load(&mut self, kind: TypedKind) -> Result<(), AccessError> {
+        match kind {
+            TypedKind::Int8 => {
+                let word = load_signed_unsigned_word(MemSize::B, BASE, ADDRESS, 0)
+                    .map_err(AccessError::Encode)?;
+                self.enc.emit_instruction_word(word);
+                self.tag_int32()
+            }
+            TypedKind::Uint8 | TypedKind::Uint8Clamped => {
+                let word = load_store_unsigned_word(MemSize::B, MemOp::Load, BASE, ADDRESS, 0)
+                    .map_err(AccessError::Encode)?;
+                self.enc.emit_instruction_word(word);
+                self.tag_int32()
+            }
+            TypedKind::Int16 => {
+                let word = load_signed_unsigned_word(MemSize::H, BASE, ADDRESS, 0)
+                    .map_err(AccessError::Encode)?;
+                self.enc.emit_instruction_word(word);
+                self.tag_int32()
+            }
+            TypedKind::Uint16 => {
+                let word = load_store_unsigned_word(MemSize::H, MemOp::Load, BASE, ADDRESS, 0)
+                    .map_err(AccessError::Encode)?;
+                self.enc.emit_instruction_word(word);
+                self.tag_int32()
+            }
+            TypedKind::Int32 => {
+                let word = load_store_unsigned_word(MemSize::W, MemOp::Load, BASE, ADDRESS, 0)
+                    .map_err(AccessError::Encode)?;
+                self.enc.emit_instruction_word(word);
+                self.tag_int32()
+            }
+            TypedKind::Uint32 => {
+                let word = load_store_unsigned_word(MemSize::W, MemOp::Load, BASE, ADDRESS, 0)
+                    .map_err(AccessError::Encode)?;
+                self.enc.emit_instruction_word(word);
+                let double_path = self.enc.new_label();
+                let done = self.enc.new_label();
+                let word = compare_imm_word(DataSize::W, AddOp::Sub, BASE, 0, 0)
+                    .map_err(AccessError::Encode)?;
+                self.enc.emit_instruction_word(word);
+                self.enc
+                    .b_cond_label(Condition::Mi, double_path)
+                    .map_err(AccessError::Label)?;
+                self.tag_int32()?;
+                self.enc.b_label(done).map_err(AccessError::Label)?;
+                self.enc
+                    .bind_label(double_path)
+                    .map_err(AccessError::Label)?;
+                self.enc.emit_instruction_word(ucvtf_w_word(Fpr::D16, BASE));
+                self.encode_double_from_fpr(Fpr::D16)?;
+                self.enc.bind_label(done).map_err(AccessError::Label)?;
+                Ok(())
+            }
+            TypedKind::Float32 => {
+                let word = fp_load_store_unsigned_word_32(MemOp::Load, Fpr::D16, ADDRESS, 0)
+                    .map_err(AccessError::Encode)?;
+                self.enc.emit_instruction_word(word);
+                self.enc
+                    .emit_instruction_word(fcvt_s_to_d_word(Fpr::D16, Fpr::D16));
+                self.enc
+                    .emit_instruction_word(fcmp_word(Fpr::D16, Fpr::D16));
+                self.branch(Condition::Vs, AccessGuard::NaN)?;
+                self.encode_double_from_fpr(Fpr::D16)
+            }
+            TypedKind::Float64 => {
+                let word = load_store_unsigned_word(MemSize::X, MemOp::Load, BASE, ADDRESS, 0)
+                    .map_err(AccessError::Encode)?;
+                self.enc.emit_instruction_word(word);
+                self.enc
+                    .emit_instruction_word(fmov_from_gpr_word(Fpr::D16, BASE));
+                self.enc
+                    .emit_instruction_word(fcmp_word(Fpr::D16, Fpr::D16));
+                self.branch(Condition::Vs, AccessGuard::NaN)?;
+                materialize(self.enc, DOUBLE_ENCODE_OFFSET, SCRATCH2)
+                    .map_err(AccessError::Encode)?;
+                let word =
+                    add_sub_reg_word(DataSize::X, AddOp::Add, BASE, BASE, SCRATCH2, Shift::Lsl, 0)
+                        .map_err(AccessError::Encode)?;
+                self.enc.emit_instruction_word(word);
+                Ok(())
+            }
+        }
+    }
+
+    fn typed_store(&mut self, kind: TypedKind) -> Result<(), AccessError> {
+        if kind.is_float() {
+            let int_path = self.enc.new_label();
+            let converted = self.enc.new_label();
+            let word = logical_shifted_reg_word(
+                DataSize::X,
+                LogicalOp::And,
+                SCRATCH,
+                STORE_VALUE,
+                TAG,
+                Shift::Lsl,
+                0,
+                false,
+            )
+            .map_err(AccessError::Encode)?;
+            self.enc.emit_instruction_word(word);
+            let word = compare_reg_word(DataSize::X, AddOp::Sub, SCRATCH, TAG, Shift::Lsl, 0)
+                .map_err(AccessError::Encode)?;
+            self.enc.emit_instruction_word(word);
+            self.enc
+                .b_cond_label(Condition::Eq, int_path)
+                .map_err(AccessError::Label)?;
+            // Not Int32: require a Number.
+            let word = logical_shifted_reg_word(
+                DataSize::X,
+                LogicalOp::Ands,
+                Gpr::ZR,
+                STORE_VALUE,
+                TAG,
+                Shift::Lsl,
+                0,
+                false,
+            )
+            .map_err(AccessError::Encode)?;
+            self.enc.emit_instruction_word(word);
+            self.branch(Condition::Eq, AccessGuard::StoreValueKind)?;
+            // Double path: decode the tagged double.
+            materialize(self.enc, DOUBLE_ENCODE_OFFSET, SCRATCH2).map_err(AccessError::Encode)?;
+            let word = add_sub_reg_word(
+                DataSize::X,
+                AddOp::Sub,
+                STORE_VALUE,
+                STORE_VALUE,
+                SCRATCH2,
+                Shift::Lsl,
+                0,
+            )
+            .map_err(AccessError::Encode)?;
+            self.enc.emit_instruction_word(word);
+            self.enc
+                .emit_instruction_word(fmov_from_gpr_word(Fpr::D16, STORE_VALUE));
+            self.enc.b_label(converted).map_err(AccessError::Label)?;
+            self.enc.bind_label(int_path).map_err(AccessError::Label)?;
+            self.enc
+                .emit_instruction_word(scvtf_w_word(Fpr::D16, STORE_VALUE));
+            self.enc.bind_label(converted).map_err(AccessError::Label)?;
+            self.enc
+                .emit_instruction_word(fcmp_word(Fpr::D16, Fpr::D16));
+            self.branch(Condition::Vs, AccessGuard::NaN)?;
+            if kind == TypedKind::Float32 {
+                self.enc
+                    .emit_instruction_word(fcvt_d_to_s_word(Fpr::D16, Fpr::D16));
+                let word = fp_load_store_unsigned_word_32(MemOp::Store, Fpr::D16, ADDRESS, 0)
+                    .map_err(AccessError::Encode)?;
+                self.enc.emit_instruction_word(word);
+            } else {
+                self.enc
+                    .emit_instruction_word(fmov_to_gpr_word(STORE_VALUE, Fpr::D16));
+                let word =
+                    load_store_unsigned_word(MemSize::X, MemOp::Store, STORE_VALUE, ADDRESS, 0)
+                        .map_err(AccessError::Encode)?;
+                self.enc.emit_instruction_word(word);
+            }
+            return Ok(());
+        }
+
+        // Integer views accept a tagged Int32 store value; doubles decline.
+        let word = logical_shifted_reg_word(
+            DataSize::X,
+            LogicalOp::And,
+            SCRATCH,
+            STORE_VALUE,
+            TAG,
+            Shift::Lsl,
+            0,
+            false,
+        )
+        .map_err(AccessError::Encode)?;
+        self.enc.emit_instruction_word(word);
+        let word = compare_reg_word(DataSize::X, AddOp::Sub, SCRATCH, TAG, Shift::Lsl, 0)
+            .map_err(AccessError::Encode)?;
+        self.enc.emit_instruction_word(word);
+        self.branch(Condition::Ne, AccessGuard::StoreValueKind)?;
+
+        if kind == TypedKind::Uint8Clamped {
+            let low_ok = self.enc.new_label();
+            let high_ok = self.enc.new_label();
+            let word = compare_imm_word(DataSize::W, AddOp::Sub, STORE_VALUE, 0, 0)
+                .map_err(AccessError::Encode)?;
+            self.enc.emit_instruction_word(word);
+            self.enc
+                .b_cond_label(Condition::Ge, low_ok)
+                .map_err(AccessError::Label)?;
+            self.enc.emit_instruction_word(
+                move_wide_word(DataSize::W, MoveWideOp::Movz, 0, 0, STORE_VALUE)
+                    .map_err(AccessError::Encode)?,
+            );
+            self.enc.bind_label(low_ok).map_err(AccessError::Label)?;
+            let word = compare_imm_word(DataSize::W, AddOp::Sub, STORE_VALUE, 255, 0)
+                .map_err(AccessError::Encode)?;
+            self.enc.emit_instruction_word(word);
+            self.enc
+                .b_cond_label(Condition::Le, high_ok)
+                .map_err(AccessError::Label)?;
+            self.enc.emit_instruction_word(
+                move_wide_word(DataSize::W, MoveWideOp::Movz, 0, 255, STORE_VALUE)
+                    .map_err(AccessError::Encode)?,
+            );
+            self.enc.bind_label(high_ok).map_err(AccessError::Label)?;
+        }
+
+        let size = match kind.element_size() {
+            1 => MemSize::B,
+            2 => MemSize::H,
+            _ => MemSize::W,
+        };
+        let word = load_store_unsigned_word(size, MemOp::Store, STORE_VALUE, ADDRESS, 0)
+            .map_err(AccessError::Encode)?;
+        self.enc.emit_instruction_word(word);
+        Ok(())
+    }
+
     fn store(&mut self, size: MemSize, kind: DenseKind) -> Result<(), AccessError> {
         match kind {
             DenseKind::Int32 => {
@@ -654,6 +1091,16 @@ pub fn compile_plan(
     bytecode_pc: usize,
     epoch: u64,
 ) -> Result<AccessPlan, AccessError> {
+    compile_plan_with_mode(descriptor, kind, bytecode_pc, epoch, PlanMode::Full)
+}
+
+pub fn compile_plan_with_mode(
+    descriptor: AccessDescriptor,
+    kind: AccessKind,
+    bytecode_pc: usize,
+    epoch: u64,
+    mode: PlanMode,
+) -> Result<AccessPlan, AccessError> {
     let mut enc = AArch64Encoder::with_capacity(64);
     let slow = enc.new_label();
     let done = enc.new_label();
@@ -666,27 +1113,29 @@ pub fn compile_plan(
         branches: Vec::new(),
     };
 
-    lowering.guard_compare(
-        SHAPE,
-        u64::from(descriptor.shape()),
-        AccessGuard::Shape {
-            expected: descriptor.shape(),
-        },
-    )?;
-    lowering.guard_compare(
-        PROTOTYPE,
-        u64::from(descriptor.prototype()),
-        AccessGuard::Prototype {
-            expected: descriptor.prototype(),
-        },
-    )?;
-    lowering.guard_compare(
-        LENGTH,
-        u64::from(descriptor.length()),
-        AccessGuard::Length {
-            expected: descriptor.length(),
-        },
-    )?;
+    if mode == PlanMode::Full {
+        lowering.guard_compare(
+            SHAPE,
+            u64::from(descriptor.shape()),
+            AccessGuard::Shape {
+                expected: descriptor.shape(),
+            },
+        )?;
+        lowering.guard_compare(
+            PROTOTYPE,
+            u64::from(descriptor.prototype()),
+            AccessGuard::Prototype {
+                expected: descriptor.prototype(),
+            },
+        )?;
+        lowering.guard_compare(
+            LENGTH,
+            u64::from(descriptor.length()),
+            AccessGuard::Length {
+                expected: descriptor.length(),
+            },
+        )?;
+    }
 
     match descriptor {
         AccessDescriptor::Dense(descriptor) => {
@@ -786,52 +1235,9 @@ pub fn compile_plan(
                 lowering.branch(Condition::Ne, AccessGuard::Detached)?;
             }
             lowering.address(descriptor.byte_offset, descriptor.kind.shift())?;
-            let dense_kind = match descriptor.kind {
-                TypedKind::Int32 => DenseKind::Int32,
-                TypedKind::Float64 => DenseKind::Float64,
-            };
             match kind {
-                AccessKind::Load => {
-                    lowering.load(
-                        if descriptor.kind == TypedKind::Int32 {
-                            MemSize::W
-                        } else {
-                            MemSize::X
-                        },
-                        dense_kind,
-                    )?;
-                }
-                AccessKind::Store => {
-                    let word = logical_shifted_reg_word(
-                        DataSize::X,
-                        LogicalOp::And,
-                        SCRATCH,
-                        STORE_VALUE,
-                        TAG,
-                        Shift::Lsl,
-                        0,
-                        false,
-                    )
-                    .map_err(AccessError::Encode)?;
-                    lowering.enc.emit_instruction_word(word);
-                    let word =
-                        compare_reg_word(DataSize::X, AddOp::Sub, SCRATCH, TAG, Shift::Lsl, 0)
-                            .map_err(AccessError::Encode)?;
-                    lowering.enc.emit_instruction_word(word);
-                    if descriptor.kind == TypedKind::Int32 {
-                        lowering.branch(Condition::Ne, AccessGuard::StoreValueKind)?;
-                    } else {
-                        lowering.branch(Condition::Eq, AccessGuard::StoreValueKind)?;
-                    }
-                    lowering.store(
-                        if descriptor.kind == TypedKind::Int32 {
-                            MemSize::W
-                        } else {
-                            MemSize::X
-                        },
-                        dense_kind,
-                    )?;
-                }
+                AccessKind::Load => lowering.typed_load(descriptor.kind)?,
+                AccessKind::Store => lowering.typed_store(descriptor.kind)?,
             }
         }
     }
@@ -911,6 +1317,35 @@ impl AccessContext {
             return false;
         };
         address >= self.base && end <= limit
+    }
+}
+
+/// Measured plan outcomes for a loop or dispatch batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AccessCounters {
+    pub validated_loads: usize,
+    pub validated_stores: usize,
+    pub guard_failures: usize,
+    pub fallbacks: usize,
+    pub budget_exceeded: usize,
+    pub model_errors: usize,
+}
+
+impl AccessCounters {
+    pub fn record(&mut self, outcome: &AccessOutcome) {
+        match outcome {
+            AccessOutcome::Loaded { .. } => self.validated_loads += 1,
+            AccessOutcome::Stored { .. } => self.validated_stores += 1,
+            AccessOutcome::GuardFailed { .. } => self.guard_failures += 1,
+            AccessOutcome::Fallback { .. } => self.fallbacks += 1,
+            AccessOutcome::BudgetExceeded { .. } => self.budget_exceeded += 1,
+            AccessOutcome::ModelError { .. } => self.model_errors += 1,
+        }
+    }
+
+    #[must_use]
+    pub fn declined(&self) -> usize {
+        self.guard_failures + self.fallbacks + self.budget_exceeded + self.model_errors
     }
 }
 
@@ -1040,6 +1475,15 @@ fn add_flags(left: u64, right: u64, width: u32) -> (u64, (bool, bool, bool, bool
     }
 }
 
+fn fp_flags(left: f64, right: f64) -> (bool, bool, bool, bool) {
+    match left.partial_cmp(&right) {
+        None => (false, false, true, true),
+        Some(std::cmp::Ordering::Less) => (true, false, false, false),
+        Some(std::cmp::Ordering::Equal) => (false, true, true, false),
+        Some(std::cmp::Ordering::Greater) => (false, false, true, false),
+    }
+}
+
 impl AccessPlan {
     /// Execute the emitted words in a bounded software model.
     pub fn execute(&self, context: &AccessContext, budget: usize) -> AccessOutcome {
@@ -1051,6 +1495,7 @@ impl AccessPlan {
             };
         }
         let mut x = [0u64; 32];
+        let mut fpr = [0.0f64; 32];
         x[BASE.code() as usize] = context.base;
         x[KEY.code() as usize] = context.key;
         x[SHAPE.code() as usize] = u64::from(context.shape_id);
@@ -1240,18 +1685,33 @@ impl AccessPlan {
                 pc = next;
                 continue;
             }
-            if word & 0xFFC0_0000 == 0xF940_0000
-                || word & 0xFFC0_0000 == 0xF900_0000
-                || word & 0xFFC0_0000 == 0xB940_0000
-                || word & 0xFFC0_0000 == 0xB900_0000
-            {
-                let load = matches!(word & 0xFFC0_0000, 0xF940_0000 | 0xB940_0000);
-                let width =
-                    if word & 0xFFC0_0000 == 0xB940_0000 || word & 0xFFC0_0000 == 0xB900_0000 {
-                        4u64
-                    } else {
-                        8u64
-                    };
+            let memory_class = word & 0xFFC0_0000;
+            if matches!(
+                memory_class,
+                0xF940_0000
+                    | 0xF900_0000
+                    | 0xB940_0000
+                    | 0xB900_0000
+                    | 0x3940_0000
+                    | 0x7940_0000
+                    | 0x39C0_0000
+                    | 0x79C0_0000
+                    | 0xB980_0000
+                    | 0x3900_0000
+                    | 0x7900_0000
+            ) {
+                let (load, width, signed) = match memory_class {
+                    0xB940_0000 | 0xB900_0000 => (memory_class == 0xB940_0000, 4u64, false),
+                    0xF940_0000 | 0xF900_0000 => (memory_class == 0xF940_0000, 8u64, false),
+                    0x3940_0000 => (true, 1, false),
+                    0x7940_0000 => (true, 2, false),
+                    0x39C0_0000 => (true, 1, true),
+                    0x79C0_0000 => (true, 2, true),
+                    0xB980_0000 => (true, 4, true),
+                    0x3900_0000 => (false, 1, false),
+                    0x7900_0000 => (false, 2, false),
+                    _ => unreachable!(),
+                };
                 let imm12 = u64::from((word >> 10) & 0xfff) * width;
                 let rn = (word >> 5) & 0x1f;
                 let rt = (word & 0x1f) as usize;
@@ -1263,15 +1723,121 @@ impl AccessPlan {
                     };
                 }
                 if load {
-                    let value = *memory.get(&address).unwrap_or(&0);
-                    x[rt] = if width == 4 {
-                        value & 0xffff_ffff
-                    } else {
+                    let value = load_bytes(&memory, address, width as u8);
+                    x[rt] = if signed {
+                        match width {
+                            1 => (value as u8 as i8 as i32) as u32 as u64,
+                            2 => (value as u16 as i16 as i32) as u32 as u64,
+                            4 => (value as u32 as i32 as i64) as u64,
+                            _ => value,
+                        }
+                    } else if width == 8 {
                         value
+                    } else {
+                        value & ((1u64 << (width * 8)) - 1)
                     };
                 } else {
-                    memory.insert(address, x[rt]);
+                    store_bytes(&mut memory, address, width as u8, x[rt]);
                 }
+                pc = next;
+                continue;
+            }
+            if matches!(
+                memory_class,
+                0xBD40_0000 | 0xBD00_0000 | 0xFD40_0000 | 0xFD00_0000
+            ) {
+                let single = matches!(memory_class, 0xBD40_0000 | 0xBD00_0000);
+                let load = matches!(memory_class, 0xBD40_0000 | 0xFD40_0000);
+                let width = if single { 4u64 } else { 8u64 };
+                let imm12 = u64::from((word >> 10) & 0xfff) * width;
+                let rn = (word >> 5) & 0x1f;
+                let rt = (word & 0x1f) as usize;
+                let address = x[rn as usize].wrapping_add(imm12);
+                if !context.address_in_range(address, width) {
+                    return AccessOutcome::ModelError {
+                        pc: self.bytecode_pc,
+                        reason: "fp access outside the bounded region",
+                    };
+                }
+                if load {
+                    let bits = load_bytes(&memory, address, width as u8);
+                    fpr[rt] = if single {
+                        f64::from(f32::from_bits(bits as u32))
+                    } else {
+                        f64::from_bits(bits)
+                    };
+                } else {
+                    let bits = if single {
+                        u64::from((fpr[rt] as f32).to_bits())
+                    } else {
+                        fpr[rt].to_bits()
+                    };
+                    store_bytes(&mut memory, address, width as u8, bits);
+                }
+                pc = next;
+                continue;
+            }
+            if word & 0xFFFF_FC00 == 0x1E22_C000 {
+                let rn = (word >> 5) & 0x1f;
+                let rd = (word & 0x1f) as usize;
+                fpr[rd] = f64::from(fpr[rn as usize] as f32);
+                pc = next;
+                continue;
+            }
+            if word & 0xFFFF_FC00 == 0x1E62_4000 {
+                let rn = (word >> 5) & 0x1f;
+                let rd = (word & 0x1f) as usize;
+                fpr[rd] = f64::from(fpr[rn as usize] as f32);
+                pc = next;
+                continue;
+            }
+            if word & 0xFFFF_FC00 == 0x1E62_0000 || word & 0xFFFF_FC00 == 0x1E63_0000 {
+                let unsigned = word & 0xFFFF_FC00 == 0x1E63_0000;
+                let rn = (word >> 5) & 0x1f;
+                let rd = (word & 0x1f) as usize;
+                fpr[rd] = if unsigned {
+                    (x[rn as usize] as u32) as f64
+                } else {
+                    (x[rn as usize] as u32 as i32) as f64
+                };
+                pc = next;
+                continue;
+            }
+            if word & 0xFFFF_FC00 == 0x1E78_0000 || word & 0xFFFF_FC00 == 0x1E79_0000 {
+                let unsigned = word & 0xFFFF_FC00 == 0x1E79_0000;
+                let rn = (word >> 5) & 0x1f;
+                let rd = (word & 0x1f) as usize;
+                x[rd] = if unsigned {
+                    u64::from(fpr[rn as usize] as u32)
+                } else {
+                    (fpr[rn as usize] as i32) as u32 as u64
+                };
+                pc = next;
+                continue;
+            }
+            if word & 0xFFE0_0C00 == 0x1E60_0000 {
+                let opcode2 = word & 0xf;
+                let rn = (word >> 5) & 0x1f;
+                let rm = (word >> 16) & 0x1f;
+                flags = if opcode2 == 8 {
+                    fp_flags(fpr[rn as usize], 0.0)
+                } else {
+                    fp_flags(fpr[rn as usize], fpr[rm as usize])
+                };
+                pc = next;
+                continue;
+            }
+            if word & 0xFFFF_FC00 == 0x9E67_0000 {
+                let rn = (word >> 5) & 0x1f;
+                let rd = (word & 0x1f) as usize;
+                fpr[rd] = f64::from_bits(x[rn as usize]);
+                pc = next;
+                continue;
+            }
+            if word & 0xFFFF_FC00 == 0x9E66_0000 {
+                let rn = (word >> 5) & 0x1f;
+                let rd = (word & 0x1f) as usize;
+                x[rd] = fpr[rn as usize].to_bits();
                 pc = next;
                 continue;
             }
@@ -1289,6 +1855,191 @@ impl AccessPlan {
 
 /// Reference value for a load from a dense array or typed view descriptor.
 #[must_use]
+fn load_bytes(storage: &BTreeMap<u64, u64>, address: u64, width: u8) -> u64 {
+    let mut value = 0u64;
+    for index in 0..width {
+        let byte = storage
+            .get(&(address + u64::from(index)))
+            .copied()
+            .unwrap_or(0)
+            & 0xff;
+        value |= byte << (u64::from(index) * 8);
+    }
+    value
+}
+
+fn store_bytes(storage: &mut BTreeMap<u64, u64>, address: u64, width: u8, value: u64) {
+    for index in 0..width {
+        storage.insert(
+            address + u64::from(index),
+            (value >> (u64::from(index) * 8)) & 0xff,
+        );
+    }
+}
+
+fn value_number(value: u64) -> Option<f64> {
+    let bits = ValueBits::from_raw(value);
+    if bits.is_int32() {
+        Some((value as u32 as i32) as f64)
+    } else {
+        bits.as_double()
+    }
+}
+
+fn to_int32(value: f64) -> i32 {
+    if !value.is_finite() {
+        return 0;
+    }
+    let modulo = value.trunc().rem_euclid(4_294_967_296.0);
+    (modulo as u32) as i32
+}
+
+fn to_uint32(value: f64) -> u32 {
+    if !value.is_finite() {
+        return 0;
+    }
+    value.trunc().rem_euclid(4_294_967_296.0) as u32
+}
+
+fn clamp_u8(value: f64) -> u8 {
+    if value.is_nan() || value <= 0.0 {
+        return 0;
+    }
+    if value >= 255.0 {
+        return 255;
+    }
+    let floor = value.floor();
+    let fraction = value - floor;
+    if fraction < 0.5 {
+        floor as u8
+    } else if fraction > 0.5 {
+        (floor + 1.0) as u8
+    } else if (floor as u64).is_multiple_of(2) {
+        floor as u8
+    } else {
+        (floor + 1.0) as u8
+    }
+}
+
+/// Apply the JavaScript typed-array store semantics to a descriptor.
+pub fn reference_store(
+    descriptor: AccessDescriptor,
+    key: u32,
+    value: u64,
+    storage: &mut BTreeMap<u64, u64>,
+    base: u64,
+) -> Option<()> {
+    let (offset, size) = descriptor.accessed_range(key)?;
+    let address = base.checked_add(offset)?;
+    match descriptor {
+        AccessDescriptor::Dense(descriptor) => match descriptor.kind {
+            DenseKind::Int32 => {
+                if !ValueBits::from_raw(value).is_int32() {
+                    return None;
+                }
+                store_bytes(storage, address, 4, value);
+            }
+            DenseKind::Float64 => {
+                let number = value_number(value)?;
+                store_bytes(
+                    storage,
+                    address,
+                    8,
+                    crate::values::purify_nan(number).to_bits(),
+                );
+            }
+            DenseKind::Value => store_bytes(storage, address, 8, value),
+        },
+        AccessDescriptor::TypedView(descriptor) => match descriptor.kind {
+            TypedKind::Int8 => {
+                let number = value_number(value)?;
+                let integer = if ValueBits::from_raw(value).is_int32() {
+                    value as u32 as i32
+                } else {
+                    to_int32(number)
+                };
+                store_bytes(storage, address, 1, u64::from(integer as i8 as u8));
+            }
+            TypedKind::Uint8 => {
+                let integer = if ValueBits::from_raw(value).is_int32() {
+                    value as u32
+                } else {
+                    to_uint32(value_number(value)?)
+                };
+                store_bytes(storage, address, 1, u64::from(integer as u8));
+            }
+            TypedKind::Uint8Clamped => {
+                let integer = if ValueBits::from_raw(value).is_int32() {
+                    (value as u32 as i32).clamp(0, 255) as u8
+                } else {
+                    clamp_u8(value_number(value)?)
+                };
+                store_bytes(storage, address, 1, u64::from(integer));
+            }
+            TypedKind::Int16 => {
+                let integer = if ValueBits::from_raw(value).is_int32() {
+                    value as u32 as i32
+                } else {
+                    to_int32(value_number(value)?)
+                };
+                store_bytes(storage, address, 2, u64::from(integer as i16 as u16));
+            }
+            TypedKind::Uint16 => {
+                let integer = if ValueBits::from_raw(value).is_int32() {
+                    value as u32
+                } else {
+                    to_uint32(value_number(value)?)
+                };
+                store_bytes(storage, address, 2, u64::from(integer as u16));
+            }
+            TypedKind::Int32 => {
+                let integer = if ValueBits::from_raw(value).is_int32() {
+                    value as u32 as i32
+                } else {
+                    to_int32(value_number(value)?)
+                };
+                store_bytes(storage, address, 4, u64::from(integer as u32));
+            }
+            TypedKind::Uint32 => {
+                let integer = if ValueBits::from_raw(value).is_int32() {
+                    value as u32
+                } else {
+                    to_uint32(value_number(value)?)
+                };
+                store_bytes(storage, address, 4, u64::from(integer));
+            }
+            TypedKind::Float32 => {
+                let number = value_number(value)?;
+                let float = number as f32;
+                let bits = if float.is_nan() {
+                    0x7fc0_0000
+                } else {
+                    float.to_bits()
+                };
+                store_bytes(storage, address, 4, u64::from(bits));
+            }
+            TypedKind::Float64 => {
+                let number = value_number(value)?;
+                store_bytes(
+                    storage,
+                    address,
+                    8,
+                    crate::values::purify_nan(number).to_bits(),
+                );
+            }
+        },
+    }
+    let _ = size;
+    Some(())
+}
+
+fn encoded_double(value: f64) -> u64 {
+    let value = crate::values::purify_nan(value);
+    ValueBits::encode_double(value)
+        .map(|bits| bits.raw())
+        .unwrap_or_else(|_| ValueBits::from_number_purified(value).raw())
+}
+
 pub fn reference_load(
     descriptor: AccessDescriptor,
     key: u32,
@@ -1297,19 +2048,34 @@ pub fn reference_load(
 ) -> Option<u64> {
     let (offset, size) = descriptor.accessed_range(key)?;
     let address = base.checked_add(offset)?;
-    let raw = *storage.get(&address)?;
+    let raw = load_bytes(storage, address, size);
     match descriptor {
         AccessDescriptor::Dense(descriptor) => match descriptor.kind {
             DenseKind::Int32 => Some(ValueBits::from_i32(raw as u32 as i32).raw()),
-            DenseKind::Float64 => Some(raw.wrapping_add(DOUBLE_ENCODE_OFFSET)),
+            DenseKind::Float64 => Some(encoded_double(f64::from_bits(raw))),
             DenseKind::Value => Some(raw),
         },
         AccessDescriptor::TypedView(descriptor) => match descriptor.kind {
-            TypedKind::Int32 => Some(ValueBits::from_i32(raw as u32 as i32).raw()),
-            TypedKind::Float64 => {
-                let _ = size;
-                Some(raw.wrapping_add(DOUBLE_ENCODE_OFFSET))
+            TypedKind::Int8 => Some(ValueBits::from_i32(i32::from(raw as u8 as i8)).raw()),
+            TypedKind::Uint8 | TypedKind::Uint8Clamped => {
+                Some(ValueBits::from_i32((raw & 0xff) as i32).raw())
             }
+            TypedKind::Int16 => Some(ValueBits::from_i32(i32::from(raw as u16 as i16)).raw()),
+            TypedKind::Uint16 => Some(ValueBits::from_i32((raw & 0xffff) as i32).raw()),
+            TypedKind::Int32 => Some(ValueBits::from_i32(raw as u32 as i32).raw()),
+            TypedKind::Uint32 => {
+                let value = raw as u32;
+                if value <= i32::MAX as u32 {
+                    Some(ValueBits::from_i32(value as i32).raw())
+                } else {
+                    Some(encoded_double(f64::from(value)))
+                }
+            }
+            TypedKind::Float32 => {
+                let value = f32::from_bits(raw as u32);
+                Some(encoded_double(f64::from(value)))
+            }
+            TypedKind::Float64 => Some(encoded_double(f64::from_bits(raw))),
         },
     }
 }

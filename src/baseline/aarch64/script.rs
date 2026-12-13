@@ -77,7 +77,10 @@
 //! # Indexed access
 //!
 //! `op_get_by_val`/`op_put_by_val` become branch handoffs to a shared access
-//! stub. [`AccessHandoffSite`] records the bytecode PC, resume PC, base/key/value
+//! stub. Dynamic numeric keys are lowered through checked
+//! `op_to_property_key`/`op_to_property_key_or_number` conversions, with the
+//! surrounding `op_is_object`/`op_jundefined_or_null` fast-path tests emitted
+//! locally; non-numeric or callable-key helpers take recorded slow exits. [`AccessHandoffSite`] records the bytecode PC, resume PC, base/key/value
 //! operands and the destination home; [`CompiledScriptBlock::access_resume`]
 //! returns the compiled re-entry and a post-access live set whose loaded value
 //! is typed [`ValueKind::Unknown`]. A descriptor plan or the shared interpreter
@@ -100,7 +103,7 @@ use std::fmt;
 use crate::bytecode::{DecodeError, FIRST_CONSTANT_REGISTER, Value, Width, instructions};
 use crate::compiler::BlockView;
 use crate::interpreter::RuntimeValue;
-use crate::values::ValueBits;
+use crate::values::{NOT_CELL_MASK, ValueBits};
 
 use super::integer::SiteId;
 
@@ -127,6 +130,12 @@ const OP_JEQ: u8 = 80;
 const OP_JNEQ: u8 = 82;
 const OP_JSTRICTEQ: u8 = 81;
 const OP_JNSTRICTEQ: u8 = 83;
+const OP_JUNDEFINED_OR_NULL: u8 = 77;
+const OP_IS_OBJECT: u8 = 180;
+const OP_IS_CALLABLE: u8 = 181;
+const OP_THROW_STATIC_ERROR: u8 = 117;
+const OP_TO_PROPERTY_KEY: u8 = 110;
+const OP_TO_PROPERTY_KEY_OR_NUMBER: u8 = 111;
 const OP_RET: u8 = 107;
 const OP_LOOP_HINT: u8 = 94;
 const OP_CHECK_TRAPS: u8 = 125;
@@ -506,6 +515,12 @@ fn is_supported(opcode: u8) -> bool {
             | OP_JNEQ
             | OP_JSTRICTEQ
             | OP_JNSTRICTEQ
+            | OP_JUNDEFINED_OR_NULL
+            | OP_IS_OBJECT
+            | OP_IS_CALLABLE
+            | OP_THROW_STATIC_ERROR
+            | OP_TO_PROPERTY_KEY
+            | OP_TO_PROPERTY_KEY_OR_NUMBER
             | OP_RET
             | OP_LOOP_HINT
             | OP_GET_BY_VAL
@@ -624,7 +639,14 @@ fn comparison_kind(left: ValueKind, right: ValueKind) -> ValueKind {
 fn is_branch(opcode: u8) -> bool {
     matches!(
         opcode,
-        OP_JMP | OP_JTRUE | OP_JFALSE | OP_JEQ | OP_JNEQ | OP_JSTRICTEQ | OP_JNSTRICTEQ
+        OP_JMP
+            | OP_JTRUE
+            | OP_JFALSE
+            | OP_JEQ
+            | OP_JNEQ
+            | OP_JSTRICTEQ
+            | OP_JNSTRICTEQ
+            | OP_JUNDEFINED_OR_NULL
     )
 }
 
@@ -682,7 +704,18 @@ pub fn analyze_block(
                     operand_kind(block, &kinds, src)?
                 }
                 OP_GET_ARGUMENT | OP_CALL | OP_GET_BY_VAL => ValueKind::Unknown,
-                OP_PUT_BY_VAL | OP_PUT_BY_VAL_DIRECT => continue,
+                OP_PUT_BY_VAL
+                | OP_PUT_BY_VAL_DIRECT
+                | OP_JUNDEFINED_OR_NULL
+                | OP_THROW_STATIC_ERROR => continue,
+                OP_IS_OBJECT | OP_IS_CALLABLE => ValueKind::Boolean,
+                OP_TO_PROPERTY_KEY => ValueKind::NonNumber,
+                OP_TO_PROPERTY_KEY_OR_NUMBER => {
+                    let Some(src) = op.operands.get(1).copied() else {
+                        continue;
+                    };
+                    operand_kind(block, &kinds, src)?
+                }
                 OP_ADD | OP_SUB | OP_MUL => {
                     let (Some(lhs), Some(rhs)) =
                         (op.operands.get(1).copied(), op.operands.get(2).copied())
@@ -756,7 +789,13 @@ pub fn analyze_block(
             || op.opcode == OP_MOV
             || matches!(
                 op.opcode,
-                OP_GET_BY_VAL | OP_PUT_BY_VAL | OP_PUT_BY_VAL_DIRECT
+                OP_GET_BY_VAL
+                    | OP_PUT_BY_VAL
+                    | OP_PUT_BY_VAL_DIRECT
+                    | OP_THROW_STATIC_ERROR
+                    | OP_TO_PROPERTY_KEY
+                    | OP_TO_PROPERTY_KEY_OR_NUMBER
+                    | OP_IS_CALLABLE
             )
         {
             continue;
@@ -926,7 +965,13 @@ pub fn analyze_block(
                         successors.push(target_index);
                     }
                 }
-                OP_JTRUE | OP_JFALSE | OP_JEQ | OP_JNEQ | OP_JSTRICTEQ | OP_JNSTRICTEQ => {
+                OP_JTRUE
+                | OP_JFALSE
+                | OP_JEQ
+                | OP_JNEQ
+                | OP_JSTRICTEQ
+                | OP_JNSTRICTEQ
+                | OP_JUNDEFINED_OR_NULL => {
                     if let Some(target) = op.branch_target
                         && let Some(&target_index) = index_of.get(&target)
                     {
@@ -1093,9 +1138,30 @@ fn compute_liveness(ops: &[DecodedOp]) -> Result<(LiveSets, LiveSets, LiveSets),
                     defs.insert(register);
                 }
             }
-            OP_JTRUE | OP_JFALSE => {
+            OP_JTRUE | OP_JFALSE | OP_JUNDEFINED_OR_NULL => {
                 if let Some(value) = op.operands.first().copied() {
                     use_operand(value);
+                }
+            }
+            OP_IS_OBJECT | OP_IS_CALLABLE => {
+                if let Some(dst) = register(&op.operands, 0) {
+                    defs.insert(dst);
+                }
+                if let Some(value) = op.operands.get(1).copied() {
+                    use_operand(value);
+                }
+            }
+            OP_THROW_STATIC_ERROR => {
+                if let Some(value) = op.operands.first().copied() {
+                    use_operand(value);
+                }
+            }
+            OP_TO_PROPERTY_KEY | OP_TO_PROPERTY_KEY_OR_NUMBER => {
+                if let Some(dst) = register(&op.operands, 0) {
+                    defs.insert(dst);
+                }
+                if let Some(src) = op.operands.get(1).copied() {
+                    use_operand(src);
                 }
             }
             OP_JEQ | OP_JNEQ | OP_JSTRICTEQ | OP_JNSTRICTEQ => {
@@ -1162,7 +1228,13 @@ fn compute_liveness(ops: &[DecodedOp]) -> Result<(LiveSets, LiveSets, LiveSets),
                     successors[block_index].push(block_of[target_index]);
                 }
             }
-            OP_JTRUE | OP_JFALSE | OP_JEQ | OP_JNEQ | OP_JSTRICTEQ | OP_JNSTRICTEQ => {
+            OP_JTRUE
+            | OP_JFALSE
+            | OP_JEQ
+            | OP_JNEQ
+            | OP_JSTRICTEQ
+            | OP_JNSTRICTEQ
+            | OP_JUNDEFINED_OR_NULL => {
                 if let Some(target) = op.branch_target
                     && let Some(&target_index) = index_of.get(&target)
                 {
@@ -1316,6 +1388,9 @@ pub enum ScriptSlowExitKind {
     UnsupportedEquality,
     NonNumberOperand,
     NonScalarConstant,
+    UnsupportedCallableCheck,
+    ThrowStaticError,
+    ToPropertyKeySlow,
     BudgetExceeded,
 }
 
@@ -1329,6 +1404,9 @@ impl fmt::Display for ScriptSlowExitKind {
             Self::UnsupportedEquality => "unsupported-equality",
             Self::NonNumberOperand => "non-number-operand",
             Self::NonScalarConstant => "non-scalar-constant",
+            Self::UnsupportedCallableCheck => "unsupported-callable-check",
+            Self::ThrowStaticError => "throw-static-error",
+            Self::ToPropertyKeySlow => "to-property-key-slow",
             Self::BudgetExceeded => "budget-exceeded",
         })
     }
@@ -1789,7 +1867,11 @@ impl From<ScriptExecution> for super::super::function::NativeExecution {
                     | ScriptSlowExitKind::UnsupportedEquality
                     | ScriptSlowExitKind::NonNumberOperand
                     | ScriptSlowExitKind::NonScalarConstant
-                    | ScriptSlowExitKind::BudgetExceeded => {
+                    | ScriptSlowExitKind::UnsupportedCallableCheck => {
+                        SlowExitReason::NonInt32OrBooleanCondition
+                    }
+                    ScriptSlowExitKind::ThrowStaticError => SlowExitReason::ThrowStaticError,
+                    ScriptSlowExitKind::ToPropertyKeySlow | ScriptSlowExitKind::BudgetExceeded => {
                         SlowExitReason::NonInt32OrBooleanCondition
                     }
                 },
@@ -2289,9 +2371,15 @@ impl<'a> ScriptCompiler<'a> {
             .map_err(ScriptError::Block)?;
         let bytecode_offset = self.ops[index].offset;
         let branch_offset = self.builder.len();
-        self.builder
-            .cond_branch(exit_site, condition, self.slow_label)
-            .map_err(ScriptError::Block)?;
+        if condition == Condition::Al {
+            self.builder
+                .branch(exit_site, self.slow_label)
+                .map_err(ScriptError::Block)?;
+        } else {
+            self.builder
+                .cond_branch(exit_site, condition, self.slow_label)
+                .map_err(ScriptError::Block)?;
+        }
         self.builder
             .end_site(exit_site)
             .map_err(ScriptError::Block)?;
@@ -3171,6 +3259,27 @@ impl<'a> ScriptCompiler<'a> {
         self.emit_bool_from_zero_one()
     }
 
+    /// Lower `op_is_object`: a cell test on the tagged word.
+    fn emit_is_object(&mut self, value: Value) -> Result<(), ScriptError> {
+        self.load_operand(value, SCRATCH_A)?;
+        self.materialize(NOT_CELL_MASK, SCRATCH_C)?;
+        let word = logical_shifted_reg_word(
+            DataSize::X,
+            LogicalOp::Ands,
+            Gpr::ZR,
+            SCRATCH_A,
+            SCRATCH_C,
+            Shift::Lsl,
+            0,
+            false,
+        )
+        .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        let word = cset_word(DataSize::W, SCRATCH_A, Condition::Eq).map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        self.emit_bool_from_zero_one()
+    }
+
     /// Turn the 0/1 in `SCRATCH_A` into the tagged JS boolean.
     fn emit_bool_from_zero_one(&mut self) -> Result<(), ScriptError> {
         // ValueFalse == 6, so 6 + (0|1) yields the boolean JSValue.
@@ -3476,6 +3585,33 @@ impl<'a> ScriptCompiler<'a> {
             let operands = self.ops[index].operands.clone();
             let site = instruction_site(index);
 
+            let has_non_scalar_constant = operands.iter().any(|value| {
+                if let Value::Register(register) = value
+                    && let Some(constant) = constant_index(*register)
+                {
+                    return matches!(
+                        self.block.constants().get(constant as usize),
+                        Some(constant) if !matches!(constant, RuntimeValue::Scalar(_))
+                    );
+                }
+                false
+            });
+            if has_non_scalar_constant
+                && !matches!(
+                    opcode,
+                    OP_MOV
+                        | OP_GET_BY_VAL
+                        | OP_PUT_BY_VAL
+                        | OP_PUT_BY_VAL_DIRECT
+                        | OP_CALL
+                        | OP_CALL_IGNORE_RESULT
+                )
+            {
+                self.emit_slow_branch(index, Condition::Al, ScriptSlowExitKind::NonScalarConstant)?;
+                index += 1;
+                continue;
+            }
+
             match opcode {
                 OP_ENTER | OP_LOOP_HINT => {
                     index += 1;
@@ -3642,7 +3778,10 @@ impl<'a> ScriptCompiler<'a> {
                     index += 1;
                 }
                 _ => {
-                    let emits_code = opcode != OP_ENTER;
+                    let emits_code = !matches!(
+                        opcode,
+                        OP_ENTER | OP_TO_PROPERTY_KEY | OP_IS_CALLABLE | OP_THROW_STATIC_ERROR
+                    );
                     if emits_code {
                         self.builder.begin_site(site).map_err(ScriptError::Block)?;
                         self.builder.set_resume_offset(site, offset);
@@ -3807,6 +3946,131 @@ impl<'a> ScriptCompiler<'a> {
                             let home = self.home(dst)?;
                             self.store_home(home, SCRATCH_A)?;
                         }
+                        OP_TO_PROPERTY_KEY => {
+                            let dst =
+                                register(&operands, 0).ok_or(ScriptError::InvalidRegister {
+                                    offset,
+                                    register: 0,
+                                })?;
+                            let value = *operands.get(1).ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing operand",
+                            })?;
+                            match self.kind_of(value)? {
+                                ValueKind::Int32 => {
+                                    self.load_operand(value, SCRATCH_A)?;
+                                }
+                                ValueKind::Number | ValueKind::Unknown => {
+                                    self.load_operand(value, SCRATCH_A)?;
+                                    self.emit_number_guard(index, SCRATCH_A)?;
+                                }
+                                _ => {
+                                    self.emit_slow_branch(
+                                        index,
+                                        Condition::Al,
+                                        ScriptSlowExitKind::ToPropertyKeySlow,
+                                    )?;
+                                }
+                            }
+                            let home = self.home(dst)?;
+                            self.store_home(home, SCRATCH_A)?;
+                        }
+                        OP_TO_PROPERTY_KEY_OR_NUMBER => {
+                            let dst =
+                                register(&operands, 0).ok_or(ScriptError::InvalidRegister {
+                                    offset,
+                                    register: 0,
+                                })?;
+                            let value = *operands.get(1).ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing operand",
+                            })?;
+                            let kind = self.kind_of(value)?;
+                            match kind {
+                                ValueKind::Int32 | ValueKind::Double => {
+                                    self.load_operand(value, SCRATCH_A)?;
+                                }
+                                ValueKind::Number | ValueKind::Unknown => {
+                                    self.load_operand(value, SCRATCH_A)?;
+                                    self.emit_number_guard(index, SCRATCH_A)?;
+                                }
+                                _ => {
+                                    self.emit_slow_branch(
+                                        index,
+                                        Condition::Al,
+                                        ScriptSlowExitKind::ToPropertyKeySlow,
+                                    )?;
+                                }
+                            }
+                            let home = self.home(dst)?;
+                            self.store_home(home, SCRATCH_A)?;
+                        }
+                        OP_IS_OBJECT => {
+                            let dst =
+                                register(&operands, 0).ok_or(ScriptError::InvalidRegister {
+                                    offset,
+                                    register: 0,
+                                })?;
+                            let value = *operands.get(1).ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing operand",
+                            })?;
+                            self.emit_is_object(value)?;
+                            let home = self.home(dst)?;
+                            self.store_home(home, SCRATCH_A)?;
+                        }
+                        OP_IS_CALLABLE => {
+                            self.emit_slow_branch(
+                                index,
+                                Condition::Al,
+                                ScriptSlowExitKind::UnsupportedCallableCheck,
+                            )?;
+                        }
+                        OP_THROW_STATIC_ERROR => {
+                            self.emit_slow_branch(
+                                index,
+                                Condition::Al,
+                                ScriptSlowExitKind::ThrowStaticError,
+                            )?;
+                        }
+                        OP_JUNDEFINED_OR_NULL => {
+                            let value = *operands.first().ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing condition",
+                            })?;
+                            let target = self.ops[index]
+                                .branch_target
+                                .ok_or(ScriptError::UnsupportedBranch { offset })?;
+                            if self.backedges.contains(&offset) {
+                                self.emit_backedge_check(index, target)?;
+                            }
+                            let label = self.label_for_offset(target)?;
+                            self.load_operand(value, SCRATCH_A)?;
+                            let word = compare_imm_word(
+                                DataSize::X,
+                                AddOp::Sub,
+                                SCRATCH_A,
+                                ValueBits::UNDEFINED.raw() as u32,
+                                0,
+                            )
+                            .map_err(ScriptError::Encode)?;
+                            self.builder.encoder_mut().emit_instruction_word(word);
+                            self.builder
+                                .cond_branch(site, Condition::Eq, label)
+                                .map_err(ScriptError::Block)?;
+                            let word = compare_imm_word(
+                                DataSize::X,
+                                AddOp::Sub,
+                                SCRATCH_A,
+                                ValueBits::NULL.raw() as u32,
+                                0,
+                            )
+                            .map_err(ScriptError::Encode)?;
+                            self.builder.encoder_mut().emit_instruction_word(word);
+                            self.builder
+                                .cond_branch(site, Condition::Eq, label)
+                                .map_err(ScriptError::Block)?;
+                        }
                         OP_JMP => {
                             let target = self.ops[index]
                                 .branch_target
@@ -3926,10 +4190,24 @@ impl<'a> ScriptCompiler<'a> {
             })?;
         if let Value::Register(register) = src
             && let Some(constant) = constant_index(register)
-            && constant_kind(constant_value(self.block, constant)?) == ValueKind::NonNumber
         {
-            self.emit_slow_branch(index, Condition::Al, ScriptSlowExitKind::NonScalarConstant)?;
-            return Ok(1);
+            match self.block.constants().get(constant as usize) {
+                Some(RuntimeValue::Scalar(_)) => {}
+                Some(_) => {
+                    self.emit_slow_branch(
+                        index,
+                        Condition::Al,
+                        ScriptSlowExitKind::NonScalarConstant,
+                    )?;
+                    return Ok(1);
+                }
+                None => {
+                    return Err(ScriptError::InvalidConstant {
+                        index: constant,
+                        reason: "constant index out of bounds",
+                    });
+                }
+            }
         }
 
         // Bytecode moves are sequential. Batch only a run whose destinations and

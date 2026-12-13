@@ -5,8 +5,8 @@
 //! `jsc_rs::baseline::aarch64::script`.
 
 use jsc_rs::baseline::aarch64::access::{
-    AccessContext, AccessDescriptor, AccessKind, AccessOutcome, DenseArrayDescriptor, DenseKind,
-    compile_plan,
+    AccessContext, AccessCounters, AccessDescriptor, AccessKind, AccessOutcome,
+    DenseArrayDescriptor, DenseKind, PlanMode, StableGuard, compile_plan, compile_plan_with_mode,
 };
 use jsc_rs::baseline::aarch64::script::{
     BlockClass, ScriptError, UnsupportedEffect, ValueKind, analyze_block, classify_block,
@@ -2304,6 +2304,12 @@ fn reference_execute(
     const OP_JNSTRICTEQ: u8 = 83;
     const OP_RET: u8 = 107;
     const OP_LOOP_HINT: u8 = 94;
+    const OP_JUNDEFINED_OR_NULL: u8 = 77;
+    const OP_IS_OBJECT: u8 = 180;
+    const OP_IS_CALLABLE: u8 = 181;
+    const OP_TO_PROPERTY_KEY: u8 = 110;
+    const OP_TO_PROPERTY_KEY_OR_NUMBER: u8 = 111;
+    const OP_THROW_STATIC_ERROR: u8 = 117;
     const OP_GET_BY_VAL: u8 = 39;
     const OP_PUT_BY_VAL: u8 = 40;
     const OP_PUT_BY_VAL_DIRECT: u8 = 41;
@@ -2471,6 +2477,43 @@ fn reference_execute(
                     .unwrap()
                     .unwrap();
                 pc = index_of[&target];
+            }
+            OP_JUNDEFINED_OR_NULL => {
+                let bits = raw(operands[0], &registers);
+                let take = bits == ValueBits::UNDEFINED.raw() || bits == ValueBits::NULL.raw();
+                if take {
+                    let target = instruction
+                        .branch_target(|offset| block.bytecode().out_of_line.get(&offset).copied())
+                        .unwrap()
+                        .unwrap();
+                    pc = index_of[&target];
+                } else {
+                    pc += 1;
+                }
+            }
+            OP_IS_OBJECT | OP_IS_CALLABLE => {
+                let value = ValueBits::from_raw(raw(operands[1], &registers));
+                let result = opcode == OP_IS_OBJECT && value.is_cell();
+                registers.insert(
+                    register(0),
+                    if result {
+                        ValueBits::TRUE.raw()
+                    } else {
+                        ValueBits::FALSE.raw()
+                    },
+                );
+                pc += 1;
+            }
+            OP_TO_PROPERTY_KEY | OP_TO_PROPERTY_KEY_OR_NUMBER => {
+                let value = raw(operands[1], &registers);
+                if int(value).is_none() {
+                    panic!("reference interpreter cannot convert a non-numeric property key");
+                }
+                registers.insert(register(0), value);
+                pc += 1;
+            }
+            OP_THROW_STATIC_ERROR => {
+                panic!("reference interpreter reached op_throw_static_error");
             }
             OP_JTRUE | OP_JFALSE => {
                 let take = truthy(raw(operands[0], &registers)) == (opcode == OP_JTRUE);
@@ -2787,4 +2830,174 @@ fn script_array_store_round_trip_matches_reference() {
     );
     assert_eq!(model.x0, reference);
     assert_eq!(array, reference_array);
+}
+
+#[test]
+fn script_dynamic_numeric_index_loop_matches_reference() {
+    let script = compile_source(
+        "function f(a,n){ var s=0,i=0; while(i<n){ s=s+a[i]; i=i+1; } return s; } f(0,3);",
+    );
+    let block = compile_function(&script, 0).unwrap();
+    assert!(!block.access_handoffs.is_empty());
+    assert!(!block.osr_entries.is_empty());
+    let mut array = vec![int(10), int(20), int(30)];
+    let (model, fallbacks, osr_resumes) = run_script_with_access(
+        &block,
+        &[(Gpr::X0, int(0)), (Gpr::X1, int(3))],
+        0x1000,
+        &mut array,
+        script.function_block(0).unwrap().constants(),
+        1,
+        1 << 40,
+    );
+    assert_eq!(fallbacks, 0);
+    assert_eq!(osr_resumes, 0);
+    assert!(!model.exited);
+    assert_eq!(model.x0, int(60));
+
+    let mut reference_array = vec![int(10), int(20), int(30)];
+    let reference = reference_execute(
+        &script.function_block(0).unwrap(),
+        &[int(0), int(3)],
+        int(0),
+        &mut reference_array,
+    );
+    assert_eq!(model.x0, reference);
+
+    // Invalidation falls back for each dynamic access at the real site PCs.
+    let mut stale_array = vec![int(10), int(20), int(30)];
+    let (stale, fallbacks, _) = run_script_with_access(
+        &block,
+        &[(Gpr::X0, int(0)), (Gpr::X1, int(3))],
+        0x1000,
+        &mut stale_array,
+        script.function_block(0).unwrap().constants(),
+        2,
+        1 << 40,
+    );
+    assert_eq!(fallbacks, 3);
+    assert_eq!(stale.x0, int(60));
+}
+
+#[test]
+fn script_access_live_values_are_stack_visible() {
+    let script = compile_source(
+        "function f(a,n){ var s=0,i=0; while(i<n){ s=s+a[i]; i=i+1; } return s; } f(0,3);",
+    );
+    let block = compile_function(&script, 0).unwrap();
+    let site = block
+        .access_handoffs
+        .iter()
+        .find(|site| {
+            site.kind == AccessKind::Load
+                && block.homes.contains_key(&site.base)
+                && block.homes.contains_key(&site.property)
+                && site.dst_home.is_some()
+        })
+        .expect("dynamic load site");
+    let resume = block.access_resume(site).expect("access resume");
+    let destination = site.dst.expect("load destination");
+    assert!(
+        resume
+            .live
+            .iter()
+            .any(|value| value.register == destination && value.kind == ValueKind::Unknown)
+    );
+    assert_eq!(block.access_fallback_pc(site), site.pc);
+
+    let map = block
+        .linked
+        .metadata
+        .stack_maps
+        .entries
+        .iter()
+        .find(|entry| entry.byte_offset == site.code_offset)
+        .expect("stack map at the access branch");
+    for register in [site.base, site.property] {
+        match block.homes[&register] {
+            ScriptHome::ArgReg(reg) | ScriptHome::Reg(reg) => {
+                assert!(map.live_gprs.contains(&reg));
+            }
+            ScriptHome::Slot(slot) => {
+                let absolute = block.linked.frame.spill_offset + slot * 8;
+                assert!(map.spill_slots.contains(&absolute));
+            }
+        }
+    }
+}
+
+#[test]
+fn script_dynamic_access_loop_osr_budget_is_exact() {
+    let script = compile_source(
+        "function f(a,n){ var s=0,i=0; while(i<n){ s=s+a[i]; i=i+1; } return s; } f(0,3);",
+    );
+    let block = compile_function(&script, 0).unwrap();
+    for (budget, expected_resumes) in [(1u64, 3usize), (2, 1), (4, 0)] {
+        let mut array = vec![int(10), int(20), int(30)];
+        let (model, fallbacks, osr_resumes) = run_script_with_access(
+            &block,
+            &[(Gpr::X0, int(0)), (Gpr::X1, int(3))],
+            0x1000,
+            &mut array,
+            script.function_block(0).unwrap().constants(),
+            1,
+            budget,
+        );
+        assert_eq!(fallbacks, 0);
+        assert_eq!(osr_resumes, expected_resumes, "budget {budget}");
+        assert!(!model.exited);
+        assert_eq!(model.x0, int(60));
+    }
+}
+
+#[test]
+fn script_access_guard_counts_on_real_bytecode() {
+    let script = compile_source(
+        "function f(a,n){ var s=0,i=0; while(i<n){ s=s+a[i]; i=i+1; } return s; } f(0,3);",
+    );
+    let block = compile_function(&script, 0).unwrap();
+    let site = block
+        .access_handoffs
+        .iter()
+        .find(|site| site.kind == AccessKind::Load)
+        .expect("real access site");
+    let descriptor = AccessDescriptor::Dense(
+        DenseArrayDescriptor::new(0x1111, 0x2222, 3, DenseKind::Int32, false, 0).unwrap(),
+    );
+    let full = compile_plan(descriptor, AccessKind::Load, site.pc, 1).unwrap();
+    let reduced = compile_plan_with_mode(
+        descriptor,
+        AccessKind::Load,
+        site.pc,
+        1,
+        PlanMode::StableShape,
+    )
+    .unwrap();
+    assert_eq!(full.guards.len(), reduced.guards.len() + 3);
+    assert_eq!(full.guard_branches.len(), full.guards.len());
+    assert!(full.instruction_count() > reduced.instruction_count());
+    assert!(StableGuard::new(descriptor, 1).check(&{
+        let mut context = AccessContext::new(0x7000, 64, 0x1111, 0x2222, 3, int(0));
+        context.epoch = 1;
+        context
+    }));
+
+    let mut counters = AccessCounters::default();
+    for index in 0..3 {
+        let mut context = AccessContext::new(0x7000, 64, 0x1111, 0x2222, 3, int(index));
+        context.epoch = 1;
+        for element in 0..3 {
+            context.memory.insert(
+                0x7000 + element as u64 * 4,
+                int(element + 1) as u32 as u64 & 0xff,
+            );
+        }
+        counters.record(&reduced.execute(&context, 64));
+    }
+    assert_eq!(counters.validated_loads, 3);
+    assert_eq!(counters.declined(), 0);
+    assert!(
+        full.instruction_count() - reduced.instruction_count() >= 6,
+        "three guard comparisons and branches are removed from the loop"
+    );
 }

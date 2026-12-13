@@ -281,6 +281,24 @@ pub fn scvtf_w_word(dst: Fpr, src: Gpr) -> u32 {
     fp_int_conv_word(false, 0x02, u32::from(src.code()), u32::from(dst.code()))
 }
 
+/// `ucvtf dD, wS`.
+#[must_use]
+pub fn ucvtf_w_word(dst: Fpr, src: Gpr) -> u32 {
+    fp_int_conv_word(false, 0x03, u32::from(src.code()), u32::from(dst.code()))
+}
+
+/// `fcvt dD, sN`.
+#[must_use]
+pub fn fcvt_s_to_d_word(dst: Fpr, src: Fpr) -> u32 {
+    0x1E22_C000 | (u32::from(src.code()) << 5) | u32::from(dst.code())
+}
+
+/// `fcvt sD, dN`.
+#[must_use]
+pub fn fcvt_d_to_s_word(dst: Fpr, src: Fpr) -> u32 {
+    0x1E62_4000 | (u32::from(src.code()) << 5) | u32::from(dst.code())
+}
+
 /// `scvtf dD, xS`.
 #[must_use]
 pub fn scvtf_x_word(dst: Fpr, src: Gpr) -> u32 {

@@ -63,7 +63,9 @@
 //! lowerers to real frontend blocks: classification, liveness, register and
 //! spill assignment, checked ABI frames, slow exits and linked metadata. The
 //! [`access`] submodule adds pointer-free dense-array and typed-view
-//! descriptors plus bounded ARM64 indexed-access plans.
+//! descriptors plus bounded ARM64 indexed-access plans. The [`runner`]
+//! submodule executes compiled real function bytecode against those plans in a
+//! bounded, safe model.
 //!
 //! All instruction words are little-endian in the byte buffer, matching AArch64
 //! little-endian (`arm64e`/`arm64-apple-darwin`) code.
@@ -75,6 +77,7 @@ pub mod integer;
 pub mod linked;
 pub mod lower;
 pub mod metadata;
+pub mod runner;
 pub mod script;
 
 use std::fmt;
@@ -1535,6 +1538,64 @@ pub fn load_store_unsigned_word(
         | ((scaled as u32) << 10)
         | (u32::from(rn.code()) << 5)
         | u32::from(rt.code()))
+}
+
+/// Encode a sign-extending byte/halfword/word load (`ldrsb`/`ldrsh`/`ldrsw`).
+///
+/// `size` selects the memory width; the destination is an X register and the
+/// loaded value is sign-extended to 64 bits. `W` uses `ldrsw`.
+pub fn load_signed_unsigned_word(
+    size: MemSize,
+    rt: Gpr,
+    rn: Gpr,
+    offset_bytes: i64,
+) -> Result<u32, EncodeError> {
+    let base = match size {
+        MemSize::B => 0x39C0_0000,
+        MemSize::H => 0x79C0_0000,
+        MemSize::W => 0xB980_0000,
+        MemSize::X => {
+            return Err(EncodeError::Unsupported("signed load has no 64-bit form"));
+        }
+    };
+    let width = i64::from(size.bytes());
+    if offset_bytes < 0 || offset_bytes % width != 0 {
+        return Err(EncodeError::MemOffsetMisaligned {
+            offset: offset_bytes,
+            size: size.bytes(),
+        });
+    }
+    let scaled = offset_bytes / width;
+    if scaled > i64::from(IMM12_MAX) {
+        return Err(EncodeError::MemOffsetOutOfRange(offset_bytes));
+    }
+    Ok(base | ((scaled as u32) << 10) | (u32::from(rn.code()) << 5) | u32::from(rt.code()))
+}
+
+/// Encoded 32-bit scalar `str s`/`ldr s` with an unsigned scaled immediate.
+pub fn fp_load_store_unsigned_word_32(
+    op: MemOp,
+    rt: double::Fpr,
+    rn: Gpr,
+    offset_bytes: i64,
+) -> Result<u32, EncodeError> {
+    let width = 4i64;
+    if offset_bytes < 0 || offset_bytes % width != 0 {
+        return Err(EncodeError::MemOffsetMisaligned {
+            offset: offset_bytes,
+            size: width as u8,
+        });
+    }
+    let scaled = offset_bytes / width;
+    if scaled > i64::from(IMM12_MAX) {
+        return Err(EncodeError::MemOffsetOutOfRange(offset_bytes));
+    }
+    let base = if op == MemOp::Load {
+        0xBD40_0000
+    } else {
+        0xBD00_0000
+    };
+    Ok(base | ((scaled as u32) << 10) | (u32::from(rn.code()) << 5) | u32::from(rt.code()))
 }
 
 /// Encode a plain GPR load/store with a signed unscaled 9-bit immediate
