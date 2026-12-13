@@ -263,7 +263,9 @@ impl<'a> Sources<'a> {
                     inferred.as_deref().unwrap_or_default()
                 }
                 (_, Some(info)) => info.name.as_deref().unwrap_or_default(),
-                (_, None) if frame.block.loaded_entry() => "global code",
+                (_, None) if matches!(&frame.block, Code::Eval(unit) if unit.2.entry || unit.2.script) => {
+                    "global code"
+                }
                 (_, None) if matches!(frame.block, Code::Eval(_)) => "eval code",
                 (_, None) if frame.block.level == 0 => "global code",
                 _ => "",

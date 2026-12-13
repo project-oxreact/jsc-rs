@@ -229,6 +229,7 @@ struct Origin {
     file: Option<Rc<str>>,
     label: bool,
     entry: bool,
+    script: bool,
 }
 type OwnedBlock<B> = Rc<(Block<B>, Rc<[u16]>, Origin)>;
 
@@ -2589,6 +2590,16 @@ fn execute_script_inner<B: ScriptHost>(
                             active.frame().0.write(dst, Word::UNDEFINED.into())?;
                             continue;
                         };
+                        // runString uses the hidden script evaluator. Hide
+                        // that forwarding call from the user-facing trace.
+                        if active.registers[block.locals + CALLEE]
+                            .object()
+                            .ok()
+                            .and_then(|o| o.host_constructor())
+                            == Some(HostConstructor::Builtin(BuiltinFrame::RunString))
+                        {
+                            active.native_call = None;
+                        }
                         Some((dynamic::Input::Script(input), None))
                     }
                     Some(kind) if let Some(prefix) = kind.dynamic_function_prefix() => {

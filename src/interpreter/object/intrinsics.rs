@@ -729,6 +729,7 @@ impl HostConstructor {
     pub(in crate::interpreter) fn native_frame(self) -> Option<&'static str> {
         Some(match self {
             Self::Load => "load",
+            Self::Builtin(BuiltinFrame::RunString) => "runString",
             Self::Builtin(BuiltinFrame::JsonParse) => "parse",
             Self::Builtin(BuiltinFrame::JsonStringify) => "stringify",
             Self::Builtin(BuiltinFrame::RawJson) => "rawJSON",

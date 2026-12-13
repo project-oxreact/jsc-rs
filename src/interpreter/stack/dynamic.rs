@@ -64,6 +64,7 @@ impl<B> Dynamic<B> {
                 file: Some(file.clone()),
                 label: true,
                 entry: false,
+                script: false,
             },
             _ => Origin {
                 file: inherited,
@@ -110,6 +111,7 @@ impl<B> Dynamic<B> {
             );
         }
         origin.entry = origin.label;
+        origin.script = matches!(input.goal, DynamicGoal::Script);
         let block = Rc::new((unit.main, source, origin));
         if cacheable && unit.cost + len <= 64 * 1024 {
             if self.recent.len() == 8 {
