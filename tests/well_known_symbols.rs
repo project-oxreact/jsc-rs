@@ -325,3 +325,21 @@ fn a_shadowed_symbol_is_the_users_binding() {
     "#;
     assert_eq!(text(source), "param,var,tag,let,symbol");
 }
+
+#[test]
+fn regexp_species_is_a_configurable_identity_getter() {
+    let source = r#"
+        var d=Object.getOwnPropertyDescriptor(RegExp,Symbol.species), other={};
+        var result=[RegExp[Symbol.species]===RegExp, d.get.call(other)===other,
+                    d.get.name, d.get.length, typeof d.set, d.enumerable, d.configurable];
+        RegExp[Symbol.species]=1;
+        result.push(RegExp[Symbol.species]===RegExp);
+        Object.defineProperty(RegExp,Symbol.species,{value:42});
+        result.push(RegExp[Symbol.species]);
+        result.join('|')
+    "#;
+    assert_eq!(
+        text(source),
+        "true|true|get [Symbol.species]|0|undefined|false|true|true|42"
+    );
+}

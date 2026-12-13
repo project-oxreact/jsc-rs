@@ -760,6 +760,7 @@ impl Realm {
         let regexp_constructor =
             space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
         space.set_prototype_of(regexp_constructor, Some(object))?;
+        self.install_species(regexp_constructor, function_prototype)?;
         let regexp_name = self
             .store(R::text("RegExp"))
             .map_err(|_| ObjError::NotAnObject)?;

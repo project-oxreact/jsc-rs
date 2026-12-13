@@ -103,14 +103,8 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     ("symbol-registry.js", Passes),
     ("symbol-seal-and-freeze.js", Passes),
-    (
-        "symbol-species.js",
-        Fails("Invalid or unsupported binding speciesConstructors at UTF-16 offset 0"),
-    ),
-    (
-        "symbol-toprimitive.js",
-        Fails("Invalid or unsupported binding i"),
-    ),
+    ("symbol-species.js", Passes),
+    ("symbol-toprimitive.js", Passes),
     ("to-this-symbol.js", Passes),
     // Subclasses and private elements.
     ("array-symbol-species-lazy-watchpoints.js", Passes),
@@ -142,7 +136,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "validate-assert-uid-is-not-index-or-it-is-symbol.js",
-        Fails("Invalid or unsupported binding v51"),
+        Passes,
     ),
     // Accessors, private names and user-defined coercion.
     ("by-val-symbol-key-collected-in-slow-path.js", Passes),
@@ -155,8 +149,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("proxy-get-symbol.js", Passes),
     ("symbol-with-description-throw-error.js", Passes),
     // Missing helpers, intrinsic methods and global bindings.
-    // The padded string is past the host string limit.
-    ("check-symbol-description-oom.js", Fails("StringLimit")),
+    ("check-symbol-description-oom.js", Passes),
     ("dfg-object-get-own-property-symbols-cross-realm.js", Passes),
     (
         "has-own-property-name-cache-symbol-keys.js",
@@ -198,10 +191,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "instanceof-custom-hasinstancesymbol.js",
         Fails("Invalid or unsupported binding x"),
     ),
-    (
-        "private-method-polymorphic-with-constant-symbol.js",
-        Fails("Invalid or unsupported binding count"),
-    ),
+    ("private-method-polymorphic-with-constant-symbol.js", Passes),
     ("symbol-instanceof.js", Passes),
     ("symbol-prototype-to-string-intrinsic.js", Passes),
     ("symbol-toprimitive-errors.js", Passes),
