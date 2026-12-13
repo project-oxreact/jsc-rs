@@ -984,10 +984,10 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 args,
                 construct,
             } => {
-                // Re-enter ordinary VM dispatch for bound jobs, even
+                // Bound and dynamically compiling jobs re-enter VM dispatch even
                 // when the original script frame has already returned.
                 let object = function.object()?;
-                let bound = object.is_bound();
+                let needs_forwarding = object.needs_call_forwarding();
                 let owner = if let Some(info) = object.callback_info() {
                     self.frame(info.parent.frame).global
                 } else {
@@ -1010,7 +1010,7 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                         .tasks
                         .intrinsic(realm, kind, receiver, &args, construct);
                 }
-                let (receiver, args, construct, forward) = if bound {
+                let (receiver, args, construct, forward) = if needs_forwarding {
                     let mut forwarded = Vec::with_capacity(args.len() + 1);
                     forwarded.push(receiver);
                     forwarded.extend(args);

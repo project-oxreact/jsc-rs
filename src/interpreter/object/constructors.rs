@@ -54,6 +54,17 @@ impl HostConstructor {
 }
 
 impl ObjectRef {
+    // Jobs and accessor continuations cannot invoke dynamic constructors
+    // through the synchronous host interface. Like bound functions they
+    // need a register call with the original arguments and receiver.
+    pub(in crate::interpreter) fn needs_call_forwarding(&self) -> bool {
+        self.is_bound()
+            || self
+                .host_constructor()
+                .and_then(HostConstructor::dynamic_function_prefix)
+                .is_some()
+    }
+
     pub(crate) fn is_array_constructor(&self) -> bool {
         self.host_constructor() == Some(HostConstructor::Array)
     }

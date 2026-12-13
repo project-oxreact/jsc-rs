@@ -102,6 +102,37 @@ let f=Function('a=(()=>2)()', 'return a');print(f(),f.length);"#,
 try{Function('α','\r\n\u2028throw new TypeError("x")')()}catch(e){print(e.line,e.column,e.stack.split('@')[0])}"#,
         "α🪻 true\n5 20 anonymous",
     ),
+    (
+        r#"for(let C of [Function,(async()=>{}).constructor,(function*(){}).constructor,(async function*(){}).constructor]) {let log='', P=new Proxy(C,{get(t,k){if(k==='prototype')log+='p';return t[k]}});let f=P('return 42'),g=new P({toString(){gc();return 'return 7'}});print(typeof P,f instanceof C,g instanceof C,log)}"#,
+        "function true true p\nfunction true true p\nfunction true true p\nfunction true true p",
+    ),
+    (
+        r#"let r=createGlobalObject(),o={};Object.defineProperty(o,'make',{get:r.Function});gc();let f=o.make;print(f.name,f instanceof r.Function,f());let P=new Proxy(Function,{construct(t,a,n){return Reflect.construct(t,a,n)}});print(new P('return 12')())"#,
+        "anonymous true undefined\n12",
+    ),
+    (
+        r#"let r=createGlobalObject();r.eval('var x=22');let x=17;Promise.resolve('return x').then(Function).then(f=>print(f(),f instanceof Function));Promise.resolve({toString(){gc();return 'return x'}}).then(r.Function).then(f=>print(f(),f instanceof r.Function));Promise.resolve(')').then(r.Function).catch(e=>print(e instanceof r.SyntaxError));gc();drainMicrotasks()"#,
+        "17 true\n22 true\ntrue",
+    ),
+    (
+        r#"let r=createGlobalObject(), log='';r.eval('var x=7');let A=r.eval('(async()=>{}).constructor'), G=r.eval('(async function*(){}).constructor');
+let a=A('f','let v=await Promise.resolve(x);return f(v)')(v=>v+2), i=G('yield await x;return 8')();
+print(a instanceof r.Promise,Object.getPrototypeOf(i) instanceof r.Object);a.then(x=>print('a',x));i.next().then(x=>print('i',x.value,x.done));i.next().then(x=>print('i',x.value,x.done));gc();drainMicrotasks()"#,
+        "true true\na 9\ni 7 false\ni 8 true",
+    ),
+    (
+        r#"let G=(function*(){}).constructor,g=G('x','try{yield x;return yield x+1}finally{yield 7}'),i=g(3);print(i.next().value);gc();print(i.next().value,i.return(9).value,i.next().value);
+let A=(async()=>{}).constructor;A('await 2;throw new TypeError("late")')().catch(e=>print(e.name,e.message));gc();drainMicrotasks()"#,
+        "3\n4 7 9\nTypeError late",
+    ),
+    (
+        r#"var x=4;let F=Function;Function=()=>9;print(Function(),F('return x')());with({Function:()=>7})print(Function(),F('return x')());print(eval('Function()'))"#,
+        "9 4\n7 4\n9",
+    ),
+    (
+        r#"let v=3;Promise.resolve('return v').then(Function).then(f=>{gc();print(f())})"#,
+        "3",
+    ),
 ];
 
 fn run(source: &str) -> String {

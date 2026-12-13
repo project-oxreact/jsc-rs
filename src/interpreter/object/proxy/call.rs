@@ -56,7 +56,8 @@ impl ObjectRef {
                                 | HostConstructor::Object
                                 | HostConstructor::Error(_)
                                 | HostConstructor::Disposable(_)
-                        ) || !construct && kind.is_object_intrinsic()
+                        ) || kind.dynamic_function_prefix().is_some()
+                            || !construct && kind.is_object_intrinsic()
                     })
                 || (!construct
                     && matches!(

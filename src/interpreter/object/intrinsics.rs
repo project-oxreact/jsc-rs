@@ -631,7 +631,8 @@ impl HostConstructor {
                         | ReflectApply
                         | ReflectConstruct { .. }
                 )
-        ) || matches!(self, Self::Wasm(function) if function.is_accessor())
+        ) || self.dynamic_function_prefix().is_some()
+            || matches!(self, Self::Wasm(function) if function.is_accessor())
     }
 
     // Both bytecode calls and job callbacks arrive here after entering the

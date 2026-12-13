@@ -756,10 +756,10 @@ impl<'a, B: Copy> Stack<'a, B> {
                 Err(error) => return Err(error),
             }
         }
-        // A bound descriptor or trap needs the complete register-call
+        // Bound functions and dynamic constructors need the full register-call
         // dispatcher. Keep the pending trap on this forwarding frame so
         // validation runs after the actual target has returned.
-        if call.function.is_bound() {
+        if call.function.needs_call_forwarding() {
             let construct = call.proxy.as_ref().is_some_and(|t| t.forwards_construct());
             let mut args = vec![call.receiver.clone()];
             if let Some(trap) = &call.proxy {
