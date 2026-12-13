@@ -458,7 +458,7 @@ const UPSTREAM: &[(&str, Option<&str>)] = &[
     // Arrow functions as replacers and `toJSON`.
     (
         "json-stringify-empty-array-property.js",
-        Some("Unsupported call target"),
+        Some("opcode: \"op_call\""),
     ),
     ("json-stringify-surrogate-pairs.js", None),
     // An undeclared variable assigned in a sloppy script.

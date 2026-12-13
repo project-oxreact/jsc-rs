@@ -94,10 +94,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("symbol-and-string-constructor.js", Passes),
     ("symbol-array-from.js", Fails("Unsupported call target")),
     ("symbol-define-property.js", Passes),
-    (
-        "symbol-description.js",
-        Fails("Execution error: Unsupported { offset: 8082, opcode: \"op_call\" }"),
-    ),
+    ("symbol-description.js", Passes),
     ("symbol-get-own-property.js", Passes),
     (
         "symbol-hasinstance-error.js",
@@ -173,10 +170,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         Fails("Invalid or unsupported binding count"),
     ),
     ("proxy-get-symbol.js", Passes),
-    (
-        "symbol-with-description-throw-error.js",
-        Fails("opcode: \"op_call\""),
-    ),
+    ("symbol-with-description-throw-error.js", Passes),
     // Missing helpers, intrinsic methods and global bindings.
     // The padded string is past the host string limit.
     ("check-symbol-description-oom.js", Fails("StringLimit")),
@@ -212,7 +206,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "spread-set-cross-realm-symbol-iterator-side-effects.js",
-        Fails("opcode: \"eval binding\""),
+        Passes,
     ),
     (
         "symbol-enumeration-order.js",
@@ -235,10 +229,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         Fails("Invalid or unsupported binding count"),
     ),
     ("symbol-instanceof.js", Passes),
-    (
-        "symbol-prototype-to-string-intrinsic.js",
-        Fails("Execution error: Unsupported { offset: 24, opcode: \"op_call\" }"),
-    ),
+    ("symbol-prototype-to-string-intrinsic.js", Passes),
     ("symbol-toprimitive-errors.js", Fails("Symbol.toPrimitive")),
     // The property helper reaches a virtual call with spread arguments.
     (

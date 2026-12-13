@@ -95,10 +95,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // A custom set-like object with a user-defined membership test.
     ("set-iteration-reference.js", Fails("opcode: \"op_call\"")),
     // Array.from.call with a custom constructor.
-    (
-        "array-from-set-length.js",
-        Fails("TypeError: undefined is not an object (evaluating 'Array.from.call')"),
-    ),
+    ("array-from-set-length.js", Passes),
     // Generator syntax now parses. Both Array.from files subclass
     // native collection constructors, which are still unsupported.
     (
