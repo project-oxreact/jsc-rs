@@ -69,10 +69,8 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("map-iterators-next.js", Passes),
     ("set-iterators-next.js", Passes),
     ("modify-map-during-iteration.js", Passes),
-    (
-        "map-set-iterator-next-deferred-commit.js",
-        Fails("Unsupported call target"),
-    ),
+    // Five 64-element traversals per warmup iteration plus OSRExit probes.
+    ("map-set-iterator-next-deferred-commit.js", PassesWithBudget),
     // A custom set-like object with a user-defined membership test.
     ("set-iteration-reference.js", Fails("opcode: \"op_call\"")),
     // Array.from.call with a custom constructor.
