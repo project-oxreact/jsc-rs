@@ -208,6 +208,7 @@ pub enum PropertyAccessKind {
     GetByVal,
     PutByVal,
     PutByValDirect,
+    InByVal,
     ToPropertyKey,
 }
 
@@ -872,6 +873,7 @@ pub fn compile_baseline_candidate(
                         | "op_get_by_val"
                         | "op_put_by_val"
                         | "op_put_by_val_direct"
+                        | "op_in_by_val"
                         | "op_to_property_key"
                         | "op_is_object"
                         | "op_is_callable"
@@ -3062,7 +3064,7 @@ fn compile_validated_block(
                     resume_pc,
                 });
             }
-            "op_get_by_val" => {
+            "op_get_by_val" | "op_in_by_val" => {
                 let dst = expect_local(inst, 0, locals)?;
                 let base = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
                 let key = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
@@ -3072,7 +3074,11 @@ fn compile_validated_block(
                 property_sites.insert(
                     pc,
                     PropertySite {
-                        kind: PropertyAccessKind::GetByVal,
+                        kind: if opcode.name == "op_in_by_val" {
+                            PropertyAccessKind::InByVal
+                        } else {
+                            PropertyAccessKind::GetByVal
+                        },
                         dst_local: Some(dst),
                         base,
                         key_const_index: key.constant_index(),

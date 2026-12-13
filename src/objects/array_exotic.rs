@@ -185,6 +185,9 @@ impl Object {
             |a, b| a == b,
         )?;
         let new_attrs = property_attributes(&applied);
+        if key.array_index().is_some() {
+            self.has_indexed_props = true;
+        }
         match existing_attrs {
             None => {
                 let transition = shapes

@@ -1350,6 +1350,104 @@ impl Realm {
             Decision::Hit { .. } | Decision::Absent | Decision::Slow(_) => Ok((false, invalidated)),
         }
     }
+
+    fn is_exotic_indexed_cell(self: &Rc<Self>, cell: Value) -> bool {
+        self.is_boxed(cell)
+            || self.wrapped_cell(cell).is_some()
+            || self.typed.contains(cell)
+            || self.arguments.borrow().contains_key(&cell)
+            || self.wasm.contains(cell)
+    }
+
+    fn ordinary_array_object<'a>(&self, base: &'a R) -> Option<&'a ObjectRef> {
+        let R::Object(object) = base else {
+            return None;
+        };
+        if object.is_proxy()
+            || object.is_bound()
+            || object.is_callback()
+            || object.is_arguments()
+            || object.is_primitive_wrapper()
+            || object.typed_slot().is_some()
+            || object.is_wasm()
+        {
+            return None;
+        }
+        Some(object)
+    }
+
+    /// Guarded read of an ordinary `Array`'s own non-configurable `length`.
+    pub(crate) fn try_cached_array_length(self: &Rc<Self>, base: &R) -> Result<Option<R>, Error> {
+        let Some(object) = self.ordinary_array_object(base) else {
+            return Ok(None);
+        };
+        let Some(val) = self
+            .space
+            .read_cached_array_length(object.0.id)
+            .map_err(|_| Error::Heap)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(self.load(val)?))
+    }
+
+    /// Guarded read of an ordinary `Array` element at canonical array `index`.
+    pub(crate) fn try_cached_array_get(
+        self: &Rc<Self>,
+        base: &R,
+        index: u32,
+    ) -> Result<crate::objects::ArrayReadOutcome, Error> {
+        use crate::objects::ArrayReadOutcome;
+
+        let Some(object) = self.ordinary_array_object(base) else {
+            return Ok(ArrayReadOutcome::NotArray);
+        };
+        self.space
+            .try_read_array_element(object.0.id, index, |cell| self.is_exotic_indexed_cell(cell))
+            .map_err(|_| Error::Heap)
+    }
+
+    /// Materialize a [`crate::handles::Value`] returned by [`Self::try_cached_array_get`].
+    pub(crate) fn load_cached_value(self: &Rc<Self>, value: Value) -> Result<R, Error> {
+        self.load(value)
+    }
+
+    /// Guarded write of an ordinary `Array` element at canonical array `index`.
+    ///
+    /// Overwrites existing writable own data elements or performs a dense fill/append
+    /// (`index <= length`) when the receiver is extensible, `length` is writable on append,
+    /// and the entire prototype chain is provably free of indexed properties and exotic objects.
+    pub(crate) fn try_cached_array_put(
+        self: &Rc<Self>,
+        base: &R,
+        index: u32,
+        value: R,
+    ) -> Result<crate::objects::ArrayWritePlan, Error> {
+        use crate::objects::ArrayWritePlan;
+
+        let Some(object) = self.ordinary_array_object(base) else {
+            return Ok(ArrayWritePlan::NotArray);
+        };
+        let plan = self
+            .space
+            .plan_fast_array_write(object.0.id, index, |cell| self.is_exotic_indexed_cell(cell))
+            .map_err(|_| Error::Heap)?;
+        match plan {
+            ArrayWritePlan::OverwriteWritable | ArrayWritePlan::AppendOrFill => {
+                let cell = self.store(value)?;
+                let wrote = self
+                    .space
+                    .commit_fast_array_write(object.0.id, index, cell)
+                    .map_err(|_| Error::Heap)?;
+                if wrote {
+                    Ok(plan)
+                } else {
+                    Ok(ArrayWritePlan::Invalidated)
+                }
+            }
+            other => Ok(other),
+        }
+    }
 }
 
 #[cfg(test)]

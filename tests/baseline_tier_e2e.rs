@@ -1647,3 +1647,283 @@ fn guarded_scope_cache_hits_invalidations_megamorphic_gc_and_exact_budgets() {
         );
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn guarded_array_element_fast_paths_osr_length_and_captured_loops_match_interpreter() {
+    let source = "
+        function fillAndSum(arr, n) {
+            for (let i = 0; i < n; i++) {
+                arr[i] = i * 3 + 1;
+            }
+            let sum = 0;
+            for (let j = 0; j < arr.length; j++) {
+                let v = arr[j];
+                arr[j] = v + 2;
+                sum += arr[j];
+            }
+            return sum;
+        }
+
+        function hotOsrArrayLoop(arr) {
+            let acc = 0;
+            for (let i = 0; i < arr.length; i++) {
+                acc += arr[i];
+                arr[i] = arr[i] + 1;
+            }
+            return acc;
+        }
+
+        function capturedLoopClosures(arr) {
+            let fns = [];
+            for (let i = 0; i < arr.length; i++) {
+                let idx = i;
+                fns[i] = function (scale) {
+                    return arr[idx] * scale + idx;
+                };
+            }
+            let total = 0;
+            for (let k = 0; k < fns.length; k++) {
+                total += fns[k](2);
+            }
+            return total;
+        }
+
+        let a = [];
+        let first = fillAndSum(a, 80);
+        let second = fillAndSum(a, 80);
+
+        let big = [];
+        for (let k = 0; k < 560; k++) {
+            big[k] = (k % 17) - 5;
+        }
+        let osr1 = hotOsrArrayLoop(big);
+        let osr2 = hotOsrArrayLoop(big);
+
+        let small = [4, 7, 11, 15, 19, 23, 27, 31];
+        let cap = 0;
+        for (let r = 0; r < 40; r++) {
+            cap += capturedLoopClosures(small);
+        }
+        first + second + osr1 + osr2 + cap + a.length + big[559];
+    ";
+    let interp_script = compile_js(source);
+    let interp = interp_script
+        .execute_value(2_000_000)
+        .expect("interpreter ok");
+    let jit_script = compile_js(source);
+    let jit = execute_script_with_baseline(&jit_script, 2_000_000).expect("baseline ok");
+
+    assert_eq!(jit.value, interp);
+    assert!(
+        jit.stats.compiled_blocks >= 2,
+        "expected compiled array loop functions: {:?}",
+        jit.stats
+    );
+    assert!(
+        jit.stats.native_osr_entries >= 1,
+        "expected OSR entry on hot array loop: {:?}",
+        jit.stats
+    );
+    assert!(
+        jit.stats.array_index_hits >= 500,
+        "expected dense array element fast-path hits: {:?}",
+        jit.stats
+    );
+    assert!(
+        jit.stats.property_cache_hits >= 300,
+        "expected arr.length fast-path hits: {:?}",
+        jit.stats
+    );
+    assert_eq!(
+        jit.stats.array_index_invalidations, 0,
+        "dense ordinary array loops should not invalidate: {:?}",
+        jit.stats
+    );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn array_holes_prototypes_invalidations_exceptions_gc_and_exact_budgets() {
+    let source = "
+        'use strict';
+        let log = 0;
+
+        function readLoop(arr, n) {
+            let sum = 0;
+            for (let i = 0; i < n; i++) {
+                let v = arr[i];
+                if (v !== undefined) sum += v;
+            }
+            return sum;
+        }
+
+        function writeLoop(arr, n, delta) {
+            for (let i = 0; i < n; i++) {
+                arr[i] = i + delta;
+            }
+            return arr.length;
+        }
+
+        // 1. Warm dense read and write sites.
+        let dense = [1, 2, 3, 4, 5, 6, 7, 8];
+        let total = 0;
+        for (let r = 0; r < 60; r++) {
+            total += readLoop(dense, 8);
+            writeLoop(dense, 8, r);
+        }
+
+        // 2. Holes with clean prototypes: miss on hole, keep hitting dense elements.
+        let holey = [10, , 30, , 50];
+        total += readLoop(holey, 5);
+
+        // 3. Prototype indexed getter/setter triggers invalidation and runs JS hooks.
+        Object.defineProperty(Array.prototype, 1, {
+            configurable: true,
+            get() { log += 7; return 700; },
+            set(v) { log += v; }
+        });
+        total += readLoop(holey, 5);
+        let target = [];
+        target[0] = 1;
+        writeLoop(target, 3, 10);
+        delete Array.prototype[1];
+
+        // 4. Object.prototype indexed property invalidation on write to hole.
+        Object.defineProperty(Object.prototype, 2, {
+            configurable: true,
+            get() { log += 13; return 1300; },
+            set(v) { log += v * 2; }
+        });
+        let target2 = [1, 2];
+        writeLoop(target2, 4, 5);
+        delete Object.prototype[2];
+
+        // 5. Own accessor element invalidates and runs getter/setter.
+        let accArr = [1, 2, 3];
+        let backing = 9;
+        Object.defineProperty(accArr, 1, {
+            configurable: true,
+            enumerable: true,
+            get() { log += 3; return backing; },
+            set(v) { backing = v + 100; }
+        });
+        total += readLoop(accArr, 3);
+        writeLoop(accArr, 3, 2);
+        total += backing;
+
+        // 6. Frozen, read-only, non-writable length, and non-extensible throws in strict mode.
+        let frozen = Object.freeze([10, 20, 30]);
+        let caught = 0;
+        try { writeLoop(frozen, 2, 1); } catch (e) { caught += 1; }
+
+        let sealed = Object.preventExtensions([1, 2]);
+        try { writeLoop(sealed, 3, 1); } catch (e) { caught += 2; }
+
+        let fixedLen = [1, 2];
+        Object.defineProperty(fixedLen, 'length', { writable: false });
+        try { writeLoop(fixedLen, 3, 1); } catch (e) { caught += 4; }
+
+        // 7. Proxy, TypedArray, and String-wrapper prototype fallbacks.
+        let pReads = 0;
+        let proxy = new Proxy([5, 6, 7], {
+            get(t, k, r) {
+                if (k === '0' || k === '1' || k === '2') pReads++;
+                return Reflect.get(t, k, r);
+            }
+        });
+        total += readLoop(proxy, 3);
+
+        let ta = new Int32Array([11, 22, 33]);
+        total += readLoop(ta, 3);
+        writeLoop(ta, 3, 4);
+        total += ta[2];
+
+        let strProto = [];
+        Object.setPrototypeOf(strProto, new String('abc'));
+        let strElem = strProto[1];
+
+        // 8. GC churn: allocate fresh objects inside array write loop.
+        let objs = [];
+        for (let i = 0; i < 60; i++) {
+            objs[i] = { v: i };
+        }
+        let gcSum = 0;
+        for (let i = 0; i < objs.length; i++) {
+            gcSum += objs[i].v;
+        }
+
+        total + log + caught * 1000 + pReads * 10 + gcSum + (strElem === 'b' ? 1 : 0);
+    ";
+    let interp_script = compile_js(source);
+    let interp = interp_script
+        .execute_value(2_000_000)
+        .expect("interpreter ok");
+    let jit_script = compile_js(source);
+    let mut tier = BaselineTier::new(&jit_script);
+    let jit_value = tier.execute_value(2_000_000).expect("baseline ok");
+
+    assert_eq!(jit_value, interp);
+    assert_eq!(tier.refusal(Some(0)), None, "readLoop should compile");
+    assert_eq!(tier.refusal(Some(1)), None, "writeLoop should compile");
+    let stats = tier.stats();
+    assert!(
+        stats.array_index_hits >= 100,
+        "expected dense array hits before invalidation: {stats:?}"
+    );
+    assert!(
+        stats.array_index_invalidations >= 2,
+        "expected invalidations on prototype/accessor/frozen array sites: {stats:?}"
+    );
+    assert!(
+        stats.array_index_misses >= 10,
+        "expected misses on holes/proxy/typed-array/invalidated sites: {stats:?}"
+    );
+
+    // Exact instruction budget sweep across dense array OSR + hole/prototype fallback.
+    let budget_source = "
+        function sumArr(arr) {
+            let s = 0;
+            for (let i = 0; i < arr.length; i++) {
+                arr[i] = arr[i] + 1;
+                s += arr[i];
+            }
+            return s;
+        }
+        let arr = [];
+        for (let k = 0; k < 24; k++) arr[k] = k;
+        let out = 0;
+        for (let r = 0; r < 15; r++) {
+            out += sumArr(arr);
+        }
+        out;
+    ";
+    let budget_script = compile_js(budget_source);
+    let mut low = 0usize;
+    let mut high = 300_000usize;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if budget_script.execute_value(mid).is_ok() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 500 && min_budget < 300_000);
+
+    let mut budgets: Vec<usize> = (0..=40).collect();
+    let tail = min_budget.saturating_sub(140);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (40..tail).step_by(113) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let interp = budget_script.execute_value(budget);
+        let jit = execute_script_with_baseline(&budget_script, budget).map(|r| r.value);
+        assert_eq!(
+            jit, interp,
+            "exact array budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}

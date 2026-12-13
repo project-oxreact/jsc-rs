@@ -114,6 +114,27 @@ use storage::PropertyMap;
 
 pub use crate::handles::Value;
 
+/// Result of a guarded Baseline array element read on [`ObjectSpace`].
+#[cfg(feature = "baseline-jit")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ArrayReadOutcome {
+    Hit(Value),
+    Hole,
+    NotArray,
+    Invalidated,
+}
+
+/// Pre-flight classification for a guarded Baseline array element write on [`ObjectSpace`].
+#[cfg(feature = "baseline-jit")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArrayWritePlan {
+    OverwriteWritable,
+    AppendOrFill,
+    Miss,
+    NotArray,
+    Invalidated,
+}
+
 /// Why an assignment was refused, in terms of JavaScriptCore's `TypeError`
 /// messages for a strict-mode or `Object.assign` write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,6 +292,9 @@ pub struct Object {
     proto: Option<Handle>,
     shape: ShapeId,
     extensible: bool,
+    // Set when a non-array object ever defines an own canonical array index.
+    // Guarded array fast paths consult this flag when walking prototypes.
+    has_indexed_props: bool,
     // The VM installs a placeholder for an anonymous class's name. A
     // computed key can replace it only until script observes that slot.
     function_name: StdCell<FunctionName>,
@@ -622,6 +646,7 @@ impl ObjectSpace {
             proto,
             shape,
             extensible: true,
+            has_indexed_props: false,
             function_name: StdCell::new(FunctionName::Unset),
             module_namespace: false,
             props: PropertyMap::default(),
@@ -1241,6 +1266,206 @@ impl ObjectSpace {
         self.require_live(value)?;
         Ok(self.vm.write(Value::Cell(receiver), |o| {
             o.props.write_data_by_offset(index, value)
+        })?)
+    }
+
+    /// Safe cached read of an ordinary `Array` exotic object's own `length` via `Vm::read`.
+    ///
+    /// Returns `Some(Value::number(length))` for an ordinary array exotic object, or `None`
+    /// for non-arrays, proxies, and module namespaces.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn read_cached_array_length(
+        &self,
+        receiver: Value,
+    ) -> Result<Option<Value>, ObjError> {
+        Ok(self.vm.read(receiver, |o| {
+            if o.proxy.is_some() || o.module_namespace {
+                return None;
+            }
+            o.array
+                .as_ref()
+                .map(|elements| Value::number(f64::from(elements.length())))
+        })?)
+    }
+
+    /// Walk `start`'s prototype chain and return `true` iff every prototype is provably free
+    /// of own indexed properties, array elements, proxies, module namespaces, and exotic
+    /// realm objects reported by `is_exotic_proto`.
+    #[cfg(feature = "baseline-jit")]
+    fn prototype_chain_index_clean(
+        &self,
+        mut cursor: Option<Handle>,
+        mut is_exotic_proto: impl FnMut(Value) -> bool,
+    ) -> Result<bool, ObjError> {
+        while let Some(step) = cursor {
+            let cell = Value::Cell(step);
+            if is_exotic_proto(cell) {
+                return Ok(false);
+            }
+            let (clean, next) = self.vm.read(cell, |p| {
+                let clean = p.proxy.is_none()
+                    && !p.module_namespace
+                    && !p.has_indexed_props
+                    && p.array
+                        .as_ref()
+                        .is_none_or(|elements| elements.iter().next().is_none());
+                (clean, p.proto)
+            })?;
+            if !clean {
+                return Ok(false);
+            }
+            cursor = next;
+        }
+        Ok(true)
+    }
+
+    /// Safe guarded read of an ordinary `Array` element at canonical array `index` via `Vm::read`.
+    ///
+    /// Own data elements always shadow the prototype chain and return [`ArrayReadOutcome::Hit`].
+    /// Holes consult the prototype chain cleanliness flag to distinguish plain holes from
+    /// prototype-intercepted reads; accessors and non-arrays fall back to the VM interpreter.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn try_read_array_element(
+        &self,
+        receiver: Value,
+        index: u32,
+        is_exotic_proto: impl FnMut(Value) -> bool,
+    ) -> Result<ArrayReadOutcome, ObjError> {
+        enum Probe {
+            NotArray,
+            Hit(Value),
+            Accessor,
+            Absent(Option<Handle>),
+        }
+        let probe = self.vm.read(receiver, |o| {
+            if o.proxy.is_some() || o.module_namespace {
+                return Probe::NotArray;
+            }
+            let Some(elements) = &o.array else {
+                return Probe::NotArray;
+            };
+            match elements.get(u64::from(index)) {
+                Some(Slot::Data(value)) => Probe::Hit(*value),
+                Some(Slot::Accessor { .. }) => Probe::Accessor,
+                None => Probe::Absent(o.proto),
+            }
+        })?;
+        match probe {
+            Probe::NotArray => Ok(ArrayReadOutcome::NotArray),
+            Probe::Hit(value) => Ok(ArrayReadOutcome::Hit(value)),
+            Probe::Accessor => Ok(ArrayReadOutcome::Invalidated),
+            Probe::Absent(proto) => {
+                if self.prototype_chain_index_clean(proto, is_exotic_proto)? {
+                    Ok(ArrayReadOutcome::Hole)
+                } else {
+                    Ok(ArrayReadOutcome::Invalidated)
+                }
+            }
+        }
+    }
+
+    /// Pre-flight check for a guarded write `arr[index] = value` before allocating/storing
+    /// `value` into the heap. Never mutates state.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn plan_fast_array_write(
+        &self,
+        receiver: Value,
+        index: u32,
+        is_exotic_proto: impl FnMut(Value) -> bool,
+    ) -> Result<ArrayWritePlan, ObjError> {
+        enum Probe {
+            NotArray,
+            OverwriteWritable,
+            Invalidated,
+            SparseMiss,
+            CheckProto(Option<Handle>),
+        }
+        let probe = self.vm.read(receiver, |o| {
+            if o.proxy.is_some() || o.module_namespace {
+                return Probe::NotArray;
+            }
+            let Some(elements) = &o.array else {
+                return Probe::NotArray;
+            };
+            let idx = u64::from(index);
+            match elements.get(idx) {
+                Some(Slot::Data(_)) => {
+                    if elements.attributes(idx).is_some_and(|a| a.writable) {
+                        Probe::OverwriteWritable
+                    } else {
+                        Probe::Invalidated
+                    }
+                }
+                Some(Slot::Accessor { .. }) => Probe::Invalidated,
+                None => {
+                    let len = u64::from(elements.length());
+                    if !o.extensible {
+                        return Probe::Invalidated;
+                    }
+                    if idx > len {
+                        return Probe::SparseMiss;
+                    }
+                    if idx == len && !elements.is_length_writable() {
+                        return Probe::Invalidated;
+                    }
+                    Probe::CheckProto(o.proto)
+                }
+            }
+        })?;
+        match probe {
+            Probe::NotArray => Ok(ArrayWritePlan::NotArray),
+            Probe::OverwriteWritable => Ok(ArrayWritePlan::OverwriteWritable),
+            Probe::Invalidated => Ok(ArrayWritePlan::Invalidated),
+            Probe::SparseMiss => Ok(ArrayWritePlan::Miss),
+            Probe::CheckProto(proto) => {
+                if self.prototype_chain_index_clean(proto, is_exotic_proto)? {
+                    Ok(ArrayWritePlan::AppendOrFill)
+                } else {
+                    Ok(ArrayWritePlan::Invalidated)
+                }
+            }
+        }
+    }
+
+    /// Commit a guarded array element write planned by [`Self::plan_fast_array_write`]
+    /// through `Vm::write` (preserving all GC write barriers and element attributes).
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn commit_fast_array_write(
+        &self,
+        receiver: Value,
+        index: u32,
+        value: Value,
+    ) -> Result<bool, ObjError> {
+        self.require_live(value)?;
+        Ok(self.vm.write(receiver, |o| {
+            if o.proxy.is_some() || o.module_namespace {
+                return false;
+            }
+            let Some(elements) = &mut o.array else {
+                return false;
+            };
+            let idx = u64::from(index);
+            match elements.get(idx) {
+                Some(Slot::Data(_)) => {
+                    let Some(attrs) = elements.attributes(idx).filter(|a| a.writable) else {
+                        return false;
+                    };
+                    elements
+                        .store_element(idx, Slot::Data(value), attrs)
+                        .is_ok()
+                }
+                Some(Slot::Accessor { .. }) => false,
+                None => {
+                    let len = u64::from(elements.length());
+                    if !o.extensible || idx > len || (idx == len && !elements.is_length_writable())
+                    {
+                        return false;
+                    }
+                    elements
+                        .store_element(idx, Slot::Data(value), ElementAttributes::all())
+                        .is_ok()
+                }
+            }
         })?)
     }
 

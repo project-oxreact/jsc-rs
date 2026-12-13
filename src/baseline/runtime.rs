@@ -18,7 +18,8 @@ use super::function::{
 use crate::compiler::Script;
 use crate::inline_cache::{AccessKind, PropertyInlineCache};
 use crate::interpreter::{self, BaselineHook, Realm, RuntimeValue, ScopeAccess, ScopeIdentity};
-use crate::property::PropertyKey;
+use crate::objects::{ArrayReadOutcome, ArrayWritePlan};
+use crate::property::{MAX_ARRAY_INDEX, PropertyKey, parse_array_index};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -37,6 +38,9 @@ pub struct BaselineStats {
     pub property_cache_hits: usize,
     pub property_cache_misses: usize,
     pub property_cache_invalidations: usize,
+    pub array_index_hits: usize,
+    pub array_index_misses: usize,
+    pub array_index_invalidations: usize,
     pub native_scope_handoffs: usize,
     pub native_scope_resumes: usize,
     pub scope_cache_hits: usize,
@@ -71,11 +75,18 @@ struct ScopeInlineCache {
     megamorphic: bool,
 }
 
+#[derive(Default, Clone, Copy, Debug)]
+struct ArrayAccessProfile {
+    hits: usize,
+    invalidated: bool,
+}
+
 /// Opt-in Baseline compiler/executor session bound to one validated [`Script`].
 pub struct BaselineTier<'a> {
     script: &'a Script,
     cache: HashMap<Option<usize>, Result<CompiledBaselineBlock, CompileError>>,
     property_caches: HashMap<(Option<usize>, usize), PropertyInlineCache>,
+    array_profiles: HashMap<(Option<usize>, usize), ArrayAccessProfile>,
     scope_caches: HashMap<(Option<usize>, usize), ScopeInlineCache>,
     small_index_keys: Vec<Option<Arc<[u16]>>>,
     stats: BaselineStats,
@@ -89,6 +100,7 @@ impl<'a> BaselineTier<'a> {
             script,
             cache: HashMap::new(),
             property_caches: HashMap::new(),
+            array_profiles: HashMap::new(),
             scope_caches: HashMap::new(),
             small_index_keys: vec![None; SMALL_INDEX_KEY_CACHE_LEN],
             stats: BaselineStats::default(),
@@ -281,9 +293,131 @@ impl BaselineHook for BaselineTier<'_> {
             return Ok(false);
         }
         if site.direct {
-            self.stats.property_cache_misses += 1;
+            if site.kind == PropertyAccessKind::PutByValDirect
+                && site
+                    .key_vreg
+                    .and_then(|vreg| read_vreg(vreg, locals, arguments, constants))
+                    .and_then(extract_array_index)
+                    .is_some()
+            {
+                self.stats.array_index_misses += 1;
+            } else {
+                self.stats.property_cache_misses += 1;
+            }
             return Ok(false);
         }
+
+        let Some(base) = read_vreg(site.base, locals, arguments, constants) else {
+            return Ok(false);
+        };
+
+        // Guarded indexed array element fast path for `op_get_by_val` and `op_put_by_val`.
+        if matches!(
+            site.kind,
+            PropertyAccessKind::GetByVal | PropertyAccessKind::PutByVal
+        ) && let Some(key_val) = site
+            .key_vreg
+            .and_then(|vreg| read_vreg(vreg, locals, arguments, constants))
+        {
+            if let Some(index) = extract_array_index(key_val) {
+                let profile = self.array_profiles.entry((block_id, pc)).or_default();
+                if profile.invalidated {
+                    self.stats.array_index_misses += 1;
+                    return Ok(false);
+                }
+                match site.kind {
+                    PropertyAccessKind::GetByVal => {
+                        match realm.try_cached_array_get(base, index)? {
+                            ArrayReadOutcome::Hit(raw) => {
+                                let Some(dst) = site.dst_local else {
+                                    self.stats.array_index_misses += 1;
+                                    return Ok(false);
+                                };
+                                let value = realm.load_cached_value(raw)?;
+                                if let Some(slot) = locals.get_mut(dst as usize) {
+                                    *slot = value;
+                                    profile.hits += 1;
+                                    self.stats.array_index_hits += 1;
+                                    return Ok(true);
+                                }
+                                self.stats.array_index_misses += 1;
+                                return Ok(false);
+                            }
+                            ArrayReadOutcome::Hole => {
+                                self.stats.array_index_misses += 1;
+                                return Ok(false);
+                            }
+                            ArrayReadOutcome::NotArray => {
+                                if profile.hits > 0 {
+                                    profile.invalidated = true;
+                                    self.stats.array_index_invalidations += 1;
+                                }
+                                self.stats.array_index_misses += 1;
+                                return Ok(false);
+                            }
+                            ArrayReadOutcome::Invalidated => {
+                                profile.invalidated = true;
+                                self.stats.array_index_invalidations += 1;
+                                self.stats.array_index_misses += 1;
+                                return Ok(false);
+                            }
+                        }
+                    }
+                    PropertyAccessKind::PutByVal => {
+                        let Some(value_vreg) = site.value_vreg else {
+                            self.stats.array_index_misses += 1;
+                            return Ok(false);
+                        };
+                        let Some(value) =
+                            read_vreg(value_vreg, locals, arguments, constants).cloned()
+                        else {
+                            self.stats.array_index_misses += 1;
+                            return Ok(false);
+                        };
+                        match realm.try_cached_array_put(base, index, value)? {
+                            ArrayWritePlan::OverwriteWritable | ArrayWritePlan::AppendOrFill => {
+                                profile.hits += 1;
+                                self.stats.array_index_hits += 1;
+                                return Ok(true);
+                            }
+                            ArrayWritePlan::Miss => {
+                                self.stats.array_index_misses += 1;
+                                return Ok(false);
+                            }
+                            ArrayWritePlan::NotArray => {
+                                if profile.hits > 0 {
+                                    profile.invalidated = true;
+                                    self.stats.array_index_invalidations += 1;
+                                }
+                                self.stats.array_index_misses += 1;
+                                return Ok(false);
+                            }
+                            ArrayWritePlan::Invalidated => {
+                                profile.invalidated = true;
+                                self.stats.array_index_invalidations += 1;
+                                self.stats.array_index_misses += 1;
+                                return Ok(false);
+                            }
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            if site.kind == PropertyAccessKind::GetByVal
+                && key_val.as_utf16().is_some_and(is_length_units)
+                && let Some(len_val) = realm.try_cached_array_length(base)?
+            {
+                if let Some(dst) = site.dst_local
+                    && let Some(slot) = locals.get_mut(dst as usize)
+                {
+                    *slot = len_val;
+                    self.stats.property_cache_hits += 1;
+                    return Ok(true);
+                }
+                return Ok(false);
+            }
+        }
+
         let Some(key_const_idx) = site.key_const_index else {
             self.stats.property_cache_misses += 1;
             return Ok(false);
@@ -296,16 +430,30 @@ impl BaselineHook for BaselineTier<'_> {
             return Ok(false);
         };
 
+        // Guarded `arr.length` fast path for `op_get_by_id` on ordinary arrays.
+        if site.kind == PropertyAccessKind::GetById
+            && is_length_units(key_units)
+            && let Some(len_val) = realm.try_cached_array_length(base)?
+        {
+            if let Some(dst) = site.dst_local
+                && let Some(slot) = locals.get_mut(dst as usize)
+            {
+                *slot = len_val;
+                self.stats.property_cache_hits += 1;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+
         let access_kind = match site.kind {
             PropertyAccessKind::GetById | PropertyAccessKind::GetByVal => AccessKind::Get,
             PropertyAccessKind::PutById | PropertyAccessKind::PutByVal => AccessKind::Put,
-            PropertyAccessKind::PutByValDirect | PropertyAccessKind::ToPropertyKey => {
+            PropertyAccessKind::PutByValDirect
+            | PropertyAccessKind::InByVal
+            | PropertyAccessKind::ToPropertyKey => {
                 self.stats.property_cache_misses += 1;
                 return Ok(false);
             }
-        };
-        let Some(base) = read_vreg(site.base, locals, arguments, constants) else {
-            return Ok(false);
         };
 
         let cache = self
@@ -476,6 +624,34 @@ impl BaselineHook for BaselineTier<'_> {
             false
         }
     }
+}
+
+fn extract_array_index(value: &RuntimeValue) -> Option<u32> {
+    match value {
+        RuntimeValue::Scalar(word) => {
+            if let Some(index) = word.get_u32() {
+                (index <= MAX_ARRAY_INDEX).then_some(index)
+            } else if let Some(number) = word.as_number() {
+                if number.is_finite()
+                    && number.fract() == 0.0
+                    && (0.0..=f64::from(MAX_ARRAY_INDEX)).contains(&number)
+                {
+                    // `-0.0` converts to `"0"` -> array index `0` in ToPropertyKey.
+                    Some(number as u32)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+        RuntimeValue::String(units) => parse_array_index(units),
+        _ => None,
+    }
+}
+
+fn is_length_units(units: &[u16]) -> bool {
+    units.len() == 6 && units.iter().copied().eq("length".encode_utf16())
 }
 
 fn read_vreg<'a>(

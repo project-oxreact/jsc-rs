@@ -1469,6 +1469,9 @@ fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, Bas
         assert_eq!(stats.property_cache_hits, 0);
         assert_eq!(stats.property_cache_misses, 0);
         assert_eq!(stats.property_cache_invalidations, 0);
+        assert_eq!(stats.array_index_hits, 0);
+        assert_eq!(stats.array_index_misses, 0);
+        assert_eq!(stats.array_index_invalidations, 0);
         assert_eq!(stats.native_scope_handoffs, 0);
         assert_eq!(stats.native_scope_resumes, 0);
         assert_eq!(stats.scope_cache_hits, 0);
