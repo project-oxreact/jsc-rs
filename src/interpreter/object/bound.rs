@@ -256,3 +256,51 @@ impl Runtime<'_> {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interpreter::MAX_ARGUMENTS;
+
+    #[test]
+    fn bound_prefix_overflow_and_cycle_collection() {
+        let realm = Rc::<Realm>::default();
+        let runtime = Runtime::new(&realm);
+        let function = realm
+            .load(realm.prototypes().unwrap().function_prototype)
+            .unwrap();
+        let object = realm.create(None).unwrap();
+        let mut bound = runtime
+            .bind_function(&[
+                function.clone(),
+                object.clone(),
+                // A sparse array models the limit without populating a large
+                // list. Expansion must fail before reading any prefix element.
+                realm.create(Some(MAX_ARGUMENTS as u32)).unwrap(),
+                Word::from_u32(0).into(),
+                R::text(""),
+                function,
+            ])
+            .unwrap();
+        object
+            .object()
+            .unwrap()
+            .put("cycle".into(), bound.clone(), true, true)
+            .unwrap();
+        drop(object);
+        realm.space.vm().collect().unwrap();
+        realm.prune();
+        let mut budget = MAX_ARGUMENTS + 2;
+        let mut receiver = Word::UNDEFINED.into();
+        let mut args = vec![Word::TRUE.into()];
+        assert!(matches!(
+            realm.expand_bound(&mut bound, &mut receiver, &mut args, false, &mut budget, 0),
+            Err(Error::StackOverflow)
+        ));
+        assert_eq!(args.len(), 1);
+        drop(bound);
+        realm.space.vm().collect().unwrap();
+        realm.prune();
+        assert!(realm.bound_functions.borrow().is_empty());
+    }
+}
