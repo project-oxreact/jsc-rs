@@ -190,12 +190,16 @@ impl Compiler<'_> {
         if let Some(skip) = skip {
             self.out.bind(skip)?;
         }
-        if let Host::StringMethod(method @ (StringMethod::Search | StringMethod::Match)) = host {
+        if let Host::StringMethod(
+            method @ (StringMethod::Search | StringMethod::Match | StringMethod::Split),
+        ) = host
+        {
             let (protocol, internal) = match method {
                 StringMethod::Search => {
                     (WellKnown::Search, Host::StringMethod(StringMethod::Search))
                 }
-                _ => (WellKnown::Match, Host::StringMethod(StringMethod::Match)),
+                StringMethod::Match => (WellKnown::Match, Host::StringMethod(StringMethod::Match)),
+                _ => (WellKnown::Split, Host::StringMethod(StringMethod::Split)),
             };
             return self.symbol_protocol_call(protocol, internal, function, &inputs, found, call);
         }
@@ -249,6 +253,11 @@ impl Compiler<'_> {
             Some(pattern) => pattern,
             None => self.constant(Word::UNDEFINED)?,
         };
+        let is_split = protocol == WellKnown::Split;
+        let limit = match inputs.get(2).copied() {
+            Some(limit) => limit,
+            None => self.constant(Word::UNDEFINED)?,
+        };
         let result = self.local()?;
         let script = self.out.new_label();
         let default = self.out.new_label();
@@ -270,15 +279,20 @@ impl Compiler<'_> {
             &[Register(method)],
             default,
         )?;
-        self.emit_call(
-            Callee::Host(Host::CheckSymbolMethod),
-            &[method],
-            call,
-            false,
-        )?;
+        let check = if is_split {
+            Host::CheckSplitMethod
+        } else {
+            Host::CheckSymbolMethod
+        };
+        self.emit_call(Callee::Host(check), &[method], call, false)?;
+        let mut custom_inputs = Vec::with_capacity(if is_split { 2 } else { 1 });
+        custom_inputs.push(inputs[0]);
+        if is_split {
+            custom_inputs.push(limit);
+        }
         let value = self.emit_call_with_receiver(
             Callee::Register(method),
-            &[inputs[0]],
+            &custom_inputs,
             call,
             false,
             Some(pattern),
@@ -300,47 +314,58 @@ impl Compiler<'_> {
         let text = self.symbol_to_string(pattern, call)?;
         self.mov(converted, text)?;
         self.out.bind(after_conversion)?;
-        let regex = self.emit_call(
-            Callee::Host(Host::SymbolCreateRegExp),
-            &[converted],
-            call,
-            false,
-        )?;
-        let has_method = self.emit_call(
-            Callee::Host(Host::SymbolHasMethod(protocol)),
-            &[regex],
-            call,
-            false,
-        )?;
-        let intrinsic = self.out.new_label();
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(has_method)], intrinsic)?;
-        let key = self.emit_call(
-            Callee::Host(Host::WellKnownSymbol(protocol)),
-            &[],
-            call,
-            false,
-        )?;
-        let method = self.get_member((regex, key))?;
-        self.emit_call(
-            Callee::Host(Host::CheckSymbolMethod),
-            &[method],
-            call,
-            false,
-        )?;
-        let value = self.emit_call_with_receiver(
-            Callee::Register(method),
-            &[inputs[0]],
-            call,
-            false,
-            Some(regex),
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-        self.out.bind(intrinsic)?;
-        let value = self.emit_call(Callee::Host(internal), &[inputs[0], regex], call, false)?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
+        if is_split {
+            let value = self.emit_call(
+                Callee::Host(internal),
+                &[inputs[0], converted, limit],
+                call,
+                false,
+            )?;
+            self.mov(result, value)?;
+            self.out.branch(opcode("op_jmp"), &[], done)?;
+        } else {
+            let regex = self.emit_call(
+                Callee::Host(Host::SymbolCreateRegExp),
+                &[converted],
+                call,
+                false,
+            )?;
+            let has_method = self.emit_call(
+                Callee::Host(Host::SymbolHasMethod(protocol)),
+                &[regex],
+                call,
+                false,
+            )?;
+            let intrinsic = self.out.new_label();
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(has_method)], intrinsic)?;
+            let key = self.emit_call(
+                Callee::Host(Host::WellKnownSymbol(protocol)),
+                &[],
+                call,
+                false,
+            )?;
+            let method = self.get_member((regex, key))?;
+            self.emit_call(
+                Callee::Host(Host::CheckSymbolMethod),
+                &[method],
+                call,
+                false,
+            )?;
+            let value = self.emit_call_with_receiver(
+                Callee::Register(method),
+                &[inputs[0]],
+                call,
+                false,
+                Some(regex),
+            )?;
+            self.mov(result, value)?;
+            self.out.branch(opcode("op_jmp"), &[], done)?;
+            self.out.bind(intrinsic)?;
+            let value = self.emit_call(Callee::Host(internal), &[inputs[0], regex], call, false)?;
+            self.mov(result, value)?;
+            self.out.branch(opcode("op_jmp"), &[], done)?;
+        }
         self.out.bind(script)?;
         let value = self.script_method(function, inputs, None, call)?;
         self.mov(result, value)?;
@@ -354,9 +379,10 @@ impl Compiler<'_> {
         Ok(dst)
     }
 
-    // ToString of a Symbol.search/Symbol.match argument: ToPrimitive with the
-    // string hint, then the intrinsic string conversion. The ordinary path
-    // falls back to `String(value)` for the virtual Object.prototype.toString.
+    // ToString of a Symbol.search/Symbol.match/Symbol.split argument:
+    // ToPrimitive with the string hint, then the intrinsic string conversion.
+    // The ordinary path falls back to `String(value)` for the virtual
+    // Object.prototype.toString.
     fn symbol_to_string(&mut self, input: i32, call: (usize, usize)) -> Result<i32> {
         let result = self.local()?;
         let done = self.out.new_label();

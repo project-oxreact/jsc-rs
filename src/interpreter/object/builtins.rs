@@ -334,6 +334,13 @@ impl Runtime<'_> {
         Ok(Word::from_bool(has).into())
     }
 
+    pub(crate) fn check_split_method(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
+        if matches!(value, R::Object(object) if object.is_callback()) {
+            return Ok(Word::UNDEFINED.into());
+        }
+        Err(self.throw_type_error("@@split method is not callable", site))
+    }
+
     pub(crate) fn check_symbol_method(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
         if matches!(value, R::Object(object) if object.is_callback()) {
             return Ok(Word::UNDEFINED.into());

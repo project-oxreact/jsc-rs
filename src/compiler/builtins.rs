@@ -97,6 +97,8 @@ pub(super) enum Host {
     StringMethod(StringMethod),
     /// The concise non-callable error for a custom protocol method.
     CheckSymbolMethod,
+    /// The `@@split method is not callable` error.
+    CheckSplitMethod,
     /// Whether the default protocol path must ToString an object pattern.
     SymbolNeedsStringConversion,
     /// Create the RegExp used by the default protocol path.
@@ -355,9 +357,9 @@ impl StringMethod {
         argument: Option<&RuntimeValue>,
         offset: usize,
     ) -> Result<(), Error> {
-        // `search` performs its own observable Symbol.search lookup in the
-        // compiler lowering before this default regex path is reached.
-        if matches!(self, Self::Search) {
+        // These methods perform their own observable protocol lookup in the
+        // compiler lowering before this default path is reached.
+        if matches!(self, Self::Search | Self::Split) {
             return Ok(());
         }
         let (Some(kind), Some(RuntimeValue::Object(object))) = (self.protocol(), argument) else {
@@ -1386,6 +1388,7 @@ impl Builtin {
                 Word::from_bool(number_value().is_some_and(numeric::is_safe_integer))
             }
             Host::CheckSymbolMethod => return runtime.check_symbol_method(first, site),
+            Host::CheckSplitMethod => return runtime.check_split_method(first, site),
             Host::SymbolNeedsStringConversion => {
                 return Ok(Word::from_bool(matches!(
                     first,

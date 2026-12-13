@@ -284,10 +284,6 @@ fn protocols_that_need_a_script_call_name_themselves() {
             "'abc'.replace({[Symbol.replace]() { return 'R'; }}, 'x')",
             "Symbol.replace",
         ),
-        (
-            "'abc'.split({[Symbol.split]() { return []; }})",
-            "Symbol.split",
-        ),
         ("'abc'.startsWith({[Symbol.match]: false})", "Symbol.match"),
         (
             "var f = 'ab'[Symbol.iterator]; f()",
