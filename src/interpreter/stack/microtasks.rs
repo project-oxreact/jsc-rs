@@ -972,7 +972,10 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 args,
                 construct,
             } => {
+                // Re-enter ordinary VM dispatch for bound jobs, even
+                // when the original script frame has already returned.
                 let object = function.object()?;
+                let bound = object.is_bound();
                 let owner = if let Some(info) = object.callback_info() {
                     self.frame(info.parent.frame).global
                 } else {
@@ -995,7 +998,22 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                         .tasks
                         .intrinsic(realm, kind, receiver, &args, construct);
                 }
-                let (block, parent) = if let Some(info) = object.callback_info() {
+                let (receiver, args, construct, forward) = if bound {
+                    let mut forwarded = Vec::with_capacity(args.len() + 1);
+                    forwarded.push(receiver);
+                    forwarded.extend(args);
+                    (
+                        function.clone(),
+                        forwarded,
+                        false,
+                        Some(BuiltinFrame::ForwardBound { construct }),
+                    )
+                } else {
+                    (receiver, args, construct, None)
+                };
+                let (block, parent) = if let Some(method) = forward {
+                    (builtin_code(&mut self.builtins, method)?, None)
+                } else if let Some(info) = object.callback_info() {
                     (
                         functions.get(info.index).ok_or(Error::Heap)?.clone(),
                         Some(info.parent),

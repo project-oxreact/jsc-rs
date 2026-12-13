@@ -842,6 +842,7 @@ fn own_descriptor(
                                 .get(id)
                                 .is_some_and(|kind| kind.is_object_intrinsic())
                             && !realm.collection_functions.borrow().contains_key(id)
+                            && !realm.bound_functions.borrow().contains_key(id)
                             && !realm.is_iterator_accessor(*id)
                     }) {
                         return Err(Error::Unsupported {

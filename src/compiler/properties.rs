@@ -255,10 +255,15 @@ impl Compiler<'_> {
                             kind,
                             function,
                         } => {
+                            // JSC's bound name uses the static method name.
+                            // A computed method has no such name.
+                            let named = !matches!(key, ObjectKey::Computed(_));
                             let key = self.literal_key(p, key, depth)?;
                             let index = self.direct_function(p, *function, None, depth)?;
                             let value = self.function_value(index, false)?;
-                            if p.function(*function).is_generator {
+                            if (named && *kind == MethodKind::Ordinary)
+                                || p.function(*function).is_generator
+                            {
                                 self.emit(
                                     "op_set_function_name",
                                     &[Register(value), Register(key)],

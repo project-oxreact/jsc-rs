@@ -64,9 +64,10 @@ pub(super) fn script_constructor(value: &R) -> Result<bool, Error> {
             opcode: "native or proxy promise capability constructor",
         });
     }
-    Ok(object
-        .callback_info()
-        .is_some_and(|info| info.constructible))
+    Ok(object.bound_constructor()
+        || object
+            .callback_info()
+            .is_some_and(|info| info.constructible))
 }
 
 impl Tasks {

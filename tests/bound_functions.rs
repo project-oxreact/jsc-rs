@@ -111,3 +111,50 @@ fn construction() {
 fn live_construction() {
     check(CONSTRUCT, true)
 }
+const INDIRECT: &[(&str, &str)] = &[
+    (
+        "let k=Symbol('key');let a={[k](x){return x}};let b=a[k].bind(null);print(b.name,b.length,b(6))",
+        "bound  1 6",
+    ),
+    (
+        "function F(){}Object.defineProperty(F,'length',{value:4});Object.defineProperty(F,'name',{value:'x'});let p=new Proxy(F,{getOwnPropertyDescriptor(t,k){print('own',k);return Reflect.getOwnPropertyDescriptor(t,k)},get(t,k){print('get',k);return t[k]},getPrototypeOf(t){print('proto');return Object.getPrototypeOf(t)}});let b=p.bind(null,1);print(b.name,b.length)",
+        "get bind\nown length\nget length\nget name\nproto\nbound x 3",
+    ),
+    (
+        "let a=Proxy.revocable(function(){return 1},{});let b=a.proxy.bind(null);a.revoke();try{b()}catch(e){print(e instanceof TypeError)}",
+        "true",
+    ),
+    (
+        "let o={};function get(a){gc();return this.x+a}function set(a,b){print(this.x,a,b,arguments.length)}let g=get.bind({x:3},2),s=set.bind({x:7},9);Object.defineProperty(o,'x',{get:g,set:s});print(o.x,Object.getOwnPropertyDescriptor(o,'x').get===g);o.x=4;print(Reflect.set(o,'x',5));",
+        "5 true\n7 9 4 2\n7 9 5 2\ntrue",
+    ),
+    (
+        "let o={m(a,b){return this.x+a+b}};let b=o.m.bind({x:4},3);print(b.name,b.length,b(2));try{new b()}catch(e){print(e instanceof TypeError)};function* g(a,b){yield this.x+a+b}let h=g.bind({x:4},3);print(h(2).next().value,h.name,h.length);",
+        "bound m 1 9\ntrue\n9 bound g 1",
+    ),
+    (
+        "function f(a,b){return this.x+a+b}let b=f.bind({x:7},3);let p=new Proxy(b,{});print(p(2));let q=new Proxy(b,{apply(t,r,a){return t(a[0])+1}});print(q(4));let t=new Proxy(f,{apply(t,r,a){print(r.x,a.join());return 3}});print(t.bind({x:5},2)(9))",
+        "12\n15\n5 2,9\n3",
+    ),
+    (
+        "function F(a,b){this.v=a+b;this.t=new.target}let B=F.bind(null,1);let p=new Proxy(B,{});let x=new p(4);print(x.v,x.t===p);let t=new Proxy(F,{construct(t,args,n){print(args.join(),n===t,n===q);return {}}});let q=t.bind(null,3);new q(5)",
+        "5 true\n3,5 false false",
+    ),
+    (
+        "async function f(a,b){await 0;return this.x+a+b}let h=f.bind({x:2},3);h(4).then(print);function k(a,x){gc();print(this.n,a,x);return x+1}Promise.resolve(6).then(k.bind({n:9},5)).then(print);print('sync')",
+        "sync\n9 5 6\n9\n7",
+    ),
+    (
+        "function f(x){throw x}Promise.resolve(1).then(f.bind(null,4)).catch(print);let a=Iterator.from([1,2]).map(function(a,x){return a+x}.bind(null,4));print(a.toArray().join())",
+        "5,6\n4",
+    ),
+];
+#[test]
+fn indirect_calls() {
+    check(INDIRECT, false)
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn live_indirect() {
+    check(INDIRECT, true)
+}

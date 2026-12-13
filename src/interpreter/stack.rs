@@ -486,6 +486,31 @@ impl<'a, B: Copy> Stack<'a, B> {
     where
         B: ScriptHost,
     {
+        // A bound descriptor or trap needs the complete register-call
+        // dispatcher. Keep the pending trap on this forwarding frame so
+        // validation runs after the actual target has returned.
+        if call.function.is_bound() {
+            let construct = call.proxy.as_ref().is_some_and(|t| t.forwards_construct());
+            let mut args = vec![call.receiver.clone()];
+            if let Some(trap) = &call.proxy {
+                args.extend(trap.arguments());
+            } else {
+                args.extend(call.argument.clone());
+            }
+            let code = builtin_code(&mut self.builtins, BuiltinFrame::ForwardBound { construct })?;
+            let parent = self.ancestor(0).ok_or(Error::Heap)?;
+            if let Some(mut child) =
+                self.activate(code, &args, parent, Some(&call), realm, available)?
+            {
+                let caller = self.last_mut().ok_or(Error::Heap)?;
+                child.builtin_origin = Some(caller.call_origin(caller.call_site));
+                child.trap = call.proxy;
+                child.registers[child.block.locals + FIRST_ARGUMENT - 1] =
+                    RuntimeValue::Object(call.function);
+                self.push(child);
+            }
+            return Ok(());
+        }
         // Proxy lookup may run script before selecting a native trap or
         // forwarding to the original target. Keep that continuation rooted
         // through activation, then validate trap results on normal return.
@@ -1439,7 +1464,11 @@ fn execute_script_inner<B: ScriptHost>(
                         if construct && !function.object()?.bound_constructor() {
                             let value = realm.not_constructor(
                                 &function,
-                                &[],
+                                block
+                                    .expression_spans
+                                    .get(&offset)
+                                    .and_then(|&(a, b)| source.get(a..b))
+                                    .unwrap_or_default(),
                                 kind == CallKind::SuperConstruct,
                             )?;
                             stack.raise(&mut available, offset, value)?;

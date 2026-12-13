@@ -164,3 +164,21 @@ impl Compiler<'_> {
         Ok((self.constant(Word::FALSE)?, 1))
     }
 }
+impl Compiler<'_> {
+    // Accessor and job continuations supply the target as this and
+    // the intended receiver (or new.target) as the first argument.
+    pub(super) fn forward_bound_frame(&mut self, construct: bool) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        let args = self.local()?;
+        self.emit("op_create_rest", &[Register(args), Unsigned(1)])?;
+        let kind = if construct {
+            interpreter::CallKind::Construct
+        } else {
+            interpreter::CallKind::Call
+        };
+        Ok((
+            self.emit_varargs(Callee::Register(first - 1), first, args, (0, 0), kind)?,
+            1,
+        ))
+    }
+}

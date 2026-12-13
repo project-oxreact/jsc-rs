@@ -12,7 +12,8 @@ impl Trap {
     pub(super) fn invoke(self, method: R, handler: ObjectRef, reflect: bool) -> Error {
         match method {
             R::Object(f)
-                if f.callback_info().is_some()
+                if f.is_bound()
+                    || f.callback_info().is_some()
                     || f.host_constructor()
                         .is_some_and(|kind| kind.is_object_intrinsic()) =>
             {

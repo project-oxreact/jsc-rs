@@ -1562,7 +1562,8 @@ impl<'a> Compiler<'a> {
                 } else {
                     match inferred_name {
                         InferredName::Binding(name) => self.constant(RuntimeValue::text(name))?,
-                        InferredName::Property(key) | InferredName::Computed(key)
+                        InferredName::Property(key) => key,
+                        InferredName::Computed(key)
                             if function.is_async || function.is_generator =>
                         {
                             key

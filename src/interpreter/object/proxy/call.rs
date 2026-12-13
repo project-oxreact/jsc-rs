@@ -33,10 +33,15 @@ impl ObjectRef {
             return false;
         };
         realm
-            .callbacks
+            .bound_functions
             .borrow()
             .get(&slots.target)
-            .is_some_and(|info| !construct || info.constructible)
+            .is_some_and(|b| !construct || b.constructible)
+            || realm
+                .callbacks
+                .borrow()
+                .get(&slots.target)
+                .is_some_and(|info| !construct || info.constructible)
             || realm
                 .host_constructors
                 .borrow()
@@ -73,7 +78,10 @@ impl ObjectRef {
         } else {
             self.prepare(Kind::Apply, vec![receiver.clone(), list], false)?
         };
-        if target.host_constructor().is_some() || target.collection_function().is_some() {
+        if target.is_bound()
+            || target.host_constructor().is_some()
+            || target.collection_function().is_some()
+        {
             // Use the same continuation as a trap getter returning undefined.
             let forward = Trap {
                 proxy: self.clone(),

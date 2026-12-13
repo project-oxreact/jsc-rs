@@ -11,6 +11,7 @@ use prototypes::Prototypes;
 pub(crate) enum BuiltinFrame {
     ObjectValue,
     Bind,
+    ForwardBound { construct: bool },
     InstanceOf { ordinary: bool },
     DerivedObject,
     Object(ObjectMethod),
