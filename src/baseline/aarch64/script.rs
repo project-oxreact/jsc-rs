@@ -576,17 +576,17 @@ pub fn analyze_block(
             continue;
         }
         let mut check = |value: Value, offset: usize| -> Result<(), ScriptError> {
-            if let Value::Register(register) = value {
-                if let Some(index) = constant_index(register) {
-                    let word = constant_value(block, index)?;
-                    if constant_kind(word) == ValueKind::NonNumber {
-                        unsupported.push(UnsupportedOp {
-                            offset,
-                            opcode: op.name,
-                            effect: UnsupportedEffect::Other,
-                            reason: "non-scalar constant",
-                        });
-                    }
+            if let Value::Register(register) = value
+                && let Some(index) = constant_index(register)
+            {
+                let word = constant_value(block, index)?;
+                if constant_kind(word) == ValueKind::NonNumber {
+                    unsupported.push(UnsupportedOp {
+                        offset,
+                        opcode: op.name,
+                        effect: UnsupportedEffect::Other,
+                        reason: "non-scalar constant",
+                    });
                 }
             }
             Ok(())
@@ -672,16 +672,14 @@ pub fn analyze_block(
                     });
                 }
             }
-            OP_GET_ARGUMENT => {
-                if !matches!(op.operands.get(1), Some(Value::Int(value)) if (0..8).contains(value))
-                {
-                    unsupported.push(UnsupportedOp {
-                        offset: op.offset,
-                        opcode: op.name,
-                        effect: UnsupportedEffect::Other,
-                        reason: "argument index outside x0..x7",
-                    });
-                }
+            OP_GET_ARGUMENT if !matches!(op.operands.get(1), Some(Value::Int(value)) if (0..8).contains(value)) =>
+            {
+                unsupported.push(UnsupportedOp {
+                    offset: op.offset,
+                    opcode: op.name,
+                    effect: UnsupportedEffect::Other,
+                    reason: "argument index outside x0..x7",
+                });
             }
             _ => {}
         }
@@ -718,10 +716,10 @@ pub fn analyze_block(
     })
 }
 
+type LiveSets = Vec<BTreeSet<i32>>;
+
 /// Liveness over virtual registers, precise across the block CFG.
-fn compute_liveness(
-    ops: &[DecodedOp],
-) -> Result<(Vec<BTreeSet<i32>>, Vec<BTreeSet<i32>>), ScriptError> {
+fn compute_liveness(ops: &[DecodedOp]) -> Result<(LiveSets, LiveSets), ScriptError> {
     let count = ops.len();
     if count == 0 {
         return Ok((Vec::new(), Vec::new()));
@@ -743,10 +741,10 @@ fn compute_liveness(
         };
         match op.opcode {
             OP_MOV => {
-                if let Some(dst) = register(&op.operands, 0) {
-                    if constant_index(dst).is_none() {
-                        defs.insert(dst);
-                    }
+                if let Some(dst) = register(&op.operands, 0)
+                    && constant_index(dst).is_none()
+                {
+                    defs.insert(dst);
                 }
                 if let Some(src) = op.operands.get(1).copied() {
                     use_operand(src);
@@ -1038,7 +1036,7 @@ fn allocate(block: BlockView<'_>, analysis: &ScriptAnalysis) -> Result<Allocatio
     }
 
     let mut candidates: Vec<(i32, usize)> = Vec::new();
-    for (&register, _) in &analysis.kinds {
+    for &register in analysis.kinds.keys() {
         if register >= FIRST_CONSTANT_REGISTER || register == 5 {
             continue;
         }
@@ -1642,14 +1640,9 @@ impl<'a> ScriptCompiler<'a> {
                 self.builder
                     .encoder_mut()
                     .emit_instruction_word(fcmp_zero_word(super::double::Fpr::D16));
-                let zero_condition = if jump_if_true {
-                    Condition::Eq
-                } else {
-                    Condition::Eq
-                };
                 let zero_target = if jump_if_true { after } else { target };
                 self.builder
-                    .cond_branch(SiteId(index as u32), zero_condition, zero_target)
+                    .cond_branch(SiteId(index as u32), Condition::Eq, zero_target)
                     .map_err(ScriptError::Block)?;
                 if jump_if_true {
                     self.builder

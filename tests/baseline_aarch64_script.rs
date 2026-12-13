@@ -29,7 +29,7 @@ fn script_classifies_entry_and_function_blocks() {
     assert_eq!(info.parameters, 0);
     assert!(info.locals >= 2);
     assert!(info.constants >= 2);
-    assert_eq!(info.widths.narrow, true);
+    assert!(info.widths.narrow);
     assert!(!info.widths.wide16 && !info.widths.wide32);
     assert_eq!(info.profiles_used, 1);
     assert_eq!(info.branches, 0);
@@ -153,12 +153,14 @@ fn script_reports_unsupported_effects() {
     ));
 }
 
+use jsc_rs::baseline::aarch64::Gpr;
 use jsc_rs::baseline::aarch64::double::decode_double_bits;
 use jsc_rs::baseline::aarch64::script::{
     CompiledScriptBlock, compile_block, compile_entry, compile_function,
 };
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use jsc_rs::baseline::aarch64::{
-    AddOp, Condition, DataSize, Gpr, MoveWideOp, Shift, add_sub_reg_flags_word, compare_imm_word,
+    AddOp, Condition, DataSize, MoveWideOp, Shift, add_sub_reg_flags_word, compare_imm_word,
     compare_reg_word, cset_word, move_wide_word,
 };
 use jsc_rs::values::ValueBits;
@@ -410,7 +412,7 @@ fn run_script_block(
             let right = match shift {
                 0 => x[rm as usize] << amount,
                 1 => x[rm as usize] >> amount,
-                2 => (((x[rm as usize] as i64) >> amount) as u64),
+                2 => ((x[rm as usize] as i64) >> amount) as u64,
                 _ => panic!("unexpected shift"),
             };
             let left = if rn == 31 { sp } else { x[rn as usize] };
