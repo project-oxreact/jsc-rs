@@ -7,6 +7,36 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let it={ [Symbol.iterator](){let i=0;return {next(){return {done:i++>0,value:1}},return(){print('closed');return {}}}}};
+         Promise.resolve=()=>null;Promise.any(it).catch(e=>print(e.message));
+         try{AggregateError(null)}catch(e){print(e.message)}",
+        "closed\nnull is not an object (evaluating 'AggregateError(null)')\nnull is not an object (evaluating 'Promise.any(it)')",
+    ),
+    (
+        "let m={get toString(){print('read');return function(){print('string');return {}}},valueOf(){gc();return 7}};
+         let src={get [Symbol.iterator](){print('iter');return function(){return [4].values()}}};
+         let e=AggregateError(src,m,{get cause(){print('cause');return 1}});
+         print(e.message,typeof e.message,e.cause,e.errors[0]);
+         let o={[Symbol.toPrimitive](hint){print(this===o,hint);return 'ok'}};
+         print(new AggregateError([],o).message)",
+        "read\nstring\ncause\niter\n7 string 1 4\ntrue string\nok",
+    ),
+    (
+        "let src={get [Symbol.iterator](){print('unexpected')}};
+         let opt={get cause(){print('unexpected')}};
+         try{AggregateError(src,{toString(){throw 'message'}},opt)}catch(e){print(e)}
+         try{AggregateError(src,Symbol('x'),opt)}catch(e){print(e.name,e.message)}
+         try{AggregateError(src,{toString(){return {}},valueOf(){return {}}},opt)}catch(e){print(e.name,e.message)}",
+        "message\nTypeError Cannot convert a symbol to a string\nTypeError No default value",
+    ),
+    (
+        "let p=Promise.resolve;Promise.resolve=3;Promise.all([]).catch(e=>print(e.message));
+         Promise.resolve=()=>3;Promise.race([1]).catch(e=>print(e.message));Promise.resolve=p;
+         Promise.any({[Symbol.iterator](){return {next(){return 1}}}}).catch(e=>print(e.name,e.message));
+         Promise.all(null).catch(e=>print(e.message));Promise.race(undefined).catch(e=>print(e.message))",
+        "Promise resolve is not a function\nthen is not a function\nTypeError Iterator result interface is not an object.\nnull is not an object (evaluating 'Promise.all(null)')\nundefined is not an object (evaluating 'Promise.race(undefined)')",
+    ),
+    (
         "let gate=Promise.withResolvers();
          function make(n){let obj={x:n};return ()=>obj.x}
          function start(){Promise.all([make(8),gate.promise]).then(a=>print(a[0](),a[1]))}

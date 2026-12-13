@@ -21,6 +21,7 @@ enum Job {
 }
 
 enum Step {
+    Nullish(Word),
     Resume(usize, Outcome),
     Call {
         function: R,
@@ -801,6 +802,7 @@ impl<'a, B: Copy> Stack<'a, B> {
     pub(super) fn step(
         &mut self,
         functions: &[Code<'a, B>],
+        script_source: &[u16],
         realm: &Rc<Realm>,
         available: &mut usize,
         print: impl FnOnce(&[R]) -> Result<R, Error>,
@@ -811,6 +813,30 @@ impl<'a, B: Copy> Stack<'a, B> {
             return self.tasks.run_job(realm, job);
         };
         match step {
+            Step::Nullish(word) => {
+                // Only fetch the expression when formatting an exception.
+                // The suspended caller can be an eval activation.
+                let value = R::Scalar(word);
+                let mut message = format!("{value} is not an object");
+                if let Some(caller) = self.last_mut() {
+                    let source = match &caller.block {
+                        Code::Script(_) => script_source,
+                        Code::Eval(unit) => unit.1.as_ref(),
+                    };
+                    if let Some(&(start, end)) =
+                        caller.block.expression_spans.get(&caller.call_site)
+                        && let Some(text) = source.get(start..end)
+                    {
+                        message.push_str(&format!(
+                            " (evaluating '{}')",
+                            String::from_utf16_lossy(text)
+                        ));
+                    }
+                }
+                self.tasks
+                    .finish(Err(realm.exception("TypeError", R::text(&message))?));
+                Ok(())
+            }
             Step::Resume(frame, outcome) => {
                 self.live.push(frame);
                 let active = self.last_mut().ok_or(Error::Heap)?;

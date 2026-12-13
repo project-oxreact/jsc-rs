@@ -771,7 +771,7 @@ fn execute_script_inner<B: Copy>(
                 return stack.completion.ok_or(Error::Heap)?;
             }
             budget = budget.checked_sub(1).ok_or(Error::BudgetExceeded(0))?;
-            stack.step(&functions, &realm, &mut available, |args| {
+            stack.step(&functions, script_source, &realm, &mut available, |args| {
                 host(print, args, Runtime::new(&realm), script_source)
             })?;
             continue;

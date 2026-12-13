@@ -3,14 +3,18 @@
 //! Resume on the VM's continuation stack, without draining the job queue or
 //! recursively calling Rust. Each transition consumes the shared budget.
 
+mod message;
 use super::combinators::Combination;
 use super::*;
 use crate::interpreter::{
     AGGREGATE_ERROR, FIELD_ATTRIBUTES, METHOD_ATTRIBUTES, WellKnown, object::CollectionFunction,
 };
 use crate::objects::promise::Combinator;
+use message::{Conversion, Hook};
 
 pub(super) enum Phase {
+    MessageMethod(Conversion),
+    MessageResult(Conversion),
     Cause,
     ResolveMethod,
     Resolved,
@@ -56,6 +60,10 @@ impl Iteration {
             &self.next,
         ] {
             mark(v)
+        }
+        if let Phase::MessageMethod(conversion) | Phase::MessageResult(conversion) = phase {
+            mark(&conversion.message);
+            mark(&conversion.options);
         }
         if let Some(combination) = &self.combination {
             combination.trace(mark);
@@ -105,28 +113,49 @@ impl Iteration {
     }
 
     pub(super) fn aggregate(tasks: &mut Tasks, realm: &Rc<Realm>, args: &[R]) -> Result<(), Error> {
-        let message = match argument(args, 1) {
-            R::Scalar(w) if w.is_undefined() => None,
-            R::Symbol(_) => return tasks.fail(realm, "Cannot convert a symbol to a string"),
-            value => Some(value.to_js_string()),
-        };
-        let target = realm.error_object(AGGREGATE_ERROR, message, None)?;
-        let walk = Self::new(argument(args, 0), target, realm.create(Some(0))?);
-        if let Some(options @ R::Object(obj)) = args.get(2)
+        let walk = Self::new(
+            argument(args, 0),
+            realm.error_object(AGGREGATE_ERROR, None, None)?,
+            realm.create(Some(0))?,
+        );
+        let message = argument(args, 1);
+        let options = argument(args, 2);
+        if message.as_scalar().is_some_and(Word::is_undefined) {
+            return walk.cause(tasks, realm, options);
+        }
+        if matches!(message, R::Object(_)) {
+            return walk.read_conversion(
+                tasks,
+                realm,
+                Conversion {
+                    message,
+                    options,
+                    hook: Hook::Primitive,
+                },
+            );
+        }
+        walk.message(tasks, realm, options, message)
+    }
+
+    fn cause(
+        self: Box<Self>,
+        tasks: &mut Tasks,
+        realm: &Rc<Realm>,
+        options: R,
+    ) -> Result<(), Error> {
+        if let R::Object(obj) = &options
             && obj.has("cause".into())?
         {
-            return walk.read(tasks, realm, options.get(&R::text("cause")), Phase::Cause);
+            return self.read(tasks, realm, options.get(&R::text("cause")), Phase::Cause);
         }
-        walk.open(tasks, realm)
+        self.open(tasks, realm)
     }
 
     fn open(self: Box<Self>, tasks: &mut Tasks, realm: &Rc<Realm>) -> Result<(), Error> {
-        if self
-            .source
-            .as_scalar()
-            .is_some_and(Word::is_undefined_or_null)
-        {
-            return self.invalid(tasks, realm, "Type error");
+        if let Some(word) = self.source.as_scalar().filter(|w| w.is_undefined_or_null()) {
+            tasks.after.push(After::Iterate(self, Phase::Method));
+            tasks.next = Some(Step::Nullish(word));
+            return Ok(());
         }
         let key = Runtime::new(realm).well_known_symbol(WellKnown::Iterator)?;
         let method = self.source.get(&key);
@@ -293,12 +322,10 @@ impl Iteration {
                 self.open(tasks, realm)
             }
             Phase::Resolved => {
-                if value.as_scalar().is_some_and(Word::is_undefined_or_null) {
-                    return self.close(
-                        tasks,
-                        realm,
-                        realm.exception("TypeError", R::text("then is not a function"))?,
-                    );
+                if let Some(word) = value.as_scalar().filter(|w| w.is_undefined_or_null()) {
+                    tasks.after.push(After::Iterate(self, Phase::Resolved));
+                    tasks.next = Some(Step::Nullish(word));
+                    return Ok(());
                 }
                 let then = value.get(&R::text("then"));
                 self.read(tasks, realm, then, Phase::Then(value))
@@ -326,6 +353,10 @@ impl Iteration {
                 Ok(())
             }
             Phase::Chained => self.advance(tasks, realm),
+            Phase::MessageMethod(conversion) => {
+                self.invoke_conversion(tasks, realm, conversion, value)
+            }
+            Phase::MessageResult(conversion) => self.converted(tasks, realm, conversion, value),
             Phase::Cause => {
                 realm.define_data(&self.target, R::text("cause"), value, METHOD_ATTRIBUTES, 0)?;
                 self.open(tasks, realm)
