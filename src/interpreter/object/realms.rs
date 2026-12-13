@@ -195,6 +195,8 @@ impl Realm {
                 "getRandomSeed",
                 "setRandomSeed",
                 "callerSourceOrigin",
+                "createHeapBigInt",
+                "isHeapBigInt",
                 "transferArrayBuffer",
                 "noInline",
                 "neverInlineFunction",

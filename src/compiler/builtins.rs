@@ -70,6 +70,9 @@ pub(super) enum Host {
     SetRandomSeed,
     /// The shell-only `callerSourceOrigin` source report.
     CallerSourceOrigin,
+    /// The shell-only `createHeapBigInt` conversion hook.
+    CreateHeapBigInt,
+    IsHeapBigInt,
     /// The shell-only `transferArrayBuffer` test hook.
     TransferArrayBuffer,
     /// The shell-only `$.globalObjectFor` method.
@@ -617,6 +620,8 @@ impl Compiler<'_> {
             "getRandomSeed" if self.shell => Host::GetRandomSeed,
             "setRandomSeed" if self.shell => Host::SetRandomSeed,
             "callerSourceOrigin" if self.shell => Host::CallerSourceOrigin,
+            "createHeapBigInt" if self.shell => Host::CreateHeapBigInt,
+            "isHeapBigInt" if self.shell => Host::IsHeapBigInt,
             "transferArrayBuffer" if self.shell => Host::TransferArrayBuffer,
             "gc" | "fullGC" if self.shell => {
                 Host::CollectGarbage(crate::heap::CollectionScope::Full)
@@ -1790,6 +1795,9 @@ impl Builtin {
                     | Host::HeapSize
                     | Host::GetRandomSeed
                     | Host::SetRandomSeed
+                    | Host::CallerSourceOrigin
+                    | Host::CreateHeapBigInt
+                    | Host::IsHeapBigInt
                     | Host::CollectGarbage(_)
                     | Host::MathRandom
                     | Host::SumPrecise
@@ -2035,6 +2043,18 @@ impl Builtin {
             }
             Host::SetRandomSeed => return runtime.set_random_seed_from_args(args),
             Host::CallerSourceOrigin => return Ok(Word::NULL.into()),
+            Host::CreateHeapBigInt => {
+                let undefined: RuntimeValue = Word::UNDEFINED.into();
+                let value = args.first().unwrap_or(&undefined);
+                return Ok(crate::interpreter::bigint::make(
+                    crate::interpreter::bigint::to_bigint(value)?,
+                ));
+            }
+            Host::IsHeapBigInt => {
+                return Ok(
+                    Word::from_bool(matches!(args.first(), Some(RuntimeValue::BigInt(_)))).into(),
+                );
+            }
             Host::Print => {
                 print(&date::printable(self.offset, args, zone)?)?;
                 Word::UNDEFINED

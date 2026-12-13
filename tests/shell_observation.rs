@@ -54,6 +54,15 @@ print(hasCustomProperties(1), hasCustomProperties(null));
     print(hasCustomProperties(args));
 })(1, 2);
 
+print(isHeapBigInt(1n), isHeapBigInt(1), isHeapBigInt("1"),
+      isHeapBigInt(Symbol("s")), isHeapBigInt({}));
+let heapBigInt = createHeapBigInt("42");
+print(typeof heapBigInt, heapBigInt === 42n,
+      createHeapBigInt(5n) === 5n, createHeapBigInt(true) === 1n);
+try { createHeapBigInt(1); } catch (error) { print(error.name, error.message); }
+try { createHeapBigInt(null); } catch (error) { print(error.name); }
+try { createHeapBigInt(Symbol("s")); } catch (error) { print(error.name); }
+
 print(gcHeapSize());
 let keep = { x: 1 };
 print(gcHeapSize());
@@ -107,6 +116,11 @@ true
 false false
 false
 true
+true false false false false
+bigint true true true
+TypeError Invalid argument type in ToBigInt operation
+TypeError
+TypeError
 0
 0
 true true
@@ -194,6 +208,8 @@ report("custom-primitive", hasCustomProperties(1));
 report("heap-fresh", gcHeapSize());
 gc();
 report("heap-after-gc", gcHeapSize() > 0);
+report("isHeapBigInt", isHeapBigInt(1n) + "," + isHeapBigInt(1) + "," + isHeapBigInt("1"));
+report("createHeapBigInt", createHeapBigInt("42"));
 setRandomSeed(153895);
 report("seed", getRandomSeed());
 report("random", Math.random());

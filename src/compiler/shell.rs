@@ -118,6 +118,8 @@ mod tests {
             "getRandomSeed",
             "setRandomSeed",
             "callerSourceOrigin",
+            "createHeapBigInt",
+            "isHeapBigInt",
             "transferArrayBuffer",
             "$",
             "numberOfDFGCompiles",
