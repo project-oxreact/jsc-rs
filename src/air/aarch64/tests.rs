@@ -5934,17 +5934,89 @@ fn physical_scheduling_keeps_cold_trampolines_in_the_source_window() {
 }
 
 #[test]
-fn physical_scheduling_refuses_table_data() {
+fn physical_scheduling_relocates_switch_tables_and_adrs() {
     let function = switch_function(vec![(-2, 1), (0, 2), (2, 3)], 4, true);
     let selected = select_ssa(&function).unwrap();
     let allocated = selected.allocate().unwrap();
     let lowering = lower(&selected.procedure, &allocated).unwrap();
-    let linked = link(LinkInput::from_lowering(&lowering)).unwrap();
+    let linked = link_with_options(
+        LinkInput::from_lowering(&lowering),
+        LinkOptions {
+            conditional_range_words: 0,
+            ..LinkOptions::default()
+        },
+    )
+    .unwrap();
     assert!(!linked.tables.is_empty());
-    assert_eq!(
-        schedule_blocks(&linked, ScheduleOptions::default()),
-        Err(ScheduleError::UnsupportedData)
-    );
+    assert!(!linked.adrs.is_empty());
+    let scheduled = schedule_blocks(
+        &linked,
+        ScheduleOptions {
+            max_island_words: 16,
+            ..ScheduleOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(scheduled.windows.len() > 1);
+    assert_eq!(scheduled.linked.tables.len(), linked.tables.len());
+    assert_eq!(scheduled.linked.adrs.len(), linked.adrs.len());
+    verify_branch_forms(&scheduled.linked).unwrap();
+    verify_veneers(&scheduled.linked).unwrap();
+    verify_tables(&scheduled.linked).unwrap();
+    for table in &scheduled.linked.tables {
+        assert_eq!(table.base_word % 2, 0);
+        for &(entry, target) in &table.entries {
+            let value = u64::from_le_bytes(
+                scheduled.linked.bytes[entry * 4..entry * 4 + 8]
+                    .try_into()
+                    .unwrap(),
+            ) as i64;
+            assert_eq!(
+                value,
+                (scheduled.linked.blocks[target as usize] as i64 - table.base_word as i64 * 4)
+            );
+        }
+    }
+    for adr in &scheduled.linked.adrs {
+        let table = &scheduled.linked.tables[adr.table as usize];
+        let Ok(Decoded::Adr { offset, .. }) = decode_word(words(&scheduled.linked.bytes)[adr.word])
+        else {
+            panic!("expected adr");
+        };
+        assert_eq!(adr.word as i64 * 4 + offset, table.base_word as i64 * 4);
+    }
+    for (input, expected) in [(-2i64, 10u64), (0, 20), (2, 30), (7, 40)] {
+        let mut machine = Machine::new(0x1000);
+        machine.gp[0] = input as u64;
+        let stop = machine.run(&scheduled.linked.bytes, 0, 500).unwrap();
+        assert_eq!(stop, Stop::Ret, "input {input}");
+        assert_eq!(machine.gp[0], expected, "input {input}");
+    }
+
+    let ordered = link_with_options(
+        layout_blocks(LinkInput::from_lowering(&lowering)).unwrap(),
+        LinkOptions {
+            conditional_range_words: 0,
+            ..LinkOptions::default()
+        },
+    )
+    .unwrap();
+    let scheduled = schedule_blocks(
+        &ordered,
+        ScheduleOptions {
+            max_island_words: 64,
+            ..ScheduleOptions::default()
+        },
+    )
+    .unwrap();
+    verify_tables(&scheduled.linked).unwrap();
+    for (input, expected) in [(-2i64, 10u64), (0, 20), (2, 30), (7, 40)] {
+        let mut machine = Machine::new(0x1000);
+        machine.gp[0] = input as u64;
+        let stop = machine.run(&scheduled.linked.bytes, 0, 500).unwrap();
+        assert_eq!(stop, Stop::Ret, "reordered input {input}");
+        assert_eq!(machine.gp[0], expected, "reordered input {input}");
+    }
 }
 
 #[test]
@@ -6022,6 +6094,7 @@ fn physical_scheduling_remaps_metadata_and_unwind_boundaries() {
             .all(|interval| interval.start_word <= interval.end_word)
     );
     assert!(intervals_are_bounded(&remapped, scheduled.linked.words()));
+    validate_unwind(&remapped, scheduled.linked.words()).unwrap();
     let mut dropped = scheduled.source_map.clone();
     dropped[block] = usize::MAX;
     assert_eq!(
@@ -6100,4 +6173,298 @@ fn physical_literal_pool_alignment_keeps_each_slot_eight_byte_aligned() {
     for &literal in &scheduled.windows[0].literals {
         assert_eq!(scheduled.literals[literal].word % 2, 0);
     }
+}
+
+#[test]
+fn unwind_verifier_rejects_mutated_intervals_exceptions_and_overflow() {
+    let t = Tmp::gp(1);
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::MoveImm {
+                dst: t,
+                value: 5,
+                width: 8,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let mut options = procedure.allocate_options();
+    options.gp.precolored.insert(t, 19);
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let linked = lowering.link().unwrap();
+    let plan = derive_unwind(&lowering, &linked).unwrap();
+    validate_unwind(&plan, linked.words()).unwrap();
+
+    let mut bad = plan.clone();
+    bad.intervals[0].end_word = linked.words() + 1;
+    assert_eq!(
+        validate_unwind(&bad, linked.words()),
+        Err(UnwindError::Offset(linked.words() + 1))
+    );
+
+    let mut order = plan.clone();
+    order.intervals[0].start_word = order.intervals[0].end_word;
+    assert!(matches!(
+        validate_unwind(&order, linked.words()),
+        Err(UnwindError::Order(_))
+    ));
+
+    let mut handler = plan.clone();
+    handler.exceptions.push(ExceptionInterval {
+        start_word: 1,
+        end_word: 2,
+        handler_word: linked.words(),
+    });
+    assert_eq!(
+        validate_unwind(&handler, linked.words()),
+        Err(UnwindError::Handler(linked.words()))
+    );
+
+    let mut overflow = plan.clone();
+    let interval = overflow
+        .intervals
+        .iter_mut()
+        .find(|interval| !interval.saves.is_empty())
+        .unwrap();
+    interval.saves[0].offset_from_sp = i64::MAX;
+    assert!(matches!(
+        validate_unwind(&overflow, linked.words()),
+        Err(UnwindError::Overflow(_))
+    ));
+}
+
+fn hot_loop_model() -> Linked {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&b_cond(Condition::Eq, 8).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    bytes.extend_from_slice(&b(-8).unwrap().to_le_bytes());
+    Linked {
+        bytes,
+        blocks: vec![0, 4, 8],
+        origins: Vec::new(),
+        stack_maps: Vec::new(),
+        register_locations: Vec::new(),
+        relocations: Vec::new(),
+        branches: Vec::new(),
+        veneers: Vec::new(),
+        tail_veneers: Vec::new(),
+        local_veneers: Vec::new(),
+        literals: Vec::new(),
+        tables: Vec::new(),
+        adrs: Vec::new(),
+    }
+}
+
+#[test]
+fn hot_layout_inverts_a_hot_conditional_and_inserts_a_cold_fallback() {
+    let linked = hot_loop_model();
+    let layout = hot_layout(
+        &linked,
+        &[
+            EdgeWeight {
+                from: 0,
+                to: 2,
+                weight: 10,
+            },
+            EdgeWeight {
+                from: 0,
+                to: 1,
+                weight: 1,
+            },
+            EdgeWeight {
+                from: 2,
+                to: 0,
+                weight: 5,
+            },
+        ],
+        HotOptions {
+            max_blocks: 8,
+            max_words: 8,
+        },
+    )
+    .unwrap();
+    assert_eq!(layout.order, [0, 2, 1]);
+    assert!(layout.blocks[0].inverted);
+    assert!(layout.blocks[0].cold_fallback);
+    assert_eq!(layout.metrics.fallthroughs, 1);
+    assert_eq!(layout.metrics.jumps, 2);
+    assert_eq!(layout.metrics.branches, 3);
+    assert_eq!(layout.metrics.inversions, 1);
+    assert_eq!(layout.metrics.cold_fallbacks, 1);
+    assert_eq!(layout.metrics.block_words, 3);
+    assert_eq!(layout.metrics.code_bytes, 12);
+    assert_eq!(layout.metrics.total_bytes, 12);
+    assert_eq!(layout.metrics.veneers, 0);
+}
+
+#[test]
+fn hot_layout_quantifies_a_small_switch_chain_and_bounds_work() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&b_cond(Condition::Eq, 8).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&b_cond(Condition::Ne, 8).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    let linked = Linked {
+        bytes,
+        blocks: vec![0, 4, 8, 12, 16],
+        origins: Vec::new(),
+        stack_maps: Vec::new(),
+        register_locations: Vec::new(),
+        relocations: Vec::new(),
+        branches: Vec::new(),
+        veneers: Vec::new(),
+        tail_veneers: Vec::new(),
+        local_veneers: Vec::new(),
+        literals: Vec::new(),
+        tables: Vec::new(),
+        adrs: Vec::new(),
+    };
+    let layout = hot_layout(
+        &linked,
+        &[
+            EdgeWeight {
+                from: 0,
+                to: 1,
+                weight: 9,
+            },
+            EdgeWeight {
+                from: 0,
+                to: 2,
+                weight: 1,
+            },
+            EdgeWeight {
+                from: 1,
+                to: 2,
+                weight: 8,
+            },
+            EdgeWeight {
+                from: 1,
+                to: 3,
+                weight: 1,
+            },
+        ],
+        HotOptions {
+            max_blocks: 8,
+            max_words: 8,
+        },
+    )
+    .unwrap();
+    assert_eq!(layout.order, [0, 1, 2, 3, 4]);
+    assert_eq!(layout.metrics.block_words, 5);
+    assert_eq!(layout.metrics.code_bytes, 20);
+    assert_eq!(layout.metrics.fallthroughs, 2);
+    assert_eq!(layout.metrics.jumps, 2);
+    assert_eq!(layout.metrics.branches, 2);
+    assert_eq!(layout.metrics.inversions, 0);
+    assert_eq!(layout.metrics.veneers, 0);
+
+    assert_eq!(
+        hot_layout(
+            &linked,
+            &[],
+            HotOptions {
+                max_blocks: 2,
+                max_words: 8
+            }
+        ),
+        Err(HotError::TooManyBlocks { count: 5, max: 2 })
+    );
+    assert_eq!(
+        hot_layout(
+            &linked,
+            &[],
+            HotOptions {
+                max_blocks: 8,
+                max_words: 2
+            }
+        ),
+        Err(HotError::TooManyWords { words: 5, max: 2 })
+    );
+    assert_eq!(
+        hot_layout(
+            &linked,
+            &[EdgeWeight {
+                from: 1,
+                to: 4,
+                weight: 1
+            }],
+            HotOptions::default()
+        ),
+        Err(HotError::UnknownEdge { from: 1, to: 4 })
+    );
+}
+
+#[test]
+fn table_verifier_rejects_mutated_entries_and_adrs() {
+    let function = switch_function(vec![(-2, 1), (0, 2), (2, 3)], 4, true);
+    let selected = select_ssa(&function).unwrap();
+    let allocated = selected.allocate().unwrap();
+    let lowering = lower(&selected.procedure, &allocated).unwrap();
+    let linked = link(LinkInput::from_lowering(&lowering)).unwrap();
+    verify_tables(&linked).unwrap();
+
+    let (entry, _) = linked.tables[0].entries[0];
+    let mut bad_entry = linked.clone();
+    bad_entry.bytes[entry * 4] ^= 1;
+    assert_eq!(
+        verify_tables(&bad_entry),
+        Err(LinkError::TableMismatch(entry))
+    );
+
+    let adr = linked.adrs[0].word;
+    let mut bad_adr = linked.clone();
+    bad_adr.bytes[adr * 4..adr * 4 + 4].copy_from_slice(&RET.to_le_bytes());
+    assert_eq!(verify_tables(&bad_adr), Err(LinkError::TableMismatch(adr)));
+}
+
+#[test]
+fn hot_layout_quantifies_a_scheduled_switch_graph() {
+    let function = switch_function(vec![(-2, 1), (0, 2), (2, 3)], 4, true);
+    let selected = select_ssa(&function).unwrap();
+    let allocated = selected.allocate().unwrap();
+    let lowering = lower(&selected.procedure, &allocated).unwrap();
+    let linked = link(LinkInput::from_lowering(&lowering)).unwrap();
+    let scheduled = schedule_blocks(
+        &linked,
+        ScheduleOptions {
+            max_island_words: 16,
+            ..ScheduleOptions::default()
+        },
+    )
+    .unwrap();
+    let edges = hot_edges(&scheduled.linked).unwrap();
+    assert!(!edges.is_empty());
+    let weights: Vec<EdgeWeight> = edges
+        .iter()
+        .enumerate()
+        .map(|(index, &(from, to))| EdgeWeight {
+            from,
+            to,
+            weight: (edges.len() - index) as u32,
+        })
+        .collect();
+    let layout = hot_layout(
+        &scheduled.linked,
+        &weights,
+        HotOptions {
+            max_blocks: 64,
+            max_words: 512,
+        },
+    )
+    .unwrap();
+    assert_eq!(layout.order.len(), scheduled.linked.blocks.len());
+    let unique: std::collections::BTreeSet<u32> = layout.order.iter().copied().collect();
+    assert_eq!(unique.len(), layout.order.len());
+    assert!(layout.metrics.fallthroughs > 0);
+    assert!(layout.metrics.jumps + layout.metrics.fallthroughs > 0);
+    assert_eq!(
+        layout.metrics.veneers,
+        scheduled.linked.veneers.len()
+            + scheduled.linked.tail_veneers.len()
+            + scheduled.linked.local_veneers.len()
+    );
+    assert!(layout.metrics.code_bytes <= layout.metrics.total_bytes);
 }

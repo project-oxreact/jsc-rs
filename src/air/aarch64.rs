@@ -23,6 +23,7 @@ mod decoder;
 mod edge;
 mod encoding;
 mod frame;
+mod hot;
 mod link;
 mod lower;
 mod registers;
@@ -43,13 +44,16 @@ pub use frame::{
     FrameError, FramePlan, MAX_FRAME_BYTES, SaveSlot, plan_frame, plan_frame_full,
     plan_frame_with_areas, plan_frame_with_call_area,
 };
+pub use hot::{
+    EdgeWeight, HotBlockPlan, HotError, HotLayout, HotMetrics, HotOptions, hot_edges, hot_layout,
+};
 pub use link::{
     BranchClass, BranchForm, BranchPlan, BranchRecord, DirectCall, Island, IslandEdge,
     IslandEdgeKind, IslandError, IslandLinkError, IslandPlan, LinkError, LinkInput, LinkOptions,
     Linked, LiteralRecord, LocalVeneerRecord, Origin, RegisterLocation, Relocation, RelocationKind,
     StackMap, VeneerRecord, conditional_expansion, layout_blocks, link, link_islands, link_layout,
     link_with_options, plan_branch, plan_islands, relax_linked, validate_islands, validate_linked,
-    verify_branch_forms, verify_veneers,
+    verify_branch_forms, verify_tables, verify_veneers,
 };
 pub use lower::{
     AdrRecord, AirBlock, AirInst, Allocated, JumpTable, LinkedJumpTable, LowerError, Lowering, Op,
@@ -71,7 +75,7 @@ pub use select::{SelectError, Selected, select_b3};
 pub use ssa::{SsaBlock, SsaError, SsaFunction, SsaPhi, SsaTerm, select_ssa};
 pub use unwind::{
     ExceptionInterval, FrameStackMap, UnwindError, UnwindInterval, UnwindPlan, derive_unwind,
-    interval_at, interval_saves, intervals_are_bounded, remap_unwind,
+    interval_at, interval_saves, intervals_are_bounded, remap_unwind, validate_unwind,
 };
 
 pub use encoding::{

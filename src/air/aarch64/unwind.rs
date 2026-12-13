@@ -61,6 +61,9 @@ pub struct UnwindPlan {
 pub enum UnwindError {
     EmptyCode,
     Offset(usize),
+    Order(usize),
+    Handler(usize),
+    Overflow(usize),
 }
 
 impl std::fmt::Display for UnwindError {
@@ -68,6 +71,9 @@ impl std::fmt::Display for UnwindError {
         match self {
             Self::EmptyCode => write!(f, "the final code is empty"),
             Self::Offset(word) => write!(f, "final offset {word} is outside the code"),
+            Self::Order(word) => write!(f, "metadata order is invalid at word {word}"),
+            Self::Handler(word) => write!(f, "exception handler {word} is outside the code"),
+            Self::Overflow(word) => write!(f, "metadata arithmetic overflowed at word {word}"),
         }
     }
 }
@@ -434,6 +440,76 @@ pub fn remap_unwind(plan: &UnwindPlan, map: &[usize]) -> Result<UnwindPlan, Unwi
             registers,
         },
     })
+}
+
+/// Validate a final unwind and exception plan against a word bound.
+pub fn validate_unwind(plan: &UnwindPlan, words: usize) -> Result<(), UnwindError> {
+    if words == 0 {
+        return Err(UnwindError::EmptyCode);
+    }
+    if plan.intervals.is_empty() {
+        return Err(UnwindError::EmptyCode);
+    }
+    let mut previous_end = 0usize;
+    for interval in &plan.intervals {
+        if interval.start_word >= interval.end_word {
+            return Err(UnwindError::Order(interval.start_word));
+        }
+        if interval.start_word < previous_end {
+            return Err(UnwindError::Order(interval.start_word));
+        }
+        if interval.end_word > words {
+            return Err(UnwindError::Offset(interval.end_word));
+        }
+        if interval.sp_offset > 0 || interval.sp_offset < -(i64::from(interval.frame_size) + 16) {
+            return Err(UnwindError::Overflow(interval.start_word));
+        }
+        for save in &interval.saves {
+            if save.offset_from_sp < 0 || save.offset_from_sp > i64::from(interval.frame_size) {
+                return Err(UnwindError::Overflow(interval.start_word));
+            }
+            let end = save
+                .offset_from_sp
+                .checked_add(8)
+                .ok_or(UnwindError::Overflow(interval.start_word))?;
+            if end > i64::from(interval.frame_size) {
+                return Err(UnwindError::Overflow(interval.start_word));
+            }
+        }
+        previous_end = interval.end_word;
+    }
+    let mut previous_exception_end = 0usize;
+    for exception in &plan.exceptions {
+        if exception.start_word >= exception.end_word {
+            return Err(UnwindError::Order(exception.start_word));
+        }
+        if exception.start_word < previous_exception_end || exception.end_word > words {
+            return Err(UnwindError::Offset(exception.start_word));
+        }
+        if exception.handler_word >= words {
+            return Err(UnwindError::Handler(exception.handler_word));
+        }
+        previous_exception_end = exception.end_word;
+    }
+    let mut previous_safepoint = 0usize;
+    for &word in &plan.stack_map.safepoints {
+        if word >= words {
+            return Err(UnwindError::Offset(word));
+        }
+        if word < previous_safepoint {
+            return Err(UnwindError::Order(word));
+        }
+        previous_safepoint = word;
+    }
+    for location in &plan.stack_map.registers {
+        if location.word >= words {
+            return Err(UnwindError::Offset(location.word));
+        }
+        if location.slot >= 0 || i64::from(location.slot) < -i64::from(plan.stack_map.frame_size) {
+            return Err(UnwindError::Overflow(location.word));
+        }
+    }
+    Ok(())
 }
 
 /// Whether every interval lies inside the executable block region.

@@ -18,7 +18,7 @@ use super::link::{
     Origin, RegisterLocation, Relocation, RelocationKind, StackMap, VeneerRecord,
     link_with_options, reencode_branch, validate_linked,
 };
-use super::lower::Lowering;
+use super::lower::{AdrRecord, Lowering};
 use super::unwind::{UnwindError, UnwindPlan};
 
 /// Bounds for physical scheduling.
@@ -115,7 +115,6 @@ impl Scheduled {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduleError {
     EmptyCode,
-    UnsupportedData,
     BlockTooLarge { block: u32, words: usize },
     BlockOrder,
     WindowFallthrough(usize),
@@ -133,10 +132,6 @@ impl std::fmt::Display for ScheduleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::EmptyCode => write!(f, "the linked image has no code"),
-            Self::UnsupportedData => write!(
-                f,
-                "physical scheduling does not yet move tables or ADR data"
-            ),
             Self::BlockTooLarge { block, words } => {
                 write!(
                     f,
@@ -270,9 +265,8 @@ pub fn schedule_blocks(
     linked: &Linked,
     options: ScheduleOptions,
 ) -> Result<Scheduled, ScheduleError> {
-    if !linked.tables.is_empty() || !linked.adrs.is_empty() {
+    if !linked.adrs.is_empty() {
         validate_adr_ranges(linked)?;
-        return Err(ScheduleError::UnsupportedData);
     }
     validate_linked(linked).map_err(|_| ScheduleError::BlockOrder)?;
     if linked.blocks.is_empty() || linked.bytes.len() < 4 {
@@ -295,7 +289,7 @@ pub fn schedule_blocks(
         if start >= end {
             return Err(ScheduleError::BlockOrder);
         }
-        if index > 0 && *offset <= linked.blocks[index - 1] {
+        if index > 0 && *offset < linked.blocks[index - 1] {
             return Err(ScheduleError::BlockOrder);
         }
     }
@@ -675,6 +669,58 @@ pub fn schedule_blocks(
         })?;
     }
 
+    // Relocate jump-table data after all windows and pools. Each table base
+    // starts on an eight-byte boundary and every entry is a signed 64-bit
+    // target-minus-base displacement.
+    let mut tables = Vec::with_capacity(linked.tables.len());
+    for table in &linked.tables {
+        if out.len() % 2 != 0 {
+            out.push(0);
+        }
+        let base_word = out.len();
+        let mut entries = Vec::with_capacity(table.entries.len());
+        for &(_, target) in &table.entries {
+            if target as usize >= new_blocks.len() {
+                return Err(ScheduleError::UnknownTarget(base_word));
+            }
+            let entry_word = out.len();
+            out.push(0);
+            out.push(0);
+            entries.push((entry_word, target));
+        }
+        tables.push(super::lower::LinkedJumpTable { base_word, entries });
+    }
+    for table in &tables {
+        for &(entry_word, target) in &table.entries {
+            let target_word = new_blocks[target as usize] as usize / 4;
+            let value = (target_word as i64 - table.base_word as i64) * 4;
+            out[entry_word] = value as u32;
+            out[entry_word + 1] = (value >> 32) as u32;
+        }
+    }
+    let mut adrs = Vec::with_capacity(linked.adrs.len());
+    for record in &linked.adrs {
+        let new_word = source_map[record.word];
+        if new_word == usize::MAX {
+            return Err(ScheduleError::RecordOutsideCode(record.word));
+        }
+        let table = tables
+            .get(record.table as usize)
+            .ok_or(ScheduleError::AdrOutOfRange(record.word))?;
+        let Some(&instruction) = stream.get(record.word) else {
+            return Err(ScheduleError::AdrOutOfRange(record.word));
+        };
+        let Ok(Decoded::Adr { dst, .. }) = decode_word(instruction) else {
+            return Err(ScheduleError::AdrOutOfRange(record.word));
+        };
+        let offset = distance(new_word, table.base_word)?;
+        out[new_word] = adr(dst, offset).map_err(|_| ScheduleError::AdrOutOfRange(record.word))?;
+        adrs.push(AdrRecord {
+            word: new_word,
+            table: record.table,
+        });
+    }
+
     let map = |word: usize| -> Result<usize, ScheduleError> {
         let mapped = source_map.get(word).copied().unwrap_or(usize::MAX);
         if mapped == usize::MAX {
@@ -817,8 +863,8 @@ pub fn schedule_blocks(
         tail_veneers,
         local_veneers,
         literals: literals_out,
-        tables: Vec::new(),
-        adrs: Vec::new(),
+        tables,
+        adrs,
     };
     validate_linked(&scheduled).map_err(|_| ScheduleError::BlockOrder)?;
     Ok(Scheduled {

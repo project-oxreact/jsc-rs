@@ -315,6 +315,8 @@ pub enum LinkError {
     NotTailCall(usize),
     /// A recorded branch or veneer does not decode to the expected form.
     BranchMismatch(usize),
+    /// A jump-table entry or ADR record does not match its final target.
+    TableMismatch(usize),
     /// A branch displacement points before the start of the stream.
     NegativeTarget { word: usize, offset: i64 },
     /// A block ends in a conditional branch with no explicit fallthrough
@@ -357,6 +359,12 @@ impl std::fmt::Display for LinkError {
             Self::NotTailCall(word) => write!(f, "word {word} is not a tail call"),
             Self::BranchMismatch(word) => {
                 write!(f, "branch or veneer at word {word} has an unexpected form")
+            }
+            Self::TableMismatch(word) => {
+                write!(
+                    f,
+                    "jump table or ADR at word {word} has an unexpected target"
+                )
             }
             Self::NegativeTarget { word, offset } => {
                 write!(
@@ -1011,6 +1019,44 @@ pub fn verify_veneers(linked: &Linked) -> Result<(), LinkError> {
             {
                 return Err(LinkError::BranchMismatch(literal_word));
             }
+        }
+    }
+    Ok(())
+}
+
+/// Check jump-table entries and ADR records against the final block layout.
+pub fn verify_tables(linked: &Linked) -> Result<(), LinkError> {
+    validate_linked(linked)?;
+    let stream = words(&linked.bytes);
+    for table in &linked.tables {
+        if table.base_word % 2 != 0 {
+            return Err(LinkError::TableMismatch(table.base_word));
+        }
+        for &(entry, target) in &table.entries {
+            if entry + 1 >= stream.len() || target as usize >= linked.blocks.len() {
+                return Err(LinkError::Metadata(entry));
+            }
+            let value = u64::from(stream[entry]) | (u64::from(stream[entry + 1]) << 32);
+            let expected = linked.blocks[target as usize] as i64 - table.base_word as i64 * 4;
+            if value as i64 != expected {
+                return Err(LinkError::TableMismatch(entry));
+            }
+        }
+    }
+    for adr in &linked.adrs {
+        if adr.word >= stream.len() {
+            return Err(LinkError::Metadata(adr.word));
+        }
+        let table = linked
+            .tables
+            .get(adr.table as usize)
+            .ok_or(LinkError::TableMismatch(adr.word))?;
+        let Ok(Decoded::Adr { offset, .. }) = decode_word(stream[adr.word]) else {
+            return Err(LinkError::TableMismatch(adr.word));
+        };
+        let target = adr.word as i64 * 4 + offset;
+        if target != table.base_word as i64 * 4 {
+            return Err(LinkError::TableMismatch(adr.word));
         }
     }
     Ok(())
