@@ -143,7 +143,7 @@ fn traps_share_the_instruction_budget() {
 #[test]
 fn unimplemented_internal_methods_are_not_ordinary_operations() {
     for operation in [
-        "new Proxy(new Uint8Array(2), {})",
+        "new Proxy(new ArrayBuffer(8), {})",
         "String(p)",
         "Object.assign({}, new Proxy({x:1}, {ownKeys(){return new Map()}}))",
     ] {
