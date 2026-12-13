@@ -84,15 +84,21 @@ boxing support.
 Ordinary functions can act as constructors. `new` creates an object using
 the function's current `prototype` and exposes the constructor through
 `new.target`. Returning an object replaces the new instance. Returning a
-primitive keeps it. `instanceof` checks the prototype chain. Classes,
-spread arguments to `new` and `Reflect.construct` remain unsupported.
+primitive keeps it. `instanceof` checks the prototype chain.
+
+Base class declarations support explicit and default constructors, instance
+methods and static methods. Calling a class without `new` throws a
+`TypeError`. Inheritance, class fields, private methods, spread arguments
+to `new` and `Reflect.construct` remain unsupported.
 
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
 links. Symbol keys retain their identity through property access and
 collection lookup. Arrays, numeric typed arrays, Maps and Sets have live
 iterators that work with `for...of` and `Array.from`, including its mapping
-callback. Maps and Sets support `forEach`. Set operations such as `union`
+callback. Maps and Sets support `forEach`. A Map can fill a missing entry
+with `getOrInsert` or compute it lazily with a direct call to
+`getOrInsertComputed`. Set operations such as `union`
 and `intersection` accept Sets and the keys of Maps.
 
 Scripts can parse and serialize JSON and access `ArrayBuffer` storage
@@ -185,7 +191,9 @@ See the [typed array client](src/embedding/typed.c) for an example.
 Resizable buffers, Float16 views and DataViews cannot yet cross this boundary.
 
 Contexts in the same group can share handles to those snapshots and see
-each other's changes. Each evaluation still has an independent global
+each other's changes. Each context has its own optional name. The remote
+inspector is disabled in the reference Linux build, so requests to enable
+inspection have no effect here. Each evaluation still has an independent global
 environment. Keep a context alive while using it and use each handle only
 with its original group and library. See the [C client](src/embedding/client.c)
 and [embedding limits](src/embedding.rs) before integrating an application.
