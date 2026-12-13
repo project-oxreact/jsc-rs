@@ -94,9 +94,13 @@ impl Runtime<'_> {
         Ok(Word::UNDEFINED.into())
     }
 
-    pub(crate) fn constructor_member(&self, base: &R, key: &R, site: Site<'_>) -> Result<R, Error> {
-        let value = self.realm.read_property(base, key)?;
-        if value.as_scalar().is_some_and(Word::is_undefined)
+    pub(crate) fn check_constructor_member(
+        &self,
+        base: &R,
+        key: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        if !base.as_scalar().is_some_and(Word::is_undefined_or_null)
             && key.key()? == PropertyKey::from("constructor")
             && !self.has_method(
                 base,
@@ -110,7 +114,7 @@ impl Runtime<'_> {
                 opcode: "native constructor",
             });
         }
-        Ok(value)
+        Ok(Word::UNDEFINED.into())
     }
 }
 

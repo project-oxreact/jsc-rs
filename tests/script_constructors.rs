@@ -9,6 +9,16 @@ use std::{ffi::OsStr, path::PathBuf, process::Command};
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let log='', key=Symbol();function A(x){this.x=x}
+         let proto={get [key](){log+=this.tag;return A}};
+         let o=Object.create(proto);o.tag='g';
+         function arg(){log+='a';return 7}
+         let instance=new o[key](arg());print(log,instance.x,instance instanceof A);
+         let bad={get constructor(){log+='e';throw 42}};
+         try{new bad.constructor(arg())}catch(e){print(e,log)}",
+        "ga 7 true\n42 gae",
+    ),
+    (
         "function Array(n){this.n=n}let a=new Array(3);print(a.n,a instanceof Array);
          let Uint8Array=1,DataView=1;
          try{new Uint8Array(1)}catch(e){print(e.name)}

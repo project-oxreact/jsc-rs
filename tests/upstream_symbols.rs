@@ -212,10 +212,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         Fails("Invalid or unsupported binding foo"),
     ),
     // Constructors and prototype lookups in scripts with symbol keys.
-    (
-        "get-by-val-with-symbol-constructor.js",
-        Fails("Execution error: Unsupported { offset: 41, opcode: \"op_call\" }"),
-    ),
+    ("get-by-val-with-symbol-constructor.js", Passes),
     (
         "out-of-memory-while-describing-symbol-for-error.js",
         Fails("StringLimit"),

@@ -97,7 +97,7 @@ pub(super) enum Host {
     },
     CheckMethod,
     CheckVirtualMethod,
-    ConstructorMember,
+    CheckConstructorMember,
     ClassHeritage,
     CheckFunctionMethod,
     Forward(bool),
@@ -871,8 +871,8 @@ impl Builtin {
         if let Host::ClassHeritage = self.host {
             return runtime.class_heritage(first, argument(args, 1), argument(args, 2), site);
         }
-        if let Host::ConstructorMember = self.host {
-            return runtime.constructor_member(first, argument(args, 1), site);
+        if let Host::CheckConstructorMember = self.host {
+            return runtime.check_constructor_member(first, argument(args, 1), site);
         }
         if let Host::CheckFunctionMethod = self.host {
             if matches!(first, RuntimeValue::Object(obj) if obj.is_callback()) {
@@ -1242,7 +1242,7 @@ impl Builtin {
             | Host::BorrowedSlice(_)
             | Host::ClassHeritage
             | Host::CheckVirtualMethod
-            | Host::ConstructorMember
+            | Host::CheckConstructorMember
             | Host::Forward(_)
             | Host::CheckFunctionMethod => unreachable!(),
             Host::FlatMapAppend => {
