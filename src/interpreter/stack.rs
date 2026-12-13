@@ -670,6 +670,7 @@ impl<'a, B> Activation<'a, B> {
         }
         if !self.block.handlers.is_empty()
             || !self.block.eval_sites.is_empty()
+            || self.block.module_plan.is_some()
             || matches!(
                 self.block.kind,
                 FunctionKind::Async { .. }
@@ -685,7 +686,6 @@ impl<'a, B> Activation<'a, B> {
             || !self.declarations.is_empty()
             || self.constructing
             || self.trap.is_some()
-            || self.job_callback
             || self.async_promise.is_some()
             || self.field_site.is_some()
         {

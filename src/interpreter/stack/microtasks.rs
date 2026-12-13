@@ -1251,9 +1251,15 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 } else {
                     (receiver, args, construct, None)
                 };
+                #[cfg(feature = "baseline-jit")]
+                let mut callback_index = None;
                 let (block, parent) = if let Some(method) = forward {
                     (builtin_code(&mut self.builtins, method)?, None)
                 } else if let Some(info) = object.callback_info() {
+                    #[cfg(feature = "baseline-jit")]
+                    {
+                        callback_index = Some(info.index);
+                    }
                     (
                         functions.get(info.index).ok_or(Error::Heap)?.clone(),
                         Some(info.parent),
@@ -1325,6 +1331,13 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 *available -= child.registers.len();
                 child.global = realm.current_global();
                 child.job_callback = true;
+                #[cfg(feature = "baseline-jit")]
+                if !construct
+                    && let Some(index) = callback_index
+                    && matches!(child.block, Code::Script(_))
+                {
+                    child.block_id = Some(Some(index));
+                }
                 if matches!(block.kind, FunctionKind::Async { .. }) {
                     child.async_promise = Some(realm.new_promise()?);
                 }

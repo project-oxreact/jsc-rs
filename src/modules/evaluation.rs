@@ -58,6 +58,23 @@ impl AsyncGraph {
         };
         promise.module_evaluation()
     }
+
+    /// Like [Self::execute_with_output_result], using the opt-in Baseline JIT tier
+    /// for eligible static module functions and returning accumulated tiering stats.
+    #[cfg(feature = "baseline-jit")]
+    pub fn execute_with_baseline_output_result(
+        &self,
+        budget: usize,
+        print: impl FnMut(&[RuntimeValue]) -> Result<(), Error>,
+    ) -> (Result<Evaluation, Error>, crate::baseline::BaselineStats) {
+        let mut tier = crate::baseline::BaselineTier::new(&self.0);
+        let outcome = match tier.execute_value_with_output_result(budget, print) {
+            Ok(RuntimeValue::Object(promise)) => promise.module_evaluation(),
+            Ok(_) => Err(Error::Heap),
+            Err(error) => Err(error),
+        };
+        (outcome, tier.stats().clone())
+    }
 }
 
 /// Body registers in DFS finishing order.

@@ -1127,3 +1127,168 @@ fn property_inline_cache_hits_transitions_invalidations_and_exact_budgets() {
         );
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn loaded_scripts_job_callbacks_builtin_callbacks_and_module_helpers_execute_natively() {
+    use jsc_rs::compiler::{ScriptLoader, compile_with_loader};
+    use jsc_rs::modules::{self, Evaluation};
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    struct TestLoader;
+    impl ScriptLoader for TestLoader {
+        fn load(
+            &self,
+            caller: &str,
+            request: &str,
+            relative: bool,
+            _limit: usize,
+        ) -> Option<(String, String)> {
+            let text = match (caller, request, relative) {
+                ("entry.js", "helper.js", true) => {
+                    "var loadedAcc = 0; for (var j = 0; j < 25; j++) { loadedAcc = loadedAcc + hotAdd(j, 3); } loadedAcc;"
+                }
+                ("entry.js", "step.js", true) => "7;",
+                _ => return None,
+            };
+            Some((request.to_owned(), text.to_owned()))
+        }
+    }
+
+    let source = "
+        function hotAdd(a, b) {
+            return a + b;
+        }
+        function hotLoadDriver(loadFn, name) {
+            var before = 10;
+            var got = loadFn(name, 'caller relative');
+            return before + got;
+        }
+        function hotTimerJob() {
+            var sum = 0;
+            for (var i = 0; i < 610; i++) {
+                sum = sum + i;
+            }
+            return sum;
+        }
+        function hotPromiseJob(v) {
+            var acc = v;
+            for (var i = 0; i < 610; i++) {
+                acc = acc + 1;
+            }
+            return acc;
+        }
+        function hotMapCb(x) {
+            return x * 2 + 1;
+        }
+        function hotReviver(k, v) {
+            if (k === '') return v;
+            return v + 5;
+        }
+
+        // Warm hotAdd, hotLoadDriver, hotMapCb, hotReviver.
+        for (var i = 0; i < 55; i++) {
+            hotAdd(i, 1);
+            hotLoadDriver(function(n) { return n.length; }, 'step.js');
+            hotMapCb(i);
+            hotReviver('k', i);
+        }
+
+        // 1. Loaded script calls static hotAdd, and hotLoadDriver calls load() via CallHandoff + CallResume.
+        var fromHelper = load('helper.js', 'caller relative');
+        var fromDriver = hotLoadDriver(load, 'step.js');
+        print('loaded', fromHelper, fromDriver);
+
+        // 2. Builtin callbacks (Array.prototype.map, JSON.parse reviver).
+        var mapped = [1, 2, 3, 4, 5].map(hotMapCb);
+        var parsed = JSON.parse('{\"a\":10,\"b\":20}', hotReviver);
+        print('callbacks', mapped.join(','), parsed.a + parsed.b);
+
+        // 3. Synchronous job callbacks (Promise.then + setTimeout) promote via OSR directly.
+        Promise.resolve(100).then(hotPromiseJob).then(function(res) {
+            print('promise', res);
+        });
+        setTimeout(hotTimerJob, 0);
+        setTimeout(function() {
+            print('timer', hotTimerJob());
+        }, 1);
+
+        fromHelper + fromDriver + parsed.a + parsed.b;
+    ";
+    let units: Vec<u16> = source.encode_utf16().collect();
+    let mut interp_script = compile_with_loader(&units, Rc::new(TestLoader)).unwrap();
+    interp_script.set_source_url("entry.js");
+    let mut interp_out = Vec::new();
+    let expected = interp_script
+        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+
+    let mut jit_script = compile_with_loader(&units, Rc::new(TestLoader)).unwrap();
+    jit_script.set_source_url("entry.js");
+    let mut jit_out = Vec::new();
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier
+        .execute_value_with_output(2_500_000, |args| jit_out.push(args.to_vec()))
+        .unwrap();
+
+    assert_eq!(actual, expected);
+    assert_eq!(jit_out, interp_out);
+    assert_eq!(
+        jit_out.len(),
+        4,
+        "expected loaded, callbacks, promise, timer lines"
+    );
+
+    let stats = tier.stats();
+    assert!(
+        stats.compiled_blocks >= 5,
+        "expected hot functions & job callbacks compiled: {stats:?}"
+    );
+    assert!(stats.native_entries >= 40, "{stats:?}");
+    assert!(
+        stats.native_osr_entries >= 2,
+        "expected both Promise.then and setTimeout job callbacks to enter OSR natively: {stats:?}"
+    );
+    assert!(
+        stats.native_call_handoffs >= 10 && stats.native_call_resumes >= 10,
+        "expected hotLoadDriver call handoffs and resumes through load(): {stats:?}"
+    );
+
+    // 4. Static module helpers execute natively via execute_with_baseline_output_result.
+    let sources = HashMap::from([
+        (
+            "main.js",
+            "import { sumLoop } from './math.js'; print('mod', sumLoop(620));",
+        ),
+        (
+            "math.js",
+            "export function sumLoop(n) { var s = 0; for (var i = 0; i < n; i++) s = s + i; return s; }",
+        ),
+    ]);
+    let graph_interp = modules::link("main.js", &sources)
+        .and_then(|g| g.compile_async())
+        .unwrap();
+    let mut mod_interp_out = Vec::new();
+    let mod_interp = graph_interp
+        .execute_with_output_result(2_000_000, |args| {
+            mod_interp_out.push(args.to_vec());
+            Ok(())
+        })
+        .unwrap();
+    let graph_jit = modules::link("main.js", &sources)
+        .and_then(|g| g.compile_async())
+        .unwrap();
+    let mut mod_jit_out = Vec::new();
+    let (mod_jit, mod_stats) = graph_jit.execute_with_baseline_output_result(2_000_000, |args| {
+        mod_jit_out.push(args.to_vec());
+        Ok(())
+    });
+    assert!(matches!(mod_interp, Evaluation::Fulfilled(_)));
+    assert!(matches!(mod_jit, Ok(Evaluation::Fulfilled(_))));
+    assert_eq!(mod_jit_out, mod_interp_out);
+    assert!(
+        mod_stats.compiled_blocks >= 1 && mod_stats.native_osr_entries >= 1,
+        "expected exported module helper to promote natively: {mod_stats:?}"
+    );
+}
