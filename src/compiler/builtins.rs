@@ -2339,11 +2339,11 @@ fn symbol_conversion_error(host: Host, args: &[RuntimeValue]) -> Option<Error> {
             | StringMethod::Substring
             | StringMethod::Repeat
             | StringMethod::PadStart
-            | StringMethod::PadEnd
-            | StringMethod::Normalize,
-        ) if text_receiver && symbol(1) => string(),
+            | StringMethod::PadEnd,
+        ) if text_receiver && symbol(1) => number(),
         Host::StringMethod(
-            StringMethod::IndexOf
+            StringMethod::Normalize
+            | StringMethod::IndexOf
             | StringMethod::LastIndexOf
             | StringMethod::Includes
             | StringMethod::StartsWith

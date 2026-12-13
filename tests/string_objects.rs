@@ -267,14 +267,17 @@ fn a_replaced_primitive_hook_is_unsupported_not_ignored() {
 }
 
 #[test]
-fn what_has_no_value_here_is_refused_by_name() {
-    for source in [
-        // An accessor defined on a string object's index.
-        "Object.defineProperty(new String('ab'), '5', {get: function () { return 1; }, configurable: true})",
-        // An element of a typed array would need the wrapper's conversion.
-        "new Uint8Array([new String('1')])[0]",
-    ] {
-        let error = eval(source).unwrap_err();
-        assert!(error.contains("Unsupported"), "{source}\n{error}");
-    }
+fn an_index_past_the_string_can_hold_an_accessor() {
+    assert_eq!(
+        text("let s=new String('ab'); Object.defineProperty(s, '5', {
+                 get: function () { return this.length + 1 }, configurable: true
+             }); s[5]"),
+        "3"
+    );
+}
+
+#[test]
+fn typed_array_elements_still_require_wrapper_conversion() {
+    let error = eval("new Uint8Array([new String('1')])[0]").unwrap_err();
+    assert!(error.contains("Unsupported"), "{error}");
 }
