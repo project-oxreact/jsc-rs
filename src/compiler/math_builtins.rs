@@ -13,9 +13,10 @@
 //! library's `f64` operations, which on Linux resolve to the same platform libm
 //! as the pinned JavaScriptCore build. `hypot` follows JavaScriptCore's
 //! argument-count special cases: `hypot(a)` is `abs(a)`, `hypot(a,b)` is libm
-//! `hypot` with an infinity check, `hypot(a,b,c)` uses the same overflow- and
-//! underflow-safe scaled sum as the multi-argument path (the pinned build's
-//! libm `hypot3` equivalent), and longer lists use the scaled compensated sum.
+//! `hypot` with an infinity check, `hypot(a,b,c)` scales all three terms by
+//! `max(|a|, |b|, |c|)` before summing squares (matching the pinned build's
+//! `std::hypot(a, b, c)` without spurious overflow or underflow), and longer
+//! lists use JavaScriptCore's running-max `fma` scaled sum (`mathProtoFuncHypot`).
 //! `fround` and `f16round` perform explicit IEEE-754 binary32 and binary16
 //! rounding, including signed zero, subnormals and overflow.
 //!
@@ -152,27 +153,18 @@ fn hypot(args: &[f64]) -> f64 {
             } else if args.iter().any(|a| a.is_nan()) {
                 f64::NAN
             } else {
-                // Same libm `hypot(x, y, z)` as the pinned build's 3-argument
-                // path (its non-libc++ branch); Rust's std exposes no 3-arg
-                // hypot, so call the platform libm through the same scaling
-                // the multi-argument branch uses, which is what glibc's
-                // hypot3 computes without spurious overflow/underflow.
-                let (mut max_abs, mut sum) = (0.0f64, 0.0f64);
-                for &argument in args {
-                    let abs = argument.abs();
-                    if max_abs < abs {
-                        let scaled = max_abs / abs;
-                        sum = sum.mul_add(scaled * scaled, 1.0);
-                        max_abs = abs;
-                    } else if max_abs != 0.0 {
-                        let scaled = abs / max_abs;
-                        sum = scaled.mul_add(scaled, sum);
-                    }
-                }
+                // Match the pinned build's `std::hypot(a, b, c)` path: scale
+                // every component by the true maximum magnitude before
+                // squaring so similar-magnitude triples do not suffer the
+                // intermediate division rounding of a running-max update,
+                // while still preventing spurious overflow and underflow.
+                let (ax, ay, az) = (args[0].abs(), args[1].abs(), args[2].abs());
+                let max_abs = ax.max(ay).max(az);
                 if max_abs == 0.0 {
                     0.0
                 } else {
-                    sum.sqrt() * max_abs
+                    let (dx, dy, dz) = (ax / max_abs, ay / max_abs, az / max_abs);
+                    max_abs * (dx * dx + dy * dy + dz * dz).sqrt()
                 }
             }
         }
@@ -507,16 +499,42 @@ mod tests {
         assert_eq!(h(&[1e-320, 1e-320, 1e-320]).to_bits(), 0x0db2);
         // 3 * 5e-324 rounds to 2 * 5e-324 (the subnormal 2), as natively.
         assert_eq!(h(&[5e-324, 5e-324, 5e-324]).to_bits(), 2u64);
-        // 4+ args: the scaled compensated sum; same flag rules.
+        // Similar-magnitude triples scale by the true max first, matching
+        // pinned native `std::hypot(x, y, z)` bit-for-bit.
+        assert_eq!(h(&[1.1, 1.3, 1.7]).to_bits(), 0x4003_3ffb_be91_8ca2);
+        assert_eq!(h(&[1.7, 1.3, 1.1]).to_bits(), 0x4003_3ffb_be91_8ca3);
+        assert_eq!(h(&[1e-320, 2e-320, 3e-320]).to_bits(), 0x1d95);
+        assert_eq!(h(&[5e-324, 1e-323, 1.5e-323]).to_bits(), 4u64);
+        // Overflow threshold near f64::MAX / sqrt(3) (adjacent binary64 ULPs).
+        assert_eq!(
+            h(&[1.0378986153331002e308; 3]).to_bits(),
+            f64::MAX.to_bits()
+        );
+        assert_eq!(
+            h(&[1.0378986153331004e308; 3]).to_bits(),
+            f64::INFINITY.to_bits()
+        );
+        // 4+ args: JavaScriptCore's running-max fma scaled sum; same flag rules.
         assert_eq!(h(&[f64::INFINITY, f64::NAN, 1.0, 2.0]), f64::INFINITY);
         assert!(h(&[1.0, 2.0, 3.0, f64::NAN]).is_nan());
         assert_eq!(h(&[1.0, 2.0, 2.0, 4.0]), 5.0);
         assert_eq!(h(&[0.0, -0.0, -0.0, 0.0]).to_bits(), 0.0f64.to_bits());
         assert_eq!(h(&[-0.0, -0.0]).to_bits(), 0.0f64.to_bits());
+        assert_eq!(h(&[-0.0, -0.0, -0.0]).to_bits(), 0.0f64.to_bits());
         assert_eq!(
             h(&[1e308, 1e308, 1e308, 1e308]).to_bits(),
             f64::INFINITY.to_bits()
         );
+        assert_eq!(
+            h(&[1e-308, 1e-308, 1e-308, 1e308]).to_bits(),
+            1e308_f64.to_bits()
+        );
+        assert_eq!(
+            h(&[1e308, 1e-308, 1e-308, 1e-308]).to_bits(),
+            1e308_f64.to_bits()
+        );
+        assert_eq!(h(&[5e-324; 4]).to_bits(), 2u64);
+        assert_eq!(h(&[1.0; 100]), 10.0);
         // 5 * 1e-300 squares to a subnormal; the scaled sum keeps it exact.
         let five = h(&[1e-300; 5]);
         assert!(five > 2.236e-300 && five < 2.237e-300, "{five:e}");
@@ -555,6 +573,10 @@ mod tests {
                 [1e308, 1, 1, 1, 1], [1, 1, 1, 1, 1e308], [65536, 65536, 65536, 65536],
                 [1e100, 2e100, 3e100, 4e100, 5e100], [1e-200, 1e-200, 1e-200, 1e-200, 1e-200],
                 [Infinity, NaN, 1, 2], [NaN, 1, Infinity, 2], [1, 2, 3, NaN], [1, NaN, 2, Infinity, 3],
+                [1.1, 1.3, 1.7], [1.7, 1.3, 1.1], [1.1, 1.3, 1.7, 1.9], [1.9, 1.7, 1.3, 1.1],
+                [1e-320, 2e-320, 3e-320], [5e-324, 1e-323, 1.5e-323],
+                [1.0378986153331002e308, 1.0378986153331002e308, 1.0378986153331002e308],
+                [1.0378986153331004e308, 1.0378986153331004e308, 1.0378986153331004e308],
             ];
             for (const c of edge) {
                 let r;
@@ -596,11 +618,17 @@ mod tests {
                 else out = H6(args[0], args[1], args[2], args[3], args[4], args[5]);
                 print(bits(out));
             }
+            for (let i = 0; i < 512; i++) {
+                const a = 0.5 + r() * 1.5;
+                const b = 0.5 + r() * 1.5;
+                const c = 0.5 + r() * 1.5;
+                print(bits(H3(a, b, c)));
+            }
         "#;
         let native = run_native(script);
         let lines: Vec<&str> = native.lines().collect();
-        // 40 edge cases plus 4096 bounded pseudo-random calls.
-        assert_eq!(lines.len(), 40 + 4096, "bounded line count");
+        // 48 edge cases + 4096 general pseudo-random + 512 similar-magnitude triples.
+        assert_eq!(lines.len(), 48 + 4096 + 512, "bounded line count");
         // Rebuild the same inputs in Rust.
         let mut cases: Vec<Vec<f64>> = vec![
             vec![],
@@ -643,6 +671,14 @@ mod tests {
             vec![f64::NAN, 1.0, f64::INFINITY, 2.0],
             vec![1.0, 2.0, 3.0, f64::NAN],
             vec![1.0, f64::NAN, 2.0, f64::INFINITY, 3.0],
+            vec![1.1, 1.3, 1.7],
+            vec![1.7, 1.3, 1.1],
+            vec![1.1, 1.3, 1.7, 1.9],
+            vec![1.9, 1.7, 1.3, 1.1],
+            vec![1e-320, 2e-320, 3e-320],
+            vec![5e-324, 1e-323, 1.5e-323],
+            vec![1.0378986153331002e308; 3],
+            vec![1.0378986153331004e308; 3],
         ];
         let mut seed: u32 = 987654321;
         let mut next = || {
@@ -678,6 +714,12 @@ mod tests {
                 args.push(v);
             }
             cases.push(args);
+        }
+        for _ in 0..512 {
+            let a = 0.5 + r(&mut next) * 1.5;
+            let b = 0.5 + r(&mut next) * 1.5;
+            let c = 0.5 + r(&mut next) * 1.5;
+            cases.push(vec![a, b, c]);
         }
         assert_eq!(cases.len(), lines.len());
         for (line, args) in lines.iter().zip(&cases) {
