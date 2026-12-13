@@ -60,8 +60,8 @@ impl Compiler<'_> {
         let target_input = inputs.first().copied().unwrap_or(undefined);
         let property_input = inputs.get(1).copied().unwrap_or(undefined);
         let descriptor_input = inputs.get(2).copied().unwrap_or(undefined);
-        // The ordinary Object method still rejects typed arguments before any
-        // of them is coerced or read; Reflect.defineProperty has no such guard.
+        // Validate before coercion. A symbol on a typed array has
+        // ordinary descriptor semantics, independent of indexed storage.
         let target = self.emit_call(
             Callee::Host(Host::DefinePropertyTarget(reflect)),
             &[target_input, property_input, descriptor_input],

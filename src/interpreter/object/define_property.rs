@@ -204,10 +204,12 @@ impl Runtime<'_> {
         if proxy(property) || proxy(descriptor) {
             return Err(super::proxy::unsupported());
         }
-        if !reflect
-            && [target, property, descriptor]
-                .iter()
-                .any(|value| matches!(value, R::Object(object) if object.is_typed()))
+        // A symbol (including @@iterator) cannot be a canonical numeric
+        // index, so a typed array stores it as an ordinary descriptor.
+        let typed = |value: &R| matches!(value,R::Object(o) if o.is_typed());
+        let ordinary_symbol =
+            matches!(target,R::Object(o) if o.is_typed_array()) && matches!(property, R::Symbol(_));
+        if !reflect && (typed(property) || typed(descriptor) || (typed(target) && !ordinary_symbol))
         {
             return Err(self.unsupported(site));
         }

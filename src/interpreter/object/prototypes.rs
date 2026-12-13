@@ -71,6 +71,8 @@ pub(super) struct Prototypes {
     pub(super) map_iterator: Value,
     pub(super) set_iterator: Value,
     pub(super) array_iterator: Value,
+    pub(super) array_values: Value,
+    pub(super) typed_iterator_prototype: Value,
     pub(super) string_iterator: Value,
     pub(super) regexp_string_iterator: Value,
     pub(super) symbol: Value,
@@ -114,6 +116,8 @@ impl Prototypes {
             self.map_iterator,
             self.set_iterator,
             self.array_iterator,
+            self.array_values,
+            self.typed_iterator_prototype,
             self.string_iterator,
             self.regexp_string_iterator,
             self.symbol,
@@ -476,6 +480,24 @@ impl Realm {
                     CollectionKind::Map => "Map Iterator",
                     CollectionKind::Set => "Set Iterator",
                 },
+            )?;
+        }
+        // Typed views share a distinct values function with a receiver
+        // brand check. Its identity survives shadowing on individual views.
+        let typed_iterator_prototype = space.new_object(Some(object))?;
+        let typed_values = space.new_object(Some(object))?;
+        self.collection_functions.borrow_mut().insert(
+            typed_values,
+            (CollectionKind::Map, CollectionFunction::TypedValues),
+        );
+        for key in [
+            PropertyKey::from("values"),
+            self.well_known_key(WellKnown::Iterator)?,
+        ] {
+            space.define_own_property(
+                typed_iterator_prototype,
+                &key,
+                &Descriptor::data(Some(typed_values), Some(true), Some(false), Some(true)),
             )?;
         }
         let array_iterator = space.new_object(Some(iterator_prototype))?;
@@ -895,6 +917,8 @@ impl Realm {
             map_iterator,
             set_iterator,
             array_iterator,
+            array_values: array_values.ok_or(ObjError::NotAnObject)?,
+            typed_iterator_prototype,
             string_iterator: string_iterator_prototype,
             regexp_string_iterator,
             errors,

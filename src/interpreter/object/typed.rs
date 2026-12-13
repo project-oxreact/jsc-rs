@@ -138,7 +138,7 @@ pub(super) const SHARED_NAMES: [&str; 12] = [
     "__lookupSetter__",
     "__proto__",
 ];
-const VIEW_METHODS: [&str; 29] = [
+const VIEW_METHODS: [&str; 28] = [
     "copyWithin",
     "sort",
     "every",
@@ -167,7 +167,6 @@ const VIEW_METHODS: [&str; 29] = [
     "toSorted",
     "with",
     "at",
-    "values",
 ];
 const UINT8_METHODS: [&str; 4] = ["setFromHex", "toHex", "setFromBase64", "toBase64"];
 const BUFFER_METHODS: [&str; 4] = ["slice", "resize", "transfer", "transferToFixedLength"];
@@ -441,9 +440,14 @@ impl Realm {
     fn new_cell(self: &Rc<Self>, slot: Slot) -> Result<ObjectRef, Error> {
         self.collect()?;
         let roots = self.prototypes()?;
+        let prototype = if matches!(slot, Slot::View(_)) {
+            roots.typed_iterator_prototype
+        } else {
+            roots.object
+        };
         let id = self
             .space
-            .new_object(Some(roots.object))
+            .new_object(Some(prototype))
             .map_err(|_| Error::Heap)?;
         self.typed.insert(id, slot);
         self.root(id)

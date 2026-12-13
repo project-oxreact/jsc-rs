@@ -91,8 +91,9 @@ pub(super) enum Host {
     ArrayFrom,
     IntrinsicDelegate,
     NeedsIteratorCursor,
-    ImplicitIterator,
     IteratorCursorMode,
+    ArrayCursorIndex,
+    AdvanceBorrowedArray,
     ArrayFromIteratorError,
     GroupByIteratorError(GroupByKind),
     NotIterable,
@@ -1568,15 +1569,16 @@ impl Builtin {
                     self.offset,
                 );
             }
+            Host::ArrayCursorIndex => return runtime.array_cursor_index(first),
+            Host::AdvanceBorrowedArray => {
+                return runtime.advance_borrowed_array(first, argument(args, 1), argument(args, 2));
+            }
             Host::IteratorCursorMode => {
                 return runtime.iterator_cursor_mode(first, argument(args, 1));
             }
-            Host::ImplicitIterator => Word::from_bool(
-                matches!(first,RuntimeValue::Object(object) if object.requires_intrinsic_iteration()?),
-            ),
             Host::NeedsIteratorCursor => Word::from_bool(runtime.needs_iterator_cursor(first)?),
             Host::IntrinsicDelegate => Word::from_bool(match first {
-                RuntimeValue::Object(object) => object.requires_intrinsic_iteration()?,
+                RuntimeValue::Object(_) => false,
                 RuntimeValue::String(_) | RuntimeValue::Rope(_) => true,
                 _ => return Err(runtime.throw_type_error("Value is not iterable", site)),
             }),

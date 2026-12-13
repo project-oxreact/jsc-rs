@@ -91,6 +91,20 @@ impl CallArguments {
             .space
             .define_own_property(object.identity(), &"callee".into(), &callee)
             .map_err(|_| Error::Heap)?;
+        // The arguments object has its own %Array.prototype.values%,
+        // independent of later replacements on Array.prototype.
+        let iterator = realm
+            .well_known_key(WellKnown::Iterator)
+            .map_err(|_| Error::Heap)?;
+        let values = realm.prototypes()?.array_values;
+        realm
+            .space
+            .define_own_property(
+                object.identity(),
+                &iterator,
+                &Descriptor::data(Some(values), Some(true), Some(false), Some(true)),
+            )
+            .map_err(|_| Error::Heap)?;
         let kind = if direct {
             let mapping = Rc::new(Mapping {
                 formals: self.formals,

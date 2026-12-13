@@ -847,7 +847,14 @@ where
                 }
                 "iterator_open" => {
                     let spread = source.spread_sites.binary_search(&inst.offset()).is_ok();
-                    let state = realm.open_iteration(&read(3)?, inst.offset(), spread)?;
+                    let method = read(2)?;
+                    let state = if method.as_scalar().is_some_and(Word::is_undefined) {
+                        // The async cursor path and nullish inputs have no
+                        // resolved method. Preserve their original errors.
+                        realm.open_iteration(&read(3)?, inst.offset(), spread)?
+                    } else {
+                        realm.open_resolved_iterator(&read(3)?, &method)?
+                    };
                     self.write(reg(0)?, state)?;
                     self.write(reg(1)?, Word::from_u32(0).into())?;
                 }

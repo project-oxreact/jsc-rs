@@ -20,7 +20,7 @@ use std::rc::Rc;
 pub(super) enum IteratorMethodState {
     /// The built-in function for the source's kind.
     Intrinsic,
-    /// No property: a typed array or arguments object has no stored one.
+    /// No property in the receiver or its prototype chain.
     Absent,
     /// `undefined` or `null`: the source has no iterator method.
     Nullish,
@@ -157,13 +157,20 @@ impl super::Runtime<'_> {
                 else {
                     return Ok(absent);
                 };
-                mode == IterationKind::Entries
-                    && target
-                        .map(|id| space.array_length(id))
-                        .transpose()
-                        .map_err(|_| Error::Heap)?
-                        .flatten()
-                        .is_some()
+                let Some(id) = target else {
+                    return Ok(Word::FALSE.into());
+                };
+                let source = self.realm.load(id)?;
+                if !source.object()?.is_array()? {
+                    if !source.object()?.is_typed_array() {
+                        // Generic array-likes must suspend for length and
+                        // index getters, including proxy traps.
+                        return Ok(source);
+                    }
+                    false
+                } else {
+                    mode == IterationKind::Entries
+                }
             }
             Some((kind, CollectionFunction::Iterator(IteratorMethod::Next))) => {
                 let cursor = space
@@ -179,6 +186,67 @@ impl super::Runtime<'_> {
         Ok(Word::from_bool(entries).into())
     }
 
+    pub(crate) fn array_cursor_index(&self, iterator: &R) -> Result<R, Error> {
+        let (_, target, index) = self
+            .realm
+            .space
+            .array_iterator_state(iterator.object()?.identity())
+            .map_err(|_| Error::Heap)?
+            .ok_or(Error::Property)?;
+        Ok(if target.is_some() {
+            Word::from_u32(index)
+        } else {
+            Word::UNDEFINED
+        }
+        .into())
+    }
+
+    // The index was captured before the length getter. A nested next may
+    // already have exhausted the iterator, so never reinstall its target.
+    pub(crate) fn advance_borrowed_array(
+        &self,
+        iterator: &R,
+        index: &R,
+        length: &R,
+    ) -> Result<R, Error> {
+        use crate::objects::IterationKind;
+        let id = iterator.object()?.identity();
+        let space = &self.realm.space;
+        let (mode, target, _) = space
+            .array_iterator_state(id)
+            .map_err(|_| Error::Heap)?
+            .ok_or(Error::Property)?;
+        let index = index.cursor()?;
+        let length = length.try_to_number()?.trunc().max(0.);
+        if length > f64::from(u32::MAX)
+            && let Some(target) = target
+            && self.realm.load(target)?.object()?.is_arguments()
+        {
+            return Err(Error::Unsupported {
+                offset: 0,
+                opcode: "arguments iterator length",
+            });
+        }
+        if f64::from(index) >= length {
+            space
+                .array_iterator_update(id, index, None)
+                .map_err(|_| Error::Heap)?;
+            return Ok(Word::UNDEFINED.into());
+        }
+        let next = index.checked_add(1).ok_or(Error::StringLimit)?;
+        space
+            .array_iterator_update(id, next, target)
+            .map_err(|_| Error::Heap)?;
+        // Undefined means exhausted. Zero selects the index alone.
+        // Boolean modes select a value or an index/value pair.
+        Ok(match mode {
+            IterationKind::Keys => Word::from_i32(0),
+            IterationKind::Values => Word::FALSE,
+            IterationKind::Entries => Word::TRUE,
+        }
+        .into())
+    }
+
     // Both synchronous bytecode and the async-from-sync adapter can call replacements.
     // Inspect descriptors without invoking any getters here: the script
     // path must observe exactly one Get of Symbol.iterator.
@@ -186,7 +254,6 @@ impl super::Runtime<'_> {
         let start = match source {
             R::String(_) | R::Rope(_) => self.realm.prototypes()?.string,
             R::Object(object) if object.is_string_wrapper() => object.identity(),
-            R::Object(object) => return object.requires_intrinsic_iteration(),
             _ => return Ok(false),
         };
         Ok(self.realm.resolve_iterator(start, STRING_ITERATOR)? == IteratorMethodState::Intrinsic)
@@ -194,18 +261,6 @@ impl super::Runtime<'_> {
 }
 
 impl ObjectRef {
-    // These receivers currently have no first-class default iterator.
-    // An explicit replacement must still be looked up and called by script.
-    pub(crate) fn requires_intrinsic_iteration(&self) -> Result<bool, Error> {
-        Ok((self.is_arguments() || self.is_typed_array())
-            && !self.has(
-                self.0
-                    .realm
-                    .well_known_key(WellKnown::Iterator)
-                    .map_err(|_| Error::Heap)?,
-            )?)
-    }
-
     pub(super) fn iteration_length(&self) -> Result<u32, Error> {
         if let Some(length) = self
             .0

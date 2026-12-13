@@ -164,6 +164,9 @@ fn native_lifetime() {
 }
 
 const BUDGET_CASES: &[&str] = &[
+    "let it={n:0,[Symbol.iterator](){return this},next(){return {done:++this.n>12,value:this.n}}};Array.from(it,x=>{print(x);return x});17",
+    "let it={n:0,[Symbol.iterator](){return this},next(){return {done:++this.n>12,value:this.n}}};Map.groupBy(it,x=>{print(x);return x%2});17",
+    "let n=0;let it={[Symbol.iterator](){return this},next(){if(n<12)print(n);return {done:++n>12,value:[n,n]}}};Object.fromEntries(it);17",
     "let it={n:0,[Symbol.iterator](){return this},next(){return {done:++this.n>12,value:this.n}}};for(let x of it)print(x);17",
     "let n=0;let src={[Symbol.iterator](){return {next(){if(n<12)print(n);return {done:++n>12}}}}};[...src];17",
 ];
@@ -201,6 +204,8 @@ fn opt_in_baseline_preserves_suspensions_and_limits() {
         .chain(CONSUMERS)
         .chain(CONSTRUCTORS)
         .chain(STRINGS)
+        .chain(BORROWED)
+        .chain(ARGUMENTS)
     {
         let mut lines = Vec::new();
         execute_script_with_baseline_and_output(&script(source), 200_000, |args| {
@@ -376,4 +381,80 @@ fn script_iterators_strings() {
 #[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_strings() {
     check(STRINGS, true)
+}
+
+const BORROWED: &[(&str, &str)] = &[
+    (
+        "let t=new Uint8Array([4,6]);let saved=t[Symbol.iterator];print(saved===t.values,typeof saved);Object.defineProperty(t,Symbol.iterator,{get(){print('get');return function(){print('open');return saved.call(this)}}});print([...t].join());print(Array.from(t,x=>x+1).join());try{saved.call([])}catch(e){print(e.name)}",
+        "true function\nget\nopen\n4,6\nget\nopen\n5,7\nTypeError",
+    ),
+    (
+        "let n=0;let a={get length(){print('len',++n);return 2},get 0(){gc();print('zero');return 5},get 1(){print('one');return 6},[Symbol.iterator]:Array.prototype.values};print(Array.from(a).join());
+         a[Symbol.iterator]=Array.prototype.keys;print([...a].join());a[Symbol.iterator]=Array.prototype.entries;let [[k,v]]=a;print(k,v)",
+        "len 1\nzero\nlen 2\none\nlen 3\n5,6\nlen 4\nlen 5\nlen 6\n0,1\nlen 7\nzero\n0 5",
+    ),
+    (
+        "let a={length:2,0:'a',1:'b',[Symbol.iterator]:Array.prototype.values};let it=a[Symbol.iterator]();print(it.next().value,[...it].join());a.length=3;print([...it].length);
+         let s=new Set([3]);s[Symbol.iterator]=Array.prototype.values;print([...s].length)",
+        "a b\n0\n0",
+    ),
+    (
+        "let a=[4,5];let p=new Proxy(a,{get(t,k){print(k===Symbol.iterator?'method':k);return t[k]}});print([...p].join())",
+        "method\nlength\n0\nlength\n1\nlength\n4,5",
+    ),
+    (
+        "let obj={get length(){throw 'length'},[Symbol.iterator]:Array.prototype.values};let p=Object.getPrototypeOf([].values());p.return=function(){print('unexpected');return {}};try{let [x]=obj}catch(e){print(e)}",
+        "length",
+    ),
+];
+
+#[test]
+fn script_iterators_borrowed() {
+    check(BORROWED, false)
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_borrowed() {
+    check(BORROWED, true)
+}
+
+const ARGUMENTS: &[(&str, &str)] = &[
+    (
+        "function f(x,y){let obj=arguments,method=obj[Symbol.iterator];print(method===Array.prototype.values);delete obj[Symbol.iterator];try{print([...obj])}catch(e){print(e.name)}
+         print(Array.from(obj).join());obj[Symbol.iterator]=function(){x=7;return method.call(this)};print([...obj].join())}f(1,2)",
+        "true\nTypeError\n1,2\n7,2",
+    ),
+    (
+        "function f(){'use strict';let p=Object.getPrototypeOf([].values());p.return=function(){print('close');return {}};let [x]=arguments;print(x);arguments.length={valueOf(){print('length');return 1}};print([...arguments].join())}f(9,8)",
+        "close\n9\nlength\nlength\n9",
+    ),
+    (
+        "function f(){arguments.length={};print([...arguments].length)}f(1);
+         let n=0;let a=[1];Object.defineProperty(a,Symbol.iterator,{get(){print(++n);return Array.prototype.values}});let [v]=a;print(v)",
+        "0\n1\n1",
+    ),
+];
+
+#[test]
+fn script_iterators_arguments() {
+    check(ARGUMENTS, false)
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_arguments() {
+    check(ARGUMENTS, true)
+}
+
+// Pinned ScopedArguments::overrideThings materializes length from the
+// formal table when deleting @@iterator. This VM only has direct/cloned
+// arguments, which retain the actual count. Distinguish that discrepancy
+// from iterator dispatch by observing length before the indexed copy.
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_scoped_arguments_length_difference() {
+    let source = "function f(x){let a=arguments;let capture=()=>x;delete a[Symbol.iterator];print(a.length,Array.from(a).join(),capture())}f(1,2)";
+    assert_eq!(native(source), "1 1 1");
+    assert_eq!(output(source), "2 1,2 1");
 }

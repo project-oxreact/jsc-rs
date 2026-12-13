@@ -30,7 +30,7 @@
 //! method and use these cursors when that method and receiver match.
 //! Iterator helpers and BigInt typed-array constructors remain separate.
 
-use super::iteration::{ARRAY_VALUES, IDENTITY};
+use super::iteration::IDENTITY;
 use super::typed::OUT_OF_BOUNDS_VIEW;
 use super::*;
 use crate::bigint::BigInt;
@@ -212,27 +212,28 @@ impl ObjectRef {
                 None => Word::UNDEFINED.into(),
             };
         } else {
-            // A generic array iterator reads the live length and index from
-            // the object each step. A script accessor still needs a VM frame
-            // this direct step cannot open, so refuse it explicitly.
-            let refuse = || Error::Unsupported {
-                offset: offset.unwrap_or(0),
-                opcode: "op_iterator_next",
+            // Direct host calls can read data properties. A consumer that
+            // can suspend runs these Gets in bytecode instead.
+            let data_only = |error| match error {
+                Error::Accessor(_) => Error::Unsupported {
+                    offset: offset.unwrap_or(0),
+                    opcode: "array iterator accessor in direct next",
+                },
+                other => other,
             };
-            length = u64::from(match object.iteration_length() {
-                Err(Error::Accessor(_)) => return Err(refuse()),
-                other => other?,
-            });
-            if u64::from(index) >= length {
+            if index >= object.iteration_length().map_err(data_only)? {
                 realm
                     .space
                     .array_iterator_update(self.0.id, index, None)
                     .map_err(|_| Error::Heap)?;
                 return Ok(None);
             }
-            value = match R::Object(object.clone()).get(&Word::from_u32(index).into()) {
-                Err(Error::Accessor(_)) => return Err(refuse()),
-                other => other?,
+            value = if mode == IterationKind::Keys {
+                Word::UNDEFINED.into()
+            } else {
+                realm
+                    .read_property(&R::Object(object), &Word::from_u32(index).into())
+                    .map_err(data_only)?
             };
         }
 
@@ -289,6 +290,23 @@ impl Realm {
             .new_collection_iterator(Some(proto), target.0.id, mode)
             .map_err(|_| Error::Heap)?;
         Ok(R::Object(self.root(id)?))
+    }
+
+    /// The method was already read in bytecode. Only inline the genuine
+    /// array values function on an array. In particular a proxy or a
+    /// modified method must take the normal call path without another Get.
+    pub(in crate::interpreter) fn open_resolved_iterator(
+        self: &Rc<Self>,
+        source: &R,
+        method: &R,
+    ) -> Result<R, Error> {
+        if let (R::Object(target), R::Object(function)) = (source, method)
+            && function.identity() == self.prototypes()?.array_values
+            && target.is_array()?
+        {
+            return self.array_iterator(target, IterationKind::Values);
+        }
+        Ok(Word::UNDEFINED.into())
     }
 
     /// A fresh live iterator over the array or numeric typed array `target`.
@@ -367,7 +385,10 @@ impl Realm {
                     .map(Some)
             }
             None if object.is_typed_array() => {
-                if !gate(ARRAY_VALUES, true)? {
+                if !gate(
+                    (CollectionKind::Map, CollectionFunction::TypedValues),
+                    false,
+                )? {
                     return Ok(None);
                 }
                 self.array_iterator(object, IterationKind::Values).map(Some)
@@ -465,6 +486,16 @@ impl Runtime<'_> {
             CollectionFunction::StringNext => {
                 return self.string_next(receiver, Site { offset, text: &[] });
             }
+            CollectionFunction::TypedValues => {
+                if !matches!(receiver,R::Object(view) if view.is_typed_array()) {
+                    return Err(self.throw_type_error(
+                        "Receiver should be a typed array view",
+                        Site { offset, text: &[] },
+                    ));
+                }
+                return self
+                    .iterator_method(IteratorMethod::Values, std::slice::from_ref(receiver));
+            }
             CollectionFunction::ArrayNext => {
                 return match receiver {
                     R::Object(object) if object.is_array_iterator() => {
@@ -491,17 +522,22 @@ impl Runtime<'_> {
                     )),
                 };
             }
-            // Array iterators are generic over array-like objects. Array
-            // storage and typed views keep their intrinsic steps; any other
-            // object reads its current length and index properties afresh.
+            // Array methods are generic. Even when borrowed by a Set they
+            // construct an indexed iterator, never a collection cursor.
             CollectionFunction::Array(op) => {
-                if !matches!(receiver, R::Object(_)) {
+                let R::Object(object) = receiver else {
                     return Err(Error::Unsupported {
                         offset,
-                        opcode: "op_call",
+                        opcode: "array iterator primitive receiver",
                     });
-                }
-                return self.iterator_method(op, std::slice::from_ref(receiver));
+                };
+                let mode = match op {
+                    IteratorMethod::Keys => IterationKind::Keys,
+                    IteratorMethod::Values => IterationKind::Values,
+                    IteratorMethod::Entries => IterationKind::Entries,
+                    IteratorMethod::Next => return Err(Error::Property),
+                };
+                return self.realm().array_iterator(object, mode);
             }
             CollectionFunction::Iterator(_) | CollectionFunction::Method(_) => {}
         }
@@ -534,6 +570,7 @@ impl Runtime<'_> {
             CollectionFunction::Array(_)
             | CollectionFunction::Identity
             | CollectionFunction::IsArray
+            | CollectionFunction::TypedValues
             | CollectionFunction::ArrayNext
             | CollectionFunction::RegExpStringNext
             | CollectionFunction::Symbol(_)

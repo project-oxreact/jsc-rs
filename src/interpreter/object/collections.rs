@@ -241,7 +241,7 @@ impl Runtime<'_> {
         site: Site<'_>,
     ) -> Result<R, Error> {
         // Only a proven intrinsic cursor has an inspectable remaining size.
-        if !mode.as_scalar().is_some_and(Word::is_undefined)
+        if mode.as_scalar().is_some_and(Word::is_boolean)
             && let R::Object(it) = iterator
             && let Some((_, Some(id), index)) = self
                 .realm()

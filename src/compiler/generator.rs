@@ -92,12 +92,14 @@ impl Compiler<'_> {
         } else {
             Delegate::Sync
         };
+        if !self.async_generator {
+            let (iterator, next) = self.script_iterator(source, call)?;
+            self.delegate_loop(kind, iterator, next, value, call)?;
+            self.out.bind(done)?;
+            return Ok(value);
+        }
         let intrinsic = self.emit_call(
-            Callee::Host(if self.async_generator {
-                Host::IntrinsicDelegate
-            } else {
-                Host::ImplicitIterator
-            }),
+            Callee::Host(Host::IntrinsicDelegate),
             &[source],
             call,
             false,

@@ -247,7 +247,15 @@ fn rejects_unavailable_aliases() {
 
 #[test]
 fn iterator_respects_cursor_and_work_limits() {
-    for length in ["4294967296", "{}"] {
+    // A plain object now follows ToLength in the borrowed iterator.
+    assert_eq!(
+        script("function f(){arguments.length={};return [...arguments].length}f(1)")
+            .execute_value(500)
+            .unwrap()
+            .to_number(),
+        0.
+    );
+    for length in ["4294967296", "Infinity"] {
         let source =
             format!("function f(){{arguments.length={length}; for(let x of arguments)break}} f()");
         assert!(matches!(

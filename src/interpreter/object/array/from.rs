@@ -94,7 +94,7 @@ impl Runtime<'_> {
         if count >= MAX_FROM_ELEMENTS {
             return Err(Error::StringLimit);
         }
-        if !is_undefined(mode)
+        if mode.as_scalar().is_some_and(Word::is_boolean)
             && let R::Object(it) = iterator
             && let Some((_, Some(id), next)) = self
                 .realm()
