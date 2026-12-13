@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Original Rust code is BSD-3-Clause (see LICENSE).
 
-//! Owned numeric copies of hot dense arrays, laid out for native code to read.
+//! Owned numeric copies of hot dense arrays, laid out for native code to read and write.
 //!
 //! Native code cannot read a heap object and is never given the address of one. At an entry of
-//! a block that reads array elements, the arrays that registers hold are copied into the words
-//! of the entry's scratch frame when they are plain data worth reading: an ordinary array of at
-//! most [`MAX_ELEMENTS`] numbers with no hole, accessor, string, object or other value. Native
-//! code then answers `array[index]` and `array.length` from those words, and sends everything
-//! else to the property handoff it would have used anyway.
+//! a block that reads or writes array elements, the arrays that registers hold are copied into
+//! the words of the entry's scratch frame when they are plain data worth having: an ordinary
+//! array of at most [`MAX_ELEMENTS`] numbers with no hole, accessor, string, object or other
+//! value. Native code then answers `array[index]` and `array.length` from those words, replaces
+//! elements in them, appends within the room they have and shortens them, and sends everything
+//! else to the property handoff it would have used anyway. When native code leaves, whatever it
+//! changed is put back in the array before anything else can look at it.
 //!
 //! The words follow the constants in the scratch frame:
 //!
@@ -16,54 +18,77 @@
 //! locals | arguments | constants | descriptor | data of every admitted array
 //! ```
 //!
-//! The descriptor is [`SLOTS`] slots of [`SLOT_WORDS`] words and the counters. A slot names a
-//! register by its handle word (see `FrameScratch::handle_of`) and gives the length of the array
-//! in it and the offset of its first element from the first constant in bytes. Native code holds
-//! the constants base and the number of constants is known when it is compiled, so it finds the
-//! descriptor at a fixed distance from that base. Nothing in it is an address, and no field of
-//! `NativeFrameContext` is used or added.
+//! The descriptor is the counters, [`SLOTS`] handle slots and [`SLOTS`] records. A handle slot
+//! names a register by its handle word (see `FrameScratch::handle_of`) and says where the record
+//! of the array in it is. A record holds the length, the byte offset of the first element from
+//! the first constant, the room for elements, what a store may do and the range of elements
+//! stored to. Two registers that hold the same array have two slots and one record, so a store
+//! through either is seen through both. Native code holds the constants base and the number of
+//! constants is known when it is compiled, so it finds the descriptor at a fixed distance from
+//! that base. Nothing in it is an address, and no field of `NativeFrameContext` is used or added.
 //!
-//! Why a read of an admitted array is exact. An index below `length` of such an array holds its
-//! own data element, so what an ordinary read returns does not depend on the prototype chain,
-//! the shape or the attributes of the element. What it does depend on is that no element or
-//! `length` changes between the copy and the read. The copy is made at the entry and native code
-//! runs only until the next exit, and during that time nothing but native code runs: it never
-//! calls, runs a getter or collects garbage. Every call and every property handoff leaves native
-//! code, and the next entry copies again from the live array. The copy never carries a value
-//! that needs the heap.
+//! Why an access to an admitted array is exact. An index below `length` of such an array holds
+//! its own data element, so what an ordinary read returns does not depend on the prototype
+//! chain, the shape or the attributes of the element. A store replaces such an element only when
+//! every element is writable, so it is the store the interpreter would make. A store at `length`
+//! appends only when the array is extensible, its `length` is writable and no prototype holds an
+//! indexed property or is exotic, which is what the interpreter's own store would find, and only
+//! within the room reserved after the elements. A shorter `length` is stored only when every
+//! element can be deleted. Between the copy and the write-back nothing but native code runs: it
+//! never calls, runs a getter or collects garbage, and every call and every property handoff
+//! leaves it. The write-back puts the stored numbers in the array through the heap, in index
+//! order, before the entry's registers are given back, so every exit leaves the array as the
+//! interpreter would have. The copy never carries a value that needs the heap.
 //!
 //! A copy costs time in proportion to the array, so it is made only when it pays: after an entry
-//! whose native reads were few compared with the words copied, copying stops for a growing
+//! whose native accesses were few compared with the words copied, copying stops for a growing
 //! number of entries.
 
 use super::VirtualRegister;
 use super::function::ExecError;
 use super::runtime::FrameScratch;
-use crate::interpreter::{ObjectRef, RuntimeValue, Snapshot};
+use crate::interpreter::{ObjectRef, RuntimeValue, Snapshot, WriteBack};
 use std::cell::Cell;
 
-/// Registers an entry can admit.
+/// Registers an entry can admit, and arrays it can copy.
 pub(super) const SLOTS: usize = 8;
-/// Words of one slot: handle word, length, offset in bytes of the first element.
-pub(super) const SLOT_WORDS: usize = 3;
-/// Index in the descriptor of the counter of element reads answered natively.
-pub(super) const GET_HITS: usize = SLOTS * SLOT_WORDS;
-/// Index in the descriptor of the counter of `length` reads answered natively.
-pub(super) const LENGTH_HITS: usize = GET_HITS + 1;
+/// Counters, in the order of the words at the start of the descriptor.
+pub(super) const GET_HITS: usize = 0;
+pub(super) const LENGTH_HITS: usize = 1;
+pub(super) const STORE_HITS: usize = 2;
+pub(super) const APPEND_HITS: usize = 3;
+pub(super) const SHRINK_HITS: usize = 4;
+/// Index in the descriptor of the first handle slot, and words of a slot: the handle word and
+/// the byte offset of its record from the first constant.
+pub(super) const SLOT_BASE: usize = 8;
+pub(super) const SLOT_WORDS: usize = 2;
+/// Index in the descriptor of the first record, and words of a record.
+pub(super) const RECORD_BASE: usize = SLOT_BASE + SLOTS * SLOT_WORDS;
+pub(super) const RECORD_WORDS: usize = 8;
+/// What a record holds, as word indexes in it.
+pub(super) const R_LENGTH: usize = 0;
+pub(super) const R_OFFSET: usize = 1;
+pub(super) const R_CAPACITY: usize = 2;
+pub(super) const R_FLAGS: usize = 3;
+/// The range of element indexes stored to, `[lo, hi)`; empty when `lo >= hi`.
+pub(super) const R_DIRTY_LO: usize = 4;
+pub(super) const R_DIRTY_HI: usize = 5;
+/// The least length the array had since the copy.
+pub(super) const R_MIN_LENGTH: usize = 6;
+/// Flags of a record.
+pub(super) const FLAG_WRITABLE: u64 = 1;
+pub(super) const FLAG_SHRINKABLE: u64 = 2;
 /// Words of the descriptor.
-pub(super) const WORDS: usize = LENGTH_HITS + 1;
+pub(super) const WORDS: usize = RECORD_BASE + SLOTS * RECORD_WORDS;
 /// Most elements copied for all arrays of one entry.
 pub(super) const MAX_ELEMENTS: u32 = 4096;
+/// Room after the elements of an array that can be appended to: its length, at least this much.
+const APPEND_ROOM: u32 = 32;
 /// Arrays this short are always worth copying.
 const SMALL: usize = 16;
-/// The longest the copies pause for.
+/// The longest the copies pause for, and the longest after entries that copied nothing.
 const MAX_BACKOFF: u32 = 1024;
-
-/// The index, relative to the first constant, of word `field` of slot `slot` when the block
-/// has `constants` constants.
-pub(super) const fn word_index(constants: usize, slot: usize, field: usize) -> usize {
-    constants + slot * SLOT_WORDS + field
-}
+const MAX_REFUSED_BACKOFF: u32 = 32;
 
 /// Why an array a register holds was not admitted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,19 +113,30 @@ impl Refusals {
     }
 }
 
-/// What native array reads did, for the tier's counters.
+/// What native array accesses did, for the tier's counters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NativeArrayStats {
     /// Element reads generated code answered from a copy without leaving.
     pub gets: usize,
     /// `length` reads generated code answered from a copy without leaving.
     pub lengths: usize,
+    /// Element stores that replaced a number in a copy, appends within a copy's room and
+    /// assignments that shortened a copy, all without leaving.
+    pub stores: usize,
+    pub appends: usize,
+    pub shrinks: usize,
     /// Arrays copied into the frame of an entry.
     pub admitted: usize,
     /// Words of elements copied.
     pub words_copied: usize,
     /// Entries that did not copy because earlier copies did not pay.
     pub skipped: usize,
+    /// Copies changed by native code and given back to their arrays, the elements written and
+    /// the write-backs the heap refused. The last is always zero: nothing runs between the copy
+    /// and the write-back.
+    pub write_backs: usize,
+    pub elements_written: usize,
+    pub write_failures: usize,
     /// Why registers' arrays were not copied.
     pub refusals: Refusals,
 }
@@ -109,9 +145,15 @@ impl NativeArrayStats {
     pub(crate) fn absorb(&mut self, other: Self) {
         self.gets += other.gets;
         self.lengths += other.lengths;
+        self.stores += other.stores;
+        self.appends += other.appends;
+        self.shrinks += other.shrinks;
         self.admitted += other.admitted;
         self.words_copied += other.words_copied;
         self.skipped += other.skipped;
+        self.write_backs += other.write_backs;
+        self.elements_written += other.elements_written;
+        self.write_failures += other.write_failures;
         self.refusals.not_array += other.refusals.not_array;
         self.refusals.too_long += other.refusals.too_long;
         self.refusals.hole += other.refusals.hole;
@@ -137,13 +179,22 @@ impl Policy {
         false
     }
 
-    /// Learn from an entry that copied `copied` words and answered `hits` reads natively.
-    fn learn(&mut self, copied: usize, hits: u64) {
-        let pays = copied <= SMALL || hits.saturating_mul(4) >= copied as u64;
+    /// Learn from an entry that copied `copied` words and answered `hits` reads natively. An
+    /// entry that copied nothing because every array it tried was refused paid nothing for the
+    /// scan it made, and counts as one that did not pay.
+    fn learn(&mut self, copied: usize, hits: u64, futile: bool) {
+        let pays = !futile && (copied <= SMALL || hits.saturating_mul(4) >= copied as u64);
         if pays {
             self.backoff = 0;
         } else {
-            self.backoff = (self.backoff * 2 + 4).min(MAX_BACKOFF);
+            // A scan that found nothing to copy costs little and the next array may be one
+            // that can be, so it never pauses for as long as copies that were made and wasted.
+            let cap = if futile {
+                MAX_REFUSED_BACKOFF
+            } else {
+                MAX_BACKOFF
+            };
+            self.backoff = (self.backoff * 2 + 4).min(cap);
             self.skip = self.backoff;
         }
     }
@@ -163,24 +214,37 @@ pub(super) struct ArrayPlan {
     pending: Cell<NativeArrayStats>,
 }
 
+/// An array an entry copied, and where its words are.
+struct Copied<'a> {
+    object: &'a ObjectRef,
+    /// Index in the frame words of the first element, and the room after it in elements.
+    at: usize,
+    capacity: u32,
+    length: u32,
+}
+
 /// What one entry copied.
-#[derive(Debug, Default)]
-pub(super) struct Admission {
+#[derive(Default)]
+pub(super) struct Admission<'a> {
     /// Index in the frame words of the first descriptor word.
     descriptor: usize,
-    /// Words of elements copied.
+    /// Words of elements copied, and words reserved in all, room included.
     copied: usize,
+    reserved: usize,
     /// Whether this entry was allowed to copy.
     admitted: bool,
+    /// Whether arrays were tried and every one was refused.
+    futile: bool,
+    records: [Option<Copied<'a>>; SLOTS],
 }
 
 impl ArrayPlan {
-    /// Whether any site of the block reads arrays natively.
+    /// Whether any site of the block reads or writes arrays natively.
     pub(super) fn reads(&self) -> bool {
         !self.bases.is_empty()
     }
 
-    /// Note a register a read site takes its array from.
+    /// Note a register a site takes its array from.
     pub(super) fn use_base(&mut self, register: VirtualRegister) {
         if !matches!(register, VirtualRegister::Constant(_)) && !self.bases.contains(&register) {
             self.bases.push(register);
@@ -214,12 +278,12 @@ impl ArrayPlan {
 
     /// Append the descriptor and the copies to the words of a marshaled frame. The descriptor
     /// is always there when the block reads arrays, and empty when nothing was admitted.
-    pub(super) fn enter(
+    pub(super) fn enter<'a>(
         &self,
         scratch: &mut FrameScratch,
-        locals: &[RuntimeValue],
-        arguments: &[RuntimeValue],
-    ) -> Result<Admission, ExecError> {
+        locals: &'a [RuntimeValue],
+        arguments: &'a [RuntimeValue],
+    ) -> Admission<'a> {
         let descriptor = scratch.words.len();
         scratch.words.resize(descriptor + WORDS, 0);
         let mut admission = Admission {
@@ -227,19 +291,17 @@ impl ArrayPlan {
             ..Admission::default()
         };
         let mut policy = self.policy.get();
-        if !policy.admits() {
-            self.policy.set(policy);
-            self.note(|stats| stats.skipped += 1);
-            return Ok(admission);
-        }
+        let admits = policy.admits();
         self.policy.set(policy);
+        if !admits {
+            self.note(|stats| stats.skipped += 1);
+            return admission;
+        }
         admission.admitted = true;
         let first_constant = locals.len() + arguments.len();
-        let mut seen: [Option<(&ObjectRef, Taken)>; SLOTS] = [None; SLOTS];
-        let mut seen_count = 0;
+        let mut records = 0;
         let mut slots = 0;
         let mut refused = Refusals::default();
-        let mut admitted = 0;
         for register in &self.bases {
             if slots == SLOTS {
                 break;
@@ -257,62 +319,88 @@ impl ArrayPlan {
             let Some(handle) = scratch.handle_of(position) else {
                 continue;
             };
-            let known = seen[..seen_count]
-                .iter()
-                .flatten()
-                .find(|(other, _)| *other == object)
-                .map(|(_, taken)| *taken);
-            let taken = match known {
-                Some(taken) => taken,
+            let known = admission.records[..records].iter().position(|copied| {
+                copied
+                    .as_ref()
+                    .is_some_and(|copied| copied.object == object)
+            });
+            let record = match known {
+                Some(record) => record,
+                None if records == SLOTS => continue,
                 None => {
                     let start = scratch.words.len();
-                    let room = MAX_ELEMENTS.saturating_sub(admission.copied as u32);
-                    let taken = match object.baseline_numeric_snapshot(room, &mut scratch.words) {
-                        Ok(Snapshot::Taken { length, .. }) => {
+                    let room = MAX_ELEMENTS.saturating_sub(admission.reserved as u32);
+                    match object.baseline_numeric_snapshot(room, &mut scratch.words) {
+                        Ok(Snapshot::Taken {
+                            length,
+                            writable,
+                            shrinkable,
+                            appendable,
+                        }) => {
+                            let spare = if appendable {
+                                APPEND_ROOM.max(length).min(
+                                    MAX_ELEMENTS.saturating_sub(admission.copied as u32 + length),
+                                )
+                            } else {
+                                0
+                            };
+                            let capacity = length + spare;
+                            scratch.words.resize(start + capacity as usize, 0);
                             admission.copied += length as usize;
-                            admitted += 1;
-                            Some((length, (start - first_constant) as u64 * 8))
+                            admission.reserved += capacity as usize;
+                            let base = descriptor + RECORD_BASE + records * RECORD_WORDS;
+                            let words = &mut scratch.words;
+                            words[base + R_LENGTH] = u64::from(length);
+                            words[base + R_OFFSET] = (start - first_constant) as u64 * 8;
+                            words[base + R_CAPACITY] = u64::from(capacity);
+                            words[base + R_FLAGS] = if writable { FLAG_WRITABLE } else { 0 }
+                                | if shrinkable { FLAG_SHRINKABLE } else { 0 };
+                            words[base + R_DIRTY_LO] = u64::MAX;
+                            words[base + R_DIRTY_HI] = 0;
+                            words[base + R_MIN_LENGTH] = u64::from(length);
+                            admission.records[records] = Some(Copied {
+                                object,
+                                at: start,
+                                capacity,
+                                length,
+                            });
+                            records += 1;
+                            records - 1
                         }
                         Ok(Snapshot::NotArray) => {
                             refused.not_array += 1;
-                            None
+                            continue;
                         }
                         Ok(Snapshot::TooLong) => {
                             refused.too_long += 1;
-                            None
+                            continue;
                         }
                         Ok(Snapshot::Hole) => {
                             refused.hole += 1;
-                            None
+                            continue;
                         }
                         Ok(Snapshot::NotNumber) => {
                             refused.not_number += 1;
-                            None
+                            continue;
                         }
                         Ok(Snapshot::Accessor) => {
                             refused.accessor += 1;
-                            None
+                            continue;
                         }
-                        Err(_) => None,
-                    };
-                    if seen_count < SLOTS {
-                        seen[seen_count] = Some((object, taken));
-                        seen_count += 1;
+                        Err(_) => continue,
                     }
-                    taken
                 }
             };
-            let Some((length, offset)) = taken else {
-                continue;
-            };
-            let slot = descriptor + slots * SLOT_WORDS;
+            let record_offset =
+                (descriptor + RECORD_BASE + record * RECORD_WORDS - first_constant) as u64 * 8;
+            let slot = descriptor + SLOT_BASE + slots * SLOT_WORDS;
             scratch.words[slot] = handle;
-            scratch.words[slot + 1] = u64::from(length);
-            scratch.words[slot + 2] = offset;
+            scratch.words[slot + 1] = record_offset;
             slots += 1;
         }
+        admission.futile = records == 0 && refused.total() > 0;
         self.note(|stats| {
-            stats.admitted += admitted;
+            stats.admitted += records;
             stats.words_copied += admission.copied;
             stats.refusals.not_array += refused.not_array;
             stats.refusals.too_long += refused.too_long;
@@ -320,27 +408,77 @@ impl ArrayPlan {
             stats.refusals.not_number += refused.not_number;
             stats.refusals.accessor += refused.accessor;
         });
-        Ok(admission)
+        admission
     }
 
-    /// Run after native code left: count what it answered and learn whether the copies paid.
-    pub(super) fn leave(&self, scratch: &FrameScratch, admission: &Admission) {
-        let gets = scratch.words[admission.descriptor + GET_HITS];
-        let lengths = scratch.words[admission.descriptor + LENGTH_HITS];
+    /// Run after native code left, before anything can look at the arrays: give what native
+    /// code stored back to the arrays, count what it answered and learn whether the copies paid.
+    pub(super) fn leave(
+        &self,
+        scratch: &FrameScratch,
+        admission: &Admission<'_>,
+    ) -> Result<(), ExecError> {
+        let words = &scratch.words;
+        let at = admission.descriptor;
+        let counted = |index: usize| words[at + index] as usize;
+        let (gets, lengths) = (counted(GET_HITS), counted(LENGTH_HITS));
+        let (stores, appends, shrinks) = (
+            counted(STORE_HITS),
+            counted(APPEND_HITS),
+            counted(SHRINK_HITS),
+        );
         self.note(|stats| {
-            stats.gets += gets as usize;
-            stats.lengths += lengths as usize;
+            stats.gets += gets;
+            stats.lengths += lengths;
+            stats.stores += stores;
+            stats.appends += appends;
+            stats.shrinks += shrinks;
         });
+        let mut outcome = Ok(());
+        if stores + appends + shrinks > 0 {
+            for (record, copied) in admission.records.iter().enumerate() {
+                let Some(copied) = copied else { continue };
+                let base = at + RECORD_BASE + record * RECORD_WORDS;
+                let field = |index: usize| words[base + index];
+                let length = field(R_LENGTH) as u32;
+                let minimum = field(R_MIN_LENGTH) as u32;
+                let (lo, hi) = (field(R_DIRTY_LO), field(R_DIRTY_HI));
+                if lo >= hi && length == copied.length && minimum == copied.length {
+                    continue;
+                }
+                let dirty = if lo >= hi { 0..0 } else { lo as u32..hi as u32 };
+                let back = WriteBack {
+                    words: &words[copied.at..copied.at + copied.capacity as usize],
+                    original: copied.length,
+                    minimum,
+                    length,
+                    dirty: dirty.clone(),
+                };
+                let written = dirty.end.min(length).saturating_sub(dirty.start);
+                match copied.object.baseline_write_back(&back) {
+                    Ok(true) => self.note(|stats| {
+                        stats.write_backs += 1;
+                        stats.elements_written += written as usize;
+                    }),
+                    _ => {
+                        self.note(|stats| stats.write_failures += 1);
+                        outcome = Err(ExecError::ArrayWriteBack);
+                    }
+                }
+            }
+        }
         if admission.admitted {
             let mut policy = self.policy.get();
-            policy.learn(admission.copied, gets + lengths);
+            policy.learn(
+                admission.copied,
+                (gets + lengths + stores + appends + shrinks) as u64,
+                admission.futile,
+            );
             self.policy.set(policy);
         }
+        outcome
     }
 }
-
-/// The length and byte offset of the copy of an array, or none if it was refused.
-type Taken = Option<(u32, u64)>;
 
 #[cfg(test)]
 mod tests {
@@ -350,28 +488,38 @@ mod tests {
     #[test]
     fn copies_that_pay_are_made_every_entry_and_those_that_do_not_back_off() {
         let mut policy = Policy::default();
-        policy.learn(SMALL, 0);
+        policy.learn(SMALL, 0, false);
         assert!(policy.admits());
-        policy.learn(1000, 0);
+        policy.learn(1000, 0, false);
         let first = policy.skip;
         assert!(first > 0);
         for _ in 0..first {
             assert!(!policy.admits());
         }
         assert!(policy.admits());
-        policy.learn(1000, 0);
+        policy.learn(1000, 0, false);
         assert!(policy.skip > first);
         policy.skip = 0;
-        policy.learn(1000, 250);
+        policy.learn(1000, 250, false);
         assert_eq!(policy.backoff, 0);
         assert!(policy.admits());
+    }
+
+    #[test]
+    fn entries_whose_arrays_were_all_refused_back_off_even_when_nothing_was_copied() {
+        let mut policy = Policy::default();
+        policy.learn(0, 0, true);
+        assert!(policy.skip > 0);
+        policy.skip = 0;
+        policy.learn(0, 0, false);
+        assert_eq!(policy.backoff, 0);
     }
 
     #[test]
     fn the_pause_never_grows_past_its_limit() {
         let mut policy = Policy::default();
         for _ in 0..40 {
-            policy.learn(4096, 0);
+            policy.learn(4096, 0, false);
         }
         assert_eq!(policy.skip, MAX_BACKOFF);
     }

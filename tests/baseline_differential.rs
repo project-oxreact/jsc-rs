@@ -2241,7 +2241,13 @@ fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, Bas
         }
         if case.name.starts_with("array_") {
             assert!(
-                stats.array_index_hits >= 100,
+                stats.array_index_hits
+                    + stats.array_native.gets
+                    + stats.array_native.lengths
+                    + stats.array_native.stores
+                    + stats.array_native.appends
+                    + stats.array_native.shrinks
+                    >= 100,
                 "expected guarded array element hits in case {}: {:?}, refusals={:?}",
                 case.name,
                 stats,

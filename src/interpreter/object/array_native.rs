@@ -2,7 +2,7 @@
 //! Copies of the numbers in ordinary arrays, for native code of the opt-in Baseline tier.
 
 use super::ObjectRef;
-use crate::objects::array_native::Snapshot;
+use crate::objects::array_native::{Snapshot, WriteBack};
 
 impl ObjectRef {
     /// Append the elements of this object to `out` when it is an ordinary array of numbers at
@@ -24,10 +24,22 @@ impl ObjectRef {
         {
             return Ok(Snapshot::NotArray);
         }
+        let realm = &self.0.realm;
+        realm
+            .space
+            .array_numeric_snapshot(self.0.id, limit, out, |cell| {
+                realm.is_exotic_indexed_cell(cell)
+            })
+            .map_err(|_| super::Error::Heap)
+    }
+
+    /// Give the numbers native code stored in the copy of this array back to it; see
+    /// [`crate::objects::ObjectSpace::array_write_back`].
+    pub(crate) fn baseline_write_back(&self, back: &WriteBack<'_>) -> Result<bool, super::Error> {
         self.0
             .realm
             .space
-            .array_numeric_snapshot(self.0.id, limit, out)
+            .array_write_back(self.0.id, back)
             .map_err(|_| super::Error::Heap)
     }
 }

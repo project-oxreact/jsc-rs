@@ -4,28 +4,37 @@
 //   Source/JavaScriptCore/jit/JITPropertyAccess.cpp
 // See WEBKIT-LICENSES for complete original notices and terms.
 
-//! Native reads of `array[index]` and `array.length` from the numeric copies of
+//! Native reads and writes of `array[index]` and `array.length` in the numeric copies of
 //! [`super::array_frame`].
 //!
 //! JavaScriptCore's baseline `emit_op_get_by_val` loads an element inline when the base is a
 //! cell whose indexing type the `ArrayProfile` has seen, the index is an int32 below the public
 //! length, and the slot is not a hole, and sends everything else to a slow case that repeats
-//! the access in the runtime. The same split is made here, with the copy in the place of the
-//! butterfly: the base word must be the handle of a register whose array was copied into the
-//! frame, the key must be an int32, and the index must be below the length of the copy.
-//! Everything else, which includes every index at or past the end, every key that is not an
-//! int32 and every base that was not copied, leaves before anything is read, so the code that
-//! follows (the typed array fast path, and then the ordinary property handoff) does the
-//! instruction exactly as it did before this module existed.
+//! the access in the runtime; `emit_op_put_by_val` does the same for a store into existing
+//! elements and for one at the end when the vector has room. The same split is made here, with
+//! the copy in the place of the butterfly: the base word must be the handle of a register whose
+//! array was copied into the frame, the key must be an int32, and the index must be below the
+//! length of the copy (or, for a store that appends, equal to it with room left).
+//! Everything else, which includes every other key, every base that was not copied, every value
+//! that is not a number, every store the array's attributes or prototypes would treat
+//! differently and every index past the end, leaves before anything is read or written, so the
+//! code that follows (the typed array fast path, and then the ordinary property handoff) does
+//! the instruction exactly as it did before this module existed.
 //!
-//! A native read charges one instruction like the handoff it replaces, after the budget check
+//! An access charges one instruction like the handoff it replaces, after the budget check
 //! that stops before the instruction, so budgets and the point where a budget runs out are
-//! exactly those of the handoff. It cannot throw, call, run a getter or allocate.
+//! exactly those of the handoff. It cannot throw, call, run a getter or allocate. A store
+//! changes only the copy: the host gives it back to the array when native code leaves.
 //!
 //! Registers: the caller has the budget in `r13`, the number tag in `r14`, the locals base in
-//! `rbx` and the constants base in `r12`. The code uses `rax`, `rcx`, `rdx`, `rsi` and `rdi`.
+//! `rbx` and the constants base in `r12`. The code uses `rax`, `rcx`, `rdx`, `rsi`, `rdi`, `r8`
+//! and `r9`.
 
-use super::array_frame::{self, GET_HITS, LENGTH_HITS, SLOTS};
+use super::array_frame::{
+    APPEND_HITS, FLAG_SHRINKABLE, FLAG_WRITABLE, GET_HITS, LENGTH_HITS, R_CAPACITY, R_DIRTY_HI,
+    R_DIRTY_LO, R_FLAGS, R_LENGTH, R_MIN_LENGTH, R_OFFSET, SHRINK_HITS, SLOT_BASE, SLOT_WORDS,
+    SLOTS, STORE_HITS,
+};
 use super::x86_64::{BranchSite, Gpr, X86_64Encoder};
 use super::{CompileError, RefusalReason, VirtualRegister};
 
@@ -63,8 +72,13 @@ fn load_vreg(enc: &mut X86_64Encoder, vreg: VirtualRegister, dst: Gpr) -> Result
     Ok(())
 }
 
-/// With the base word in `base`, load the length of its copy into `rcx` and the offset of its
-/// elements into `rdx`; branch to the slow list if no slot holds that handle.
+/// A field of the record in `r9`, as a displacement.
+fn field(index: usize) -> Result<i32> {
+    slot_disp(index)
+}
+
+/// With the base word in `base`, find the record of its copy and leave its address in `r9`;
+/// branch to the slow list if no slot holds that handle.
 fn emit_lookup(
     enc: &mut X86_64Encoder,
     constants: usize,
@@ -73,12 +87,11 @@ fn emit_lookup(
 ) -> Result<()> {
     let mut found = Vec::with_capacity(SLOTS);
     for slot in 0..SLOTS {
-        let field = |field| slot_disp(array_frame::word_index(constants, slot, field));
-        enc.movq_mr(field(0)?, Gpr::R12, Gpr::Rax);
+        let word = constants + SLOT_BASE + slot * SLOT_WORDS;
+        enc.movq_mr(slot_disp(word)?, Gpr::R12, Gpr::Rax);
         enc.cmpq_rr(Gpr::Rax, base);
         let next = enc.jne_rel32();
-        enc.movq_mr(field(1)?, Gpr::R12, Gpr::Rcx);
-        enc.movq_mr(field(2)?, Gpr::R12, Gpr::Rdx);
+        enc.movq_mr(slot_disp(word + 1)?, Gpr::R12, Gpr::R9);
         found.push(enc.jmp_rel32());
         let here = enc.len();
         link(enc, next, here)?;
@@ -88,6 +101,7 @@ fn emit_lookup(
     for site in found {
         link(enc, site, here)?;
     }
+    enc.addq_rr(Gpr::R12, Gpr::R9);
     Ok(())
 }
 
@@ -97,6 +111,20 @@ fn emit_count(enc: &mut X86_64Encoder, constants: usize, index: usize) -> Result
     enc.movq_mr(disp, Gpr::R12, Gpr::Rcx);
     enc.addq_ir(1, Gpr::Rcx);
     enc.movq_rm(Gpr::Rcx, disp, Gpr::R12);
+    Ok(())
+}
+
+/// Leave the address of element `rdi` (an index already known to be in the copy or at its end)
+/// in `rdx`, given the record in `r9`. Keeps the index, now zero-extended, in `rdi`.
+fn emit_element_address(enc: &mut X86_64Encoder) -> Result<()> {
+    enc.movl_rr(Gpr::Rdi, Gpr::Rdi);
+    enc.movq_rr(Gpr::Rdi, Gpr::Rdx);
+    for _ in 0..3 {
+        enc.addq_rr(Gpr::Rdx, Gpr::Rdx);
+    }
+    enc.movq_mr(field(R_OFFSET)?, Gpr::R9, Gpr::Rax);
+    enc.addq_rr(Gpr::Rax, Gpr::Rdx);
+    enc.addq_rr(Gpr::R12, Gpr::Rdx);
     Ok(())
 }
 
@@ -113,16 +141,12 @@ pub(super) fn emit_element_read(
     load_vreg(enc, key, Gpr::Rdi)?;
     slow.push(enc.branch_if_not_int32(Gpr::Rdi, Gpr::R14));
     emit_lookup(enc, constants, Gpr::Rsi, &mut slow)?;
+    enc.movq_mr(field(R_LENGTH)?, Gpr::R9, Gpr::Rcx);
     // An index at or past the length is unsigned-above, and so is every negative int32.
     enc.cmpl_rr(Gpr::Rcx, Gpr::Rdi);
     slow.push(enc.jae_rel32());
-    enc.movl_rr(Gpr::Rdi, Gpr::Rdi);
-    for _ in 0..3 {
-        enc.addq_rr(Gpr::Rdi, Gpr::Rdi);
-    }
-    enc.addq_rr(Gpr::Rdx, Gpr::Rdi);
-    enc.addq_rr(Gpr::R12, Gpr::Rdi);
-    enc.movq_mr(0, Gpr::Rdi, Gpr::Rax);
+    emit_element_address(enc)?;
+    enc.movq_mr(0, Gpr::Rdx, Gpr::Rax);
     enc.decq_r(Gpr::R13);
     enc.movq_rm(Gpr::Rax, slot_disp(dst as usize)?, Gpr::Rbx);
     emit_count(enc, constants, GET_HITS)?;
@@ -140,11 +164,117 @@ pub(super) fn emit_length_read(
     let mut slow = Vec::new();
     load_vreg(enc, base, Gpr::Rsi)?;
     emit_lookup(enc, constants, Gpr::Rsi, &mut slow)?;
+    enc.movq_mr(field(R_LENGTH)?, Gpr::R9, Gpr::Rcx);
     // The length is below the copy limit, so it is an int32 with its upper half clear.
     enc.box_int32(Gpr::Rcx, Gpr::Rax, Gpr::R14);
     enc.decq_r(Gpr::R13);
     enc.movq_rm(Gpr::Rax, slot_disp(dst as usize)?, Gpr::Rbx);
     emit_count(enc, constants, LENGTH_HITS)?;
+    let done = enc.jmp_rel32();
+    Ok(Branches { slow, done })
+}
+
+/// Widen the range of indexes stored to, in the record in `r9`, to take in the index in `rdi`,
+/// which is kept. Clobbers `rax` and `rcx`.
+fn emit_note_store(enc: &mut X86_64Encoder) -> Result<()> {
+    enc.movq_mr(field(R_DIRTY_LO)?, Gpr::R9, Gpr::Rax);
+    enc.cmpq_rr(Gpr::Rax, Gpr::Rdi);
+    let lower = enc.jae_rel32();
+    enc.movq_rm(Gpr::Rdi, field(R_DIRTY_LO)?, Gpr::R9);
+    let after_lo = enc.len();
+    link(enc, lower, after_lo)?;
+    enc.movq_rr(Gpr::Rdi, Gpr::Rax);
+    enc.addq_ir(1, Gpr::Rax);
+    enc.movq_mr(field(R_DIRTY_HI)?, Gpr::R9, Gpr::Rcx);
+    enc.cmpq_rr(Gpr::Rcx, Gpr::Rax);
+    let higher = enc.jbe_rel32();
+    enc.movq_rm(Gpr::Rax, field(R_DIRTY_HI)?, Gpr::R9);
+    let after_hi = enc.len();
+    link(enc, higher, after_hi)
+}
+
+/// `base[key] = value` into a copy, or a branch to the slow list. An index below the length
+/// replaces an element when every element of the array is writable; an index equal to the
+/// length appends when the copy has room (which it has only for an array whose own store would
+/// append). The value must be a Number.
+pub(super) fn emit_element_store(
+    enc: &mut X86_64Encoder,
+    constants: usize,
+    base: VirtualRegister,
+    key: VirtualRegister,
+    value: VirtualRegister,
+) -> Result<Branches> {
+    let mut slow = Vec::new();
+    load_vreg(enc, base, Gpr::Rsi)?;
+    load_vreg(enc, key, Gpr::Rdi)?;
+    load_vreg(enc, value, Gpr::R8)?;
+    slow.push(enc.branch_if_not_int32(Gpr::Rdi, Gpr::R14));
+    slow.push(enc.branch_if_not_number(Gpr::R8, Gpr::R14));
+    emit_lookup(enc, constants, Gpr::Rsi, &mut slow)?;
+    enc.movq_mr(field(R_LENGTH)?, Gpr::R9, Gpr::Rcx);
+    enc.cmpl_rr(Gpr::Rcx, Gpr::Rdi);
+    let inside = enc.jb_rel32();
+    slow.push(enc.jne_rel32());
+
+    // An append: the index is the length and the copy has room for one more element.
+    enc.movq_mr(field(R_CAPACITY)?, Gpr::R9, Gpr::Rax);
+    enc.cmpl_rr(Gpr::Rax, Gpr::Rcx);
+    slow.push(enc.jae_rel32());
+    emit_element_address(enc)?;
+    enc.movq_rm(Gpr::R8, 0, Gpr::Rdx);
+    enc.addq_ir(1, Gpr::Rcx);
+    enc.movq_rm(Gpr::Rcx, field(R_LENGTH)?, Gpr::R9);
+    emit_note_store(enc)?;
+    emit_count(enc, constants, APPEND_HITS)?;
+    let appended = enc.jmp_rel32();
+
+    // A replacement: every element of the array is writable.
+    let here = enc.len();
+    link(enc, inside, here)?;
+    enc.movq_mr(field(R_FLAGS)?, Gpr::R9, Gpr::Rax);
+    enc.andl_ir(FLAG_WRITABLE as i32, Gpr::Rax);
+    slow.push(enc.je_rel32());
+    emit_element_address(enc)?;
+    enc.movq_rm(Gpr::R8, 0, Gpr::Rdx);
+    emit_note_store(enc)?;
+    emit_count(enc, constants, STORE_HITS)?;
+    let joined = enc.len();
+    link(enc, appended, joined)?;
+    enc.decq_r(Gpr::R13);
+    let done = enc.jmp_rel32();
+    Ok(Branches { slow, done })
+}
+
+/// `base.length = value` into a copy, or a branch to the slow list. The value must be an int32
+/// not above the length, and every element of the array must be deletable.
+pub(super) fn emit_length_store(
+    enc: &mut X86_64Encoder,
+    constants: usize,
+    base: VirtualRegister,
+    value: VirtualRegister,
+) -> Result<Branches> {
+    let mut slow = Vec::new();
+    load_vreg(enc, base, Gpr::Rsi)?;
+    load_vreg(enc, value, Gpr::R8)?;
+    slow.push(enc.branch_if_not_int32(Gpr::R8, Gpr::R14));
+    emit_lookup(enc, constants, Gpr::Rsi, &mut slow)?;
+    enc.movq_mr(field(R_FLAGS)?, Gpr::R9, Gpr::Rax);
+    enc.andl_ir(FLAG_SHRINKABLE as i32, Gpr::Rax);
+    slow.push(enc.je_rel32());
+    enc.movl_rr(Gpr::R8, Gpr::R8);
+    enc.movq_mr(field(R_LENGTH)?, Gpr::R9, Gpr::Rcx);
+    // A length above the current one makes holes; a negative one is a RangeError.
+    enc.cmpl_rr(Gpr::Rcx, Gpr::R8);
+    slow.push(enc.ja_rel32());
+    enc.movq_rm(Gpr::R8, field(R_LENGTH)?, Gpr::R9);
+    enc.movq_mr(field(R_MIN_LENGTH)?, Gpr::R9, Gpr::Rax);
+    enc.cmpq_rr(Gpr::Rax, Gpr::R8);
+    let kept = enc.jae_rel32();
+    enc.movq_rm(Gpr::R8, field(R_MIN_LENGTH)?, Gpr::R9);
+    let after = enc.len();
+    link(enc, kept, after)?;
+    enc.decq_r(Gpr::R13);
+    emit_count(enc, constants, SHRINK_HITS)?;
     let done = enc.jmp_rel32();
     Ok(Branches { slow, done })
 }

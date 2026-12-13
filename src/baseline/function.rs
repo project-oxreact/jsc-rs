@@ -321,6 +321,8 @@ pub enum ExecError {
     TypedWriteBack,
     /// A committed native call cannot be replayed at its root.
     ChainTransfer,
+    /// An array that native code stored into would not take the numbers back.
+    ArrayWriteBack,
     Platform(PlatformError),
     FrameSizeMismatch {
         expected_locals: usize,
@@ -349,6 +351,7 @@ impl fmt::Display for ExecError {
             Self::Platform(err) => err.fmt(f),
             Self::ChainTransfer => f.write_str("invalid native call transfer"),
             Self::TypedWriteBack => f.write_str("typed array write-back failed"),
+            Self::ArrayWriteBack => f.write_str("array write-back failed"),
             Self::FrameSizeMismatch {
                 expected_locals,
                 actual_locals,
@@ -924,7 +927,7 @@ impl CompiledBaselineBlock {
         // The copies of the arrays native reads take follow the constants, so the words native
         // code finds there are at a distance it knows from the constants base.
         let admission = if self.arrays.reads() {
-            Some(self.arrays.enter(scratch, locals, arguments)?)
+            Some(self.arrays.enter(scratch, locals, arguments))
         } else {
             None
         };
@@ -986,8 +989,10 @@ impl CompiledBaselineBlock {
         if let Some(windows) = windows {
             windows.leave(&self.typed)?;
         }
+        // Whatever native code stored in a copy goes back to its array before anything else
+        // can look at the array, on every exit.
         if let Some(admission) = &admission {
-            self.arrays.leave(scratch, admission);
+            self.arrays.leave(scratch, admission)?;
         }
         scratch.inlined = ctx.inlined_calls as usize;
         let raw_return = called?;
@@ -3738,7 +3743,32 @@ fn compile_validated_block(
                 };
                 let resume_pc = pc + inst.size();
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                // `array.length = n` that shortens an array copied into the frame is done in
+                // the copy. Every other store, and the direct form, is the host's.
+                let array = if !direct
+                    && !matches!(base, VirtualRegister::Constant(_))
+                    && block
+                        .constants()
+                        .get(prop_idx as usize)
+                        .and_then(RuntimeValue::as_utf16)
+                        .is_some_and(|units| units.iter().copied().eq("length".encode_utf16()))
+                {
+                    Some(super::array_native::emit_length_store(
+                        &mut enc,
+                        block.constants().len(),
+                        base,
+                        value,
+                    )?)
+                } else {
+                    None
+                };
+                let handoff_at = enc.len();
                 let site = enc.jmp_rel32();
+                if let Some(array) = array {
+                    let after = enc.len();
+                    super::array_native::link_branches(&mut enc, array, handoff_at, after)?;
+                    array_plan.use_base(base);
+                }
                 property_sites.insert(
                     pc,
                     PropertySite {
@@ -3768,9 +3798,9 @@ fn compile_validated_block(
                 // The typed array fast path, if the instruction has one: each of its guards
                 // leaves for the host at this instruction, and passing them all falls through
                 // to the next instruction having charged this one.
-                // The membership operation shares this handler but must return a Boolean.
                 // An element or the `length` of an array copied into the frame is answered
-                // before the typed array path is tried. Membership is never answered here.
+                // before the typed array path is tried. The membership operation shares this
+                // handler but must return a Boolean, so it is never answered here.
                 let array = if opcode.name == "op_get_by_val"
                     && !matches!(base, VirtualRegister::Constant(_))
                 {
@@ -3940,6 +3970,31 @@ fn compile_validated_block(
                 let strict = ecma_raw == 0;
                 let resume_pc = pc + inst.size();
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                // An element store into an array copied into the frame is done in the copy
+                // before the typed array path is tried. A direct store defines, and is the host's.
+                let named = match key {
+                    VirtualRegister::Constant(index) => block
+                        .constants()
+                        .get(index as usize)
+                        .and_then(RuntimeValue::as_utf16)
+                        .map(|units| units.iter().copied().eq("length".encode_utf16())),
+                    _ => None,
+                };
+                let array = if direct || matches!(base, VirtualRegister::Constant(_)) {
+                    None
+                } else {
+                    let constants = block.constants().len();
+                    match named {
+                        Some(true) => Some(super::array_native::emit_length_store(
+                            &mut enc, constants, base, value,
+                        )?),
+                        Some(false) => None,
+                        None => Some(super::array_native::emit_element_store(
+                            &mut enc, constants, base, key, value,
+                        )?),
+                    }
+                };
+                let typed_at = enc.len();
                 // Only the ordinary store has a typed fast path; a direct store defines.
                 let mut sites = if direct {
                     Vec::new()
@@ -3955,6 +4010,11 @@ fn compile_validated_block(
                 };
                 if sites.is_empty() {
                     sites.push(enc.jmp_rel32());
+                }
+                if let Some(array) = array {
+                    let after = enc.len();
+                    super::array_native::link_branches(&mut enc, array, typed_at, after)?;
+                    array_plan.use_base(base);
                 }
                 property_sites.insert(
                     pc,

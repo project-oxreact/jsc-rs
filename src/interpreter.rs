@@ -61,7 +61,7 @@ pub use string_fast_path::{
 };
 mod stack;
 #[cfg(feature = "baseline-jit")]
-pub(crate) use crate::objects::array_native::Snapshot;
+pub(crate) use crate::objects::array_native::{Snapshot, WriteBack};
 #[cfg(test)]
 pub(crate) use stack::HostCall;
 #[cfg(test)]

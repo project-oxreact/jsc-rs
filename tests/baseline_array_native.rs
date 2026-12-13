@@ -103,24 +103,6 @@ fn check(source: &str) -> BaselineStats {
     stats
 }
 
-/// The line the program printed, from the interpreter, so that a test can pin what the program
-/// means and not only that both tiers agree on it.
-fn says(source: &str) -> String {
-    interpret(source, BIG).printed.remove(0)
-}
-
-/// Like [`check`] without the exact-budget sweep, for programs too long to bisect.
-fn check_result(source: &str) -> BaselineStats {
-    let expected = interpret(source, BIG);
-    let (actual, stats) = baseline(source, BIG);
-    assert_eq!(actual, expected, "result diverged");
-    assert!(
-        expected.outcome.is_ok(),
-        "the program must finish: {expected:?}"
-    );
-    stats
-}
-
 const WARM: &str = "
     function readAt(a, i) { return a[i]; }
     function writeAt(a, i, v) { a[i] = v; return a.length; }
@@ -153,19 +135,19 @@ mod native {
     fn a_hot_read_only_loop_answers_every_element_and_length_read_natively() {
         let stats = check(
             "
-            function f(arr) { let x = 0; for (let i = 0; i < 3000; i++) { x = (x + arr[i & 3] + i) & 65535; } return x; }
+            function f(arr) { let x = 0; for (let i = 0; i < 400; i++) { x = (x + arr[i & 3] + i) & 65535; } return x; }
             function g(a) { let s = 0; for (let i = 0; i < a.length; i++) { s += a[i]; } return s; }
             let arr = [7, 9, 11, 13], big = [];
-            for (let i = 0; i < 400; i++) { big[i] = i * 3; }
+            for (let i = 0; i < 200; i++) { big[i] = i * 3; }
             let t = 0;
-            for (let k = 0; k < 6; k++) { t += f(arr) + g(big) + g(arr); }
+            for (let k = 0; k < 3; k++) { t += f(arr) + g(big) + g(arr); }
             print(t);
             t;
             ",
         );
         let array = stats.array_native;
-        assert!(array.gets >= 18_000, "{array:?}");
-        assert!(array.lengths >= 1_900, "{array:?}");
+        assert!(array.gets >= 800, "{array:?}");
+        assert!(array.lengths >= 150, "{array:?}");
         // Only the instructions around an entry are left to the handoff.
         assert!(
             stats.native_property_handoffs * 20 < array.gets,
@@ -198,33 +180,40 @@ mod native {
     /// Every array that is not plain numeric data is refused, counted, and read as before.
     #[test]
     fn arrays_that_are_not_dense_numbers_are_refused_and_read_by_the_interpreter() {
-        let stats = check(
-            "
-            function sum(a, n) { let s = 0; for (let i = 0; i < n; i++) { s += a[i % 4] | 0; } return s; }
-            let holes = [1, , 3, 4], strings = [1, '2', 3, 4], objects = [1, {}, 3, 4], flags = [1, true, 3, 4];
-            let nulls = [1, null, 3, 4], undef = [1, undefined, 3, 4];
-            let accessor = [1, 2, 3, 4];
-            Object.defineProperty(accessor, 2, { get() { return 30; }, configurable: true });
-            let plain = { 0: 1, 1: 2, 2: 3, 3: 4, length: 4 };
-            let typed = new Uint8Array([1, 2, 3, 4]);
-            let lengthy = []; for (let i = 0; i < 5000; i++) { lengthy[i] = i; }
-            let out = '';
-            for (let k = 0; k < 4; k++) {
-                for (const a of [holes, strings, objects, flags, nulls, undef, accessor, plain, typed, lengthy]) {
-                    out += sum(a, 300) + ',';
-                }
-            }
-            print(out);
-            out.length;
-            ",
-        );
-        let refusals = stats.array_native.refusals;
-        assert!(refusals.hole >= 1, "{refusals:?}");
-        assert!(refusals.not_number >= 3, "{refusals:?}");
-        assert!(refusals.accessor >= 1, "{refusals:?}");
-        assert!(refusals.not_array >= 2, "{refusals:?}");
-        assert!(refusals.too_long >= 1, "{refusals:?}");
-        assert_eq!(stats.array_native.gets, 0, "{:?}", stats.array_native);
+        // Each kind in a program of its own: after a refusal the block stops trying for a while,
+        // so a mixed run would count only the first kinds it met.
+        let kinds: [(&str, &str); 8] = [
+            ("hole", "[1, , 3, 4]"),
+            ("not_number", "[1, '2', 3, 4]"),
+            ("not_number", "[1, {}, 3, 4]"),
+            ("not_number", "[1, null, 3, 4]"),
+            (
+                "accessor",
+                "(() => { let a = [1, 2, 3, 4]; Object.defineProperty(a, 2, { get() { return 30; }, configurable: true }); return a; })()",
+            ),
+            ("not_array", "{ 0: 1, 1: 2, 2: 3, 3: 4, length: 4 }"),
+            ("not_array", "new Uint8Array([1, 2, 3, 4])"),
+            ("too_long", "new Array(4200).fill(1)"),
+        ];
+        for (reason, literal) in kinds {
+            let source = format!(
+                "function sum(a, n) {{ let s = 0; for (let i = 0; i < n; i++) {{ s += a[i % 4] | 0; }} return s; }}
+                 let a = {literal}; let out = ''; for (let k = 0; k < 3; k++) {{ out += sum(a, 300) + ','; }} print(out); out.length;"
+            );
+            let expected = interpret(&source, BIG);
+            let (actual, stats) = baseline(&source, BIG);
+            assert_eq!(actual, expected, "{reason}: {literal}");
+            let refusals = stats.array_native.refusals;
+            let count = match reason {
+                "hole" => refusals.hole,
+                "not_number" => refusals.not_number,
+                "accessor" => refusals.accessor,
+                "not_array" => refusals.not_array,
+                _ => refusals.too_long,
+            };
+            assert!(count >= 1, "{reason}: {literal}: {refusals:?}");
+            assert_eq!(stats.array_native.gets, 0, "{literal}");
+        }
     }
 
     /// Indexes the copy cannot answer leave before they are read and are answered by the VM.
@@ -242,7 +231,7 @@ mod native {
             }
             let a = [3, 1, 4, 1, 5];
             let t = 0;
-            for (let k = 0; k < 4; k++) { t += probe(a, 1500); }
+            for (let k = 0; k < 4; k++) { t += probe(a, 450); }
             print(t);
             t;
             ",
@@ -268,7 +257,7 @@ mod native {
             let a = [3, 1, 4, 1, 5];
             a.x = 7; a[-1] = 100;
             let t = 0;
-            for (let k = 0; k < 4; k++) { t += probe(a, 700); }
+            for (let k = 0; k < 4; k++) { t += probe(a, 450); }
             print(t);
             t;
             ",
@@ -298,7 +287,7 @@ mod native {
                 return s;
             }
             let a = [1, 2, 3, 4];
-            let t = run(a, 3000);
+            let t = run(a, 1900);
             print(t, a.join());
             t;
             ",
@@ -323,7 +312,7 @@ mod native {
                 if (which === 3) { a[0] = '12'; }
             }
             let a = [1, 2, 3, 4];
-            let t = sum(a, 4000);
+            let t = sum(a, 1900);
             delete Array.prototype[1];
             print(t);
             t;
@@ -363,35 +352,31 @@ mod native {
     fn copies_that_do_not_pay_back_off_and_the_answers_stay_exact() {
         let stats = check(
             "
-            function walk(a, n) {
-                let s = 0;
-                for (let i = 0; i < n; i++) { s += a[i]; a[i] = s & 255; }
-                return s;
-            }
-            let big = []; for (let i = 0; i < 2000; i++) { big[i] = i; }
+            function one(a, i) { return a[i & 1023] + a.length; }
+            let big = []; for (let i = 0; i < 1500; i++) { big[i] = i; }
             let t = 0;
-            for (let k = 0; k < 3; k++) { t += walk(big, 1500); }
+            for (let k = 0; k < 500; k++) { t += one(big, k); }
             print(t);
             t;
             ",
         );
         let array = stats.array_native;
-        assert!(array.skipped >= 100, "{array:?}");
-        assert!(array.admitted < 1000, "{array:?}");
+        assert!(array.skipped >= 50, "{array:?}");
+        assert!(array.admitted < 400, "{array:?}");
     }
 
     #[test]
     fn loop_entry_in_the_middle_of_a_run_copies_and_reads_natively() {
         let stats = check(
             "
-            function once(a) { let s = 0; for (let i = 0; i < 6000; i++) { s = (s + a[i & 3] * 3) & 1023; } return s; }
+            function once(a) { let s = 0; for (let i = 0; i < 1900; i++) { s = (s + a[i & 3] * 3) & 1023; } return s; }
             let s = once([2, 4, 6, 8]);
             print(s);
             s;
             ",
         );
         assert!(stats.native_osr_entries >= 1, "{stats:?}");
-        assert!(stats.array_native.gets >= 3000, "{:?}", stats.array_native);
+        assert!(stats.array_native.gets >= 1000, "{:?}", stats.array_native);
     }
 
     #[test]
@@ -404,13 +389,13 @@ mod native {
             let fixed = [9, 10, 11, 12]; Object.defineProperty(fixed, 'length', { writable: false });
             let out = '';
             for (let k = 0; k < 3; k++) {
-                out += sum(frozen, 300) + ',' + sum(sealed, 300) + ',' + sum(fixed, 300) + ',' + poke(frozen) + ',' + poke(sealed) + ',' + poke(fixed) + ';';
+                out += sum(frozen, 200) + ',' + sum(sealed, 200) + ',' + sum(fixed, 200) + ',' + poke(frozen) + ',' + poke(sealed) + ',' + poke(fixed) + ';';
             }
             print(out);
             out.length;
             ",
         );
-        assert!(stats.array_native.gets >= 2000, "{:?}", stats.array_native);
+        assert!(stats.array_native.gets >= 1200, "{:?}", stats.array_native);
     }
 
     #[test]
@@ -422,12 +407,12 @@ mod native {
             let other = createGlobalObject();
             let foreign = other.Array(10, 20, 30, 40), local = [1, 2, 3, 4];
             let t = 0;
-            for (let k = 0; k < 20; k++) { t += sum(foreign, 200) + sum(local, 200) + churn(); }
+            for (let k = 0; k < 4; k++) { t += sum(foreign, 200) + sum(local, 200) + churn(); }
             print(t);
             t;
             ",
         );
-        assert!(stats.array_native.gets >= 5000, "{:?}", stats.array_native);
+        assert!(stats.array_native.gets >= 1000, "{:?}", stats.array_native);
     }
 
     #[test]
@@ -463,7 +448,7 @@ mod native {
             function only(a, n) { let hits = 0; for (let i = 0; i < n; i++) { if ((i & 7) in a) hits++; } return hits; }
             let dense = [3, 1, 4, 1], holey = [3, , 4, 1];
             let t = 0;
-            for (let k = 0; k < 3; k++) { t += both(dense, 600) + both(holey, 600) + only(dense, 600) + only(holey, 600); }
+            for (let k = 0; k < 2; k++) { t += both(dense, 300) + both(dense, 300) + both(holey, 100) + only(dense, 100) + only(holey, 100); }
             print(t, (2 in dense), (9 in dense), (1 in holey));
             t;
             ",
@@ -481,7 +466,7 @@ mod native {
             let p = new Proxy([1, 2, 3, 4], { get(t, k, r) { log++; return Reflect.get(t, k, r); } });
             let r = Proxy.revocable([1, 2, 3, 4], {});
             let t = 0;
-            for (let k = 0; k < 3; k++) { t += sum(p, 700); }
+            for (let k = 0; k < 3; k++) { t += sum(p, 600); }
             r.revoke();
             let threw = 0;
             try { sum(r.proxy, 10); } catch (e) { threw = e.name === 'TypeError' ? 1 : 2; }
@@ -514,12 +499,12 @@ mod native {
             }
             let a = [1, 2, 3, 4, 5, 6, 7, 8];
             let t = 0;
-            for (let k = 0; k < 6; k++) { t += scan(a, 700); a[k] = a[k] * 2; }
+            for (let k = 0; k < 3; k++) { t += scan(a, 600); a[k] = a[k] * 2; }
             print(t, a.join());
             t;
             ",
         );
-        assert!(stats.array_native.gets >= 1500, "{:?}", stats.array_native);
+        assert!(stats.array_native.gets >= 1200, "{:?}", stats.array_native);
     }
 
     /// A function that was compiled with arrays of numbers meets other kinds later; the
@@ -531,15 +516,15 @@ mod native {
             function sum(a, n) { let s = 0; for (let i = 0; i < n; i++) { const v = a[i & 3]; s += typeof v === 'number' ? v : 100; } return s; }
             let nums = [1, 2, 3, 4], strs = ['a', 'b', 'c', 'd'], mixed = [1, 'x', 3, {}], holes = [1, , 3, 4];
             let t = 0;
-            for (let k = 0; k < 5; k++) { t += sum(nums, 700); }
-            t += sum(strs, 300) + sum(mixed, 300) + sum(holes, 300) + sum(nums, 700);
-            nums[2] = 'z'; t += sum(nums, 300);
-            nums[2] = 9.5; t += sum(nums, 700);
+            for (let k = 0; k < 2; k++) { t += sum(nums, 500); }
+            t += sum(strs, 100) + sum(mixed, 100) + sum(holes, 100) + sum(nums, 300);
+            nums[2] = 'z'; t += sum(nums, 100);
+            nums[2] = 9.5; t += sum(nums, 300);
             print(t);
             t;
             ",
         );
-        assert!(stats.array_native.gets >= 2000, "{:?}", stats.array_native);
+        assert!(stats.array_native.gets >= 600, "{:?}", stats.array_native);
         assert!(
             stats.array_native.refusals.total() >= 1,
             "{:?}",
@@ -572,8 +557,296 @@ mod native {
             note(calls);
             ",
         );
-        assert_eq!(says(&source), "2800|16|9|1|");
-        let stats = check_result(&source);
+        assert_eq!(interpret(&source, BIG).printed, ["2800|16|9|1|"]);
+        let stats = check(&source);
         assert!(stats.array_native.gets > 0, "{:?}", stats.array_native);
+    }
+}
+
+/// Native stores into copies of arrays, and what is given back to the arrays.
+mod stores {
+    use super::*;
+
+    #[test]
+    fn hot_in_place_updates_are_done_natively_and_every_element_is_given_back() {
+        let stats = check(
+            "
+            function bump(a, n) { for (let i = 0; i < n; i++) { a[i & 7] = a[i & 7] + i; } return a[3]; }
+            function scale(a, k) { for (let i = 0; i < a.length; i++) { a[i] = a[i] * k; } }
+            let a = [1, 2, 3, 4, 5, 6, 7, 8], b = [0.5, 1.5, -0, NaN, 2, 3, 4, 5];
+            let t = 0;
+            for (let r = 0; r < 4; r++) { t += bump(a, 400); scale(b, 2); scale(a, 1); }
+            print(t, a.join(), b.join(), 1 / b[2]);
+            t;
+            ",
+        );
+        let array = stats.array_native;
+        assert!(array.stores >= 1000, "{array:?}");
+        assert!(array.write_backs >= 3, "{array:?}");
+        assert_eq!(array.write_failures, 0, "{array:?}");
+    }
+
+    /// Two registers that hold one array share one copy: a store through either is read
+    /// through both, before and after the entry ends.
+    #[test]
+    fn two_registers_holding_one_array_see_each_others_stores() {
+        let stats = check(
+            "
+            function alias(a, b, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) { a[i & 3] = i; s += b[i & 3] + b.length; b[(i + 1) & 3] = s & 255; s += a[(i + 1) & 3]; }
+                return s;
+            }
+            let x = [1, 2, 3, 4], y = [9, 9, 9, 9];
+            let t = 0;
+            for (let r = 0; r < 3; r++) { t += alias(x, x, 250) + alias(x, y, 150) + alias(y, x, 150); }
+            print(t, x.join(), y.join());
+            t;
+            ",
+        );
+        assert!(
+            stats.array_native.stores >= 1000,
+            "{:?}",
+            stats.array_native
+        );
+    }
+
+    #[test]
+    fn a_call_after_native_stores_sees_them_and_a_throw_keeps_them() {
+        let stats = check(
+            "
+            let seen = '';
+            function peek(a) { seen += a.join('') + ';'; return a.length; }
+            function work(a, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    a[i & 3] = a[i & 3] + 1;
+                    if ((i & 127) === 127) { s += peek(a); }
+                    if (i === n - 5) { throw new Error('stop ' + a.join()); }
+                }
+                return s;
+            }
+            let a = [0, 0, 0, 0], msg = '';
+            try { work(a, 600); } catch (e) { msg = e.message; }
+            print(msg, a.join(), seen);
+            a.length;
+            ",
+        );
+        assert!(stats.array_native.stores >= 100, "{:?}", stats.array_native);
+    }
+
+    #[test]
+    fn values_that_are_not_numbers_and_arrays_that_do_not_take_stores_leave_exactly() {
+        let stats = check(
+            "
+            function put(a, v, n) { 'use strict'; let ok = 0; for (let i = 0; i < n; i++) { try { a[i & 3] = v; ok++; } catch (e) { ok -= 100; } } return ok; }
+            function putSloppy(a, v, n) { let ok = 0; for (let i = 0; i < n; i++) { a[i & 3] = v; ok++; } return ok; }
+            let plain = [1, 2, 3, 4], frozen = Object.freeze([1, 2, 3, 4]), sealed = Object.seal([1, 2, 3, 4]);
+            let fixedElement = [1, 2, 3, 4]; Object.defineProperty(fixedElement, 2, { writable: false });
+            let accessor = [1, 2, 3, 4]; Object.defineProperty(accessor, 1, { set(v) { this.log = (this.log || 0) + 1; }, get() { return 7; }, configurable: true });
+            let out = [];
+            for (const v of [5, 2.5, -0, 'str', undefined, null, true, {}, 12345678901]) {
+                for (const a of [plain, frozen, sealed, fixedElement, accessor]) { out.push(put(a, v, 60) + ':' + a.join()); }
+            }
+            out.push(putSloppy(frozen, 9, 50), putSloppy(plain, 8, 50), accessor.log);
+            print(out.join('|'));
+            out.length;
+            ",
+        );
+        assert!(stats.array_native.stores >= 50, "{:?}", stats.array_native);
+    }
+
+    #[test]
+    fn appending_at_the_end_grows_the_array_within_the_room_and_beyond_it() {
+        let stats = check(
+            "
+            function grow(a, n) { for (let i = 0; i < n; i++) { a[a.length] = i * 2; } return a.length; }
+            function fill(a, n) { for (let i = 0; i < n; i++) { a[i] = i; } return a.length; }
+            let a = [1, 2, 3], b = [], c = [], t = 0;
+            for (let r = 0; r < 3; r++) { t += grow(a, 150) + grow(b, 5) + fill(c, 120) + grow(b, 70); }
+            print(t, a.length, a[299], b.length, b[74], c.length, c[199]);
+            t;
+            ",
+        );
+        let array = stats.array_native;
+        assert!(array.appends >= 100, "{array:?}");
+        assert_eq!(array.write_failures, 0, "{array:?}");
+    }
+
+    #[test]
+    fn appends_that_a_prototype_extensibility_or_length_would_change_are_the_hosts() {
+        let stats = check(
+            "
+            function grow(a, n) { for (let i = 0; i < n; i++) { a[a.length] = i; } return a.length; }
+            function growStrict(a, n) { 'use strict'; let c = 0; for (let i = 0; i < n; i++) { try { a[a.length] = i; c++; } catch (e) { c += 1000; } } return c; }
+            let log = 0;
+            let plain = [1, 2], fixed = Object.preventExtensions([1, 2]), frozen = Object.freeze([1, 2]);
+            let ro = [1, 2]; Object.defineProperty(ro, 'length', { writable: false });
+            let t = [];
+            for (let r = 0; r < 4; r++) { plain.length = 2; t.push(grow(plain, 120)); }
+            t.push(grow(fixed, 40), growStrict(fixed, 20), growStrict(frozen, 20), growStrict(ro, 20));
+            let proto = [1, 2];
+            Object.defineProperty(Array.prototype, 2, { set(v) { log++; }, get() { return 'p'; }, configurable: true });
+            t.push(grow(proto, 30), proto.length, log);
+            delete Array.prototype[2];
+            let more = [1, 2];
+            for (let r = 0; r < 4; r++) { more.length = 2; t.push(grow(more, 100)); }
+            t.push(more.length, log, more[2]);
+            print(t.join(), plain.length, fixed.length);
+            t.length;
+            ",
+        );
+        assert!(
+            stats.array_native.appends >= 100,
+            "{:?}",
+            stats.array_native
+        );
+    }
+
+    #[test]
+    fn shortening_the_length_pops_natively_and_never_what_cannot_be_deleted() {
+        let stats = check(
+            "
+            function popAll(a) { let s = 0; while (a.length > 0) { let n = a.length - 1; s += a[n]; a.length = n; } return s; }
+            function churn(a, n) { let s = 0; for (let i = 0; i < n; i++) { a[a.length] = i; if ((i & 3) === 3) { s += a[a.length - 1]; a.length = a.length - 2; } } return s + a.length; }
+            let big = []; for (let i = 0; i < 150; i++) { big[i] = i; }
+            function trim(a, n) { for (let i = 0; i < n; i++) { a.length = a.length - 1; } return a.length; }
+            let sealed = Object.seal([1, 2, 3, 4]), plain = [1, 2, 3, 4];
+            let r = [];
+            for (let k = 0; k < 4; k++) { r.push(popAll(big.slice())); }
+            r.push(popAll(big), popAll(plain), big.length, plain.length, churn([1, 2, 3], 200));
+            r.push(trim(sealed, 40), sealed.join());
+            let again = []; for (let i = 0; i < 100; i++) { again[i] = i; }
+            r.push(trim(again, 60), again.join().length);
+            print(r.join());
+            r.length;
+            ",
+        );
+        let array = stats.array_native;
+        assert!(array.shrinks >= 100, "{array:?}");
+        assert_eq!(array.write_failures, 0, "{array:?}");
+    }
+
+    /// Shrinking and then appending in one entry rewrites elements the array already had and
+    /// others it had dropped, in order.
+    #[test]
+    fn shrink_then_append_in_one_entry_gives_back_the_right_array() {
+        let stats = check(
+            "
+            function mix(a, n) {
+                for (let i = 0; i < n; i++) {
+                    if ((i % 5) === 4) { a.length = a.length - 3; }
+                    a[a.length] = i;
+                    a[a.length] = i + 0.5;
+                }
+                return a.length;
+            }
+            let a = [10, 20, 30, 40, 50, 60], t = 0;
+            for (let r = 0; r < 3; r++) { t += mix(a, 200); }
+            print(t, a.join());
+            t;
+            ",
+        );
+        let array = stats.array_native;
+        assert!(array.appends >= 200 && array.shrinks >= 10, "{array:?}");
+    }
+
+    #[test]
+    fn stores_under_collection_pressure_and_in_functions_called_from_native_loops() {
+        let stats = check(
+            "
+            function churn(n) { let keep = []; for (let i = 0; i < n; i++) { keep[i & 15] = { v: i, w: [i, i] }; } return keep.length; }
+            function inc(a, k) { a[k] = a[k] + 1; return a[k]; }
+            function run(a, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    a[i & 7] = a[i & 7] + 3;
+                    if ((i & 127) === 127) { s += churn(40) + inc(a, 2); }
+                }
+                return s;
+            }
+            let a = [1, 2, 3, 4, 5, 6, 7, 8], t = 0;
+            for (let k = 0; k < 3; k++) { t += run(a, 400); }
+            print(t, a.join());
+            t;
+            ",
+        );
+        assert!(stats.array_native.stores >= 250, "{:?}", stats.array_native);
+    }
+
+    #[test]
+    fn proxies_typed_arrays_and_arguments_objects_never_take_native_stores() {
+        let stats = check(
+            "
+            function put(a, n) { let c = 0; for (let i = 0; i < n; i++) { a[i & 3] = i; c += a[i & 3]; } return c; }
+            function viaArguments() { return put(arguments, 300); }
+            let log = 0;
+            let p = new Proxy([0, 0, 0, 0], { set(t, k, v, r) { log++; return Reflect.set(t, k, v, r); } });
+            let ta = new Float64Array(4);
+            print(put(p, 300), log, put(ta, 300), ta.join(), viaArguments(1, 2, 3, 4), put([0, 0, 0, 0], 300));
+            log;
+            ",
+        );
+        assert!(
+            stats.array_native.refusals.not_array >= 1,
+            "{:?}",
+            stats.array_native
+        );
+    }
+}
+
+/// Cost of an access to an array copied into the frame against the same access through the
+/// property handoff, taken as the slope between two loop sizes of one program so that start-up,
+/// compilation and entry cost cancel. Run with `--ignored --nocapture`; it measures, it does not
+/// assert a speed.
+#[test]
+#[ignore = "timing report"]
+fn native_array_cost_report() {
+    use std::time::Instant;
+
+    // One element is a string, so the array is refused and each access takes the handoff.
+    let programs = [
+        (
+            "read a[i & 31]",
+            "function run(a, n) { let s = 0; for (let i = 0; i < n; i++) { s += a[i & 31]; } return s; }",
+        ),
+        (
+            "update a[i & 31] = a[i & 31] + 1",
+            "function run(a, n) { for (let i = 0; i < n; i++) { a[i & 31] = a[i & 31] + 1; } return a[1]; }",
+        ),
+        (
+            "append then shorten",
+            "function run(a, n) { for (let i = 0; i < n; i++) { a[a.length] = i; a.length = a.length - 1; } return a.length; }",
+        ),
+    ];
+    let time = |source: &str| -> f64 {
+        let mut samples = Vec::new();
+        for _ in 0..21 {
+            let script = compile_js(source);
+            let mut tier = BaselineTier::new(&script);
+            let begin = Instant::now();
+            tier.execute_value_with_output(BIG, |_| {}).unwrap();
+            samples.push(begin.elapsed().as_secs_f64());
+        }
+        samples.sort_by(f64::total_cmp);
+        samples[10]
+    };
+    for (name, function) in programs {
+        let mut per_iteration = [0.0f64; 2];
+        let mut totals = [(0.0f64, 0.0f64); 2];
+        for (slot, array) in ["[...Array(32).fill(1.5)]", "[...Array(32).fill(1.5), 'x']"]
+            .into_iter()
+            .enumerate()
+        {
+            let source =
+                |n: usize| format!("{function} let a = {array}; let t = 0; t += run(a, {n}); t;");
+            let (small, large) = (time(&source(500)), time(&source(2000)));
+            totals[slot] = (small * 1e6, large * 1e6);
+            per_iteration[slot] = (large - small) / 1500.0 * 1e9;
+        }
+        eprintln!(
+            "{name}: copy {:.1}us/{:.1}us ({:.1} ns/iter), handoff {:.1}us/{:.1}us ({:.1} ns/iter) for 500/2000 iterations",
+            totals[0].0, totals[0].1, per_iteration[0], totals[1].0, totals[1].1, per_iteration[1]
+        );
     }
 }

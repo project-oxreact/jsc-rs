@@ -1948,12 +1948,18 @@ fn guarded_array_element_fast_paths_osr_length_and_captured_loops_match_interpre
         jit.stats
     );
     assert!(
-        jit.stats.array_index_hits >= 500,
+        jit.stats.array_index_hits
+            + jit.stats.array_native.gets
+            + jit.stats.array_native.lengths
+            + jit.stats.array_native.stores
+            + jit.stats.array_native.appends
+            + jit.stats.array_native.shrinks
+            >= 500,
         "expected dense array element fast-path hits: {:?}",
         jit.stats
     );
     assert!(
-        jit.stats.property_cache_hits >= 300,
+        jit.stats.property_cache_hits + jit.stats.array_native.lengths >= 300,
         "expected arr.length fast-path hits: {:?}",
         jit.stats
     );
@@ -2090,7 +2096,13 @@ fn array_holes_prototypes_invalidations_exceptions_gc_and_exact_budgets() {
     assert_eq!(tier.refusal(Some(1)), None, "writeLoop should compile");
     let stats = tier.stats();
     assert!(
-        stats.array_index_hits >= 100,
+        stats.array_index_hits
+            + stats.array_native.gets
+            + stats.array_native.lengths
+            + stats.array_native.stores
+            + stats.array_native.appends
+            + stats.array_native.shrinks
+            >= 100,
         "expected dense array hits before invalidation: {stats:?}"
     );
     assert!(

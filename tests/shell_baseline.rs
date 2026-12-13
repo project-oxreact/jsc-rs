@@ -506,6 +506,25 @@ mod linux_x86_64 {
                 ",
             ),
             (
+                "native_numeric_array_stores",
+                "
+                function bump(a, n) { for (let i = 0; i < n; i++) { a[i & 3] = a[i & 3] + i; } return a[1]; }
+                function grow(a, n) { for (let i = 0; i < n; i++) { a[a.length] = i * 2; } return a.length; }
+                function shrink(a, n) { for (let i = 0; i < n; i++) { a.length = a.length - 1; } return a.length; }
+                function alias(a, b, n) { let s = 0; for (let i = 0; i < n; i++) { a[i & 1] = i; s += b[i & 1]; } return s; }
+                let a = [1, 2, 3, 4], g = [], t = 0, rows = [];
+                for (let k = 0; k < 3; k++) { t += bump(a, 120) + grow(g, 250) + shrink(g, 150) + alias(a, a, 60); }
+                rows.push(a.join(), g.length, g[24], g[240], t);
+                let frozen = Object.freeze([1, 2, 3, 4]), sealed = Object.seal([1, 2, 3, 4]), fixed = Object.preventExtensions([1, 2]);
+                for (let k = 0; k < 1; k++) { bump(frozen, 40); bump(sealed, 40); grow(fixed, 40); shrink(sealed, 40); }
+                rows.push(frozen.join(), sealed.join(), fixed.join());
+                let s2 = [0.5, -0, NaN, 1e300], odd = [1, 2, 3, 4]; odd[1] = 'x'; odd[2] = {};
+                for (let k = 0; k < 1; k++) { bump(s2, 40); bump(odd, 40); }
+                rows.push(s2.join(), String(odd), 1 / s2[1]);
+                print('native_stores', rows.join('|'));
+                ",
+            ),
+            (
                 "hot_arith_double_osr_and_calls",
                 "
                 function leaf(a, b) { return a * 3 + b - 0.5; }
