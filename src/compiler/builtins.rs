@@ -95,6 +95,14 @@ pub(super) enum Host {
     NumberMethod(NumberMethod),
     Json(JsonMethod),
     StringMethod(StringMethod),
+    /// The concise non-callable error for a custom `Symbol.search`.
+    CheckSearchMethod,
+    /// Whether the default search path must ToString an object pattern.
+    SearchNeedsStringConversion,
+    /// Create the RegExp used by the default search path.
+    SearchCreateRegExp,
+    /// Whether the created RegExp exposes `Symbol.search` at all.
+    SearchHasMethod,
     IsArray,
     ArrayIteration(Iteration),
     BorrowedSlice(super::array_slice::Step),
@@ -309,6 +317,11 @@ impl StringMethod {
         argument: Option<&RuntimeValue>,
         offset: usize,
     ) -> Result<(), Error> {
+        // `search` performs its own observable Symbol.search lookup in the
+        // compiler lowering before this default regex path is reached.
+        if matches!(self, Self::Search) {
+            return Ok(());
+        }
         let (Some(kind), Some(RuntimeValue::Object(object))) = (self.protocol(), argument) else {
             return Ok(());
         };
@@ -1293,6 +1306,16 @@ impl Builtin {
             Host::NumberIsSafeInteger => {
                 Word::from_bool(number_value().is_some_and(numeric::is_safe_integer))
             }
+            Host::CheckSearchMethod => return runtime.check_search_method(first, site),
+            Host::SearchNeedsStringConversion => {
+                return Ok(Word::from_bool(matches!(
+                    first,
+                    RuntimeValue::Object(object) if !object.is_regexp()
+                ))
+                .into());
+            }
+            Host::SearchCreateRegExp => return runtime.search_create_regexp(first, site),
+            Host::SearchHasMethod => return runtime.search_has_method(first),
             Host::ArrayIteration(_)
             | Host::MapGetOrInsertComputed
             | Host::HasMethod { .. }

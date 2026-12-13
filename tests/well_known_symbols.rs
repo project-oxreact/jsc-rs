@@ -281,10 +281,6 @@ fn protocols_that_need_a_script_call_name_themselves() {
             "Symbol.split",
         ),
         (
-            "'abc'.search({[Symbol.search]() { return 1; }})",
-            "Symbol.search",
-        ),
-        (
             "'abc'.match({[Symbol.match]() { return 1; }})",
             "Symbol.match",
         ),

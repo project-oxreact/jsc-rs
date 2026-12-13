@@ -92,7 +92,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "set-iterator-fast-iterator-proto-symbol-iterator-overridden.js",
         Fails("opcode: \"op_iterator_open\""),
     ),
-    ("string-symbol-customization.js", Fails("Symbol.search")),
+    ("string-symbol-customization.js", Fails("Symbol.match")),
     ("symbol-and-string-constructor.js", Passes),
     ("symbol-array-from.js", Fails("Unsupported call target")),
     ("symbol-define-property.js", Passes),

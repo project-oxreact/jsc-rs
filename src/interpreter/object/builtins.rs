@@ -319,6 +319,34 @@ impl Runtime<'_> {
         Ok(R::Object(iterator))
     }
 
+    pub(crate) fn search_create_regexp(&self, pattern: &R, site: Site<'_>) -> Result<R, Error> {
+        self.regexp_argument(Some(pattern), site)
+    }
+
+    pub(crate) fn search_has_method(&self, value: &R) -> Result<R, Error> {
+        let has = match value {
+            R::Object(object) => object
+                .has_well_known(super::WellKnown::Search)
+                .map_err(|_| Error::Heap)?,
+            _ => false,
+        };
+        Ok(Word::from_bool(has).into())
+    }
+
+    pub(crate) fn check_search_method(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
+        if matches!(value, R::Object(object) if object.is_callback()) {
+            return Ok(Word::UNDEFINED.into());
+        }
+        let description = match value {
+            R::Object(object) if object.is_array().unwrap_or(false) => "Array".to_owned(),
+            R::Object(_) => "Object".to_owned(),
+            R::String(units) => format!("\"{}\"", String::from_utf16_lossy(units)),
+            R::Rope(_) => format!("\"{}\"", value),
+            _ => value.to_string(),
+        };
+        Err(self.throw_type_error(&format!("{description} is not a function"), site))
+    }
+
     fn regexp_argument(&self, pattern: Option<&R>, site: Site<'_>) -> Result<R, Error> {
         self.regexp_argument_with_flags(pattern, Flags::EMPTY, site)
     }
