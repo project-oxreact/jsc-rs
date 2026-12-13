@@ -41,9 +41,16 @@ pub(crate) struct Bridge {
 }
 
 pub(super) fn body(proc: &Procedure, b: &Block) -> Option<(Body, Vec<usize>)> {
+    body_forwarded(proc, b, Handoff::default())
+}
+pub(super) fn body_forwarded(
+    proc: &Procedure,
+    b: &Block,
+    handoff: Handoff<'_>,
+) -> Option<(Body, Vec<usize>)> {
     let ids = proc.get_block_values(b.id)?;
     let first = ids.first()?.index();
-    let body = Leaf::body(proc, ids, b.inputs, &b.outputs)?;
+    let body = Leaf::body_forwarded(proc, ids, b.inputs, &b.outputs, handoff)?;
     let mut slots = Vec::new();
     for value in &b.outputs {
         let src = value.index().checked_sub(first)? as usize;

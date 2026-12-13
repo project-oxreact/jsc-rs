@@ -148,6 +148,14 @@ pub(crate) struct Leaf {
     pub(crate) entries: std::cell::Cell<u64>,
 }
 
+// Private to adjacent bodies within one sealed mapping. No register
+// value is live across a dispatch, import, trap or loop backedge.
+#[derive(Default)]
+struct Handoff<'a> {
+    sources: &'a [Option<usize>],
+    take_rax: bool,
+    leave_rax: bool,
+}
 struct Body {
     enc: X86_64Encoder,
     slots: usize,
@@ -216,7 +224,21 @@ impl Leaf {
     }
 
     fn body(proc: &Procedure, ids: &[ValueId], inputs: usize, outputs: &[ValueId]) -> Option<Body> {
-        let places = locations(proc, ids, outputs)?;
+        Self::body_forwarded(proc, ids, inputs, outputs, Handoff::default())
+    }
+    fn body_forwarded(
+        proc: &Procedure,
+        ids: &[ValueId],
+        inputs: usize,
+        outputs: &[ValueId],
+        handoff: Handoff<'_>,
+    ) -> Option<Body> {
+        if handoff.take_rax && proc.get_value(*ids.first()?)?.as_argument_reg()?.index() != 0 {
+            return None;
+        }
+        // A register-only return discards this callee's entire frame.
+        // The sole result must be the very last instruction before return.
+        let places = locations(proc, ids, if handoff.leave_rax { &[] } else { outputs })?;
         let mut reuses = 0;
         let start = ids.first()?.index();
         let mut enc = X86_64Encoder::new();
@@ -238,7 +260,21 @@ impl Leaf {
                     if reg >= inputs {
                         return None;
                     }
-                    enc.movq_mr((reg * 8) as i32, R8, Rax);
+                    if handoff.take_rax && reg == 0 {
+                        if slot != 0 {
+                            return None;
+                        }
+                        reuses += 1;
+                    } else if let Some(&Some(src)) = handoff.sources.get(reg) {
+                        // Stores for prior SSA nodes touch only smaller
+                        // slots. Equality is safe: load precedes definition.
+                        if src < slot || src >= 512 {
+                            return None;
+                        }
+                        enc.movq_mr((src * 8) as i32, R9, Rax);
+                    } else {
+                        enc.movq_mr((reg * 8) as i32, R8, Rax);
+                    }
                 }
                 Const32 => enc.movl_i32r(v.as_const32()?, Rax),
                 Const64 => enc.movq_i64r(v.as_const64()? as u64, Rax),
@@ -454,6 +490,14 @@ impl Leaf {
                         enc.testl_rr(Rax, Rax);
                         enc.setcc_r(super::x86_64::Condition::NotEqual, Rax);
                         enc.movzbl_rr(Rax, Rax);
+                    } else if handoff.leave_rax {
+                        let last = ids.get(slot.checked_sub(1)?)?;
+                        if v.opcode() != Return
+                            || v.children() != [*last]
+                            || outputs.last() != Some(last)
+                        {
+                            return None;
+                        }
                     } else {
                         enc.movl_i32r(0, Rax);
                     }

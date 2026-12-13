@@ -5085,13 +5085,16 @@ fn bounded_counted_cpu() {
             times.sort_unstable();
             let r = i.b3_report();
             eprintln!(
-                "{name} native={native} cpu_ns={} entries={} ir={} dispatch={} slide={} graph={}",
+                "{name} native={native} cpu_ns={} entries={} ir={} dispatch={} slide={} graph={} forwarded={} copied={} registers={}",
                 times[2],
                 (r.native_entries - before.native_entries) / 640,
                 (r.ir_entries - before.ir_entries) / 640,
                 visits / 640,
                 slides / 640,
-                (r.graph_calls - before.graph_calls) / 640
+                (r.graph_calls - before.graph_calls) / 640,
+                (r.forwarded_results - before.forwarded_results) / 640,
+                (r.copied_results - before.copied_results) / 640,
+                (r.register_results - before.register_results) / 640
             );
         }
     }
@@ -5169,4 +5172,564 @@ fn counted_regions_bind_two_live_cells_and_decline_import_aliases() {
             assert_eq!(r.cell_exits, 0);
         }
     }
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn counted_mixed_windows_publish_completed_writes_and_resume_after_grow() {
+    let bytes = counted_cases();
+    let mut hot = Instance::new(&bytes).unwrap();
+    hot.enable_hot_b3(1);
+    let mut slow = Instance::new(&bytes).unwrap();
+    slow.enable_hot_b3(100000);
+    let entry = hot.function_index("mixed").unwrap();
+    let mut compare = |hot: &mut Instance, addr, fuel| {
+        let args = [Value::I32(66), Value::I32(addr)];
+        let r = hot.b3_report();
+        hot.set_fuel(fuel);
+        slow.set_fuel(fuel);
+        let expected = slow.call("mixed", &args);
+        assert_eq!(hot.call("mixed", &args), expected);
+        assert_eq!(slow.fuel_left(), hot.fuel_left());
+        for name in ["x", "y"] {
+            assert_eq!(hot.global(name), slow.global(name));
+        }
+        assert_eq!(
+            hot.b3_profile(entry).unwrap().last_trap,
+            slow.b3_profile(entry).unwrap().last_trap
+        );
+        assert_eq!(&*hot.memory("mem").unwrap(), &*slow.memory("mem").unwrap());
+        let after = hot.b3_report();
+        if addr == 65529 {
+            assert_eq!(after.window_accesses - r.window_accesses, 6 * fuel.min(66));
+            assert_eq!(
+                after.window_checks - r.window_checks,
+                fuel.min(66).div_ceil(64)
+            );
+            assert_eq!(
+                after.native_entries - r.native_entries,
+                fuel.min(66).div_ceil(64)
+            );
+        } else {
+            assert_eq!(expected, Err(CallError::Trap(Trap::OutOfBoundsMemory)));
+            assert!(after.window_misses > r.window_misses);
+        }
+    };
+    for fuel in [1, 2, 3, 63, 64, 65, 66, 67] {
+        compare(&mut hot, 65529, fuel);
+    }
+    for addr in [65530, 65534, 65535, 65536, -1] {
+        compare(&mut hot, addr, 66);
+    }
+    for delta in [0, 1] {
+        let r = hot.b3_report();
+        let addr = if delta == 0 { 65529 } else { 65534 };
+        for i in [&mut hot, &mut slow] {
+            i.exported_memory("mem").unwrap().grow(delta).unwrap();
+            i.set_fuel(66);
+        }
+        let args = [Value::I32(66), Value::I32(addr)];
+        assert_eq!(hot.call("mixed", &args), slow.call("mixed", &args));
+        assert_eq!(&*hot.memory("mem").unwrap(), &*slow.memory("mem").unwrap());
+        let after = hot.b3_report();
+        assert_eq!(after.relocation_exits - r.relocation_exits, 1);
+        assert_eq!(after.window_accesses - r.window_accesses, 396);
+    }
+}
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn counted_mixed_offsets_wrap_before_the_memarg_and_keep_numeric_trap_pcs() {
+    let mut m = Module::new();
+    m.memory(1, Some(2));
+    m.export("m", 2, 0);
+    let x = m.global(I32, true, Code::new().i32(0));
+    let y = m.global(I64, true, Code::new().i64(0));
+    m.export("x", 3, x);
+    m.export("y", 3, y);
+    let addr = || Code::new().get(0).i32(2).op(0x6a);
+    let entry = m.export_func(
+        "run",
+        &[I32, I32],
+        &[I32],
+        &[],
+        Code::new()
+            .loop_(
+                &[0x40],
+                Code::new()
+                    .global_get(x)
+                    .i32(1)
+                    .op(0x6a)
+                    .global_set(x)
+                    .then(addr())
+                    .i64(-129)
+                    .mem(0x37, 0, 1)
+                    .then(addr())
+                    .get(1)
+                    .mem(0x3b, 0, 3)
+                    .then(addr())
+                    .mem(0x34, 0, 1)
+                    .global_set(y)
+                    .then(addr())
+                    .mem(0x2c, 0, 2)
+                    .get(1)
+                    .i32(2)
+                    .op(0x6b)
+                    .op(0x6d)
+                    .op(0x1a)
+                    .get(1)
+                    .i32(1)
+                    .op(0x6b)
+                    .tee(1)
+                    .br_if(0),
+            )
+            .global_get(x),
+    );
+    let bytes = m.build();
+    let mut hot = Instance::new(&bytes).unwrap();
+    hot.enable_hot_b3(1);
+    let mut slow = Instance::new(&bytes).unwrap();
+    slow.enable_hot_b3(100000);
+    for (base, n, fuel) in [
+        (-2, 1, 1),
+        (-3, 1, 1),
+        (65525, 5, 3),
+        (65525, 5, 5),
+        (65526, 5, 5),
+        (-1, 67, 67),
+    ] {
+        let args = [Value::I32(base), Value::I32(n)];
+        hot.set_fuel(fuel);
+        slow.set_fuel(fuel);
+        assert_eq!(hot.call("run", &args), slow.call("run", &args));
+        for name in ["x", "y"] {
+            assert_eq!(hot.global(name), slow.global(name));
+        }
+        assert_eq!(hot.fuel_left(), slow.fuel_left());
+        assert_eq!(&*hot.memory("m").unwrap(), &*slow.memory("m").unwrap());
+        assert_eq!(
+            hot.b3_profile(entry).unwrap().last_trap,
+            slow.b3_profile(entry).unwrap().last_trap
+        );
+    }
+    let r = hot.b3_report();
+    assert!(r.window_accesses > 200 && r.native_traps >= 2 && r.window_misses >= 2);
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn counted_diamond_preserves_live_operands_and_both_frame_limits() {
+    let bytes = counted_cases();
+    let limits = Limits {
+        max_call_depth: 3,
+        max_stack_slots: 12,
+        ..Default::default()
+    };
+    let mut hot = Instance::with_limits(&bytes, limits).unwrap();
+    hot.enable_hot_b3(1);
+    let mut slow = Instance::with_limits(&bytes, limits).unwrap();
+    slow.enable_hot_b3(100000);
+    let run = hot.function_index("diamond").unwrap();
+    let args = [Value::I32(66), Value::I32(1)];
+    for i in [&mut hot, &mut slow] {
+        assert_eq!(i.call("diamond", &args).unwrap(), [Value::I32(5)]);
+    }
+    for fuel in (1..=11).chain(188..=200) {
+        let before = hot.b3_report();
+        hot.set_fuel(fuel);
+        slow.set_fuel(fuel);
+        assert_eq!(hot.call("diamond", &args), slow.call("diamond", &args));
+        assert_eq!(hot.fuel_left(), slow.fuel_left());
+        let after = hot.b3_report();
+        assert_eq!(
+            after.diamond_entries - before.diamond_entries,
+            (fuel / 3).min(66).div_ceil(64),
+            "{fuel} {after:?}"
+        );
+        assert_eq!(
+            after.graph_calls - before.graph_calls,
+            (fuel / 3).min(66) * 2
+        );
+        for f in [0, 2, 3, run] {
+            let a = hot.b3_profile(f).unwrap();
+            let b = slow.b3_profile(f).unwrap();
+            assert_eq!(
+                (a.last_trap, a.backedges, a.entries),
+                (b.last_trap, b.backedges, b.entries),
+                "{f} {fuel}"
+            );
+        }
+    }
+    for occupied in [(1, 0), (0, 5)] {
+        for fuel in 1..=4 {
+            let a = hot.begin_bounded(run, &args, fuel, occupied).err();
+            let b = slow.begin_bounded(run, &args, fuel, occupied).err();
+            assert_eq!(a, b);
+            assert_eq!(hot.fuel_left(), slow.fuel_left());
+        }
+    }
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn cold_diamond_releases_storage_and_never_replays_effects_on_cancel_or_reentry() {
+    use super::builder::EXTERNREF;
+    let mut m = Module::new();
+    let sig = m.ty(&[I32], &[I32]);
+    let callback = m.import_func("env", "cb", sig);
+    m.import_global("env", "x", I32, true);
+    m.import_global("env", "y", I32, true);
+    m.import_memory_limits("env", "mem", 1, Some(2));
+    let inc = m.func(
+        sig,
+        &[],
+        Code::new()
+            .global_get(0)
+            .i32(1)
+            .op(0x6a)
+            .global_set(0)
+            .global_get(1)
+            .get(0)
+            .op(0x6a)
+            .global_set(1)
+            .i32(0)
+            .global_get(0)
+            .mem(0x3b, 0, 1)
+            .get(0),
+    );
+    let branch = m.func(
+        sig,
+        &[],
+        Code::new()
+            .get(0)
+            .get(0)
+            .i32(1)
+            .op(0x47)
+            .if_(
+                &[I32],
+                Code::new().get(0).call(inc),
+                Some(Code::new().get(0).call(callback)),
+            )
+            .op(0x6a),
+    );
+    let run = m.export_func(
+        "run",
+        &[I32, EXTERNREF],
+        &[EXTERNREF, I32],
+        &[(1, I32)],
+        Code::new()
+            .loop_(
+                &[0x40],
+                Code::new()
+                    .get(0)
+                    .call(branch)
+                    .set(2)
+                    .get(0)
+                    .i32(1)
+                    .op(0x6b)
+                    .tee(0)
+                    .br_if(0),
+            )
+            .get(1)
+            .get(2),
+    );
+    let x = Global::new(Value::I32(0), true);
+    let y = Global::new(Value::I32(0), true);
+    let mem = Memory::new(1, Some(2)).unwrap();
+    let mut imports = Imports::new();
+    imports.global("env", "x", &x);
+    imports.global("env", "y", &y);
+    imports.memory("env", "mem", &mem);
+    imports.function(
+        "env",
+        "cb",
+        HostFunction::suspending(&[ValueType::I32], &[ValueType::I32], 17),
+    );
+    let mut hot = Instance::with_imports(&m.build(), imports).unwrap();
+    hot.enable_hot_b3(1);
+    let enter = |handle| {
+        let Turn::Import(call) = hot
+            .begin(run, &[Value::I32(12), Value::ExternRef(Some(handle))], 36)
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(call.request.slot, 17);
+        assert_eq!(call.request.args, [Value::I32(1)]);
+        assert!(call.possible_handles().any(|n| n == handle));
+        assert_eq!(hot.fuel_left(), 0);
+        *call
+    };
+    drop(enter(11));
+    assert_eq!(x.get(), Value::I32(11));
+    let before = hot.b3_report();
+    let outer = enter(22);
+    let after = hot.b3_report();
+    assert_eq!(
+        after.diamond_exits - before.diamond_exits,
+        1,
+        "before={before:?} after={after:?}"
+    );
+    assert_eq!(after.graph_calls - before.graph_calls, 22);
+    assert_eq!(after.diamond_entries - before.diamond_entries, 1);
+    assert_eq!(x.get(), Value::I32(22));
+    assert_eq!(y.get(), Value::I32(154));
+    assert_eq!(mem.read(1, 2).unwrap(), [22, 0]);
+    assert_eq!(mem.grow(1), Some(1));
+    x.set(Value::I32(256)).unwrap();
+    drop(enter(33));
+    assert_eq!(x.get(), Value::I32(267));
+    assert_eq!(mem.read(1, 2).unwrap(), [11, 1]);
+    assert_eq!(y.get(), Value::I32(231));
+    hot.invalidate_b3();
+    let Turn::Returned(out) = hot.resume(outer, &[Value::I32(41)], 100).unwrap() else {
+        panic!()
+    };
+    assert_eq!(out, [Value::ExternRef(Some(22)), Value::I32(42)]);
+    assert_eq!(hot.fuel_left(), 0);
+    assert_eq!(x.get(), Value::I32(267));
+    assert_eq!(hot.b3_profile(run).unwrap().stale_resumes, 1);
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn cold_diamond_grow_after_hot_stores_keeps_the_pending_call_budget() {
+    let mut m = Module::new();
+    m.memory(1, Some(3));
+    m.export("m", 2, 0);
+    let ty = m.ty(&[I32], &[I32]);
+    let hot_arm = m.func(ty, &[], Code::new().i32(0).get(0).mem(0x3a, 0, 0).get(0));
+    let grow = m.func(ty, &[], Code::new().i32(1).memory_grow());
+    let wrapper = m.func(
+        ty,
+        &[],
+        Code::new().get(0).i32(1).op(0x47).if_(
+            &[I32],
+            Code::new().get(0).call(hot_arm),
+            Some(Code::new().get(0).call(grow)),
+        ),
+    );
+    m.export_func(
+        "run",
+        &[I32],
+        &[I32],
+        &[(1, I32)],
+        Code::new()
+            .loop_(
+                &[0x40],
+                Code::new()
+                    .get(0)
+                    .call(wrapper)
+                    .set(1)
+                    .get(0)
+                    .i32(1)
+                    .op(0x6b)
+                    .tee(0)
+                    .br_if(0),
+            )
+            .get(1),
+    );
+    let bytes = m.build();
+    let mut hot = Instance::new(&bytes).unwrap();
+    let mut slow = Instance::new(&bytes).unwrap();
+    hot.enable_hot_b3(1);
+    slow.enable_hot_b3(100000);
+    for (n, fuel) in [(1, 3), (16, 48), (16, 46), (16, 47), (16, 48)] {
+        let args = [Value::I32(n)];
+        hot.set_fuel(fuel);
+        slow.set_fuel(fuel);
+        assert_eq!(hot.call("run", &args), slow.call("run", &args));
+        assert_eq!(hot.fuel_left(), slow.fuel_left());
+        assert_eq!(&*hot.memory("m").unwrap(), &*slow.memory("m").unwrap());
+        for f in [hot_arm, grow, wrapper] {
+            assert_eq!(
+                hot.b3_profile(f).unwrap().last_trap,
+                slow.b3_profile(f).unwrap().last_trap
+            );
+        }
+    }
+    assert!(hot.b3_report().diamond_exits >= 2);
+    assert_eq!(hot.memory("m").unwrap()[0], 2);
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn forwarding_avoids_only_proven_copies_across_hot_calls() {
+    let bytes = counted_cases();
+    let args = [Value::I32(48), Value::I32(33)];
+    let mut i = Instance::new(&bytes).unwrap();
+    i.enable_hot_b3(1);
+    let expected = i.call("chain", &args).unwrap();
+    let old = i.b3_report();
+    interp::WORK.set((0, 0));
+    assert_eq!(i.call("chain", &args).unwrap(), expected);
+    let r = i.b3_report();
+    assert_eq!(r.forwarded_results - old.forwarded_results, 144);
+    assert_eq!(r.register_results - old.register_results, 144);
+    assert_eq!(r.copied_results - old.copied_results, 0);
+    assert_eq!(r.native_entries - old.native_entries, 2);
+    assert_eq!(interp::WORK.get(), (2, 1));
+    let mut slow = Instance::new(&bytes).unwrap();
+    interp::WORK.set((0, 0));
+    assert_eq!(slow.call("chain", &args).unwrap(), expected);
+    assert_eq!(interp::WORK.get(), (1442, 241));
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn forwarding_keeps_swapped_results_live_until_their_last_read() {
+    let mut m = Module::new();
+    let pair = m.ty(&[I32, I32], &[I32, I32]);
+    let sig = m.ty(&[I32, I32], &[I32]);
+    // The second word lives below the next input instruction. It needs a
+    // separate copy because the first input overwrites its SSA slot.
+    let swap = m.func(pair, &[], Code::new().get(1).get(0));
+    let div = m.func(sig, &[], Code::new().get(0).get(1).op(0x6d));
+    let wrapper = m.func(sig, &[], Code::new().get(0).get(1).call(swap).call(div));
+    m.export_func(
+        "run",
+        &[I32, I32],
+        &[I32],
+        &[(1, I32)],
+        Code::new()
+            .loop_(
+                &[0x40],
+                Code::new()
+                    .get(1)
+                    .get(0)
+                    .call(wrapper)
+                    .set(2)
+                    .get(0)
+                    .i32(1)
+                    .op(0x6b)
+                    .tee(0)
+                    .br_if(0),
+            )
+            .get(2),
+    );
+    let bytes = m.build();
+    let mut hot = Instance::new(&bytes).unwrap();
+    let mut slow = Instance::new(&bytes).unwrap();
+    hot.enable_hot_b3(1);
+    slow.enable_hot_b3(100000);
+    for (fuel, d) in [
+        (192, 3),
+        (192, 1),
+        (1, 0),
+        (2, 0),
+        (3, 0),
+        (4, 0),
+        (9, 7),
+        (191, 3),
+        (192, 0),
+        (192, 1),
+    ] {
+        let before = hot.b3_report();
+        let args = [Value::I32(48), Value::I32(d)];
+        hot.set_fuel(fuel);
+        slow.set_fuel(fuel);
+        assert_eq!(hot.call("run", &args), slow.call("run", &args));
+        assert_eq!(hot.fuel_left(), slow.fuel_left());
+        assert_eq!(
+            hot.b3_profile(div).unwrap().last_trap,
+            slow.b3_profile(div).unwrap().last_trap
+        );
+        if fuel == 192 && d <= 1 {
+            let r = hot.b3_report();
+            let count = if d == 1 { 48 } else { 1 };
+            assert_eq!(r.forwarded_results - before.forwarded_results, count);
+            assert_eq!(r.register_results - before.register_results, 0);
+            assert_eq!(r.copied_results - before.copied_results, count);
+        }
+    }
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn prepared_diamonds_wait_for_both_targets_at_embedding_heat() {
+    let bytes = counted_cases();
+    let module = wasm_module::parse(&bytes).unwrap();
+    let prepared = Instance::prepare_vm(
+        &bytes,
+        Imports::new(),
+        Limits::default(),
+        Signatures::new(&module),
+    )
+    .unwrap();
+    let mut hot = prepared.finish(&bytes, 144).unwrap();
+    #[cfg(not(feature = "wasm-b3"))]
+    hot.enable_hot_b3(8);
+    let args = [Value::I32(48), Value::I32(33)];
+    assert_eq!(hot.call("diamond", &args).unwrap(), [Value::I32(5)]);
+    let before = hot.b3_report();
+    assert!(before.diamond_entries > 0);
+    hot.set_fuel(144);
+    assert_eq!(hot.call("diamond", &args).unwrap(), [Value::I32(5)]);
+    let r = hot.b3_report();
+    assert_eq!(hot.fuel_left(), 0);
+    assert_eq!(r.diamond_entries - before.diamond_entries, 1);
+    assert_eq!(r.diamond_exits - before.diamond_exits, 0);
+    assert_eq!(r.graph_calls - before.graph_calls, 96);
+    assert_eq!(r.native_entries - before.native_entries, 2);
+    for target in [0, 2] {
+        assert_eq!(hot.b3_profile(target).unwrap().entries, 48);
+    }
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn register_returns_survive_local_initialization_and_fall_back_for_earlier_values() {
+    let mut m = Module::new();
+    let f = m.ty(&[F64], &[F64]);
+    let add = m.func(f, &[], Code::new().get(0).f64(1.25).op(0xa0));
+    let zero = m.func(f, &[(1, F64)], Code::new().get(0).get(1).op(0xa0));
+    // The zero local is the final SSA node, so the returned parameter
+    // must come from its earlier scratch slot.
+    let keep = m.func(f, &[(1, F64)], Code::new().get(0));
+    let wrapper = m.func(
+        f,
+        &[],
+        Code::new().get(0).call(add).call(zero).call(keep).call(add),
+    );
+    m.export_func(
+        "run",
+        &[I32, F64],
+        &[F64],
+        &[],
+        Code::new()
+            .loop_(
+                &[0x40],
+                Code::new()
+                    .get(1)
+                    .call(wrapper)
+                    .set(1)
+                    .get(0)
+                    .i32(1)
+                    .op(0x6b)
+                    .tee(0)
+                    .br_if(0),
+            )
+            .get(1),
+    );
+    let bytes = m.build();
+    let mut hot = Instance::new(&bytes).unwrap();
+    let mut slow = Instance::new(&bytes).unwrap();
+    hot.enable_hot_b3(1);
+    let args = [Value::I32(48), Value::F64(-7.5)];
+    for fuel in [288, 5, 6, 287, 288] {
+        let before = hot.b3_report();
+        hot.set_fuel(fuel);
+        slow.set_fuel(fuel);
+        assert_eq!(hot.call("run", &args), slow.call("run", &args));
+        assert_eq!(hot.fuel_left(), slow.fuel_left());
+        if before.graph_entries != 0 {
+            let r = hot.b3_report();
+            assert_eq!(
+                r.forwarded_results - before.forwarded_results,
+                3 * (fuel / 6)
+            );
+            assert_eq!(r.register_results - before.register_results, 2 * (fuel / 6));
+            assert_eq!(r.copied_results - before.copied_results, 0);
+        }
+    }
+    assert!(hot.b3_report().graph_entries > 0);
 }

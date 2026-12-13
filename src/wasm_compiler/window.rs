@@ -70,14 +70,6 @@ pub(super) struct Span {
     writes: bool,
 }
 impl Span {
-    pub(super) fn include(
-        old: Option<Self>,
-        proc: &Procedure,
-        b: &Block,
-        immutable: u16,
-    ) -> Option<(Self, usize)> {
-        Self::include_forwarded(old, proc, b, immutable, None)
-    }
     pub(super) fn include_forwarded(
         old: Option<Self>,
         proc: &Procedure,
@@ -91,12 +83,16 @@ impl Span {
             .get(b.outputs.len().checked_sub(1 + usize::from(store))?)?;
         let base = Base::fold(proc, addr, immutable).or_else(|| {
             // A read-modify-write may carry a duplicate of its address
-            // under a load. Follow only a proven single predecessor and
+            // under a load or global operation. Follow only a proven single predecessor and
             // only the slots below its operands, never a loaded result.
             let previous = previous?;
             let carried = Base::fold(proc, addr, u16::MAX)?;
-            let (write, ..) = WordAccess::template(previous.exit)?;
-            let kept = previous.outputs.len().checked_sub(1 + usize::from(write))?;
+            let consumed = match previous.exit {
+                Op::GlobalGet(..) => 0,
+                Op::GlobalSet(..) => 1,
+                op => 1 + usize::from(WordAccess::template(op)?.0),
+            };
+            let kept = previous.outputs.len().checked_sub(consumed)?;
             let source = *previous.outputs.get(..kept)?.get(carried.slot?)?;
             let mut base = Base::fold(proc, source, immutable)?;
             base.add = base.add.wrapping_add(carried.add);
@@ -264,15 +260,23 @@ impl Linker {
         }
         sources.pop()?;
         let disp = i32::try_from((self.scratch + 16) * 8 + pos).ok()?;
-        self.enc.addq_ir(disp, R9);
+        // The checked interval is already in fixed scratch slots.
+        // Encode its displacement once; keep the frame base unchanged
+        // throughout a mixed-width loop. Only transform the closed
+        // [r9] forms from WordAccess, never an input-supplied opcode.
         if width < 8 {
-            self.enc.append_raw_verified_fast_path(encoding);
+            let (&modrm, opcode) = encoding.split_last()?;
+            if modrm != 0x01 {
+                return None;
+            }
+            self.enc.append_raw_verified_fast_path(opcode);
+            self.enc.append_raw_verified_fast_path(&[0x81]);
+            self.enc.append_raw_verified_fast_path(&disp.to_le_bytes());
         } else if store {
-            self.enc.movq_rm(Rax, 0, R9);
+            self.enc.movq_rm(Rax, disp, R9);
         } else {
-            self.enc.movq_mr(0, R9, Rax);
+            self.enc.movq_mr(disp, R9, Rax);
         }
-        self.enc.addq_ir(-disp, R9);
         if !store {
             // The unused terminal slot holds the load's typed result.
             self.enc.movq_rm(Rax, (slots * 8) as i32, R9);

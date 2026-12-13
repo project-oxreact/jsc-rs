@@ -21,6 +21,30 @@ pub(crate) use bridge::{Bridge, Route};
 mod profile_loop;
 pub(crate) use profile_loop::{Arm, LoopCode, Schedule};
 
+fn branch_targets(blocks: &BTreeMap<usize, Block>) -> BTreeSet<usize> {
+    // Recover invariant addresses carried below a global access
+    // only on an unambiguous fallthrough, never at a branch target.
+    blocks
+        .values()
+        .filter_map(|b| b.transfers.as_ref().map(|e| (b, e)))
+        .flat_map(|(b, e)| {
+            std::iter::once(&e.yes)
+                .chain(e.no.as_ref())
+                .filter_map(move |edge| target(edge, b.next).map(|(pc, _)| pc))
+        })
+        .collect()
+}
+fn carried_global<'a>(
+    blocks: &'a BTreeMap<usize, Block>,
+    targets: &BTreeSet<usize>,
+    pc: usize,
+) -> Option<&'a Block> {
+    blocks.range(..pc).next_back().map(|(_, b)| b).filter(|b| {
+        b.next == pc
+            && !targets.contains(&pc)
+            && matches!(b.exit, Op::GlobalGet(..) | Op::GlobalSet(..))
+    })
+}
 struct Entry {
     offset: usize,
     cold: Option<usize>,
@@ -225,6 +249,7 @@ impl Region {
         let mut accesses = BTreeMap::new();
         let mut cells = Cells::default();
         let mut bindings = BTreeMap::new();
+        let targets = branch_targets(blocks);
         for (&pc, block) in blocks {
             let ids = proc.get_block_values(block.id)?;
             let Some(body) = Leaf::body(proc, ids, block.inputs, &block.outputs) else {
@@ -241,7 +266,10 @@ impl Region {
                 if memory.is_shared() {
                     continue;
                 }
-                let Some((merged, folded)) = Span::include(span, proc, block, immutable) else {
+                let previous = carried_global(blocks, &targets, pc);
+                let Some((merged, folded)) =
+                    Span::include_forwarded(span, proc, block, immutable, previous)
+                else {
                     continue;
                 };
                 accesses.insert(pc, folded);

@@ -185,6 +185,75 @@ fn the_budget_bounds_a_callee_through_importers() {
 }
 
 #[test]
+fn javascript_counted_regions() {
+    // Pinned JSC observations. Force collection and mutate both storage
+    // and a live global while a cold arm owns the suspended outer call.
+    let diamond = r#"var b=mod(typesec([[[I32],[I32]],[[I32,111],[111,I32]]]),
+ sec(2,vec([imp("env","cb",[0,0]),imp("env","x",[3,I32,1]),imp("env","y",[3,I32,1])])),
+ funcs([0,0,1]),sec(5,vec([lim(1,2)])),exports([exp("run",0,3),exp("mem",2,0)]),
+ code([body([35,0,65,1,106,36,0,35,1,32,0,106,36,1,65,0,35,0,59,0,1,32,0]),
+ body([32,0,32,0,65,1,71,4,I32,32,0,16,1,5,32,0,16,0,11,106]),
+ body([3,64,32,0,16,2,33,2,32,0,65,1,107,34,0,13,0,11,32,1,32,2],[1,1,I32])]));
+var x=new WebAssembly.Global({value:"i32",mutable:true},0),y=new WebAssembly.Global({value:"i32",mutable:true},0);
+var token={},n=0,q=inst(b,{env:{x:x,y:y,cb:function(arg){
+ print(arg,x.value,y.value,new Uint8Array(q.mem.buffer)[1]);gc();
+ if(++n===1){
+   var prev=q.mem.buffer;print(q.mem.grow(1),prev.byteLength);x.value=256;
+   var inner=q.run(12,token);print(inner[0]===token,inner[1]);gc();
+ }
+ if(n===3)throw token;return 41
+}}}).exports;
+var result=q.run(48,token);print(result[0]===token,result[1],x.value,y.value);
+try{q.run(48,token)}catch(e){print(e===token,x.value,y.value)}"#;
+    assert_eq!(
+        lines(&program(diamond)),
+        [
+            "1 47 1175 47",
+            "1 0",
+            "1 267 1252 11",
+            "true 42",
+            "true 42 267 1252",
+            "1 314 2427 58",
+            "true 314 2427"
+        ]
+    );
+    // A later wide store can trap after two short writes. Retrying after
+    // growth must see the current buffer and fresh bounds.
+    let kernels = r#"var ty=typesec([[[I32,I32],[I32]],[[I32,I32],[I32,I32]]]);
+function loop(expr){return body([3,64].concat(expr,[33,2,32,0,65,1,107,34,0,13,0,11,32,2]),[1,1,I32])}
+var b=mod(ty,funcs([1,0,0,0,0]),sec(5,vec([lim(1,2)])),
+ exports([exp("m",2,0),exp("bytes",0,3),exp("swap",0,4)]),
+ code([body([32,1,32,0]),body([32,0,32,1,109]),body([32,0,32,1,16,0,16,1]),
+ loop([32,1,32,0,58,0,0,32,1,32,0,59,0,1,32,1,32,0,54,0,3,32,1,47,0,0,32,1,40,0,2,115,32,1,44,0,1,106]),
+ loop([32,1,32,0,16,2])]));
+var q=inst(b).exports;
+print(q.swap(48,1),q.swap(48,3));
+try{q.swap(48,0)}catch(e){print(e.name)}
+print(q.bytes(48,65529));
+function probe(addr){try{print(q.bytes(48,addr))}catch(e){print(e.name)}}
+probe(65533);print(new Uint8Array(q.m.buffer)[65534]);probe(-2);
+var prev=q.m.buffer;print(q.m.grow(0),prev.byteLength);probe(65533);
+print(q.m.grow(1));probe(65533);probe(-2);print(new Uint8Array(q.m.buffer)[65536]);"#;
+    assert_eq!(
+        lines(&program(kernels)),
+        [
+            "1 0",
+            "RuntimeError",
+            "2",
+            "RuntimeError",
+            "48",
+            "RuntimeError",
+            "1 0",
+            "RuntimeError",
+            "1",
+            "2",
+            "RuntimeError",
+            "1"
+        ]
+    );
+}
+
+#[test]
 fn javascript_profiled_loops() {
     // Pinned shell results for changing selectors, growth, collecting
     // reentry through an import and a subsequent foreign table target.

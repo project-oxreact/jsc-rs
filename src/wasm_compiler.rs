@@ -67,6 +67,14 @@ pub struct Report {
     pub direct_sites: usize,
     pub graph_entries: u64,
     pub graph_calls: u64,
+    /// Intermediate result words consumed in place across graph edges.
+    pub forwarded_results: u64,
+    /// Subset of forwarded words passed without a scratch round trip.
+    pub register_results: u64,
+    /// Intermediate result words sent through the ordinary argument vector.
+    pub copied_results: u64,
+    pub diamond_entries: u64,
+    pub diamond_exits: u64,
     pub direct_calls: u64,
     pub direct_misses: u64,
     pub indirect_sites: usize,
