@@ -164,14 +164,22 @@ impl Runtime<'_> {
         let R::Object(object) = key else {
             return Ok(false);
         };
-        let symbol = self
-            .realm()
-            .well_known_key(WellKnown::ToPrimitive)
-            .map_err(|_| Error::Heap)?;
-        Ok(object.is_proxy()
-            || object.has(symbol)?
-            || object.has("toString".into())?
-            || (!self.inherits_object_prototype(object)? && object.has("valueOf".into())?))
+        if object.is_proxy() {
+            return Ok(true);
+        }
+        // A null or undefined data `Symbol.toPrimitive` is absent to
+        // ToPrimitive: the ordinary conversion still applies, and the host
+        // can produce the object tag without running script. Accessors,
+        // callable hooks and non-callable values need the script path.
+        if !matches!(
+            object.primitive_hook()?,
+            super::symbol_objects::PrimitiveHook::Absent
+        ) {
+            return Ok(true);
+        }
+        Ok(object.has("toString".into())?
+            || (!self.inherits_object_prototype(object)? && object.has("valueOf".into())?)
+            || object.is_arguments())
     }
 
     pub(crate) fn group_by_iterator_error(&self, kind: GroupByKind, site: Site<'_>) -> Error {

@@ -10,12 +10,31 @@ impl Compiler<'_> {
     // Coercion belongs inside the consumer's close guard. The existing
     // host conversion handles intrinsic keys, including virtual toString.
     pub(super) fn iterator_property_key(&mut self, key: i32, call: (usize, usize)) -> Result<i32> {
+        self.iterator_property_key_with(key, call, conversion::Hint::String)
+    }
+
+    /// Group keys use the ordinary object tag where `ToPropertyKey` would,
+    /// while `Object.fromEntries` keeps the plain string hint.
+    pub(super) fn group_iterator_property_key(
+        &mut self,
+        key: i32,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        self.iterator_property_key_with(key, call, conversion::Hint::GroupKey)
+    }
+
+    fn iterator_property_key_with(
+        &mut self,
+        key: i32,
+        call: (usize, usize),
+        hint: conversion::Hint,
+    ) -> Result<i32> {
         let result = self.snapshot(key)?;
         let hooks = self.emit_call(Callee::Host(Host::IteratorKeyHooks), &[key], call, false)?;
         let done = self.out.new_label();
         self.out
             .branch(opcode("op_jfalse"), &[Register(hooks)], done)?;
-        let converted = self.primitive(key, call, conversion::Hint::String)?;
+        let converted = self.primitive(key, call, hint)?;
         self.mov(result, converted)?;
         self.out.bind(done)?;
         Ok(result)

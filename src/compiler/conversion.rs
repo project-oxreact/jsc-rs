@@ -30,6 +30,10 @@ pub(super) enum Hint {
     Source,
     Specifier,
     Join,
+    /// String hint for group keys. The virtual `toString` fallback is the
+    /// `Object.prototype.toString` tag, as `ToPropertyKey` needs, without the
+    /// function-source restriction of the plain string hint.
+    GroupKey,
     /// Number hint for `ToBigInt`, whose fallback keeps an object's string
     /// form instead of converting it to a number.
     BigInt,
@@ -220,9 +224,12 @@ impl Compiler<'_> {
             Hint::Number | Hint::BigInt | Hint::Element | Hint::Compare => {
                 ("number", ["valueOf", "toString"])
             }
-            Hint::String | Hint::PropertyKey | Hint::Specifier | Hint::Source | Hint::Join => {
-                ("string", ["toString", "valueOf"])
-            }
+            Hint::String
+            | Hint::PropertyKey
+            | Hint::Specifier
+            | Hint::Source
+            | Hint::Join
+            | Hint::GroupKey => ("string", ["toString", "valueOf"]),
         };
         if exotic {
             let key = self.emit_call(
@@ -310,6 +317,7 @@ impl Compiler<'_> {
                     | Hint::Compare
                     | Hint::PropertyKey
                     | Hint::Specifier
+                    | Hint::GroupKey
             ) && name == "toString"
             {
                 // A virtual default toString takes precedence over valueOf.
@@ -335,6 +343,23 @@ impl Compiler<'_> {
                     }
                     Hint::PropertyKey => {
                         self.emit_call(Callee::Host(Host::SymbolForDefault), &[input], call, false)?
+                    }
+                    Hint::GroupKey => {
+                        let key = self.emit_call(
+                            Callee::Host(Host::WellKnownSymbol(WellKnown::ToStringTag)),
+                            &[],
+                            call,
+                            false,
+                        )?;
+                        let tag = self.get_member((input, key))?;
+                        let text = self.emit_call(
+                            Callee::Host(Host::ObjectPrototypeToString),
+                            &[input, tag],
+                            call,
+                            false,
+                        )?;
+                        self.mov(result, text)?;
+                        self.out.branch(opcode("op_jmp"), &[], done)?;
                     }
                     _ => {
                         self.emit_call(Callee::Host(Host::FunctionString), &[input], call, false)?
@@ -399,9 +424,12 @@ impl Compiler<'_> {
                 )?;
                 self.mov(result, value)?;
             }
-            Hint::String | Hint::PropertyKey | Hint::Specifier | Hint::Source | Hint::Join => {
-                self.throw_error("TypeError", "No default value")?
-            }
+            Hint::String
+            | Hint::PropertyKey
+            | Hint::Specifier
+            | Hint::Source
+            | Hint::Join
+            | Hint::GroupKey => self.throw_error("TypeError", "No default value")?,
         }
         self.out.bind(done)?;
         Ok(result)
