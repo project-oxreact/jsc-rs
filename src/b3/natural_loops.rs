@@ -27,7 +27,7 @@
 
 use super::dominators::Dominators;
 use super::procedure::Procedure;
-use super::value::{BlockId, HandleId, ValueError};
+use super::value::{BlockId, HandleId, ProcedureId, ValueError};
 
 /// A directed control-flow edge `from -> to` between two basic blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -115,6 +115,7 @@ impl NaturalLoop {
 /// [`Procedure`], adapted from pinned `B3::NaturalLoops` / `WTF::NaturalLoops`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NaturalLoops {
+    proc_id: ProcedureId,
     cfg_epoch: u64,
     alive: Vec<bool>,
     loops: Vec<NaturalLoop>,
@@ -250,6 +251,7 @@ impl NaturalLoops {
         let irreducible_edges = find_irreducible_retreating_edges(proc, dominators, &alive)?;
 
         Ok(NaturalLoops {
+            proc_id: proc.id(),
             cfg_epoch: proc.cfg_epoch(),
             alive,
             loops,
@@ -258,18 +260,26 @@ impl NaturalLoops {
         })
     }
 
+    /// Owning procedure identity at the time these loops were computed.
+    pub fn proc_id(&self) -> ProcedureId {
+        self.proc_id
+    }
+
     /// CFG epoch at which these natural loops were computed.
     pub fn cfg_epoch(&self) -> u64 {
         self.cfg_epoch
     }
 
-    /// Whether `proc` has mutated its CFG since this analysis was computed.
+    /// Whether `proc` is a different procedure or has mutated its CFG since
+    /// this analysis was computed.
     pub fn is_stale(&self, proc: &Procedure) -> bool {
-        self.cfg_epoch != proc.cfg_epoch() || self.alive.len() != proc.block_len()
+        self.proc_id != proc.id()
+            || self.cfg_epoch != proc.cfg_epoch()
+            || self.alive.len() != proc.block_len()
     }
 
-    /// Return `Err(ValueError::StaleAnalysis)` if `proc` has mutated its CFG
-    /// since this analysis was computed.
+    /// Return `Err(ValueError::StaleAnalysis)` if `proc` is a different
+    /// procedure or has mutated its CFG since this analysis was computed.
     pub fn require_fresh(&self, proc: &Procedure) -> Result<(), ValueError> {
         if self.is_stale(proc) {
             return Err(ValueError::StaleAnalysis {
@@ -281,6 +291,11 @@ impl NaturalLoops {
     }
 
     fn check_live(&self, block: BlockId) -> Result<usize, ValueError> {
+        if !block.belongs_to(self.proc_id) {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Block(block),
+            });
+        }
         let idx = block.index() as usize;
         if self.alive.get(idx).copied().unwrap_or(false) {
             Ok(idx)
@@ -533,7 +548,7 @@ fn find_irreducible_retreating_edges(
     while let Some(top) = stack.last_mut() {
         let u = top.0;
         let next_i = top.1;
-        let u_block = BlockId::new(u as u32);
+        let u_block = proc.block_id(u as u32);
         let succs = proc.successors_of(u_block).unwrap_or(&[]);
         if next_i < succs.len() {
             top.1 += 1;

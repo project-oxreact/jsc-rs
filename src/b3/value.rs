@@ -27,6 +27,83 @@
 //! a [`BlockId`] handle to their owning basic block (the pinned
 //! `BasicBlock::m_index`). No control flow, no machine code.
 
+use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Monotonic non-zero identity of a [`Procedure`](super::procedure::Procedure),
+/// used to reject foreign handles and stale cross-procedure analyses even when
+/// raw block/value indices happen to overlap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ProcedureId(NonZeroU32);
+
+impl ProcedureId {
+    /// Allocate the next unique non-zero procedure identity.
+    pub(crate) fn next() -> ProcedureId {
+        static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+        loop {
+            let raw = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            if let Some(nz) = NonZeroU32::new(raw) {
+                return ProcedureId(nz);
+            }
+        }
+    }
+
+    pub const fn raw(self) -> u32 {
+        self.0.get()
+    }
+}
+
+/// Explicit work limit for iterative B3 analysis and optimization passes so
+/// untrusted or pathological graphs terminate deterministically with
+/// [`ValueError::BudgetExceeded`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WorkBudget {
+    pub max_steps: usize,
+}
+
+impl WorkBudget {
+    pub const DEFAULT: WorkBudget = WorkBudget { max_steps: 250_000 };
+
+    pub const fn new(max_steps: usize) -> WorkBudget {
+        WorkBudget { max_steps }
+    }
+
+    pub(crate) const fn tracker(self, pass: &'static str) -> BudgetTracker {
+        BudgetTracker {
+            pass,
+            limit: self.max_steps,
+            used: 0,
+        }
+    }
+}
+
+impl Default for WorkBudget {
+    fn default() -> WorkBudget {
+        WorkBudget::DEFAULT
+    }
+}
+
+/// Internal step counter enforcing a [`WorkBudget`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BudgetTracker {
+    pass: &'static str,
+    limit: usize,
+    used: usize,
+}
+
+impl BudgetTracker {
+    pub(crate) fn tick(&mut self) -> Result<(), ValueError> {
+        if self.used >= self.limit {
+            return Err(ValueError::BudgetExceeded {
+                pass: self.pass,
+                limit: self.limit,
+            });
+        }
+        self.used += 1;
+        Ok(())
+    }
+}
+
 /// B3 scalar type, from `b3/B3Type.h` (`TypeKind` without tuples/V128).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
@@ -153,6 +230,8 @@ pub enum Opcode {
     SExt16To64,
     Phi,
     Upsilon,
+    Get,
+    Set,
     Patchpoint,
     Jump,
     Branch,
@@ -445,6 +524,7 @@ pub enum Payload {
     ArgumentReg(Reg),
     Phi(Type),
     Upsilon(Option<ValueId>),
+    Variable { id: VariableId, ty: Type },
     Patchpoint { ty: Type, meta: PatchpointMeta },
 }
 
@@ -531,12 +611,12 @@ impl Value {
             Opcode::Check | Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul => {
                 Effects::for_check()
             }
-            Opcode::Upsilon => {
+            Opcode::Upsilon | Opcode::Set => {
                 let mut e = Effects::none();
                 e.writes_local_state = true;
                 e
             }
-            Opcode::Phi => {
+            Opcode::Phi | Opcode::Get => {
                 let mut e = Effects::none();
                 e.reads_local_state = true;
                 e
@@ -701,6 +781,14 @@ impl Value {
         }
     }
 
+    /// Target `VariableId` of a `Get` or `Set` value (`VariableValue::variable()`).
+    pub fn as_variable(&self) -> Option<VariableId> {
+        match self.payload {
+            Payload::Variable { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
     /// Metadata of a `Patchpoint` value.
     pub fn as_patchpoint(&self) -> Option<PatchpointMeta> {
         match self.payload {
@@ -746,10 +834,13 @@ impl Value {
 }
 
 /// A stable handle to a value in a [`Procedure`](super::procedure::Procedure),
-/// the pinned `Value::m_index` surfaced as a pointer in C++.
+/// the pinned `Value::m_index` surfaced as a pointer in C++. Minted handles
+/// carry their owning [`ProcedureId`] so foreign same-index handles are
+/// rejected; raw handles from [`ValueId::new`] remain bounds-checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ValueId {
     index: u32,
+    proc_id: u32,
 }
 
 impl ValueId {
@@ -757,12 +848,31 @@ impl ValueId {
     /// `Value*`. Prefer the `Procedure::add_*` constructors; an
     /// out-of-range id is rejected when used, never dereferenced.
     pub const fn new(index: u32) -> ValueId {
-        ValueId { index }
+        ValueId { index, proc_id: 0 }
+    }
+
+    pub(crate) const fn with_proc(index: u32, proc_id: ProcedureId) -> ValueId {
+        ValueId {
+            index,
+            proc_id: proc_id.raw(),
+        }
     }
 
     /// The arena index of the value.
     pub const fn index(&self) -> u32 {
         self.index
+    }
+
+    /// Owning procedure identity if minted by a [`Procedure`](super::procedure::Procedure).
+    pub const fn proc_id(&self) -> Option<ProcedureId> {
+        match NonZeroU32::new(self.proc_id) {
+            Some(nz) => Some(ProcedureId(nz)),
+            None => None,
+        }
+    }
+
+    pub(crate) const fn belongs_to(self, proc_id: ProcedureId) -> bool {
+        self.proc_id == 0 || self.proc_id == proc_id.raw()
     }
 }
 
@@ -775,10 +885,12 @@ pub enum GraphOrder {
 }
 
 /// A stable handle to a basic block in a [`Procedure`](super::procedure::Procedure),
-/// the pinned `BasicBlock::m_index` surfaced as a pointer in C++.
+/// the pinned `BasicBlock::m_index` surfaced as a pointer in C++. Minted
+/// handles carry their owning [`ProcedureId`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BlockId {
     index: u32,
+    proc_id: u32,
 }
 
 impl BlockId {
@@ -786,12 +898,68 @@ impl BlockId {
     /// `BasicBlock*`. Prefer [`Procedure::append_block`](super::procedure::Procedure::append_block);
     /// an out-of-range id is rejected when used as a block target.
     pub const fn new(index: u32) -> BlockId {
-        BlockId { index }
+        BlockId { index, proc_id: 0 }
+    }
+
+    pub(crate) const fn with_proc(index: u32, proc_id: ProcedureId) -> BlockId {
+        BlockId {
+            index,
+            proc_id: proc_id.raw(),
+        }
     }
 
     /// The block's position in the procedure's block list.
     pub const fn index(&self) -> u32 {
         self.index
+    }
+
+    /// Owning procedure identity if minted by a [`Procedure`](super::procedure::Procedure).
+    pub const fn proc_id(&self) -> Option<ProcedureId> {
+        match NonZeroU32::new(self.proc_id) {
+            Some(nz) => Some(ProcedureId(nz)),
+            None => None,
+        }
+    }
+
+    pub(crate) const fn belongs_to(self, proc_id: ProcedureId) -> bool {
+        self.proc_id == 0 || self.proc_id == proc_id.raw()
+    }
+}
+
+/// A stable handle to a B3 [`Variable`](super::procedure::Procedure::add_variable),
+/// used by `Get` and `Set` before [`super::ssa::fix_ssa`] repairs them into
+/// `Phi`/`Upsilon` SSA form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct VariableId {
+    index: u32,
+    proc_id: u32,
+}
+
+impl VariableId {
+    pub const fn new(index: u32) -> VariableId {
+        VariableId { index, proc_id: 0 }
+    }
+
+    pub(crate) const fn with_proc(index: u32, proc_id: ProcedureId) -> VariableId {
+        VariableId {
+            index,
+            proc_id: proc_id.raw(),
+        }
+    }
+
+    pub const fn index(&self) -> u32 {
+        self.index
+    }
+
+    pub const fn proc_id(&self) -> Option<ProcedureId> {
+        match NonZeroU32::new(self.proc_id) {
+            Some(nz) => Some(ProcedureId(nz)),
+            None => None,
+        }
+    }
+
+    pub(crate) const fn belongs_to(self, proc_id: ProcedureId) -> bool {
+        self.proc_id == 0 || self.proc_id == proc_id.raw()
     }
 }
 
@@ -849,17 +1017,23 @@ pub enum ValueError {
         value: Option<ValueId>,
         detail: &'static str,
     },
+    /// An iterative analysis or optimization pass hit its explicit [`WorkBudget`].
+    BudgetExceeded { pass: &'static str, limit: usize },
+    /// An operation or lowering boundary encountered an explicitly unsupported
+    /// opcode or unlowered IR construct.
+    UnsupportedOpcode {
+        opcode: Opcode,
+        detail: &'static str,
+    },
 }
 
-/// Which handle was out of bounds for a [`Procedure`](super::procedure::Procedure),
-/// so an out-of-range id is reported instead of dereferenced. Bounds-only:
-/// a same-index numeric id minted in another arena cannot be distinguished
-/// here; the C++ `Value*`/`BasicBlock*` handles do not have that limitation
-/// because they are compared by pointer identity.
+/// Which handle was out of bounds or foreign for a [`Procedure`](super::procedure::Procedure),
+/// so an invalid id is reported instead of dereferenced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandleId {
     Value(ValueId),
     Block(BlockId),
+    Variable(VariableId),
 }
 
 impl core::fmt::Display for ValueError {
@@ -883,6 +1057,9 @@ impl core::fmt::Display for ValueError {
             ValueError::OutOfRange { id } => match id {
                 HandleId::Value(value) => write!(f, "value id {value:?} is not in this procedure"),
                 HandleId::Block(block) => write!(f, "block id {block:?} is not in this procedure"),
+                HandleId::Variable(var) => {
+                    write!(f, "variable id {var:?} is not in this procedure")
+                }
             },
             ValueError::BadTerminalPlacement { block, detail } => {
                 write!(f, "bad terminal placement in block {block:?}: {detail}")
@@ -908,6 +1085,12 @@ impl core::fmt::Display for ValueError {
                     f,
                     "B3 validation failed (block={block:?}, value={value:?}): {detail}"
                 )
+            }
+            ValueError::BudgetExceeded { pass, limit } => {
+                write!(f, "B3 pass {pass} exceeded work budget ({limit} steps)")
+            }
+            ValueError::UnsupportedOpcode { opcode, detail } => {
+                write!(f, "unsupported B3 opcode {opcode:?}: {detail}")
             }
         }
     }
@@ -992,9 +1175,9 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::PurifyNaN
         | Opcode::SExt8
         | Opcode::SExt16 => num_args == 1,
-        // Phi is childless; Upsilon takes 1 value child; Patchpoint is varargs.
-        Opcode::Phi => num_args == 0,
-        Opcode::Upsilon => num_args == 1,
+        // Phi and Get are childless; Upsilon and Set take 1 value child; Patchpoint is varargs.
+        Opcode::Phi | Opcode::Get => num_args == 0,
+        Opcode::Upsilon | Opcode::Set => num_args == 1,
         Opcode::Patchpoint => true,
         Opcode::Return => num_args <= 1,
         // Jump is childless and Branch takes exactly its predicate child
@@ -1435,6 +1618,36 @@ pub(crate) fn type_for(
             }
             Type::Void
         }
+        // Get: childless variable read, non-Void variable type carried in payload.
+        Opcode::Get => match payload {
+            Payload::Variable { ty, .. } if ty != Type::Void => ty,
+            Payload::Variable { .. } => {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "Get requires a non-Void variable type",
+                });
+            }
+            _ => return Err(ValueError::BadPayload { opcode }),
+        },
+        // Set: 1 non-Void child matching variable type, Void result.
+        Opcode::Set => match payload {
+            Payload::Variable { ty, .. } if ty != Type::Void => {
+                if children[0].ty != ty {
+                    return Err(ValueError::BadType {
+                        opcode,
+                        detail: "Set child type must match variable type",
+                    });
+                }
+                Type::Void
+            }
+            Payload::Variable { .. } => {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "Set requires a non-Void variable type",
+                });
+            }
+            _ => return Err(ValueError::BadPayload { opcode }),
+        },
         // Patchpoint: varargs non-Void children, declared result type (may be Void).
         Opcode::Patchpoint => match payload {
             Payload::Patchpoint { ty, .. } => {

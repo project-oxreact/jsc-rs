@@ -154,7 +154,7 @@ pub fn eval_procedure(
     step_budget: usize,
 ) -> Result<EvalOutcome, ValueError> {
     validate_procedure(proc)?;
-    if proc.block_len() == 0 || !proc.is_block_live(BlockId::new(0)) {
+    if proc.block_len() == 0 || !proc.is_block_live(proc.block_id(0)) {
         return Ok(EvalOutcome {
             termination: EvalTermination::Returned(None),
             patchpoints: Vec::new(),
@@ -164,8 +164,9 @@ pub fn eval_procedure(
 
     let mut slots: Vec<Option<EvalValue>> = vec![None; proc.len()];
     let mut phi_shadow: Vec<Option<EvalValue>> = vec![None; proc.len()];
+    let mut var_slots: Vec<Option<EvalValue>> = vec![None; proc.variable_len()];
     let mut patchpoints: Vec<PatchpointEvent> = Vec::new();
-    let mut cur_block = BlockId::new(0);
+    let mut cur_block = proc.block_id(0);
     let mut steps = 0usize;
 
     loop {
@@ -226,6 +227,31 @@ pub fn eval_procedure(
                         detail: "Upsilon missing target Phi",
                     })?;
                     phi_shadow[phi_id.index() as usize] = Some(v);
+                    None
+                }
+                Opcode::Get => {
+                    let var = val.as_variable().ok_or(ValueError::Validation {
+                        block: Some(cur_block),
+                        value: Some(vid),
+                        detail: "Get missing VariableId",
+                    })?;
+                    let v = var_slots[var.index() as usize].unwrap_or(match val.ty() {
+                        Type::Int32 => EvalValue::I32(0),
+                        Type::Int64 => EvalValue::I64(0),
+                        Type::Float => EvalValue::F32(0.0),
+                        Type::Double => EvalValue::F64(0.0),
+                        Type::Void => unreachable!("validated non-Void Get"),
+                    });
+                    Some(v)
+                }
+                Opcode::Set => {
+                    let var = val.as_variable().ok_or(ValueError::Validation {
+                        block: Some(cur_block),
+                        value: Some(vid),
+                        detail: "Set missing VariableId",
+                    })?;
+                    let v = get(val.child(0), &slots)?;
+                    var_slots[var.index() as usize] = Some(v);
                     None
                 }
                 Opcode::Patchpoint => {

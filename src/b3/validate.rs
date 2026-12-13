@@ -182,6 +182,48 @@ pub fn validate_procedure(proc: &Procedure) -> Result<(), ValueError> {
                         detail: "Phi must be childless and non-Void",
                     });
                 }
+                Opcode::Get => {
+                    let Some(var) = val.as_variable() else {
+                        return Err(ValueError::Validation {
+                            block: Some(block),
+                            value: Some(vid),
+                            detail: "Get must reference a VariableId",
+                        });
+                    };
+                    let Some(var_ty) = proc.variable_type(var) else {
+                        return Err(ValueError::OutOfRange {
+                            id: HandleId::Variable(var),
+                        });
+                    };
+                    if val.ty() != var_ty {
+                        return Err(ValueError::Validation {
+                            block: Some(block),
+                            value: Some(vid),
+                            detail: "Get result type does not match variable type",
+                        });
+                    }
+                }
+                Opcode::Set => {
+                    let Some(var) = val.as_variable() else {
+                        return Err(ValueError::Validation {
+                            block: Some(block),
+                            value: Some(vid),
+                            detail: "Set must reference a VariableId",
+                        });
+                    };
+                    let Some(var_ty) = proc.variable_type(var) else {
+                        return Err(ValueError::OutOfRange {
+                            id: HandleId::Variable(var),
+                        });
+                    };
+                    if child_vals[0].ty() != var_ty {
+                        return Err(ValueError::Validation {
+                            block: Some(block),
+                            value: Some(vid),
+                            detail: "Set value type does not match variable type",
+                        });
+                    }
+                }
                 _ => {}
             }
 
@@ -211,7 +253,7 @@ fn validate_phis_are_dominated_by_upsilons(
     dominators: &Dominators,
 ) -> Result<(), ValueError> {
     let n_blocks = proc.block_len();
-    if n_blocks == 0 || !proc.is_block_live(BlockId::new(0)) {
+    if n_blocks == 0 || !proc.is_block_live(proc.block_id(0)) {
         return Ok(());
     }
 

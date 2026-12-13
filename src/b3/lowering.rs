@@ -17,7 +17,8 @@ use super::optimize::{PipelineConfig, PipelineReport, optimize_procedure};
 use super::procedure::Procedure;
 use super::validate::validate_procedure;
 use super::value::{
-    BlockId, Effects, HandleId, Kind, Opcode, Origin, Payload, Type, ValueError, ValueId,
+    BlockId, Effects, HandleId, Kind, Opcode, Origin, Payload, ProcedureId, Type, ValueError,
+    ValueId,
 };
 
 /// Dense index of a reachable block in a frozen [`LoweringPlan`] (RPO order).
@@ -94,6 +95,7 @@ pub struct LowerBlock {
 /// Frozen lowering boundary snapshot for a verified B3 [`Procedure`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoweringPlan {
+    proc_id: ProcedureId,
     cfg_epoch: u64,
     b3_block_len: usize,
     b3_value_len: usize,
@@ -139,6 +141,12 @@ impl LoweringPlan {
                 lower_to_b3_value.push(vid);
                 lower_value_location.push((lb, oi));
                 let val = proc.value(vid);
+                if matches!(val.opcode(), Opcode::Get | Opcode::Set) {
+                    return Err(ValueError::UnsupportedOpcode {
+                        opcode: val.opcode(),
+                        detail: "Get/Set variables must be lowered by fix_ssa before lowering",
+                    });
+                }
                 if val.opcode() == Opcode::Phi {
                     let slot = PhiSlotId(phi_slots.len() as u32);
                     phi_slot_for_b3[vid.index() as usize] = Some(slot);
@@ -259,6 +267,7 @@ impl LoweringPlan {
         }
 
         let plan = LoweringPlan {
+            proc_id: proc.id(),
             cfg_epoch: proc.cfg_epoch(),
             b3_block_len,
             b3_value_len,
@@ -274,12 +283,17 @@ impl LoweringPlan {
         Ok(plan)
     }
 
+    pub fn proc_id(&self) -> ProcedureId {
+        self.proc_id
+    }
+
     pub fn cfg_epoch(&self) -> u64 {
         self.cfg_epoch
     }
 
     pub fn is_stale(&self, proc: &Procedure) -> bool {
-        self.cfg_epoch != proc.cfg_epoch()
+        self.proc_id != proc.id()
+            || self.cfg_epoch != proc.cfg_epoch()
             || self.b3_block_len != proc.block_len()
             || self.b3_value_len != proc.len()
     }
@@ -314,6 +328,11 @@ impl LoweringPlan {
     /// `Ok(None)` for unreachable/removed blocks and `Err(OutOfRange)` for
     /// out-of-bounds handles.
     pub fn map_block(&self, block: BlockId) -> Result<Option<LowerBlockId>, ValueError> {
+        if !block.belongs_to(self.proc_id) {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Block(block),
+            });
+        }
         self.b3_to_lower_block
             .get(block.index() as usize)
             .copied()
@@ -324,8 +343,13 @@ impl LoweringPlan {
 
     /// Map a B3 [`ValueId`] to its frozen [`LowerValueId`], returning
     /// `Ok(None)` for dead/orphan values and `Err(OutOfRange)` for
-    /// out-of-bounds handles.
+    /// out-of-bounds or foreign handles.
     pub fn map_value(&self, value: ValueId) -> Result<Option<LowerValueId>, ValueError> {
+        if !value.belongs_to(self.proc_id) {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(value),
+            });
+        }
         self.b3_to_lower_value
             .get(value.index() as usize)
             .copied()

@@ -39,15 +39,17 @@ use super::common::{
 use super::dominators::Dominators;
 use super::natural_loops::NaturalLoops;
 use super::value::{
-    BlockId, GraphOrder, HandleId, Kind, Opcode, Origin, PatchpointMeta, Payload, Reg, Type, Value,
-    ValueError, ValueId, num_children_for_kind, type_for,
+    BlockId, GraphOrder, HandleId, Kind, Opcode, Origin, PatchpointMeta, Payload, ProcedureId, Reg,
+    Type, Value, ValueError, ValueId, VariableId, num_children_for_kind, type_for,
 };
 use super::{Const32, Const64, ConstDouble, ConstFloat};
 
 /// The value arena and control-flow graph. Mirrors `B3::Procedure` for
-/// scalar values and Jump/Branch/Return/Oops basic blocks.
-#[derive(Debug, Default)]
+/// scalar values, `Variable`s, and Jump/Branch/Return/Oops basic blocks.
+#[derive(Debug)]
 pub struct Procedure {
+    /// Unique monotonic identity checked against minted handles and cached analyses.
+    proc_id: ProcedureId,
     values: Vec<Value>,
     blocks: Vec<Vec<ValueId>>,
     /// Whether each block slot is still live in the procedure (`false`
@@ -66,6 +68,9 @@ pub struct Procedure {
     /// derives the same lists from the successors, like the pinned
     /// `recomputePredecessors`.
     predecessors: Vec<Vec<BlockId>>,
+    /// `Procedure::m_variables`: live variables (`Some(ty)`) and deleted
+    /// tombstones (`None`), preserving stable [`VariableId`] indices.
+    variables: Vec<Option<Type>>,
     /// Monotonic CFG version counter bumped on every block, terminal, or
     /// edge mutation and on explicit [`Procedure::invalidate_cfg`].
     cfg_epoch: u64,
@@ -77,19 +82,42 @@ pub struct Procedure {
     natural_loops: Option<NaturalLoops>,
 }
 
+impl Default for Procedure {
+    fn default() -> Procedure {
+        Procedure::new()
+    }
+}
+
 impl Procedure {
     pub fn new() -> Procedure {
         Procedure {
+            proc_id: ProcedureId::next(),
             values: Vec::new(),
             blocks: Vec::new(),
             alive: Vec::new(),
             owner: Vec::new(),
             successors: Vec::new(),
             predecessors: Vec::new(),
+            variables: Vec::new(),
             cfg_epoch: 0,
             dominators: None,
             natural_loops: None,
         }
+    }
+
+    /// Unique identity of this procedure, carried by all handles it mints.
+    pub fn id(&self) -> ProcedureId {
+        self.proc_id
+    }
+
+    /// Construct a [`BlockId`] tagged with this procedure's identity.
+    pub(crate) fn block_id(&self, index: u32) -> BlockId {
+        BlockId::with_proc(index, self.proc_id)
+    }
+
+    /// Construct a [`ValueId`] tagged with this procedure's identity.
+    pub(crate) fn value_id(&self, index: u32) -> ValueId {
+        ValueId::with_proc(index, self.proc_id)
     }
 
     /// Monotonic CFG epoch used to detect stale external analyses after
@@ -182,11 +210,12 @@ impl Procedure {
         &self.values
     }
 
-    /// Look a value up by its stable id. Returns `None` when the id is
-    /// out of bounds for this arena (bounds-only: a same-index numeric id
-    /// from another arena cannot be distinguished here, unlike the C++
-    /// `Value*` which is compared by pointer identity).
+    /// Look a value up by its stable id. Returns `None` when the id is out of
+    /// bounds or belongs to a different [`Procedure`].
     pub fn get_value(&self, id: ValueId) -> Option<&Value> {
+        if !id.belongs_to(self.proc_id) {
+            return None;
+        }
         self.values.get(id.index() as usize)
     }
 
@@ -211,10 +240,6 @@ impl Procedure {
     ) -> Result<ValueId, ValueError> {
         let num_args = children.len();
         num_children_for_kind(kind, num_args)?;
-        // Bounds-only handle check: a child id past the end of this arena
-        // is rejected here, before any indexing or mutation. A same-index
-        // numeric id minted in another arena is indistinguishable here;
-        // the C++ `Value*` handles do not share that limitation.
         let child_refs: Vec<Value> = children
             .iter()
             .map(|&id| {
@@ -224,7 +249,7 @@ impl Procedure {
             })
             .collect::<Result<_, _>>()?;
         let ty = type_for(kind, &child_refs, payload)?;
-        let id = ValueId::new(self.values.len() as u32);
+        let id = self.value_id(self.values.len() as u32);
         self.values
             .push(Value::new(id.index(), kind, ty, origin, children, payload));
         self.owner.push(None);
@@ -235,7 +260,7 @@ impl Procedure {
     /// the pinned `m_blocks` growth (`BasicBlock(m_blocks.size(), ...)`).
     /// Returns its stable id.
     pub fn append_block(&mut self) -> BlockId {
-        let id = BlockId::new(self.blocks.len() as u32);
+        let id = self.block_id(self.blocks.len() as u32);
         self.blocks.push(Vec::new());
         self.alive.push(true);
         self.successors.push(Vec::new());
@@ -256,9 +281,11 @@ impl Procedure {
     }
 
     /// Whether `block` is an in-bounds, live block in this procedure
-    /// (`false` for out-of-range ids and blocks removed by
-    /// [`Procedure::reset_reachability`]).
+    /// (`false` for foreign, out-of-range, or removed ids).
     pub fn is_block_live(&self, block: BlockId) -> bool {
+        if !block.belongs_to(self.proc_id) {
+            return false;
+        }
         self.alive
             .get(block.index() as usize)
             .copied()
@@ -268,21 +295,20 @@ impl Procedure {
     /// All live block ids in stable insertion order, like iterating
     /// `Procedure` (skips dead blocks cleared by `reset_reachability`).
     pub fn blocks(&self) -> impl Iterator<Item = BlockId> + '_ {
+        let pid = self.proc_id;
         self.alive
             .iter()
             .enumerate()
-            .filter_map(|(i, &alive)| alive.then_some(BlockId::new(i as u32)))
+            .filter_map(move |(i, &alive)| alive.then_some(BlockId::with_proc(i as u32, pid)))
     }
 
     /// The values of a block in append order, like `BasicBlock::values()`.
-    /// Returns `None` when the block id is out of bounds or removed for
-    /// this procedure (bounds-only check; see [`Procedure::get_value`]).
+    /// Returns `None` when the block id is foreign, out of bounds, or removed.
     pub fn get_block_values(&self, block: BlockId) -> Option<&[ValueId]> {
-        let idx = block.index() as usize;
-        if !self.alive.get(idx).copied().unwrap_or(false) {
+        if !self.is_block_live(block) {
             return None;
         }
-        self.blocks.get(idx).map(Vec::as_slice)
+        self.blocks.get(block.index() as usize).map(Vec::as_slice)
     }
 
     /// The values of a block in append order, like `BasicBlock::values()`.
@@ -294,10 +320,12 @@ impl Procedure {
         &self.blocks[block.index() as usize]
     }
 
-    /// The owning block of a value, like `Value::owner()`. Returns
-    /// `None` both while the value is only in the arena and when the id
-    /// does not belong to this procedure.
+    /// The owning block of a value, like `Value::owner()`. Returns `None`
+    /// while the value is only in the arena or when the id is foreign/out of bounds.
     pub fn owner_of(&self, value: ValueId) -> Option<BlockId> {
+        if !value.belongs_to(self.proc_id) {
+            return None;
+        }
         self.owner.get(value.index() as usize).copied().flatten()
     }
 
@@ -312,6 +340,11 @@ impl Procedure {
     /// mutating state.
     pub fn append_to_block(&mut self, block: BlockId, value: ValueId) -> Result<(), ValueError> {
         self.check_block(block)?;
+        if !value.belongs_to(self.proc_id) {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(value),
+            });
+        }
         let Some(owner_slot) = self.owner.get_mut(value.index() as usize) else {
             return Err(ValueError::OutOfRange {
                 id: HandleId::Value(value),
@@ -330,9 +363,32 @@ impl Procedure {
         Ok(())
     }
 
+    /// Insert an unowned `value` at the head (index 0) of `block` (used for
+    /// inserting `Phi`s during SSA repair).
+    pub fn prepend_to_block(&mut self, block: BlockId, value: ValueId) -> Result<(), ValueError> {
+        self.check_block(block)?;
+        if !value.belongs_to(self.proc_id) {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(value),
+            });
+        }
+        let Some(&owner) = self.owner.get(value.index() as usize) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(value),
+            });
+        };
+        if owner.is_some() {
+            return Err(ValueError::DuplicateOwner { value });
+        }
+        self.blocks[block.index() as usize].insert(0, value);
+        self.owner[value.index() as usize] = Some(block);
+        self.invalidate_cfg();
+        Ok(())
+    }
+
     /// `BasicBlock::replaceLast`: replace the last value of `block` (for
     /// example rewriting a `Branch` terminal to a `Jump` or `Return`),
-    /// returning the replaced value id. Rejects out-of-range handles,
+    /// returning the replaced value id. Rejects out-of-range/foreign handles,
     /// empty blocks, and values already owned by another block without
     /// mutating state.
     pub fn replace_last_in_block(
@@ -348,6 +404,11 @@ impl Procedure {
                 detail: "cannot replace last value of an empty block",
             });
         };
+        if !replacement.belongs_to(self.proc_id) {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(replacement),
+            });
+        }
         let Some(&owner) = self.owner.get(replacement.index() as usize) else {
             return Err(ValueError::OutOfRange {
                 id: HandleId::Value(replacement),
@@ -374,24 +435,26 @@ impl Procedure {
 
     /// The outgoing edges of a block in explicit successor order, like
     /// `BasicBlock::successors()`: one entry for a `Jump`, taken then
-    /// not-taken for a `Branch`. Returns `None` for an out-of-bounds or
-    /// removed id.
+    /// not-taken for a `Branch`. Returns `None` for a foreign, out-of-bounds,
+    /// or removed id.
     pub fn successors_of(&self, block: BlockId) -> Option<&[BlockId]> {
-        let idx = block.index() as usize;
-        if !self.alive.get(idx).copied().unwrap_or(false) {
+        if !self.is_block_live(block) {
             return None;
         }
-        self.successors.get(idx).map(Vec::as_slice)
+        self.successors
+            .get(block.index() as usize)
+            .map(Vec::as_slice)
     }
 
     /// The incoming edges of a block, like `BasicBlock::predecessors()`.
-    /// Returns `None` for an out-of-bounds or removed id.
+    /// Returns `None` for a foreign, out-of-bounds, or removed id.
     pub fn predecessors_of(&self, block: BlockId) -> Option<&[BlockId]> {
-        let idx = block.index() as usize;
-        if !self.alive.get(idx).copied().unwrap_or(false) {
+        if !self.is_block_live(block) {
             return None;
         }
-        self.predecessors.get(idx).map(Vec::as_slice)
+        self.predecessors
+            .get(block.index() as usize)
+            .map(Vec::as_slice)
     }
 
     /// Check a block id is in range and live (bounds-only, like the other
@@ -572,7 +635,7 @@ impl Procedure {
         while let Some(frame) = stack.pop() {
             match frame {
                 WalkFrame::Post(idx) => {
-                    out.push(BlockId::new(idx as u32));
+                    out.push(self.block_id(idx as u32));
                 }
                 WalkFrame::Pre(idx) => {
                     if idx >= n || !self.alive[idx] || visited[idx] {
@@ -580,7 +643,7 @@ impl Procedure {
                     }
                     visited[idx] = true;
                     match order {
-                        GraphOrder::PreOrder => out.push(BlockId::new(idx as u32)),
+                        GraphOrder::PreOrder => out.push(self.block_id(idx as u32)),
                         GraphOrder::PostOrder => stack.push(WalkFrame::Post(idx)),
                     }
                     // Pinned GraphOrdering.h pushes successors in forward
@@ -610,7 +673,7 @@ impl Procedure {
     /// the caller-owned `visited` is set for every appended block and may
     /// be reused across calls. Returns the blocks in traversal order.
     pub fn blocks_in_order(&self, order: GraphOrder, visited: &mut Vec<bool>) -> Vec<BlockId> {
-        let root = BlockId::new(0);
+        let root = self.block_id(0);
         if self.is_block_live(root) {
             self.blocks_in_order_from_roots_unchecked(&[root], order, visited)
         } else {
@@ -763,7 +826,7 @@ impl Procedure {
         // pinned GraphNodeWorklist + last() trick.
         let mut visited = vec![false; self.blocks.len()];
         let mut stack: Vec<BlockId> = Vec::new();
-        let root = BlockId::new(0);
+        let root = self.block_id(0);
         if self.is_block_live(root) {
             stack.push(root);
         }
@@ -835,7 +898,7 @@ impl Procedure {
         }
         let mut removed = Vec::with_capacity(dead_blocks.len());
         for idx in dead_blocks {
-            let block = BlockId::new(idx as u32);
+            let block = self.block_id(idx as u32);
             for v in self.blocks[idx].drain(..) {
                 if let Some(slot) = self.owner.get_mut(v.index() as usize) {
                     *slot = None;
@@ -873,6 +936,11 @@ impl Procedure {
                 detail: "cannot insert before last value in an empty block",
             });
         }
+        if !value.belongs_to(self.proc_id) {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(value),
+            });
+        }
         let Some(&owner) = self.owner.get(value.index() as usize) else {
             return Err(ValueError::OutOfRange {
                 id: HandleId::Value(value),
@@ -905,6 +973,11 @@ impl Procedure {
                 block,
             });
         };
+        if !value.belongs_to(self.proc_id) {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(value),
+            });
+        }
         let Some(&owner) = self.owner.get(value.index() as usize) else {
             return Err(ValueError::OutOfRange {
                 id: HandleId::Value(value),
@@ -1959,6 +2032,140 @@ impl Procedure {
             origin,
             vec![phantom],
             Payload::None,
+        )
+    }
+
+    /// `B3::breakCriticalEdges`: for every edge `from -> to` where `from` has
+    /// at least 2 successors and `to` has at least 2 predecessors, insert a
+    /// dedicated split `Jump(to)` block between `from` and `to`. Invalidates
+    /// CFG analyses when any edge is split.
+    pub fn break_critical_edges(&mut self) -> Result<bool, ValueError> {
+        self.validate_cfg()?;
+        let blocks: Vec<BlockId> = self.blocks().collect();
+        let mut changed = false;
+        for from in blocks {
+            let succs = self.successors_of(from).unwrap_or(&[]).to_vec();
+            if succs.len() <= 1 {
+                continue;
+            }
+            let origin = self
+                .get_block_values(from)
+                .and_then(|v| v.last())
+                .map_or(Origin::NONE, |&vid| self.value(vid).origin());
+            let mut new_succs = succs.clone();
+            let mut from_changed = false;
+            for slot in &mut new_succs {
+                let to = *slot;
+                let pred_count = self.predecessors_of(to).map_or(0, |p| p.len());
+                if pred_count > 1 {
+                    let split = self.append_block();
+                    let jump = self.add_jump(origin);
+                    self.append_to_block(split, jump)?;
+                    self.set_jump(split, to)?;
+                    *slot = split;
+                    from_changed = true;
+                }
+            }
+            if from_changed {
+                self.set_successors(from, &new_succs)?;
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// `Procedure::addVariable(Type)`: allocate a new non-Void B3 variable
+    /// with a stable [`VariableId`] tagged with this procedure's identity.
+    pub fn add_variable(&mut self, ty: Type) -> Result<VariableId, ValueError> {
+        if ty == Type::Void {
+            return Err(ValueError::BadType {
+                opcode: Opcode::Get,
+                detail: "variable type must be non-Void",
+            });
+        }
+        let id = VariableId::with_proc(self.variables.len() as u32, self.proc_id);
+        self.variables.push(Some(ty));
+        Ok(id)
+    }
+
+    /// Look up the type of a live variable, or `None` if foreign, out of range,
+    /// or deleted.
+    pub fn variable_type(&self, var: VariableId) -> Option<Type> {
+        if !var.belongs_to(self.proc_id) {
+            return None;
+        }
+        self.variables.get(var.index() as usize).copied().flatten()
+    }
+
+    pub fn is_variable_live(&self, var: VariableId) -> bool {
+        self.variable_type(var).is_some()
+    }
+
+    pub fn variable_len(&self) -> usize {
+        self.variables.len()
+    }
+
+    pub fn live_variable_count(&self) -> usize {
+        self.variables.iter().filter(|v| v.is_some()).count()
+    }
+
+    pub fn variables(&self) -> impl Iterator<Item = VariableId> + '_ {
+        let pid = self.proc_id;
+        self.variables
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, slot)| slot.map(|_| VariableId::with_proc(i as u32, pid)))
+    }
+
+    /// `Procedure::deleteVariable`: mark a variable deleted (tombstone, keeping
+    /// live [`VariableId`] indices stable).
+    pub fn delete_variable(&mut self, var: VariableId) -> Result<(), ValueError> {
+        if !self.is_variable_live(var) {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Variable(var),
+            });
+        }
+        self.variables[var.index() as usize] = None;
+        Ok(())
+    }
+
+    /// `Procedure::deleteAllVariables`: clear all live variables after `fix_ssa`.
+    pub fn delete_all_variables(&mut self) {
+        self.variables.fill(None);
+    }
+
+    /// `proc.add<VariableValue>(Get, origin, variable)`.
+    pub fn add_get(&mut self, origin: Origin, var: VariableId) -> Result<ValueId, ValueError> {
+        let Some(ty) = self.variable_type(var) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Variable(var),
+            });
+        };
+        self.add(
+            Kind::new(Opcode::Get),
+            origin,
+            Vec::new(),
+            Payload::Variable { id: var, ty },
+        )
+    }
+
+    /// `proc.add<VariableValue>(Set, origin, variable, value)`.
+    pub fn add_set(
+        &mut self,
+        origin: Origin,
+        var: VariableId,
+        value: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        let Some(ty) = self.variable_type(var) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Variable(var),
+            });
+        };
+        self.add(
+            Kind::new(Opcode::Set),
+            origin,
+            vec![value],
+            Payload::Variable { id: var, ty },
         )
     }
 

@@ -22,7 +22,7 @@
 //!   relation (matching pinned `NaiveDominators`).
 
 use super::procedure::Procedure;
-use super::value::{BlockId, HandleId, ValueError};
+use super::value::{BlockId, HandleId, ProcedureId, ValueError};
 
 /// Above this many block slots we switch from 16-bit Semi-NCA to
 /// Lengauer-Tarjan, matching pinned `WTF::Dominators::maxNodesForSemiNCADominance`.
@@ -32,6 +32,7 @@ pub const MAX_NODES_FOR_SEMI_NCA: usize = 20_000;
 /// `B3::Dominators` / `WTF::Dominators<B3::CFG>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dominators {
+    proc_id: ProcedureId,
     cfg_epoch: u64,
     alive: Vec<bool>,
     idom_parent: Vec<Option<BlockId>>,
@@ -68,7 +69,7 @@ impl Dominators {
         let mut alive = vec![false; n];
         let mut idom_kids: Vec<Vec<BlockId>> = vec![Vec::new(); n];
         for idx in 0..n {
-            let block = BlockId::new(idx as u32);
+            let block = proc.block_id(idx as u32);
             if !proc.is_block_live(block) {
                 continue;
             }
@@ -116,6 +117,7 @@ impl Dominators {
         }
 
         Dominators {
+            proc_id: proc.id(),
             cfg_epoch: proc.cfg_epoch(),
             alive,
             idom_parent,
@@ -123,6 +125,11 @@ impl Dominators {
             pre_number,
             post_number,
         }
+    }
+
+    /// Owning procedure identity at the time these dominators were computed.
+    pub fn proc_id(&self) -> ProcedureId {
+        self.proc_id
     }
 
     /// CFG epoch at which these dominators were computed.
@@ -135,13 +142,16 @@ impl Dominators {
         self.alive.len()
     }
 
-    /// Whether `proc` has mutated its CFG since this analysis was computed.
+    /// Whether `proc` is a different procedure or has mutated its CFG since
+    /// this analysis was computed.
     pub fn is_stale(&self, proc: &Procedure) -> bool {
-        self.cfg_epoch != proc.cfg_epoch() || self.alive.len() != proc.block_len()
+        self.proc_id != proc.id()
+            || self.cfg_epoch != proc.cfg_epoch()
+            || self.alive.len() != proc.block_len()
     }
 
-    /// Return `Err(ValueError::StaleAnalysis)` if `proc` has mutated its CFG
-    /// since this analysis was computed.
+    /// Return `Err(ValueError::StaleAnalysis)` if `proc` is a different
+    /// procedure or has mutated its CFG since this analysis was computed.
     pub fn require_fresh(&self, proc: &Procedure) -> Result<(), ValueError> {
         if self.is_stale(proc) {
             return Err(ValueError::StaleAnalysis {
@@ -153,6 +163,11 @@ impl Dominators {
     }
 
     fn check_live(&self, block: BlockId) -> Result<usize, ValueError> {
+        if !block.belongs_to(self.proc_id) {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Block(block),
+            });
+        }
         let idx = block.index() as usize;
         if self.alive.get(idx).copied().unwrap_or(false) {
             Ok(idx)
@@ -299,7 +314,7 @@ impl Dominators {
         if self.alive.is_empty() || !self.alive[0] {
             return Vec::new();
         }
-        self.blocks_dominated_by(BlockId::new(0))
+        self.blocks_dominated_by(BlockId::with_proc(0, self.proc_id))
             .unwrap_or_default()
     }
 
@@ -422,7 +437,7 @@ impl Dominators {
 pub fn naive_dominator_sets(proc: &Procedure) -> Result<Vec<Vec<BlockId>>, ValueError> {
     proc.validate_cfg()?;
     let n = proc.block_len();
-    if n == 0 || !proc.is_block_live(BlockId::new(0)) {
+    if n == 0 || !proc.is_block_live(proc.block_id(0)) {
         return Ok(vec![Vec::new(); n]);
     }
 
@@ -503,7 +518,7 @@ pub fn naive_dominator_sets(proc: &Procedure) -> Result<Vec<Vec<BlockId>>, Value
                 let bit = rem.trailing_zeros() as usize;
                 let bidx = w * 64 + bit;
                 if bidx < n {
-                    set.push(BlockId::new(bidx as u32));
+                    set.push(proc.block_id(bidx as u32));
                 }
                 rem &= rem - 1;
             }
@@ -531,7 +546,7 @@ fn compute_semi_nca(proc: &Procedure) -> Vec<Option<BlockId>> {
 
     let n = proc.block_len();
     let mut idom_parent = vec![None; n];
-    if n == 0 || !proc.is_block_live(BlockId::new(0)) {
+    if n == 0 || !proc.is_block_live(proc.block_id(0)) {
         return idom_parent;
     }
     debug_assert!(n < u16::MAX as usize);
@@ -557,7 +572,7 @@ fn compute_semi_nca(proc: &Procedure) -> Vec<Option<BlockId>> {
             ancestor: NO_DFS,
             idom: NO_DFS,
         };
-        if let Some(succs) = proc.successors_of(BlockId::new(u32::from(node_idx))) {
+        if let Some(succs) = proc.successors_of(proc.block_id(u32::from(node_idx))) {
             for &succ in succs {
                 let sidx = succ.index() as usize;
                 if sidx < n && proc.is_block_live(succ) && node_to_dfs[sidx] == NO_DFS {
@@ -595,7 +610,7 @@ fn compute_semi_nca(proc: &Procedure) -> Vec<Option<BlockId>> {
     for w in (2..=count).rev() {
         let node_idx = data[w as usize].node_index;
         let mut semi = data[w as usize].semi;
-        if let Some(preds) = proc.predecessors_of(BlockId::new(u32::from(node_idx))) {
+        if let Some(preds) = proc.predecessors_of(proc.block_id(u32::from(node_idx))) {
             for &pred in preds {
                 let pidx = pred.index() as usize;
                 if pidx >= n {
@@ -631,7 +646,7 @@ fn compute_semi_nca(proc: &Procedure) -> Vec<Option<BlockId>> {
         if dfs > 1 {
             let idom_dfs = data[dfs as usize].idom;
             let idom_node = data[idom_dfs as usize].node_index;
-            idom_parent[idx] = Some(BlockId::new(u32::from(idom_node)));
+            idom_parent[idx] = Some(proc.block_id(u32::from(idom_node)));
         }
     }
     idom_parent
@@ -646,7 +661,7 @@ fn compute_lengauer_tarjan(proc: &Procedure) -> Vec<Option<BlockId>> {
 
     let n = proc.block_len();
     let mut idom_parent = vec![None; n];
-    if n == 0 || !proc.is_block_live(BlockId::new(0)) {
+    if n == 0 || !proc.is_block_live(proc.block_id(0)) {
         return idom_parent;
     }
 
@@ -668,7 +683,7 @@ fn compute_lengauer_tarjan(proc: &Procedure) -> Vec<Option<BlockId>> {
             semi[block] = block_by_pre.len();
             block_by_pre.push(block);
         }
-        if let Some(succs) = proc.successors_of(BlockId::new(block as u32))
+        if let Some(succs) = proc.successors_of(proc.block_id(block as u32))
             && succ_idx < succs.len()
         {
             let next_idx = succ_idx + 1;
@@ -719,7 +734,7 @@ fn compute_lengauer_tarjan(proc: &Procedure) -> Vec<Option<BlockId>> {
     // Steps 2 & 3: semidominators and implicit immediate dominators.
     for current_pre in (1..block_by_pre.len()).rev() {
         let block = block_by_pre[current_pre];
-        if let Some(preds) = proc.predecessors_of(BlockId::new(block as u32)) {
+        if let Some(preds) = proc.predecessors_of(proc.block_id(block as u32)) {
             for &pred in preds {
                 let pidx = pred.index() as usize;
                 if pidx >= n || semi[pidx] == UNVISITED {
@@ -761,7 +776,7 @@ fn compute_lengauer_tarjan(proc: &Procedure) -> Vec<Option<BlockId>> {
     }
 
     for (idx, d) in dom.into_iter().enumerate() {
-        idom_parent[idx] = d.map(|p| BlockId::new(p as u32));
+        idom_parent[idx] = d.map(|p| proc.block_id(p as u32));
     }
     idom_parent
 }

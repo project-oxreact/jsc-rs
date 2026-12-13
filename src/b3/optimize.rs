@@ -27,21 +27,26 @@
 //!   [`PipelineReport`].
 
 use super::procedure::{CheckFold, CheckedFold, Folded, Procedure};
+use super::ssa::fix_ssa;
 use super::validate::validate_procedure;
-use super::value::{BlockId, Kind, Opcode, Payload, Type, ValueError, ValueId};
+use super::value::{
+    BlockId, BudgetTracker, Kind, Opcode, Payload, Type, ValueError, ValueId, WorkBudget,
+};
 
 /// Configuration for [`optimize_procedure`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PipelineConfig {
-    /// Optimization level (0 = reachability + validation only, 1 = single
-    /// pass of simplify_cfg + reduce_strength + DCE, 2 = iterative fixed
-    /// point up to `max_rounds`).
+    /// Optimization level (0 = reachability + SSA repair + validation only,
+    /// 1 = single pass of simplify_cfg + reduce_strength + DCE,
+    /// 2 = iterative fixed point up to `max_rounds`).
     pub opt_level: u8,
     /// Run full [`validate_procedure`] before optimization and after the
     /// final pass.
     pub validate_before_and_after: bool,
     /// Upper bound on fixed-point pipeline rounds at `opt_level >= 2`.
     pub max_rounds: usize,
+    /// Work-step budget enforced per optimization pass.
+    pub work_budget: WorkBudget,
 }
 
 impl Default for PipelineConfig {
@@ -50,6 +55,7 @@ impl Default for PipelineConfig {
             opt_level: 2,
             validate_before_and_after: true,
             max_rounds: 8,
+            work_budget: WorkBudget::DEFAULT,
         }
     }
 }
@@ -60,6 +66,7 @@ impl PipelineConfig {
             opt_level: 0,
             validate_before_and_after: true,
             max_rounds: 1,
+            work_budget: WorkBudget::DEFAULT,
         }
     }
 
@@ -68,6 +75,7 @@ impl PipelineConfig {
             opt_level: 1,
             validate_before_and_after: true,
             max_rounds: 1,
+            work_budget: WorkBudget::DEFAULT,
         }
     }
 
@@ -76,7 +84,13 @@ impl PipelineConfig {
             opt_level: 2,
             validate_before_and_after: true,
             max_rounds: 8,
+            work_budget: WorkBudget::DEFAULT,
         }
+    }
+
+    pub const fn with_work_budget(mut self, budget: WorkBudget) -> PipelineConfig {
+        self.work_budget = budget;
+        self
     }
 }
 
@@ -166,20 +180,18 @@ fn as_int_zero_predicate(proc: &Procedure, id: ValueId) -> Option<(Opcode, Value
     }
 }
 
-/// Safe CFG simplification pass:
-/// - Folds `Branch(cond, t, t)` and `Branch(Const, taken, not_taken)` to `Jump`.
-/// - Strips `Equal(x, 0)` (swapping arms) and `NotEqual(x, 0)` on `Branch`.
-/// - Removes newly unreachable blocks via `reset_reachability` (converting
-///   live `Upsilon`s targeting dead `Phi`s to `Nop`).
-/// - Merges single-predecessor linear `Jump` blocks.
-///
-/// Explicitly invalidates and recomputes CFG analyses whenever edges change.
-pub fn simplify_cfg(proc: &mut Procedure) -> Result<bool, ValueError> {
+/// Safe CFG simplification pass with an explicit [`WorkBudget`].
+pub fn simplify_cfg_with_budget(
+    proc: &mut Procedure,
+    budget: WorkBudget,
+) -> Result<bool, ValueError> {
     const MAX_CFG_ROUNDS: usize = 32;
     proc.validate_cfg()?;
+    let mut tracker = budget.tracker("simplify_cfg");
 
     let mut any_changed = false;
     for _ in 0..MAX_CFG_ROUNDS {
+        tracker.tick()?;
         let mut round_changed = false;
         if rewrite_identity_uses(proc)? {
             round_changed = true;
@@ -188,6 +200,7 @@ pub fn simplify_cfg(proc: &mut Procedure) -> Result<bool, ValueError> {
         // Step 1: fold constant / duplicate-arm / zero-compare Branches.
         let rpo = proc.blocks_in_reverse_post_order();
         for block in rpo {
+            tracker.tick()?;
             if !proc.is_block_live(block) {
                 continue;
             }
@@ -246,6 +259,7 @@ pub fn simplify_cfg(proc: &mut Procedure) -> Result<bool, ValueError> {
         // Step 3: merge single-predecessor linear Jump blocks (`A -> B`).
         let rpo_after = proc.blocks_in_reverse_post_order();
         for block in rpo_after {
+            tracker.tick()?;
             if !proc.is_block_live(block) {
                 continue;
             }
@@ -266,6 +280,18 @@ pub fn simplify_cfg(proc: &mut Procedure) -> Result<bool, ValueError> {
     }
 
     Ok(any_changed)
+}
+
+/// Safe CFG simplification pass:
+/// - Folds `Branch(cond, t, t)` and `Branch(Const, taken, not_taken)` to `Jump`.
+/// - Strips `Equal(x, 0)` (swapping arms) and `NotEqual(x, 0)` on `Branch`.
+/// - Removes newly unreachable blocks via `reset_reachability` (converting
+///   live `Upsilon`s targeting dead `Phi`s to `Nop`).
+/// - Merges single-predecessor linear `Jump` blocks.
+///
+/// Explicitly invalidates and recomputes CFG analyses whenever edges change.
+pub fn simplify_cfg(proc: &mut Procedure) -> Result<bool, ValueError> {
+    simplify_cfg_with_budget(proc, WorkBudget::DEFAULT)
 }
 
 /// Bit-exact constant payload representation for safe Phi merging (distinguishes
@@ -316,6 +342,8 @@ fn safe_fold_constant(proc: &Procedure, id: ValueId) -> Option<Folded> {
         | Opcode::Patchpoint
         | Opcode::Phi
         | Opcode::Upsilon
+        | Opcode::Get
+        | Opcode::Set
         | Opcode::ArgumentReg
         | Opcode::FramePointer
         | Opcode::Nop
@@ -758,15 +786,18 @@ fn try_fold_phis(proc: &mut Procedure) -> Result<bool, ValueError> {
 }
 
 /// Constant propagation, algebraic strength reduction, Phi folding, and
-/// constant-branch folding adapted from pinned `B3ReduceStrength.cpp`.
-/// Iterative fixed point with explicit invalidation/recomputation when CFG
-/// edges change.
-pub fn reduce_strength(proc: &mut Procedure) -> Result<bool, ValueError> {
+/// constant-branch folding with an explicit [`WorkBudget`].
+pub fn reduce_strength_with_budget(
+    proc: &mut Procedure,
+    budget: WorkBudget,
+) -> Result<bool, ValueError> {
     const MAX_ROUNDS: usize = 16;
     proc.validate_cfg()?;
+    let mut tracker: BudgetTracker = budget.tracker("reduce_strength");
 
     let mut any_changed = false;
     for _ in 0..MAX_ROUNDS {
+        tracker.tick()?;
         let mut round_changed = false;
 
         if rewrite_identity_uses(proc)? {
@@ -780,6 +811,7 @@ pub fn reduce_strength(proc: &mut Procedure) -> Result<bool, ValueError> {
             }
             let values: Vec<ValueId> = proc.get_block_values(block).unwrap_or(&[]).to_vec();
             for vid in values {
+                tracker.tick()?;
                 if try_strength_reduce_value(proc, block, vid)? {
                     round_changed = true;
                 }
@@ -794,7 +826,7 @@ pub fn reduce_strength(proc: &mut Procedure) -> Result<bool, ValueError> {
             round_changed = true;
         }
 
-        if simplify_cfg(proc)? {
+        if simplify_cfg_with_budget(proc, budget)? {
             round_changed = true;
         }
 
@@ -808,16 +840,21 @@ pub fn reduce_strength(proc: &mut Procedure) -> Result<bool, ValueError> {
     Ok(any_changed)
 }
 
-/// Dead-value elimination adapted from pinned `B3EliminateDeadCode.cpp`.
-///
-/// Seeds an iterative liveness worklist with every non-`Phi`, non-`Upsilon`
-/// value whose `must_execute()` is true (terminals, `Check*`, effectful
-/// `Patchpoint`s), propagates liveness through all children (preserving full
-/// `Patchpoint` stackmap liveness), and marks any `Upsilon` live once its
-/// target `Phi` is live. Dead values and `Nop`s are compacted out of live
-/// blocks.
-pub fn eliminate_dead_code(proc: &mut Procedure) -> Result<bool, ValueError> {
+/// Constant propagation, algebraic strength reduction, Phi folding, and
+/// constant-branch folding adapted from pinned `B3ReduceStrength.cpp`.
+/// Iterative fixed point with explicit invalidation/recomputation when CFG
+/// edges change.
+pub fn reduce_strength(proc: &mut Procedure) -> Result<bool, ValueError> {
+    reduce_strength_with_budget(proc, WorkBudget::DEFAULT)
+}
+
+/// Dead-value elimination with an explicit [`WorkBudget`].
+pub fn eliminate_dead_code_with_budget(
+    proc: &mut Procedure,
+    budget: WorkBudget,
+) -> Result<bool, ValueError> {
     proc.validate_cfg()?;
+    let mut tracker = budget.tracker("eliminate_dead_code");
 
     let num_values = proc.len();
     let mut live = vec![false; num_values];
@@ -826,6 +863,7 @@ pub fn eliminate_dead_code(proc: &mut Procedure) -> Result<bool, ValueError> {
 
     for block in proc.blocks() {
         for &vid in proc.get_block_values(block).unwrap_or(&[]) {
+            tracker.tick()?;
             let val = proc.value(vid);
             match val.opcode() {
                 Opcode::Phi => {}
@@ -846,6 +884,7 @@ pub fn eliminate_dead_code(proc: &mut Procedure) -> Result<bool, ValueError> {
     // Exact iterative fixed point from B3EliminateDeadCode.cpp:62-80.
     loop {
         while let Some(vid) = worklist.pop() {
+            tracker.tick()?;
             let children = proc.value(vid).children();
             for &child in children {
                 let cidx = child.index() as usize;
@@ -859,6 +898,7 @@ pub fn eliminate_dead_code(proc: &mut Procedure) -> Result<bool, ValueError> {
         let mut did_push = false;
         let mut i = 0;
         while i < upsilons.len() {
+            tracker.tick()?;
             let up_id = upsilons[i];
             let phi_live = proc.value(up_id).as_upsilon_phi().is_some_and(|phi| {
                 (phi.index() as usize) < num_values && live[phi.index() as usize]
@@ -883,6 +923,7 @@ pub fn eliminate_dead_code(proc: &mut Procedure) -> Result<bool, ValueError> {
     let mut changed = false;
     let blocks: Vec<BlockId> = proc.blocks().collect();
     for block in blocks {
+        tracker.tick()?;
         let removed = proc.compact_block_values(block, |vid| {
             live.get(vid.index() as usize).copied().unwrap_or(false)
         })?;
@@ -894,13 +935,26 @@ pub fn eliminate_dead_code(proc: &mut Procedure) -> Result<bool, ValueError> {
     Ok(changed)
 }
 
+/// Dead-value elimination adapted from pinned `B3EliminateDeadCode.cpp`.
+///
+/// Seeds an iterative liveness worklist with every non-`Phi`, non-`Upsilon`
+/// value whose `must_execute()` is true (terminals, `Check*`, effectful
+/// `Patchpoint`s), propagates liveness through all children (preserving full
+/// `Patchpoint` stackmap liveness), and marks any `Upsilon` live once its
+/// target `Phi` is live. Dead values and `Nop`s are compacted out of live
+/// blocks.
+pub fn eliminate_dead_code(proc: &mut Procedure) -> Result<bool, ValueError> {
+    eliminate_dead_code_with_budget(proc, WorkBudget::DEFAULT)
+}
+
 /// Deterministic B3 pure optimization pipeline driver, adapted from pinned
 /// `B3Generate.cpp`:
 /// 1. `reset_reachability`
 /// 2. Optional pre-validation (`validate_procedure`)
-/// 3. At `opt_level >= 1`: `simplify_cfg` -> `reduce_strength` -> `eliminate_dead_code`
-/// 4. At `opt_level >= 2`: iterate bounded cleanup rounds until fixed point
-/// 5. Optional post-validation (`validate_procedure`)
+/// 3. `fix_ssa` when any mutable `Variable`s exist (at all opt levels, matching `B3Generate.cpp:116`)
+/// 4. At `opt_level >= 1`: `simplify_cfg` -> `reduce_strength` -> `eliminate_dead_code`
+/// 5. At `opt_level >= 2`: iterate bounded cleanup rounds until fixed point
+/// 6. Optional post-validation (`validate_procedure`)
 pub fn optimize_procedure(
     proc: &mut Procedure,
     config: PipelineConfig,
@@ -925,6 +979,15 @@ pub fn optimize_procedure(
         });
     }
 
+    if proc.live_variable_count() > 0 {
+        let ssa_changed = fix_ssa(proc, config.work_budget)?;
+        passes.push(PassRecord {
+            name: "fix_ssa",
+            changed: ssa_changed,
+            cfg_epoch_after: proc.cfg_epoch(),
+        });
+    }
+
     if config.opt_level >= 1 {
         let max_rounds = if config.opt_level >= 2 {
             config.max_rounds.max(1)
@@ -932,21 +995,21 @@ pub fn optimize_procedure(
             1
         };
         for _ in 0..max_rounds {
-            let c1 = simplify_cfg(proc)?;
+            let c1 = simplify_cfg_with_budget(proc, config.work_budget)?;
             passes.push(PassRecord {
                 name: "simplify_cfg",
                 changed: c1,
                 cfg_epoch_after: proc.cfg_epoch(),
             });
 
-            let c2 = reduce_strength(proc)?;
+            let c2 = reduce_strength_with_budget(proc, config.work_budget)?;
             passes.push(PassRecord {
                 name: "reduce_strength",
                 changed: c2,
                 cfg_epoch_after: proc.cfg_epoch(),
             });
 
-            let c3 = eliminate_dead_code(proc)?;
+            let c3 = eliminate_dead_code_with_budget(proc, config.work_budget)?;
             passes.push(PassRecord {
                 name: "eliminate_dead_code",
                 changed: c3,

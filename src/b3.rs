@@ -23,6 +23,9 @@
 //   Source/JavaScriptCore/b3/B3ReduceStrength.cpp (Copyright (C) 2008-2023 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3EliminateDeadCode.cpp (Copyright (C) 2015-2019 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3Generate.cpp       (Copyright (C) 2015-2020 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3FixSSA.cpp         (Copyright (C) 2016-2019 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3BreakCriticalEdges.cpp (Copyright (C) 2016-2018 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3SSACalculator.h    (Copyright (C) 2016-2026 Apple Inc.)
 //   Source/JavaScriptCore/jit/Reg.h              (Copyright (C) 2014-2019 Apple Inc.)
 //   Source/JavaScriptCore/runtime/PureNaN.h         (Copyright (C) 2014 Apple Inc.)
 //   Source/JavaScriptCore/runtime/MathCommon.{h,cpp} (Copyright (C) 2015-2023 / 2015-2016 Apple Inc.)
@@ -65,6 +68,7 @@ pub mod lowering;
 pub mod natural_loops;
 pub mod optimize;
 pub mod procedure;
+pub mod ssa;
 pub mod validate;
 pub mod value;
 
@@ -88,14 +92,17 @@ pub use lowering::{
 };
 pub use natural_loops::{CfgEdge, NaturalLoop, NaturalLoops};
 pub use optimize::{
-    PassRecord, PipelineConfig, PipelineReport, eliminate_dead_code, optimize_procedure,
-    reduce_strength, simplify_cfg,
+    PassRecord, PipelineConfig, PipelineReport, eliminate_dead_code,
+    eliminate_dead_code_with_budget, optimize_procedure, reduce_strength,
+    reduce_strength_with_budget, simplify_cfg, simplify_cfg_with_budget,
 };
 pub use procedure::{CheckFold, CheckedFold, Folded, Procedure};
+pub use ssa::fix_ssa;
 pub use validate::validate_procedure;
 pub use value::{
     BlockId, COMPARE_OPCODES, Effects, GPR_COUNT, GraphOrder, HandleId, HeapRange, Kind, Opcode,
-    Origin, PatchpointMeta, Reg, Type, Value, ValueError, ValueId,
+    Origin, PatchpointMeta, ProcedureId, Reg, Type, Value, ValueError, ValueId, VariableId,
+    WorkBudget,
 };
 
 #[cfg(test)]
