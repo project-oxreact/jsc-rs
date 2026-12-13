@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The pinned WebKit stress programs that mention a BigInt typed array and call one of its
-//! callback methods, compared with the native shell on output and status. The programs stay in
-//! the WebKit checkout; they are neither copied nor adapted.
+//! callback methods (`forEach`, `map`, `filter`, the searches and the folds), compared with the
+//! native shell on output and status. The programs stay in the WebKit checkout; they are neither
+//! copied nor adapted.
 //!
 //! Few of them are about these methods: they use `.map` and its relatives on plain arrays, and
 //! features this engine does not have yet (`Atomics`, constructor values, spread, `$vm`). The
@@ -23,7 +24,19 @@ const BUDGET: &str = "100000000";
 
 const ELEMENTS: [&str; 2] = ["BigInt64Array", "BigUint64Array"];
 
-const METHODS: [&str; 3] = [".map(", ".filter(", ".forEach("];
+const METHODS: [&str; 11] = [
+    ".map(",
+    ".filter(",
+    ".forEach(",
+    ".every(",
+    ".some(",
+    ".find(",
+    ".findIndex(",
+    ".findLast(",
+    ".findLastIndex(",
+    ".reduce(",
+    ".reduceRight(",
+];
 
 /// What this engine prints when it declines a program instead of running it, or stops it at
 /// the instruction budget.

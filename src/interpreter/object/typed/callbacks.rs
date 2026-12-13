@@ -53,8 +53,7 @@
 
 //! The host steps behind `forEach`, `map`, `filter` and the predicate searches (`every`, `some`,
 //! `find`, `findIndex`, `findLast`, `findLastIndex`) and the folds (`reduce`, `reduceRight`) on a
-//! typed array. The BigInt views run `forEach`, `map` and `filter` only; the rest are refused for
-//! them until their own tests exist.
+//! typed array, Number or BigInt.
 //!
 //! The callbacks are called by ordinary bytecode that `crate::compiler` emits, as for the
 //! array methods, so they share the VM's call stack, exception handlers and instruction
@@ -105,10 +104,6 @@ impl Runtime<'_> {
         let Some(Slot::View(view)) = receiver.typed_slot() else {
             return Err(self.unsupported(site));
         };
-        // The searches and folds on BigInt views come with their own tests.
-        if view.element_type().is_bigint() && !matches!(name, "forEach" | "map" | "filter") {
-            return Err(self.unsupported(site));
-        }
         self.validate_view(&view, site)?;
         if !matches!(callback, R::Object(object) if object.is_callback()) {
             return Err(self.throw_type_error(
