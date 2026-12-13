@@ -3,7 +3,7 @@
 // See ../../WEBKIT-LICENSES.
 
 use super::{Error, ObjError, R, Runtime, Site, Value, Word};
-use crate::interpreter::object::{HostConstructor, Realm};
+use crate::interpreter::object::{BuiltinFrame, CollectionFunction, HostConstructor, Realm};
 use crate::property::Descriptor;
 use std::rc::Rc;
 
@@ -107,10 +107,18 @@ impl Runtime<'_> {
             )
             || matches!(
                 target.collection_function(),
-                Some((_, crate::interpreter::object::CollectionFunction::Method(_)))
+                Some((
+                    _,
+                    CollectionFunction::Method(_) | CollectionFunction::IsArray
+                ))
             );
+        let intrinsic_callable = matches!(
+            target.host_constructor(),
+            Some(HostConstructor::Builtin(BuiltinFrame::Math(_)))
+        );
         if !(supported(target)
             || collection_target
+            || intrinsic_callable
             || target.is_bound()
             || target.is_proxy()
             || target
