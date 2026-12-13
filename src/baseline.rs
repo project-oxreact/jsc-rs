@@ -2,25 +2,27 @@
 // Original Rust code is BSD-3-Clause (see LICENSE).
 // Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
 //   Source/JavaScriptCore/jit/{JITArithmetic.cpp,JITAddGenerator.h,JITAddGenerator.cpp,
-//     JITMathIC.h,JITMathICInlineResult.h,SnippetOperand.h,JIT.h,JITInlines.h,JITOperations.cpp}
+//     JITSubGenerator.h,JITSubGenerator.cpp,JITMathIC.h,JITMathICInlineResult.h,
+//     SnippetOperand.h,JIT.h,JITInlines.h,JITOperations.cpp}
 //   Source/JavaScriptCore/bytecode/{ArithProfile.h,VirtualRegister.h}
 //   Source/JavaScriptCore/parser/ResultType.h
 // See src/baseline/WEBKIT-LICENSES for complete original notices and terms.
 
 //! First Baseline JIT lowering boundary over decoded JavaScriptCore bytecode.
 //!
-//! This module lowers decoded `op_add` instructions from the pinned JS bytecode
-//! stream (`Width::Narrow`, `Width::Wide16`, `Width::Wide32`) into an explicit,
-//! inspectable [`AddPlan`] that records:
+//! This module lowers decoded `op_add` and `op_sub` instructions from the
+//! pinned JS bytecode stream (`Width::Narrow`, `Width::Wide16`, `Width::Wide32`)
+//! into an explicit, inspectable [`BinaryArithPlan`] (aliased as [`AddPlan`]
+//! and [`SubPlan`]) that records:
 //!
 //! - exact decoded bytecode offsets, widths, virtual registers, constant-pool
 //!   specialization, profile indices and validated `OperandTypes`;
-//! - Int32 operand guards, destination-aliasing scratch selection and checked
-//!   32-bit addition steps modeled on `jit/JITArithmetic.cpp`,
-//!   `jit/JITAddGenerator.{h,cpp}` and `jit/JITMathIC.h`;
+//! - Int32 operand guards, scratch selection and checked 32-bit add/sub steps
+//!   modeled on `jit/JITArithmetic.cpp`, `jit/JITAddGenerator.{h,cpp}`,
+//!   `jit/JITSubGenerator.{h,cpp}` and `jit/JITMathIC.h`;
 //! - slow-case jump sites, elided-constant reload obligations, runtime helper
-//!   selection (`operationValueAdd*`), exception-check requirements and
-//!   post-instruction continuation offsets (`fastPathResumePoint`).
+//!   selection (`operationValueAdd*` / `operationValueSub*`), exception-check
+//!   requirements and post-instruction continuation offsets (`fastPathResumePoint`).
 //!
 //! This is a pure compilation and fast-path decision boundary. It allocates no
 //! executable memory, emits no machine code and does not alter default
@@ -61,12 +63,16 @@ mod add;
 mod profile;
 
 pub use add::{
-    AddInput, AddPlan, AddStepOutcome, DirectSlowReason, EvalError, FallbackMetadata,
-    FallbackReason, FastOperandLoads, FastPathResult, FastPathStep, Int32AddFastPath,
-    LoweringContext, LoweringError, MathIcInlineResult, NonInt32Kind, OperandReload, OperandSide,
-    SlowCaseKind, SlowCaseSite, SlowPathEntry, SlowPathOperation, SlowPathPlan, lower_block_adds,
-    lower_function_adds, lower_op_add_at, lower_op_add_instruction, lower_script_adds,
-    lower_script_function_adds, lower_stream_adds,
+    AddInput, AddPlan, AddStepOutcome, BinaryArithOp, BinaryArithPlan, BinaryStepOutcome,
+    DirectSlowReason, EvalError, FallbackMetadata, FallbackReason, FastOperandLoads,
+    FastPathResult, FastPathStep, Int32AddFastPath, Int32BinaryFastPath, LoweringContext,
+    LoweringError, MathIcInlineResult, NonInt32Kind, OperandReload, OperandSide, SlowCaseKind,
+    SlowCaseSite, SlowPathEntry, SlowPathOperation, SlowPathPlan, SubPlan, SubStepOutcome,
+    lower_block_adds, lower_block_arith, lower_block_subs, lower_function_adds,
+    lower_function_arith, lower_function_subs, lower_op_add_at, lower_op_add_instruction,
+    lower_op_sub_at, lower_op_sub_instruction, lower_script_adds, lower_script_arith,
+    lower_script_function_adds, lower_script_function_arith, lower_script_function_subs,
+    lower_script_subs, lower_stream_adds, lower_stream_arith, lower_stream_subs,
 };
 pub use profile::{
     BinaryArithProfile, ObservedResults, ObservedType, OperandTypes, ResultType, SnippetOperand,
@@ -74,6 +80,9 @@ pub use profile::{
 
 /// Pinned JS opcode ID for `op_add` (`Bytecodes.h` / `src/bytecode/schema.rs`).
 pub const OP_ADD: u8 = 161;
+
+/// Pinned JS opcode ID for `op_sub` (`Bytecodes.h` / `src/bytecode/schema.rs`).
+pub const OP_SUB: u8 = 164;
 
 /// Sentinel invalid register offset (`VirtualRegister::invalidVirtualRegister`).
 pub const INVALID_VIRTUAL_REGISTER: i32 = 0x3fff_ffff;
@@ -88,6 +97,9 @@ const _: () = {
     assert!(OPCODES[OP_ADD as usize].id == OP_ADD);
     assert!(OPCODES[OP_ADD as usize].checkpoints == 1);
     assert!(OPCODES[OP_ADD as usize].operands.len() == 5);
+    assert!(OPCODES[OP_SUB as usize].id == OP_SUB);
+    assert!(OPCODES[OP_SUB as usize].checkpoints == 1);
+    assert!(OPCODES[OP_SUB as usize].operands.len() == 5);
 };
 
 /// Bytecode instruction position and checkpoint (`bytecode/BytecodeIndex.h`).
