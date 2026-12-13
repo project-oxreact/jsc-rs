@@ -162,6 +162,8 @@ mod tests {
             free: vec![],
             #[cfg(feature = "baseline-jit")]
             next_activation_id: 2,
+            #[cfg(feature = "baseline-jit")]
+            abrupt_events: Vec::new(),
             retired_words: 0,
             tasks: microtasks::Tasks::default(),
             completion: None,
