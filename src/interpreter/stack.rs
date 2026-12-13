@@ -979,7 +979,7 @@ pub(crate) fn execute_script<B: ScriptHost>(
     main: &Block<B>,
     functions: &[Block<B>],
     budget: usize,
-    script_source: &[u16],
+    script_source: (&[u16], &str),
     print: B,
     host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
 ) -> Result<RuntimeValue, Error> {
@@ -998,7 +998,7 @@ pub(crate) fn execute_script_with_baseline<B: ScriptHost>(
     main: &Block<B>,
     functions: &[Block<B>],
     budget: usize,
-    script_source: &[u16],
+    script_source: (&[u16], &str),
     print: B,
     host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
     baseline: Option<&mut dyn BaselineHook>,
@@ -1018,11 +1018,12 @@ fn execute_script_inner<B: ScriptHost>(
     main: &Block<B>,
     functions: &[Block<B>],
     budget: usize,
-    script_source: &[u16],
+    script_source: (&[u16], &str),
     print: B,
     mut host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
     #[cfg(feature = "baseline-jit")] mut baseline: Option<&mut dyn BaselineHook>,
 ) -> Result<RuntimeValue, Error> {
+    let (script_source, source_url) = script_source;
     let realm = std::rc::Rc::<Realm>::default();
     realm.enable_shell(main.shell_eval.is_some());
     #[cfg(feature = "baseline-jit")]
@@ -1039,7 +1040,12 @@ fn execute_script_inner<B: ScriptHost>(
     let entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
     let mut available = MAX_STACK_WORDS - entry.registers.len();
     let mut stack = Stack {
-        traces: error_trace::Sources::new(script_source, main.shell_eval.is_some(), realm.clone()),
+        traces: error_trace::Sources::new(
+            script_source,
+            source_url,
+            main.shell_eval.is_some(),
+            realm.clone(),
+        ),
         budget,
         builtins: HashMap::new(),
         frames: vec![Some(entry)],

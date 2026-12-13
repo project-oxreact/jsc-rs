@@ -150,7 +150,7 @@ mod tests {
             .unwrap();
         let words = child.words();
         let mut stack = Stack {
-            traces: error_trace::Sources::new(&[], false, realm.clone()),
+            traces: error_trace::Sources::new(&[], "", false, realm.clone()),
             budget: 1000,
             builtins: HashMap::new(),
             frames: vec![Some(caller), Some(child)],

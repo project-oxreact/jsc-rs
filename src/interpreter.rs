@@ -1124,6 +1124,9 @@ where
                             }
                             "put_by_val_direct" | "put_by_val" => {
                                 let base = read(0)?;
+                                if base.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                                    return Err(Error::Property);
+                                }
                                 let key = read(1)?.key()?;
                                 let value = read(2)?;
                                 if op == "put_by_val"
@@ -1170,9 +1173,7 @@ where
                                         "Attempted to assign to readonly property.",
                                     );
                                     return Err(Error::Property);
-                                } else if strict()
-                                    || base.as_scalar().is_some_and(Word::is_undefined_or_null)
-                                {
+                                } else if strict() {
                                     return Err(Error::Property);
                                 }
                                 Ok(None)

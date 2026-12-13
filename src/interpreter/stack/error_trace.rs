@@ -43,6 +43,7 @@ impl<B: Copy> Stack<'_, B> {
 pub(super) struct Sources<'a> {
     realm: Rc<Realm>,
     script: &'a [u16],
+    source_url: &'a str,
     shell: bool,
     // Index the script only once, even for errors created in a loop.
     lines: std::cell::OnceCell<Vec<usize>>,
@@ -61,9 +62,15 @@ fn line_starts(source: &[u16]) -> Vec<usize> {
 }
 
 impl<'a> Sources<'a> {
-    pub(super) fn new(script: &'a [u16], shell: bool, realm: Rc<Realm>) -> Self {
+    pub(super) fn new(
+        script: &'a [u16],
+        source_url: &'a str,
+        shell: bool,
+        realm: Rc<Realm>,
+    ) -> Self {
         Self {
             script,
+            source_url,
             shell,
             realm,
             lines: Default::default(),
@@ -75,7 +82,7 @@ impl<'a> Sources<'a> {
         frame: &Activation<'_, B>,
         budget: &mut usize,
         offset: usize,
-    ) -> Result<Option<(&'static str, usize, usize)>, Error> {
+    ) -> Result<Option<(&str, usize, usize)>, Error> {
         let locations = &frame.block.locations;
         let index = locations.partition_point(|&(pc, _)| pc <= frame.call_site);
         let Some(&(_, pos)) = locations[..index].last() else {
@@ -88,7 +95,7 @@ impl<'a> Sources<'a> {
         let local;
         let (label, lines) = match frame.block {
             Code::Script(_) => (
-                "[Command Line]",
+                self.source_url,
                 self.lines.get_or_init(|| line_starts(source)).as_slice(),
             ),
             Code::Eval(_) => {
@@ -219,14 +226,29 @@ impl<'a> Sources<'a> {
             {
                 continue;
             }
+            let inferred;
             let name = match (&frame.block.kind, &frame.block.function_info) {
                 (FunctionKind::ClassConstructor(name), _) => name.as_deref().unwrap_or_default(),
+                (_, Some(info)) if info.name.is_none() => {
+                    // Inference for arrows and computed methods happens
+                    // when the function object is created. Read data only.
+                    inferred = frame.registers[frame.block.locals + CALLEE]
+                        .object()
+                        .ok()
+                        .and_then(|f| f.own_data_property(&"name".into()).ok())
+                        .filter(|p| p.value.is_string_like())
+                        .map(|p| p.value.try_display(crate::interpreter::HOST_STRING_LIMIT))
+                        .transpose()?;
+                    inferred.as_deref().unwrap_or_default()
+                }
                 (_, Some(info)) => info.name.as_deref().unwrap_or_default(),
                 (_, None) if matches!(frame.block, Code::Eval(_)) => "eval code",
                 (_, None) if frame.block.level == 0 => "global code",
                 _ => "",
             };
-            if name.len() + trace.len() > crate::interpreter::HOST_STRING_LIMIT {
+            let location = self.location(frame, budget, offset)?;
+            let label_len = location.map_or(0, |(label, _, _)| label.len());
+            if name.len() + trace.len() + label_len + 32 > crate::interpreter::HOST_STRING_LIMIT {
                 return Err(Error::Unsupported {
                     offset,
                     opcode: "error stack string limit",
@@ -240,7 +262,7 @@ impl<'a> Sources<'a> {
             }
             trace.push_str(name);
             trace.push('@');
-            if let Some((label, line, column)) = self.location(frame, budget, offset)? {
+            if let Some((label, line, column)) = location {
                 if top.is_none() {
                     top = Some((label, line, column));
                 }

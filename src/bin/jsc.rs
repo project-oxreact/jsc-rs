@@ -62,6 +62,7 @@ fn run() -> Result<(), String> {
     let mut module = false;
     let mut sources = HashMap::new();
     let mut entry = String::from("main.js");
+    let mut source_url = None;
     let mut dump = false;
     let mut result = false;
     let mut budget = 10_000_000usize;
@@ -112,6 +113,8 @@ fn run() -> Result<(), String> {
             Some(file) if !file.starts_with('-') => {
                 if module {
                     entry = entry_name(file)?.to_owned();
+                } else {
+                    source_url = Some(file.to_owned());
                 }
                 break read_file(file)?;
             }
@@ -158,7 +161,7 @@ fn run() -> Result<(), String> {
     if !sources.is_empty() {
         return Err("--module-source requires -m or --module-file".into());
     }
-    let script =
+    let mut script =
         compiler::compile(&source.encode_utf16().collect::<Vec<_>>()).map_err(|e| match e {
             compiler::Error::Parse(e) => format!(
                 "SyntaxError at {}:{}: {}",
@@ -174,6 +177,9 @@ fn run() -> Result<(), String> {
             }
             e => format!("Compilation error: {e:?}"),
         })?;
+    if let Some(url) = source_url {
+        script.set_source_url(&url);
+    }
     if dump {
         dump_code(&script.bytecode().bytes)?;
     }

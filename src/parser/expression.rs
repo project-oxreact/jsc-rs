@@ -122,7 +122,11 @@ impl Parser<'_> {
     fn add_expr(&mut self, start: Position, kind: ExprKind) -> ExprId {
         let id = ExprId(self.program.expressions.len());
         let divot = match &kind {
-            ExprKind::Identifier(_) => self.end.offset,
+            ExprKind::Identifier(_)
+            | ExprKind::Unary {
+                op: UnaryOp::Delete,
+                ..
+            } => self.end.offset,
             ExprKind::Binary {
                 op: BinaryOp::In | BinaryOp::Instanceof,
                 right,
@@ -571,6 +575,11 @@ impl Parser<'_> {
             {
                 self.cover.grouped.insert(id);
             }
+            let inner = self.program.expr(id).span;
+            self.program
+                .operation_spans
+                .entry(id)
+                .or_insert((inner.start.offset, inner.end.offset));
             self.program.expressions[id.0].span = self.span_since(start);
             return Ok(id);
         } else if self.word("function") || self.async_function() {

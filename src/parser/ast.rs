@@ -20,6 +20,8 @@ pub struct Program {
     /// Grouping preserves a writable reference but suppresses name
     /// inference for assignments and destructuring defaults.
     pub parenthesized_identifiers: std::collections::HashSet<ExprId>,
+    /// Spans before grouping, for quoting only the failing operation.
+    pub operation_spans: std::collections::HashMap<ExprId, (usize, usize)>,
     /// Complete parameter lists for functions with patterns, initializers or rest.
     /// Simple parameter lists stay in Function::params.
     pub parameter_patterns: std::collections::HashMap<FunctionId, Vec<BindingElement>>,
@@ -30,6 +32,13 @@ pub struct Program {
 }
 
 impl Program {
+    pub(crate) fn operation_span(&self, id: ExprId) -> (usize, usize) {
+        self.operation_spans.get(&id).copied().unwrap_or_else(|| {
+            let span = self.expr(id).span;
+            (span.start.offset, span.end.offset)
+        })
+    }
+
     pub fn expr(&self, id: ExprId) -> &Expr {
         &self.expressions[id.0]
     }

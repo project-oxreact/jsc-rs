@@ -202,6 +202,7 @@ pub struct Script {
     functions: Vec<Block<Builtin>>,
     // Builtins quote the text of the call that failed in their messages.
     source: Arc<[u16]>,
+    source_url: String,
 }
 
 /// Read-only view of one compiled bytecode block (entry script or nested
@@ -272,6 +273,12 @@ impl<'a> BlockView<'a> {
 }
 
 impl Script {
+    /// Set the script label used by error stack frames. This describes
+    /// already compiled source and never opens the named file.
+    pub fn set_source_url(&mut self, url: &str) {
+        self.source_url = url.to_owned();
+    }
+
     /// Read-only view of the script's top-level entry block.
     pub fn entry_block(&self) -> BlockView<'_> {
         BlockView::from_block(&self.main)
@@ -434,7 +441,7 @@ impl Script {
             &self.main,
             &self.functions,
             budget,
-            &self.source,
+            (&self.source, &self.source_url),
             Builtin {
                 host: Host::Print,
                 offset: 0,
@@ -459,7 +466,7 @@ impl Script {
             &self.main,
             &self.functions,
             budget,
-            &self.source,
+            (&self.source, &self.source_url),
             Builtin {
                 host: Host::Print,
                 offset: 0,
@@ -597,6 +604,7 @@ pub(crate) fn compile_parsed(
         main,
         functions: functions.finish(),
         source: source.into(),
+        source_url: "[Command Line]".into(),
     })
 }
 
@@ -1290,7 +1298,9 @@ impl<'a> Compiler<'a> {
                 argument,
             } => match p.expr(*argument).kind {
                 ExprKind::OptionalChain(inner) => self.optional_chain(p, inner, next, true),
-                ExprKind::Member { .. } => self.delete_member(p, *argument, next),
+                ExprKind::Member { .. } => {
+                    self.delete_member(p, *argument, next, p.operation_span(id))
+                }
                 ExprKind::Identifier(ref name) if !self.strict && self.dynamic_name(name) => {
                     self.delete_object_name(name)
                 }
@@ -1537,7 +1547,7 @@ impl<'a> Compiler<'a> {
                 prefix,
             } => self.update(p, *op, *argument, *prefix, next),
             ExprKind::Construct { callee, arguments } => {
-                let call = (offset, e.span.end.offset);
+                let call = p.operation_span(id);
                 if let ExprKind::Identifier(name) = &p.expr(*callee).kind
                     && self.binding(name).is_none()
                     && !self.is_hidden_name(name)

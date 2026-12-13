@@ -747,12 +747,15 @@ impl Compiler<'_> {
         if key >= FIRST_CONSTANT_REGISTER {
             Ok(key)
         } else {
-            let valid = self.out.new_label();
+            // Leave a nullish receiver for the property instruction, which
+            // has the assignment's complete source range. It rejects the
+            // base before accessing the converted key.
+            let done = self.out.new_label();
             self.out
-                .branch(opcode("op_jnundefined_or_null"), &[Register(base)], valid)?;
-            self.throw_error("TypeError", "Invalid property operation")?;
-            self.out.bind(valid)?;
-            self.primitive(key, (0, 0), conversion::Hint::Specifier)
+                .branch(opcode("op_jundefined_or_null"), &[Register(base)], done)?;
+            let converted = self.primitive(key, (0, 0), conversion::Hint::Specifier)?;
+            self.out.bind(done)?;
+            Ok(converted)
         }
     }
 

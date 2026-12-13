@@ -227,8 +227,8 @@ impl Compiler<'_> {
             ExprKind::Construct { callee, arguments } => (*callee, arguments, false, true),
             _ => unreachable!(),
         };
-        let offset = expr.span.start.offset;
-        let call = (offset, expr.span.end.offset);
+        let call = p.operation_span(id);
+        let offset = call.0;
         if let Some(value) = self.array_join_call(p, id, next)? {
             return Ok(value);
         }

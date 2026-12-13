@@ -115,6 +115,14 @@ const CASES: &[(&str, &str)] = &[
         "Error.stackTraceLimit=Infinity;async function leaf(){await 0;gc();print(Error().stack.split('\\n').map(s=>s.split('@')[0]).join())}async function a(){await 0;await Promise.all([leaf(),promise])}let promise=a()",
         "leaf,async a",
     ),
+    (
+        "function p(f){try{f()}catch(e){print(e.column,e.message)}}\np(()=>{let a=null,k='x';a[k]=5})\np(()=>{let a;delete a.y})\np(()=>{let v=Symbol('hello');(v)()})\np(()=>{let v=Symbol('hello');(v())})",
+        "26 null is not an object (evaluating 'a[k]=5')\n24 undefined is not an object (evaluating 'delete a.y')\n33 (v) is not a function. (In '(v)()', '(v)' is a Symbol)\n32 v is not a function. (In 'v()', 'v' is a Symbol)",
+    ),
+    (
+        "let x=()=>null.f,o={f(){null.x}};for(let f of [x,o.f])try{f()}catch(e){print(e.stack.split('@')[0])}",
+        "x\nf",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {
@@ -251,4 +259,16 @@ fn native_async_stack_stress() {
     ] {
         compare(&std::fs::read_to_string(stress.join(name)).unwrap());
     }
+}
+
+#[test]
+fn file_locations_belong_to_the_script() {
+    let mut file = script(
+        "function trouble(){let x=null;x.z}\ntry{trouble()}catch(e){e.sourceURL+' '+e.stack}",
+    );
+    file.set_source_url("scripts/fault.js");
+    assert_eq!(
+        file.execute_value(10_000).unwrap().to_string(),
+        "scripts/fault.js trouble@scripts/fault.js:1:32\nglobal code@scripts/fault.js:2:12"
+    );
 }

@@ -17,7 +17,7 @@ impl Compiler<'_> {
         let short = self.out.new_label();
         let outer = self.optional_target.replace(short);
         let value = if delete && matches!(p.expr(inner).kind, ExprKind::Member { .. }) {
-            self.delete_member(p, inner, depth)?
+            self.delete_member(p, inner, depth, p.operation_span(inner))?
         } else {
             let value = self.expr(p, inner, depth)?;
             if delete {
@@ -44,9 +44,16 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    pub(super) fn delete_member(&mut self, p: &Program, id: ExprId, depth: u16) -> Result<i32> {
+    pub(super) fn delete_member(
+        &mut self,
+        p: &Program,
+        id: ExprId,
+        depth: u16,
+        span: (usize, usize),
+    ) -> Result<i32> {
         let (base, key) = self.member(p, id, depth)?;
         let dst = self.local()?;
+        self.expression_spans.insert(self.out.position(), span);
         self.emit(
             "op_del_by_val",
             &[
@@ -89,10 +96,8 @@ impl Compiler<'_> {
         {
             return self.get_private(name, pair, (expr.span.start.offset, expr.span.end.offset));
         }
-        self.expression_spans.insert(
-            self.out.position(),
-            (expr.span.start.offset, expr.span.end.offset),
-        );
+        self.expression_spans
+            .insert(self.out.position(), p.operation_span(id));
         let previous = self.mark_location(expr.divot);
         let value = self.get_member(pair);
         self.mark_location(previous);

@@ -260,6 +260,7 @@ impl Graph {
             main,
             functions: functions.finish(),
             source: source.into(),
+            source_url: "[Command Line]".into(),
         })
     }
 }

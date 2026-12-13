@@ -72,7 +72,7 @@ impl Compiler<'_> {
         depth: u16,
     ) -> Result<i32> {
         let expr = p.expr(id);
-        let call = (expr.span.start.offset, expr.span.end.offset);
+        let call = p.operation_span(id);
         let ExprKind::Call {
             callee,
             arguments,
