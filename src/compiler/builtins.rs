@@ -412,7 +412,11 @@ pub(super) enum Host {
     ObjectHasOwnTarget,
     /// Refuse a prototype chain that never reaches null.
     PrototypeChainLimit,
-    /// `Object.prototype.toString` with the already-read `Symbol.toStringTag`.
+    /// `Object.prototype.toString`'s builtin tag, inferred before the
+    /// `Symbol.toStringTag` Get so `IsArray` runs first.
+    ObjectPrototypeBuiltinTag,
+    /// `Object.prototype.toString` with the already-read `Symbol.toStringTag`
+    /// and the already-inferred builtin tag.
     ObjectPrototypeToString,
     /// `Symbol.iterator` and the other well-known symbols.
     WellKnownSymbol(WellKnown),
@@ -3050,8 +3054,16 @@ impl Builtin {
                     opcode: "prototype chain limit",
                 });
             }
+            Host::ObjectPrototypeBuiltinTag => {
+                return runtime.object_prototype_builtin_tag(first);
+            }
             Host::ObjectPrototypeToString => {
-                return runtime.object_prototype_to_string(first, argument(args, 1), site);
+                return runtime.object_prototype_to_string(
+                    first,
+                    argument(args, 1),
+                    argument(args, 2),
+                    site,
+                );
             }
             Host::Symbol(method) => {
                 if self.construct {

@@ -1191,6 +1191,15 @@ impl Compiler<'_> {
             &[Register(receiver)],
             nullish,
         )?;
+        // Spec order: the builtin tag (which runs IsArray and the callable
+        // check) comes before the @@toStringTag Get, whose traps and getters
+        // may revoke the receiver, reenter the engine or throw.
+        let builtin = self.emit_call(
+            Callee::Host(Host::ObjectPrototypeBuiltinTag),
+            &[receiver],
+            call,
+            false,
+        )?;
         let key = self.emit_call(
             Callee::Host(Host::WellKnownSymbol(WellKnown::ToStringTag)),
             &[],
@@ -1200,7 +1209,7 @@ impl Compiler<'_> {
         let tag = self.get_member((receiver, key))?;
         let value = self.emit_call(
             Callee::Host(Host::ObjectPrototypeToString),
-            &[receiver, tag],
+            &[receiver, tag, builtin],
             call,
             false,
         )?;
@@ -1209,7 +1218,7 @@ impl Compiler<'_> {
         self.out.bind(nullish)?;
         let value = self.emit_call(
             Callee::Host(Host::ObjectPrototypeToString),
-            &[receiver, undefined],
+            &[receiver, undefined, undefined],
             call,
             false,
         )?;

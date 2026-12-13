@@ -242,6 +242,107 @@ const EXPECTED_TO_STRING_CALL: &[&str] = &[
     "array-nonstring:[object Array]",
 ];
 
+// `IsArray`, the callable check and the builtin slots are inferred before the
+// `Symbol.toStringTag` Get. A proxy exposes only its target's [[Call]] status
+// and follows nested targets for IsArray; a revoked proxy in the chain names
+// the `Object.prototype.toString` callee.
+const TO_STRING_PROXIES: &str = r#"
+function show(name, f) { try { print(name + ':' + f()); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+show('proxy-array', function () { return Object.prototype.toString.call(new Proxy([], {})); });
+show('proxy-array-nested', function () { return Object.prototype.toString.call(new Proxy(new Proxy([], {}), {})); });
+show('proxy-array-triple', function () { return Object.prototype.toString.call(new Proxy(new Proxy(new Proxy([], {}), {}), {})); });
+show('proxy-function', function () { return Object.prototype.toString.call(new Proxy(function () {}, {})); });
+show('proxy-bound', function () { return Object.prototype.toString.call(new Proxy(function () {}.bind(null), {})); });
+show('proxy-object', function () { return Object.prototype.toString.call(new Proxy({}, {})); });
+show('proxy-map', function () { return Object.prototype.toString.call(new Proxy(new Map(), {})); });
+show('proxy-set', function () { return Object.prototype.toString.call(new Proxy(new Set(), {})); });
+show('proxy-bigint', function () { return Object.prototype.toString.call(new Proxy(Object(1n), {})); });
+show('array-tag', function () { var p = new Proxy([], { get: function (t, k) { if (k === Symbol.toStringTag) return 'T'; return t[k]; } }); return Object.prototype.toString.call(p); });
+show('array-nonstring-tag', function () { var p = new Proxy([], { get: function (t, k) { if (k === Symbol.toStringTag) return 42; return t[k]; } }); return Object.prototype.toString.call(p); });
+show('object-nonstring-tag', function () { var p = new Proxy({}, { get: function (t, k) { if (k === Symbol.toStringTag) return {}; return t[k]; } }); return Object.prototype.toString.call(p); });
+show('tag-receiver', function () { var log = [], p, t = {}; Object.defineProperty(t, Symbol.toStringTag, { get: function () { log.push(this === p); return 'G'; } }); p = new Proxy(t, {}); return [Object.prototype.toString.call(p), log.join(',')].join('|'); });
+show('tag-once', function () { var n = 0, p = new Proxy({}, { get: function (t, k) { if (k === Symbol.toStringTag) { n++; return 'N'; } return t[k]; } }); return [Object.prototype.toString.call(p), n].join('|'); });
+show('tag-revokes-receiver', function () { var log = [], r = Proxy.revocable([], {}), p = r.proxy; Object.defineProperty(r.proxy, Symbol.toStringTag, { get: function () { log.push('tag'); r.revoke(); return 'X'; } }); return [Object.prototype.toString.call(p), log.join(',')].join('|'); });
+show('tag-reentry', function () { var inner = new Proxy([], {}); var p = new Proxy({}, { get: function (t, k) { if (k === Symbol.toStringTag) return Object.prototype.toString.call(inner); return t[k]; } }); return Object.prototype.toString.call(p); });
+show('tag-isarray', function () { var log = [], p; p = new Proxy([], { get: function (t, k) { if (k === Symbol.toStringTag) { log.push(Array.isArray(p)); return 'I'; } return t[k]; } }); return [Object.prototype.toString.call(p), log.join(',')].join('|'); });
+show('revoked', function () { var r = Proxy.revocable([], {}); r.revoke(); return Object.prototype.toString.call(r.proxy); });
+show('revoked-object', function () { var r = Proxy.revocable({}, {}); r.revoke(); return Object.prototype.toString.call(r.proxy); });
+show('revoked-nested-outer', function () { var r = Proxy.revocable([], {}); r.revoke(); return Object.prototype.toString.call(new Proxy(r.proxy, {})); });
+show('revoked-nested-inner', function () { var r = Proxy.revocable([], {}); var p = new Proxy(r.proxy, {}); r.revoke(); return Object.prototype.toString.call(p); });
+show('revoked-wrapper', function () { var r = Proxy.revocable([], {}); r.revoke(); function read(x) { return Object.prototype.toString.call(x); } return read(r.proxy); });
+show('revoked-borrowed', function () { var r = Proxy.revocable([], {}); r.revoke(); var f = Object.prototype.toString; return f.call(r.proxy); });
+show('revoked-reflect', function () { var r = Proxy.revocable([], {}); r.revoke(); return Reflect.apply(Object.prototype.toString, r.proxy, []); });
+show('revoked-foreign-receiver', function () { var g = createGlobalObject(); var r = g.eval('Proxy.revocable([], {})'); r.revoke(); try { Object.prototype.toString.call(r.proxy); return 'no-throw'; } catch (e) { return [e.name, e instanceof TypeError, e instanceof g.TypeError].join('|'); } });
+show('revoked-foreign-callee', function () { var g = createGlobalObject(); var r = Proxy.revocable([], {}); r.revoke(); try { g.Object.prototype.toString.call(r.proxy); return 'no-throw'; } catch (e) { return [e.name, e instanceof TypeError, e instanceof g.TypeError].join('|'); } });
+show('foreign-proxy', function () { var g = createGlobalObject(); return Object.prototype.toString.call(g.eval('new Proxy([], {})')); });
+show('foreign-borrow', function () { var g = createGlobalObject(); return g.Object.prototype.toString.call(new Proxy([], {})); });
+show('borrow', function () { var f = Object.prototype.toString; return f.call(new Proxy([], {})) + '|' + f.apply(new Proxy({}, {}), []); });
+show('gc-chain', function () { var p = []; for (var i = 0; i < 64; i++) p = new Proxy(p, {}); gc(); fullGC(); return Object.prototype.toString.call(p); });
+show('deep-chain', function () { var p = []; for (var i = 0; i < 1000; i++) p = new Proxy(p, {}); return Object.prototype.toString.call(p); });
+show('deep-object-chain', function () { var p = {}; for (var i = 0; i < 1000; i++) p = new Proxy(p, {}); return Object.prototype.toString.call(p); });
+show('array-is-array', function () { var p = []; for (var i = 0; i < 64; i++) p = new Proxy(p, {}); var log = []; var q = new Proxy(p, { get: function (t, k) { log.push(String(k)); return t[k]; } }); return [Array.isArray(q), log.length].join('|'); });
+show('string-array-proxy', function () { return String(new Proxy([], {})); });
+show('add-array-proxy', function () { return new Proxy([], {}) + ''; });
+show('proxy-class', function () { return Object.prototype.toString.call(new Proxy(class C {}, {})); });
+show('proxy-arrow', function () { return Object.prototype.toString.call(new Proxy(() => {}, {})); });
+show('proxy-boxed-number', function () { return Object.prototype.toString.call(new Proxy(new Number(1), {})); });
+show('proxy-error', function () { return Object.prototype.toString.call(new Proxy(new Error('e'), {})); });
+show('foreign-tag-receiver', function () { var g = createGlobalObject(); var p = g.eval('var t = {}; var p; Object.defineProperty(t, Symbol.toStringTag, { get: function () { return this === p ? "G" : "bad"; } }); p = new Proxy(t, {}); p'); return Object.prototype.toString.call(p); });
+show('revoked-before-tag-trap', function () { var log = []; var r = Proxy.revocable([], {}); var p = new Proxy(r.proxy, { get: function (t, k) { log.push(String(k)); return t[k]; } }); r.revoke(); try { Object.prototype.toString.call(p); return 'no-throw'; } catch (e) { return [e.name, log.length].join('|'); } });
+show('json-array-proxy', function () { return JSON.stringify(new Proxy([1, 2], {})); });
+show('array-to-string-proxy', function () { return Array.prototype.toString.call(new Proxy([1, 2], {})); });
+show('array-join-proxy', function () { return Array.prototype.join.call(new Proxy([1, 2], {}), '-'); });
+show('element-call', function () { var f = Object.prototype.toString; return [f][0](new Proxy([], {})) + '|' + [f][0](new Proxy({}, {})); });
+"#;
+
+const EXPECTED_TO_STRING_PROXIES: &[&str] = &[
+    "proxy-array:[object Array]",
+    "proxy-array-nested:[object Array]",
+    "proxy-array-triple:[object Array]",
+    "proxy-function:[object Function]",
+    "proxy-bound:[object Function]",
+    "proxy-object:[object Object]",
+    "proxy-map:[object Map]",
+    "proxy-set:[object Set]",
+    "proxy-bigint:[object BigInt]",
+    "array-tag:[object T]",
+    "array-nonstring-tag:[object Array]",
+    "object-nonstring-tag:[object Object]",
+    "tag-receiver:[object G]|true",
+    "tag-once:[object N]|1",
+    "tag-revokes-receiver:[object X]|tag",
+    "tag-reentry:[object [object Array]]",
+    "tag-isarray:[object I]|true",
+    "revoked:TypeError|Object.prototype.toString cannot be called on a Proxy that has been revoked",
+    "revoked-object:TypeError|Object.prototype.toString cannot be called on a Proxy that has been revoked",
+    "revoked-nested-outer:TypeError|Object.prototype.toString cannot be called on a Proxy that has been revoked",
+    "revoked-nested-inner:TypeError|Object.prototype.toString cannot be called on a Proxy that has been revoked",
+    "revoked-wrapper:TypeError|Object.prototype.toString cannot be called on a Proxy that has been revoked",
+    "revoked-borrowed:TypeError|Object.prototype.toString cannot be called on a Proxy that has been revoked",
+    "revoked-reflect:TypeError|Object.prototype.toString cannot be called on a Proxy that has been revoked",
+    "revoked-foreign-receiver:TypeError|true|false",
+    "revoked-foreign-callee:TypeError|false|true",
+    "foreign-proxy:[object Array]",
+    "foreign-borrow:[object Array]",
+    "borrow:[object Array]|[object Object]",
+    "gc-chain:[object Array]",
+    "deep-chain:[object Array]",
+    "deep-object-chain:[object Object]",
+    "array-is-array:true|0",
+    "string-array-proxy:",
+    "add-array-proxy:",
+    "proxy-class:[object Function]",
+    "proxy-arrow:[object Function]",
+    "proxy-boxed-number:[object Object]",
+    "proxy-error:[object Object]",
+    "foreign-tag-receiver:[object G]",
+    "revoked-before-tag-trap:TypeError|0",
+    "json-array-proxy:[1,2]",
+    "array-to-string-proxy:1,2",
+    "array-join-proxy:1-2",
+    "element-call:[object Array]|[object Array]",
+];
+
 fn run_script(shell: &OsStr, native_lib: Option<&Path>, source: &str) -> Output {
     let mut command = Command::new("timeout");
     command.arg(TIMEOUT).arg(shell);
@@ -298,6 +399,34 @@ fn object_prototype_to_string_call_observes_tags() {
     assert_success("rust", &output);
     let actual = String::from_utf8(output.stdout).unwrap();
     assert_eq!(actual.lines().collect::<Vec<_>>(), EXPECTED_TO_STRING_CALL);
+}
+
+#[test]
+fn object_prototype_to_string_owns_proxy_tags() {
+    let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, TO_STRING_PROXIES);
+    assert_success("rust", &output);
+    let actual = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        actual.lines().collect::<Vec<_>>(),
+        EXPECTED_TO_STRING_PROXIES
+    );
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn object_prototype_to_string_proxy_tags_match_native() {
+    let (native, lib) = native_shell();
+    let native_output = run_script(&native, Some(&lib), TO_STRING_PROXIES);
+    let actual = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, TO_STRING_PROXIES);
+    assert_success("native", &native_output);
+    assert_success("rust", &actual);
+    assert_eq!(
+        String::from_utf8_lossy(&native_output.stdout)
+            .lines()
+            .collect::<Vec<_>>(),
+        EXPECTED_TO_STRING_PROXIES
+    );
+    assert_eq!(actual.stdout, native_output.stdout);
 }
 
 #[test]

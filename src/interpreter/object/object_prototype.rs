@@ -126,13 +126,15 @@ impl Runtime<'_> {
         }
     }
 
-    /// `Object.prototype.toString` with the tag already read through the
-    /// ordinary `Get`, so inherited, accessor and throwing tags are observed
-    /// before this step.
+    /// `Object.prototype.toString` with the builtin tag already inferred and
+    /// the `Symbol.toStringTag` value already read through the ordinary `Get`.
+    /// The caller reads the tag after inferring the builtin tag, so an
+    /// `IsArray` refusal precedes any tag trap.
     pub(crate) fn object_prototype_to_string(
         &self,
         receiver: &R,
         tag: &R,
+        builtin: &R,
         _site: Site<'_>,
     ) -> Result<R, Error> {
         if let R::Scalar(word) = receiver {
@@ -147,8 +149,16 @@ impl Runtime<'_> {
             let tag = tag.intrinsic_string()?.ok_or(Error::Heap)?;
             return R::text("[object ").concat(&tag)?.concat(&R::text("]"));
         }
-        let tag = Self::builtin_tag(receiver)?;
-        Ok(R::text(&format!("[object {tag}]")))
+        let tag = builtin.intrinsic_string()?.ok_or(Error::Heap)?;
+        R::text("[object ").concat(&tag)?.concat(&R::text("]"))
+    }
+
+    /// Infer the builtin tag before `Symbol.toStringTag` is read. A proxy is
+    /// an Array exactly when the spec `IsArray` walk finds one, is a Function
+    /// exactly when its target is callable, and has none of the other builtin
+    /// slots the target may have.
+    pub(crate) fn object_prototype_builtin_tag(&self, receiver: &R) -> Result<R, Error> {
+        Ok(R::text(&Self::builtin_tag(receiver)?))
     }
 
     fn builtin_tag(receiver: &R) -> Result<String, Error> {
@@ -160,7 +170,17 @@ impl Runtime<'_> {
             R::Symbol(_) => "Object".to_owned(),
             R::RegExp { .. } => "RegExp".to_owned(),
             R::Object(object) => {
-                if object.is_callback() {
+                if object.is_proxy() {
+                    if object.proxy_is_array_with_revoked(
+                        "Object.prototype.toString cannot be called on a Proxy that has been revoked",
+                    )? {
+                        "Array".to_owned()
+                    } else if object.proxy_callable(false) {
+                        "Function".to_owned()
+                    } else {
+                        "Object".to_owned()
+                    }
+                } else if object.is_callback() {
                     "Function".to_owned()
                 } else if object.is_array()? {
                     "Array".to_owned()
