@@ -314,13 +314,16 @@ fn a_proxy_new_target_is_refused_because_its_prototype_runs_a_trap() {
 }
 
 #[test]
+fn call_number_through_its_function_prototype() {
+    assert_eq!(eval("Number.call(null, '5')").unwrap().to_string(), "5");
+}
+
+#[test]
 fn what_has_no_value_here_is_refused_by_name() {
     for source in [
         // Only the default locale has data here.
         "(1234.5).toLocaleString('de-DE')",
         "(0.5).toLocaleString(undefined, {style: 'percent'})",
-        // Calling or constructing through the function object's own methods.
-        "Number.call(null, '5')",
     ] {
         let error = eval(source).unwrap_err();
         assert!(error.contains("Unsupported"), "{source}\n{error}");

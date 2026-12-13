@@ -11,6 +11,10 @@ fn script(source: &str) -> Script {
 
 const CASES: &[(&str, &str)] = &[
     (
+        "function f(){return arguments.length} print(f.call(null,...[]))",
+        "0",
+    ),
+    (
         "print(Math.max(...[1,3,2]), Math.sumPrecise(...[[1,2]]))",
         "3 3",
     ),
@@ -376,7 +380,6 @@ fn unsupported_spreads() {
     // These keys may resolve to script shadows. Reject virtual builtins
     // at lookup, before a missing value can silently short-circuit.
     for source in [
-        "function f(){} f.call(null,...[])",
         "let k='push'; [][k](...[1])",
         "[].push?.(...[1])",
         "({}).hasOwnProperty(...['x'])",

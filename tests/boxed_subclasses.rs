@@ -265,8 +265,15 @@ fn collection_subclasses_keep_their_storage_and_prototype() {
 }
 
 #[test]
+fn derived_error_retains_its_message_and_prototype() {
+    let source = "class X extends Error {} let x = new X('failure');
+        x instanceof X && x instanceof Error && x.message === 'failure'";
+    assert_eq!(eval(source).unwrap().to_string(), "true");
+}
+
+#[test]
 fn unsupported_native_bases_are_refused() {
-    for base in ["Error", "RegExp", "BigInt", "Symbol"] {
+    for base in ["RegExp", "BigInt", "Symbol"] {
         let source = format!("class X extends {base} {{}} new X");
         let error = eval(&source).expect_err(&source);
         assert!(
