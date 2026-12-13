@@ -170,6 +170,10 @@ pub(super) enum Host {
     ToNumber,
     CheckConstructorMember,
     ClassHeritage,
+    DynamicPrototype {
+        asynchronous: bool,
+        generator: bool,
+    },
     CheckFunctionMethod,
     Forward(bool),
     FlatMapAppend,
@@ -1726,6 +1730,18 @@ impl Builtin {
             Host::FinishNamespace => return runtime.finish_namespace(first),
             Host::GlobalDeclaration { function, annex } => {
                 return runtime.global_declaration(first, function, annex, site);
+            }
+            Host::DynamicPrototype {
+                asynchronous,
+                generator,
+            } => {
+                return runtime.dynamic_prototype(
+                    first,
+                    argument(args, 1),
+                    argument(args, 2),
+                    asynchronous,
+                    generator,
+                );
             }
             Host::LiteralPrototype => {
                 let proto = argument(args, 1);

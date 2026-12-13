@@ -269,10 +269,6 @@ impl Realm {
                     HostConstructor::ArrayBuffer
                         | HostConstructor::DataView
                         | HostConstructor::RegExp
-                        | HostConstructor::Function
-                        | HostConstructor::GeneratorFunction
-                        | HostConstructor::AsyncFunction
-                        | HostConstructor::AsyncGeneratorFunction
                 )
             )
         {

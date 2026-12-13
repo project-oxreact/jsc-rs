@@ -374,6 +374,7 @@ impl Compiler<'_> {
                 _ => return Err(unsupported()),
             },
             ExprKind::Class(_)
+            | ExprKind::This
             | ExprKind::TaggedTemplate { .. }
             | ExprKind::Construct { .. }
             | ExprKind::Call { .. }

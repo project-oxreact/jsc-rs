@@ -60,13 +60,13 @@ impl Compiler<'_> {
         self.out.branch(opcode("op_jmp"), &[], step)?;
         self.out.bind(done)?;
         let target = self.snapshot(interpreter::CALLEE as i32)?;
-        let receiver = self.constant(Word::UNDEFINED)?;
+        let new_target = self.snapshot(interpreter::NEW_TARGET as i32)?;
         let result = self.emit_varargs(
             Callee::Register(target),
-            receiver,
+            new_target,
             args,
             (0, 0),
-            CallKind::Call,
+            CallKind::Construct,
         )?;
         self.emit("op_ret", &[Register(result)])
     }

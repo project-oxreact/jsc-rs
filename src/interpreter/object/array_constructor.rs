@@ -216,6 +216,8 @@ impl Runtime<'_> {
                         | HostConstructor::BigInt
                         | HostConstructor::Function
                         | HostConstructor::GeneratorFunction
+                        | HostConstructor::AsyncFunction
+                        | HostConstructor::AsyncGeneratorFunction
                         | HostConstructor::Proxy
                 )
             ))

@@ -127,6 +127,41 @@ impl Runtime<'_> {
         realm.new_error(proto)
     }
 
+    // The code and scope belong to the called constructor. Only the
+    // default internal prototype comes from the realm of new.target.
+    pub(crate) fn dynamic_prototype(
+        &self,
+        function: &R,
+        target: &R,
+        prototype: &R,
+        asynchronous: bool,
+        generator: bool,
+    ) -> Result<R, Error> {
+        let parent = match prototype {
+            R::Object(o) if o.is_proxy() => return Err(super::proxy::unsupported()),
+            R::Object(o) => o.identity(),
+            _ => {
+                let roots = self.realm.constructor_roots(target)?;
+                match (asynchronous, generator) {
+                    (false, false) => roots.function_prototype,
+                    (false, true) => roots.generator_function,
+                    (true, false) => roots.async_function,
+                    (true, true) => roots.async_generator_function,
+                }
+            }
+        };
+        // The fresh function has not escaped to script yet.
+        if !self
+            .realm
+            .space
+            .set_prototype_of(function.object()?.identity(), Some(parent))
+            .map_err(|_| Error::Heap)?
+        {
+            return Err(Error::Heap);
+        }
+        Ok(function.clone())
+    }
+
     pub(crate) fn derived_object(&self, target: &R, prototype: &R) -> Result<R, Error> {
         self.realm.collect()?;
         self.realm
@@ -154,6 +189,7 @@ impl Runtime<'_> {
             let Some(function) = base.object().ok().filter(|o| {
                 o.bound_constructor()
                     || o.is_array_constructor()
+                    || o.host_constructor().and_then(HostConstructor::dynamic_function_prefix).is_some()
                     || matches!(
                         o.host_constructor(),
                         Some(

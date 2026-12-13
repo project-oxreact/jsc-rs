@@ -557,6 +557,8 @@ impl HostConstructor {
             Self::Eval => "eval",
             Self::Function => "Function",
             Self::GeneratorFunction => "GeneratorFunction",
+            Self::AsyncFunction => "AsyncFunction",
+            Self::AsyncGeneratorFunction => "AsyncGeneratorFunction",
             Self::BigInt => "BigInt",
             Self::Builtin(BuiltinFrame::WeakMethod(_, method)) => method.name(),
             Self::SharedArrayBuffer => "SharedArrayBuffer",

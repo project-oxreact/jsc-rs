@@ -2035,7 +2035,16 @@ fn execute_script_inner<B: ScriptHost>(
                     };
                     active.call_site = offset;
                     active.dst = Destination::Register(dst);
-                    let callee_value = if conversion { function.clone() } else { None };
+                    // The converter forwards a construct with the original
+                    // intrinsic as the default new.target. Only a distinct
+                    // new.target needs a prototype lookup after parsing.
+                    let new_target = if construct {
+                        (conversion || function.as_ref() != Some(&receiver)).then_some(receiver)
+                    } else if conversion {
+                        function.clone()
+                    } else {
+                        None
+                    };
                     // Builtin forwarding frames do not have a script lexical
                     // level. Indirect eval and dynamic functions always use
                     // the global environment, independent of call depth.
@@ -2052,8 +2061,12 @@ fn execute_script_inner<B: ScriptHost>(
                     if let Some(mut child) =
                         stack.activate(code, actuals, parent, None, &realm, &mut available)?
                     {
-                        if let Some(value) = callee_value {
-                            child.registers[child.block.locals + CALLEE] = value;
+                        if conversion {
+                            child.registers[child.block.locals + CALLEE] =
+                                function.ok_or(Error::Heap)?;
+                        }
+                        if let Some(value) = new_target {
+                            child.registers[child.block.locals + NEW_TARGET] = value;
                         }
                         stack.push(child);
                     }

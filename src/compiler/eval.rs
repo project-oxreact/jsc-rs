@@ -269,6 +269,26 @@ impl Context {
                 }
                 let name = eval.constant(RuntimeValue::text("anonymous"))?;
                 let function = eval.named_function(tree, Some(id), slot, name)?;
+                // The VM only supplies a distinct new.target here. Read
+                // its prototype through normal getter/proxy dispatch, once
+                // the parameter and body parse has succeeded.
+                let target = interpreter::NEW_TARGET as i32;
+                let done = eval.out.new_label();
+                eval.out
+                    .branch(opcode("op_jundefined_or_null"), &[Register(target)], done)?;
+                let key = eval.constant(RuntimeValue::text("prototype"))?;
+                let prototype = eval.get_member((target, key))?;
+                let kind = tree.function(id);
+                eval.emit_call(
+                    Callee::Host(Host::DynamicPrototype {
+                        asynchronous: kind.is_async,
+                        generator: kind.is_generator,
+                    }),
+                    &[function, target, prototype],
+                    (0, 0),
+                    false,
+                )?;
+                eval.out.bind(done)?;
                 eval.emit("op_ret", &[Register(function)])?;
             }
             Goal::Eval => eval.body(tree, &tree.body, None, 0)?,

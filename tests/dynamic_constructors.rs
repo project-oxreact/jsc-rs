@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+use jsc_rs::compiler::compile;
+use std::process::Command;
+
+const CASES: &[(&str, &str)] = &[
+    (
+        r#"for(let C of [Function,(async()=>{}).constructor,(function*(){}).constructor,(async function*(){}).constructor]){
+let f=C("x","return x"),g=new C("x","return x"), p=C.prototype, d=Object.getOwnPropertyDescriptor(p,"constructor");
+print(C.name,C.length,C===p.constructor,d.writable,d.configurable,Object.getPrototypeOf(C)===(C===Function?Function.prototype:Function),f!==g,f instanceof C,g instanceof Function,f.name,f.length,typeof f.prototype)
+}"#,
+        "Function 1 true true true true true true true anonymous 1 object\nAsyncFunction 1 true false true true true true true anonymous 1 undefined\nGeneratorFunction 1 true false true true true true true anonymous 1 object\nAsyncGeneratorFunction 1 true false true true true true true anonymous 1 object",
+    ),
+    (
+        r#"let log='',p={},N=new Proxy(function(){},{get(t,k){gc();log+='p';return p}});
+for (let C of [Function,(async()=>{}).constructor,(function*(){}).constructor,(async function*(){}).constructor]) {
+ log='';let f=Reflect.construct(C,{get length(){log+='l';return 1},get 0(){log+='a';return {toString(){log+='s';gc();return 'return 42'}}}},N);
+ try{Reflect.construct(C,[')'],N)}catch(e){print(Object.getPrototypeOf(f)===p,log,e.name)}
+}"#,
+        "true lasp SyntaxError\ntrue lasp SyntaxError\ntrue lasp SyntaxError\ntrue lasp SyntaxError",
+    ),
+    (
+        r#"let r=createGlobalObject(), x=4; r.eval('var x=5');let D=r.eval('(function D(){})');D.prototype=3;let i=0,cs=r.eval('[Function,(async()=>{}).constructor,(function*(){}).constructor,(async function*(){}).constructor]');
+for(let C of [Function,(async()=>{}).constructor,(function*(){}).constructor,(async function*(){}).constructor]) {
+ let F=cs[i++], f=Reflect.construct(C,['return x'],D);
+ print(F!==C,F instanceof r.Function,Object.getPrototypeOf(f)===F.prototype, f instanceof F, f instanceof C)
+}
+print(Reflect.construct(Function,['return x'],D)(),Reflect.construct(r.Function,['return x'],Function)())"#,
+        "true true true true false\ntrue true true true false\ntrue true true true false\ntrue true true true false\n4 5",
+    ),
+    (
+        r#"class F extends Function { constructor(...a){super(...a);this.k=new.target} run(){return this()} }
+let f=new F({toString(){return 'return 9'}});gc();print(f.k===F,f instanceof F,f.run(),new f() instanceof f);
+function N(){}let b=Function.bind(null,'x'),z=Reflect.construct(b,['return x*2'],N);print(z(4),z instanceof N,new b('return x')(4))"#,
+        "true true 9 true\n8 true 4",
+    ),
+    (
+        r#"let n=0,N=new Proxy(function(){},{get(){n++;throw 7}});for(let C of [Function,(async()=>{}).constructor,(function*(){}).constructor,(async function*(){}).constructor]){try{Reflect.construct(C,[{toString(){throw 6}}],N)}catch(e){print(e,n)}try{Reflect.construct(C,[''],N)}catch(e){print(e,n)}}"#,
+        "6 0\n7 1\n6 1\n7 2\n6 2\n7 3\n6 3\n7 4",
+    ),
+];
+
+fn run(source: &str) -> String {
+    let script = compile(&source.encode_utf16().collect::<Vec<_>>())
+        .unwrap_or_else(|e| panic!("{source}\n{e:?}"));
+    let mut lines = Vec::new();
+    script
+        .execute_value_with_output(500_000, |values| {
+            lines.push(
+                values
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        })
+        .unwrap_or_else(|e| panic!("{source}\n{e:?}"));
+    lines.join("\n")
+}
+
+fn compare(source: &str) {
+    let shell = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+    let output = Command::new("timeout")
+        .arg("15s")
+        .arg(shell)
+        .args(["-e", source])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{source}\n{output:?}"
+    );
+    assert_eq!(
+        run(source),
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .trim_end_matches('\n'),
+        "{source}"
+    );
+}
+
+#[test]
+fn dynamic_constructors() {
+    for &(source, expected) in CASES {
+        assert_eq!(run(source), expected, "{source}");
+    }
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_constructors() {
+    for &(source, _) in CASES {
+        compare(source);
+    }
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn pinned_constructors() {
+    let stress =
+        std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
+            .join("JSTests/stress");
+    for file in [
+        "function-constructor-name.js",
+        "function-constructor-semantics.js",
+        "generator-function-constructor.js",
+        "generator-function-constructor-is-subclassible.js",
+        "function-constructor-reading-from-global-lexical-environment.js",
+    ] {
+        let mut source = std::fs::read_to_string(stress.join(file)).unwrap();
+        if file == "function-constructor-reading-from-global-lexical-environment.js" {
+            assert!(source.contains("iters = 1000"));
+            source = source.replacen("iters = 1000", "iters = 3", 1);
+        }
+        compare(&source);
+    }
+}

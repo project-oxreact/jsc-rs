@@ -197,14 +197,7 @@ impl Runtime<'_> {
                 site,
             ));
         }
-        if native
-            || (target != new_target
-                && target
-                    .object()?
-                    .host_constructor()
-                    .and_then(super::HostConstructor::dynamic_function_prefix)
-                    .is_some())
-        {
+        if native {
             return Err(Error::Unsupported {
                 offset: site.offset,
                 opcode: "Reflect.construct native constructor",
