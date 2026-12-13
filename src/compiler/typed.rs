@@ -252,16 +252,35 @@ impl Compiler<'_> {
     pub(super) fn typed_static(&mut self, from: bool) -> Result<(i32, usize)> {
         let first = FIRST_ARGUMENT as i32;
         let ctor = first - 1;
-        let (source, length, mapper, params) = if from {
+        if from {
             self.typed_step(TypedOp::CheckStatic, &[ctor, first + 1])?;
+            let fast = self.typed_step(TypedOp::FromFast, &[ctor, first, first + 1])?;
+            let slow = self.out.new_label();
+            let done = self.out.new_label();
+            let result = self.local()?;
+            self.out
+                .branch(opcode("op_jundefined_or_null"), &[Register(fast)], slow)?;
+            self.mov(result, fast)?;
+            self.out.branch(opcode("op_jmp"), &[], done)?;
+            self.out.bind(slow)?;
             let (source, length) = self.typed_items(first)?;
-            (source, length, Some((first + 1, first + 2)), 3)
-        } else {
-            self.typed_step(TypedOp::CheckStatic, &[ctor])?;
-            let source = self.local()?;
-            self.emit("op_create_rest", &[Register(source), Unsigned(0)])?;
-            (source, self.iterator_member(source, "length")?, None, 0)
-        };
+            let output = self.emit_call_with_receiver(
+                Callee::Register(ctor),
+                &[length],
+                (0, 0),
+                true,
+                Some(ctor),
+            )?;
+            self.typed_step(TypedOp::CheckResult, &[output, length])?;
+            self.typed_initialize(output, source, length, Some((first + 1, first + 2)))?;
+            self.mov(result, output)?;
+            self.out.bind(done)?;
+            return Ok((result, 3));
+        }
+        self.typed_step(TypedOp::CheckStatic, &[ctor])?;
+        let source = self.local()?;
+        self.emit("op_create_rest", &[Register(source), Unsigned(0)])?;
+        let length = self.iterator_member(source, "length")?;
         let output = self.emit_call_with_receiver(
             Callee::Register(ctor),
             &[length],
@@ -270,8 +289,8 @@ impl Compiler<'_> {
             Some(ctor),
         )?;
         self.typed_step(TypedOp::CheckResult, &[output, length])?;
-        self.typed_initialize(output, source, length, mapper)?;
-        Ok((output, params))
+        self.typed_initialize(output, source, length, None)?;
+        Ok((output, 0))
     }
 
     fn typed_initialize(

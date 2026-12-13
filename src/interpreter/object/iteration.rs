@@ -117,6 +117,23 @@ impl Realm {
         }
         Ok(IteratorMethodState::Absent)
     }
+
+    /// Whether the shared array iterator still has its intrinsic `next`, which
+    /// typed array values iterators inherit.
+    pub(super) fn typed_iterator_protocol_is_fast(self: &Rc<Self>) -> Result<bool, Error> {
+        let prototype = self.prototypes()?.array_iterator;
+        let Some(Property::Data { value, .. }) = self
+            .space
+            .get_own_property(prototype, &"next".into())
+            .map_err(|_| Error::Heap)?
+        else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            self.collection_functions.borrow().get(&value).copied(),
+            Some((_, CollectionFunction::ArrayNext))
+        ))
+    }
 }
 
 fn not_iterable_message(items: &R) -> &'static str {

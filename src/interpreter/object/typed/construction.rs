@@ -12,6 +12,7 @@ pub(crate) enum TypedOp {
     Method(TypedMethod),
     Iterator(IteratorMethod),
     CheckStatic,
+    FromFast,
     Length { validate: bool },
     DefaultConstructor,
     Buffer,
@@ -157,6 +158,57 @@ impl Runtime<'_> {
                     return Err(self.throw_type_error("mapFn must be a function", site));
                 }
                 Ok(UNDEFINED)
+            }
+            TypedOp::FromFast => {
+                // `TypedArray.from` reaches this only with a mapper absent.
+                if !args
+                    .get(2)
+                    .unwrap_or(&UNDEFINED)
+                    .as_scalar()
+                    .is_some_and(Word::is_undefined)
+                {
+                    return Ok(UNDEFINED);
+                }
+                let Ok(ctor) = args[0].object() else {
+                    return Ok(UNDEFINED);
+                };
+                let Some(HostConstructor::TypedArray(Some(element))) = ctor.host_constructor()
+                else {
+                    return Ok(UNDEFINED);
+                };
+                let roots = self.realm.prototypes()?.buffers.ok_or(Error::Heap)?;
+                if ctor.identity() != roots.constructors[element as usize] {
+                    return Ok(UNDEFINED);
+                }
+                let R::Object(source) = &args[1] else {
+                    return Ok(UNDEFINED);
+                };
+                let Some(view) = source.typed_array_view() else {
+                    return Ok(UNDEFINED);
+                };
+                use super::super::iteration::IteratorMethodState;
+                match self.realm().resolve_iterator(
+                    source.identity(),
+                    (CollectionKind::Map, CollectionFunction::TypedValues),
+                )? {
+                    IteratorMethodState::Intrinsic => {}
+                    _ => return Ok(UNDEFINED),
+                }
+                if !self.realm().typed_iterator_protocol_is_fast()? {
+                    return Ok(UNDEFINED);
+                }
+                let length = view.length();
+                let made = self.fresh_view(element, length as u64, site)?;
+                let R::Object(result) = &made else {
+                    return Err(Error::Heap);
+                };
+                let Some(Slot::View(target)) = result.typed_slot() else {
+                    return Err(Error::Heap);
+                };
+                target
+                    .set_from_typed_array(&view, 0)
+                    .map_err(|error| self.buffer_error(error, site))?;
+                Ok(made)
             }
             TypedOp::CheckResult => {
                 let Some(view) = args[0].object().ok().and_then(ObjectRef::typed_array_view) else {
