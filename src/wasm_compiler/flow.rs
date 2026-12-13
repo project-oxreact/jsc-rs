@@ -9,12 +9,12 @@ use std::collections::{BTreeSet, VecDeque};
 
 #[derive(Default)]
 struct Entries {
-    layouts: BTreeMap<usize, (BlockId, Vec<Type>)>,
+    layouts: BTreeMap<usize, (BlockId, Vec<Slot>)>,
     pending: VecDeque<usize>,
 }
 
 impl Entries {
-    fn edge(&mut self, p: &mut Procedure, pc: usize, layout: Vec<Type>) -> Option<BlockId> {
+    fn edge(&mut self, p: &mut Procedure, pc: usize, layout: Vec<Slot>) -> Option<BlockId> {
         if let Some((id, expected)) = self.layouts.get(&pc) {
             return (layout == *expected).then_some(*id);
         }
@@ -28,7 +28,7 @@ impl Entries {
     }
 }
 
-fn slide(mut types: Vec<Type>, slots: usize, b: Branch) -> Option<Vec<Type>> {
+fn slide(mut types: Vec<Slot>, slots: usize, b: Branch) -> Option<Vec<Slot>> {
     let src = types.len().checked_sub(b.keep as usize)?;
     let dst = slots.checked_add(b.height as usize)?;
     if dst > src {
@@ -39,7 +39,12 @@ fn slide(mut types: Vec<Type>, slots: usize, b: Branch) -> Option<Vec<Type>> {
     Some(types)
 }
 
-pub(super) fn graph(f: &Func, sig: &crate::wasm_exec::Signature, input: Vec<Type>) -> Option<Plan> {
+pub(super) fn graph(
+    f: &Func,
+    sig: &crate::wasm_exec::Signature,
+    input: Vec<Slot>,
+    ctx: &Context<'_>,
+) -> Option<Plan> {
     let mut leaders = BTreeSet::new();
     for &op in &f.code {
         match op {
@@ -56,11 +61,18 @@ pub(super) fn graph(f: &Func, sig: &crate::wasm_exec::Signature, input: Vec<Type
     let mut proc = Procedure::new();
     let mut entries = Entries::default();
     let mut blocks = BTreeMap::new();
+    let mut safepoints = BTreeMap::new();
     entries.edge(&mut proc, 0, input)?;
     while let Some(start) = entries.pending.pop_front() {
         let (id, input) = entries.layouts.get(&start)?.clone();
         let first = proc.len();
         let mut frame = scalar::arguments(&mut proc, &input, Origin::bytecode(start as u32))?;
+        let mut refs: BTreeSet<_> = frame
+            .iter()
+            .copied()
+            .zip(&input)
+            .filter_map(|(id, &ty)| (ty == Slot::Reference).then_some(id))
+            .collect();
         let mut pc = start;
         let (exit, at) = loop {
             let at = Origin::bytecode(pc as u32);
@@ -73,6 +85,8 @@ pub(super) fn graph(f: &Func, sig: &crate::wasm_exec::Signature, input: Vec<Type
                 op,
                 Op::Return
                     | Op::Unreachable
+                    | Op::Call { .. }
+                    | Op::CallIndirect { .. }
                     | Op::Br(_)
                     | Op::BrIf(_)
                     | Op::IfFalse(_)
@@ -88,16 +102,25 @@ pub(super) fn graph(f: &Func, sig: &crate::wasm_exec::Signature, input: Vec<Type
             ) {
                 break (op, at);
             }
-            scalar::emit(&mut proc, &mut frame, op, at)?;
+            scalar::emit(&mut proc, &mut frame, op, at, &mut refs)?;
         };
-        let mut layout: Vec<_> = frame.iter().map(|&v| proc.value(v).ty()).collect();
+        let mut layout: Vec<_> = frame
+            .iter()
+            .map(|&v| {
+                if refs.contains(&v) {
+                    Slot::Reference
+                } else {
+                    Slot::Number(proc.value(v).ty())
+                }
+            })
+            .collect();
         match exit {
             Op::Return => {
                 if layout.len() != slots + f.results as usize {
                     return None;
                 }
                 for (i, &ty) in layout[slots..].iter().enumerate() {
-                    if ty != scalar_type(sig.slot(true, i)?.coarse())? {
+                    if ty != slot(sig.slot(true, i)?.coarse()) {
                         return None;
                     }
                 }
@@ -120,7 +143,7 @@ pub(super) fn graph(f: &Func, sig: &crate::wasm_exec::Signature, input: Vec<Type
                 proc.set_jump(id, to).ok()?;
             }
             Op::IfFalse(_) | Op::BrIf(_) => {
-                if layout.pop()? != Type::Int32 {
+                if layout.pop()? != Slot::Number(Type::Int32) {
                     return None;
                 }
                 let cond = frame.pop()?;
@@ -135,6 +158,21 @@ pub(super) fn graph(f: &Func, sig: &crate::wasm_exec::Signature, input: Vec<Type
                 };
                 proc.add_branch(at, cond).ok()?;
                 proc.set_branch(id, yes, no).ok()?;
+            }
+            Op::Call { .. } | Op::CallIndirect { .. } => {
+                let (tail, roots) = effects::call(ctx, exit, &mut layout)?;
+                if tail {
+                    // The shared tail transfer replaces this frame completely.
+                    proc.add_return(at, None).ok()?;
+                } else {
+                    if roots.len < slots {
+                        return None;
+                    }
+                    safepoints.insert(pc, roots);
+                    let to = entries.edge(&mut proc, pc, layout)?;
+                    proc.add_jump(at);
+                    proc.set_jump(id, to).ok()?;
+                }
             }
             _ => {
                 effects::memory(exit, &mut layout)?;
@@ -171,5 +209,6 @@ pub(super) fn graph(f: &Func, sig: &crate::wasm_exec::Signature, input: Vec<Type
         proc,
         blocks,
         ir_entries: Cell::new(0),
+        safepoints,
     })
 }

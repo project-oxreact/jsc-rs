@@ -31,6 +31,7 @@ pub struct Report {
     pub blocks: usize,
     pub nodes: usize,
     pub ir_entries: u64,
+    pub safepoints: usize,
 }
 
 pub(crate) fn report(funcs: &[Func]) -> Report {
@@ -40,6 +41,7 @@ pub(crate) fn report(funcs: &[Func]) -> Report {
             out.compiled_functions += 1;
             out.blocks += plan.proc.block_len();
             out.nodes += plan.proc.len();
+            out.safepoints += plan.safepoints.len();
             out.ir_entries = out.ir_entries.saturating_add(plan.ir_entries.get());
         } else {
             out.interpreted_functions += 1;
@@ -48,13 +50,22 @@ pub(crate) fn report(funcs: &[Func]) -> Report {
     out
 }
 
-pub(crate) fn install(funcs: &mut [Func], types: &Signatures) -> Report {
+pub(crate) fn install(funcs: &mut [Func], types: &Signatures, imports: &[u32]) -> Report {
+    let functions: Vec<_> = imports
+        .iter()
+        .copied()
+        .chain(funcs.iter().map(|f| f.type_id))
+        .collect();
+    let ctx = Context {
+        types,
+        functions: &functions,
+    };
     let mut budget = MODULE_BUDGET;
     for f in funcs.iter_mut() {
         if let Some(left) = budget.checked_sub(f.code.len() + 1) {
             budget = left;
             if f.plan.is_none() {
-                f.plan = lower(f, types).map(Box::new);
+                f.plan = lower(f, &ctx).map(Box::new);
             }
         }
     }
@@ -65,6 +76,7 @@ pub(crate) struct Plan {
     proc: Procedure,
     blocks: BTreeMap<usize, Block>,
     ir_entries: Cell<u64>,
+    safepoints: BTreeMap<usize, Roots>,
 }
 
 impl std::fmt::Debug for Plan {
@@ -83,34 +95,89 @@ struct Block {
     exit: Op,
 }
 
-fn scalar_type(ty: ValueType) -> Option<Type> {
-    Some(match ty {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Number(Type),
+    Reference,
+}
+impl Slot {
+    fn physical(self) -> Type {
+        match self {
+            Self::Number(ty) => ty,
+            Self::Reference => Type::Int64,
+        }
+    }
+}
+fn slot(ty: ValueType) -> Slot {
+    Slot::Number(match ty {
         ValueType::I32 => Type::Int32,
         ValueType::I64 => Type::Int64,
         ValueType::F32 => Type::Float,
         ValueType::F64 => Type::Double,
-        ValueType::Ref(_) => return None,
+        ValueType::Ref(_) => return Slot::Reference,
     })
 }
 
-fn lower(f: &Func, types: &Signatures) -> Option<Plan> {
+struct Context<'a> {
+    types: &'a Signatures,
+    functions: &'a [u32],
+}
+
+/// Only describes the surviving prefix below the consumed arguments.
+/// Slots beyond it (e.g. an unresolved VM table access) remain conservative.
+#[derive(Clone, Copy)]
+pub(crate) struct Roots {
+    len: usize,
+    mask: u16,
+}
+impl Roots {
+    fn new(slots: &[Slot]) -> Option<Self> {
+        if slots.len() > 16 {
+            return None;
+        }
+        let mut mask = 0;
+        for (i, &ty) in slots.iter().enumerate() {
+            if ty == Slot::Reference {
+                mask |= 1 << i;
+            }
+        }
+        Some(Self {
+            len: slots.len(),
+            mask,
+        })
+    }
+    pub(crate) fn trace(self, index: usize) -> bool {
+        index >= self.len || self.mask & (1 << index) != 0
+    }
+}
+
+impl Plan {
+    pub(crate) fn roots(&self, resume: usize) -> Option<Roots> {
+        self.safepoints.get(&resume).copied()
+    }
+}
+fn lower(f: &Func, ctx: &Context<'_>) -> Option<Plan> {
     let slots = f.params as usize + f.locals as usize;
     if slots > GPR_COUNT as usize || f.code.len() > MAX_OPS || !f.handlers.is_empty() {
         return None;
     }
-    let sig = types.get(f.type_id)?;
+    let sig = ctx.types.get(f.type_id)?;
     let mut input = Vec::new();
     for i in 0..f.params as usize {
-        input.push(scalar_type(sig.slot(false, i)?.coarse())?);
+        input.push(slot(sig.slot(false, i)?.coarse()));
     }
     for &ty in &f.local_types {
-        input.push(match ty {
+        input.push(Slot::Number(match ty {
             0x7f => Type::Int32,
             0x7e => Type::Int64,
             0x7d => Type::Float,
             0x7c => Type::Double,
+            0x63 | 0x64 | 0x69 | 0x74 | 0x6f | 0x70 => {
+                input.push(Slot::Reference);
+                continue;
+            }
             _ => return None,
-        });
+        }));
     }
-    flow::graph(f, &sig, input)
+    flow::graph(f, &sig, input, ctx)
 }

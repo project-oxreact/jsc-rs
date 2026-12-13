@@ -4,19 +4,19 @@
 
 use super::*;
 
-pub(super) fn memory(op: Op, layout: &mut Vec<Type>) -> Option<()> {
+pub(super) fn memory(op: Op, layout: &mut Vec<Slot>) -> Option<()> {
     use Type::*;
-    let word = |stack: &mut Vec<Type>| (stack.pop()? == Int32).then_some(());
+    let word = |stack: &mut Vec<Slot>| (stack.pop()? == Slot::Number(Int32)).then_some(());
     match op {
         Op::Load { op, .. } => {
             word(layout)?;
-            layout.push(match op {
+            layout.push(Slot::Number(match op {
                 0x28 | 0x2c..=0x2f => Int32,
                 0x29 | 0x30..=0x35 => Int64,
                 0x2a => Float,
                 0x2b => Double,
                 _ => return None,
-            });
+            }));
         }
         Op::Store { op, .. } => {
             let expected = match op {
@@ -26,16 +26,16 @@ pub(super) fn memory(op: Op, layout: &mut Vec<Type>) -> Option<()> {
                 0x39 => Double,
                 _ => return None,
             };
-            if layout.pop()? != expected {
+            if layout.pop()? != Slot::Number(expected) {
                 return None;
             }
             word(layout)?;
         }
         Op::MemoryGrow => {
             word(layout)?;
-            layout.push(Int32);
+            layout.push(Slot::Number(Int32));
         }
-        Op::MemorySize => layout.push(Int32),
+        Op::MemorySize => layout.push(Slot::Number(Int32)),
         Op::MemoryCopy | Op::MemoryFill | Op::MemoryInit(_) => {
             for _ in 0..3 {
                 word(layout)?;
@@ -45,4 +45,52 @@ pub(super) fn memory(op: Op, layout: &mut Vec<Type>) -> Option<()> {
         _ => return None,
     }
     Some(())
+}
+
+// The signature graph is the same immutable graph checked by linking.
+// The dynamic callee stays in the runtime (including mutable tables).
+pub(super) fn call(ctx: &Context<'_>, op: Op, layout: &mut Vec<Slot>) -> Option<(bool, Roots)> {
+    let (ty, tail, count) = match op {
+        Op::Call {
+            function,
+            tail,
+            params,
+        } => (*ctx.functions.get(function as usize)?, tail, params),
+        Op::CallIndirect {
+            ty,
+            tail,
+            params,
+            table,
+        } => {
+            let selector = if table.is_some() {
+                Slot::Number(Type::Int32)
+            } else {
+                Slot::Reference
+            };
+            if layout.pop()? != selector {
+                return None;
+            }
+            (ty, tail, params)
+        }
+        _ => return None,
+    };
+    let sig = ctx.types.get(ty)?;
+    let split = layout.len().checked_sub(count as usize)?;
+    for (i, &actual) in layout[split..].iter().enumerate() {
+        if actual != slot(sig.slot(false, i)?.coarse()) {
+            return None;
+        }
+    }
+    if sig.slot(false, count as usize).is_some() {
+        return None;
+    }
+    layout.truncate(split);
+    let roots = Roots::new(layout)?;
+    for i in 0..=GPR_COUNT as usize {
+        let Some(result) = sig.slot(true, i) else {
+            return Some((tail, roots));
+        };
+        layout.push(slot(result.coarse()));
+    }
+    None
 }

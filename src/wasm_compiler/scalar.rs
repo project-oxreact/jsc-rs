@@ -2,18 +2,21 @@
 //! SSA construction. Local assignments only rename values. Inputs use a
 //! private block ABI, with one unboxed word per live slot.
 
+use super::Slot;
 use crate::b3::{
     Opcode::{self, *},
     Origin, Procedure, Reg, Type, ValueId,
 };
 use crate::wasm_exec::compile::Op;
 use crate::wasm_module::ValueType;
+use std::collections::BTreeSet;
 
-pub(super) fn arguments(p: &mut Procedure, input: &[Type], at: Origin) -> Option<Vec<ValueId>> {
+pub(super) fn arguments(p: &mut Procedure, input: &[Slot], at: Origin) -> Option<Vec<ValueId>> {
     input
         .iter()
         .enumerate()
         .map(|(i, &ty)| {
+            let ty = ty.physical();
             let mut id = p.add_argument_reg(at, Reg::gpr(u8::try_from(i).ok()?)?);
             if matches!(ty, Type::Int32 | Type::Float) {
                 id = p.add_trunc(at, id).ok()?;
@@ -26,8 +29,27 @@ pub(super) fn arguments(p: &mut Procedure, input: &[Type], at: Origin) -> Option
         .collect()
 }
 
-pub(super) fn emit(p: &mut Procedure, v: &mut Vec<ValueId>, op: Op, at: Origin) -> Option<()> {
+pub(super) fn emit(
+    p: &mut Procedure,
+    v: &mut Vec<ValueId>,
+    op: Op,
+    at: Origin,
+    refs: &mut BTreeSet<ValueId>,
+) -> Option<()> {
     let id = match op {
+        Op::Const(value) => {
+            let id = p.add_const64(at, value as i64);
+            refs.insert(id);
+            id
+        }
+        Op::RefIsNull => {
+            let id = v.pop()?;
+            if !refs.contains(&id) {
+                return None;
+            }
+            let zero = p.add_const64(at, 0);
+            p.add_compare(Equal, at, id, zero).ok()?
+        }
         Op::Number(bits, ty) => match ty {
             ValueType::I32 => p.add_const32(at, bits as i32),
             ValueType::I64 => p.add_const64(at, bits as i64),
@@ -39,7 +61,8 @@ pub(super) fn emit(p: &mut Procedure, v: &mut Vec<ValueId>, op: Op, at: Origin) 
         Op::LocalSet(i) | Op::LocalTee(i) => {
             let val = v.pop()?;
             let dst = v.get_mut(i as usize)?;
-            if p.value(*dst).ty() != p.value(val).ty() {
+            if p.value(*dst).ty() != p.value(val).ty() || refs.contains(dst) != refs.contains(&val)
+            {
                 return None;
             }
             *dst = val;
@@ -56,7 +79,14 @@ pub(super) fn emit(p: &mut Procedure, v: &mut Vec<ValueId>, op: Op, at: Origin) 
             let cond = v.pop()?;
             let b = v.pop()?;
             let a = v.pop()?;
-            p.add_select(at, cond, a, b).ok()?
+            if refs.contains(&a) != refs.contains(&b) {
+                return None;
+            }
+            let id = p.add_select(at, cond, a, b).ok()?;
+            if refs.contains(&a) {
+                refs.insert(id);
+            }
+            id
         }
         Op::Numeric(n) => numeric(p, v, n, at)?,
         _ => return None,

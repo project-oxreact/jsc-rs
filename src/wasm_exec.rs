@@ -940,7 +940,11 @@ fn link_imports(
 impl Instance {
     /// Opt into the B3 tier. Unsupported functions retain their complete interpreter body.
     pub fn enable_b3(&mut self) -> crate::wasm_compiler::Report {
-        crate::wasm_compiler::install(&mut self.funcs, &self.linked.signatures)
+        crate::wasm_compiler::install(
+            &mut self.funcs,
+            &self.linked.signatures,
+            &self.linked.type_ids,
+        )
     }
 
     /// Installed functions and actual block entries since installation.
@@ -1212,7 +1216,11 @@ pub struct Prepared {
 impl Prepared {
     /// Opt into the B3 tier. Unsupported functions retain their complete interpreter body.
     pub fn enable_b3(&mut self) -> crate::wasm_compiler::Report {
-        crate::wasm_compiler::install(&mut self.funcs, &self.linked.signatures)
+        crate::wasm_compiler::install(
+            &mut self.funcs,
+            &self.linked.signatures,
+            &self.linked.type_ids,
+        )
     }
 
     /// Installed functions and actual block entries since installation.
@@ -1471,7 +1479,7 @@ impl Suspension {
     }
     /// Untagged operands may include handles read from a table or global
     /// that JavaScript can overwrite before returning. Conservatively visit
-    /// every slot that could encode a non-null handle.
+    /// every slot that could encode a non-null handle outside mapped frames.
     pub(crate) fn possible_handles(&self) -> impl Iterator<Item = u32> + '_ {
         let (payload, reference): (&[u64], Option<u32>) = match &self.request.raise {
             Some(Raise::Tag(_, bits)) => (bits, None),
@@ -1479,8 +1487,7 @@ impl Suspension {
             _ => (&[], None),
         };
         self.state
-            .stack
-            .iter()
+            .roots()
             .chain(payload)
             .filter_map(|bits| u32::try_from(bits.checked_sub(1)?).ok())
             .chain(reference)

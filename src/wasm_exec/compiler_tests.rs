@@ -251,3 +251,95 @@ fn memory_is_never_replayed_after_a_later_trap() {
     );
     assert_eq!(i.memory("bytes").unwrap()[0], 1);
 }
+
+#[test]
+fn safepoints_keep_reference_slots_and_resume_only_once() {
+    use super::builder::EXTERNREF;
+    let mut m = Module::new();
+    let t = m.ty(&[I32], &[I32, I64]);
+    let f = m.import_func("env", "f", t);
+    m.table(1, None);
+    m.elements(0, 0, &[f]);
+    let inner = m.func(t, &[], Code::new().get(0).i32(0).call_indirect(t, 0));
+    let outer = m.export_func(
+        "go",
+        &[EXTERNREF, I32],
+        &[EXTERNREF, I32, I64],
+        &[],
+        Code::new().get(0).get(1).call(inner),
+    );
+    let mut imports = Imports::new();
+    imports.function(
+        "env",
+        "f",
+        HostFunction::suspending(&[ValueType::I32], &[ValueType::I32, ValueType::I64], 2),
+    );
+    let mut i = Instance::with_imports(&m.build(), imports).unwrap();
+    assert_eq!(i.enable_b3().safepoints, 2);
+    let args = [Value::ExternRef(Some(42)), Value::I32(81)];
+    let suspend = || {
+        let Turn::Import(call) = i.begin(outer, &args, 3).unwrap() else {
+            panic!()
+        };
+        assert_eq!(call.request.args, [Value::I32(81)]);
+        assert_eq!(call.possible_handles().collect::<Vec<_>>(), [42, 42]);
+        assert_eq!(i.fuel_left(), 0);
+        call
+    };
+    let call = suspend();
+    drop(suspend());
+    let Turn::Returned(values) = i
+        .resume(*call, &[Value::I32(7), Value::I64(11)], 100)
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(values, [args[0], Value::I32(7), Value::I64(11)]);
+    assert_eq!(i.fuel_left(), 0);
+    assert_eq!(i.b3_report().ir_entries, 6);
+    assert!(matches!(
+        i.begin(outer, &args, 2),
+        Err(CallError::Trap(Trap::OutOfFuel))
+    ));
+}
+
+#[test]
+fn tail_transfer_replaces_frame_and_ordinary_recursion_stays_bounded() {
+    let mut m = Module::new();
+    let ty = m.ty(&[I32], &[I32]);
+    let target = m.func(ty, &[], Code::new().get(0).i32(1).op(0x6a));
+    m.export_func(
+        "tail",
+        &[I32],
+        &[I32],
+        &[],
+        Code::new().get(0).raw(&[0x12, target as u8]),
+    );
+    m.export_func(
+        "normal",
+        &[I32],
+        &[I32],
+        &[],
+        Code::new().get(0).call(target),
+    );
+    m.export_func("recur", &[I32], &[I32], &[], Code::new().get(0).call(3));
+    let mut i = Instance::with_limits(
+        &m.build(),
+        Limits {
+            max_call_depth: 1,
+            fuel: 2,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(i.enable_b3().compiled_functions, 4);
+    assert_eq!(i.call("tail", &[Value::I32(8)]).unwrap(), [Value::I32(9)]);
+    assert_eq!(i.fuel_left(), 0);
+    for name in ["normal", "recur"] {
+        assert_eq!(
+            i.call(name, &[Value::I32(8)]),
+            Err(CallError::Trap(Trap::StackOverflow))
+        );
+        assert_eq!(i.fuel_left(), 1);
+    }
+}

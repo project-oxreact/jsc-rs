@@ -156,6 +156,7 @@ pub(super) const MAX_PAGES: usize = 65536;
 /// A suspended caller.
 #[derive(Clone, Copy)]
 struct Frame {
+    roots: Option<crate::wasm_compiler::Roots>,
     func: usize,
     pc: usize,
     base: usize,
@@ -232,6 +233,21 @@ impl State {
 
     fn push(&mut self, value: u64) {
         self.stack.push(value);
+    }
+
+    pub(super) fn roots(&self) -> impl Iterator<Item = &u64> {
+        // Zero-argument calls may share a base. The innermost frame
+        // describes the slot. Unmapped ranges stay conservative.
+        let mut frames = self.frames.iter().peekable();
+        let mut active: Option<&Frame> = None;
+        self.stack.iter().enumerate().filter_map(move |(i, bits)| {
+            while frames.peek().is_some_and(|frame| frame.base <= i) {
+                active = frames.next();
+            }
+            let trace = active
+                .is_none_or(|frame| frame.roots.is_none_or(|roots| roots.trace(i - frame.base)));
+            trace.then_some(bits)
+        })
     }
 
     pub(super) fn depth(&self) -> usize {
@@ -744,6 +760,7 @@ pub(super) fn run(
     let (base, sp0) = state.enter(funcs.get(func).ok_or(Trap::Inconsistent)?)?;
     state.frames.push(Frame {
         func,
+        roots: None,
         pc: 0,
         base,
         sp0,
@@ -790,6 +807,7 @@ pub(super) fn drive(
 fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option<Request>, Stop> {
     // An imported function called as the entry point has no caller.
     let Some(Frame {
+        roots: _,
         func: mut func_index,
         mut pc,
         mut base,
@@ -803,6 +821,7 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
     macro_rules! save_frame {
         () => {
             state.frames.push(Frame {
+                roots: func.plan.as_ref().and_then(|plan| plan.roots(pc)),
                 func: func_index,
                 pc,
                 base,
