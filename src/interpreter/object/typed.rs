@@ -470,6 +470,7 @@ impl Realm {
             shared,
         )?;
         self.install_species(base, function)?;
+        self.install_view_getters(shared, function)?;
         for (name, method) in [
             ("from", BuiltinFrame::TypedFrom),
             ("of", BuiltinFrame::TypedOf),
@@ -501,6 +502,72 @@ impl Realm {
             buffer,
             data_view,
             views,
+        })
+    }
+
+    fn install_view_getters(
+        self: &Rc<Self>,
+        prototype: Value,
+        function: Value,
+    ) -> Result<(), ObjError> {
+        for name in [
+            "length",
+            "byteLength",
+            "byteOffset",
+            "buffer",
+            "[Symbol.toStringTag]",
+        ] {
+            let key = if name == "[Symbol.toStringTag]" {
+                self.well_known_key(WellKnown::ToStringTag)?
+            } else {
+                name.into()
+            };
+            let weak = Rc::downgrade(self);
+            let getter = self.space.new_function(
+                Rc::new(move |_, call| {
+                    let realm = weak.upgrade().ok_or(ObjError::NotAnObject)?;
+                    let this = realm.load(call.this).map_err(|_| ObjError::NotAnObject)?;
+                    let value = realm
+                        .typed_getter(&this, name)
+                        .ok_or(ObjError::TypeError("Receiver should be a typed array view"))?;
+                    realm.store(value).map_err(|_| ObjError::NotAnObject)
+                }),
+                vec![],
+            )?;
+            self.space.set_prototype_of(getter, Some(function))?;
+            self.register_builtin(
+                getter,
+                &format!("get {name}"),
+                0,
+                CollectionKind::Map,
+                CollectionFunction::TypedGetter(name),
+            )?;
+            self.space.define_own_property(
+                prototype,
+                &key,
+                &Descriptor::accessor(Some(getter), None, Some(false), Some(true)),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn typed_getter(self: &Rc<Self>, receiver: &R, name: &str) -> Option<R> {
+        let view = receiver.object().ok().and_then(ObjectRef::typed_array_view);
+        if name == "[Symbol.toStringTag]" {
+            return Some(match view {
+                Some(v) => R::text(&format!("{}Array", v.element_type().name())),
+                None => UNDEFINED,
+            });
+        }
+        let view = view?;
+        Some(match name {
+            "length" => number(view.length()),
+            "byteLength" => number(view.byte_length()),
+            "byteOffset" => number(view.byte_offset()),
+            "buffer" => self
+                .buffer_object_of(receiver.object().ok()?.identity())
+                .ok()?,
+            _ => return None,
         })
     }
 
@@ -797,7 +864,6 @@ impl ObjectRef {
                 is_data_view_method(name) || DATA_VIEW_READ_ONLY.contains(&name)
             } else {
                 VIEW_METHODS.contains(&name)
-                    || (VIEW_READ_ONLY.contains(&name) && name != "BYTES_PER_ELEMENT")
                     || (id == p.views[ElementType::Uint8 as usize] && UINT8_METHODS.contains(&name))
             };
             if reserved
@@ -828,6 +894,11 @@ impl ObjectRef {
                         Some(index) => element_value(view, index),
                         None => Word::UNDEFINED.into(),
                     }));
+                }
+                // Shell views inherit real accessors, including when a
+                // subclass overrides them or new.target supplies a new chain.
+                if self.0.realm.prototypes()?.buffers.is_some() {
+                    return self.typed_reserved(key, name, &VIEW_METHODS);
                 }
                 match name {
                     Some("length") => number(view.length()),
@@ -942,6 +1013,7 @@ impl ObjectRef {
             return Ok(true);
         }
         let read_only: &[&str] = match slot {
+            Slot::View(_) if self.0.realm.prototypes()?.buffers.is_some() => return Ok(false),
             Slot::View(_) => &VIEW_READ_ONLY,
             Slot::DataView(_) => &DATA_VIEW_READ_ONLY,
             Slot::Buffer { .. } => &BUFFER_READ_ONLY,
@@ -968,6 +1040,11 @@ impl ObjectRef {
             Slot::View(view) => {
                 if let Some(index) = canonical_numeric(units) {
                     return Some(valid_index(index, view.length()).is_some());
+                }
+                if self.0.realm.prototypes().ok()?.buffers.is_some()
+                    && name.is_some_and(|n| VIEW_READ_ONLY.contains(&n) || n == "constructor")
+                {
+                    return None;
                 }
                 name.filter(|n| {
                     VIEW_READ_ONLY.contains(n)

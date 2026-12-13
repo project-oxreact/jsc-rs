@@ -499,6 +499,14 @@ impl Runtime<'_> {
             CollectionFunction::StringNext => {
                 return self.string_next(receiver, Site { offset, text: &[] });
             }
+            CollectionFunction::TypedGetter(name) => {
+                return self.realm.typed_getter(receiver, name).ok_or_else(|| {
+                    self.throw_type_error(
+                        "Receiver should be a typed array view",
+                        Site { offset, text: &[] },
+                    )
+                });
+            }
             CollectionFunction::TypedValues => {
                 if !matches!(receiver,R::Object(view) if view.is_typed_array()) {
                     return Err(self.throw_type_error(
@@ -586,6 +594,7 @@ impl Runtime<'_> {
             | CollectionFunction::Identity
             | CollectionFunction::BuiltinFrame(_)
             | CollectionFunction::IsArray
+            | CollectionFunction::TypedGetter(_)
             | CollectionFunction::TypedValues
             | CollectionFunction::ArrayNext
             | CollectionFunction::RegExpStringNext

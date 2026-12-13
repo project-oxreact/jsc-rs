@@ -435,11 +435,14 @@ impl Realm {
         // Typed views share a distinct values function with a receiver
         // brand check. Its identity survives shadowing on individual views.
         let typed_iterator_prototype = space.new_object(Some(object))?;
-        let typed_values = space.new_object(Some(object))?;
-        self.collection_functions.borrow_mut().insert(
+        let typed_values = space.new_object(Some(function_prototype))?;
+        self.register_builtin(
             typed_values,
-            (CollectionKind::Map, CollectionFunction::TypedValues),
-        );
+            "values",
+            0,
+            CollectionKind::Map,
+            CollectionFunction::TypedValues,
+        )?;
         for key in [
             PropertyKey::from("values"),
             self.well_known_key(WellKnown::Iterator)?,

@@ -89,6 +89,7 @@ pub(in crate::interpreter) enum CollectionFunction {
     ArrayNext,
     IsArray,
     TypedValues,
+    TypedGetter(&'static str),
     Size,
     BuiltinFrame(super::BuiltinFrame),
     /// `%RegExpStringIteratorPrototype%.next`.

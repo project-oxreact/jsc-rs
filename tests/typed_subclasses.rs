@@ -112,6 +112,15 @@ let src={get length(){throw 7}};for(const C of [{},()=>1]){try{from.call(C,src)}
 try{D.from(src,1)}catch(e){print(e instanceof TypeError)}
 for(const C of [function(){return {}},function(){return new D(0)}]){try{D.of.call(C,2)}catch(e){print(e instanceof TypeError)}}",
 "true 2\ntrue\ntrue\ntrue\ntrue\ntrue"),
+("class D extends Uint16Array { get length(){return super.length+1} get buffer(){return 'x'} }
+const a=new D(3);const p=Object.getPrototypeOf(Uint8Array.prototype);
+const d=Object.getOwnPropertyDescriptor(p,'length');
+print(a.length,a.byteLength,a.buffer,a[Symbol.toStringTag],d.get.call(a),d.enumerable,d.configurable,d.get.name);
+print(p.values===p[Symbol.iterator],p.values.name,p.values.length);
+try{d.get.call({})}catch(e){print(e.name)}
+function T(){}T.prototype={};const x=Reflect.construct(Uint16Array,[3],T);
+print(x.length,x.BYTES_PER_ELEMENT,'byteLength' in x,d.get.call(x));",
+"4 6 x Uint16Array 3 false true get length\ntrue values 0\nTypeError\nundefined undefined false 3"),
 ];
 
 #[test]
