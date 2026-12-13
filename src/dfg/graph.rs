@@ -8,7 +8,7 @@
 
 //! Minimal straight-line DFG graph built from interpreter bytecode.
 //!
-//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise ops (`op_bitand`/`op_bitor`/`op_bitxor`) and `op_ret` are supported,
+//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise and shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`) and `op_ret` are supported,
 //! which covers a function body of moves, arithmetic over arguments/constants
 //! and a single return value. Everything else is a structured
 //! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
@@ -52,6 +52,10 @@ pub const OP_NEGATE: u8 = 185;
 pub const OP_BITAND: u8 = 165;
 pub const OP_BITOR: u8 = 166;
 pub const OP_BITXOR: u8 = 167;
+pub const OP_LSHIFT: u8 = 168;
+pub const OP_RSHIFT: u8 = 169;
+pub const OP_URSHIFT: u8 = 160;
+pub const OP_UNSIGNED: u8 = 194;
 pub const OP_RET: u8 = 107;
 
 /// `CodeOrigin` for a node: the bytecode offset of the instruction that
@@ -96,6 +100,9 @@ pub enum NodeKind {
     /// `ValueBitAnd`/`ValueBitOr`/`ValueBitXor` before fixup; carries the
     /// bitwise prediction.
     ValueBitwise(super::bitwise::BitOp),
+    /// `ValueBitLShift`/`ValueBitRShift`/`ValueBitURShift` before fixup;
+    /// carries the shift prediction.
+    ValueShift(super::shifts::ShiftOp),
     /// Terminal `Return` (`DFGNodeType.h` `Return`).
     Return,
 }
@@ -125,6 +132,7 @@ pub enum Prediction {
     Mod(AddResultPrediction),
     Negate(AddResultPrediction),
     Bitwise(AddResultPrediction),
+    Shift(AddResultPrediction),
 }
 
 /// The built graph: nodes in creation order plus the definition map
@@ -371,6 +379,95 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     prediction: None,
                 });
             }
+            OP_URSHIFT | OP_UNSIGNED => {
+                // op_urshift/op_unsigned schema: dst, lhs, rhs (urshift) /
+                // dst, operand (unsigned) — no profileIndex/operandTypes.
+                let mut operands = inst.operands();
+                let mismatch = || GraphError::SchemaMismatch {
+                    offset,
+                    opcode: inst.opcode(),
+                };
+                let Value::Register(dst) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(lhs) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let is_urshift = id == OP_URSHIFT;
+                let rhs = if is_urshift {
+                    let Value::Register(r) = operands.next().ok_or_else(mismatch)?.value else {
+                        return Err(mismatch());
+                    };
+                    r
+                } else {
+                    // op_unsigned: dst, operand, profileIndex (its own
+                    // placeholder slot).
+                    lhs
+                };
+                if !is_urshift {
+                    let Value::Unsigned(_) = operands.next().ok_or_else(mismatch)?.value else {
+                        return Err(mismatch());
+                    };
+                }
+                if operands.next().is_some() {
+                    return Err(mismatch());
+                }
+                let lhs_reg =
+                    VirtualRegister::from_offset(lhs).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let rhs_reg =
+                    VirtualRegister::from_offset(rhs).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let lhs_node = builder.get(offset, lhs_reg)?;
+                let rhs_node = builder.get(offset, rhs_reg)?;
+                let children = if is_urshift {
+                    vec![lhs_node, rhs_node]
+                } else {
+                    vec![lhs_node]
+                };
+                let (kind, prediction) = if is_urshift {
+                    (
+                        NodeKind::ValueShift(super::shifts::ShiftOp::URShift),
+                        Prediction::Shift(super::shifts::predict_shift(
+                            super::shifts::ShiftOp::URShift,
+                            crate::baseline::OperandTypes::new(
+                                crate::baseline::ResultType::unknown(),
+                                crate::baseline::ResultType::unknown(),
+                            ),
+                            None,
+                            super::NodeFlags::empty(),
+                        )),
+                    )
+                } else {
+                    // op_unsigned (UInt32ToNumber): result is a non-negative
+                    // number, CheckOverflow/Int52 per the pinned fixup; with no
+                    // profile the conservative value path.
+                    (
+                        NodeKind::ValueShift(super::shifts::ShiftOp::URShift),
+                        Prediction::Shift(super::shifts::predict_shift(
+                            super::shifts::ShiftOp::URShift,
+                            crate::baseline::OperandTypes::new(
+                                crate::baseline::ResultType::unknown(),
+                                crate::baseline::ResultType::unknown(),
+                            ),
+                            None,
+                            super::NodeFlags::empty(),
+                        )),
+                    )
+                };
+                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
+                builder.push(Node {
+                    kind,
+                    origin: CodeOrigin::new(offset),
+                    children,
+                    def: Some(dst_reg),
+                    prediction: Some(prediction),
+                });
+            }
             OP_MOD => {
                 // op_mod schema: dst, lhs, rhs — no profileIndex/operandTypes.
                 let mut operands = inst.operands();
@@ -421,7 +518,8 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     prediction: Some(prediction),
                 });
             }
-            OP_BITAND | OP_BITOR | OP_BITXOR | OP_ADD | OP_SUB | OP_MUL | OP_DIV => {
+            OP_BITAND | OP_BITOR | OP_BITXOR | OP_LSHIFT | OP_RSHIFT | OP_ADD | OP_SUB | OP_MUL
+            | OP_DIV => {
                 let mut operands = inst.operands();
                 let mismatch = || GraphError::SchemaMismatch {
                     offset,
@@ -440,15 +538,27 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                 else {
                     return Err(mismatch());
                 };
-                let types_op = operands.next().ok_or_else(mismatch)?;
-                let Value::OperandTypes { first, second } = types_op.value else {
-                    return Err(mismatch());
+                // op_lshift/op_rshift have no operandTypes operand; the other
+                // profiled arith ops do.
+                let operand_types = if id == OP_LSHIFT || id == OP_RSHIFT {
+                    if operands.next().is_some() {
+                        return Err(mismatch());
+                    }
+                    crate::baseline::OperandTypes::new(
+                        crate::baseline::ResultType::unknown(),
+                        crate::baseline::ResultType::unknown(),
+                    )
+                } else {
+                    let types_op = operands.next().ok_or_else(mismatch)?;
+                    let Value::OperandTypes { first, second } = types_op.value else {
+                        return Err(mismatch());
+                    };
+                    if operands.next().is_some() {
+                        return Err(mismatch());
+                    }
+                    crate::baseline::OperandTypes::from_raw_pair(first, second)
+                        .ok_or_else(mismatch)?
                 };
-                if operands.next().is_some() {
-                    return Err(mismatch());
-                }
-                let operand_types = crate::baseline::OperandTypes::from_raw_pair(first, second)
-                    .ok_or_else(mismatch)?;
                 let profile = *builder.profiles.get(profile_index as usize).ok_or(
                     GraphError::ProfileOutOfRange {
                         offset,
@@ -474,14 +584,25 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     OP_BITXOR => Some(super::bitwise::BitOp::Xor),
                     _ => None,
                 };
-                let prediction = match bitop {
-                    Some(op) => Prediction::Bitwise(super::bitwise::predict_bitwise(
+                let shiftop = match id {
+                    OP_LSHIFT => Some(super::shifts::ShiftOp::LShift),
+                    OP_RSHIFT => Some(super::shifts::ShiftOp::RShift),
+                    _ => None,
+                };
+                let prediction = match (bitop, shiftop) {
+                    (Some(op), _) => Prediction::Bitwise(super::bitwise::predict_bitwise(
                         op,
                         operand_types,
                         Some(profile),
                         super::NodeFlags::empty(),
                     )),
-                    None => match id {
+                    (None, Some(op)) => Prediction::Shift(super::shifts::predict_shift(
+                        op,
+                        operand_types,
+                        Some(profile),
+                        super::NodeFlags::empty(),
+                    )),
+                    (None, None) => match id {
                         OP_ADD => Prediction::Add(super::predict_add(
                             operand_types,
                             Some(profile),
@@ -513,6 +634,8 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     OP_BITAND => NodeKind::ValueBitwise(super::bitwise::BitOp::And),
                     OP_BITOR => NodeKind::ValueBitwise(super::bitwise::BitOp::Or),
                     OP_BITXOR => NodeKind::ValueBitwise(super::bitwise::BitOp::Xor),
+                    OP_LSHIFT => NodeKind::ValueShift(super::shifts::ShiftOp::LShift),
+                    OP_RSHIFT => NodeKind::ValueShift(super::shifts::ShiftOp::RShift),
                     _ => NodeKind::ValueDiv,
                 };
                 builder.push(Node {

@@ -60,6 +60,7 @@ mod node_flags;
 mod phis;
 mod predict;
 mod rem;
+mod shifts;
 mod speculated_type;
 mod sub;
 #[cfg(test)]
@@ -96,6 +97,7 @@ pub use predict::{
     make_safe_flags, operand_predictions, pinned_profiles, predict_add,
 };
 pub use rem::{mod_should_speculate_int52, predict_mod};
+pub use shifts::{ShiftOp, is_unsigned as shift_is_unsigned, predict_shift};
 pub use speculated_type::SpeculatedType;
 pub use sub::{
     DfgSubPlan, DfgSubSite, OP_SUB, lower_block_subs, lower_function_subs, lower_script_subs,

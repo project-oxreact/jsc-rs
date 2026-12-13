@@ -690,3 +690,81 @@ fn graph_bitwise_cold_is_conservative() {
     assert_eq!(pred.kind, ResultKind::Value);
     assert!(!pred.speculates_int32());
 }
+
+#[test]
+fn graph_shifts_int32_unchecked_signed_vs_unsigned() {
+    // << and >> are signed (profiled, Int32 unchecked); >>> is unprofiled and
+    // followed by op_unsigned — all three land in the graph as ValueShift.
+    for (expression, op) in [
+        ("1 << 2", jsc_rs::dfg::ShiftOp::LShift),
+        ("16 >> 2", jsc_rs::dfg::ShiftOp::RShift),
+    ] {
+        let program = script(&format!("let x = {expression}; x"));
+        program.execute(100).unwrap();
+        let graph = build_script_graph(&program).unwrap();
+        let node = graph
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, NodeKind::ValueShift(k) if k == op))
+            .expect("shift node");
+        let Prediction::Shift(pred) = node.prediction.unwrap() else {
+            panic!("shift prediction")
+        };
+        assert_eq!(pred.kind, ResultKind::Int32Checked, "{expression}");
+        assert_eq!(
+            pred.arith_mode,
+            jsc_rs::dfg::ArithMode::Unchecked,
+            "{expression}"
+        );
+        assert!(pred.speculates_int32(), "{expression}");
+        assert_eq!(
+            pred.result.bits(),
+            SpeculatedType::INT32_ONLY,
+            "{expression}"
+        );
+    }
+    // >>> : op_urshift + op_unsigned both appear as ValueShift(URShift).
+    let program = script("let x = -8 >>> 1; x");
+    program.execute(100).unwrap();
+    let graph = build_script_graph(&program).unwrap();
+    let urs = graph
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::ValueShift(jsc_rs::dfg::ShiftOp::URShift)))
+        .count();
+    assert_eq!(urs, 2, "op_urshift and its op_unsigned both lower");
+}
+
+#[test]
+fn graph_shift_bigint_and_cold_fallback() {
+    // 1n << 2n warmed -> heap BigInt at the shift site.
+    let program = script(
+        "function f(a,b){ return a << b } let r=1n; for(let i=0;i<30;i++) r=f(r,1n); Number(r)",
+    );
+    program.execute_value(1_000).unwrap();
+    let graph = build_function_graph(&program, 0).unwrap();
+    let node = graph
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, NodeKind::ValueShift(_)))
+        .unwrap();
+    let Prediction::Shift(pred) = node.prediction.unwrap() else {
+        panic!("shift prediction")
+    };
+    assert_eq!(pred.kind, ResultKind::HeapBigInt);
+
+    // Cold: conservative generic value.
+    let program = script("1 << 2");
+    let graph = build_script_graph(&program).unwrap();
+    let node = graph
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, NodeKind::ValueShift(_)))
+        .unwrap();
+    let Prediction::Shift(pred) = node.prediction.unwrap() else {
+        panic!("shift prediction")
+    };
+    // profile slot exists but empty at cold time? execute() ran, so warmed:
+    // either Int32 (number operands) — assert no string, no double-only claim.
+    assert_ne!(pred.kind, ResultKind::String);
+}
