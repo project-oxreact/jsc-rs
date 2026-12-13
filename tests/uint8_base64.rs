@@ -184,6 +184,13 @@ fn offset_views_and_wrong_receivers_follow_the_native_shell() {
     );
 }
 
+const OTHER_VIEW: &str = "let a = new Uint16Array(2); print(a.toBase64); print('toBase64' in a)";
+
+#[test]
+fn other_views_do_not_inherit_the_uint8_method() {
+    assert_eq!(lines(OTHER_VIEW), ["undefined", "false"]);
+}
+
 /// Reading the method as a value, or a getter in the options object, needs a
 /// script call this engine refuses, never a stand-in.
 #[test]
@@ -193,7 +200,6 @@ fn unsupported_paths_fail_explicitly() {
         "var a = new Uint8Array(2); var m = a.toBase64; m()",
         "new Uint8Array(2).toBase64({get alphabet() { return 'base64' }})",
         "new Uint8Array(2).toBase64({get omitPadding() { return true }})",
-        "new Uint16Array(2).toBase64",
     ] {
         match compile(&source.encode_utf16().collect::<Vec<_>>()) {
             Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => {}
@@ -265,6 +271,7 @@ fn compare_with_native(name: &str, program: &str) -> String {
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_programs() {
+    compare_with_native("other_view", OTHER_VIEW);
     for (name, program) in [("vectors", VECTORS), ("options", OPTIONS), ("views", VIEWS)] {
         assert!(!compare_with_native(name, program).is_empty(), "{name}");
     }

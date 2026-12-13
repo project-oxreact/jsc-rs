@@ -199,6 +199,13 @@ fn out_of_bounds_views_throw_the_shared_message() {
     );
 }
 
+const OTHER_VIEW: &str = "let a = new Uint16Array(2); print(a.toHex); print('toHex' in a)";
+
+#[test]
+fn other_views_do_not_inherit_the_uint8_method() {
+    assert_eq!(lines(OTHER_VIEW), ["undefined", "false"]);
+}
+
 /// Reading the methods as values is refused, never a stand-in; each prints
 /// something natively (the non-Uint8 views print `undefined`).
 #[test]
@@ -206,7 +213,6 @@ fn unsupported_paths_fail_explicitly() {
     for source in [
         "new Uint8Array(2).toHex",
         "new Uint8Array(2).setFromHex",
-        "new Uint16Array(2).toHex",
         "var a = new Uint8Array(2); var m = a.toHex; m()",
     ] {
         match compile(&source.encode_utf16().collect::<Vec<_>>()) {
@@ -285,6 +291,7 @@ fn compare_with_native(name: &str, program: &str) -> String {
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_programs() {
+    compare_with_native("other_view", OTHER_VIEW);
     for (name, program) in [("codecs", CODECS), ("views", VIEWS), ("detached", DETACHED)] {
         assert!(!compare_with_native(name, program).is_empty(), "{name}");
     }
