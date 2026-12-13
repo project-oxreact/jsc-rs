@@ -280,20 +280,15 @@ pub fn build_osr_exit_descriptors(graph: &SsaGraph) -> Result<OsrExitTable, OsrV
         for &nid in &graph.blocks[b_idx].nodes {
             let node = graph.node(nid);
             let exit_pos = node.origin.for_exit.0;
-            while alias_index < aliases.len() && aliases[alias_index].offset.0 < exit_pos {
-                let alias = aliases[alias_index];
-                if let Some(&(_, recovery)) = avail.get(&alias.src.offset()) {
-                    avail.insert(alias.dst.offset(), (alias.dst, recovery));
-                }
-                alias_index += 1;
-            }
-            while hdef_index < hoisted_defs.len() && hoisted_defs[hdef_index].offset.0 < exit_pos {
-                let hdef = hoisted_defs[hdef_index];
-                if let Some(rec) = recovery_for_hoisted_node(graph, hdef.node) {
-                    avail.insert(hdef.vreg.offset(), (hdef.vreg, rec));
-                }
-                hdef_index += 1;
-            }
+            replay_aliases_and_hoisted_defs(
+                graph,
+                &aliases,
+                &mut alias_index,
+                &hoisted_defs,
+                &mut hdef_index,
+                exit_pos,
+                &mut avail,
+            );
             if !node.alive {
                 continue;
             }
@@ -423,25 +418,60 @@ pub fn build_osr_exit_descriptors(graph: &SsaGraph) -> Result<OsrExitTable, OsrV
                 avail.insert(vreg.offset(), (vreg, rec));
             }
         }
-        while alias_index < aliases.len() {
-            let alias = aliases[alias_index];
-            if let Some(&(_, recovery)) = avail.get(&alias.src.offset()) {
-                avail.insert(alias.dst.offset(), (alias.dst, recovery));
-            }
-            alias_index += 1;
-        }
-        while hdef_index < hoisted_defs.len() {
-            let hdef = hoisted_defs[hdef_index];
-            if let Some(rec) = recovery_for_hoisted_node(graph, hdef.node) {
-                avail.insert(hdef.vreg.offset(), (hdef.vreg, rec));
-            }
-            hdef_index += 1;
-        }
+        replay_aliases_and_hoisted_defs(
+            graph,
+            &aliases,
+            &mut alias_index,
+            &hoisted_defs,
+            &mut hdef_index,
+            usize::MAX,
+            &mut avail,
+        );
         tail_avail[b_idx] = Some(avail);
     }
 
     validate_osr_table(graph, &table)?;
     Ok(table)
+}
+
+fn replay_aliases_and_hoisted_defs(
+    graph: &SsaGraph,
+    aliases: &[&super::ir::MovAlias],
+    alias_index: &mut usize,
+    hoisted_defs: &[&super::ir::HoistedVRegDef],
+    hdef_index: &mut usize,
+    limit: usize,
+    avail: &mut BTreeMap<i32, (VReg, ValueRecovery)>,
+) {
+    loop {
+        let next_alias = aliases
+            .get(*alias_index)
+            .filter(|a| a.offset.0 < limit)
+            .map(|a| a.offset.0);
+        let next_hdef = hoisted_defs
+            .get(*hdef_index)
+            .filter(|h| h.offset.0 < limit)
+            .map(|h| h.offset.0);
+        let pick_alias = match (next_alias, next_hdef) {
+            (None, None) => break,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (Some(a), Some(h)) => a < h,
+        };
+        if pick_alias {
+            let alias = aliases[*alias_index];
+            *alias_index += 1;
+            if let Some(&(_, recovery)) = avail.get(&alias.src.offset()) {
+                avail.insert(alias.dst.offset(), (alias.dst, recovery));
+            }
+        } else {
+            let hdef = hoisted_defs[*hdef_index];
+            *hdef_index += 1;
+            if let Some(rec) = recovery_for_hoisted_node(graph, hdef.node) {
+                avail.insert(hdef.vreg.offset(), (hdef.vreg, rec));
+            }
+        }
+    }
 }
 
 fn recovery_for_hoisted_node(graph: &SsaGraph, mut nid: NodeId) -> Option<ValueRecovery> {

@@ -31,6 +31,10 @@
 
 use super::eval::{EvalOutcome, EvalValue, evaluate_ssa_graph_with_exact_fuel};
 use super::eval_heap::EvalHeap;
+use super::ftl_transfer::{
+    CheckedFtlTransfer, TransferEvalOutcome, TransferRefusal, evaluate_checked_transfer,
+    extract_checked_integer_loop_transfer, extract_checked_integer_transfer,
+};
 use super::graph::ConstantValue;
 use super::heap::DfgProfileData;
 use super::ir::{BlockId, GraphBudget, IrOp, NodeId, VReg};
@@ -39,7 +43,9 @@ use super::plan::{ExitKind, ExitProfile};
 use crate::baseline::VirtualRegister;
 use crate::compiler::{BlockView, DfgCandidate, Script};
 use crate::interpreter::{DfgHook, RuntimeValue};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 /// How many speculative exits the tier tolerates before it stops entering a
 /// block. The next entry falls back to the interpreter for the rest of the run.
@@ -781,4 +787,309 @@ fn loop_header(graph: &super::ir::SsaGraph, bytecode_offset: usize) -> Option<Bl
                 && node.origin.semantic.0 == bytecode_offset
         })
         .map(|node| node.block)
+}
+
+/// Execution outcome returned by a [`CompiledTransferCode`] implementation
+/// (such as the reference transfer verifier or an opt-in native FTL adapter).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferRun {
+    Return {
+        value: RuntimeValue,
+        remaining_budget: usize,
+    },
+    /// Entry parameter or OSR head-local guard failed before committing work;
+    /// interpreter resumes with untouched registers and full budget.
+    GuardFailed,
+    /// Speculative numeric side exit with pre-op local recovery and exact
+    /// refunded remaining VM fuel.
+    SideExit {
+        pc: usize,
+        kind: ExitKind,
+        dfg_node: NodeId,
+        recovered: Vec<(VReg, RuntimeValue)>,
+        remaining_budget: usize,
+    },
+    /// Exact VM instruction fuel exhausted at `pc`.
+    BudgetExceeded { pc: usize },
+    /// Transfer handle could not execute this entry (e.g. non-OSR loop offset);
+    /// caller falls back cleanly to the interpreter.
+    Unsupported,
+}
+
+/// Executable handle compiled from a verified [`CheckedFtlTransfer`].
+pub trait CompiledTransferCode {
+    fn execute_transfer(
+        &mut self,
+        entry: DfgEntry,
+        transfer: &CheckedFtlTransfer,
+        frame: &mut DfgFrame<'_>,
+        budget: usize,
+    ) -> TransferRun;
+}
+
+/// Compilation seam accepting a verified [`CheckedFtlTransfer`] directly from
+/// an optimized [`CompiledDfgPlan`] without reparsing bytecode.
+pub trait TransferCompiler {
+    fn compile_transfer(
+        &mut self,
+        transfer: &CheckedFtlTransfer,
+    ) -> Result<Box<dyn CompiledTransferCode>, TransferRefusal>;
+}
+
+/// Reference transfer compiler (pure Rust verifier oracle, zero `unsafe`).
+#[derive(Debug, Default)]
+pub struct ReferenceTransferCompiler;
+
+struct ReferenceTransferCode;
+
+impl TransferCompiler for ReferenceTransferCompiler {
+    fn compile_transfer(
+        &mut self,
+        transfer: &CheckedFtlTransfer,
+    ) -> Result<Box<dyn CompiledTransferCode>, TransferRefusal> {
+        transfer.verify_invariants()?;
+        Ok(Box::new(ReferenceTransferCode))
+    }
+}
+
+impl CompiledTransferCode for ReferenceTransferCode {
+    fn execute_transfer(
+        &mut self,
+        entry: DfgEntry,
+        transfer: &CheckedFtlTransfer,
+        frame: &mut DfgFrame<'_>,
+        budget: usize,
+    ) -> TransferRun {
+        let formal = frame.arguments.get(6..).unwrap_or(&[]);
+        if formal.len() < transfer.num_parameters {
+            return TransferRun::GuardFailed;
+        }
+        let mut args = Vec::with_capacity(transfer.num_parameters);
+        for value in formal.iter().take(transfer.num_parameters) {
+            let Some(ev) = EvalValue::for_tier(value) else {
+                return TransferRun::GuardFailed;
+            };
+            args.push(ev);
+        }
+        let (osr_pc, locals) = match entry {
+            DfgEntry::FunctionEntry => (None, Vec::new()),
+            DfgEntry::OsrLoop { bytecode_offset } => {
+                if !transfer.osr_entry_pcs.contains(&bytecode_offset) {
+                    return TransferRun::Unsupported;
+                }
+                let mut seeded = Vec::with_capacity(frame.locals.len());
+                for value in frame.locals.iter() {
+                    let Some(ev) = EvalValue::for_tier(value) else {
+                        return TransferRun::GuardFailed;
+                    };
+                    seeded.push(ev);
+                }
+                (Some(bytecode_offset), seeded)
+            }
+        };
+
+        let result = evaluate_checked_transfer(transfer, osr_pc, &locals, &args, budget);
+        match result.outcome {
+            TransferEvalOutcome::Return(value) => match value.to_runtime() {
+                Some(rv) => TransferRun::Return {
+                    value: rv,
+                    remaining_budget: result.remaining_fuel,
+                },
+                None => TransferRun::Unsupported,
+            },
+            TransferEvalOutcome::GuardFailed { .. } => TransferRun::GuardFailed,
+            TransferEvalOutcome::SideExit {
+                pc,
+                kind,
+                dfg_node,
+                recovered_locals,
+                ..
+            } => {
+                let mut recovered = Vec::with_capacity(recovered_locals.len());
+                for (slot, val) in recovered_locals {
+                    let Some(rv) = val.to_runtime() else {
+                        return TransferRun::Unsupported;
+                    };
+                    recovered.push((VirtualRegister::Local(slot), rv));
+                }
+                TransferRun::SideExit {
+                    pc,
+                    kind,
+                    dfg_node,
+                    recovered,
+                    remaining_budget: result.remaining_fuel,
+                }
+            }
+            TransferEvalOutcome::BudgetExceeded { pc } => TransferRun::BudgetExceeded { pc },
+        }
+    }
+}
+
+/// Observable counters for [`CheckedTransferBackend`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TransferCounters {
+    pub attempts: usize,
+    pub accepted: usize,
+    pub refused: usize,
+    pub entries: usize,
+    pub osr_entries: usize,
+    pub returns: usize,
+    pub side_exits: usize,
+    pub guard_exits: usize,
+    pub budget_exits: usize,
+    pub reference_fallbacks: usize,
+    pub last_refusal: Option<TransferRefusal>,
+}
+
+/// [`DfgBackend`] that transfers proven optimized integer graphs directly into
+/// a [`TransferCompiler`] (e.g. an opt-in native FTL/B3 adapter), with explicit
+/// fallback to [`ReferenceBackend`] or the bytecode interpreter when a plan is
+/// refused.
+pub struct CheckedTransferBackend {
+    compiler: Box<dyn TransferCompiler>,
+    counters: Rc<RefCell<TransferCounters>>,
+    require_loop: bool,
+    fallback_to_reference: bool,
+}
+
+impl CheckedTransferBackend {
+    /// Create a checked transfer backend targeting optimized integer loops with
+    /// explicit fallback to the bytecode interpreter for unverified plans.
+    #[must_use]
+    pub fn new(compiler: Box<dyn TransferCompiler>) -> Self {
+        Self {
+            compiler,
+            counters: Rc::new(RefCell::new(TransferCounters::default())),
+            require_loop: true,
+            fallback_to_reference: false,
+        }
+    }
+
+    /// Also allow straight-line proven integer graphs (not only loops).
+    #[must_use]
+    pub fn allow_straight_line(mut self) -> Self {
+        self.require_loop = false;
+        self
+    }
+
+    /// Fall back to [`ReferenceBackend`] instead of the interpreter when a plan
+    /// is refused by checked transfer (useful for mixed integer/double sessions).
+    #[must_use]
+    pub fn with_reference_fallback(mut self) -> Self {
+        self.fallback_to_reference = true;
+        self
+    }
+
+    /// Shared handle for reading [`TransferCounters`] while the backend is owned
+    /// by [`DfgTier`].
+    #[must_use]
+    pub fn counters_handle(&self) -> Rc<RefCell<TransferCounters>> {
+        self.counters.clone()
+    }
+}
+
+struct CheckedTransferCode {
+    transfer: CheckedFtlTransfer,
+    code: Box<dyn CompiledTransferCode>,
+    counters: Rc<RefCell<TransferCounters>>,
+}
+
+impl DfgCompiledCode for CheckedTransferCode {
+    fn execute(
+        &mut self,
+        entry: DfgEntry,
+        _plan: &CompiledDfgPlan,
+        frame: &mut DfgFrame<'_>,
+        budget: usize,
+    ) -> DfgExecution {
+        let run = self
+            .code
+            .execute_transfer(entry, &self.transfer, frame, budget);
+        let mut c = self.counters.borrow_mut();
+        match run {
+            TransferRun::Return {
+                value,
+                remaining_budget,
+            } => {
+                match entry {
+                    DfgEntry::FunctionEntry => c.entries += 1,
+                    DfgEntry::OsrLoop { .. } => c.osr_entries += 1,
+                }
+                c.returns += 1;
+                DfgExecution::Return {
+                    value,
+                    remaining_budget,
+                }
+            }
+            TransferRun::GuardFailed => {
+                c.guard_exits += 1;
+                DfgExecution::Unsupported
+            }
+            TransferRun::SideExit {
+                pc,
+                kind,
+                dfg_node,
+                recovered,
+                remaining_budget,
+            } => {
+                match entry {
+                    DfgEntry::FunctionEntry => c.entries += 1,
+                    DfgEntry::OsrLoop { .. } => c.osr_entries += 1,
+                }
+                c.side_exits += 1;
+                DfgExecution::Exit {
+                    pc,
+                    kind,
+                    node: dfg_node,
+                    recovered,
+                    remaining_budget,
+                }
+            }
+            TransferRun::BudgetExceeded { pc } => {
+                match entry {
+                    DfgEntry::FunctionEntry => c.entries += 1,
+                    DfgEntry::OsrLoop { .. } => c.osr_entries += 1,
+                }
+                c.budget_exits += 1;
+                DfgExecution::BudgetExceeded { pc }
+            }
+            TransferRun::Unsupported => DfgExecution::Unsupported,
+        }
+    }
+}
+
+impl DfgBackend for CheckedTransferBackend {
+    fn compile(&mut self, plan: &CompiledDfgPlan) -> Result<Box<dyn DfgCompiledCode>, DfgRefusal> {
+        self.counters.borrow_mut().attempts += 1;
+        let extracted = if self.require_loop {
+            extract_checked_integer_loop_transfer(plan)
+        } else {
+            extract_checked_integer_transfer(plan)
+        };
+        let refusal = match extracted {
+            Ok(transfer) => match self.compiler.compile_transfer(&transfer) {
+                Ok(code) => {
+                    self.counters.borrow_mut().accepted += 1;
+                    return Ok(Box::new(CheckedTransferCode {
+                        transfer,
+                        code,
+                        counters: self.counters.clone(),
+                    }));
+                }
+                Err(reason) => reason,
+            },
+            Err(reason) => reason,
+        };
+        {
+            let mut c = self.counters.borrow_mut();
+            c.refused += 1;
+            c.last_refusal = Some(refusal);
+        }
+        if self.fallback_to_reference {
+            self.counters.borrow_mut().reference_fallbacks += 1;
+            ReferenceBackend.compile(plan)
+        } else {
+            Err(DfgRefusal::UnsupportedGraph)
+        }
+    }
 }

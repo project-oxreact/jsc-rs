@@ -29,8 +29,15 @@ impl Eligible {
         self.0.phis.len()
     }
     pub fn emit(self, stop: &AtomicBool) -> Result<Lowered, Error> {
+        self.emit_with_checks(stop, false)
+    }
+    pub(super) fn emit_with_checks(
+        self,
+        stop: &AtomicBool,
+        prune_proven: bool,
+    ) -> Result<Lowered, Error> {
         poll(stop)?;
-        let code = lower::emit(self.0, stop)?;
+        let code = lower::emit(self.0, stop, prune_proven)?;
         poll(stop)?;
         Ok(code)
     }

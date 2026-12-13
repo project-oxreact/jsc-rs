@@ -29,15 +29,19 @@ impl Edges {
         to: BlockId,
         layout: &Layout,
     ) -> Result<()> {
-        // Value slots and block argument slots are disjoint. All sources,
-        // including old phi values, survive the whole parallel assignment.
+        // Only non-conflicting destinations bypass the parallel bank.
         for edge in code.transfers(from, to) {
             let reg = edge.register.index() as usize;
             if reg < code.signature().len() || reg >= b3::GPR_COUNT as usize {
                 return Err(ErrKind::InvalidPlan);
             }
             a.movq_mr(layout.disp(edge.source)?, Rsi, Rax);
-            a.movq_rm(Rax, slot(layout.values + reg)?, Rsi);
+            let dst = if matches!(layout.forward[edge.phi.index() as usize], Forward::Phi) {
+                layout.disp(edge.phi)?
+            } else {
+                slot(layout.values + reg)?
+            };
+            a.movq_rm(Rax, dst, Rsi);
         }
         if to.index() <= from.index() {
             a.decq_r(R11);
@@ -63,11 +67,27 @@ impl Edges {
         match *p.successors_of(from).ok_or(ErrKind::InvalidPlan)? {
             [to] if p.value(id).opcode() == O::Jump => self.transfer(a, code, from, to, layout),
             [yes, no] if p.value(id).opcode() == O::Branch => {
-                if last != Some(p.value(id).child(0)) {
-                    a.movq_mr(layout.disp(p.value(id).child(0))?, Rsi, Rax);
-                }
-                a.testl_rr(Rax, Rax);
-                let otherwise = a.je_rel32();
+                let cond = p.value(id).child(0);
+                let otherwise =
+                    if let Forward::Compare(inverse) = layout.forward[cond.index() as usize] {
+                        let v = p.value(cond);
+                        if last != Some(v.child(0)) {
+                            a.movq_mr(layout.disp(v.child(0))?, Rsi, Rax);
+                        }
+                        if let Some(imm) = p.value(v.child(1)).as_const32() {
+                            a.cmpl_ir(imm, Rax);
+                        } else {
+                            a.movq_mr(layout.disp(v.child(1))?, Rsi, Rcx);
+                            a.cmpl_rr(Rcx, Rax);
+                        }
+                        a.jcc_rel32_cond(inverse)
+                    } else {
+                        if last != Some(cond) {
+                            a.movq_mr(layout.disp(cond)?, Rsi, Rax);
+                        }
+                        a.testl_rr(Rax, Rax);
+                        a.je_rel32()
+                    };
                 self.transfer(a, code, from, yes, layout)?;
                 here(a, otherwise)?;
                 self.transfer(a, code, from, no, layout)

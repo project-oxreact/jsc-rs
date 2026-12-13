@@ -80,6 +80,34 @@ impl Checked {
     pub(crate) fn charges(&self, id: ValueId) -> &[Step] {
         &self.charges[id.index() as usize]
     }
+    #[cfg(feature = "dfg-tier")]
+    pub(super) fn from_transfer_charges(
+        code: Lowered,
+        charges: Vec<Vec<Step>>,
+    ) -> Result<Self, NativeError> {
+        let p = code.procedure();
+        if charges.len() != p.len() {
+            return Err(NativeError::InvalidPlan);
+        }
+        for block in p.blocks() {
+            let mut count = 0usize;
+            for &id in p.block_values(block) {
+                let (n, _) = code.origin(id).ok_or(NativeError::InvalidPlan)?;
+                if code.source.phis.contains_key(&n) && !charges[id.index() as usize].is_empty() {
+                    return Err(NativeError::InvalidPlan);
+                }
+                count += charges[id.index() as usize].len();
+            }
+            if count == 0 {
+                return Err(NativeError::InvalidPlan);
+            }
+        }
+        Ok(Self {
+            code,
+            charges,
+            observed: Vec::new(),
+        })
+    }
     fn new(
         view: BlockView<'_>,
         code: Lowered,
@@ -194,7 +222,7 @@ pub(super) fn seal(
         source.reps[id] = Rep::Double;
         source.resolve_joins(stop, true)?;
     }
-    let code = plan.emit(stop)?;
+    let code = plan.emit_with_checks(stop, true)?;
     let plan = Checked::new(view, code, imports, spec.observed)?;
     let image = Image::compile(plan, stop)?;
     poll(stop)?;
@@ -208,6 +236,10 @@ fn widenable(kind: K) -> bool {
 }
 
 impl NativeFunction {
+    #[cfg(feature = "dfg-tier")]
+    pub(super) fn from_checked_image(index: usize, image: Image) -> Self {
+        Self { index, image }
+    }
     pub(super) fn accepts_range(&self, args: &[RuntimeValue]) -> bool {
         self.image.accepts_range(args)
     }

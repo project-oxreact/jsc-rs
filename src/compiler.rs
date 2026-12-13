@@ -424,6 +424,32 @@ pub(crate) enum BaselineCallKind {
 }
 
 impl Script {
+    // Read the same immutable call-site decision as the interpreter.
+    // A register containing a function is never a direct-call proof.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn inline_target(&self, caller: usize, pc: usize, operand: i32) -> Option<usize> {
+        let &(reg, interpreter::Callee::Function(index)) =
+            self.functions.get(caller)?.calls.get(&pc)?
+        else {
+            return None;
+        };
+        (reg == operand).then_some(index)
+    }
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn inline_body(&self, index: usize) -> bool {
+        self.functions.get(index).is_some_and(|b| {
+            matches!(
+                b.kind,
+                interpreter::FunctionKind::Ordinary | interpreter::FunctionKind::Callable
+            ) && b.deferred.is_none()
+                && b.module_plan.is_none()
+                && b.captured.is_empty()
+                && b.function_info
+                    .as_ref()
+                    .is_none_or(|info| !info.needs_callee)
+        })
+    }
+
     /// Set the script label used by error stack frames. This describes
     /// already compiled source and never opens the named file.
     pub fn set_source_url(&mut self, url: &str) {

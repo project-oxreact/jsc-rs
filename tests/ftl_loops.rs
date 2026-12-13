@@ -402,3 +402,101 @@ fn literals_copied_into_live_locals_are_not_proofs() {
         assert_eq!(f.proved_updates(), 0, "{body}");
     }
 }
+
+#[test]
+fn fused_predicates_and_parallel_cycles() {
+    let f = function(
+        "var x=1;var y=2;var z=3;for(var i=0;i<a;i++){var t=x;x=y;y=z;z=t;if(i<b)x+=1}return 100*x+10*y+z",
+        &[I, D],
+    );
+    for n in [0, 1, 2, 3, 64, 65] {
+        for b in [0.5, 2.5, f64::NAN] {
+            let (mut x, mut y, mut z) = (1, 2, 3);
+            for i in 0..n {
+                (x, y, z) = (y, z, x);
+                if f64::from(i) < b {
+                    x += 1;
+                }
+            }
+            let result = f.run(&[int(n), double(b)], 6000, &ACTIVE).unwrap();
+            assert_eq!(
+                result.completion,
+                Completion::Return(Scalar::Int32(100 * x + 10 * y + z)),
+                "{n} {b}"
+            );
+        }
+    }
+    let f = function(
+        "var s=0;for(var i=0;i<a;i++){var test=i<b;if(test)s++;if(!test)s--}return s",
+        &[I, I],
+    );
+    assert_eq!(
+        f.run(&[int(67), int(3)], 6000, &ACTIVE).unwrap().completion,
+        Completion::Return(Scalar::Int32(-61))
+    );
+}
+
+#[test]
+#[ignore = "bounded NATIVE_JSC and RUST_SHELL required"]
+fn bounded_loop_comparison() {
+    use std::process::Command;
+    // Each process executes fewer than 1600 loop iterations including
+    // both levels of the pressure case.
+    let text = format!(
+        "
+        function count(a,b){{var i=b;while(i<a)i=i+3;return i}}
+        print(count(1510,0));print(count(2147483647,2147483646));print(count(7,1));
+        function delayed(a,b){{var s=0;for(var i=0;i<a;i++){{s++;if(i>508)s=s+(b*2)}}return s}}
+        print(delayed(512,2147483647));print(delayed(0,2147483647));
+        function nested(a,b){{{NESTED}}}
+        print(nested(22,0.5));print(nested(2,NaN));
+        function zero(a,b){{var z=b;for(var i=0;i<a;i++)z=b*0;return z}}
+        for(var k=0;k<38;k++)zero(0,-2.5);print(1/zero(3,-2.5))"
+    );
+    let jsc = Command::new("timeout")
+        .arg("15s")
+        .arg(std::env::var_os("NATIVE_JSC").unwrap())
+        .args(["-e", &text])
+        .output()
+        .unwrap();
+    assert!(jsc.status.success(), "{:?}", jsc.status);
+    for flags in [&[][..], &["--ftl-jit", "--ftl-jit-stats"][..]] {
+        let result = Command::new(std::env::var_os("RUST_SHELL").unwrap())
+            .arg(env!("CARGO_BIN_EXE_jsc"))
+            .args(flags)
+            .args(["-e", &text])
+            .output()
+            .unwrap();
+        let stats = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{stats}");
+        assert_eq!(result.stdout, jsc.stdout, "{stats}");
+        if !flags.is_empty() {
+            assert!(stats.contains("errors=0"), "{stats}");
+            assert!(stats.contains("osr=3 "), "{stats}");
+            assert!(stats.contains("slow_exits=2 "), "{stats}");
+        }
+    }
+}
+
+#[test]
+fn signed_zero_proof_requires_a_positive_literal() {
+    for expr in ["b*3", "3*b", "b*0", "b*a"] {
+        let body = format!("var r=0;for(var i=0;i<a;i++)r={expr};return r");
+        let f = function(&body, &[I, I]);
+        let sites = f.lowered().exits();
+        assert_eq!(
+            sites.iter().any(|s| s.reason == ftl::Reason::NegativeZero),
+            matches!(expr, "b*0" | "b*a")
+        );
+        assert!(sites.iter().any(|s| s.reason == ftl::Reason::Overflow));
+        for b in [i32::MIN, -1, 0, 1, i32::MAX] {
+            let native = f.run(&[int(2), int(b)], 512, &ACTIVE).unwrap();
+            let model = f.lowered().capture_b3(&[2, b], 1000).unwrap();
+            match (native.completion, model) {
+                (Completion::Return(x), ftl::Execution::Return(y)) => assert_eq!(x, y),
+                (Completion::Exit(x), ftl::Execution::Exit(y)) => assert_eq!(x, y),
+                pair => panic!("{expr}: {pair:?}"),
+            }
+        }
+    }
+}

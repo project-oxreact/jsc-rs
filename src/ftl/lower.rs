@@ -3,7 +3,11 @@ use super::*;
 use crate::dfg::{BitOp, LooseEqKind, RelOp, StrictEqKind};
 use b3::{Opcode as O, Origin, Reg};
 
-pub(super) fn emit(source: Source, stop: &AtomicBool) -> Result<Lowered, Error> {
+pub(super) fn emit(
+    source: Source,
+    stop: &AtomicBool,
+    prune_proven: bool,
+) -> Result<Lowered, Error> {
     let mut procedure = Procedure::new();
     let blocks: Vec<_> = source
         .blocks
@@ -220,7 +224,16 @@ pub(super) fn emit(source: Source, stop: &AtomicBool) -> Result<Lowered, Error> 
                     };
                     let result = p.add_checked(op, o, x, y)?;
                     record(result, Reason::Overflow);
-                    if matches!(node.kind, K::ValueMul | K::ValueNegate) {
+                    // A successful Int32 product with a strictly positive
+                    // factor is zero only if the other input is +0. A
+                    // negative zero input would fail the Int32 guard.
+                    // Inspect literals only, never an imported local.
+                    let positive_factor = prune_proven
+                        && node.kind == K::ValueMul
+                        && [x, y]
+                            .iter()
+                            .any(|&id| p.value(id).as_const32().is_some_and(|c| c > 0));
+                    if matches!(node.kind, K::ValueMul | K::ValueNegate) && !positive_factor {
                         let zero = p.add_const32(o, 0);
                         let mut bad = p.add_compare(O::Equal, o, result, zero)?;
                         if node.kind == K::ValueMul {

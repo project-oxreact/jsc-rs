@@ -5,6 +5,7 @@
 use super::*;
 
 pub(super) struct Layout {
+    pub(super) forward: Vec<Forward>,
     pub(super) proofs: induction::Proofs,
     pub(super) overflow: Vec<Option<i32>>,
     pub(super) motion: motion::Motion,
@@ -188,6 +189,7 @@ impl Layout {
             }
         }
         Ok(Self {
+            forward: transfers::analyze(plan, &slots, &pinned)?,
             proofs: induction::Proofs::analyze(plan)?,
             overflow,
             motion,

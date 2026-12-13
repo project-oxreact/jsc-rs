@@ -13,8 +13,17 @@ use crate::{
 };
 use std::collections::HashMap;
 mod abi;
+#[cfg(all(feature = "baseline-jit", feature = "dfg-tier"))]
+mod dfg_adapter;
+#[cfg(feature = "baseline-jit")]
+pub mod inline;
 #[cfg(feature = "baseline-jit")]
 pub(crate) mod native;
+#[cfg(all(feature = "baseline-jit", feature = "dfg-tier"))]
+pub use dfg_adapter::{
+    CompiledNativeTransfer, FtlNativeTransferCompiler, NativeTransferStats,
+    compile_checked_transfer,
+};
 #[cfg(feature = "baseline-jit")]
 pub use native::{
     Completion, NativeError, NativeFunction, NativeRun, POLL_INTERVAL, compile_function,
@@ -145,6 +154,10 @@ impl Lowered {
         }
         let node = *self.owners.get(id.index() as usize)?;
         Some((node, self.source.nodes[node].origin))
+    }
+    #[cfg(all(feature = "baseline-jit", feature = "dfg-tier"))]
+    pub(super) fn site_local_map(&self, node: usize) -> Option<&[Option<ValueId>]> {
+        self.maps.get(&node).map(Vec::as_slice)
     }
 }
 struct Source {

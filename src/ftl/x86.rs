@@ -27,6 +27,9 @@ mod edges;
 mod fp;
 #[path = "induction.rs"]
 mod induction;
+#[path = "transfers.rs"]
+mod transfers;
+use transfers::Forward;
 #[path = "motion.rs"]
 mod motion;
 #[path = "osr.rs"]
@@ -361,7 +364,8 @@ impl Image {
                     exits.push((a.jne_rel32(), id));
                 }
                 let word = layout.slots[id.index() as usize];
-                if layout.motion.moved[id.index() as usize]
+                if !matches!(layout.forward[id.index() as usize], Forward::None)
+                    || layout.motion.moved[id.index() as usize]
                     || word < layout.constants.len()
                     || word >= layout.values
                 {

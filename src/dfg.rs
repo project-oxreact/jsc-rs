@@ -56,6 +56,7 @@ mod dominators;
 mod eval;
 mod eval_heap;
 mod frontiers;
+mod ftl_transfer;
 mod graph;
 mod heap;
 mod incdec;
@@ -118,6 +119,12 @@ pub use eval_heap::{
     PropertySlot,
 };
 pub use frontiers::DominanceFrontiers;
+pub use ftl_transfer::{
+    CheckedFtlTransfer, MAX_TRANSFER_GPRS, MAX_TRANSFER_LOCALS, MAX_TRANSFER_NODES, TransferBlock,
+    TransferEdge, TransferEvalOutcome, TransferEvalResult, TransferExit, TransferNode, TransferOp,
+    TransferRefusal, TransferRep, TransferStep, evaluate_checked_transfer,
+    extract_checked_integer_loop_transfer, extract_checked_integer_transfer,
+};
 pub use graph::{
     CodeOrigin, ConstantValue, ConvKind, DfgGraph, GraphError, IsPred, LooseEqKind, Node, NodeKind,
     NullishKind, Prediction, RelOp, StrictEqKind, TypeTestKind, build_function_graph, build_graph,
@@ -196,8 +203,10 @@ pub use sub::{
 };
 #[cfg(feature = "dfg-tier")]
 pub use tier::{
-    DEFAULT_MAX_EXIT_RETRIES, DfgBackend, DfgCompiledCode, DfgEntry, DfgExecution, DfgFrame,
-    DfgRefusal, DfgStats, DfgTier, ReferenceBackend, ReferenceCode, supports_runtime_execution,
+    CheckedTransferBackend, CompiledTransferCode, DEFAULT_MAX_EXIT_RETRIES, DfgBackend,
+    DfgCompiledCode, DfgEntry, DfgExecution, DfgFrame, DfgRefusal, DfgStats, DfgTier,
+    ReferenceBackend, ReferenceCode, ReferenceTransferCompiler, TransferCompiler, TransferCounters,
+    TransferRun, supports_runtime_execution,
 };
 pub use tonumber::predict_to_number;
 pub use tonumeric::predict_to_numeric;
