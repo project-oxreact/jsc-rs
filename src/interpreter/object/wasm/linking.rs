@@ -29,6 +29,20 @@ impl Plan {
                 opcode: "wasm tag limit",
             });
         }
+        // One signature can be referenced many times by a tiny module.
+        // Bound the total parameter/result lists copied into VM wrappers
+        // and tag cells, including functions exposed only through tables.
+        let mut slots = 0usize;
+        for &index in module.function_types.iter().chain(&module.tag_types) {
+            let ty = module.types.get(index as usize).ok_or(Error::Heap)?;
+            slots = slots.saturating_add(ty.params.len() + ty.results.len());
+            if slots > Limits::default().max_stack_slots {
+                return Err(Error::Unsupported {
+                    offset: 0,
+                    opcode: "wasm call metadata limit",
+                });
+            }
+        }
         let reads = module
             .imports
             .into_iter()

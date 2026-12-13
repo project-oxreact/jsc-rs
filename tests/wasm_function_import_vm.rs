@@ -186,6 +186,42 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "var ty=typesec([[[I32,111],[]],[[],[I32]]]);var tag=new WebAssembly.Tag({parameters:['i32','externref']});var b=mod(ty,sec(2,vec([imp('e','tag',[4,0,0]),imp('e','obj',[3,111,0])])),funcs([1]),exports([exp('x',0,0)]),code([body([65,33,35,0,8,0])]));var obj={};var f=inst(b,{e:{tag:tag,obj:obj}}).exports.x;var d=mod(ty,sec(2,vec([imp('e','f',[0,1]),imp('e','tag',[4,0,0])])),funcs([1]),exports([exp('x',0,1)]),code([body([6,I32,16,0,7,0,26,11])]));var x=inst(d,{e:{tag:tag,f:f}}).exports.x;print(x());try{f()}catch(e){gc();print(e.is(tag),e.getArg(tag,1)===obj)}",
+        &["33", "true true"],
+    ),
+    (
+        "var b=mod(typesec([[[],[I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0]),exports([exp('x',0,1)]),code([body([6,I32,16,0,25,65,3,11])]));var err;try{p().boom()}catch(e){err=e}function test(f){try{print(c(b,f).x())}catch(e){print(e.name,e===err)}}test(function(){return p().boom()});test(function(){throw new WebAssembly.RuntimeError('js')});test(function(){throw err});test(function(){try{p().boom()}catch(e){throw e}});test(function(){throw new RangeError()});test(function(){throw new TypeError()});var bad=mod(tabs([[FUN,1]]),sec(9,vec([[0,65,2,11,0]])));test(function(){inst(bad)});test(function(){return 1n});test(function(){return Symbol()});test(function(){gc();err.name='Changed';throw err});test(function(){throw new Proxy(err,{})})",
+        &[
+            "RuntimeError false",
+            "3",
+            "RuntimeError true",
+            "RuntimeError false",
+            "3",
+            "3",
+            "3",
+            "3",
+            "3",
+            "Changed true",
+            "3",
+        ],
+    ),
+    (
+        "var b=mod(typesec([[[],[]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0]),sec(8,[1]),code([body([6,64,16,0,25,11])]));var m=new WebAssembly.Module(b);var p1=WebAssembly.instantiate(m,{env:{f:function(){print('start');Promise.resolve(0).then(function(){print('inner')});throw 2}}});p1.then(function(i){print(i instanceof WebAssembly.Instance)});print('sync');Promise.resolve(0).then(function(){print('job')})",
+        &["sync", "job", "start", "inner", "true"],
+    ),
+    (
+        "var b=mod(typesec([[[],[]],[[],[111]]]),sec(2,vec([imp('env','f',[0,0]),imp('env','g',[3,111,1])])),funcs([1]),exports([exp('x',0,1)]),code([body([35,0,16,0])]));var g=new WebAssembly.Global({value:'externref',mutable:true});var obj={};g.value=obj;var count=0;var q=inst(b,{env:{g:g,f:function(){if(++count===1){print(q.x()===obj);gc()}else{g.value=null;gc()}}}}).exports;print(q.x()===obj,count)",
+        &["true", "true 2"],
+    ),
+    (
+        "var log=[];var err={};var d=c(CONS([],[I32,I32]),function(){var o={};o[Symbol.iterator]=function(){var i=0;return {next:function(){log.push(++i);if(i===4)throw err;return {done:false,value:2}}}};return o});try{d.call()}catch(e){print(e===err,log.join())}",
+        &["true 1,2,3,4"],
+    ),
+    (
+        "var log=[];var d=c(CONS([],[I32,111,I64]),function(){return [{valueOf:function(){log.push(1);return 3}},d,{valueOf:function(){log.push(2);gc();return 5n}}]});var a=d.call();print(a[0],a[1]===d,a[2],log.join())",
+        &["3 true 5 1,2"],
+    ),
+    (
         "var r=createGlobalObject();var m=new r.WebAssembly.Module(CNEG);var x=new r.WebAssembly.Instance(m,{env:{f:function(x){'use strict';print(this===undefined);return x+2}}}).exports;print(x.re instanceof r.Function,x.call instanceof r.Function,x.call(3));try{new r.WebAssembly.Instance(m,{env:{f:1}})}catch(e){print(e instanceof r.WebAssembly.LinkError,e instanceof WebAssembly.LinkError)}",
         &["true", "true true 5", "true false"],
     ),

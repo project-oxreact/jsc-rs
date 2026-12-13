@@ -216,3 +216,30 @@ fn interruption_in_a_getter_releases_earlier_externrefs() {
     ));
     assert_eq!(PINNED.with(Cell::get), before);
 }
+
+#[test]
+fn a_cancelled_callback_releases_the_suspended_operand_and_instance() {
+    let before = PINNED.with(Cell::get);
+    let live = LIVE_INSTANCES.with(Cell::get);
+    let source=format!("{MODULES}
+        var b=mod(sec(1,[2,96,0,0,96,0,1,111]),
+          sec(2,vec([nm('e').concat(nm('f'),[0,0]),nm('e').concat(nm('g'),[3,111,1])])),
+          sec(3,[1,1]),sec(7,vec([nm('x').concat([0,1])])),sec(10,vec([body([35,0,16,0])])));
+        var g=new WebAssembly.Global({{value:'externref',mutable:true}},{{}});
+        var q=new WebAssembly.Instance(new WebAssembly.Module(b),{{e:{{g:g,f:function(){{g.value=null;gc();print(1);for(var j=0;j<10000;j++){{}}}}}}}}).exports;
+        q.x();");
+    let mut observed = false;
+    let result = compile(&source.encode_utf16().collect::<Vec<_>>())
+        .unwrap()
+        .execute_value_with_output(30000, |_| {
+            observed = true;
+            assert_eq!(PINNED.with(Cell::get), before + 1);
+        });
+    assert!(observed);
+    assert!(matches!(
+        result,
+        Err(crate::interpreter::Error::BudgetExceeded(_))
+    ));
+    assert_eq!(PINNED.with(Cell::get), before);
+    assert_eq!(LIVE_INSTANCES.with(Cell::get), live);
+}

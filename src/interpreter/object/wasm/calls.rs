@@ -594,6 +594,11 @@ impl Invocation {
     /// Search suspended Wasm callers, without entering script or restarting
     /// the import. Engine traps have no suspended import to unwind from.
     pub(in crate::interpreter) fn catch(&mut self, value: &R) -> Result<bool, Error> {
+        if let R::Object(object) = value
+            && self.realm.wasm.traps.borrow().contains(&object.identity())
+        {
+            return Ok(false);
+        }
         let tag = match value.object().ok().and_then(ObjectRef::wasm_slot) {
             Some(Slot::Exception(tag)) => Some(tag),
             _ => None,

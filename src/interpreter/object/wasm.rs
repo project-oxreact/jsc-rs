@@ -421,6 +421,9 @@ const EDGE_TABLES: usize = 4;
 #[derive(Default)]
 pub(super) struct WasmStore {
     slots: RefCell<HashMap<Value, Slot>>,
+    // Weak by identity. Only execution traps bypass Wasm catch handlers,
+    // including after JS catches, mutates and rethrows the original object.
+    traps: RefCell<std::collections::HashSet<Value>>,
     /// The private keys of the hidden edges, by position: an instance holds its
     /// `exports` at [`EDGE_EXPORTS`], the memory it imports at
     /// [`EDGE_MEMORY`], the object that holds its function objects at
@@ -482,6 +485,9 @@ impl WasmStore {
     pub(super) fn retain_live(&self, realm: &Realm) {
         let mut freed = 0usize;
         let vm = realm.space.vm();
+        self.traps
+            .borrow_mut()
+            .retain(|id| vm.is_live(*id).unwrap_or(true));
         self.slots.borrow_mut().retain(|id, slot| {
             let live = vm.is_live(*id).unwrap_or(true);
             if !live {
@@ -2209,7 +2215,21 @@ impl Runtime<'_> {
             Trap::OutOfFuel => Error::BudgetExceeded(site.offset),
             Trap::Inconsistent => self.wasm_refuse(site),
             trap if trap.is_range_error() => self.throw_range_error(trap.message(), site),
-            trap => self.wasm_error("RuntimeError", trap.message(), site),
+            trap => {
+                let error = self.wasm_error("RuntimeError", trap.message(), site);
+                if let Error::Thrown {
+                    value: R::Object(object),
+                    ..
+                } = &error
+                {
+                    self.realm()
+                        .wasm
+                        .traps
+                        .borrow_mut()
+                        .insert(object.identity());
+                }
+                error
+            }
         }
     }
 

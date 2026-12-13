@@ -147,10 +147,9 @@ pub(in crate::interpreter) struct ExternPool {
     /// nor may a sweep give the handles back. The cells among them are
     /// protected until the call settles.
     pending: RefCell<Vec<(u32, Value)>>,
-    /// Handles made by a call whose instantiation is not finished, which
-    /// wait for the event loop to finish it: the handle and its value stay in
-    /// use, as a pending one does, until the instantiation lets go of them.
-    pinned: RefCell<Vec<(u32, Value)>>,
+    /// A nested invocation can hold a second pin on the same handle.
+    /// A count lets cancellation unwind in linear time in its own roots.
+    pinned: RefCell<HashMap<u32, usize>>,
 }
 
 impl ExternPool {
@@ -315,7 +314,12 @@ impl Realm {
     pub(super) fn extern_pin(&self) -> Vec<(u32, Value)> {
         let pool = &self.wasm.externs;
         let taken = pool.pending.borrow().clone();
-        pool.pinned.borrow_mut().extend(taken.iter().copied());
+        {
+            let mut pinned = pool.pinned.borrow_mut();
+            for &(handle, _) in &taken {
+                *pinned.entry(handle).or_default() += 1;
+            }
+        }
         #[cfg(test)]
         super::tests::PINNED.with(|pinned| pinned.set(pinned.get() + taken.len()));
         // The protection of each stays with the pin: the pending list gives
@@ -346,7 +350,7 @@ impl Realm {
             }
             self.space.vm().protect(value).map_err(|_| Error::Heap)?;
             pins.push((handle, value));
-            pool.pinned.borrow_mut().push((handle, value));
+            *pool.pinned.borrow_mut().entry(handle).or_default() += 1;
             #[cfg(test)]
             super::tests::PINNED.with(|n| n.set(n.get() + 1));
             roots.push(self.load(value)?);
@@ -358,15 +362,20 @@ impl Realm {
     pub(super) fn extern_unpin(&self, pins: &[(u32, Value)]) {
         let pool = &self.wasm.externs;
         let vm = self.space.vm();
-        for pin in pins {
+        for &(handle, value) in pins {
             let mut pinned = pool.pinned.borrow_mut();
-            if let Some(at) = pinned.iter().position(|held| held == pin) {
-                pinned.remove(at);
-                drop(pinned);
-                #[cfg(test)]
-                super::tests::PINNED.with(|pinned| pinned.set(pinned.get() - 1));
-                let _ = vm.unprotect(pin.1);
+            let Some(count) = pinned.get_mut(&handle) else {
+                debug_assert!(false, "unbalanced externref pin");
+                continue;
+            };
+            *count -= 1;
+            if *count == 0 {
+                pinned.remove(&handle);
             }
+            drop(pinned);
+            #[cfg(test)]
+            super::tests::PINNED.with(|pinned| pinned.set(pinned.get() - 1));
+            let _ = vm.unprotect(value);
         }
     }
 
@@ -397,11 +406,12 @@ impl Realm {
         }
         let mut used = vec![false; made];
         let mut scanned = 0usize;
-        for &(handle, _) in pool
+        for handle in pool
             .pending
             .borrow()
             .iter()
-            .chain(pool.pinned.borrow().iter())
+            .map(|&(handle, _)| handle)
+            .chain(pool.pinned.borrow().keys().copied())
         {
             if let Some(used) = used.get_mut(handle as usize) {
                 *used = true;
