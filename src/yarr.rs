@@ -124,6 +124,11 @@ const MAX_PATTERN_SIZE: usize = 1024 * 1024;
 /// `quantifyInfinite` in `Yarr.h`.
 const QUANTIFY_INFINITE: usize = u32::MAX as usize;
 
+/// Maximum nesting for parenthesized groups that still need recursive AST or
+/// matcher handling. Consecutive plain capture chains do not consume this
+/// budget because they are flattened into [`Node::CaptureChain`].
+const MAX_NESTING: usize = 256;
+
 /// Flags understood by the interpreter. `has_indices` is accepted but does not
 /// change matching, matching `Yarr`'s `d` flag.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -609,6 +614,13 @@ enum Node {
         index: usize,
         body: Box<Node>,
     },
+    /// A run of nested plain capturing groups with no other terms between
+    /// them. Every index captures the same span as the body, so the chain is
+    /// flat instead of a stack of `Group` nodes.
+    CaptureChain {
+        indices: Vec<usize>,
+        body: Box<Node>,
+    },
     Alt(Vec<Node>),
     Concat(Vec<Node>),
     Repeat(RepeatSpec),
@@ -631,11 +643,52 @@ fn sequence(mut nodes: Vec<Node>) -> Node {
     }
 }
 
+fn repeat_node(body: Node, min: usize, max: usize, greedy: bool) -> Node {
+    let captures = capture_span(&body);
+    Node::Repeat(RepeatSpec {
+        body: Box::new(body),
+        min,
+        max,
+        greedy,
+        captures,
+    })
+}
+
+fn materialize_captures(pending: &mut Vec<usize>, current: Option<usize>, body: Node) -> Node {
+    let mut indices = Vec::with_capacity(pending.len() + usize::from(current.is_some()));
+    if let Some(current) = current {
+        indices.push(current);
+    }
+    indices.extend(pending.iter().rev().copied());
+    pending.clear();
+    match indices.len() {
+        0 => body,
+        1 => Node::Group {
+            index: indices[0],
+            body: Box::new(body),
+        },
+        _ => Node::CaptureChain {
+            indices,
+            body: Box::new(body),
+        },
+    }
+}
+
 fn capture_span(node: &Node) -> Option<(usize, usize)> {
     match node {
         Node::Group { index, body } => {
             let (first, last) = capture_span(body).unwrap_or((*index, *index));
             Some(((*index).min(first), (*index).max(last)))
+        }
+        Node::CaptureChain { indices, body } => {
+            let mut span = capture_span(body);
+            for &index in indices {
+                span = Some(match span {
+                    Some((first, last)) => (first.min(index), last.max(index)),
+                    None => (index, index),
+                });
+            }
+            span
         }
         Node::Alt(nodes) | Node::Concat(nodes) => {
             nodes
@@ -868,7 +921,20 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_alternation(&mut self) -> Result<Node, CompileError> {
-        let mut alternatives = vec![self.parse_concatenation()?];
+        self.parse_alternation_from(Vec::new(), false, false)
+    }
+
+    fn parse_alternation_from(
+        &mut self,
+        first: Vec<Node>,
+        last_was_atom: bool,
+        last_was_direct_lookbehind: bool,
+    ) -> Result<Node, CompileError> {
+        let mut alternatives = vec![self.parse_concatenation_from(
+            first,
+            last_was_atom,
+            last_was_direct_lookbehind,
+        )?];
         while self.eat(b'|') {
             alternatives.push(self.parse_concatenation()?);
         }
@@ -880,65 +946,33 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_concatenation(&mut self) -> Result<Node, CompileError> {
-        let mut nodes = Vec::new();
-        let mut last_was_atom = false;
-        let mut last_was_direct_lookbehind = false;
+        self.parse_concatenation_from(Vec::new(), false, false)
+    }
 
+    fn parse_concatenation_from(
+        &mut self,
+        mut nodes: Vec<Node>,
+        mut last_was_atom: bool,
+        mut last_was_direct_lookbehind: bool,
+    ) -> Result<Node, CompileError> {
         while let Some(ch) = self.peek() {
             let direct_lookbehind = last_was_direct_lookbehind;
             last_was_direct_lookbehind = false;
             match u8::try_from(ch).ok() {
                 Some(b'|') | Some(b')') => break,
-                Some(byte @ (b'*' | b'+' | b'?')) => {
-                    self.index += 1;
-                    let (min, max) = match byte {
-                        b'*' => (0, QUANTIFY_INFINITE),
-                        b'+' => (1, QUANTIFY_INFINITE),
-                        _ => (0, 1),
-                    };
-                    if !last_was_atom {
-                        return Err(CompileError::QuantifierWithoutAtom);
-                    }
-                    let body = nodes.pop().expect("quantified atom");
-                    if direct_lookbehind {
-                        return Err(CompileError::InvalidQuantifier);
-                    }
-                    let greedy = !self.eat(b'?');
-                    let captures = capture_span(&body);
-                    nodes.push(Node::Repeat(RepeatSpec {
-                        body: Box::new(body),
-                        min,
-                        max,
-                        greedy,
-                        captures,
-                    }));
-                    last_was_atom = false;
-                }
-                Some(b'{') => {
-                    let saved = self.index;
-                    if let Some((min, max)) = self.try_parse_braced_quantifier()? {
+                Some(byte @ (b'*' | b'+' | b'?' | b'{')) => {
+                    if let Some((min, max, greedy)) = self.take_quantifier(direct_lookbehind)? {
                         if !last_was_atom {
                             return Err(CompileError::QuantifierWithoutAtom);
                         }
                         let body = nodes.pop().expect("quantified atom");
-                        if direct_lookbehind {
-                            return Err(CompileError::InvalidQuantifier);
-                        }
-                        let greedy = !self.eat(b'?');
-                        let captures = capture_span(&body);
-                        nodes.push(Node::Repeat(RepeatSpec {
-                            body: Box::new(body),
-                            min,
-                            max,
-                            greedy,
-                            captures,
-                        }));
+                        nodes.push(repeat_node(body, min, max, greedy));
                         last_was_atom = false;
                     } else {
+                        debug_assert_eq!(byte, b'{');
                         if self.flags.unicode {
                             return Err(CompileError::IncompleteQuantifier);
                         }
-                        self.index = saved;
                         self.index += 1;
                         nodes.push(Node::Char(u32::from(ch)));
                         last_was_atom = true;
@@ -1024,10 +1058,54 @@ impl<'a> Parser<'a> {
         Ok(sequence(nodes))
     }
 
+    fn take_quantifier(
+        &mut self,
+        direct_lookbehind: bool,
+    ) -> Result<Option<(usize, usize, bool)>, CompileError> {
+        let Some(ch) = self.peek() else {
+            return Ok(None);
+        };
+        let Some(byte) = u8::try_from(ch).ok() else {
+            return Ok(None);
+        };
+        let (min, max) = match byte {
+            b'*' => {
+                self.index += 1;
+                (0, QUANTIFY_INFINITE)
+            }
+            b'+' => {
+                self.index += 1;
+                (1, QUANTIFY_INFINITE)
+            }
+            b'?' => {
+                self.index += 1;
+                (0, 1)
+            }
+            b'{' => {
+                let saved = self.index;
+                match self.try_parse_braced_quantifier()? {
+                    Some(range) => range,
+                    None => {
+                        self.index = saved;
+                        return Ok(None);
+                    }
+                }
+            }
+            _ => return Ok(None),
+        };
+        if direct_lookbehind {
+            return Err(CompileError::InvalidQuantifier);
+        }
+        let greedy = !self.eat(b'?');
+        Ok(Some((min, max, greedy)))
+    }
+
     fn parse_group(&mut self) -> Result<(Node, bool), CompileError> {
         debug_assert_eq!(self.peek(), Some(b'(' as u16));
         self.index += 1;
-        const MAX_NESTING: usize = 256;
+        if self.peek() != Some(b'?' as u16) {
+            return self.parse_plain_capture_chain();
+        }
         if self.depth >= MAX_NESTING {
             return Err(CompileError::Unsupported("regular expression nesting"));
         }
@@ -1037,77 +1115,120 @@ impl<'a> Parser<'a> {
         result
     }
 
+    fn parse_plain_capture_chain(&mut self) -> Result<(Node, bool), CompileError> {
+        let mut indices = Vec::new();
+        loop {
+            self.group_count += 1;
+            indices.push(self.group_count);
+            self.group_names.push(None);
+            let next_is_plain_capture = self.peek() == Some(b'(' as u16)
+                && self.pattern.get(self.index + 1) != Some(&(b'?' as u16));
+            if next_is_plain_capture {
+                self.index += 1;
+            } else {
+                break;
+            }
+        }
+
+        let mut body = self.parse_alternation()?;
+        let mut pending = Vec::new();
+        let mut complex_levels = 0usize;
+        for level in (0..indices.len()).rev() {
+            self.expect(b')')?;
+            let index = indices[level];
+            if level == 0 {
+                return Ok((materialize_captures(&mut pending, Some(index), body), false));
+            }
+            if let Some((min, max, greedy)) = self.take_quantifier(false)? {
+                complex_levels += 1;
+                if self.depth + complex_levels > MAX_NESTING {
+                    return Err(CompileError::Unsupported("regular expression nesting"));
+                }
+                let inner = materialize_captures(&mut pending, None, body);
+                let group = Node::Group {
+                    index,
+                    body: Box::new(inner),
+                };
+                let quantified = repeat_node(group, min, max, greedy);
+                body = if self.peek() == Some(b')' as u16) {
+                    quantified
+                } else {
+                    self.parse_alternation_from(vec![quantified], false, false)?
+                };
+                continue;
+            }
+            if self.peek() == Some(b')' as u16) {
+                pending.push(index);
+                continue;
+            }
+            complex_levels += 1;
+            if self.depth + complex_levels > MAX_NESTING {
+                return Err(CompileError::Unsupported("regular expression nesting"));
+            }
+            let node = materialize_captures(&mut pending, Some(index), body);
+            body = self.parse_alternation_from(vec![node], true, false)?;
+        }
+        unreachable!("capture chain always has at least one level")
+    }
+
     fn parse_group_contents(&mut self) -> Result<(Node, bool), CompileError> {
-        if self.eat(b'?') {
-            match self.peek().and_then(|ch| u8::try_from(ch).ok()) {
-                Some(b':') => {
-                    self.index += 1;
-                    let body = self.parse_alternation()?;
-                    self.expect(b')')?;
-                    Ok((body, false))
-                }
-                Some(b'=') | Some(b'!') => {
-                    let positive = self.peek() == Some(b'=' as u16);
-                    self.index += 1;
-                    let body = self.parse_alternation()?;
-                    self.expect(b')')?;
-                    Ok((
-                        Node::Lookahead {
-                            positive,
-                            body: Box::new(body),
-                        },
-                        false,
-                    ))
-                }
-                Some(b'<') => {
-                    self.index += 1;
-                    match self.peek().and_then(|ch| u8::try_from(ch).ok()) {
-                        Some(mark @ (b'=' | b'!')) => {
-                            let positive = mark == b'=';
-                            self.index += 1;
-                            let body = self.parse_alternation()?;
-                            self.expect(b')')?;
-                            Ok((
-                                Node::Lookbehind {
-                                    positive,
-                                    body: Box::new(body),
-                                },
-                                true,
-                            ))
-                        }
-                        _ => {
-                            let name = self.parse_group_name()?;
-                            self.group_count += 1;
-                            let index = self.group_count;
-                            self.group_names.push(Some(name));
-                            let body = self.parse_alternation()?;
-                            self.expect(b')')?;
-                            Ok((
-                                Node::Group {
-                                    index,
-                                    body: Box::new(body),
-                                },
-                                false,
-                            ))
-                        }
+        debug_assert_eq!(self.peek(), Some(b'?' as u16));
+        self.index += 1;
+        match self.peek().and_then(|ch| u8::try_from(ch).ok()) {
+            Some(b':') => {
+                self.index += 1;
+                let body = self.parse_alternation()?;
+                self.expect(b')')?;
+                Ok((body, false))
+            }
+            Some(b'=') | Some(b'!') => {
+                let positive = self.peek() == Some(b'=' as u16);
+                self.index += 1;
+                let body = self.parse_alternation()?;
+                self.expect(b')')?;
+                Ok((
+                    Node::Lookahead {
+                        positive,
+                        body: Box::new(body),
+                    },
+                    false,
+                ))
+            }
+            Some(b'<') => {
+                self.index += 1;
+                match self.peek().and_then(|ch| u8::try_from(ch).ok()) {
+                    Some(mark @ (b'=' | b'!')) => {
+                        let positive = mark == b'=';
+                        self.index += 1;
+                        let body = self.parse_alternation()?;
+                        self.expect(b')')?;
+                        Ok((
+                            Node::Lookbehind {
+                                positive,
+                                body: Box::new(body),
+                            },
+                            true,
+                        ))
+                    }
+                    _ => {
+                        let name = self.parse_group_name()?;
+                        self.group_count += 1;
+                        let index = self.group_count;
+                        self.group_names.push(Some(name));
+                        let body = self.parse_alternation()?;
+                        self.expect(b')')?;
+                        Ok((
+                            Node::Group {
+                                index,
+                                body: Box::new(body),
+                            },
+                            false,
+                        ))
                     }
                 }
-                Some(b'i' | b'm' | b's' | b'-') => self.parse_scoped_modifiers(),
-                _ => Err(CompileError::UnrecognizedGroup),
             }
-        } else {
-            self.group_count += 1;
-            let index = self.group_count;
-            self.group_names.push(None);
-            let body = self.parse_alternation()?;
-            self.expect(b')')?;
-            Ok((
-                Node::Group {
-                    index,
-                    body: Box::new(body),
-                },
-                false,
-            ))
+            Some(b'i' | b'm' | b's' | b'-') => self.parse_scoped_modifiers(),
+            _ => Err(CompileError::UnrecognizedGroup),
         }
     }
 
@@ -1909,6 +2030,17 @@ fn validate_named_groups(
             }
             Ok(names)
         }
+        Node::CaptureChain { indices, body } => {
+            let mut names = validate_named_groups(body, name_ids)?;
+            for &index in indices {
+                if let Some(id) = name_ids.get(index).copied().flatten()
+                    && !names.insert(id)
+                {
+                    return Err(CompileError::DuplicateGroupName);
+                }
+            }
+            Ok(names)
+        }
         Node::Alt(alternatives) => {
             let mut names = HashSet::new();
             for alternative in alternatives {
@@ -1963,6 +2095,10 @@ fn resolve_named_backrefs(
         }
         Node::Group { index, body } => Ok(Node::Group {
             index,
+            body: Box::new(resolve_named_backrefs(*body, named_groups, unicode)?),
+        }),
+        Node::CaptureChain { indices, body } => Ok(Node::CaptureChain {
+            indices,
             body: Box::new(resolve_named_backrefs(*body, named_groups, unicode)?),
         }),
         Node::Alt(alternatives) => Ok(Node::Alt(
@@ -2307,6 +2443,9 @@ impl Program {
             Node::Group { index, body } => {
                 self.match_group(*index, body, context, position, direction, continuation)
             }
+            Node::CaptureChain { indices, body } => {
+                self.match_capture_chain(indices, body, context, position, direction, continuation)
+            }
             Node::Alt(alternatives) => {
                 for alternative in alternatives {
                     let snapshot = context.captures.clone();
@@ -2437,6 +2576,41 @@ impl Program {
                 return true;
             }
             context.captures[index] = previous;
+            false
+        };
+        let matched = self.match_node(body, context, position, direction, &mut inner);
+        if !matched {
+            context.captures = snapshot;
+        }
+        matched
+    }
+
+    fn match_capture_chain(
+        &self,
+        indices: &[usize],
+        body: &Node,
+        context: &mut Context<'_>,
+        position: usize,
+        direction: Direction,
+        continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
+    ) -> bool {
+        let snapshot = context.captures.clone();
+        let mut inner = |context: &mut Context<'_>, next: usize| {
+            let span = match direction {
+                Direction::Forward => (position, next),
+                Direction::Backward => (next, position),
+            };
+            let mut previous = Vec::with_capacity(indices.len());
+            for &index in indices {
+                previous.push((index, context.captures[index]));
+                context.captures[index] = Some(span);
+            }
+            if continuation(context, next) {
+                return true;
+            }
+            for &(index, value) in previous.iter().rev() {
+                context.captures[index] = value;
+            }
             false
         };
         let matched = self.match_node(body, context, position, direction, &mut inner);
@@ -3407,6 +3581,44 @@ mod tests {
         for _ in 0..300 {
             pattern.push(')');
         }
+        assert!(matches!(
+            Regex::new(&pattern, ""),
+            Err(CompileError::Unsupported("regular expression nesting"))
+        ));
+    }
+
+    #[test]
+    fn deep_plain_capture_chains_are_flat() {
+        const DEPTH: usize = 1000;
+        let open = "(".repeat(DEPTH);
+        let close = ")".repeat(DEPTH);
+
+        let matched = exec(&format!("{open}a{close}"), "", "a").expect("deep body");
+        assert_eq!(matched.captures.len(), DEPTH + 1);
+        assert_eq!(matched.capture(1), Some((0, 1)));
+        assert_eq!(matched.capture(DEPTH), Some((0, 1)));
+
+        let matched = exec(&format!("{open}{close}"), "", "").expect("deep empty");
+        assert_eq!(matched.captures.len(), DEPTH + 1);
+        assert_eq!(matched.capture(1), Some((0, 0)));
+        assert_eq!(matched.capture(DEPTH), Some((0, 0)));
+
+        let matched = exec(&format!("{open}a{close}\\1"), "", "aa").expect("deep backreference");
+        assert_eq!((matched.start, matched.end), (0, 2));
+        assert_eq!(matched.capture(1), Some((0, 1)));
+        assert_eq!(matched.capture(DEPTH), Some((0, 1)));
+
+        let matched = exec(&format!("{open}a{close}+"), "", "aa").expect("deep quantifier");
+        assert_eq!((matched.start, matched.end), (0, 2));
+        assert_eq!(matched.capture(1), Some((1, 2)));
+        assert_eq!(matched.capture(DEPTH), Some((1, 2)));
+    }
+
+    #[test]
+    fn deep_complex_capture_chains_stay_bounded() {
+        let mut pattern = "(".repeat(300);
+        pattern.push('a');
+        pattern.push_str(&"b)".repeat(300));
         assert!(matches!(
             Regex::new(&pattern, ""),
             Err(CompileError::Unsupported("regular expression nesting"))
