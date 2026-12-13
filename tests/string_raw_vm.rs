@@ -98,12 +98,29 @@ fn coercion_and_errors() {
         ("String.raw({})", "TypeError"),
         ("String.raw({raw: null})", "TypeError"),
         ("String.raw({raw: undefined})", "TypeError"),
-        ("String.raw({raw: [\"a\"]}, Symbol())", "TypeError"),
-        ("String.raw({raw: [\"a\",\"b\"]}, 1, Symbol())", "TypeError"),
+        // A symbol template is not converted: it fails the `raw` lookup.
         ("String.raw(Symbol())", "TypeError"),
+        // A symbol substitution only throws when the loop reaches it.
+        ("String.raw({raw: [Symbol(\"s\"), \"b\"]})", "TypeError"),
     ] {
         assert_eq!(value_or_error_name(source), text(expected), "{source}");
     }
+    // Unused substitutions are never converted, even symbols.
+    assert_eq!(
+        value(r#"String.raw({raw: ["a"]}, 1, 2, Symbol())"#),
+        text("a")
+    );
+    assert_eq!(
+        value(r#"String.raw({raw: ["a","b"]}, "x", Symbol())"#),
+        text("axb")
+    );
+    // The exact template error message takes the raw-null path for a symbol.
+    assert_eq!(
+        script("try { String.raw(Symbol()) } catch (e) { e.message }")
+            .execute_value(10_000)
+            .unwrap(),
+        text("String.raw requires template.raw not be null or undefined")
+    );
     // The exact reference messages.
     assert_eq!(
         script("try { String.raw(null) } catch (e) { e.message }")
@@ -123,6 +140,56 @@ fn coercion_and_errors() {
         value(r#"String.raw({raw: [null, undefined, true, 5]}, 0)"#),
         text("null0undefinedtrue5")
     );
+}
+
+#[test]
+fn inherited_keys_and_holes() {
+    // `raw` and the indexed segments are ordinary property reads: inherited
+    // keys resolve through the prototype chain.
+    assert_eq!(
+        value(r#"var p = {raw: ["a","b"]}; var t = Object.create(p); String.raw(t, "Z")"#),
+        text("aZb")
+    );
+    // An array with holes stringifies the missing segments as "undefined".
+    assert_eq!(
+        value(r#"var a = ["x","y"]; a.length = 4; String.raw({raw: a, length: 4}, "S","T","U")"#),
+        text("xSyTundefinedUundefined")
+    );
+    // length wider than the segments reads holes; narrower truncates.
+    assert_eq!(
+        value(r#"String.raw({raw: ["a","b","c"], length: 2}, "Z")"#),
+        text("aZbc")
+    );
+    // length coerces with ToNumber, including a numeric string.
+    assert_eq!(
+        value(r#"String.raw({raw: ["a","b"], length: "3"}, "Z","Y","W")"#),
+        text("aZb")
+    );
+}
+
+#[test]
+fn segment_and_substitution_order_is_observed() {
+    // Argument evaluation happens before the call, so the substitutions' side
+    // effects precede every read String.raw does: sub0, sub1, then length,
+    // segment 0, segment 1.
+    let source = r#"
+        var order = [];
+        var raw = { raw: ["a","b"] };
+        Object.defineProperty(raw, "length", { get() { order.push("len"); return 2 } });
+        var r = String.raw(raw, (order.push("sub0"), "Z"), (order.push("sub1"), "Y"));
+        r + "|" + order.join(",")
+    "#;
+    assert_eq!(value(source), text("aZb|sub0,sub1"));
+    // A symbol in a reached substitution throws after the segment before it
+    // was read and appended.
+    let source = r#"
+        var order = [];
+        var raw = { raw: ["a","b"], length: 2 };
+        try { String.raw(raw, (order.push("sub0"), Symbol())) }
+        catch (e) { order.push(e.name) }
+        order.join(",")
+    "#;
+    assert_eq!(value(source), text("sub0,TypeError"));
 }
 
 #[test]
@@ -240,8 +307,14 @@ for (let i = 0; i < pool.length; ++i)
     for (let j = 0; j < subs.length; ++j)
         print('fixed', i, j, r(pool[i], subs[j]));
 // Errors.
-print('err', r(null, []), r(undefined, []), r({}, []), r({raw: null}, []), r({raw: 5}, []), r('x', []));
-print('err2', r({raw: ['a','b']}, [Symbol()]), r({raw: ['a','b','c']}, [1, Symbol()]));
+print('err', r(null, []), r(undefined, []), r({}, []), r({raw: null}, []), r({raw: 5}, []), r('x', []), r(Symbol('t'), []));
+print('err2', r({raw: ['a','b']}, [Symbol()]), r({raw: ['a','b','c']}, [1, Symbol()]), r({raw: [Symbol('s'), 'b']}, []));
+// Unused substitutions are never converted.
+print('unused', r({raw: ['a']}, [1, 2, Symbol()]), r({raw: ['a','b']}, ['x', Symbol()]));
+// Inherited raw and holes.
+print('inh', String.raw(Object.create({raw: ['a','b']}), 'Z'));
+let holes = ['x','y']; holes.length = 4;
+print('holes', units(String.raw({raw: holes, length: 4}, 'S','T','U')));
 // Seeded random templates: bounded segment count and substitutions.
 let seed = 777001;
 function rnd() { seed = (Math.imul(seed, 1664525) + 1013904223) | 0; return (seed >>> 0) / 4294967296; }
@@ -270,9 +343,8 @@ fn native_string_raw_corpus() {
     let lib = PathBuf::from(&release).join("lib");
     assert!(lib.is_dir(), "WEBKIT_RELEASE has no lib directory");
 
-    // 13 pool entries by 7 substitution lists, 7 error lines, 300 random, 1 big.
-    // 13 pool entries by 7 substitution lists, 7 error lines, 300 random, 1 big.
-    let expected_lines = 13 * 6 + 2 + 300 + 1;
+    // 13 fixed shapes by 6 substitution lists, 4 error/holes lines, 300 seeded, 1 big.
+    let expected_lines = 384;
     let expected = run_shell(&native, Some(&lib), CORPUS);
     let actual = run_shell(env!("CARGO_BIN_EXE_jsc").as_ref(), None, CORPUS);
     assert_success("native", &expected);

@@ -2,8 +2,9 @@
 // Original Rust code is BSD-3-Clause. Builtin argument and result handling
 // adapted from WebKit Source/JavaScriptCore/runtime/{StringPrototype,
 // StringConstructor,JSGlobalObjectFunctions,NumberConstructor,ArrayPrototype}.cpp. Array
-// method bodies live in interpreter/object/array.rs with their notices. See
-// WEBKIT-LICENSES and the repository's COPYING.LIB.
+// method bodies live in interpreter/object/array.rs with their notices, and the
+// StringConstructor.cpp notice is in src/interpreter/WEBKIT-LICENSES. See that
+// file, this file's WEBKIT-LICENSES and the repository's COPYING.LIB.
 
 //! Resolve intrinsic candidates for names and literal keys at compile time. The
 //! hidden-receiver dispatch sends `this` as the first host argument. Names
@@ -921,7 +922,7 @@ fn string_error(
 }
 
 /// `String.raw`, adapted from `stringRaw` in WebKit's `StringConstructor.cpp`
-/// (see the notices at the top of this file): the first argument is coerced to
+/// (notice in src/interpreter/WEBKIT-LICENSES): the first argument is coerced to
 /// an object, its `raw` property to an object, `raw.length` with `ToLength`
 /// bounds the segment count, and each segment and substitution is converted with
 /// ToString and concatenated. Array fast paths read indexed elements directly;
@@ -960,6 +961,19 @@ fn read_named(
     runtime.read_named_property(value, name)
 }
 
+/// `ToString` of a segment or substitution of `String.raw`, in the loop's own
+/// order: a symbol throws the conversion TypeError exactly where the
+/// reference's `toString` call would.
+fn to_string_for_raw(value: &RuntimeValue) -> Result<Vec<u16>, Error> {
+    if matches!(value, RuntimeValue::Symbol(_)) {
+        return Err(crate::interpreter::symbol_string_error());
+    }
+    Ok(value
+        .to_js_string()
+        .try_string_units(crate::interpreter::HOST_STRING_LIMIT)?
+        .into_owned())
+}
+
 /// The segment loop of `stringRaw`, after both coercions.
 fn finish_raw(
     raw_value: &RuntimeValue,
@@ -987,10 +1001,7 @@ fn finish_raw(
         // "undefined" through to_js_string.
         let key = index.to_string();
         let segment = read_named(raw_value, &key, runtime)?;
-        let units: Vec<u16> = segment
-            .to_js_string()
-            .try_string_units(crate::interpreter::HOST_STRING_LIMIT)?
-            .into_owned();
+        let units = to_string_for_raw(&segment)?;
         append(&mut result, &units)?;
         if index + 1 == literal_count {
             break;
@@ -999,10 +1010,7 @@ fn finish_raw(
             let substitution = args
                 .get(index as usize + 1)
                 .unwrap_or(&RuntimeValue::Scalar(Word::UNDEFINED));
-            let units: Vec<u16> = substitution
-                .to_js_string()
-                .try_string_units(crate::interpreter::HOST_STRING_LIMIT)?
-                .into_owned();
+            let units = to_string_for_raw(substitution)?;
             append(&mut result, &units)?;
         }
     }
@@ -2772,16 +2780,12 @@ fn symbol_conversion_error(host: Host, args: &[RuntimeValue]) -> Option<Error> {
         | Host::SumPrecisePrepare
         | Host::SumPreciseAdd
         | Host::SumPreciseCompute => None,
-        Host::ParseInt | Host::ParseFloat | Host::Uri(_) | Host::StringRaw if symbol(0) => string(),
-        // String.raw also converts every substitution with ToString.
-        Host::StringRaw
-            if args
-                .iter()
-                .skip(1)
-                .any(|arg| matches!(arg, RuntimeValue::Symbol(_))) =>
-        {
-            string()
-        }
+        Host::ParseInt | Host::ParseFloat | Host::Uri(_) if symbol(0) => string(),
+        // String.raw reads `raw` off its template first, so a symbol template is
+        // not a conversion error: it fails the `raw` lookup instead. Symbols in
+        // substitutions are only an error when the loop actually converts
+        // them, which string_raw reports itself.
+        Host::StringRaw => None,
         Host::ParseInt if symbol(1) => number(),
         // The receiver is a string; the first argument is what it searches or
         // measures with.
