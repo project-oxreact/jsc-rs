@@ -67,7 +67,7 @@ impl std::error::Error for ParseError {}
 /// assert!(matches!(program.stmt(program.body[0]).kind, StmtKind::Declaration(_)));
 /// ```
 pub fn parse(source: &[u16]) -> Result<Program, ParseError> {
-    parse_script(source, false, false)
+    parse_script(source, false, false, false)
 }
 
 /// Direct eval inherits strictness before the first token is lexed.
@@ -75,8 +75,12 @@ pub(crate) fn parse_script(
     source: &[u16],
     inherited_strict: bool,
     new_target: bool,
+    super_property: bool,
 ) -> Result<Program, ParseError> {
     let mut parser = script_parser(source, inherited_strict, new_target);
+    if super_property {
+        parser.context = Context::Method;
+    }
     parser.program.body = parser.statement_list()?;
     if parser.token.kind != TokenKind::Eof {
         return Err(parser.error("unexpected closing brace"));

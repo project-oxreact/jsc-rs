@@ -141,7 +141,19 @@ impl Context {
                 .map(|(tree, id)| (tree, Goal::Function(id))),
             DynamicGoal::Convert => Ok((Program::default(), Goal::Convert)),
             DynamicGoal::Eval => {
-                parser::parse_script(source, self.strict, new_target).map(|tree| (tree, Goal::Eval))
+                // Arrows inherit the nearest ordinary function's super
+                // binding. An ordinary nested function hides that of its
+                // enclosing method, even in its direct eval.
+                let super_property = self
+                    .scopes
+                    .iter()
+                    .rev()
+                    .find(|scope| {
+                        scope.contains_key("super.home") || scope.contains_key("new.target")
+                    })
+                    .is_some_and(|scope| scope.contains_key("super.home"));
+                parser::parse_script(source, self.strict, new_target, super_property)
+                    .map(|tree| (tree, Goal::Eval))
             }
         }
         .map_err(|err| {

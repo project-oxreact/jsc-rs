@@ -271,7 +271,26 @@ impl Compiler<'_> {
                             // A computed method has no such name.
                             let named = !matches!(key, ObjectKey::Computed(_));
                             let key = self.literal_key(p, key, depth)?;
+                            // Only the method body sees its home. Copy the
+                            // literal into a captured slot so loop re-entry
+                            // cannot retarget an earlier method's super.
+                            let needs_home =
+                                self.argument_references.functions[function.0].uses_super;
+                            if needs_home {
+                                self.scopes.push(Scope::new());
+                                if !self.controls.is_empty() {
+                                    self.fresh_environment()?;
+                                }
+                                let home = self.snapshot(dst)?;
+                                self.scopes.last_mut().unwrap().insert(
+                                    "object.home".into(),
+                                    Entry::local(self.level, home, false),
+                                );
+                            }
                             let index = self.direct_function(p, *function, None, depth)?;
+                            if needs_home {
+                                self.leave_scope();
+                            }
                             let value = self.function_value(index, false)?;
                             if (named && *kind == MethodKind::Ordinary)
                                 || p.function(*function).is_generator

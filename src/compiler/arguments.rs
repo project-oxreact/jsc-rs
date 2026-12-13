@@ -12,7 +12,8 @@ pub(super) struct FunctionReferences {
     arguments: bool,
     receiver: bool,
     new_target: bool,
-    uses_super: bool,
+    pub(super) uses_super: bool,
+    object_method: bool,
     derived: bool,
     static_method: bool,
     pub(super) kind: FunctionKind,
@@ -70,6 +71,7 @@ pub(super) fn references(p: &Program) -> References {
         Receiver,
         NewTarget,
         Super,
+        Eval,
     }
     let mut events = Vec::new();
     let mut direct_eval = false;
@@ -83,6 +85,7 @@ pub(super) fn references(p: &Program) -> References {
                 ..
             } if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name) if name == "eval") => {
                 direct_eval = true;
+                events.push((expr.span.start.offset, Event::Eval));
                 events.push((expr.span.start.offset, Event::Arguments));
                 events.push((expr.span.start.offset, Event::Receiver));
                 events.push((expr.span.start.offset, Event::NewTarget));
@@ -101,6 +104,7 @@ pub(super) fn references(p: &Program) -> References {
                         kind,
                     } = property
                     {
+                        needed[function.0].object_method = true;
                         needed[function.0].kind = method_kind(p, *function, *kind, false);
                         // The key still belongs to the enclosing function.
                         // Parameter defaults and the body belong to the method.
@@ -187,6 +191,10 @@ pub(super) fn references(p: &Program) -> References {
                 enclosing.push((p.function(id).span.end.offset, Owner::Function(id)))
             }
             (Event::Initializer(end, owner), _) => enclosing.push((end, owner)),
+            (Event::Eval, Some(Owner::Function(id))) => {
+                let refs = &mut needed[id.0];
+                refs.uses_super |= refs.object_method || refs.kind.is_class_member();
+            }
             (Event::Super, Some(Owner::Function(id))) => {
                 needed[id.0].uses_super = true;
                 needed[id.0].receiver = true;
@@ -335,7 +343,7 @@ impl Compiler<'_> {
             self.initialize_instance_fields(FIRST_ARGUMENT as i32 - 1)?;
         }
         if refs.uses_super {
-            if !refs.kind.is_class_member() {
+            if !refs.object_method && !refs.kind.is_class_member() {
                 return Err(Error::Unsupported {
                     offset: p.function(id).span.start.offset,
                     feature: "super outside class methods",
@@ -343,7 +351,9 @@ impl Compiler<'_> {
             }
             // Capture the defining object, not its current prototype. Arrows
             // keep this binding even when the method is detached or returns.
-            let key = if refs.static_method {
+            let key = if refs.object_method {
+                "object.home"
+            } else if refs.static_method {
                 "class.constructor"
             } else {
                 "class.prototype"

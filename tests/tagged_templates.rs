@@ -113,3 +113,91 @@ fn charges_materialization_before_publishing_any_array() {
     let second = program.execute_value(2000).unwrap();
     assert_ne!(first, second);
 }
+
+const RECEIVERS: &[Case] = &[
+    (
+        r#"class A{get t(){let r=this;return function(s,x){print(r===this,this.x,s[0],x)}}static tag(){return this}}class B extends A{run(){let k={toString(){print('key');return 't'}};super[k]`q${3}`;eval('super.t`ok`');return (()=>super.t`arrow`)()}static f(){return super.tag``}}let b=new B;b.x=5;b.run();print(B.f()===B)"#,
+        "key\ntrue 5 q 3\ntrue 5 ok undefined\ntrue 5 arrow undefined\ntrue",
+    ),
+    (
+        r#"let list=[];for(let i=0;i<2;i++){let o={__proto__:{t(){return this.x+i}},m(){return super.t`x`}};list.push(o.m)}gc();print(list[0].call({x:10}),list[1].call({x:20}))"#,
+        "10 21",
+    ),
+    (
+        r#"let a={t(){return this}},o={__proto__:a,m(){return eval('super.t`x`')}};print(o.m()===o);Object.setPrototypeOf(o,{t(){return 6}});print(o.m())"#,
+        "true\n6",
+    ),
+    (
+        r#"class A{t(){return 3}}class B extends A{constructor(flag){if(flag)super.t`x`;super();this.n=(super.t)`x`}}try{new B(1)}catch(e){print(e.name)}print(new B(0).n)"#,
+        "ReferenceError\n3",
+    ),
+    (
+        r#"class C{#t(a){return this}m(){return (this?.#t)``}}let c=new C;print(c.m()===c);for(let s of ['super`x`','class C{m(){super`x`}}'])try{eval(s)}catch(e){print(e.name,e.message)}"#,
+        "true\nSyntaxError super is not valid in this context.\nSyntaxError Cannot use super as tag for tagged templates.",
+    ),
+    (
+        r#"function g(){'use strict'`a`}try{g()}catch(e){print(e.name)}function sloppy(a=0){'use strict'
+`x`}try{sloppy()}catch(e){print(e.name)}"#,
+        "TypeError\nTypeError",
+    ),
+];
+
+#[test]
+fn receivers() {
+    check(RECEIVERS, false)
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn live_receivers() {
+    check(RECEIVERS, true)
+}
+
+#[test]
+fn template_early_errors() {
+    for s in [
+        r#"o?.t`x`"#,
+        r#"o?.a.b`x`"#,
+        r#"`\x`"#,
+        r#"`a${1}\u{}`"#,
+        "tag`x${}`",
+        "tag`unfinished",
+        "super``",
+        "class C{m(){super`x`}}",
+    ] {
+        assert!(jsc_rs::parser::parse(&units(s)).is_err(), "{s}");
+    }
+}
+
+fn stress(name: &str) {
+    let path =
+        std::path::PathBuf::from(env::var_os("WEBKIT_SOURCE").expect("set pinned WEBKIT_SOURCE"))
+            .join("JSTests/stress")
+            .join(format!("{name}.js"));
+    let source = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{path:?}: {e}"))
+        .replace("testLoopCount", "2")
+        .replace("i < 1000", "i < 4")
+        .replace("i < 1e4", "i < 4");
+    assert!(source.len() < 5000, "{name}");
+    assert_eq!(native(&source), "", "{name}");
+    assert_eq!(output(&source), "", "{name}");
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn live_template_syntax_and_receivers() {
+    for name in [
+        "optional-chaining-parenthesized-tagged-template-nullish",
+        "optional-chaining-parenthesized-tagged-template-this",
+        "tagged-template-call-resolve",
+        "tagged-template-super-property-this",
+        "tagged-template-tdz",
+        "tagged-templates-syntax",
+        "tagged-templates-raw-strings",
+        "tagged-templates-template-object",
+        "tagged-templates",
+        "template-literal-line-terminators",
+    ] {
+        stress(name)
+    }
+}

@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-use jsc_rs::{
-    compiler::{self, compile},
-    interpreter::Error,
-};
+use jsc_rs::{compiler::compile, interpreter::Error};
 use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
@@ -248,16 +245,15 @@ fn literal_and_dynamic_calls() {
 }
 
 #[test]
-fn unsupported_method_forms() {
+fn object_methods_and_accessors_resolve_super() {
     for source in [
-        "({m(){return super.x}}).m()",
-        "({get x(){return super.x}}).x",
+        "({__proto__:{x:42},m(){return super.x}}).m()",
+        "({__proto__:{x:42},get x(){return super.x}}).x",
     ] {
-        assert!(
-            matches!(
-                compile(&source.encode_utf16().collect::<Vec<_>>()),
-                Err(compiler::Error::Unsupported { .. })
-            ),
+        let program = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+        assert_eq!(
+            program.execute_value(5000).unwrap().to_number(),
+            42.,
             "{source}"
         );
     }

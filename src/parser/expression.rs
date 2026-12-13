@@ -552,7 +552,12 @@ impl Parser<'_> {
             } else {
                 break;
             };
-            let divot = if matches!(kind, ExprKind::Call { .. } | ExprKind::Construct { .. }) {
+            let divot = if matches!(
+                kind,
+                ExprKind::Call { .. }
+                    | ExprKind::Construct { .. }
+                    | ExprKind::TaggedTemplate { .. }
+            ) {
                 call_site
             } else {
                 accessor
@@ -607,13 +612,15 @@ impl Parser<'_> {
             if matches!(self.context, Context::Script | Context::Function)
                 && self.private_scopes.len() == self.scopes[self.function_scope].enclosing_classes
             {
-                return Err(self.error("super requires a method or class initializer"));
+                return Err(self.error("super is not valid in this context."));
             }
             self.bump();
             if self.at("(") {
                 if self.context != Context::DerivedConstructor || self.in_field_initializer {
                     return Err(self.error("super call requires a derived constructor"));
                 }
+            } else if matches!(self.token.kind, TokenKind::Template { .. }) {
+                return Err(self.error("Cannot use super as tag for tagged templates."));
             } else if !self.at(".") && !self.at("[") {
                 return Err(self.error("expected a super property access"));
             }

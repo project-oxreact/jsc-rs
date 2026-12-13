@@ -135,6 +135,7 @@ mod tests {
             expression_spans: HashMap::new(),
             locations: Vec::new(),
             native_frames: Vec::new(),
+            templates: vec![],
             spread_sites: vec![],
             warm_up: Default::default(),
             arithmetic_profiles: vec![],

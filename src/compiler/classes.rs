@@ -571,7 +571,7 @@ impl Compiler<'_> {
             parser::Property::Named(name) => self.constant(RuntimeValue::text(name))?,
             parser::Property::Computed(id) => {
                 let raw = self.expr(p, *id, depth)?;
-                self.property_key(raw)?
+                self.property_key_with_hooks(raw, p.operation_span(*id))?
             }
             parser::Property::Private(_) => {
                 return Err(Error::Unsupported {
