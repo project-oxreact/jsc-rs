@@ -2802,3 +2802,96 @@ fn sext8_16_fold_edges() {
     let id = proc.add_sext16(Origin::NONE, idc).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
+
+// ---- UDiv / UMod (unsigned bit-pattern division/remainder) ----
+
+#[test]
+fn udiv_umod_validate_int_types_and_never_chill() {
+    let mut proc = Procedure::new();
+    let a = proc.add_const32(Origin::bytecode(3000), -1);
+    let b = proc.add_const32(Origin::bytecode(3001), 3);
+    for op in [Opcode::UDiv, Opcode::UMod] {
+        let id = proc
+            .add_binary(op, false, Origin::bytecode(3002), a, b)
+            .unwrap();
+        let v = proc.value(id);
+        assert_eq!(v.opcode(), op);
+        assert_eq!(v.num_children(), 2);
+        assert_eq!(v.ty(), Type::Int32);
+        assert!(!v.kind().is_chill(), "UDiv/UMod carry no chill bit");
+        assert!(!v.kind().has_is_chill(), "UDiv/UMod cannot be chilled");
+        assert_eq!(v.origin().bytecode_index(), Some(3002));
+    }
+    // Int64 works.
+    let a64 = proc.add_const64(Origin::NONE, -1);
+    let b64 = proc.add_const64(Origin::NONE, 3);
+    let id = proc.add_udiv(Origin::NONE, a64, b64).unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Int64);
+    // Float operands rejected (Int-only).
+    let f = proc.add_const_float(Origin::NONE, 1.0);
+    assert!(matches!(
+        proc.add_udiv(Origin::NONE, f, f),
+        Err(ValueError::BadType {
+            opcode: Opcode::UDiv,
+            ..
+        })
+    ));
+    assert!(matches!(
+        proc.add_umod(Origin::NONE, f, f),
+        Err(ValueError::BadType {
+            opcode: Opcode::UMod,
+            ..
+        })
+    ));
+    // Chill bit on UDiv/UMod rejected by the shared constructor rule.
+    assert!(std::panic::catch_unwind(|| super::value::Kind::chill(Opcode::UDiv)).is_err());
+}
+
+#[test]
+fn udiv_umod_fold_unsigned_semantics_and_zero_divisor() {
+    let mut proc = Procedure::new();
+    // (a, b) Int32: result computed on the u32 bit patterns; x/0 -> 0, x%0 -> 0.
+    let cases: [(i32, i32, u32, u32); 7] = [
+        (-1, 3, 0xffff_ffff / 3, 0xffff_ffff % 3), // UINT_MAX / 3
+        (-1, -1, 1, 0),                            // UINT_MAX / UINT_MAX
+        (i32::MIN, 1, 0x8000_0000, 0),             // 0x80000000 / 1
+        (i32::MIN, -1, 0, 0x8000_0000),            // 0x80000000 / 0xffffffff = 0, rem = 0x80000000
+        (7, 0, 0, 0),                              // zero divisor chilled to 0
+        (-8, 0, 0, 0),                             // negative numerator, zero divisor
+        (100, 7, 14, 2),
+    ];
+    for (a, b, udiv, urem) in cases {
+        let ca = proc.add_const32(Origin::NONE, a);
+        let cb = proc.add_const32(Origin::NONE, b);
+        let idu = proc.add_udiv(Origin::NONE, ca, cb).unwrap();
+        let idm = proc.add_umod(Origin::NONE, ca, cb).unwrap();
+        assert_eq!(
+            proc.fold_binary(idu),
+            Some(Folded::I32(udiv as i32)),
+            "UDiv({a}, {b})"
+        );
+        assert_eq!(
+            proc.fold_binary(idm),
+            Some(Folded::I32(urem as i32)),
+            "UMod({a}, {b})"
+        );
+    }
+    // Int64 unsigned corners.
+    let a = proc.add_const64(Origin::NONE, -1);
+    let b = proc.add_const64(Origin::NONE, 0);
+    let id = proc.add_udiv(Origin::NONE, a, b).unwrap();
+    assert_eq!(proc.fold_binary(id), Some(Folded::I64(0)));
+    let id = proc.add_umod(Origin::NONE, a, b).unwrap();
+    assert_eq!(proc.fold_binary(id), Some(Folded::I64(0)));
+    let a = proc.add_const64(Origin::NONE, -1);
+    let b = proc.add_const64(Origin::NONE, 10);
+    let id = proc.add_udiv(Origin::NONE, a, b).unwrap();
+    assert_eq!(
+        proc.fold_binary(id),
+        Some(Folded::I64((u64::MAX / 10) as i64))
+    );
+    // Non-constant operand: no fold.
+    let arg = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let id = proc.add_udiv(Origin::NONE, arg, b).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+}

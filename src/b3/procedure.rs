@@ -217,6 +217,29 @@ impl Procedure {
         self.add_binary(Opcode::Div, true, origin, left, right)
     }
 
+    /// `UDiv`: unsigned division of the bit patterns (no chill bit —
+    /// B3Validate forbids extra bits on UDiv). Construction validates types;
+    /// folding uses chillUDiv semantics (zero divisor folds to 0, pinned
+    /// ReduceStrength treats UDiv(x, 0) as freely replaceable).
+    pub fn add_udiv(
+        &mut self,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_binary(Opcode::UDiv, false, origin, left, right)
+    }
+
+    /// `UMod`: unsigned remainder of the bit patterns (chillUMod fold).
+    pub fn add_umod(
+        &mut self,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_binary(Opcode::UMod, false, origin, left, right)
+    }
+
     /// `chill(Mod)`: chilled remainder folds with `chillMod` semantics.
     pub fn add_chill_mod(
         &mut self,
@@ -702,7 +725,13 @@ impl Procedure {
                     _ => None,
                 }
             }
-            Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Mod => {
+            Opcode::Add
+            | Opcode::Sub
+            | Opcode::Mul
+            | Opcode::Div
+            | Opcode::Mod
+            | Opcode::UDiv
+            | Opcode::UMod => {
                 let (left, right) = (value.child(0), value.child(1));
                 let lv = self.value(left);
                 let rv = self.value(right);
@@ -715,6 +744,8 @@ impl Procedure {
                             Opcode::Mul => x.mul(Some(y)),
                             Opcode::Div if value.kind().is_chill() => x.div(Some(y)),
                             Opcode::Mod if value.kind().is_chill() => x.rem(Some(y)),
+                            Opcode::UDiv => x.u_div(Some(y)),
+                            Opcode::UMod => x.u_rem(Some(y)),
                             _ => None,
                         };
                         folded.map(|c| Folded::I32(c.value()))
@@ -727,6 +758,8 @@ impl Procedure {
                             Opcode::Mul => x.mul(Some(y)),
                             Opcode::Div if value.kind().is_chill() => x.div(Some(y)),
                             Opcode::Mod if value.kind().is_chill() => x.rem(Some(y)),
+                            Opcode::UDiv => x.u_div(Some(y)),
+                            Opcode::UMod => x.u_rem(Some(y)),
                             _ => None,
                         };
                         folded.map(|c| Folded::I64(c.value()))

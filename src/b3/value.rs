@@ -84,6 +84,8 @@ pub enum Opcode {
     Mul,
     Div,
     Mod,
+    UDiv,
+    UMod,
     CheckAdd,
     CheckSub,
     CheckMul,
@@ -442,7 +444,13 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::ConstFloat
         | Opcode::ArgumentReg => num_args == 0,
         Opcode::Identity => num_args == 1,
-        Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Mod => num_args == 2,
+        Opcode::Add
+        | Opcode::Sub
+        | Opcode::Mul
+        | Opcode::Div
+        | Opcode::Mod
+        | Opcode::UDiv
+        | Opcode::UMod => num_args == 2,
         // CheckValue(Kind, Origin, left, right): two children, like the
         // arithmetic ops it guards.
         Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul => num_args == 2,
@@ -544,13 +552,27 @@ pub(crate) fn type_for(
             Type::pointer_type()
         }
         Opcode::Identity => children[0].ty,
-        Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Mod => {
+        Opcode::Add
+        | Opcode::Sub
+        | Opcode::Mul
+        | Opcode::Div
+        | Opcode::Mod
+        | Opcode::UDiv
+        | Opcode::UMod => {
             let first = children[0].ty;
             let second = children[1].ty;
-            if first == Type::Void || first != second {
+            // UDiv/UMod are the unsigned bit-pattern views; they share the
+            // arithmetic shape but require Int operands and never carry the
+            // chill bit (B3Validate: no extra bits for UDiv/UMod).
+            let int_only = matches!(opcode, Opcode::UDiv | Opcode::UMod);
+            if first == Type::Void || first != second || (int_only && !first.is_int()) {
                 return Err(ValueError::BadType {
                     opcode,
-                    detail: "binary arithmetic requires two operands of the same non-Void type",
+                    detail: if int_only {
+                        "UDiv/UMod require two same-typed Int operands"
+                    } else {
+                        "binary arithmetic requires two operands of the same non-Void type"
+                    },
                 });
             }
             first
