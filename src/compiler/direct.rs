@@ -176,6 +176,9 @@ impl Compiler<'_> {
         };
         let mut block = child.finish(parameters, kind)?;
         block.function_info = Some(interpreter::FunctionInfo {
+            needs_callee: !function.strict
+                && params.is_none()
+                && self.argument_references.functions[id.0].arguments,
             length,
             name: function.name.clone(),
             span: function.span.start.offset..function.span.end.offset,

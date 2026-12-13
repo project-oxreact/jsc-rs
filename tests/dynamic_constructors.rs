@@ -66,6 +66,21 @@ for(let C of cs){
         r#"let log='', f=Function({toString(){log+='A';return 'a//'}},{toString(){log+='B';return 'b'}}, {toString(){log+='C';return 'return a'}});print(f.length,f(3),log);let t={toString(){log+='!';return 'return 4'}};try{Function(Symbol(),t)}catch(e){print(e.name,log)}"#,
         "1 3 ABC\nTypeError ABC",
     ),
+    (
+        r#"for(let C of [Function,(async()=>{}).constructor,(function*(){}).constructor,(async function*(){}).constructor]){let f=C('return arguments.callee');let r=f();if(C===Function)print(r===f);else if(C.name==='GeneratorFunction')print(r.next().value===f);else if(C.name==='AsyncFunction')r.then(x=>print(x===f));else r.next().then(x=>print(x.value===f))}
+drainMicrotasks();
+let f=Function("n","return n ? n*arguments.callee(n-1) : 1");print(f(5));let g=Function("n=1","return arguments.callee");try{print(g()===g)}catch(e){print(e.name)}
+function h(){return arguments}let a=h(),k='callee';print(a[k]===h);a[k]=2;print(a[k],delete a[k],k in a)
+"#,
+        "true\ntrue\ntrue\ntrue\n120\nTypeError\ntrue\n2 true false",
+    ),
+    (
+        r#"let f=Function("n","if(!n)return arguments.callee;gc();return arguments.callee(n-1)"),g=f;f=null;gc();print(g(3)===g);
+let h=Function("return eval('arguments.callee')");print(h()===h);
+let i=Function("return ()=>arguments.callee")();gc();print(i()()()===i());
+try{Function("'use strict'; return arguments.callee")()}catch(e){print(e.name)}"#,
+        "true\ntrue\ntrue\nTypeError",
+    ),
 ];
 
 fn run(source: &str) -> String {

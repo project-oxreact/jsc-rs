@@ -326,6 +326,8 @@ impl FunctionKind {
 /// Source positions refer to the original UTF-16 input. Parameter count
 /// excludes the first default and everything after it, including a rest.
 pub(crate) struct FunctionInfo {
+    /// Sloppy simple parameters expose the invoked function via arguments.callee.
+    pub needs_callee: bool,
     pub name: Option<String>,
     pub length: u32,
     pub span: std::ops::Range<usize>,
@@ -1120,8 +1122,8 @@ impl<'a, B: Copy> Stack<'a, B> {
         Ok(())
     }
 
-    // Direct calls to generator declarations also need a callee object:
-    // the iterator inherits from the current value of its prototype.
+    // Direct calls need a callee object for an iterator prototype or
+    // sloppy arguments.callee. Declarations retain one identity per scope.
     fn callback(
         &mut self,
         realm: &Rc<Realm>,
@@ -2223,15 +2225,19 @@ fn execute_script_inner<B: ScriptHost>(
                                     .and_then(|level| block.level.checked_sub(level))
                                     .and_then(|hops| stack.ancestor(hops))
                                     .ok_or_else(|| unsupported.clone())?;
+                                let info = callee.function_info.as_ref();
                                 let identity =
-                                    if matches!(callee.kind, FunctionKind::Generator { .. }) {
+                                    if matches!(callee.kind, FunctionKind::Generator { .. })
+                                        || info.is_some_and(|info| info.needs_callee)
+                                    {
                                         Some(stack.callback(
                                             &realm,
                                             index,
                                             parent,
                                             callee,
                                             script_source,
-                                            true,
+                                            // Immediately invoked anonymous expressions are fresh.
+                                            info.is_some_and(|info| info.name.is_some()),
                                         )?)
                                     } else {
                                         None

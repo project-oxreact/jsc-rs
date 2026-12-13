@@ -167,6 +167,7 @@ impl Compiler<'_> {
             info.span = span;
         } else {
             block.function_info = Some(interpreter::FunctionInfo {
+                needs_callee: false,
                 span,
                 name: name.map(str::to_owned),
                 length: 0,

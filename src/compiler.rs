@@ -17,8 +17,8 @@
 //! Arrows inherit the surrounding binding. Escaping function expressions
 //! retain lexical frames. Block functions are instantiated on entry. Sloppy
 //! aliases are copied at the declaration. Captured loop locals retain earlier
-//! iterations under the stack budget. Direct arguments.callee access and
-//! sloppy boxing of primitive receivers are unsupported.
+//! iterations under the stack budget. Mapped arguments expose the original
+//! callee. Sloppy boxing of primitive receivers is unsupported.
 //! Direct eval uses the caller's lexical addresses. Indirect eval and
 //! Function use the realm's script scope. Dynamic source is limited to
 //! 16,384 UTF-16 units, including the Function wrapper. Compiled code is

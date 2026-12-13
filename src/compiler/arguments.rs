@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 #[derive(Clone, Default)]
 pub(super) struct FunctionReferences {
-    arguments: bool,
+    pub(super) arguments: bool,
     receiver: bool,
     new_target: bool,
     pub(super) uses_super: bool,

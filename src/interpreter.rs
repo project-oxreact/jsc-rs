@@ -859,7 +859,11 @@ where
                     let object = arguments.create(
                         realm,
                         actuals.iter().cloned().map(Into::into),
-                        op == "create_direct_arguments",
+                        if op == "create_direct_arguments" {
+                            Some(self.read(CALLEE as i32)?)
+                        } else {
+                            None
+                        },
                     )?;
                     self.write(reg(0)?, object)?;
                 }

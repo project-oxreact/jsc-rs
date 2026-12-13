@@ -10,6 +10,12 @@ fn script(source: &str) -> Script {
 }
 
 const CASES: &[(&str, &str)] = &[
+    ("function f(){return arguments}let a=f(),k='callee',d=Object.getOwnPropertyDescriptor(a,k);
+       print(a[k]===f,f().callee===f,d.writable,d.enumerable,d.configurable);
+       a[k]=3;print(a[k],delete a[k],k in a)",
+       "true true true false true\n3 true false"),
+    ("let last;for(let i=0;i<2;i++){let f=(function(){return arguments.callee})();print(last===f);last=f}",
+       "false\nfalse"),
     (
         "function f(x){'use strict';let a=arguments, child=Object.create(a);
            function read(){return child.callee}
@@ -230,19 +236,6 @@ fn rejects_unavailable_aliases() {
             ..
         })
     ));
-    for action in ["a[k]", "a[k]=3", "delete a[k]"] {
-        let source = format!("function f(){{return arguments}} let a=f(), k='callee';{action}");
-        assert!(
-            matches!(
-                script(&source).execute_value(100),
-                Err(Error::Unsupported {
-                    opcode: "arguments.callee",
-                    ..
-                })
-            ),
-            "{source}"
-        );
-    }
 }
 
 #[test]

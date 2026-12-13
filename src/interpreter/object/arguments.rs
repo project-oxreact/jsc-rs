@@ -47,7 +47,7 @@ impl CallArguments {
         &mut self,
         realm: &Rc<Realm>,
         values: impl Iterator<Item = R>,
-        direct: bool,
+        callee: Option<R>,
     ) -> Result<R, Error> {
         let length = u32::try_from(self.actual).map_err(|_| Error::StackOverflow)?;
         let value = realm.create(None)?;
@@ -66,27 +66,26 @@ impl CallArguments {
             .space
             .define_own_property(object.identity(), &"length".into(), &desc)
             .map_err(|_| Error::Heap)?;
-        // Install a real non-enumerable descriptor so inherited access,
-        // Object.assign, integrity operations and own-key checks agree.
-        // Sloppy callee would expose a function value, which the direct
-        // call VM cannot represent. Reject that operation through aliases too.
-        const RESTRICTED: &str =
-            "'arguments', 'callee', and 'caller' cannot be accessed in this context.";
-        let accessor = realm
-            .space
-            .new_function(
-                Rc::new(move |_, _| {
-                    Err(if direct {
-                        ObjError::NotCallable
-                    } else {
-                        ObjError::TypeError(RESTRICTED)
-                    })
-                }),
-                vec![],
+        // A mapped arguments object holds the original function, not a
+        // lookup by name. The ordinary property also traces escaping
+        // callees after the corresponding activation returns.
+        let direct = callee.is_some();
+        let callee = if let Some(function) = callee {
+            Descriptor::data(
+                Some(function.object()?.identity()),
+                Some(true),
+                Some(false),
+                Some(true),
             )
-            .map_err(|_| Error::Heap)?;
-        let callee =
-            Descriptor::accessor(Some(accessor), Some(accessor), Some(false), Some(direct));
+        } else {
+            const RESTRICTED: &str =
+                "'arguments', 'callee', and 'caller' cannot be accessed in this context.";
+            let accessor = realm
+                .space
+                .new_function(Rc::new(|_, _| Err(ObjError::TypeError(RESTRICTED))), vec![])
+                .map_err(|_| Error::Heap)?;
+            Descriptor::accessor(Some(accessor), Some(accessor), Some(false), Some(false))
+        };
         realm
             .space
             .define_own_property(object.identity(), &"callee".into(), &callee)
@@ -169,19 +168,6 @@ impl ObjectRef {
     // Only a successful deletion severs aliasing. Recreating an index later
     // must not reconnect it, even through a different heap root.
     pub(super) fn before_argument_delete(&self, key: &PropertyKey) -> Result<(), Error> {
-        if key
-            .as_string()
-            .is_some_and(|name| name.iter().copied().eq("callee".encode_utf16()))
-            && matches!(
-                self.0.realm.arguments.borrow().get(&self.identity()),
-                Some(Kind::Direct(_))
-            )
-        {
-            return Err(Error::Unsupported {
-                offset: 0,
-                opcode: "arguments.callee",
-            });
-        }
         if let Some(index) = key.array_index()
             && let Some(m) = self.mapping(index)
             && (index as usize) < m.supplied
