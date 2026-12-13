@@ -1171,10 +1171,26 @@ where
                         Ok(Some(result)) => self.write(reg(0)?, result)?,
                         Ok(None) => {}
                         Err(Error::Property) => {
-                            return Err(Error::Thrown {
-                                offset: inst.offset(),
-                                value: realm.property_error()?,
-                            });
+                            let offset = inst.offset();
+                            let value = if matches!(op, "get_by_val" | "put_by_val" | "del_by_val")
+                                && let base = read(usize::from(op != "put_by_val"))?
+                                && base.as_scalar().is_some_and(Word::is_undefined_or_null)
+                                && let Some(text) = source
+                                    .expression_spans
+                                    .and_then(|spans| spans.get(&offset))
+                                    .and_then(|&(start, end)| source.text.get(start..end))
+                            {
+                                let text = String::from_utf16_lossy(text);
+                                realm.exception(
+                                    "TypeError",
+                                    RuntimeValue::text(&format!(
+                                        "{base} is not an object (evaluating '{text}')"
+                                    )),
+                                )?
+                            } else {
+                                realm.property_error()?
+                            };
+                            return Err(Error::Thrown { offset, value });
                         }
                         Err(Error::Unsupported { opcode, .. }) => {
                             return Err(Error::Unsupported {

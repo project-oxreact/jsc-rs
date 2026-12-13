@@ -316,14 +316,7 @@ impl Realm {
         source: &[u16],
         super_call: bool,
     ) -> Result<R, Error> {
-        let description = match target {
-            R::Object(o) if o.is_callback() => "function".into(),
-            R::Object(o) if o.is_array()? => "Array".into(),
-            R::Object(o) if o.is_regexp() => "RegExp".into(),
-            R::Object(_) => "Object".into(),
-            R::String(_) | R::Rope(_) => format!("\"{target}\""),
-            _ => target.to_string(),
-        };
+        let description = target.diagnostic_text();
         let text = if super_call && source.is_empty() {
             "super(...args)".into()
         } else {

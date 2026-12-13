@@ -89,6 +89,10 @@ impl Compiler<'_> {
         {
             return self.get_private(name, pair, (expr.span.start.offset, expr.span.end.offset));
         }
+        self.expression_spans.insert(
+            self.out.position(),
+            (expr.span.start.offset, expr.span.end.offset),
+        );
         self.get_member(pair)
     }
 

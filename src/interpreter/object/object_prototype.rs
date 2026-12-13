@@ -147,11 +147,11 @@ impl Runtime<'_> {
             let tag = tag.intrinsic_string()?.ok_or(Error::Heap)?;
             return R::text("[object ").concat(&tag)?.concat(&R::text("]"));
         }
-        let tag = self.builtin_tag(receiver)?;
+        let tag = Self::builtin_tag(receiver)?;
         Ok(R::text(&format!("[object {tag}]")))
     }
 
-    fn builtin_tag(&self, receiver: &R) -> Result<String, Error> {
+    fn builtin_tag(receiver: &R) -> Result<String, Error> {
         Ok(match receiver {
             R::String(_) | R::Rope(_) => "String".to_owned(),
             R::BigInt(_) => "BigInt".to_owned(),
@@ -467,7 +467,7 @@ impl Runtime<'_> {
     }
 
     fn nullish_receiver(&self, receiver: &R, site: Site<'_>) -> Error {
-        let callee = callee_text(site);
+        let callee = site.callee_text();
         self.throw_type_error(
             &format!("{receiver} is not an object (evaluating '{callee}')"),
             site,
@@ -493,19 +493,15 @@ impl Realm {
 // iterator) have no callee expression. Formatting must never invoke user code.
 fn call_error_message(site: Site<'_>, value: &R) -> String {
     if site.text.is_empty() {
-        let description = match value {
-            R::Object(o) if o.is_array().unwrap_or(false) => "Array".to_owned(),
-            R::Object(_) | R::RegExp { .. } => "Object".to_owned(),
-            _ => value_text(value),
-        };
+        let description = value.diagnostic_text();
         return format!("{description} is not a function");
     }
-    let callee = callee_text(site);
+    let callee = site.callee_text();
     let call = String::from_utf16_lossy(site.text);
     let description = match value {
         R::Symbol(_) => "a Symbol".to_owned(),
-        R::Object(o) if o.is_array().unwrap_or(false) => "an instance of Array".to_owned(),
-        _ => value_text(value),
+        R::Object(_) | R::RegExp { .. } => format!("an instance of {}", value.diagnostic_text()),
+        _ => value.diagnostic_text(),
     };
     format!("{callee} is not a function. (In '{call}', '{callee}' is {description})")
 }
@@ -532,53 +528,80 @@ fn unsupported(site: Site<'_>) -> Error {
     }
 }
 
-fn value_text(value: &R) -> String {
-    match value {
-        R::String(units) => format!("\"{}\"", String::from_utf16_lossy(units)),
-        R::Rope(rope) => match rope.flatten(HOST_STRING_LIMIT) {
-            Ok(units) => format!("\"{}\"", String::from_utf16_lossy(&units)),
-            Err(_) => "an instance of String".to_owned(),
-        },
-        R::Object(_) | R::RegExp { .. } => "an instance of Object".to_owned(),
-        R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => value.to_string(),
+impl R {
+    /// Diagnostics inspect only internal brands and ordinary data descriptors.
+    /// Neither a proxy trap nor a conversion hook may replace the original error.
+    pub(super) fn diagnostic_text(&self) -> String {
+        match self {
+            R::String(units) => format!("\"{}\"", String::from_utf16_lossy(units)),
+            R::Rope(rope) => match rope.flatten(HOST_STRING_LIMIT) {
+                Ok(units) => format!("\"{}\"", String::from_utf16_lossy(&units)),
+                Err(_) => "an instance of String".to_owned(),
+            },
+            R::Object(o) if o.is_proxy() => "ProxyObject".into(),
+            R::Object(o) if o.is_callback() => "function".into(),
+            R::Object(o) if o.is_symbol_wrapper() => "Symbol".into(),
+            R::Object(o) if o.is_promise() => "Promise".into(),
+            R::Object(o) => {
+                let tag = Runtime::builtin_tag(self).unwrap_or_else(|_| "Object".into());
+                if matches!(tag.as_str(), "Object" | "Error") {
+                    let realm = &o.0.realm;
+                    if let Ok(Some(proto)) = realm.space.get_prototype_of(o.0.id)
+                        && let Ok(proto) = realm.root(proto)
+                        && !proto.is_proxy()
+                        && let Ok(constructor) = proto.own_data_property(&"constructor".into())
+                        && let R::Object(function) = constructor.value
+                        && function.is_callback()
+                        && !function.is_proxy()
+                        && let Ok(name) = function.own_data_property(&"name".into())
+                        && let R::String(name) = name.value
+                        && !name.is_empty()
+                        && name.len() <= HOST_STRING_LIMIT
+                    {
+                        return String::from_utf16_lossy(&name);
+                    }
+                }
+                tag
+            }
+            R::RegExp { .. } => "RegExp".into(),
+            R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => self.to_string(),
+        }
     }
 }
 
-/// The callee text before the final top-level argument list, matching the
-/// wording JavaScriptCore uses in "is not a function" errors.
-fn callee_text(site: Site<'_>) -> String {
-    let text = String::from_utf16_lossy(site.text);
-    let mut depth = 0usize;
-    let mut quote = None;
-    let mut escaped = false;
-    let mut opened = None;
-    for (index, ch) in text.char_indices() {
-        if let Some(q) = quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == q {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '"' | '\'' | '`' => quote = Some(ch),
-            '(' | '[' | '{' => {
-                if depth == 0 && ch == '(' {
-                    opened = Some(index);
+impl Site<'_> {
+    /// The callee text before the final top-level argument list, matching the
+    /// wording JavaScriptCore uses in "is not a function" errors.
+    pub(crate) fn callee_text(self) -> String {
+        let text = String::from_utf16_lossy(self.text);
+        let mut depth = 0usize;
+        let mut quote = None;
+        let mut escaped = false;
+        let mut opened = None;
+        for (index, ch) in text.char_indices() {
+            if let Some(q) = quote {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == q {
+                    quote = None;
                 }
-                depth += 1;
+                continue;
             }
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            _ => {}
+            match ch {
+                '"' | '\'' | '`' => quote = Some(ch),
+                '(' | '[' | '{' => {
+                    if depth == 0 && ch == '(' {
+                        opened = Some(index);
+                    }
+                    depth += 1;
+                }
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
         }
+        let callee = opened.map_or(&text[..], |index| &text[..index]);
+        callee.strip_suffix("?.").unwrap_or(callee).to_owned()
     }
-    let callee = opened.map_or(&text[..], |index| &text[..index]).trim();
-    callee
-        .strip_suffix("?.")
-        .unwrap_or(callee)
-        .trim_end()
-        .to_owned()
 }

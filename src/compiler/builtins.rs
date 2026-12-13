@@ -1098,43 +1098,8 @@ fn call_text(site: Site<'_>) -> String {
     String::from_utf16_lossy(site.text)
 }
 
-fn callee_text(site: Site<'_>) -> String {
-    let text = call_text(site);
-    // The callee ends where the final argument list opens. A callee may
-    // itself start with a parenthesis or contain brackets and strings.
-    let mut depth = 0usize;
-    let mut quote = None;
-    let mut escaped = false;
-    let mut opened = None;
-    for (index, ch) in text.char_indices() {
-        if let Some(q) = quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == q {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '"' | '\'' | '`' => quote = Some(ch),
-            '(' | '[' | '{' => {
-                if depth == 0 && ch == '(' {
-                    opened = Some(index);
-                }
-                depth += 1;
-            }
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    let callee = opened.map_or(&text[..], |index| &text[..index]);
-    callee.trim().to_owned()
-}
-
 fn number_receiver_error(value: &RuntimeValue, runtime: &Runtime<'_>, site: Site<'_>) -> Error {
-    let callee = callee_text(site);
+    let callee = site.callee_text();
     if value.as_scalar().is_some_and(Word::is_null) {
         return runtime.throw_type_error(
             &format!("null is not an object (evaluating '{callee}')"),
@@ -1155,7 +1120,7 @@ fn number_receiver_error(value: &RuntimeValue, runtime: &Runtime<'_>, site: Site
 }
 
 fn regex_receiver_error(runtime: &Runtime<'_>, site: Site<'_>) -> Error {
-    let callee = callee_text(site);
+    let callee = site.callee_text();
     let call = call_text(site);
     runtime.throw_type_error(
         &format!("{callee} is not a function. (In '{call}', '{callee}' is undefined)"),

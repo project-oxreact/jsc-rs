@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: BSD-3-Clause
+use jsc_rs::compiler;
+use std::process::Command;
+
+const CASES: &[(&str, &str)] = &[
+    (
+        "try{Symbol(1)()}catch(e){print(e instanceof TypeError,e.name,String(e),' '+e)}",
+        "true TypeError TypeError: Symbol(1) is not a function. (In 'Symbol(1)()', 'Symbol(1)' is a Symbol)  TypeError: Symbol(1) is not a function. (In 'Symbol(1)()', 'Symbol(1)' is a Symbol)",
+    ),
+    (
+        "let s=Symbol(1);try{s (3)}catch(e){print(e.message)}try{new (Symbol(1))()}catch(e){print(String(e))}try{({s}).s?.()}catch(e){print(e.message)}",
+        "s  is not a function. (In 's (3)', 's ' is a Symbol)\nTypeError: Symbol(1) is not a constructor (evaluating 'new (Symbol(1))()')\n({s}).s is not a function. (In '({s}).s?.()', '({s}).s' is a Symbol)",
+    ),
+    (
+        "let v=null;try{v.foo()}catch(e){print(String(e))}try{v['bar']}catch(e){print(String(e))}try{throw Symbol(1)}catch(e){print(typeof e,String(e))}",
+        "TypeError: null is not an object (evaluating 'v.foo')\nTypeError: null is not an object (evaluating 'v['bar']')\nsymbol Symbol(1)",
+    ),
+    (
+        "class X{};for(let v of [new X(),new TypeError(),new Map(),new Uint8Array(1),new Proxy([],{get(){throw 1}}),/x/,Object(Symbol()),{get constructor(){throw 2},toString(){throw 3}}]){try{v()}catch(e){print(e.message.split('instance of ')[1])}try{new v()}catch(e){print(e.message.split(' ')[0])}}",
+        "X)\nX\nTypeError)\nTypeError\nMap)\nMap\nUint8Array)\nUint8Array\nProxyObject)\nProxyObject\nRegExp)\nRegExp\nSymbol)\nSymbol\nObject)\nObject",
+    ),
+];
+
+fn script(source: &str) -> compiler::Script {
+    compiler::compile(&source.encode_utf16().collect::<Vec<_>>())
+        .unwrap_or_else(|e| panic!("{source}\n{e:?}"))
+}
+
+fn output(source: &str) -> String {
+    let mut lines = vec![];
+    script(source)
+        .execute_value_with_output(100_000, |args| {
+            lines.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .unwrap_or_else(|e| panic!("{source}\n{lines:?} {e:?}"));
+    lines.join("\n")
+}
+#[test]
+fn vm_exceptions() {
+    for &(source, expected) in CASES {
+        assert_eq!(output(source), expected, "{source}");
+    }
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and timeout"]
+fn native_vm_exceptions() {
+    for &(source, _) in CASES {
+        compare(source);
+    }
+}
+
+fn compare(source: &str) {
+    let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+    let result = Command::new("timeout")
+        .arg("20s")
+        .arg(&native)
+        .args(["-e", source])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success() && result.stderr.is_empty(),
+        "{source}\n{result:?}"
+    );
+    assert_eq!(
+        output(source),
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .trim_end_matches('\n'),
+        "{source}"
+    );
+}
