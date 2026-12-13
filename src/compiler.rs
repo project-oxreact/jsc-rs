@@ -476,6 +476,7 @@ struct Compiler<'a> {
     eval_sites: HashMap<usize, interpreter::EvalCompiler<Builtin>>,
     global_eval: Option<interpreter::EvalCompiler<Builtin>>,
     eval: bool,
+    module_body: bool,
     scopes: &'a mut Vec<Scope>,
     environments: Vec<Vec<i32>>,
     pending_environments: Vec<(usize, usize)>,
@@ -620,6 +621,7 @@ impl<'a> Compiler<'a> {
             eval_sites: HashMap::new(),
             global_eval: None,
             eval: false,
+            module_body: false,
             environments: vec![],
             pending_environments: vec![],
             annex: HashMap::new(),
@@ -645,6 +647,7 @@ impl<'a> Compiler<'a> {
         let code = self.out.finish()?;
         Ok(Block {
             level: self.level,
+            module_plan: None,
             warm_up: crate::tiering::WarmUp::for_bytecode(&code.bytes),
             code,
             constants: self.constants,
@@ -1418,8 +1421,7 @@ impl<'a> Compiler<'a> {
                 let index = self.direct_function(p, *id, None, next)?;
                 // Top-level module declarations are observable through imports,
                 // including anonymous default expressions and arrow functions.
-                if self.level == 0
-                    && !self.is_script()
+                if self.module_body
                     && let InferredName::Binding(binding) = inferred_name
                 {
                     let name = p.function(*id).name.as_deref().unwrap_or(binding);

@@ -4,7 +4,7 @@
 //! Nested functions capture the root through ordinary static links.
 
 use super::*;
-use crate::modules::{Error as ModuleError, Graph, Target, Unit};
+use crate::modules::{AsyncGraph, Error as ModuleError, Graph, ModuleBody, Target, Unit};
 
 struct Namespace {
     object: i32,
@@ -28,6 +28,16 @@ impl Graph {
                 module: unit.id.clone(),
             });
         }
+        self.compile_graph(false)
+    }
+
+    /// Compile a graph (including synchronous graphs) for promise-based
+    /// evaluation. One interpreter checkpoint drains all ready branches.
+    pub fn compile_async(&self) -> std::result::Result<AsyncGraph, ModuleError> {
+        self.compile_graph(true).map(AsyncGraph)
+    }
+
+    fn compile_graph(&self, asynchronous: bool) -> std::result::Result<Script, ModuleError> {
         let mut source = Vec::new();
         let mut plans = Vec::new();
         for unit in &self.units {
@@ -54,6 +64,12 @@ impl Graph {
             &plans[0].names,
         );
         root.strict = true;
+        root.module_body = true;
+        let mut bodies = Vec::new();
+        let mut rank = vec![0; self.order.len()];
+        for (position, &id) in self.order.iter().enumerate() {
+            rank[id] = position;
+        }
         let mut origins = Vec::new();
         let mut current = 0;
         let mut main = (|| -> Result<_> {
@@ -132,6 +148,15 @@ impl Graph {
                     let first = root.functions.blocks.len();
                     match phase {
                         Phase::Instantiate => root.module_functions(plan.tree)?,
+                        Phase::Evaluate if asynchronous => {
+                            let unit = &self.units[index];
+                            let has_await = unit.syntax.top_level_await;
+                            bodies.push(ModuleBody {
+                                register: root.module_callback(plan.tree, has_await)?,
+                                has_await,
+                                waits: unit.async_dependencies.iter().map(|&d| rank[d]).collect(),
+                            });
+                        }
                         Phase::Evaluate => {
                             for &id in &plan.tree.body {
                                 root.statement(plan.tree, id, 0)?;
@@ -154,6 +179,9 @@ impl Graph {
             module: self.units[current].id.clone(),
             error,
         })?;
+        if asynchronous {
+            main.module_plan = Some(bodies.into_boxed_slice());
+        }
         relocate(&mut main, |pc| {
             let n = origins.partition_point(|&(start, _)| start <= pc);
             if n == 0 { 0 } else { origins[n - 1].1 }
@@ -224,6 +252,41 @@ impl Compiler<'_> {
             }
         }
         Ok(())
+    }
+
+    // Each body has its own suspendable instruction pointer and temporaries.
+    // Its declarations still initialize the slots reserved in the root before
+    // any body runs. No function parameters, arguments or receiver are bound.
+    fn module_callback(&mut self, tree: &Program, has_await: bool) -> Result<i32> {
+        let index = self.reserve_function();
+        let mut child = Compiler::new(
+            self.scopes,
+            self.functions,
+            self.shell,
+            self.argument_references,
+            self.block_names,
+        );
+        child.level = self.level + 1;
+        child.strict = true;
+        child.module_body = true;
+        child.scopes.swap(self.base, child.base);
+        child.emit("op_enter", &[])?;
+        for &id in &tree.body {
+            child.statement(tree, id, 0)?;
+        }
+        let result = child.constant(Word::UNDEFINED)?;
+        child.emit("op_ret", &[Register(result)])?;
+        let kind = if has_await {
+            FunctionKind::Async {
+                name: None,
+                length: 0,
+                class_member: false,
+            }
+        } else {
+            FunctionKind::Callable
+        };
+        self.functions[index] = Some(child.finish(0, kind)?);
+        self.function_value(index, false)
     }
 
     fn module_functions(&mut self, tree: &Program) -> Result<()> {

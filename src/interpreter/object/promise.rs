@@ -8,6 +8,19 @@ use crate::objects::promise::{Combinator, Function, Reaction, Slot, State};
 use crate::property::Descriptor;
 
 impl ObjectRef {
+    pub(crate) fn module_evaluation(&self) -> Result<crate::modules::Evaluation, Error> {
+        use crate::modules::Evaluation;
+        let realm = &self.0.realm;
+        let (status, result) = realm.with_promise(&R::Object(self.clone()), |state| {
+            (state.status, state.result)
+        })?;
+        Ok(match status {
+            PromiseStatus::Pending => Evaluation::Pending,
+            PromiseStatus::Rejected => Evaluation::Rejected(realm.load(result)?),
+            PromiseStatus::Fulfilled => Evaluation::Fulfilled(realm.load(result)?),
+        })
+    }
+
     pub(in crate::interpreter) fn promise_function(&self) -> Option<Function> {
         self.0
             .realm

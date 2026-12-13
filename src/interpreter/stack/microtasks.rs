@@ -6,11 +6,13 @@
 mod async_generator;
 mod combinators;
 mod iteration;
+mod modules;
 use super::*;
 use crate::handles::Value;
 use crate::objects::promise::{Function, Reaction};
 use RuntimeValue as R;
 use iteration::{Iteration, Phase};
+pub(super) use modules::Modules;
 use std::{cell::Cell, collections::VecDeque, rc::Rc};
 
 type Outcome = Result<R, R>;
@@ -46,6 +48,7 @@ enum ConstructorUse {
 enum After {
     Pump(R),
     AwaitReturn(R),
+    Module(usize),
     Iterate(Box<Iteration>, Phase),
     Try(R),
     Constructor {
@@ -74,6 +77,7 @@ enum After {
 
 #[derive(Default)]
 pub(super) struct Tasks {
+    modules: Option<Box<Modules>>,
     queue: VecDeque<Job>,
     next: Option<Step>,
     after: Vec<After>,
@@ -105,6 +109,9 @@ impl Tasks {
 
     pub(super) fn trace(&self, trace: &mut ClosureTrace<'_>, frames: &mut Vec<usize>) {
         let mut mark = |v: &R| trace.register(v);
+        if let Some(graph) = &self.modules {
+            graph.trace(&mut mark);
+        }
         for job in &self.queue {
             match job {
                 Job::Reaction(source) => mark(source),
@@ -158,7 +165,7 @@ impl Tasks {
                     mark(target);
                     mark(original.as_ref().unwrap_or_else(|v| v))
                 }
-                After::Script | After::Job | After::Drain => {}
+                After::Module(_) | After::Script | After::Job | After::Drain => {}
             }
         }
         match &self.next {
@@ -664,6 +671,18 @@ impl Tasks {
                     ConstructorUse::Chain(kind, first, argument(args, 1)),
                 )
             }
+            Function::Drain
+                if self.modules.is_some()
+                    && self
+                        .after
+                        .iter()
+                        .any(|after| matches!(after, After::Module(_))) =>
+            {
+                Err(Error::Unsupported {
+                    offset: 0,
+                    opcode: "nested module checkpoint",
+                })
+            }
             Function::Drain => {
                 self.next = Some(Step::Drain);
                 Ok(())
@@ -697,6 +716,9 @@ impl Tasks {
                     Ok(realm.iterator_result(value, true)?)
                 };
                 self.complete_request(realm, realm.promise_value(iterator)?, outcome)
+            }
+            Reaction::Module(id) => {
+                self.module_complete(realm, id, if rejected { Err(value) } else { Ok(value) })
             }
             Reaction::Await(frame) => {
                 let outcome = if rejected { Err(value) } else { Ok(value) };
@@ -782,6 +804,7 @@ impl Tasks {
                 }
                 Err(reason) => self.complete_request(realm, iterator, Err(reason)),
             },
+            After::Module(id) => self.module_return(realm, id, result),
             After::Constructor { source, action } => {
                 self.use_constructor(realm, source, action, result)
             }

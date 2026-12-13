@@ -93,6 +93,8 @@ pub(crate) enum Reaction {
     // The stack's closure tracer follows the suspended activation.
     Await(usize),
     GeneratorReturn(Value),
+    // The graph scheduler owns all body handles and the evaluation promise.
+    Module(usize),
     Then {
         target: Value,
         fulfilled: Value,
@@ -149,7 +151,7 @@ impl Slot {
                         Reaction::Forward(target) | Reaction::GeneratorReturn(target) => {
                             visit(target)
                         }
-                        Reaction::Await(_) => {}
+                        Reaction::Await(_) | Reaction::Module(_) => {}
                     }
                 }
             }

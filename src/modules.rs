@@ -29,7 +29,10 @@
 //! bindings also have work and size limits. Execution uses the interpreter's
 //! instruction budget, including initialization and calls across modules.
 
+mod evaluation;
 mod schedule;
+pub(crate) use evaluation::ModuleBody;
+pub use evaluation::{AsyncGraph, Evaluation};
 
 use crate::parser::{self, ExportSource, ImportName};
 use std::borrow::Borrow;

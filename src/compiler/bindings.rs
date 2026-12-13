@@ -360,7 +360,7 @@ impl Compiler<'_> {
                 name: name.to_owned(),
             })?;
         let initialized = self.constant(Word::TRUE)?;
-        self.mov(ready.reg, initialized)
+        self.store(ready, initialized)
     }
 
     pub(super) fn lexical_header(left: &ForInit) -> Option<DeclKind> {

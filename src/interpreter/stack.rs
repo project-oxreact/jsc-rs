@@ -129,6 +129,7 @@ impl FunctionKind {
 
 /// Immutable after emission. Each block owns its call sites and constants.
 pub(crate) struct Block<B> {
+    pub module_plan: Option<Box<[crate::modules::ModuleBody]>>,
     pub code: Bytecode,
     pub level: u32,
     pub constants: Vec<RuntimeValue>,
@@ -1048,6 +1049,13 @@ fn execute_script_inner<B: Copy>(
                 stack.last_mut().unwrap().frame().0.write(dst, callback)?;
             }
             Exit::Return(value) => {
+                if let Some(plan) = &block.module_plan {
+                    let (frame, _) = active.frame();
+                    let graph = microtasks::Modules::new(plan, &frame, &realm, value, &mut budget)?;
+                    stack.pop(&mut available);
+                    stack.completion = Some(Ok(stack.tasks.start_modules(graph)));
+                    continue;
+                }
                 if active.job_callback {
                     let promise = active.async_promise.take();
                     stack.pop(&mut available);
