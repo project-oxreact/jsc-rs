@@ -263,7 +263,7 @@
 //!   alias, a borrowed call and `call`, `apply`, `Reflect` and spread all run
 //!   the function they name, in the realm that owns it. The module is checked
 //!   before the conversion of the name, as the engine does.
-//! * Anything of the interface not named above: `Tag`, `Exception`, `JSTag`,
+//! * Anything of the interface not named above:
 //!   `promising`, `Suspending`, `SuspendError`, `compileStreaming` and
 //!   `instantiateStreaming`. Reading one of those names, or a member of a
 //!   prototype that this engine has no value for, is refused, not answered as
@@ -287,6 +287,8 @@
 
 mod calls;
 mod construct;
+mod exceptions;
+use exceptions::TagData;
 mod linking;
 pub(in crate::interpreter) use calls::WasmStep;
 pub(in crate::interpreter) use linking::WasmWork;
@@ -337,6 +339,8 @@ pub(super) enum Slot {
     /// The `exports` object of an instance.
     Exports,
     Module(Rc<ModuleData>),
+    Tag(Rc<TagData>),
+    Exception(Rc<TagData>),
     Instance(Rc<InstanceData>),
     Function(Rc<FunctionData>),
     Memory(Rc<MemoryData>),
@@ -506,7 +510,12 @@ impl WasmStore {
                     }
                     Slot::Memory(memory) => freed += memory.reserved,
                     Slot::Table(table) => freed += table.reserved,
-                    Slot::Namespace | Slot::Exports | Slot::Function(_) | Slot::Global(_) => {}
+                    Slot::Tag(_)
+                    | Slot::Exception(_)
+                    | Slot::Namespace
+                    | Slot::Exports
+                    | Slot::Function(_)
+                    | Slot::Global(_) => {}
                 }
             }
             live
@@ -757,7 +766,9 @@ impl ObjectRef {
         matches!(
             self.wasm_slot(),
             Some(
-                Slot::Module(_)
+                Slot::Tag(_)
+                    | Slot::Exception(_)
+                    | Slot::Module(_)
                     | Slot::Instance(_)
                     | Slot::Memory(_)
                     | Slot::Table(_)
@@ -902,6 +913,8 @@ impl ObjectRef {
     /// How the object converts to a string.
     pub(super) fn wasm_display(&self) -> Option<String> {
         Some(match self.wasm_slot()? {
+            Slot::Tag(_) => "[object WebAssembly.Tag]".to_owned(),
+            Slot::Exception(_) => "[object WebAssembly.Exception]".to_owned(),
             Slot::Module(_) => "[object WebAssembly.Module]".to_owned(),
             Slot::Instance(_) => "[object WebAssembly.Instance]".to_owned(),
             Slot::Memory(_) => "[object WebAssembly.Memory]".to_owned(),

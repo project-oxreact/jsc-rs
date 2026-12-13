@@ -124,7 +124,13 @@ impl ObjectRef {
         match self.host_constructor() {
             Some(HostConstructor::Wasm(function)) => !matches!(
                 function,
-                Wasm::Module | Wasm::Instance | Wasm::Memory | Wasm::Table | Wasm::Global
+                Wasm::Module
+                    | Wasm::Instance
+                    | Wasm::Memory
+                    | Wasm::Table
+                    | Wasm::Global
+                    | Wasm::Tag
+                    | Wasm::Exception
             ),
             Some(
                 HostConstructor::Number

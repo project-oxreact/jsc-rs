@@ -1053,7 +1053,7 @@ impl Compiler<'_> {
             WasmGet => return Ok((self.get_member((first, first + 1))?, 2)),
             WasmDrive => return Ok((first, 1)),
             WasmPrimitive => return Ok((self.primitive(first, call, Hint::Number)?, 1)),
-            WasmResults => {
+            WasmResults | WasmTagTypes => {
                 // Consume the iterator before coercion. Retain at most one
                 // extra result to diagnose an incorrect count.
                 let array = self.local()?;
@@ -1072,7 +1072,20 @@ impl Compiler<'_> {
                     &[Register(index), Register(first + 1)],
                     step,
                 )?;
-                self.set_member((array, index), iter.item, true)?;
+                let item = if method == WasmTagTypes {
+                    let ty = self.primitive(iter.item, call, Hint::String)?;
+                    let text = self.local()?;
+                    self.emit("op_to_string", &[Register(text), Register(ty)])?;
+                    self.emit_call(
+                        Callee::Host(Host::WasmReceiver(interpreter::WasmFunction::TagCheck)),
+                        &[text],
+                        call,
+                        false,
+                    )?
+                } else {
+                    iter.item
+                };
+                self.set_member((array, index), item, true)?;
                 self.emit("op_inc", &[Register(index), Unsigned(0)])?;
                 self.out.branch(opcode("op_jmp"), &[], step)?;
                 self.out.bind(stop)?;

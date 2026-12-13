@@ -140,8 +140,6 @@ const REFUSED: &[&str] = &[
     r#"t('Reflect.ownKeys', function(){ return Reflect.ownKeys(WebAssembly).length });"#,
     #[cfg(not(feature = "system-icu"))]
     r#"t('cs date', function(){ var m = new WebAssembly.Module(B); return WebAssembly.Module.customSections(m, new Date(0)).length });"#,
-    r#"t('Namespace Tag', function(){ return typeof WebAssembly.Tag });"#,
-    r#"t('Namespace Exception', function(){ return typeof WebAssembly.Exception });"#,
 ];
 
 #[test]

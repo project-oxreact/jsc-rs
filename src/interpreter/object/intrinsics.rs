@@ -225,6 +225,7 @@ pub(crate) enum BuiltinFrame {
     WasmGet,
     WasmPrimitive,
     WasmResults,
+    WasmTagTypes,
 }
 
 impl BuiltinFrame {

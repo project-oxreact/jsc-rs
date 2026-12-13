@@ -83,6 +83,13 @@ pub(crate) enum WasmFunction {
     Memory,
     Table,
     Global,
+    Tag,
+    TagCheck,
+    Exception,
+    ExceptionIs,
+    ExceptionGetArg,
+    ExceptionStack,
+    GetJSTag,
     ModuleImports,
     ModuleExports,
     ModuleCustomSections,
@@ -117,8 +124,13 @@ impl WasmFunction {
     /// The function's own `length`, which the engine gives these.
     pub(crate) fn length(self) -> u32 {
         match self {
-            Self::ModuleCustomSections | Self::ModuleCheck => 2,
-            Self::MemoryBuffer
+            Self::Exception
+            | Self::ExceptionGetArg
+            | Self::ModuleCustomSections
+            | Self::ModuleCheck => 2,
+            Self::GetJSTag
+            | Self::ExceptionStack
+            | Self::MemoryBuffer
             | Self::MemoryToFixedLengthBuffer
             | Self::MemoryToResizableBuffer
             | Self::TableLength
@@ -134,7 +146,9 @@ impl WasmFunction {
     pub(crate) fn is_accessor(self) -> bool {
         matches!(
             self,
-            Self::MemoryBuffer
+            Self::GetJSTag
+                | Self::ExceptionStack
+                | Self::MemoryBuffer
                 | Self::TableLength
                 | Self::GlobalGetValue
                 | Self::GlobalSetValue
@@ -152,6 +166,12 @@ impl WasmFunction {
             Self::Memory => "Memory",
             Self::Table => "Table",
             Self::Global => "Global",
+            Self::Tag | Self::TagCheck => "Tag",
+            Self::Exception => "Exception",
+            Self::ExceptionIs => "is",
+            Self::ExceptionGetArg => "getArg",
+            Self::ExceptionStack => "get stack",
+            Self::GetJSTag => "get JSTag",
             Self::ModuleImports => "imports",
             Self::ModuleExports => "exports",
             Self::ModuleCustomSections | Self::ModuleCheck => "customSections",
@@ -175,14 +195,20 @@ impl WasmFunction {
     pub(crate) fn is_constructor(self) -> bool {
         matches!(
             self,
-            Self::Module | Self::Instance | Self::Memory | Self::Table | Self::Global
+            Self::Module
+                | Self::Instance
+                | Self::Memory
+                | Self::Table
+                | Self::Global
+                | Self::Tag
+                | Self::Exception
         )
     }
 }
 
 /// The functions that have objects of their own, in the order of
 /// [`Roots::functions`].
-const FUNCTIONS: [WasmFunction; 8] = [
+const FUNCTIONS: [WasmFunction; 10] = [
     WasmFunction::Validate,
     WasmFunction::Compile,
     WasmFunction::Instantiate,
@@ -191,18 +217,13 @@ const FUNCTIONS: [WasmFunction; 8] = [
     WasmFunction::Memory,
     WasmFunction::Table,
     WasmFunction::Global,
+    WasmFunction::Tag,
+    WasmFunction::Exception,
 ];
 
 /// The names of the namespace in the engine that this engine has no value
 /// for.
-const ABSENT: [&str; 6] = [
-    "Exception",
-    "Tag",
-    "JSTag",
-    "promising",
-    "Suspending",
-    "SuspendError",
-];
+const ABSENT: [&str; 3] = ["promising", "Suspending", "SuspendError"];
 
 /// The objects every global with the namespace keeps: the prototype each kind
 /// of cell has.
@@ -218,6 +239,9 @@ pub(in crate::interpreter::object) struct Roots {
     pub(in crate::interpreter::object) memory: Value,
     pub(in crate::interpreter::object) table: Value,
     pub(in crate::interpreter::object) global: Value,
+    tag: Value,
+    exception: Value,
+    pub(super) js_tag: Value,
 }
 
 impl Roots {
@@ -229,6 +253,9 @@ impl Roots {
             self.memory,
             self.table,
             self.global,
+            self.tag,
+            self.exception,
+            self.js_tag,
         ]
         .into_iter()
         .chain(self.functions)
@@ -243,6 +270,8 @@ pub(in crate::interpreter::object) enum CellKind {
     Memory,
     Table,
     Global,
+    Tag,
+    Exception,
 }
 
 impl Prototypes {
@@ -258,6 +287,8 @@ impl Prototypes {
             CellKind::Memory => roots.memory,
             CellKind::Table => roots.table,
             CellKind::Global => roots.global,
+            CellKind::Tag => roots.tag,
+            CellKind::Exception => roots.exception,
         }
     }
 }
@@ -405,16 +436,45 @@ impl Realm {
         accessor(global_object, "value", getter, Some(setter))?;
         let global_prototype = prototype(global, "WebAssembly.Global", global_object)?;
 
+        let tag = function(WasmFunction::Tag)?;
+        let tag_prototype = prototype(
+            tag,
+            "WebAssembly.Tag",
+            space.new_object(Some(roots.object))?,
+        )?;
+        let js_tag = space.new_object(Some(tag_prototype))?;
+        self.wasm.insert(
+            js_tag,
+            Slot::Tag(Rc::new(TagData {
+                params: vec![ValueType::Ref(RefType::ExternRef)],
+                js: true,
+            })),
+        );
+        let exception = function(WasmFunction::Exception)?;
+        let exception_object = space.new_object(Some(roots.object))?;
+        for kind in [WasmFunction::ExceptionGetArg, WasmFunction::ExceptionIs] {
+            define(exception_object, kind.name(), function(kind)?, true)?;
+        }
+        accessor(
+            exception_object,
+            "stack",
+            function(WasmFunction::ExceptionStack)?,
+            None,
+        )?;
+        let exception_prototype = prototype(exception, "WebAssembly.Exception", exception_object)?;
         // The order of the engine's own listing.
         let wasm_error = |index: usize| roots.error_constructors[ERROR_NAMES.len() + index];
         define(namespace, "CompileError", wasm_error(0), false)?;
+        define(namespace, "Exception", exception, false)?;
         define(namespace, "Global", global, false)?;
         define(namespace, "Instance", instance, false)?;
+        accessor(namespace, "JSTag", function(WasmFunction::GetJSTag)?, None)?;
         define(namespace, "LinkError", wasm_error(1), false)?;
         define(namespace, "Memory", memory, false)?;
         define(namespace, "Module", module, false)?;
         define(namespace, "RuntimeError", wasm_error(2), false)?;
         define(namespace, "Table", table, false)?;
+        define(namespace, "Tag", tag, false)?;
         for kind in [
             WasmFunction::Compile,
             WasmFunction::Instantiate,
@@ -443,6 +503,9 @@ impl Realm {
             memory: memory_prototype,
             table: table_prototype,
             global: global_prototype,
+            tag: tag_prototype,
+            js_tag,
+            exception: exception_prototype,
         })
     }
 }
@@ -563,6 +626,12 @@ impl Runtime<'_> {
             WasmFunction::Table if construct => self
                 .realm()
                 .derived_prototype(new_target, |p| p.wasm_prototype(CellKind::Table))?,
+            WasmFunction::Tag if construct => self
+                .realm()
+                .derived_prototype(new_target, |p| p.wasm_prototype(CellKind::Tag))?,
+            WasmFunction::Exception if construct => self
+                .realm()
+                .derived_prototype(new_target, |p| p.wasm_prototype(CellKind::Exception))?,
             WasmFunction::Global if construct => self
                 .realm()
                 .derived_prototype(new_target, |p| p.wasm_prototype(CellKind::Global))?,
@@ -577,6 +646,20 @@ impl Runtime<'_> {
             WasmFunction::Memory => self.construct_wasm_memory(args, construct, site)?,
             WasmFunction::Table => self.construct_wasm_table(args, construct, site)?,
             WasmFunction::Global => self.construct_wasm_global(args, construct, site)?,
+            WasmFunction::TagCheck => {
+                self.tag_type(this, site)?;
+                this.clone()
+            }
+            WasmFunction::GetJSTag => self
+                .realm()
+                .load(self.realm().prototypes()?.wasm.ok_or(Error::Heap)?.js_tag)?,
+            WasmFunction::Tag
+            | WasmFunction::Exception
+            | WasmFunction::ExceptionIs
+            | WasmFunction::ExceptionStack
+            | WasmFunction::ExceptionGetArg => {
+                self.wasm_exception_api(function, this, args, construct, site)?
+            }
             WasmFunction::ModuleImports => self.wasm_module_imports(args, construct, site)?,
             WasmFunction::ModuleExports => self.wasm_module_exports(args, construct, site)?,
             WasmFunction::ModuleCustomSections => {
@@ -604,7 +687,9 @@ impl Runtime<'_> {
             WasmFunction::InstanceExports => self.wasm_instance_function(this, construct, site)?,
         };
         let mut pending = self.realm().wasm.pending.borrow_mut();
-        if let Some(WasmWork::Construct(work)) = pending.as_mut() {
+        if let Some(WasmWork::Exception(work)) = pending.as_mut() {
+            work.prototype = derived;
+        } else if let Some(WasmWork::Construct(work)) = pending.as_mut() {
             work.prototype = derived;
         } else if let Some(WasmWork::Imports(reads)) = pending.as_mut() {
             reads.prototype = derived;

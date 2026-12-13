@@ -24,6 +24,8 @@ pub(super) fn resolve(key: &str) -> Option<WasmHost> {
         "Memory" => WasmHost::Memory,
         "Table" => WasmHost::Table,
         "Global" => WasmHost::Global,
+        "Tag" => WasmHost::Tag,
+        "Exception" => WasmHost::Exception,
         _ => return None,
     })
 }

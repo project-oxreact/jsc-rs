@@ -186,6 +186,25 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "print(typeof WebAssembly.Tag,typeof WebAssembly.Exception,WebAssembly.Tag.length,WebAssembly.Exception.length);var a=new WebAssembly.Tag({parameters:['i32','i64','externref','f32']});var e=new WebAssembly.Exception(a,[4.5,8n,a,16777217]);gc();print(e.is(a),e instanceof WebAssembly.Exception,e instanceof Error,e.getArg(a,0),e.getArg(a,1),e.getArg(a,2)===a,e.getArg(a,3),e.stack)",
+        &[
+            "function function 1 2",
+            "true true false 4 8 true 16777216 undefined",
+        ],
+    ),
+    (
+        "var d={get parameters(){print('get');return [{toString:function(){print('type');return 'i32'}}]}};var a=new WebAssembly.Tag(d);var e=new WebAssembly.Exception(a,[{valueOf:function(){print('arg');return 9}}],{get traceStack(){print('trace');return false}});print(e.getArg(a,{valueOf:function(){print('index');return 0}}))",
+        &["get", "type", "arg", "trace", "index", "9"],
+    ),
+    (
+        "var a=new WebAssembly.Tag({parameters:['i32']});var b=new WebAssembly.Tag({parameters:['i32']});var e=new WebAssembly.Exception(a,[5]);print(e.is(b));try{e.getArg(b,0)}catch(x){print(x.name)}try{e.getArg(a,2)}catch(x){print(x.name)}try{new WebAssembly.Exception(a,[])}catch(x){print(x.name)}try{new WebAssembly.Tag({parameters:['bad']})}catch(x){print(x.name)}",
+        &["false", "TypeError", "RangeError", "TypeError", "TypeError"],
+    ),
+    (
+        "var a=new WebAssembly.Tag({parameters:[]});var e=new WebAssembly.Exception(a,[]);var d=c(CVOID,function(){throw e});try{d.call()}catch(x){print(x===e,x.is(a))}print(WebAssembly.JSTag instanceof WebAssembly.Tag);try{new WebAssembly.Exception(WebAssembly.JSTag,[null])}catch(x){print(x.name)}",
+        &["true true", "true", "TypeError"],
+    ),
+    (
         "var m=new WebAssembly.Memory({initial:[1],maximum:[3]});var old=m.buffer;var d=c(CSEVEN,function(){return m.grow({valueOf:function(){gc();return 1}})});print(d.call(),old.byteLength,m.buffer.byteLength)",
         &["1 0 131072"],
     ),

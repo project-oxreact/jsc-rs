@@ -65,6 +65,7 @@ pub(in crate::interpreter) enum WasmWork {
     Call(Box<Invocation>),
     Imports(Box<Reads>),
     Construct(Box<construct::Construct>),
+    Exception(Box<exceptions::ExceptionWork>),
 }
 
 impl Realm {
@@ -86,6 +87,7 @@ impl WasmWork {
         match self {
             Self::Call(call) => call.global(),
             Self::Construct(c) => c.global,
+            Self::Exception(e) => e.global,
             Self::Imports(work) => work.global,
         }
     }
@@ -94,6 +96,7 @@ impl WasmWork {
         match self {
             Self::Call(call) => call.trace(trace),
             Self::Construct(c) => c.trace(trace),
+            Self::Exception(e) => e.trace(trace),
             Self::Imports(work) => {
                 trace.register(&R::Object(work.object.clone()));
                 for input in &work.values {
@@ -130,6 +133,7 @@ impl WasmWork {
         let work = match self {
             Self::Call(call) => return call.advance(value, site),
             Self::Construct(c) => return c.advance(value, site),
+            Self::Exception(e) => return e.advance(value, site),
             Self::Imports(work) => work,
         };
         let result = work.advance(value, site);
