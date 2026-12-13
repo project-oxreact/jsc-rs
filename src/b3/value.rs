@@ -99,6 +99,7 @@ pub enum Opcode {
     CheckAdd,
     CheckSub,
     CheckMul,
+    Check,
     Shl,
     SShr,
     ZShr,
@@ -325,12 +326,21 @@ impl Value {
     }
 
     /// Whether this value exits sideways: `Effects::forCheck()` sets
-    /// `exitsSideways` for the Check* opcodes (the overflow exits).
+    /// `exitsSideways` for the Check* opcodes including the bare `Check`
+    /// side-exit (pinned `Value::effects()` maps `case Check:` to
+    /// `Effects::forCheck()`).
     pub const fn exits_sideways(&self) -> bool {
         matches!(
             self.kind.opcode(),
-            Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul
+            Opcode::Check | Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul
         )
+    }
+
+    /// Whether this value is a Check-style side-exit that reads the whole
+    /// heap after exiting (`Effects::forCheck()` sets `reads = HeapRange::top()`
+    /// alongside `exitsSideways`). Conservative: true for every Check* node.
+    pub const fn reads_top_on_exit(&self) -> bool {
+        self.exits_sideways()
     }
 
     /// `Value::returnsBool()`: comparison opcodes always return bool
@@ -511,6 +521,10 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         // CheckValue(Kind, Origin, left, right): two children, like the
         // arithmetic ops it guards.
         Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul => num_args == 2,
+        // Check(Kind, Origin, predicate): at least one child (the pinned
+        // B3Validate requires numChildren >= 1); this scalar port takes
+        // exactly the predicate.
+        Opcode::Check => num_args >= 1,
         // Shifts and rotates are binary: value and (Int32) count.
         Opcode::Shl | Opcode::SShr | Opcode::ZShr | Opcode::RotR | Opcode::RotL => num_args == 2,
         // Comparisons are binary and always return Int32 (bool) per
@@ -671,6 +685,19 @@ pub(crate) fn type_for(
                 });
             }
             first
+        }
+        // Check: the side-exit predicate. B3Validate requires an Int
+        // child(0); the pinned typeFor returns Void (Check is grouped with
+        // Nop/Jump/Branch/... in the Void-returning tail).
+        Opcode::Check => {
+            let child = children[0].ty;
+            if !child.is_int() {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "Check requires an Int predicate child",
+                });
+            }
+            Type::Void
         }
         // Shifts/rotates: `typeFor` returns firstChild->type(); the pinned
         // semantics require the value to be Int and the count to be Int32

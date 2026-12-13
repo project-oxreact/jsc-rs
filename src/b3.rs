@@ -60,7 +60,7 @@ pub use const_float::ConstFloat;
 pub use const32::Const32;
 pub use const64::Const64;
 pub use float_common::{P_NAN, P_NAN_BITS, f_max, f_min, purify_nan, purify_nan_f32};
-pub use procedure::{CheckedFold, Folded, Procedure};
+pub use procedure::{CheckFold, CheckedFold, Folded, Procedure};
 pub use value::{
     COMPARE_OPCODES, GPR_COUNT, Kind, Opcode, Origin, Reg, Type, Value, ValueError, ValueId,
 };

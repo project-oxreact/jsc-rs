@@ -359,6 +359,20 @@ impl Procedure {
         self.add_checked(Opcode::CheckMul, origin, left, right)
     }
 
+    /// `root->appendNew<CheckValue>(proc, Check, origin, predicate)`: the
+    /// bare side-exit check. One Int predicate child (B3Validate requires an
+    /// Int child(0)); result is Void and the node exits sideways
+    /// (`Effects::forCheck()`). A true predicate jumps to the slow path, so
+    /// an unknown (non-constant) predicate can never be folded away.
+    pub fn add_check(&mut self, origin: Origin, predicate: ValueId) -> Result<ValueId, ValueError> {
+        self.add(
+            Kind::new(Opcode::Check),
+            origin,
+            vec![predicate],
+            Payload::None,
+        )
+    }
+
     /// Integer shift/rotate opcodes (Shl/SShr/ZShr/RotR/RotL): value on the
     /// left, Int32 count on the right. The count is masked to 5/6 bits by
     /// the fold (pinned `maskConstantShiftAmount` / `& 31` / `& 63`).
@@ -1333,9 +1347,37 @@ impl Procedure {
                 }
             }
             // Checked arithmetic does not fold to a plain value here; see
-            // fold_checked, which preserves the overflow exit.
-            Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul => None,
+            // fold_checked, which preserves the overflow exit. The bare
+            // Check side-exit likewise never folds to a plain value.
+            Opcode::Check | Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul => None,
             _ => None,
+        }
+    }
+
+    /// Conservative fold of a bare `Check` side-exit, following the pinned
+    /// ReduceStrength: a predicate that `isLikeZero` becomes a Nop (no exit
+    /// can be taken), and a predicate that `isLikeNonZero` always exits
+    /// (represented here as `CheckFold::AlwaysExits`); anything else —
+    /// including every unknown non-constant value — is
+    /// `CheckFold::Unknown`, i.e. the check must stay.
+    pub fn fold_check(&self, id: ValueId) -> Option<CheckFold> {
+        let value = self.value(id);
+        if value.opcode() != Opcode::Check {
+            return None;
+        }
+        match self.value(value.child(0)).payload() {
+            Payload::Const32(c) => Some(if c == 0 {
+                CheckFold::NeverExits
+            } else {
+                CheckFold::AlwaysExits
+            }),
+            Payload::Const64(c) => Some(if c == 0 {
+                CheckFold::NeverExits
+            } else {
+                CheckFold::AlwaysExits
+            }),
+            // Unknown non-constant predicate: conservatively keep the exit.
+            _ => Some(CheckFold::Unknown),
         }
     }
 
@@ -1416,6 +1458,19 @@ pub enum Folded {
 pub enum CheckedFold {
     Value(Folded),
     Overflow,
+}
+
+/// Conservative fold outcome for a bare `Check` side-exit (pinned
+/// ReduceStrength `isLikeZero` -> Nop, `isLikeNonZero` -> always-exit
+/// patchpoint; anything else is unknown and the check stays).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckFold {
+    /// Predicate is like zero: the exit is never taken (pinned: Nop).
+    NeverExits,
+    /// Predicate is like non-zero: the exit is always taken.
+    AlwaysExits,
+    /// Unknown (non-constant) predicate: the side-exit must be preserved.
+    Unknown,
 }
 
 impl Folded {

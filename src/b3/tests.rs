@@ -3364,3 +3364,71 @@ fn frame_pointer_and_nop_do_not_disturb_neighbors() {
     let sum = proc.add_add(Origin::NONE, a, b).unwrap();
     assert_eq!(proc.fold_binary(sum), Some(Folded::I32(42)));
 }
+
+// ---- Bare Check side-exit through the SSA representation ----
+
+#[test]
+fn check_validates_int_predicate_void_result_and_effects() {
+    let mut proc = Procedure::new();
+    let cond = proc.add_const32(Origin::bytecode(1900), 1);
+    let id = proc.add_check(Origin::bytecode(1901), cond).unwrap();
+    let v = proc.value(id);
+    assert_eq!(v.opcode(), Opcode::Check);
+    assert_eq!(v.num_children(), 1, "exactly the predicate");
+    assert_eq!(v.ty(), Type::Void, "Check result is Void");
+    assert_eq!(v.origin().bytecode_index(), Some(1901));
+    assert!(v.exits_sideways(), "Effects::forCheck() sets exitsSideways");
+    assert!(v.reads_top_on_exit());
+    assert!(!v.is_free(), "pinned isFree() does not list Check");
+    assert!(!v.is_pure());
+    // Int64 predicate works too.
+    let c64 = proc.add_const64(Origin::NONE, 0);
+    let id = proc.add_check(Origin::NONE, c64).unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Void);
+    // Float/Double predicate rejected (B3Validate: child(0) must be Int).
+    let f = proc.add_const_float(Origin::NONE, 1.0);
+    let d = proc.add_const_double(Origin::NONE, 1.0);
+    for child in [f, d] {
+        assert!(matches!(
+            proc.add_check(Origin::NONE, child),
+            Err(ValueError::BadType {
+                opcode: Opcode::Check,
+                ..
+            })
+        ));
+    }
+    // Zero children rejected (B3Validate: numChildren >= 1).
+    assert!(matches!(
+        super::value::num_children_for_kind(Kind::new(Opcode::Check), 0),
+        Err(ValueError::BadChildCount {
+            opcode: Opcode::Check,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn check_folds_conservatively_for_constants_and_unknown() {
+    use super::procedure::CheckFold;
+    let mut proc = Procedure::new();
+    // Constant zero predicate: exit never taken (pinned isLikeZero -> Nop).
+    let z32 = proc.add_const32(Origin::NONE, 0);
+    let id = proc.add_check(Origin::NONE, z32).unwrap();
+    assert_eq!(proc.fold_check(id), Some(CheckFold::NeverExits));
+    let z64 = proc.add_const64(Origin::NONE, 0);
+    let id = proc.add_check(Origin::NONE, z64).unwrap();
+    assert_eq!(proc.fold_check(id), Some(CheckFold::NeverExits));
+    // Constant non-zero predicate: exit always taken.
+    let nz = proc.add_const32(Origin::NONE, -5);
+    let id = proc.add_check(Origin::NONE, nz).unwrap();
+    assert_eq!(proc.fold_check(id), Some(CheckFold::AlwaysExits));
+    // fold_binary never folds a Check to a value.
+    assert_eq!(proc.fold_binary(id), None);
+    // Unknown non-constant predicate (Opaque-wrapped const): conservatively
+    // unknown — the side-exit must stay.
+    let c = proc.add_const32(Origin::NONE, 1);
+    let hidden = proc.add_opaque(Origin::NONE, c).unwrap();
+    let id = proc.add_check(Origin::NONE, hidden).unwrap();
+    assert_eq!(proc.fold_check(id), Some(CheckFold::Unknown));
+    assert_eq!(proc.fold_binary(id), None);
+}
