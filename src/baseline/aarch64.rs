@@ -59,7 +59,9 @@
 //! spill/reload discipline, parallel moves and AAPCS64 boundary checks. The
 //! [`double`] submodule adds a bounded scalar-double subset (moves, exact
 //! constants, arithmetic, ordered/unordered compares, edges, checked int32
-//! conversions and FP spill/reload).
+//! conversions and FP spill/reload). The [`script`] submodule connects these
+//! lowerers to real frontend blocks: classification, liveness, register and
+//! spill assignment, checked ABI frames, slow exits and linked metadata.
 //!
 //! All instruction words are little-endian in the byte buffer, matching AArch64
 //! little-endian (`arm64e`/`arm64-apple-darwin`) code.
@@ -1442,6 +1444,21 @@ pub fn cond_branch_word(cond: Condition, imm19: i32) -> Result<u32, EncodeError>
         ));
     }
     Ok(COND_BRANCH_BASE | (((imm19 as u32) & 0x7ffff) << 5) | cond.bits())
+}
+
+/// Encode `cset rd, cond` (`csinc rd, zr, zr, invert(cond)`), producing 0/1.
+pub fn cset_word(size: DataSize, dst: Gpr, condition: Condition) -> Result<u32, EncodeError> {
+    let inverted = condition
+        .invert()
+        .ok_or(EncodeError::Unsupported("cset with the AL condition"))?;
+    // conditionalSelect: op = 0, S = 0, rm = zr, rn = zr, op2 = 1 (increment).
+    Ok(0x1a80_0000
+        | (size.sf() << 31)
+        | (31 << 16)
+        | (inverted.bits() << 12)
+        | (1 << 10)
+        | (31 << 5)
+        | u32::from(dst.code()))
 }
 
 /// Encode `ARM64Assembler::moveWideImediate` (`movn`/`movz`/`movk`).

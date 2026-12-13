@@ -17,6 +17,19 @@
 //! The analysis is bounded: instruction counts, branch targets and iteration
 //! counts are checked, and only scalar `JSValue` constants (int32, double,
 //! boolean, null, undefined) are accepted.
+//!
+//! # Emission contract
+//!
+//! [`compile_block`] lowers the analyzed subset into a leaf-frame [`LinkedBlock`].
+//! Arguments arrive in `x0..x7`, the result leaves in `x0`, and `x27` must hold
+//! `JSValue::NumberTag` on entry; the block never writes it. Integer operations
+//! use checked `adds`/`subs`/`smull` with overflow slow exits; unknown operands
+//! use a guarded Int32 fast path with tag-check slow exits. Double operations
+//! decode and re-encode the `JSVALUE64` double offset (`1 << 49`) around scalar
+//! FP arithmetic. Virtual registers are assigned to `x9..x15` by liveness with
+//! spill slots for the remainder; independent move runs use parallel-move
+//! scheduling. Every slow exit records a stack map, a resume edge and a source
+//! PC. The linked block is data only and is never mapped executable.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -176,6 +189,9 @@ pub enum ScriptError {
     InvalidRegister { offset: usize, register: i32 },
     UnsupportedValue { offset: usize, reason: &'static str },
     TooLarge { limit: usize },
+    Frame(super::frame::FrameError),
+    Encode(EncodeError),
+    Block(super::linked::BlockError),
 }
 
 impl fmt::Display for ScriptError {
@@ -202,6 +218,9 @@ impl fmt::Display for ScriptError {
                 write!(f, "unsupported value at {offset}: {reason}")
             }
             Self::TooLarge { limit } => write!(f, "block exceeds the {limit}-instruction bound"),
+            Self::Frame(error) => write!(f, "frame error: {error}"),
+            Self::Encode(error) => write!(f, "AArch64 encode error: {error}"),
+            Self::Block(error) => write!(f, "linked block error: {error}"),
         }
     }
 }
@@ -211,6 +230,24 @@ impl std::error::Error for ScriptError {}
 impl From<DecodeError> for ScriptError {
     fn from(error: DecodeError) -> Self {
         Self::Decode(error)
+    }
+}
+
+impl From<super::frame::FrameError> for ScriptError {
+    fn from(error: super::frame::FrameError) -> Self {
+        Self::Frame(error)
+    }
+}
+
+impl From<EncodeError> for ScriptError {
+    fn from(error: EncodeError) -> Self {
+        Self::Encode(error)
+    }
+}
+
+impl From<super::linked::BlockError> for ScriptError {
+    fn from(error: super::linked::BlockError) -> Self {
+        Self::Block(error)
     }
 }
 
@@ -412,10 +449,10 @@ fn arithmetic_kind(left: ValueKind, right: ValueKind) -> ValueKind {
     match (left, right) {
         (ValueKind::Int32, ValueKind::Int32) => ValueKind::Int32,
         (ValueKind::Double, ValueKind::Double) => ValueKind::Double,
-        (ValueKind::NonNumber, _) | (_, ValueKind::NonNumber) => ValueKind::NonNumber,
-        (ValueKind::Double, _) | (_, ValueKind::Double) => ValueKind::Unknown,
-        (ValueKind::Unknown, _) | (_, ValueKind::Unknown) => ValueKind::Int32,
-        _ => ValueKind::Unknown,
+        (ValueKind::Int32, ValueKind::Unknown)
+        | (ValueKind::Unknown, ValueKind::Int32)
+        | (ValueKind::Unknown, ValueKind::Unknown) => ValueKind::Int32,
+        _ => ValueKind::NonNumber,
     }
 }
 
@@ -423,9 +460,10 @@ fn comparison_kind(left: ValueKind, right: ValueKind) -> ValueKind {
     match (left, right) {
         (ValueKind::Int32, ValueKind::Int32) => ValueKind::Boolean,
         (ValueKind::Double, ValueKind::Double) => ValueKind::Boolean,
-        (ValueKind::NonNumber, _) | (_, ValueKind::NonNumber) => ValueKind::NonNumber,
-        (ValueKind::Double, _) | (_, ValueKind::Double) => ValueKind::Unknown,
-        _ => ValueKind::Boolean,
+        (ValueKind::Int32, ValueKind::Unknown)
+        | (ValueKind::Unknown, ValueKind::Int32)
+        | (ValueKind::Unknown, ValueKind::Unknown) => ValueKind::Boolean,
+        _ => ValueKind::NonNumber,
     }
 }
 
@@ -543,6 +581,106 @@ pub fn analyze_block(
         for (index, value) in op.operands.iter().copied().enumerate() {
             check(value, op.offset)?;
             let _ = index;
+        }
+    }
+
+    // Flag operand/result kinds that the bounded emitter cannot lower.
+    for op in &ops {
+        if !is_supported(op.opcode) {
+            continue;
+        }
+        let dst = register(&op.operands, 0);
+        match op.opcode {
+            OP_ADD | OP_SUB | OP_MUL | OP_LESS | OP_LESSEQ | OP_GREATER | OP_GREATEREQ | OP_EQ
+            | OP_NEQ => {
+                if let Some(dst) = dst
+                    && kinds.get(&dst) == Some(&ValueKind::NonNumber)
+                {
+                    unsupported.push(UnsupportedOp {
+                        offset: op.offset,
+                        opcode: op.name,
+                        effect: UnsupportedEffect::TypeConversion,
+                        reason: "non-numeric operand or mixed numeric kinds",
+                    });
+                }
+            }
+            OP_JTRUE | OP_JFALSE => {
+                if let Some(value) = op.operands.first().copied()
+                    && operand_kind(block, &kinds, value)? == ValueKind::NonNumber
+                {
+                    unsupported.push(UnsupportedOp {
+                        offset: op.offset,
+                        opcode: op.name,
+                        effect: UnsupportedEffect::TypeConversion,
+                        reason: "truthiness of a non-scalar value",
+                    });
+                }
+            }
+            OP_JEQ | OP_JNEQ => {
+                let left = op
+                    .operands
+                    .first()
+                    .map(|value| operand_kind(block, &kinds, *value))
+                    .transpose()?
+                    .unwrap_or(ValueKind::NonNumber);
+                let right = op
+                    .operands
+                    .get(1)
+                    .map(|value| operand_kind(block, &kinds, *value))
+                    .transpose()?
+                    .unwrap_or(ValueKind::NonNumber);
+                let allowed = matches!(
+                    (left, right),
+                    (ValueKind::Int32, ValueKind::Int32)
+                        | (ValueKind::Int32, ValueKind::Unknown)
+                        | (ValueKind::Unknown, ValueKind::Int32)
+                        | (ValueKind::Unknown, ValueKind::Unknown)
+                        | (ValueKind::Boolean, ValueKind::Boolean)
+                        | (ValueKind::Double, ValueKind::Double)
+                );
+                if !allowed {
+                    unsupported.push(UnsupportedOp {
+                        offset: op.offset,
+                        opcode: op.name,
+                        effect: UnsupportedEffect::TypeConversion,
+                        reason: "unsupported equality operand kinds",
+                    });
+                }
+            }
+            OP_RET => {
+                if let Some(value) = op.operands.first().copied()
+                    && operand_kind(block, &kinds, value)? == ValueKind::NonNumber
+                {
+                    unsupported.push(UnsupportedOp {
+                        offset: op.offset,
+                        opcode: op.name,
+                        effect: UnsupportedEffect::Other,
+                        reason: "non-scalar return value",
+                    });
+                }
+            }
+            OP_GET_ARGUMENT => {
+                if !matches!(op.operands.get(1), Some(Value::Int(value)) if (0..8).contains(value))
+                {
+                    unsupported.push(UnsupportedOp {
+                        offset: op.offset,
+                        opcode: op.name,
+                        effect: UnsupportedEffect::Other,
+                        reason: "argument index outside x0..x7",
+                    });
+                }
+            }
+            _ => {}
+        }
+        for value in &op.operands {
+            if let Value::Register(5) = value {
+                unsupported.push(UnsupportedOp {
+                    offset: op.offset,
+                    opcode: op.name,
+                    effect: UnsupportedEffect::Other,
+                    reason: "`this` is not modelled by the bounded ABI",
+                });
+            }
         }
     }
 
@@ -780,4 +918,1220 @@ fn compute_liveness(
 #[must_use]
 pub const fn instruction_site(index: usize) -> SiteId {
     SiteId(index as u32)
+}
+
+// ---------------------------------------------------------------------------
+// Bounded emission.
+// ---------------------------------------------------------------------------
+
+use super::double::{
+    fadd_word, fcmp_word, fcmp_zero_word, fmov_from_gpr_word, fmov_to_gpr_word, fmul_word,
+    fsub_word,
+};
+use super::frame::{FrameKind, FrameLayout, emit_stack_adjust};
+use super::integer::{LabelId, schedule_parallel_moves};
+use super::linked::{BlockBuilder, BlockError, LinkedBlock};
+use super::metadata::{ResumeEdge, StackMapEntry};
+use super::{
+    AddOp, Condition, DataSize, EncodeError, Gpr, LogicalOp, MemOp, MemSize, MoveWideOp, Shift,
+    add_sub_reg_flags_word, compare_imm_word, compare_reg_word, cset_word,
+    load_store_unsigned_word, logical_shifted_reg_word, mov_reg_word, move_wide_word, smull_word,
+    sxtw_word,
+};
+
+const SCRATCH_A: Gpr = Gpr::X16;
+const SCRATCH_B: Gpr = Gpr::X17;
+const SCRATCH_C: Gpr = Gpr::X8;
+const MOVE_SCRATCH: Gpr = Gpr::X8;
+const NUMBER_TAG: Gpr = Gpr::X27;
+const HOME_REGS: [Gpr; 7] = [
+    Gpr::X9,
+    Gpr::X10,
+    Gpr::X11,
+    Gpr::X12,
+    Gpr::X13,
+    Gpr::X14,
+    Gpr::X15,
+];
+const DOUBLE_OFFSET: u64 = 1 << 49;
+
+/// Why control leaves a compiled script block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScriptSlowExitKind {
+    LhsNotInt32,
+    RhsNotInt32,
+    Int32Overflow,
+    UnsupportedTruthiness,
+    UnsupportedEquality,
+}
+
+impl fmt::Display for ScriptSlowExitKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::LhsNotInt32 => "lhs-not-int32",
+            Self::RhsNotInt32 => "rhs-not-int32",
+            Self::Int32Overflow => "int32-overflow",
+            Self::UnsupportedTruthiness => "unsupported-truthiness",
+            Self::UnsupportedEquality => "unsupported-equality",
+        })
+    }
+}
+
+/// A linked slow exit recorded for a compiled script block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptSlowExit {
+    pub site: SiteId,
+    pub kind: ScriptSlowExitKind,
+    pub bytecode_offset: usize,
+    pub byte_offset: usize,
+    pub target_offset: usize,
+}
+
+/// A compiled, non-executable script block plus its analysis and slow exits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledScriptBlock {
+    pub linked: LinkedBlock,
+    pub info: ScriptBlockInfo,
+    pub analysis: ScriptAnalysis,
+    pub slow_exits: Vec<ScriptSlowExit>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Home {
+    ArgReg(Gpr),
+    Reg(Gpr),
+    Slot(u32),
+}
+
+struct Allocation {
+    homes: BTreeMap<i32, Home>,
+    frame: FrameLayout,
+}
+
+fn allocate(block: BlockView<'_>, analysis: &ScriptAnalysis) -> Result<Allocation, ScriptError> {
+    let parameters = analysis.info.parameters;
+    if parameters > 8 {
+        return Err(ScriptError::UnsupportedValue {
+            offset: 0,
+            reason: "more than 8 parameters",
+        });
+    }
+    let mut homes = BTreeMap::new();
+    for index in 0..parameters {
+        homes.insert(
+            6 + index as i32,
+            Home::ArgReg(argument_register(index as u8)),
+        );
+    }
+
+    let mut candidates: Vec<(i32, usize)> = Vec::new();
+    for (&register, _) in &analysis.kinds {
+        if register >= FIRST_CONSTANT_REGISTER || register == 5 {
+            continue;
+        }
+        if homes.contains_key(&register) {
+            continue;
+        }
+        let first = analysis
+            .live_in
+            .iter()
+            .position(|set| set.contains(&register));
+        let last = analysis
+            .live_out
+            .iter()
+            .rposition(|set| set.contains(&register));
+        if let (Some(first), Some(last)) = (first, last) {
+            candidates.push((register, last.saturating_sub(first)));
+        } else {
+            candidates.push((register, 0));
+        }
+    }
+    candidates.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
+
+    let mut slot_count = 0u32;
+    for (index, (register, _)) in candidates.into_iter().enumerate() {
+        if index < HOME_REGS.len() {
+            homes.insert(register, Home::Reg(HOME_REGS[index]));
+        } else {
+            if slot_count >= 4095 {
+                return Err(ScriptError::UnsupportedValue {
+                    offset: 0,
+                    reason: "spill slot area exceeds the 12-bit scaled offset",
+                });
+            }
+            homes.insert(register, Home::Slot(slot_count));
+            slot_count += 1;
+        }
+    }
+
+    let frame = FrameLayout::new(FrameKind::Leaf, &[], &[], 0, slot_count * 8)
+        .map_err(ScriptError::Frame)?;
+    let _ = block;
+    Ok(Allocation { homes, frame })
+}
+
+fn argument_register(index: u8) -> Gpr {
+    match index {
+        0 => Gpr::X0,
+        1 => Gpr::X1,
+        2 => Gpr::X2,
+        3 => Gpr::X3,
+        4 => Gpr::X4,
+        5 => Gpr::X5,
+        6 => Gpr::X6,
+        _ => Gpr::X7,
+    }
+}
+
+struct ScriptCompiler<'a> {
+    builder: BlockBuilder,
+    frame: FrameLayout,
+    allocation: Allocation,
+    analysis: ScriptAnalysis,
+    ops: Vec<DecodedOp>,
+    block: BlockView<'a>,
+    slow_label: LabelId,
+    slow_exits: Vec<ScriptSlowExit>,
+    next_exit_site: u32,
+    offset_labels: BTreeMap<usize, LabelId>,
+    branch_targets: BTreeSet<usize>,
+}
+
+impl<'a> ScriptCompiler<'a> {
+    fn new(
+        block: BlockView<'a>,
+        analysis: ScriptAnalysis,
+        ops: Vec<DecodedOp>,
+        allocation: Allocation,
+    ) -> Result<Self, ScriptError> {
+        let frame = allocation.frame.clone();
+        let mut builder = BlockBuilder::new(frame.clone());
+        let slow_label = builder.new_label().map_err(ScriptError::Block)?;
+        let next_exit_site = ops.len() as u32;
+        let branch_targets = ops_branch_targets(&ops);
+        // Create labels for every branch target before emission so backward
+        // targets can be bound when their offset is first reached.
+        let mut offset_labels = BTreeMap::new();
+        for target in &branch_targets {
+            let label = builder.new_label().map_err(ScriptError::Block)?;
+            offset_labels.insert(*target, label);
+        }
+        Ok(Self {
+            builder,
+            frame,
+            allocation,
+            analysis,
+            ops,
+            block,
+            slow_label,
+            slow_exits: Vec::new(),
+            next_exit_site,
+            offset_labels,
+            branch_targets,
+        })
+    }
+
+    fn label_for_offset(&mut self, offset: usize) -> Result<LabelId, ScriptError> {
+        if let Some(&label) = self.offset_labels.get(&offset) {
+            return Ok(label);
+        }
+        let label = self.builder.new_label().map_err(ScriptError::Block)?;
+        self.offset_labels.insert(offset, label);
+        Ok(label)
+    }
+
+    fn bind_offset(&mut self, offset: usize) -> Result<(), ScriptError> {
+        if let Some(&label) = self.offset_labels.get(&offset) {
+            self.builder.bind(label).map_err(ScriptError::Block)?;
+        }
+        Ok(())
+    }
+
+    fn kind_of(&self, value: Value) -> Result<ValueKind, ScriptError> {
+        match value {
+            Value::Register(register) => {
+                if let Some(index) = constant_index(register) {
+                    Ok(constant_kind(constant_value(self.block, index)?))
+                } else {
+                    Ok(*self
+                        .analysis
+                        .kinds
+                        .get(&register)
+                        .unwrap_or(&ValueKind::Unknown))
+                }
+            }
+            _ => Ok(ValueKind::NonNumber),
+        }
+    }
+
+    fn home(&self, register: i32) -> Result<Home, ScriptError> {
+        self.allocation
+            .homes
+            .get(&register)
+            .copied()
+            .ok_or(ScriptError::InvalidRegister {
+                offset: 0,
+                register,
+            })
+    }
+
+    fn materialize(&mut self, value: u64, dst: Gpr) -> Result<(), ScriptError> {
+        let chunks: [u16; 4] = [
+            (value & 0xffff) as u16,
+            ((value >> 16) & 0xffff) as u16,
+            ((value >> 32) & 0xffff) as u16,
+            ((value >> 48) & 0xffff) as u16,
+        ];
+        let Some(first) = chunks.iter().position(|&chunk| chunk != 0) else {
+            let word = move_wide_word(DataSize::X, MoveWideOp::Movz, 0, 0, dst)
+                .map_err(ScriptError::Encode)?;
+            self.builder.encoder_mut().emit_instruction_word(word);
+            return Ok(());
+        };
+        let word = move_wide_word(
+            DataSize::X,
+            MoveWideOp::Movz,
+            first as u32,
+            chunks[first],
+            dst,
+        )
+        .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        for (index, &chunk) in chunks.iter().enumerate().skip(first + 1) {
+            if chunk != 0 {
+                let word = move_wide_word(DataSize::X, MoveWideOp::Movk, index as u32, chunk, dst)
+                    .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+            }
+        }
+        Ok(())
+    }
+
+    fn load_operand(&mut self, value: Value, dst: Gpr) -> Result<(), ScriptError> {
+        match value {
+            Value::Register(register) => {
+                if let Some(index) = constant_index(register) {
+                    let word = constant_value(self.block, index)?;
+                    self.materialize(word.raw(), dst)
+                } else {
+                    let home = self.home(register)?;
+                    self.load_home(home, dst)
+                }
+            }
+            _ => Err(ScriptError::UnsupportedValue {
+                offset: 0,
+                reason: "operand is not a virtual register",
+            }),
+        }
+    }
+
+    fn load_home(&mut self, home: Home, dst: Gpr) -> Result<(), ScriptError> {
+        match home {
+            Home::ArgReg(reg) | Home::Reg(reg) => {
+                if reg.code() != dst.code() {
+                    let word = mov_reg_word(DataSize::X, dst, reg);
+                    self.builder.encoder_mut().emit_instruction_word(word);
+                }
+                Ok(())
+            }
+            Home::Slot(slot) => {
+                let word = load_store_unsigned_word(
+                    MemSize::X,
+                    MemOp::Load,
+                    dst,
+                    Gpr::SP,
+                    i64::from(slot) * 8,
+                )
+                .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                Ok(())
+            }
+        }
+    }
+
+    fn store_home(&mut self, home: Home, src: Gpr) -> Result<(), ScriptError> {
+        match home {
+            Home::ArgReg(reg) | Home::Reg(reg) => {
+                if reg.code() != src.code() {
+                    let word = mov_reg_word(DataSize::X, reg, src);
+                    self.builder.encoder_mut().emit_instruction_word(word);
+                }
+                Ok(())
+            }
+            Home::Slot(slot) => {
+                let word = load_store_unsigned_word(
+                    MemSize::X,
+                    MemOp::Store,
+                    src,
+                    Gpr::SP,
+                    i64::from(slot) * 8,
+                )
+                .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                Ok(())
+            }
+        }
+    }
+
+    fn emit_slow_branch(
+        &mut self,
+        index: usize,
+        condition: Condition,
+        kind: ScriptSlowExitKind,
+    ) -> Result<(), ScriptError> {
+        let exit_site = SiteId(self.next_exit_site);
+        self.next_exit_site = self.next_exit_site.saturating_add(1);
+        self.builder
+            .begin_site(exit_site)
+            .map_err(ScriptError::Block)?;
+        let bytecode_offset = self.ops[index].offset;
+        let branch_offset = self.builder.len();
+        self.builder
+            .cond_branch(exit_site, condition, self.slow_label)
+            .map_err(ScriptError::Block)?;
+        self.builder
+            .end_site(exit_site)
+            .map_err(ScriptError::Block)?;
+        self.builder.set_resume_offset(exit_site, bytecode_offset);
+        self.builder.add_resume_edge(ResumeEdge {
+            site: exit_site,
+            bytecode_offset,
+            byte_offset: branch_offset,
+        });
+
+        let mut gprs = Vec::new();
+        let mut slots = Vec::new();
+        for register in &self.analysis.live_in[index] {
+            if let Some(home) = self.allocation.homes.get(register).copied() {
+                match home {
+                    Home::ArgReg(reg) | Home::Reg(reg) => gprs.push(reg),
+                    Home::Slot(slot) => slots.push(slot * 8),
+                }
+            }
+        }
+        let map = StackMapEntry::new(branch_offset, &gprs, &[], &slots, &self.frame)
+            .map_err(|error| ScriptError::Block(BlockError::Metadata(error)))?;
+        self.builder.add_stack_map(map);
+
+        self.slow_exits.push(ScriptSlowExit {
+            site: exit_site,
+            kind,
+            bytecode_offset,
+            byte_offset: branch_offset,
+            target_offset: 0,
+        });
+        Ok(())
+    }
+
+    fn emit_guarded_operand(
+        &mut self,
+        index: usize,
+        value: Value,
+        scratch: Gpr,
+        side: ScriptSlowExitKind,
+    ) -> Result<(), ScriptError> {
+        self.load_operand(value, scratch)?;
+        if self.kind_of(value)? == ValueKind::Int32 {
+            return Ok(());
+        }
+        let word = compare_reg_word(DataSize::X, AddOp::Sub, scratch, NUMBER_TAG, Shift::Lsl, 0)
+            .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        self.emit_slow_branch(index, Condition::Lo, side)
+    }
+
+    fn emit_int_binary(
+        &mut self,
+        index: usize,
+        opcode: u8,
+        lhs: Value,
+        rhs: Value,
+        guarded_lhs: bool,
+        guarded_rhs: bool,
+    ) -> Result<(), ScriptError> {
+        if guarded_lhs {
+            self.emit_guarded_operand(index, lhs, SCRATCH_A, ScriptSlowExitKind::LhsNotInt32)?;
+        } else {
+            self.load_operand(lhs, SCRATCH_A)?;
+        }
+        if guarded_rhs {
+            self.emit_guarded_operand(index, rhs, SCRATCH_B, ScriptSlowExitKind::RhsNotInt32)?;
+        } else {
+            self.load_operand(rhs, SCRATCH_B)?;
+        }
+
+        match opcode {
+            OP_ADD | OP_SUB => {
+                let op = if opcode == OP_ADD {
+                    AddOp::Add
+                } else {
+                    AddOp::Sub
+                };
+                let word = add_sub_reg_flags_word(
+                    DataSize::W,
+                    op,
+                    true,
+                    SCRATCH_A,
+                    SCRATCH_A,
+                    SCRATCH_B,
+                    Shift::Lsl,
+                    0,
+                )
+                .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                self.emit_slow_branch(index, Condition::Vs, ScriptSlowExitKind::Int32Overflow)?;
+            }
+            OP_MUL => {
+                self.builder
+                    .encoder_mut()
+                    .emit_instruction_word(smull_word(SCRATCH_A, SCRATCH_A, SCRATCH_B));
+                let word = sxtw_word(SCRATCH_B, SCRATCH_A).map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                let word =
+                    compare_reg_word(DataSize::X, AddOp::Sub, SCRATCH_A, SCRATCH_B, Shift::Lsl, 0)
+                        .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                self.emit_slow_branch(index, Condition::Ne, ScriptSlowExitKind::Int32Overflow)?;
+                let word = mov_reg_word(DataSize::W, SCRATCH_A, SCRATCH_A);
+                self.builder.encoder_mut().emit_instruction_word(word);
+            }
+            _ => unreachable!("integer binary opcode"),
+        }
+
+        // Box the int32 result.
+        let word = logical_shifted_reg_word(
+            DataSize::X,
+            LogicalOp::Orr,
+            SCRATCH_A,
+            SCRATCH_A,
+            NUMBER_TAG,
+            Shift::Lsl,
+            0,
+            false,
+        )
+        .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        Ok(())
+    }
+
+    fn emit_double_binary(
+        &mut self,
+        opcode: u8,
+        lhs: Value,
+        rhs: Value,
+    ) -> Result<(), ScriptError> {
+        self.load_operand(lhs, SCRATCH_A)?;
+        self.load_operand(rhs, SCRATCH_B)?;
+        self.materialize(DOUBLE_OFFSET, SCRATCH_C)?;
+        for (bits, fpr) in [(SCRATCH_A, 16u8), (SCRATCH_B, 17u8)] {
+            let word = add_sub_reg_flags_word(
+                DataSize::X,
+                AddOp::Sub,
+                false,
+                bits,
+                bits,
+                SCRATCH_C,
+                Shift::Lsl,
+                0,
+            )
+            .map_err(ScriptError::Encode)?;
+            self.builder.encoder_mut().emit_instruction_word(word);
+            let fpr = super::double::Fpr::new(fpr).expect("d16/d17 are valid");
+            self.builder
+                .encoder_mut()
+                .emit_instruction_word(fmov_from_gpr_word(fpr, bits));
+        }
+        let left = super::double::Fpr::D16;
+        let right = super::double::Fpr::D17;
+        let word = match opcode {
+            OP_ADD => fadd_word(left, left, right),
+            OP_SUB => fsub_word(left, left, right),
+            OP_MUL => fmul_word(left, left, right),
+            _ => unreachable!("double binary opcode"),
+        };
+        self.builder.encoder_mut().emit_instruction_word(word);
+        self.builder
+            .encoder_mut()
+            .emit_instruction_word(fmov_to_gpr_word(SCRATCH_A, left));
+        let word = add_sub_reg_flags_word(
+            DataSize::X,
+            AddOp::Add,
+            false,
+            SCRATCH_A,
+            SCRATCH_A,
+            SCRATCH_C,
+            Shift::Lsl,
+            0,
+        )
+        .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        Ok(())
+    }
+
+    fn emit_comparison(
+        &mut self,
+        index: usize,
+        opcode: u8,
+        lhs: Value,
+        rhs: Value,
+    ) -> Result<(), ScriptError> {
+        let left_kind = self.kind_of(lhs)?;
+        let right_kind = self.kind_of(rhs)?;
+        let condition = match opcode {
+            OP_LESS => Condition::Mi,
+            OP_LESSEQ => Condition::Ls,
+            OP_GREATER => Condition::Gt,
+            OP_GREATEREQ => Condition::Ge,
+            OP_EQ => Condition::Eq,
+            OP_NEQ => Condition::Ne,
+            _ => unreachable!("comparison opcode"),
+        };
+
+        if left_kind == ValueKind::Double && right_kind == ValueKind::Double {
+            self.load_operand(lhs, SCRATCH_A)?;
+            self.load_operand(rhs, SCRATCH_B)?;
+            self.materialize(DOUBLE_OFFSET, SCRATCH_C)?;
+            for (bits, fpr) in [(SCRATCH_A, 16u8), (SCRATCH_B, 17u8)] {
+                let word = add_sub_reg_flags_word(
+                    DataSize::X,
+                    AddOp::Sub,
+                    false,
+                    bits,
+                    bits,
+                    SCRATCH_C,
+                    Shift::Lsl,
+                    0,
+                )
+                .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                let fpr = super::double::Fpr::new(fpr).expect("d16/d17 are valid");
+                self.builder
+                    .encoder_mut()
+                    .emit_instruction_word(fmov_from_gpr_word(fpr, bits));
+            }
+            let word = fcmp_word(super::double::Fpr::D16, super::double::Fpr::D17);
+            self.builder.encoder_mut().emit_instruction_word(word);
+        } else {
+            let guarded_lhs = left_kind != ValueKind::Int32;
+            let guarded_rhs = right_kind != ValueKind::Int32;
+            if guarded_lhs {
+                self.emit_guarded_operand(index, lhs, SCRATCH_A, ScriptSlowExitKind::LhsNotInt32)?;
+            } else {
+                self.load_operand(lhs, SCRATCH_A)?;
+            }
+            if guarded_rhs {
+                self.emit_guarded_operand(index, rhs, SCRATCH_B, ScriptSlowExitKind::RhsNotInt32)?;
+            } else {
+                self.load_operand(rhs, SCRATCH_B)?;
+            }
+            let word =
+                compare_reg_word(DataSize::W, AddOp::Sub, SCRATCH_A, SCRATCH_B, Shift::Lsl, 0)
+                    .map_err(ScriptError::Encode)?;
+            self.builder.encoder_mut().emit_instruction_word(word);
+        }
+
+        let word = cset_word(DataSize::W, SCRATCH_A, condition).map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        // ValueFalse == 6, so 6 + (0|1) yields the boolean JSValue.
+        self.materialize(ValueBits::FALSE.raw(), SCRATCH_B)?;
+        let word = add_sub_reg_flags_word(
+            DataSize::X,
+            AddOp::Add,
+            false,
+            SCRATCH_A,
+            SCRATCH_B,
+            SCRATCH_A,
+            Shift::Lsl,
+            0,
+        )
+        .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        Ok(())
+    }
+
+    fn emit_truthiness_branch(
+        &mut self,
+        index: usize,
+        value: Value,
+        target: LabelId,
+        jump_if_true: bool,
+    ) -> Result<(), ScriptError> {
+        let kind = self.kind_of(value)?;
+        match kind {
+            ValueKind::Boolean => {
+                self.load_operand(value, SCRATCH_A)?;
+                let word = compare_imm_word(DataSize::X, AddOp::Sub, SCRATCH_A, 6, 0)
+                    .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                let condition = if jump_if_true {
+                    Condition::Ne
+                } else {
+                    Condition::Eq
+                };
+                self.builder
+                    .cond_branch(SiteId(index as u32), condition, target)
+                    .map_err(ScriptError::Block)?;
+            }
+            ValueKind::Int32 => {
+                self.load_operand(value, SCRATCH_A)?;
+                let word = compare_imm_word(DataSize::W, AddOp::Sub, SCRATCH_A, 0, 0)
+                    .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                let condition = if jump_if_true {
+                    Condition::Ne
+                } else {
+                    Condition::Eq
+                };
+                self.builder
+                    .cond_branch(SiteId(index as u32), condition, target)
+                    .map_err(ScriptError::Block)?;
+            }
+            ValueKind::Double => {
+                self.load_operand(value, SCRATCH_A)?;
+                self.materialize(DOUBLE_OFFSET, SCRATCH_C)?;
+                let word = add_sub_reg_flags_word(
+                    DataSize::X,
+                    AddOp::Sub,
+                    false,
+                    SCRATCH_A,
+                    SCRATCH_A,
+                    SCRATCH_C,
+                    Shift::Lsl,
+                    0,
+                )
+                .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                self.builder
+                    .encoder_mut()
+                    .emit_instruction_word(fmov_from_gpr_word(super::double::Fpr::D16, SCRATCH_A));
+                let after = self.builder.new_label().map_err(ScriptError::Block)?;
+                // NaN and both zeros are false.
+                self.builder.encoder_mut().emit_instruction_word(fcmp_word(
+                    super::double::Fpr::D16,
+                    super::double::Fpr::D16,
+                ));
+                if jump_if_true {
+                    self.builder
+                        .cond_branch(SiteId(index as u32), Condition::Vs, after)
+                        .map_err(ScriptError::Block)?;
+                } else {
+                    self.builder
+                        .cond_branch(SiteId(index as u32), Condition::Vs, target)
+                        .map_err(ScriptError::Block)?;
+                }
+                self.builder
+                    .encoder_mut()
+                    .emit_instruction_word(fcmp_zero_word(super::double::Fpr::D16));
+                let zero_condition = if jump_if_true {
+                    Condition::Eq
+                } else {
+                    Condition::Eq
+                };
+                let zero_target = if jump_if_true { after } else { target };
+                self.builder
+                    .cond_branch(SiteId(index as u32), zero_condition, zero_target)
+                    .map_err(ScriptError::Block)?;
+                if jump_if_true {
+                    self.builder
+                        .branch(SiteId(index as u32), target)
+                        .map_err(ScriptError::Block)?;
+                    self.builder.bind(after).map_err(ScriptError::Block)?;
+                }
+            }
+            ValueKind::Null | ValueKind::Undefined => {
+                if !jump_if_true {
+                    self.builder
+                        .branch(SiteId(index as u32), target)
+                        .map_err(ScriptError::Block)?;
+                }
+            }
+            ValueKind::Unknown => {
+                self.load_operand(value, SCRATCH_A)?;
+                let after = self.builder.new_label().map_err(ScriptError::Block)?;
+                let word = compare_imm_word(DataSize::X, AddOp::Sub, SCRATCH_A, 7, 0)
+                    .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                if jump_if_true {
+                    self.builder
+                        .cond_branch(SiteId(index as u32), Condition::Eq, target)
+                        .map_err(ScriptError::Block)?;
+                } else {
+                    self.builder
+                        .cond_branch(SiteId(index as u32), Condition::Eq, after)
+                        .map_err(ScriptError::Block)?;
+                }
+                let word = compare_imm_word(DataSize::X, AddOp::Sub, SCRATCH_A, 6, 0)
+                    .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                if jump_if_true {
+                    self.builder
+                        .cond_branch(SiteId(index as u32), Condition::Eq, after)
+                        .map_err(ScriptError::Block)?;
+                } else {
+                    self.builder
+                        .cond_branch(SiteId(index as u32), Condition::Eq, target)
+                        .map_err(ScriptError::Block)?;
+                }
+                let word = compare_reg_word(
+                    DataSize::X,
+                    AddOp::Sub,
+                    SCRATCH_A,
+                    NUMBER_TAG,
+                    Shift::Lsl,
+                    0,
+                )
+                .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                self.emit_slow_branch(
+                    index,
+                    Condition::Lo,
+                    ScriptSlowExitKind::UnsupportedTruthiness,
+                )?;
+                let word = compare_imm_word(DataSize::W, AddOp::Sub, SCRATCH_A, 0, 0)
+                    .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                let condition = if jump_if_true {
+                    Condition::Ne
+                } else {
+                    Condition::Eq
+                };
+                self.builder
+                    .cond_branch(SiteId(index as u32), condition, target)
+                    .map_err(ScriptError::Block)?;
+                self.builder.bind(after).map_err(ScriptError::Block)?;
+            }
+            ValueKind::NonNumber => {
+                return Err(ScriptError::UnsupportedValue {
+                    offset: self.ops[index].offset,
+                    reason: "truthiness of a non-scalar value",
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_equality_branch(
+        &mut self,
+        index: usize,
+        lhs: Value,
+        rhs: Value,
+        target: LabelId,
+        jump_if_equal: bool,
+    ) -> Result<(), ScriptError> {
+        let left_kind = self.kind_of(lhs)?;
+        let right_kind = self.kind_of(rhs)?;
+        let condition = if jump_if_equal {
+            Condition::Eq
+        } else {
+            Condition::Ne
+        };
+        if left_kind == ValueKind::Double && right_kind == ValueKind::Double {
+            self.load_operand(lhs, SCRATCH_A)?;
+            self.load_operand(rhs, SCRATCH_B)?;
+            self.materialize(DOUBLE_OFFSET, SCRATCH_C)?;
+            for (bits, fpr) in [(SCRATCH_A, 16u8), (SCRATCH_B, 17u8)] {
+                let word = add_sub_reg_flags_word(
+                    DataSize::X,
+                    AddOp::Sub,
+                    false,
+                    bits,
+                    bits,
+                    SCRATCH_C,
+                    Shift::Lsl,
+                    0,
+                )
+                .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                let fpr = super::double::Fpr::new(fpr).expect("d16/d17 are valid");
+                self.builder
+                    .encoder_mut()
+                    .emit_instruction_word(fmov_from_gpr_word(fpr, bits));
+            }
+            self.builder
+                .encoder_mut()
+                .emit_instruction_word(fcmp_word(super::double::Fpr::D16, super::double::Fpr::D17));
+        } else {
+            if left_kind != ValueKind::Int32 && left_kind != ValueKind::Boolean {
+                self.emit_guarded_operand(
+                    index,
+                    lhs,
+                    SCRATCH_A,
+                    ScriptSlowExitKind::UnsupportedEquality,
+                )?;
+            } else {
+                self.load_operand(lhs, SCRATCH_A)?;
+            }
+            if right_kind != ValueKind::Int32 && right_kind != ValueKind::Boolean {
+                self.emit_guarded_operand(
+                    index,
+                    rhs,
+                    SCRATCH_B,
+                    ScriptSlowExitKind::UnsupportedEquality,
+                )?;
+            } else {
+                self.load_operand(rhs, SCRATCH_B)?;
+            }
+            let word =
+                compare_reg_word(DataSize::X, AddOp::Sub, SCRATCH_A, SCRATCH_B, Shift::Lsl, 0)
+                    .map_err(ScriptError::Encode)?;
+            self.builder.encoder_mut().emit_instruction_word(word);
+        }
+        self.builder
+            .cond_branch(SiteId(index as u32), condition, target)
+            .map_err(ScriptError::Block)?;
+        Ok(())
+    }
+
+    fn emit_return_value(&mut self, value: Value) -> Result<(), ScriptError> {
+        match value {
+            Value::Register(register) => {
+                if let Some(index) = constant_index(register) {
+                    let word = constant_value(self.block, index)?;
+                    self.materialize(word.raw(), Gpr::X0)?;
+                } else {
+                    let home = self.home(register)?;
+                    self.load_home(home, Gpr::X0)?;
+                }
+            }
+            _ => {
+                return Err(ScriptError::UnsupportedValue {
+                    offset: 0,
+                    reason: "return value is not a virtual register",
+                });
+            }
+        }
+        self.builder.emit_epilogue().map_err(ScriptError::Block)?;
+        self.builder.emit_return();
+        Ok(())
+    }
+
+    fn run(mut self) -> Result<Self, ScriptError> {
+        self.builder.emit_prologue().map_err(ScriptError::Block)?;
+        let mut index = 0usize;
+        while index < self.ops.len() {
+            let offset = self.ops[index].offset;
+            self.bind_offset(offset)?;
+            let opcode = self.ops[index].opcode;
+            let operands = self.ops[index].operands.clone();
+            let site = instruction_site(index);
+
+            match opcode {
+                OP_ENTER | OP_LOOP_HINT => {
+                    index += 1;
+                }
+                OP_MOV => {
+                    let consumed = self.emit_mov(index, site)?;
+                    index += consumed;
+                }
+                _ => {
+                    let emits_code = opcode != OP_ENTER;
+                    if emits_code {
+                        self.builder.begin_site(site).map_err(ScriptError::Block)?;
+                        self.builder.set_resume_offset(site, offset);
+                    }
+                    match opcode {
+                        OP_GET_ARGUMENT => {
+                            let dst =
+                                register(&operands, 0).ok_or(ScriptError::InvalidRegister {
+                                    offset,
+                                    register: 0,
+                                })?;
+                            let argument = match operands.get(1) {
+                                Some(Value::Int(value)) if (0..8).contains(value) => *value as u8,
+                                _ => {
+                                    return Err(ScriptError::UnsupportedValue {
+                                        offset,
+                                        reason: "argument index outside x0..x7",
+                                    });
+                                }
+                            };
+                            let home = self.home(dst)?;
+                            self.store_home(home, argument_register(argument))?;
+                        }
+                        OP_ADD | OP_SUB | OP_MUL => {
+                            let dst =
+                                register(&operands, 0).ok_or(ScriptError::InvalidRegister {
+                                    offset,
+                                    register: 0,
+                                })?;
+                            let lhs = *operands.get(1).ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing lhs",
+                            })?;
+                            let rhs = *operands.get(2).ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing rhs",
+                            })?;
+                            let left_kind = self.kind_of(lhs)?;
+                            let right_kind = self.kind_of(rhs)?;
+                            if left_kind == ValueKind::Double && right_kind == ValueKind::Double {
+                                self.emit_double_binary(opcode, lhs, rhs)?;
+                            } else {
+                                let guarded_lhs = left_kind != ValueKind::Int32;
+                                let guarded_rhs = right_kind != ValueKind::Int32;
+                                self.emit_int_binary(
+                                    index,
+                                    opcode,
+                                    lhs,
+                                    rhs,
+                                    guarded_lhs,
+                                    guarded_rhs,
+                                )?;
+                            }
+                            let home = self.home(dst)?;
+                            self.store_home(home, SCRATCH_A)?;
+                        }
+                        OP_LESS | OP_LESSEQ | OP_GREATER | OP_GREATEREQ | OP_EQ | OP_NEQ => {
+                            let dst =
+                                register(&operands, 0).ok_or(ScriptError::InvalidRegister {
+                                    offset,
+                                    register: 0,
+                                })?;
+                            let lhs = *operands.get(1).ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing lhs",
+                            })?;
+                            let rhs = *operands.get(2).ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing rhs",
+                            })?;
+                            self.emit_comparison(index, opcode, lhs, rhs)?;
+                            let home = self.home(dst)?;
+                            self.store_home(home, SCRATCH_A)?;
+                        }
+                        OP_JMP => {
+                            let target = self.ops[index]
+                                .branch_target
+                                .ok_or(ScriptError::UnsupportedBranch { offset })?;
+                            let label = self.label_for_offset(target)?;
+                            self.builder
+                                .branch(site, label)
+                                .map_err(ScriptError::Block)?;
+                        }
+                        OP_JTRUE | OP_JFALSE => {
+                            let value = *operands.first().ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing condition",
+                            })?;
+                            let target = self.ops[index]
+                                .branch_target
+                                .ok_or(ScriptError::UnsupportedBranch { offset })?;
+                            let label = self.label_for_offset(target)?;
+                            self.emit_truthiness_branch(index, value, label, opcode == OP_JTRUE)?;
+                        }
+                        OP_JEQ | OP_JNEQ => {
+                            let lhs = *operands.first().ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing lhs",
+                            })?;
+                            let rhs = *operands.get(1).ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing rhs",
+                            })?;
+                            let target = self.ops[index]
+                                .branch_target
+                                .ok_or(ScriptError::UnsupportedBranch { offset })?;
+                            let label = self.label_for_offset(target)?;
+                            self.emit_equality_branch(index, lhs, rhs, label, opcode == OP_JEQ)?;
+                        }
+                        OP_RET => {
+                            let value = *operands.first().ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing return value",
+                            })?;
+                            self.emit_return_value(value)?;
+                        }
+                        _ => {
+                            return Err(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "opcode reached emission without support",
+                            });
+                        }
+                    }
+                    if emits_code {
+                        self.builder.end_site(site).map_err(ScriptError::Block)?;
+                    }
+                    index += 1;
+                }
+            }
+        }
+
+        // Fallback return for fallthrough paths.
+        let last = self.ops.last().map(|op| op.opcode);
+        if !matches!(last, Some(OP_RET) | Some(OP_JMP)) {
+            self.materialize(ValueBits::UNDEFINED.raw(), Gpr::X0)?;
+            self.builder.emit_epilogue().map_err(ScriptError::Block)?;
+            self.builder.emit_return();
+        }
+
+        // Shared slow stub restores the frame before returning.
+        let slow_stub_offset = self.builder.len();
+        self.builder
+            .bind(self.slow_label)
+            .map_err(ScriptError::Block)?;
+        emit_stack_adjust(self.builder.encoder_mut(), self.frame.frame_size, true)
+            .map_err(ScriptError::Frame)?;
+        self.builder.emit_return();
+        for exit in &mut self.slow_exits {
+            exit.target_offset = slow_stub_offset;
+        }
+
+        Ok(self)
+    }
+
+    fn emit_mov(&mut self, index: usize, site: SiteId) -> Result<usize, ScriptError> {
+        let offset = self.ops[index].offset;
+        let dst = register(&self.ops[index].operands, 0).ok_or(ScriptError::InvalidRegister {
+            offset,
+            register: 0,
+        })?;
+        let src = *self.ops[index]
+            .operands
+            .get(1)
+            .ok_or(ScriptError::UnsupportedValue {
+                offset,
+                reason: "missing move source",
+            })?;
+
+        // Bytecode moves are sequential. Batch only a run whose destinations and
+        // sources are pairwise disjoint, where scheduling order is irrelevant.
+        let mut moves: Vec<(Gpr, Gpr)> = Vec::new();
+        let mut destinations = BTreeSet::new();
+        let mut sources = BTreeSet::new();
+        let mut cursor = index;
+        while cursor < self.ops.len() && self.ops[cursor].opcode == OP_MOV {
+            if cursor > index && self.branch_targets.contains(&self.ops[cursor].offset) {
+                break;
+            }
+            let dst_register = match register(&self.ops[cursor].operands, 0) {
+                Some(register) if constant_index(register).is_none() => register,
+                _ => break,
+            };
+            let src_value = match self.ops[cursor].operands.get(1) {
+                Some(Value::Register(register)) if constant_index(*register).is_none() => *register,
+                _ => break,
+            };
+            let (Home::Reg(dst_home), Home::Reg(src_home)) =
+                (self.home(dst_register)?, self.home(src_value)?)
+            else {
+                break;
+            };
+            if dst_home.code() == src_home.code()
+                || destinations.contains(&dst_home.code())
+                || destinations.contains(&src_home.code())
+                || sources.contains(&dst_home.code())
+                || sources.contains(&src_home.code())
+            {
+                break;
+            }
+            moves.push((dst_home, src_home));
+            destinations.insert(dst_home.code());
+            sources.insert(src_home.code());
+            cursor += 1;
+        }
+
+        if moves.len() > 1 {
+            self.builder.begin_site(site).map_err(ScriptError::Block)?;
+            self.builder.set_resume_offset(site, offset);
+            let schedule =
+                schedule_parallel_moves(&moves, Some(MOVE_SCRATCH)).map_err(|error| {
+                    ScriptError::UnsupportedValue {
+                        offset,
+                        reason: error_text(error),
+                    }
+                })?;
+            for (dst, src) in schedule {
+                let word = mov_reg_word(DataSize::X, dst, src);
+                self.builder.encoder_mut().emit_instruction_word(word);
+            }
+            self.builder.end_site(site).map_err(ScriptError::Block)?;
+            return Ok(cursor - index);
+        }
+
+        // Single move (possibly memory/constant).
+        if let (Home::Reg(dst_home), Value::Register(src_register)) = (self.home(dst)?, src)
+            && constant_index(src_register).is_none()
+            && matches!(self.home(src_register)?, Home::Reg(_))
+        {
+            // Same-register identity move emits nothing.
+            if let Home::Reg(src_home) = self.home(src_register)?
+                && src_home.code() == dst_home.code()
+            {
+                return Ok(1);
+            }
+        }
+        self.builder.begin_site(site).map_err(ScriptError::Block)?;
+        self.builder.set_resume_offset(site, offset);
+        self.load_operand(src, SCRATCH_A)?;
+        let home = self.home(dst)?;
+        self.store_home(home, SCRATCH_A)?;
+        self.builder.end_site(site).map_err(ScriptError::Block)?;
+        Ok(1)
+    }
+
+    fn finish(self) -> Result<CompiledScriptBlock, ScriptError> {
+        let ScriptCompiler {
+            builder,
+            frame: _,
+            allocation,
+            analysis,
+            slow_exits,
+            ..
+        } = self;
+        let linked = builder.finish().map_err(ScriptError::Block)?;
+        let _ = allocation;
+        Ok(CompiledScriptBlock {
+            linked,
+            info: analysis.info.clone(),
+            analysis,
+            slow_exits,
+        })
+    }
+}
+
+fn ops_branch_targets(ops: &[DecodedOp]) -> BTreeSet<usize> {
+    ops.iter().filter_map(|op| op.branch_target).collect()
+}
+
+fn error_text(error: super::integer::ParallelMoveError) -> &'static str {
+    match error {
+        super::integer::ParallelMoveError::CycleWithoutScratch => "move cycle without scratch",
+        super::integer::ParallelMoveError::DuplicateDestination(_) => "duplicate move destination",
+        super::integer::ParallelMoveError::ScratchConflict(_) => "move scratch conflict",
+        super::integer::ParallelMoveError::ReservedRegister(_) => "reserved move register",
+    }
+}
+
+/// Compile one frontend block into a linked, non-executable ARM64 block.
+pub fn compile_block(
+    block: BlockView<'_>,
+    class: BlockClass,
+) -> Result<CompiledScriptBlock, ScriptError> {
+    let analysis = analyze_block(block, class)?;
+    if !analysis.unsupported.is_empty() {
+        return Err(ScriptError::Unsupported(analysis.unsupported.clone()));
+    }
+    let ops = decode_ops(block)?;
+    let allocation = allocate(block, &analysis)?;
+    let compiler = ScriptCompiler::new(block, analysis, ops, allocation)?;
+    compiler.run()?.finish()
+}
+
+/// Compile the entry block of a compiled script.
+pub fn compile_entry(script: &crate::compiler::Script) -> Result<CompiledScriptBlock, ScriptError> {
+    compile_block(script.entry_block(), BlockClass::Entry)
+}
+
+/// Compile one function block of a compiled script.
+pub fn compile_function(
+    script: &crate::compiler::Script,
+    index: usize,
+) -> Result<CompiledScriptBlock, ScriptError> {
+    let block = script
+        .function_block(index)
+        .ok_or(ScriptError::UnsupportedValue {
+            offset: 0,
+            reason: "function index out of bounds",
+        })?;
+    compile_block(block, BlockClass::Function(index as u32))
 }
