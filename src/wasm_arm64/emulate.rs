@@ -53,6 +53,7 @@ pub enum TableFunction {
 pub struct ImportedFunction {
     pub params: Vec<ValType>,
     pub result: Option<ValType>,
+    pub results: Vec<ValType>,
     pub value: i64,
 }
 
@@ -226,6 +227,8 @@ pub enum EmuError {
         expected: ValType,
         value: i64,
     },
+    /// An imported function cannot supply more than one result in this model.
+    UnsupportedImportedResults { pc: usize, results: usize },
     /// The requested export is not a function export.
     MissingExport,
     /// A checked OSR region was left for a non-normal reason.
@@ -243,6 +246,8 @@ pub struct Emulation {
     pub calls: usize,
     /// `d0` at `ret`, for f32/f64 results.
     pub fp_value: u64,
+    /// All results, in declaration order.
+    pub results: Vec<(ValType, i64)>,
     /// Linear-memory length at return, in bytes.
     pub memory_len: usize,
     /// Entry-function code size, in AArch64 words.
@@ -888,12 +893,14 @@ fn execute_function(
                 }
                 pc = next;
             }
-            Step::Call {
-                callee,
-                arguments,
-                result,
-                wasm_offset,
-            } => {
+            Step::Call { site } => {
+                let call_site = lowered.calls.get(site).ok_or(EmuError::MissingCallee {
+                    pc,
+                    callee: usize::MAX,
+                })?;
+                let callee = call_site.callee as usize;
+                let arguments = call_site.arguments;
+                let wasm_offset = call_site.wasm_offset;
                 if depth >= MAX_CALL_DEPTH {
                     if let Some(state) = osr_stack.last() {
                         let recovered = recover_without_operands(
@@ -964,7 +971,7 @@ fn execute_function(
                     .get(callee)
                     .ok_or(EmuError::MissingCallee { pc, callee })?;
                 if callee_function.params.len() as u32 != arguments
-                    || callee_function.result != result
+                    || callee_function.results != call_site.results
                 {
                     return Err(EmuError::CallSignature { pc });
                 }
@@ -1143,7 +1150,7 @@ fn execute_function(
                         TableFunction::Defined(callee) => {
                             let callee_function = callees.get(callee as usize);
                             if callee_function.is_none_or(|callee| {
-                                callee.params != site.params || callee.result != site.result
+                                callee.params != site.params || callee.results != site.results
                             }) {
                                 Some(TrapKind::BadSignature)
                             } else {
@@ -1153,7 +1160,7 @@ fn execute_function(
                         TableFunction::Imported(import) => {
                             let imported = table.imports.get(import as usize);
                             if imported.is_none_or(|imported| {
-                                imported.params != site.params || imported.result != site.result
+                                imported.params != site.params || imported.results != site.results
                             }) {
                                 Some(TrapKind::BadSignature)
                             } else {
@@ -1204,7 +1211,13 @@ fn execute_function(
                         let imported = &table.imports[import as usize];
                         *calls += 1;
                         dispatch.calls += 1;
-                        match site.result {
+                        if site.results.len() > 1 {
+                            return Err(EmuError::UnsupportedImportedResults {
+                                pc,
+                                results: site.results.len(),
+                            });
+                        }
+                        match site.results.first() {
                             Some(ValType::I32) => {
                                 x[0] = u64::from(imported.value as u32);
                             }
@@ -1455,9 +1468,39 @@ fn execute_function(
                 pc += 4;
             }
             Step::Return => {
+                let mut results = Vec::with_capacity(lowered.results.len());
+                let mut integers = 0usize;
+                let mut floats = 0usize;
+                for &ty in &lowered.results {
+                    let value = match ty {
+                        ValType::I32 => {
+                            let value = x[integers] as u32 as i32;
+                            integers += 1;
+                            i64::from(value)
+                        }
+                        ValType::I64 => {
+                            let value = x[integers] as i64;
+                            integers += 1;
+                            value
+                        }
+                        ValType::F32 => {
+                            let value = fp[floats] as u32;
+                            floats += 1;
+                            i64::from(value)
+                        }
+                        ValType::F64 => {
+                            let value = fp[floats] as i64;
+                            floats += 1;
+                            value
+                        }
+                        _ => 0,
+                    };
+                    results.push((ty, value));
+                }
                 return Ok(Emulation {
                     value: x[0],
                     fp_value: fp[0],
+                    results,
                     steps: *steps,
                     calls: *calls,
                     memory_len: *linear_len as usize,
@@ -1570,7 +1613,11 @@ fn recover_operands(
                     read_u64(memory, sp + u64::from(layout.local_offset(index))).unwrap_or(0)
                 }
             };
-            (ty, value as i64)
+            let value = match ty {
+                ValType::F32 => i64::from(value as u32),
+                _ => value as i64,
+            };
+            (ty, value)
         })
         .collect()
 }
@@ -1820,15 +1867,8 @@ struct OsrState {
 enum Step {
     Next,
     Branch(i64),
-    Call {
-        callee: usize,
-        arguments: u32,
-        result: Option<ValType>,
-        wasm_offset: usize,
-    },
-    CallIndirect {
-        site: usize,
-    },
+    Call { site: usize },
+    CallIndirect { site: usize },
     Grow,
     Return,
 }
@@ -1889,13 +1929,8 @@ fn execute(
             if growths.iter().any(|site| site.offset == pc) {
                 return Ok(Step::Grow);
             }
-            if let Some(site) = calls.iter().find(|site| site.offset == pc) {
-                return Ok(Step::Call {
-                    callee: site.callee as usize,
-                    arguments: site.arguments,
-                    result: site.result,
-                    wasm_offset: site.wasm_offset,
-                });
+            if let Some(site) = calls.iter().position(|site| site.offset == pc) {
+                return Ok(Step::Call { site });
             }
             return Err(EmuError::Unsupported { pc, word }); // unrecorded bl
         }
@@ -2153,10 +2188,22 @@ fn execute(
         let rn = (word >> 5) & 0x1f;
         let rd = word & 0x1f;
         let bits = if sf == 1 { 64 } else { 32 };
+        let value = read_reg(x, *sp, rn, false);
+        if opc == 0 && immr == 0 && matches!(imms, 7 | 15 | 31) {
+            let width = imms + 1;
+            let shift = 64 - width;
+            let result = ((value << shift) as i64 >> shift) as u64;
+            let result = if sf == 1 {
+                result
+            } else {
+                result & 0xffff_ffff
+            };
+            write_reg(x, sp, rd, result, false);
+            return Ok(Step::Next);
+        }
         if imms != bits - 1 {
             return Err(EmuError::Unsupported { pc, word });
         }
-        let value = read_reg(x, *sp, rn, false);
         let result = match opc {
             2 => value.wrapping_shr(immr),
             0 => {

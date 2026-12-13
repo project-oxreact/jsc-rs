@@ -9,9 +9,10 @@
 //! Frame layout and prologue/epilogue for the Wasm ARM64 backend.
 //!
 //! The entry contract is: `x0` is the linear-memory base, `x1` is its length
-//! in bytes, and up to six Wasm parameters follow in `x2`..`x7`. The return
-//! value, if any, is left in `x0`. `x27` holds the memory base and `x26` the
-//! memory length. `x27` is callee-saved with `x19`..`x25`; `x26` is
+//! in bytes, up to six integer Wasm parameters follow in `x2`..`x7`, and up to
+//! eight floating parameters follow in `d0`..`d7`. Integer results are left in
+//! `x0`.. in declaration order and floating results in `d0`.. in declaration
+//! order. `x27` holds the memory base and `x26` the memory length. `x27` is callee-saved with `x19`..`x25`; `x26` is
 //! intentionally caller-saved so a callee that grows memory leaves the new
 //! length visible to its caller.
 //!

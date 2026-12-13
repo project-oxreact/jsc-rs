@@ -63,7 +63,15 @@ pub fn evaluate_memory_grow(
                 stack.pop();
             }
             Op::Unreachable => return Err(TrapKind::Unreachable),
-            Op::Return => return Ok((result(&stack), memory_len)),
+            Op::Return { results } => {
+                return Ok((
+                    take_values(&mut stack, results.len())?
+                        .into_iter()
+                        .map(|(_, value)| value)
+                        .collect(),
+                    memory_len,
+                ));
+            }
             Op::Block { .. } | Op::Loop { .. } | Op::End { .. } => {}
             Op::If { else_target, .. } => {
                 let (_, condition) = pop(&mut stack)?;
@@ -78,42 +86,47 @@ pub fn evaluate_memory_grow(
             }
             Op::Br {
                 target,
-                value,
+                values,
                 target_base,
                 ..
             } => {
-                let carried = if value.is_some() {
-                    Some(pop(&mut stack)?)
-                } else {
-                    None
-                };
+                let carried = take_values(&mut stack, values.len())?;
                 stack.truncate(target_base as usize);
-                if let Some(carried) = carried {
-                    stack.push(carried);
-                }
+                stack.extend(carried);
                 pc = target;
                 continue;
             }
             Op::BrIf {
                 target,
-                value,
+                values,
                 target_base,
                 ..
             } => {
                 let (_, condition) = pop(&mut stack)?;
                 if condition as i32 != 0 {
-                    let carried = if value.is_some() {
-                        Some(pop(&mut stack)?)
-                    } else {
-                        None
-                    };
+                    let carried = take_values(&mut stack, values.len())?;
                     stack.truncate(target_base as usize);
-                    if let Some(carried) = carried {
-                        stack.push(carried);
-                    }
+                    stack.extend(carried);
                     pc = target;
                     continue;
                 }
+            }
+            Op::BrTable {
+                entries,
+                count,
+                default,
+            } => {
+                let (_, index) = pop(&mut stack)?;
+                let entry = if (0..i64::from(count)).contains(&index) {
+                    entries[index as usize]
+                } else {
+                    default
+                };
+                let carried = take_values(&mut stack, entry.values.len())?;
+                stack.truncate(entry.target_base as usize);
+                stack.extend(carried);
+                pc = entry.target;
+                continue;
             }
             Op::Select(ty) => {
                 let (_, condition) = pop(&mut stack)?;
@@ -298,6 +311,51 @@ pub fn evaluate_memory_grow(
             Op::F32ReinterpretI32 => {
                 let value = pop(&mut stack)?.1;
                 stack.push((ValType::F32, i64::from(value as u32)));
+            }
+            Op::I32WrapI64 => {
+                let value = pop(&mut stack)?.1;
+                push_i32(&mut stack, value as i32);
+            }
+            Op::I64ExtendI32S => {
+                let value = pop(&mut stack)?.1 as i32;
+                stack.push((ValType::I64, i64::from(value)));
+            }
+            Op::I64ExtendI32U => {
+                let value = pop(&mut stack)?.1 as u32;
+                stack.push((ValType::I64, i64::from(value)));
+            }
+            Op::I32Extend8S => {
+                let value = pop(&mut stack)?.1 as u8 as i8;
+                push_i32(&mut stack, i32::from(value));
+            }
+            Op::I32Extend16S => {
+                let value = pop(&mut stack)?.1 as u16 as i16;
+                push_i32(&mut stack, i32::from(value));
+            }
+            Op::I64Extend8S => {
+                let value = pop(&mut stack)?.1 as u8 as i8;
+                stack.push((ValType::I64, i64::from(value)));
+            }
+            Op::I64Extend16S => {
+                let value = pop(&mut stack)?.1 as u16 as i16;
+                stack.push((ValType::I64, i64::from(value)));
+            }
+            Op::I64Extend32S => {
+                let value = pop(&mut stack)?.1;
+                stack.push((ValType::I64, i64::from(value as i32)));
+            }
+            Op::F32Copysign => {
+                let rhs = f32::from_bits(pop(&mut stack)?.1 as u32);
+                let lhs = f32::from_bits(pop(&mut stack)?.1 as u32);
+                let bits = (lhs.to_bits() & 0x7fff_ffff) | (rhs.to_bits() & 0x8000_0000);
+                stack.push((ValType::F32, i64::from(bits)));
+            }
+            Op::F64Copysign => {
+                let rhs = f64::from_bits(pop(&mut stack)?.1 as u64);
+                let lhs = f64::from_bits(pop(&mut stack)?.1 as u64);
+                let bits = (lhs.to_bits() & 0x7fff_ffff_ffff_ffff)
+                    | (rhs.to_bits() & 0x8000_0000_0000_0000);
+                stack.push((ValType::F64, bits as i64));
             }
             Op::F64Const(bits) => stack.push((ValType::F64, bits as i64)),
             Op::F64Add | Op::F64Sub | Op::F64Mul | Op::F64Div | Op::F64Min | Op::F64Max => {
@@ -555,6 +613,17 @@ fn memory_range(
         return Err(TrapKind::OutOfBoundsMemory);
     }
     Ok((address, end))
+}
+
+fn take_values(
+    stack: &mut Vec<(ValType, i64)>,
+    count: usize,
+) -> Result<Vec<(ValType, i64)>, TrapKind> {
+    if count > stack.len() {
+        return Err(TrapKind::Unreachable);
+    }
+    let start = stack.len() - count;
+    Ok(stack.split_off(start))
 }
 
 fn pop(stack: &mut Vec<(ValType, i64)>) -> Result<(ValType, i64), TrapKind> {

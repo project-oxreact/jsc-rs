@@ -10,29 +10,28 @@
 //! Checked lowering of a validated Wasm function to AArch64 words.
 //!
 //! This is a small direct backend. It decodes a bounded, validated subset —
-//! i32/i64 constants, locals, wrapping arithmetic, bitwise/shift, comparisons,
-//! division/remainder with zero traps, `drop`, `select`, `return`,
-//! `unreachable`, value-carrying structured control flow with multi-depth
-//! branches, zero/sign-extending narrow loads and stores, `memory.size`,
-//! `memory.grow`, direct calls to defined functions, and a bounded
-//! scalar-`f64` conversion subset (`f64.const`, i32/i64 conversions in both
-//! directions, checked truncation traps, and reinterpretations) — and emits
+//! scalar i32/i64/f32/f64 constants, locals and arithmetic, comparisons,
+//! conversions and copies, division/remainder and truncation traps, `drop`,
+//! `select`, `return`, `unreachable`, structured control flow with block
+//! parameters, multi-value results, multi-depth branches and `br_table`,
+//! zero/sign-extending narrow loads and stores, `memory.size`, `memory.grow`,
+//! direct calls and checked indirect calls to defined functions — and emits
 //! AArch64 through [`super::encoder`] and [`super::fp`] with a
 //! [`super::frame`] layout and simple integer/FP register allocators that spill
 //! the oldest live operand. [`ModulePlan`] lowers every defined function,
 //! checks call signatures and records exports for guarded dispatch. Calls
 //! follow the frame contract (`x0`/`x1` memory base/length, `x2`..`x7`
-//! arguments, `x0` result), spill caller-saved live operands, and record a
-//! [`CallSite`] plus precise [`ExitSite`]s with live-value stack maps. The
-//! memory length lives in caller-visible `x26`, so growth survives a call. It
-//! does not allocate executable memory or run native code.
+//! integer arguments, `d0`..`d7` floating arguments, integer results in
+//! `x0`.. and floating results in `d0`..), spill caller-saved live operands,
+//! and record a [`CallSite`] plus precise [`ExitSite`]s with live-value stack
+//! maps. The memory length lives in caller-visible `x26`, so growth survives a
+//! call. It does not allocate executable memory or run native code.
 //!
-//! `f64` locals are supported, but `f64` parameters, results, block results,
-//! `select`, loads/stores and arithmetic are outside this milestone, as are
-//! `f32`, block parameters/multi-value blocks, imported direct calls, more than
-//! six arguments, multiple results, references, globals, table mutation and
-//! `br_table`. They are reported as [`LowerError::Unsupported`] rather than
-//! mis-lowered.
+//! Bounded limits are explicit: at most eight block/result values and eight
+//! explicit `br_table` targets, no imported direct calls, no multiple tables
+//! or memories, and no references, globals, table mutation or unsupported
+//! numeric prefixes. These are reported as [`LowerError::Unsupported`] rather
+//! than mis-lowered.
 
 use core::fmt;
 
@@ -162,8 +161,10 @@ pub struct CallSite {
     pub callee: u32,
     /// Number of Wasm arguments.
     pub arguments: u32,
-    /// Result type, if any.
+    /// Result type when exactly one value is returned.
     pub result: Option<ValType>,
+    /// Full result type list.
+    pub results: Vec<ValType>,
     /// Pre-call operand state, including the arguments.
     pub stack_map: StackMap,
     /// Live operand state at the `bl`, after arguments and caller-saved spills.
@@ -198,8 +199,10 @@ pub struct CallIndirectSite {
     pub arguments: u32,
     /// Parameter types from the type index.
     pub params: Vec<ValType>,
-    /// Result type, if any.
+    /// Result type when exactly one value is returned.
     pub result: Option<ValType>,
+    /// Full result type list.
+    pub results: Vec<ValType>,
     /// Pre-instruction operand state, including arguments and table index.
     pub stack_map: StackMap,
     /// Live state at the helper `bl`, after argument/table-index spills.
@@ -247,9 +250,95 @@ pub struct ExitSite {
     pub stack_map: StackMap,
 }
 
+/// The maximum number of parameters or results a block signature or a
+/// multi-value result list may carry in this bounded backend.
+pub const MAX_MULTI_VALUES: usize = 8;
+
+/// The maximum number of explicit targets in a lowered `br_table`.
+pub const MAX_BR_TABLE_TARGETS: usize = 8;
+
+/// A small, copyable sequence of value types, used for block signatures and
+/// multi-value results without allocating inside [`Op`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TypeSeq {
+    types: [ValType; MAX_MULTI_VALUES],
+    len: u8,
+}
+
+impl TypeSeq {
+    /// An empty sequence.
+    pub const EMPTY: Self = Self {
+        types: [ValType::I32; MAX_MULTI_VALUES],
+        len: 0,
+    };
+
+    /// Copies `types`, rejecting sequences beyond [`MAX_MULTI_VALUES`].
+    pub fn from_slice(types: &[ValType]) -> Result<Self, LowerError> {
+        if types.len() > MAX_MULTI_VALUES {
+            return Err(LowerError::Unsupported("too many block values"));
+        }
+        let mut result = Self::EMPTY;
+        result.types[..types.len()].copy_from_slice(types);
+        result.len = types.len() as u8;
+        Ok(result)
+    }
+
+    /// The types in order.
+    #[must_use]
+    pub fn as_slice(&self) -> &[ValType] {
+        &self.types[..self.len as usize]
+    }
+
+    /// Number of types.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// Whether the sequence is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The first type, for single-result compatibility.
+    #[must_use]
+    pub const fn first(&self) -> Option<ValType> {
+        if self.len == 0 {
+            None
+        } else {
+            Some(self.types[0])
+        }
+    }
+}
+
+/// One resolved `br_table` target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrTableEntry {
+    /// Decoded instruction index of the branch target.
+    pub target: usize,
+    /// Values carried to the target.
+    pub values: TypeSeq,
+    /// First join slot holding the carried values.
+    pub join: u32,
+    /// Operand-stack height just before the carried values at the target.
+    pub target_base: u32,
+}
+
+impl BrTableEntry {
+    const EMPTY: Self = Self {
+        target: usize::MAX,
+        values: TypeSeq::EMPTY,
+        join: 0,
+        target_base: 0,
+    };
+}
+
 /// The operation of one decoded instruction. The subset is intentionally
 /// small; unsupported opcodes never produce an [`Instr`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Keep bounded operands inline so a decoded operation stays Copy.
+#[allow(clippy::large_enum_variant)]
 pub enum Op {
     LocalGet(u32),
     LocalSet(u32),
@@ -306,58 +395,85 @@ pub enum Op {
     I64GeU,
     Drop,
     Unreachable,
-    Return,
+    Return {
+        results: TypeSeq,
+    },
     /// A block; `end` is the instruction after its `End`.
     Block {
         end: usize,
+        base: u32,
+        params: TypeSeq,
+        param_join: u32,
+        results: TypeSeq,
+        result_join: u32,
     },
     /// A loop; `start` is its first body instruction, `end` the instruction
     /// after its `End`.
     Loop {
         start: usize,
         end: usize,
+        base: u32,
+        params: TypeSeq,
+        param_join: u32,
+        results: TypeSeq,
+        result_join: u32,
     },
     /// An `if`; `else_target` is its `Else` (or synthetic else) and `end` the
     /// instruction after its `End`.
     If {
         else_target: usize,
         end: usize,
+        base: u32,
+        params: TypeSeq,
+        param_join: u32,
+        results: TypeSeq,
+        result_join: u32,
     },
     /// The `else` of an `if`; `end` is the instruction after the `End`.
     Else {
         end: usize,
         base: u32,
-        result: Option<ValType>,
-        join: u32,
+        params: TypeSeq,
+        param_join: u32,
+        results: TypeSeq,
+        result_join: u32,
         /// Whether the then arm reaches this point.
         fallthrough: bool,
     },
     /// Closes a block, loop or if.
     End {
         base: u32,
-        result: Option<ValType>,
-        join: u32,
+        params: TypeSeq,
+        param_join: u32,
+        results: TypeSeq,
+        result_join: u32,
         /// Whether the current arm reaches the end.
         fallthrough: bool,
         /// Whether any arm reaches the end.
         live: bool,
     },
-    /// Unconditional branch to `target`, carrying `value` in join slot `join`.
+    /// Unconditional branch to `target`, carrying `values` in join slots.
     /// `base` is the innermost control's operand base.
     Br {
         target: usize,
-        value: Option<ValType>,
+        values: TypeSeq,
         join: u32,
         base: u32,
         target_base: u32,
     },
     /// Conditional branch to `target`; the condition is the top operand and
-    /// `value` is carried in join slot `join`.
+    /// `values` are carried in join slots.
     BrIf {
         target: usize,
-        value: Option<ValType>,
+        values: TypeSeq,
         join: u32,
         target_base: u32,
+    },
+    /// A `br_table` with a bounded number of explicit targets.
+    BrTable {
+        entries: [BrTableEntry; MAX_BR_TABLE_TARGETS],
+        count: u8,
+        default: BrTableEntry,
     },
     /// `select`, choosing the first operand when the condition is nonzero.
     Select(ValType),
@@ -365,14 +481,14 @@ pub enum Op {
     Call {
         callee: u32,
         arguments: u32,
-        result: Option<ValType>,
+        results: TypeSeq,
     },
     /// A checked indirect call through a bounded table.
     CallIndirect {
         type_index: u32,
         table_index: u32,
         arguments: u32,
-        result: Option<ValType>,
+        results: TypeSeq,
     },
     /// A guarded load; the pointer is the top operand.
     Load {
@@ -452,6 +568,18 @@ pub enum Op {
     F64ReinterpretI64,
     I32ReinterpretF32,
     F32ReinterpretI32,
+    /// Integer width conversions and sign extensions.
+    I32WrapI64,
+    I64ExtendI32S,
+    I64ExtendI32U,
+    I32Extend8S,
+    I32Extend16S,
+    I64Extend8S,
+    I64Extend16S,
+    I64Extend32S,
+    /// Floating-point sign copies.
+    F32Copysign,
+    F64Copysign,
     /// f32/f64 conversions and integer truncations.
     F32ConvertI32S,
     F32ConvertI32U,
@@ -533,7 +661,7 @@ impl Op {
             | Op::LocalTee(_)
             | Op::Drop
             | Op::Unreachable
-            | Op::Return
+            | Op::Return { .. }
             | Op::Block { .. }
             | Op::Loop { .. }
             | Op::If { .. }
@@ -541,14 +669,29 @@ impl Op {
             | Op::End { .. }
             | Op::Br { .. }
             | Op::BrIf { .. }
+            | Op::BrTable { .. }
             | Op::Store { .. } => None,
             Op::Select(ty) => Some(ty),
-            Op::Call { result, .. } | Op::CallIndirect { result, .. } => result,
+            Op::Call { results, .. } | Op::CallIndirect { results, .. } => {
+                if results.len() == 1 {
+                    results.first()
+                } else {
+                    None
+                }
+            }
             Op::Load { result, .. } => Some(result),
             Op::MemorySize | Op::MemoryGrow | Op::I32TruncF64S | Op::I32TruncF64U => {
                 Some(ValType::I32)
             }
-            Op::I64TruncF64S | Op::I64TruncF64U | Op::I64ReinterpretF64 => Some(ValType::I64),
+            Op::I64TruncF64S
+            | Op::I64TruncF64U
+            | Op::I64ReinterpretF64
+            | Op::I64ExtendI32S
+            | Op::I64ExtendI32U
+            | Op::I64Extend8S
+            | Op::I64Extend16S
+            | Op::I64Extend32S => Some(ValType::I64),
+            Op::I32WrapI64 | Op::I32Extend8S | Op::I32Extend16S => Some(ValType::I32),
             Op::F32Const(_)
             | Op::F32Add
             | Op::F32Sub
@@ -568,6 +711,7 @@ impl Op {
             | Op::F32ConvertI64S
             | Op::F32ConvertI64U
             | Op::F32ReinterpretI32
+            | Op::F32Copysign
             | Op::F64PromoteF32 => Some(ValType::F32),
             Op::F32Eq | Op::F32Ne | Op::F32Lt | Op::F32Gt | Op::F32Le | Op::F32Ge => {
                 Some(ValType::I32)
@@ -593,7 +737,8 @@ impl Op {
             | Op::F64Ceil
             | Op::F64Floor
             | Op::F64Trunc
-            | Op::F64Nearest => Some(ValType::F64),
+            | Op::F64Nearest
+            | Op::F64Copysign => Some(ValType::F64),
             Op::F64Eq | Op::F64Ne | Op::F64Lt | Op::F64Gt | Op::F64Le | Op::F64Ge => {
                 Some(ValType::I32)
             }
@@ -623,8 +768,10 @@ pub struct LoweredFunction {
     pub params: Vec<ValType>,
     /// Local types, parameters first.
     pub local_types: Vec<ValType>,
-    /// Result type, if any.
+    /// Result type when exactly one value is returned.
     pub result: Option<ValType>,
+    /// Full result type list.
+    pub results: Vec<ValType>,
     /// Decoded instructions, for the reference evaluator and tests.
     pub instructions: Vec<Instr>,
     /// Byte offset of each decoded instruction's first machine word.
@@ -728,7 +875,7 @@ pub fn lower_module(module: &Module<'_>, bytes: &[u8]) -> Result<ModulePlan, Low
             if call.arguments as usize != callee.params.len() {
                 return Err(LowerError::Invalid("call argument count mismatch"));
             }
-            if call.result != callee.result {
+            if call.results != callee.results {
                 return Err(LowerError::Invalid("call result type mismatch"));
             }
         }
@@ -773,14 +920,20 @@ pub fn lower_function(
         .ok_or(LowerError::Invalid("function has no signature"))?;
     let params = &function_type.params;
     let results = &function_type.results;
-    if results.len() > 1 {
-        return Err(LowerError::Unsupported("multiple results"));
-    }
     let mut locals = Vec::with_capacity(params.len());
     for &param in params {
         locals.push(lowerable(param)?);
     }
-    let result = results.first().copied().map(lowerable).transpose()?;
+    let result_types = results
+        .iter()
+        .map(|&ty| lowerable(ty))
+        .collect::<Result<Vec<_>, LowerError>>()?;
+    let function_results = TypeSeq::from_slice(&result_types)?;
+    let result = if result_types.len() == 1 {
+        result_types.first().copied()
+    } else {
+        None
+    };
 
     let mut reader = Reader::new(body);
     let groups = reader
@@ -826,7 +979,7 @@ pub fn lower_function(
     let (instructions, max_stack, join_slots, reachable) = decode(
         &mut reader,
         &locals,
-        result,
+        function_results,
         &callees,
         &types,
         module.imported_function_count,
@@ -863,7 +1016,7 @@ pub fn lower_function(
     let mut emitter = Emitter {
         enc,
         layout,
-        result,
+        results: function_results,
         values: Vec::new(),
         free: ALLOCATABLE.iter().rev().copied().collect(),
         free_fp: [
@@ -895,7 +1048,7 @@ pub fn lower_function(
         emitter.emit(index, instr)?;
     }
     if reachable {
-        emitter.finish(result, reachable)?;
+        emitter.finish(function_results, reachable)?;
     }
     emitter
         .enc
@@ -907,6 +1060,7 @@ pub fn lower_function(
         params: params.to_vec(),
         local_types: locals.clone(),
         result,
+        results: result_types,
         instructions,
         code_offsets,
         instruction_maps,
@@ -953,12 +1107,16 @@ struct Control {
     kind: ControlKind,
     /// Index of the `Block`/`Loop`/`If` instruction.
     index: usize,
-    /// Operand-stack height at entry.
+    /// Operand-stack height before the block parameters.
     base: usize,
-    /// Declared result type.
-    result: Option<ValType>,
-    /// Dedicated frame slot branches write the result to.
-    join: u32,
+    /// Block parameter types.
+    params: TypeSeq,
+    /// Block result types.
+    results: TypeSeq,
+    /// First join slot holding the block parameters.
+    param_join: u32,
+    /// First join slot holding the block results.
+    result_join: u32,
     /// For an `if`, whether the then arm reaches the `else`.
     then_reachable: bool,
     /// Whether a branch targets this control's end.
@@ -970,20 +1128,36 @@ struct FunctionSig {
     results: Vec<ValType>,
 }
 
-fn block_result(block_type: i8) -> Result<Option<ValType>, LowerError> {
-    match block_type {
-        -64 => Ok(None),
-        -1 => Ok(Some(ValType::I32)),
-        -2 => Ok(Some(ValType::I64)),
-        -3 => Ok(Some(ValType::F32)),
-        -4 => Ok(Some(ValType::F64)),
-        _ => Err(LowerError::Unsupported("unsupported block type")),
+fn block_signature(
+    block_type: i64,
+    types: &[FunctionSig],
+) -> Result<(TypeSeq, TypeSeq), LowerError> {
+    if block_type < 0 {
+        let ty = match block_type {
+            -64 => return Ok((TypeSeq::EMPTY, TypeSeq::EMPTY)),
+            -1 => ValType::I32,
+            -2 => ValType::I64,
+            -3 => ValType::F32,
+            -4 => ValType::F64,
+            _ => return Err(LowerError::Unsupported("unsupported block type")),
+        };
+        return Ok((TypeSeq::EMPTY, TypeSeq::from_slice(&[ty])?));
     }
+    let index = usize::try_from(block_type)
+        .map_err(|_| LowerError::Invalid("block type index out of range"))?;
+    let signature = types
+        .get(index)
+        .ok_or(LowerError::Invalid("block type index out of range"))?;
+    check_numeric_values(&signature.params)?;
+    check_numeric_values(&signature.results)?;
+    let params = TypeSeq::from_slice(&signature.params)?;
+    let results = TypeSeq::from_slice(&signature.results)?;
+    Ok((params, results))
 }
 
 fn patch_control_end(op: &mut Op, target: usize) {
     match op {
-        Op::Block { end } | Op::Loop { end, .. } | Op::If { end, .. } => *end = target,
+        Op::Block { end, .. } | Op::Loop { end, .. } | Op::If { end, .. } => *end = target,
         _ => {}
     }
 }
@@ -991,7 +1165,7 @@ fn patch_control_end(op: &mut Op, target: usize) {
 fn decode(
     reader: &mut Reader<'_>,
     locals: &[ValType],
-    result: Option<ValType>,
+    function_results: TypeSeq,
     callees: &[FunctionSig],
     types: &[FunctionSig],
     imported_functions: usize,
@@ -1000,6 +1174,7 @@ fn decode(
     let mut instructions: Vec<Instr> = Vec::new();
     let mut controls: Vec<Control> = Vec::new();
     let mut pending: Vec<(usize, usize)> = Vec::new();
+    let mut pending_tables: Vec<(usize, Option<usize>, usize)> = Vec::new();
     let mut max_stack = 0u32;
     let mut joins = 0u32;
     let mut reachable = true;
@@ -1011,24 +1186,22 @@ fn decode(
         if opcode == 0x0b {
             let Some(control) = controls.pop() else {
                 if reachable {
-                    if let Some(expected) = result {
-                        pop(&mut stack, expected)?;
+                    if stack.len() != function_results.len() {
+                        return Err(LowerError::Invalid("function result height"));
                     }
-                    if !stack.is_empty() {
-                        return Err(LowerError::Invalid("extra values at function end"));
+                    if stack.as_slice() != function_results.as_slice() {
+                        return Err(LowerError::Invalid("function result type"));
                     }
                 }
                 break;
             };
-            let arity = usize::from(control.result.is_some());
+            let arity = control.results.len();
             let fallthrough = reachable;
             if fallthrough {
                 if stack.len() != control.base + arity {
                     return Err(LowerError::Invalid("block stack height"));
                 }
-                if let Some(expected) = control.result
-                    && stack.last() != Some(&expected)
-                {
+                if stack[control.base..] != *control.results.as_slice() {
                     return Err(LowerError::Invalid("block result type"));
                 }
             }
@@ -1044,8 +1217,10 @@ fn decode(
                     op: Op::Else {
                         end: target,
                         base: control.base as u32,
-                        result: control.result,
-                        join: control.join,
+                        params: control.params,
+                        param_join: control.param_join,
+                        results: control.results,
+                        result_join: control.result_join,
                         fallthrough,
                     },
                     result: None,
@@ -1054,8 +1229,10 @@ fn decode(
                 instructions.push(Instr {
                     op: Op::End {
                         base: control.base as u32,
-                        result: control.result,
-                        join: control.join,
+                        params: control.params,
+                        param_join: control.param_join,
+                        results: control.results,
+                        result_join: control.result_join,
                         fallthrough: true,
                         live: true,
                     },
@@ -1076,8 +1253,10 @@ fn decode(
                 instructions.push(Instr {
                     op: Op::End {
                         base: control.base as u32,
-                        result: control.result,
-                        join: control.join,
+                        params: control.params,
+                        param_join: control.param_join,
+                        results: control.results,
+                        result_join: control.result_join,
                         fallthrough,
                         live,
                     },
@@ -1098,6 +1277,20 @@ fn decode(
                 }
             }
             pending.retain(|&(_, control_index)| control_index != closed_index);
+            for &(instr_index, entry, control_index) in &pending_tables {
+                if control_index == closed_index
+                    && let Op::BrTable {
+                        entries, default, ..
+                    } = &mut instructions[instr_index].op
+                {
+                    if let Some(entry) = entry {
+                        entries[entry].target = target;
+                    } else {
+                        default.target = target;
+                    }
+                }
+            }
+            pending_tables.retain(|&(_, _, control_index)| control_index != closed_index);
             let live = if control.kind == ControlKind::If {
                 // The synthetic else makes the false arm live.
                 true
@@ -1106,8 +1299,8 @@ fn decode(
             };
             reachable = live;
             stack.truncate(control.base);
-            if live && let Some(ty) = control.result {
-                stack.push(ty);
+            if live {
+                stack.extend_from_slice(control.results.as_slice());
             }
             max_stack = max_stack.max(stack.len() as u32);
             continue;
@@ -1119,22 +1312,26 @@ fn decode(
             if control.kind != ControlKind::If {
                 return Err(LowerError::Invalid("else without if"));
             }
-            let arity = usize::from(control.result.is_some());
+            let arity = control.results.len();
             let fallthrough = reachable;
             if fallthrough {
                 if stack.len() != control.base + arity {
                     return Err(LowerError::Invalid("else stack height"));
                 }
-                if let Some(expected) = control.result
-                    && stack.last() != Some(&expected)
-                {
+                if stack[control.base..] != *control.results.as_slice() {
                     return Err(LowerError::Invalid("else result type"));
                 }
             }
             control.kind = ControlKind::Else;
             control.then_reachable = fallthrough;
-            let (index, base, result, join) =
-                (control.index, control.base, control.result, control.join);
+            let (index, base, params, param_join, results, result_join) = (
+                control.index,
+                control.base,
+                control.params,
+                control.param_join,
+                control.results,
+                control.result_join,
+            );
             let else_index = instructions.len();
             if let Op::If { else_target, .. } = &mut instructions[index].op {
                 *else_target = else_index;
@@ -1143,8 +1340,10 @@ fn decode(
                 op: Op::Else {
                     end: usize::MAX,
                     base: base as u32,
-                    result,
-                    join,
+                    params,
+                    param_join,
+                    results,
+                    result_join,
                     fallthrough,
                 },
                 result: None,
@@ -1152,6 +1351,7 @@ fn decode(
             });
             reachable = true;
             stack.truncate(base);
+            stack.extend_from_slice(params.as_slice());
             continue;
         }
         if matches!(opcode, 0x02..=0x04) {
@@ -1162,27 +1362,51 @@ fn decode(
                 pop(&mut stack, ValType::I32)?;
             }
             let block_type = reader
-                .parse_int7()
+                .parse_var_int64()
                 .ok_or(LowerError::Invalid("block type"))?;
-            let declared = block_result(block_type)?;
+            let (params, results) = block_signature(block_type, types)?;
             let kind = match opcode {
                 0x02 => ControlKind::Block,
                 0x03 => ControlKind::Loop,
                 _ => ControlKind::If,
             };
+            if stack.len() < params.len()
+                || stack[stack.len() - params.len()..] != *params.as_slice()
+            {
+                return Err(LowerError::Invalid("block parameter type"));
+            }
             let index = instructions.len();
-            let base = stack.len();
-            let join = joins;
-            joins += 1;
+            let base = stack.len() - params.len();
+            let param_join = joins;
+            joins += params.len() as u32;
+            let result_join = joins;
+            joins += results.len() as u32;
             let op = match kind {
-                ControlKind::Block => Op::Block { end: usize::MAX },
+                ControlKind::Block => Op::Block {
+                    end: usize::MAX,
+                    base: base as u32,
+                    params,
+                    param_join,
+                    results,
+                    result_join,
+                },
                 ControlKind::Loop => Op::Loop {
                     start: index + 1,
                     end: usize::MAX,
+                    base: base as u32,
+                    params,
+                    param_join,
+                    results,
+                    result_join,
                 },
                 ControlKind::If => Op::If {
                     else_target: usize::MAX,
                     end: usize::MAX,
+                    base: base as u32,
+                    params,
+                    param_join,
+                    results,
+                    result_join,
                 },
                 ControlKind::Else => unreachable!(),
             };
@@ -1195,8 +1419,10 @@ fn decode(
                 kind,
                 index,
                 base,
-                result: declared,
-                join,
+                params,
+                results,
+                param_join,
+                result_join,
                 then_reachable: false,
                 end_targeted: false,
             });
@@ -1214,34 +1440,34 @@ fn decode(
                 return Err(LowerError::Invalid("branch depth out of range"));
             }
             let target_index = controls.len() - 1 - depth;
-            let (kind, target_base, target_result, target_join, target_start) = {
+            let (kind, target_base, target_values, target_join, target_start) = {
                 let control = &controls[target_index];
                 (
                     control.kind,
                     control.base,
-                    control.result,
-                    control.join,
+                    if control.kind == ControlKind::Loop {
+                        control.params
+                    } else {
+                        control.results
+                    },
+                    if control.kind == ControlKind::Loop {
+                        control.param_join
+                    } else {
+                        control.result_join
+                    },
                     control.index + 1,
                 )
             };
-            let arity = if kind == ControlKind::Loop {
-                0
-            } else {
-                usize::from(target_result.is_some())
-            };
+            let arity = target_values.len();
             if opcode == 0x0d {
                 pop(&mut stack, ValType::I32)?;
             }
             if stack.len() < arity {
                 return Err(LowerError::Invalid("branch stack underflow"));
             }
-            if arity == 1
-                && let Some(expected) = target_result
-                && stack.last() != Some(&expected)
-            {
+            if stack[stack.len() - arity..] != *target_values.as_slice() {
                 return Err(LowerError::Invalid("branch value type"));
             }
-            let value = if arity == 1 { target_result } else { None };
             let target = if kind == ControlKind::Loop {
                 target_start
             } else {
@@ -1254,14 +1480,14 @@ fn decode(
                 op: if opcode == 0x0d {
                     Op::BrIf {
                         target,
-                        value,
+                        values: target_values,
                         join: target_join,
                         target_base: target_base as u32,
                     }
                 } else {
                     Op::Br {
                         target,
-                        value,
+                        values: target_values,
                         join: target_join,
                         base: current_base,
                         target_base: target_base as u32,
@@ -1278,6 +1504,103 @@ fn decode(
             }
             continue;
         }
+        if opcode == 0x0e {
+            let count = reader
+                .parse_var_uint32()
+                .ok_or(LowerError::Invalid("br_table target count"))?
+                as usize;
+            if count > MAX_BR_TABLE_TARGETS {
+                return Err(LowerError::Unsupported("too many br_table targets"));
+            }
+            let mut depths = Vec::with_capacity(count);
+            for _ in 0..count {
+                depths.push(
+                    reader
+                        .parse_var_uint32()
+                        .ok_or(LowerError::Invalid("br_table target"))?
+                        as usize,
+                );
+            }
+            let default_depth = reader
+                .parse_var_uint32()
+                .ok_or(LowerError::Invalid("br_table default target"))?
+                as usize;
+            pop(&mut stack, ValType::I32)?;
+
+            let target_info =
+                |depth: usize,
+                 controls: &[Control]|
+                 -> Result<(ControlKind, usize, TypeSeq, u32, usize), LowerError> {
+                    if depth >= controls.len() {
+                        return Err(LowerError::Invalid("br_table depth out of range"));
+                    }
+                    let index = controls.len() - 1 - depth;
+                    let control = &controls[index];
+                    let (values, join) = if control.kind == ControlKind::Loop {
+                        (control.params, control.param_join)
+                    } else {
+                        (control.results, control.result_join)
+                    };
+                    Ok((control.kind, control.base, values, join, index))
+                };
+
+            let (_, _, values, _, _) = target_info(default_depth, &controls)?;
+            let instruction_index = instructions.len();
+            let mut entries = [BrTableEntry::EMPTY; MAX_BR_TABLE_TARGETS];
+            for (entry_index, &depth) in depths.iter().enumerate() {
+                let (kind, target_base, entry_values, join, target_index) =
+                    target_info(depth, &controls)?;
+                if entry_values != values {
+                    return Err(LowerError::Invalid("br_table target type mismatch"));
+                }
+                let target = if kind == ControlKind::Loop {
+                    controls[target_index].index + 1
+                } else {
+                    controls[target_index].end_targeted = true;
+                    usize::MAX
+                };
+                entries[entry_index] = BrTableEntry {
+                    target,
+                    values: entry_values,
+                    join,
+                    target_base: target_base as u32,
+                };
+                if target == usize::MAX {
+                    pending_tables.push((instruction_index, Some(entry_index), target_index));
+                }
+            }
+            let (kind, target_base, default_values, join, target_index) =
+                target_info(default_depth, &controls)?;
+            if default_values != values {
+                return Err(LowerError::Invalid("br_table default type mismatch"));
+            }
+            let target = if kind == ControlKind::Loop {
+                controls[target_index].index + 1
+            } else {
+                controls[target_index].end_targeted = true;
+                usize::MAX
+            };
+            let default = BrTableEntry {
+                target,
+                values: default_values,
+                join,
+                target_base: target_base as u32,
+            };
+            if target == usize::MAX {
+                pending_tables.push((instruction_index, None, target_index));
+            }
+            instructions.push(Instr {
+                op: Op::BrTable {
+                    entries,
+                    count: count as u8,
+                    default,
+                },
+                result: None,
+                wasm_offset: offset,
+            });
+            reachable = false;
+            continue;
+        }
         let instr = match opcode {
             0x00 => {
                 reachable = false;
@@ -1289,12 +1612,16 @@ fn decode(
             }
             0x01 => continue,
             0x0f => {
-                if let Some(expected) = result {
-                    pop(&mut stack, expected)?;
+                if stack.len() < function_results.len()
+                    || stack[stack.len() - function_results.len()..] != *function_results.as_slice()
+                {
+                    return Err(LowerError::Invalid("return result type"));
                 }
                 reachable = false;
                 Instr {
-                    op: Op::Return,
+                    op: Op::Return {
+                        results: function_results,
+                    },
                     result: None,
                     wasm_offset: offset,
                 }
@@ -1313,25 +1640,25 @@ fn decode(
                     .get(type_index as usize)
                     .ok_or(LowerError::Invalid("call_indirect type out of range"))?;
                 check_numeric_params(&signature.params)?;
-                if signature.results.len() > 1 {
-                    return Err(LowerError::Unsupported("multiple call_indirect results"));
-                }
+                check_numeric_values(&signature.results)?;
+                let results = TypeSeq::from_slice(&signature.results)?;
                 pop(&mut stack, ValType::I32)?;
                 for &param in signature.params.iter().rev() {
                     pop(&mut stack, param)?;
                 }
-                let result = signature.results.first().copied();
-                if let Some(ty) = result {
-                    stack.push(ty);
-                }
+                stack.extend_from_slice(results.as_slice());
                 Instr {
                     op: Op::CallIndirect {
                         type_index,
                         table_index,
                         arguments: signature.params.len() as u32,
-                        result,
+                        results,
                     },
-                    result,
+                    result: if results.len() == 1 {
+                        results.first()
+                    } else {
+                        None
+                    },
                     wasm_offset: offset,
                 }
             }
@@ -1355,23 +1682,23 @@ fn decode(
                     .get(defined)
                     .ok_or(LowerError::Invalid("call target out of range"))?;
                 check_numeric_params(&signature.params)?;
-                if signature.results.len() > 1 {
-                    return Err(LowerError::Unsupported("multiple call results"));
-                }
+                check_numeric_values(&signature.results)?;
+                let results = TypeSeq::from_slice(&signature.results)?;
                 for &param in signature.params.iter().rev() {
                     pop(&mut stack, param)?;
                 }
-                let result = signature.results.first().copied();
-                if let Some(ty) = result {
-                    stack.push(ty);
-                }
+                stack.extend_from_slice(results.as_slice());
                 Instr {
                     op: Op::Call {
                         callee: defined as u32,
                         arguments: signature.params.len() as u32,
-                        result,
+                        results,
                     },
-                    result,
+                    result: if results.len() == 1 {
+                        results.first()
+                    } else {
+                        None
+                    },
                     wasm_offset: offset,
                 }
             }
@@ -1644,7 +1971,7 @@ fn decode(
                     wasm_offset: offset,
                 }
             }
-            opcode if (0x5b..=0x60).contains(&opcode) || (0x8b..=0x97).contains(&opcode) => {
+            opcode if (0x5b..=0x60).contains(&opcode) || (0x8b..=0x98).contains(&opcode) => {
                 decode_f32_numeric(opcode, &mut stack, offset)?
             }
             opcode if (0x61..=0x66).contains(&opcode) || (0x99..=0xa6).contains(&opcode) => {
@@ -1787,6 +2114,14 @@ fn skip_dead(reader: &mut Reader<'_>, opcode: u8) -> Result<(), LowerError> {
             let _ = reader.parse_var_uint32();
             Ok(())
         }
+        0x0e => {
+            let count = reader.parse_var_uint32().unwrap_or(0);
+            for _ in 0..count {
+                let _ = reader.parse_var_uint32();
+            }
+            let _ = reader.parse_var_uint32();
+            Ok(())
+        }
         0x28..=0x3e => {
             let _ = memarg(reader);
             Ok(())
@@ -1829,7 +2164,7 @@ fn skip_dead(reader: &mut Reader<'_>, opcode: u8) -> Result<(), LowerError> {
             let _ = reader.parse_var_int64();
             Ok(())
         }
-        opcode if (0x45..=0x8a).contains(&opcode) => Ok(()),
+        opcode if (0x45..=0xc4).contains(&opcode) => Ok(()),
         _ => Err(LowerError::Unsupported("instruction after branch")),
     }
 }
@@ -1867,6 +2202,13 @@ fn store_info(opcode: u8) -> Option<(MemSize, ValType)> {
         0x3e => (MemSize::W, ValType::I64),
         _ => return None,
     })
+}
+
+fn check_numeric_values(values: &[ValType]) -> Result<(), LowerError> {
+    for &value in values {
+        lowerable(value)?;
+    }
+    Ok(())
 }
 
 fn check_numeric_params(params: &[ValType]) -> Result<(), LowerError> {
@@ -1911,6 +2253,7 @@ fn decode_f32_numeric(
         0x95 => (F32Div, ValType::F32, ValType::F32, false),
         0x96 => (F32Min, ValType::F32, ValType::F32, false),
         0x97 => (F32Max, ValType::F32, ValType::F32, false),
+        0x98 => (F32Copysign, ValType::F32, ValType::F32, false),
         _ => return Err(LowerError::Unsupported("f32.copysign")),
     };
     if unary {
@@ -1953,6 +2296,7 @@ fn decode_f64_numeric(
         0xa3 => (F64Div, ValType::F64, ValType::F64, false),
         0xa4 => (F64Min, ValType::F64, ValType::F64, false),
         0xa5 => (F64Max, ValType::F64, ValType::F64, false),
+        0xa6 => (F64Copysign, ValType::F64, ValType::F64, false),
         _ => return Err(LowerError::Unsupported("f64.copysign")),
     };
     if unary {
@@ -2024,9 +2368,29 @@ fn decode_numeric(
         0x86 => (I64Shl, Some(ValType::I64), Some(ValType::I64)),
         0x87 => (I64ShrS, Some(ValType::I64), Some(ValType::I64)),
         0x88 => (I64ShrU, Some(ValType::I64), Some(ValType::I64)),
+        0xa7 => (I32WrapI64, Some(ValType::I64), Some(ValType::I32)),
+        0xac => (I64ExtendI32S, Some(ValType::I32), Some(ValType::I64)),
+        0xad => (I64ExtendI32U, Some(ValType::I32), Some(ValType::I64)),
+        0xc0 => (I32Extend8S, Some(ValType::I32), Some(ValType::I32)),
+        0xc1 => (I32Extend16S, Some(ValType::I32), Some(ValType::I32)),
+        0xc2 => (I64Extend8S, Some(ValType::I64), Some(ValType::I64)),
+        0xc3 => (I64Extend16S, Some(ValType::I64), Some(ValType::I64)),
+        0xc4 => (I64Extend32S, Some(ValType::I64), Some(ValType::I64)),
         _ => return Err(LowerError::Unsupported("numeric opcode")),
     };
-    let unary = matches!(op, I32Eqz | I64Eqz);
+    let unary = matches!(
+        op,
+        I32Eqz
+            | I64Eqz
+            | I32WrapI64
+            | I64ExtendI32S
+            | I64ExtendI32U
+            | I32Extend8S
+            | I32Extend16S
+            | I64Extend8S
+            | I64Extend16S
+            | I64Extend32S
+    );
     if unary {
         pop(stack, operand.unwrap())?;
     } else {
@@ -2069,7 +2433,7 @@ struct Value {
 struct Emitter {
     enc: AArch64Encoder,
     layout: FrameLayout,
-    result: Option<ValType>,
+    results: TypeSeq,
     values: Vec<Value>,
     free: Vec<Gpr>,
     free_fp: Vec<Fpr>,
@@ -2238,7 +2602,7 @@ impl Emitter {
                 self.enc.brk(0);
                 self.record_trap(offset, instr.wasm_offset, TrapKind::Unreachable, stack_map);
             }
-            Op::Return => {
+            Op::Return { .. } => {
                 self.emit_return()?;
             }
             Op::I32Eqz | Op::I64Eqz => {
@@ -2293,8 +2657,19 @@ impl Emitter {
                 self.free(rhs.loc);
                 self.push(lhs.ty, dst);
             }
-            Op::Block { .. } => {}
-            Op::Loop { start, .. } => {
+            Op::Block {
+                params, param_join, ..
+            } => {
+                self.capture_params(params, param_join)?;
+            }
+            Op::Loop {
+                start,
+                base: _,
+                params,
+                param_join,
+                ..
+            } => {
+                self.capture_params(params, param_join)?;
                 let stack_map = self.stack_map(0);
                 let label = self.label_for(start)?;
                 let offset = self
@@ -2312,8 +2687,14 @@ impl Emitter {
                     exit_stack_map: self.stack_map(0),
                 });
             }
-            Op::If { else_target, .. } => {
+            Op::If {
+                else_target,
+                params,
+                param_join,
+                ..
+            } => {
                 let condition = self.pop()?;
+                self.capture_params(params, param_join)?;
                 let reg = self.value_reg(condition, SCRATCH0)?;
                 let label = self.label_for(else_target)?;
                 self.enc
@@ -2324,20 +2705,14 @@ impl Emitter {
             Op::Else {
                 end,
                 base,
-                result,
-                join,
+                params,
+                param_join,
+                results,
+                result_join,
                 fallthrough,
             } => {
-                if fallthrough && let Some(expected) = result {
-                    let value = *self
-                        .values
-                        .last()
-                        .ok_or(LowerError::Invalid("else result"))?;
-                    if value.ty != expected {
-                        return Err(LowerError::Invalid("else result type"));
-                    }
-                    let offset = self.layout.join_offset(join);
-                    self.store_value(value, offset)?;
+                if fallthrough {
+                    self.store_results(results, result_join)?;
                 }
                 self.truncate(base as usize)?;
                 let end_label = self.label_for(end)?;
@@ -2348,31 +2723,22 @@ impl Emitter {
                 self.enc
                     .bind_label(else_label)
                     .map_err(|_| LowerError::Invalid("else label"))?;
+                self.push_join_values(params, param_join);
             }
             Op::End {
                 base,
-                result,
-                join,
+                results,
+                result_join,
                 fallthrough,
                 live,
+                ..
             } => {
-                if fallthrough && let Some(expected) = result {
-                    let value = *self
-                        .values
-                        .last()
-                        .ok_or(LowerError::Invalid("end result"))?;
-                    if value.ty != expected {
-                        return Err(LowerError::Invalid("end result type"));
-                    }
-                    let offset = self.layout.join_offset(join);
-                    self.store_value(value, offset)?;
+                if fallthrough {
+                    self.store_results(results, result_join)?;
                 }
                 self.truncate(base as usize)?;
-                if live && let Some(ty) = result {
-                    self.values.push(Value {
-                        ty,
-                        loc: Location::Join(join),
-                    });
+                if live {
+                    self.push_join_values(results, result_join);
                 }
                 let exit_stack_map = self.stack_map(0);
                 let label = self.label_for(index + 1)?;
@@ -2391,19 +2757,13 @@ impl Emitter {
             }
             Op::Br {
                 target,
-                value,
+                values,
                 join,
                 base,
                 ..
             } => {
-                if value.is_some() {
-                    let carried = *self
-                        .values
-                        .last()
-                        .ok_or(LowerError::Invalid("branch value"))?;
-                    let offset = self.layout.join_offset(join);
-                    self.store_value(carried, offset)?;
-                }
+                let carried = self.carried(values)?;
+                self.store_carried(&carried, join)?;
                 self.truncate(base as usize)?;
                 let label = self.label_for(target)?;
                 self.enc
@@ -2412,20 +2772,14 @@ impl Emitter {
             }
             Op::BrIf {
                 target,
-                value,
+                values,
                 join,
                 ..
             } => {
                 let condition = self.pop()?;
                 let condition_reg = self.value_reg(condition, SCRATCH1)?;
-                if value.is_some() {
-                    let carried = *self
-                        .values
-                        .last()
-                        .ok_or(LowerError::Invalid("branch value"))?;
-                    let offset = self.layout.join_offset(join);
-                    self.store_value(carried, offset)?;
-                }
+                let carried = self.carried(values)?;
+                self.store_carried(&carried, join)?;
                 let label = self.label_for(target)?;
                 self.enc
                     .cbnz_label(DataSize::W, condition_reg, label)
@@ -2492,7 +2846,7 @@ impl Emitter {
                 type_index,
                 table_index,
                 arguments,
-                result,
+                results,
             } => {
                 let count = arguments as usize;
                 if self.values.len() < count + 1 {
@@ -2584,35 +2938,21 @@ impl Emitter {
                     table_index,
                     arguments,
                     params,
-                    result,
+                    result: if results.len() == 1 {
+                        results.first()
+                    } else {
+                        None
+                    },
+                    results: results.as_slice().to_vec(),
                     stack_map,
                     live_stack_map,
                 });
-                if let Some(ty) = result {
-                    if matches!(ty, ValType::F32 | ValType::F64) {
-                        let size = if ty == ValType::F32 {
-                            MemSize::W
-                        } else {
-                            MemSize::X
-                        };
-                        let destination = self.alloc_fpr()?;
-                        self.enc.emit_instruction_word(super::fp::fmov_reg_word(
-                            size,
-                            destination,
-                            Fpr::D0,
-                        ));
-                        self.push_location(ty, Location::Fpr(destination));
-                    } else {
-                        let destination = self.alloc()?;
-                        self.enc.mov_reg(Self::size(ty), destination, RETURN);
-                        self.push(ty, destination);
-                    }
-                }
+                self.push_call_results(results, start)?;
             }
             Op::Call {
                 callee,
                 arguments,
-                result,
+                results,
             } => {
                 let count = arguments as usize;
                 if count > self.values.len() {
@@ -2687,30 +3027,16 @@ impl Emitter {
                     wasm_offset: instr.wasm_offset,
                     callee,
                     arguments,
-                    result,
+                    result: if results.len() == 1 {
+                        results.first()
+                    } else {
+                        None
+                    },
+                    results: results.as_slice().to_vec(),
                     stack_map,
                     live_stack_map,
                 });
-                if let Some(ty) = result {
-                    if matches!(ty, ValType::F32 | ValType::F64) {
-                        let size = if ty == ValType::F32 {
-                            MemSize::W
-                        } else {
-                            MemSize::X
-                        };
-                        let destination = self.alloc_fpr()?;
-                        self.enc.emit_instruction_word(super::fp::fmov_reg_word(
-                            size,
-                            destination,
-                            Fpr::D0,
-                        ));
-                        self.push_location(ty, Location::Fpr(destination));
-                    } else {
-                        let destination = self.alloc()?;
-                        self.enc.mov_reg(Self::size(ty), destination, RETURN);
-                        self.push(ty, destination);
-                    }
-                }
+                self.push_call_results(results, start)?;
             }
             Op::Load {
                 size,
@@ -2950,6 +3276,116 @@ impl Emitter {
                 self.free(lhs.loc);
                 self.free(rhs.loc);
                 self.push(ValType::I32, destination);
+            }
+            Op::I32WrapI64 => {
+                let source = self.pop()?;
+                let source_reg = self.value_reg(source, SCRATCH0)?;
+                let destination = self.alloc()?;
+                self.enc.mov_reg(DataSize::W, destination, source_reg);
+                self.free(source.loc);
+                self.push(ValType::I32, destination);
+            }
+            Op::I64ExtendI32S | Op::I64Extend32S => {
+                let source = self.pop()?;
+                let source_reg = self.value_reg(source, SCRATCH0)?;
+                let destination = self.alloc()?;
+                self.enc.sxtw(destination, source_reg)?;
+                self.free(source.loc);
+                self.push(ValType::I64, destination);
+            }
+            Op::I64ExtendI32U => {
+                let source = self.pop()?;
+                let source_reg = self.value_reg(source, SCRATCH0)?;
+                let destination = self.alloc()?;
+                self.enc.mov_reg(DataSize::W, destination, source_reg);
+                self.free(source.loc);
+                self.push(ValType::I64, destination);
+            }
+            Op::I32Extend8S | Op::I32Extend16S | Op::I64Extend8S | Op::I64Extend16S => {
+                let source = self.pop()?;
+                let source_reg = self.value_reg(source, SCRATCH0)?;
+                let destination = self.alloc()?;
+                let (size, imms) = match op {
+                    Op::I32Extend8S => (DataSize::W, 7),
+                    Op::I32Extend16S => (DataSize::W, 15),
+                    Op::I64Extend8S => (DataSize::X, 7),
+                    Op::I64Extend16S => (DataSize::X, 15),
+                    _ => unreachable!(),
+                };
+                self.enc
+                    .emit_instruction_word(super::encoder::bitfield_word(
+                        size,
+                        0,
+                        destination,
+                        source_reg,
+                        0,
+                        imms,
+                    )?);
+                self.free(source.loc);
+                self.push(source.ty, destination);
+            }
+            Op::F32Copysign | Op::F64Copysign => {
+                let rhs = self.pop()?;
+                let lhs = self.pop()?;
+                let size = if op == Op::F32Copysign {
+                    MemSize::W
+                } else {
+                    MemSize::X
+                };
+                let lhs_fpr = self.value_fpr(lhs, Fpr::D30)?;
+                let rhs_fpr = self.value_fpr(rhs, Fpr::D31)?;
+                let destination = self.alloc_fpr()?;
+                let mask = self.alloc()?;
+                self.enc
+                    .emit_instruction_word(fmov_to_gpr_word(size, SCRATCH0, lhs_fpr));
+                self.enc
+                    .emit_instruction_word(fmov_to_gpr_word(size, SCRATCH1, rhs_fpr));
+                if size == MemSize::W {
+                    self.enc.materialize_u32(0x7fff_ffff, mask);
+                } else {
+                    self.enc.materialize_u64(0x7fff_ffff_ffff_ffff, mask);
+                }
+                self.enc.logical_shifted(
+                    Self::size(lhs.ty),
+                    LogicalOp::And,
+                    SCRATCH0,
+                    SCRATCH0,
+                    mask,
+                    Shift::Lsl,
+                    0,
+                    false,
+                )?;
+                if size == MemSize::W {
+                    self.enc.materialize_u32(0x8000_0000, mask);
+                } else {
+                    self.enc.materialize_u64(0x8000_0000_0000_0000, mask);
+                }
+                self.enc.logical_shifted(
+                    Self::size(lhs.ty),
+                    LogicalOp::And,
+                    SCRATCH1,
+                    SCRATCH1,
+                    mask,
+                    Shift::Lsl,
+                    0,
+                    false,
+                )?;
+                self.enc.logical_shifted(
+                    Self::size(lhs.ty),
+                    LogicalOp::Orr,
+                    SCRATCH0,
+                    SCRATCH0,
+                    SCRATCH1,
+                    Shift::Lsl,
+                    0,
+                    false,
+                )?;
+                self.enc
+                    .emit_instruction_word(fmov_from_gpr_word(size, destination, SCRATCH0));
+                self.free.push(mask);
+                self.free(lhs.loc);
+                self.free(rhs.loc);
+                self.push_location(lhs.ty, Location::Fpr(destination));
             }
             Op::F32ConvertI32S | Op::F32ConvertI32U | Op::F32ConvertI64S | Op::F32ConvertI64U => {
                 let source = self.pop()?;
@@ -3216,6 +3652,41 @@ impl Emitter {
                 self.free(source.loc);
                 self.push_location(ValType::F64, Location::Fpr(destination));
             }
+            Op::BrTable {
+                entries,
+                count,
+                default,
+            } => {
+                let index_value = self.pop()?;
+                let index_reg = self.value_reg(index_value, SCRATCH1)?;
+                self.enc.mov_reg(DataSize::W, SCRATCH1, index_reg);
+                self.free(index_value.loc);
+                let carried = self.carried(default.values)?;
+                for (entry_index, entry) in entries[..usize::from(count)].iter().enumerate() {
+                    let next = self.enc.new_label();
+                    self.enc.materialize_u32(entry_index as u32, SCRATCH0);
+                    self.enc
+                        .cmp_reg(DataSize::W, SCRATCH1, SCRATCH0, Shift::Lsl, 0)?;
+                    self.enc
+                        .b_cond_label(Condition::Ne, next)
+                        .map_err(|_| LowerError::Invalid("br_table compare"))?;
+                    self.store_carried(&carried, entry.join)?;
+                    let label = self.label_for(entry.target)?;
+                    self.enc
+                        .b_label(label)
+                        .map_err(|_| LowerError::Invalid("br_table branch"))?;
+                    self.enc
+                        .bind_label(next)
+                        .map_err(|_| LowerError::Invalid("br_table label"))?;
+                }
+                self.store_carried(&carried, default.join)?;
+                let label = self.label_for(default.target)?;
+                self.enc
+                    .b_label(label)
+                    .map_err(|_| LowerError::Invalid("br_table default branch"))?;
+                let base = self.values.len() - carried.len();
+                self.truncate(base)?;
+            }
             _ => return Err(LowerError::Unsupported("instruction")),
         }
         Ok(())
@@ -3475,6 +3946,57 @@ impl Emitter {
         Ok(())
     }
 
+    fn carried(&self, values: TypeSeq) -> Result<Vec<Value>, LowerError> {
+        let len = values.len();
+        if len > self.values.len() {
+            return Err(LowerError::Invalid("branch value underflow"));
+        }
+        let start = self.values.len() - len;
+        let carried = self.values[start..].to_vec();
+        for (value, &expected) in carried.iter().zip(values.as_slice()) {
+            if value.ty != expected {
+                return Err(LowerError::Invalid("branch value type"));
+            }
+        }
+        Ok(carried)
+    }
+
+    fn store_carried(&mut self, carried: &[Value], join: u32) -> Result<(), LowerError> {
+        for (index, value) in carried.iter().enumerate() {
+            let offset = self.layout.join_offset(join + index as u32);
+            self.store_value(*value, offset)?;
+        }
+        Ok(())
+    }
+
+    fn capture_params(&mut self, params: TypeSeq, join: u32) -> Result<(), LowerError> {
+        if params.is_empty() {
+            return Ok(());
+        }
+        let carried = self.carried(params)?;
+        let start = self.values.len() - params.len();
+        self.store_carried(&carried, join)?;
+        for (index, value) in carried.iter().enumerate() {
+            self.free(value.loc);
+            self.values[start + index].loc = Location::Join(join + index as u32);
+        }
+        Ok(())
+    }
+
+    fn store_results(&mut self, results: TypeSeq, join: u32) -> Result<(), LowerError> {
+        let carried = self.carried(results)?;
+        self.store_carried(&carried, join)
+    }
+
+    fn push_join_values(&mut self, types: TypeSeq, join: u32) {
+        for (index, &ty) in types.as_slice().iter().enumerate() {
+            self.values.push(Value {
+                ty,
+                loc: Location::Join(join + index as u32),
+            });
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn emit_binary(
         &mut self,
@@ -3718,40 +4240,81 @@ impl Emitter {
         Ok(())
     }
 
+    fn push_call_results(&mut self, results: TypeSeq, start: usize) -> Result<(), LowerError> {
+        let mut integers = 0u8;
+        let mut floats = 0u8;
+        for (index, &ty) in results.as_slice().iter().enumerate() {
+            let slot_index = (start + index) as u32;
+            let slot = self.layout.stack_offset(slot_index);
+            match ty {
+                ValType::I32 | ValType::I64 => {
+                    let reg = Gpr::new(integers).ok_or(LowerError::Unsupported(
+                        "more than six integer call results",
+                    ))?;
+                    store_slot(&mut self.enc, &self.layout, slot, reg)?;
+                    integers += 1;
+                }
+                ValType::F32 | ValType::F64 => {
+                    let fpr = Fpr::new(floats).ok_or(LowerError::Unsupported(
+                        "more than eight float call results",
+                    ))?;
+                    let size = if ty == ValType::F32 {
+                        MemSize::W
+                    } else {
+                        MemSize::X
+                    };
+                    store_fp_slot(&mut self.enc, &self.layout, slot, fpr, size)?;
+                    floats += 1;
+                }
+                _ => return Err(LowerError::Unsupported("non-numeric call result")),
+            }
+        }
+        for (index, &ty) in results.as_slice().iter().enumerate() {
+            self.push_location(ty, Location::Slot((start + index) as u32));
+        }
+        Ok(())
+    }
+
     fn emit_return(&mut self) -> Result<(), LowerError> {
-        let stack_map = self.stack_map(u32::from(self.result.is_some()));
-        if let Some(result_type) = self.result
-            && let Some(value) = self.values.last().copied()
-        {
-            if matches!(result_type, ValType::F32 | ValType::F64) {
-                let size = if result_type == ValType::F32 {
-                    MemSize::W
-                } else {
-                    MemSize::X
-                };
-                let source = self.value_fpr(value, Fpr::D0)?;
-                if source != Fpr::D0 {
-                    self.enc
-                        .emit_instruction_word(super::fp::fmov_reg_word(size, Fpr::D0, source));
+        let results = self.results;
+        let arity = results.len();
+        let stack_map = self.stack_map(arity as u32);
+        let start = self
+            .values
+            .len()
+            .checked_sub(arity)
+            .ok_or(LowerError::Invalid("return result underflow"))?;
+        for (index, &ty) in results.as_slice().iter().enumerate() {
+            let value = self.values[start + index];
+            if value.ty != ty {
+                return Err(LowerError::Invalid("return result type"));
+            }
+            let offset = self.layout.stack_offset((start + index) as u32);
+            self.store_value(value, offset)?;
+        }
+        let mut integers = 0u8;
+        let mut floats = 0u8;
+        for (index, &ty) in results.as_slice().iter().enumerate() {
+            let slot = self.layout.stack_offset((start + index) as u32);
+            match ty {
+                ValType::I32 | ValType::I64 => {
+                    let reg = Gpr::new(integers)
+                        .ok_or(LowerError::Unsupported("more than six integer results"))?;
+                    load_slot(&mut self.enc, &self.layout, slot, reg)?;
+                    integers += 1;
                 }
-            } else {
-                let size = Self::size(value.ty);
-                match value.loc {
-                    Location::Reg(reg) => {
-                        self.enc.mov_reg(size, RETURN, reg);
-                    }
-                    Location::Slot(index) => {
-                        let slot = self.layout.stack_offset(index);
-                        load_slot(&mut self.enc, &self.layout, slot, RETURN)?;
-                    }
-                    Location::Join(index) => {
-                        let slot = self.layout.join_offset(index);
-                        load_slot(&mut self.enc, &self.layout, slot, RETURN)?;
-                    }
-                    Location::Fpr(_) => {
-                        return Err(LowerError::Invalid("integer result in an fpr"));
-                    }
+                ValType::F32 | ValType::F64 => {
+                    let fpr = Fpr::new(floats)
+                        .ok_or(LowerError::Unsupported("more than eight float results"))?;
+                    let size = if ty == ValType::F32 {
+                        MemSize::W
+                    } else {
+                        MemSize::X
+                    };
+                    load_fp_slot(&mut self.enc, &self.layout, slot, fpr, size)?;
+                    floats += 1;
                 }
+                _ => return Err(LowerError::Unsupported("non-numeric result")),
             }
         }
         emit_epilogue(&mut self.enc, &self.layout)?;
@@ -3764,15 +4327,17 @@ impl Emitter {
         Ok(())
     }
 
-    fn finish(&mut self, result: Option<ValType>, reachable: bool) -> Result<(), LowerError> {
-        if reachable && let Some(expected) = result {
-            let value = self
-                .values
-                .last()
-                .copied()
-                .ok_or(LowerError::Invalid("missing result"))?;
-            if value.ty != expected {
-                return Err(LowerError::Invalid("result type mismatch"));
+    fn finish(&mut self, results: TypeSeq, reachable: bool) -> Result<(), LowerError> {
+        if reachable {
+            let arity = results.len();
+            if self.values.len() < arity {
+                return Err(LowerError::Invalid("missing result"));
+            }
+            let start = self.values.len() - arity;
+            for (value, &expected) in self.values[start..].iter().zip(results.as_slice()) {
+                if value.ty != expected {
+                    return Err(LowerError::Invalid("result type mismatch"));
+                }
             }
         }
         self.emit_return()
