@@ -156,7 +156,25 @@ fn other_upstream_programs_match_or_are_refused_explicitly() {
         } else {
             // The program threw: the native shell must have thrown the same way.
             assert!(!expected.success, "{}: {}", path.display(), actual.stderr);
-            assert_eq!(actual.stdout, expected.stdout, "{}", path.display());
+            // JSC prints an uncaught exception and its stack on stdout.
+            // Our shell reports the exception on stderr without the stack.
+            // Compare all preceding output and the complete exception line.
+            let diagnostic = actual
+                .stderr
+                .strip_prefix("Exception: ")
+                .expect("uncaught exception");
+            let native = expected
+                .stdout
+                .strip_prefix(actual.stdout.as_slice())
+                .expect("same output before throw");
+            let mut lines = native.split(|&byte| byte == b'\n');
+            let message = format!("Exception: {}", diagnostic.trim_end());
+            assert_eq!(lines.next(), Some(message.as_bytes()), "{}", path.display());
+            assert!(
+                lines.all(|line| line.is_empty() || line.contains(&b'@')),
+                "{}",
+                path.display()
+            );
             threw += 1;
         }
     }

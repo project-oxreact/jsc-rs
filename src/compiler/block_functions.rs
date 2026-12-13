@@ -80,6 +80,7 @@ impl Compiler<'_> {
                     | "WeakSet"
                     | "Proxy"
                     | "ArrayBuffer"
+                    | "SharedArrayBuffer"
             )
             || self.shell
                 && matches!(
