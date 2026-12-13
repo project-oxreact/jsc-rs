@@ -176,12 +176,9 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "dfg-put-by-val-string-or-symbol-should-check-direct.js",
-        Fails("Execution error: Unsupported { offset: 57, opcode: \"op_call\" }"),
+        Passes,
     ),
-    (
-        "get-by-val-with-symbol-getter.js",
-        Fails("Execution error: Unsupported { offset: 56, opcode: \"op_call\" }"),
-    ),
+    ("get-by-val-with-symbol-getter.js", Passes),
     (
         "get-private-name-with-constant-symbol.js",
         Fails("Invalid or unsupported binding count"),
