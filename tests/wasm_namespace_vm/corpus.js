@@ -92,3 +92,4 @@ t('exported instanceof Function', function(){ var f = E().seven; return [f insta
 t('table get', function(){ var e = E(), tb = new WebAssembly.Table({ element: 'anyfunc', initial: 1 }); tb.set(0, e.seven); return [tb.get(0) === e.seven, tb.get(0) instanceof Function, Object.getPrototypeOf(tb.get(0)) === Function.prototype] });
 t('Reflect.construct nt', function(){ var y = Reflect.construct(WebAssembly.Module, [B], Object); return Object.getPrototypeOf(y)===Object.prototype });
 t('Table.prototype.length', function(){ return WebAssembly.Table.prototype.length });
+t('Global.prototype.value', function(){ return WebAssembly.Global.prototype.value });

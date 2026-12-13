@@ -134,6 +134,12 @@ var h = G('funcref', true, inst(FNCM).exports.f0); gc(); print(h.value());
 var s = G('externref', false, 'str'); print(s.value, s + '!', s == 'str', typeof s.value);"#,
         &["true", "7", "str str! true string"],
     ),
+    // A `valueOf` the script gave a global converts it, and the prototype's members are function
+    // values that a `for in` lists.
+    (
+        "var g = G('externref', true, {}); g.valueOf = function () { return 1 }; print(g + 1);\nvar s = G('externref', false, 1); print(typeof s.valueOf);\nvar n = 0; for (var k in G('funcref', false)) n++; print(n);",
+        &["2", "function", "2"],
+    ),
 ];
 
 fn check(index: usize) {
@@ -179,13 +185,8 @@ const REFUSED: &[&str] = &[
     "new WebAssembly.Global({ get value() { return 'externref' } })",
     "new WebAssembly.Global({ value: 'externref', get mutable() { return true } }, 1)",
     "inst(EXTM, { e: { get x() { return 1 }, m: G('externref', true) } })",
-    // A member the script gave a global would run in place of the conversion.
-    "var g = G('externref', true, {}); g.valueOf = function () { return 1 }; print(g + 1)",
     // An exported function that takes a reference cannot be called from a script.
     "inst(REFFN).exports.f({})",
-    // The prototype members are not function values here.
-    "var g = G('externref', false, 1); print(typeof g.valueOf)",
-    "var n = 0; for (var k in G('funcref', false)) n++; print(n)",
 ];
 
 #[test]

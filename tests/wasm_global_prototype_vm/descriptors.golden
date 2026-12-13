@@ -1,0 +1,13 @@
+valueOf,value,constructor,Symbol(Symbol.toStringTag)
+valueOf,value
+valueOf,value,constructor
+valueOf,value
+valueOf v:function w:true e:true c:true
+value v:undefined w:undefined e:true c:true get:get value/0 set:set value/1
+constructor v:function w:true e:false c:true
+v:string w:false e:false c:true
+function valueOf 0 v:number w:false e:false c:true v:string w:false e:false c:true length,name false
+function get value 0 v:number w:false e:false c:true v:string w:false e:false c:true length,name false
+function set value 1 v:number w:false e:false c:true v:string w:false e:false c:true length,name false
+false true false
+false false 0

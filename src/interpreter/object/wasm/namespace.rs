@@ -99,6 +99,15 @@ pub(crate) enum WasmFunction {
     TableGrow,
     TableGet,
     TableSet,
+    /// `WebAssembly.Global.prototype.valueOf`.
+    GlobalValueOf,
+    /// The `get value` accessor of `WebAssembly.Global.prototype`.
+    GlobalGetValue,
+    /// The `set value` accessor of `WebAssembly.Global.prototype`.
+    GlobalSetValue,
+    /// The checks of the setter that come before the value is converted,
+    /// which only the frame of the setter runs.
+    GlobalSetCheck,
 }
 
 impl WasmFunction {
@@ -109,15 +118,20 @@ impl WasmFunction {
             Self::MemoryBuffer
             | Self::MemoryToFixedLengthBuffer
             | Self::MemoryToResizableBuffer
-            | Self::TableLength => 0,
+            | Self::TableLength
+            | Self::GlobalValueOf
+            | Self::GlobalGetValue => 0,
             _ => 1,
         }
     }
 
     /// Whether this is the function of an accessor property, which the
-    /// interpreter runs when the property is read.
-    pub(crate) fn is_getter(self) -> bool {
-        matches!(self, Self::MemoryBuffer | Self::TableLength)
+    /// interpreter runs when the property is read or written.
+    pub(crate) fn is_accessor(self) -> bool {
+        matches!(
+            self,
+            Self::MemoryBuffer | Self::TableLength | Self::GlobalGetValue | Self::GlobalSetValue
+        )
     }
 
     pub(crate) fn name(self) -> &'static str {
@@ -141,6 +155,9 @@ impl WasmFunction {
             Self::TableGrow => "grow",
             Self::TableGet => "get",
             Self::TableSet => "set",
+            Self::GlobalValueOf => "valueOf",
+            Self::GlobalGetValue => "get value",
+            Self::GlobalSetValue | Self::GlobalSetCheck => "set value",
         }
     }
 
@@ -186,7 +203,6 @@ const ABSENT: [&str; 6] = [
 fn prototype_members(kind: Prototype) -> &'static [&'static str] {
     match kind {
         Prototype::Instance => &["exports"],
-        Prototype::Global => &["valueOf", "value"],
     }
 }
 
@@ -195,7 +211,6 @@ fn prototype_members(kind: Prototype) -> &'static [&'static str] {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::interpreter::object) enum Prototype {
     Instance,
-    Global,
 }
 
 /// The objects every global with the namespace keeps: the prototype each kind
@@ -297,13 +312,13 @@ impl Realm {
             }
             Ok::<_, ObjError>(object)
         };
-        // The members that are properties of the prototype: methods, and
-        // accessors whose getter is a function object.
-        let accessor = |owner: Value, key: &str, getter: Value| {
+        // An accessor property of a prototype: function objects for the
+        // getter and, for a global's `value`, the setter.
+        let accessor = |owner: Value, key: &str, getter: Value, setter: Option<Value>| {
             space.define_own_property(
                 owner,
                 &key.into(),
-                &Descriptor::accessor(Some(getter), None, Some(true), Some(true)),
+                &Descriptor::accessor(Some(getter), setter, Some(true), Some(true)),
             )
         };
 
@@ -363,6 +378,7 @@ impl Realm {
             memory_object,
             "buffer",
             function(WasmFunction::MemoryBuffer)?,
+            None,
         )?;
         for kind in [
             WasmFunction::MemoryToFixedLengthBuffer,
@@ -373,7 +389,12 @@ impl Realm {
         let memory_prototype = prototype(memory, "WebAssembly.Memory", None, memory_object)?;
         let table = function(WasmFunction::Table)?;
         let table_object = space.new_object(Some(roots.object))?;
-        accessor(table_object, "length", function(WasmFunction::TableLength)?)?;
+        accessor(
+            table_object,
+            "length",
+            function(WasmFunction::TableLength)?,
+            None,
+        )?;
         for kind in [
             WasmFunction::TableGrow,
             WasmFunction::TableGet,
@@ -383,12 +404,17 @@ impl Realm {
         }
         let table_prototype = prototype(table, "WebAssembly.Table", None, table_object)?;
         let global = function(WasmFunction::Global)?;
-        let global_prototype = prototype(
-            global,
-            "WebAssembly.Global",
-            Some(Prototype::Global),
-            space.new_object(Some(roots.object))?,
+        let global_object = space.new_object(Some(roots.object))?;
+        define(
+            global_object,
+            "valueOf",
+            function(WasmFunction::GlobalValueOf)?,
+            true,
         )?;
+        let getter = function(WasmFunction::GlobalGetValue)?;
+        let setter = function(WasmFunction::GlobalSetValue)?;
+        accessor(global_object, "value", getter, Some(setter))?;
+        let global_prototype = prototype(global, "WebAssembly.Global", None, global_object)?;
 
         // The order of the engine's own listing.
         let wasm_error = |index: usize| roots.error_constructors[ERROR_NAMES.len() + index];
@@ -433,6 +459,19 @@ impl Realm {
 }
 
 impl Realm {
+    /// Whether `value` is a function object that runs `function`, in this
+    /// realm or another.
+    pub(in crate::interpreter::object) fn is_wasm_host(
+        &self,
+        value: Value,
+        function: WasmFunction,
+    ) -> bool {
+        matches!(
+            self.host_constructors.borrow().get(&value),
+            Some(HostConstructor::Wasm(found)) if *found == function
+        )
+    }
+
     /// Whether `WebAssembly.<function>` (or `WebAssembly.Module.<function>`)
     /// still names the function the namespace started with. A direct path
     /// runs the engine's function, so it is only taken while that is what a
@@ -591,6 +630,12 @@ impl Runtime<'_> {
             | WasmFunction::TableGet
             | WasmFunction::TableSet => {
                 self.wasm_table_function(function, this, args, construct, site)?
+            }
+            WasmFunction::GlobalValueOf
+            | WasmFunction::GlobalGetValue
+            | WasmFunction::GlobalSetValue
+            | WasmFunction::GlobalSetCheck => {
+                self.wasm_global_function(function, this, args, construct, site)?
             }
         };
         if let (Some(prototype), R::Object(cell)) = (derived, &value) {

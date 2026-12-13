@@ -32,12 +32,6 @@ pub(super) enum Step {
     Count,
 }
 
-fn is_conversion_method(name: &[u16]) -> bool {
-    ["valueOf", "toString"]
-        .iter()
-        .any(|method| method.encode_utf16().eq(name.iter().copied()))
-}
-
 impl Step {
     pub(super) fn run(
         self,
@@ -149,19 +143,14 @@ impl Step {
                 })
                 .into());
             }
-            // A WebAssembly.Global refuses every read of a symbol key or of a
-            // conversion method, and converts as the value it holds, a BigInt
-            // for an i64 global. Anything else gives itself back.
+            // A WebAssembly.Global whose conversion methods are the engine's
+            // converts as the value it holds, a BigInt for an i64 global,
+            // without the calls. Anything else gives itself back, and the
+            // conversion calls the methods it finds.
             Self::WasmValue => {
                 return match first {
-                    // The prototype's own members answer `has`, so only a
-                    // member of the global itself counts.
                     RuntimeValue::Object(o)
-                        if o.is_wasm_global()
-                            && !o
-                                .own_keys()?
-                                .iter()
-                                .any(|key| key.as_string().is_some_and(is_conversion_method)) =>
+                        if o.is_wasm_global() && o.wasm_global_intact(true)? =>
                     {
                         Ok(o.wasm_primitive()?.unwrap_or_else(|| first.clone()))
                     }

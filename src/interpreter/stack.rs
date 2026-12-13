@@ -612,13 +612,15 @@ impl<'a, B: Copy> Stack<'a, B> {
                         )
                         .unwrap_or(BuiltinFrame::ObjectValue),
                     ),
-                    Some(HostConstructor::Builtin(_) | HostConstructor::Error(_)) => {
-                        BuiltinFrame::for_call(
-                            &call.function,
-                            args,
-                            construct.then_some(&call.receiver),
-                        )
-                    }
+                    Some(
+                        HostConstructor::Builtin(_)
+                        | HostConstructor::Error(_)
+                        | HostConstructor::Wasm(_),
+                    ) => BuiltinFrame::for_call(
+                        &call.function,
+                        args,
+                        construct.then_some(&call.receiver),
+                    ),
                     _ => None,
                 }
             };

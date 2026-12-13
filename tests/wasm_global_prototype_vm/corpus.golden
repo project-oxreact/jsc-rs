@@ -1,0 +1,150 @@
+typeof => functionfunctionfunction
+names => get value,0,set value,1,valueOf,0
+desc value => function,function,true,true
+desc valueOf => true,true,true,undefined
+get => 5:5:5:5
+set => 11
+set ret => undefined
+set immutable !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+set immutable call !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+set none => 0
+set str => 12
+set bad !! TypeError: Cannot convert a symbol to a number
+set obj => 33
+set obj order => TypeError
+set obj order this => TypeError
+assign obj => 44
+assign obj throws !! Error: boom
+i64 set => 7:bigint
+i64 num !! TypeError: Invalid argument type in ToBigInt operation
+f64 set => 1.5
+f32 => 0.10000000149011612
+externref => a,1,
+externref valueOf => true:true
+anyfunc => 7
+anyfunc bad !! TypeError: Argument value did not match the reference type
+bad this get !! TypeError: expected |this| value to be an instance of WebAssembly.Global
+bad this set !! TypeError: expected |this| value to be an instance of WebAssembly.Global
+bad this valueOf !! TypeError: expected |this| value to be an instance of WebAssembly.Global
+bad this undefined !! TypeError: expected |this| value to be an instance of WebAssembly.Global
+bad this memory !! TypeError: expected |this| value to be an instance of WebAssembly.Global
+bad this proto get !! TypeError: expected |this| value to be an instance of WebAssembly.Global
+bad this proto set !! TypeError: expected |this| value to be an instance of WebAssembly.Global
+bad this proto valueOf !! TypeError: expected |this| value to be an instance of WebAssembly.Global
+value proto set !! TypeError: expected |this| value to be an instance of WebAssembly.Global
+valueOf call => 44
+apply => 44:44:44
+reflect get => 44
+reflect set => true:21
+reflect set immutable !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+reflect set bad !! TypeError: expected |this| value to be an instance of WebAssembly.Global
+reflect set plain recv !! TypeError: expected |this| value to be an instance of WebAssembly.Global
+toprim number => 21:22:true:42
+toprim string => [object WebAssembly.Global]:[object WebAssembly.Global]:21:[object WebAssembly.Global]
+toprim obj => [object WebAssembly.Global]
+toprim object value => [object WebAssembly.Global]1:[object WebAssembly.Global]
+own valueOf => 101:100:3
+own toString => 4:S
+own toPrimitive => tpdefault1:tpstring:NaN
+own value => own:4:3
+own value data => dd:4
+proto valueOf override => ov1:ov:22
+proto valueOf delete => true:[object WebAssembly.Global]1
+proto value override => pv:22:21
+proto value delete => undefined:21
+proto toString => OTS:6
+subclass => x6:vo6:vo6:true:true
+subclass plain => 8:9:8
+reflect construct global => hi:4:true
+setPrototypeOf null => undefinedundefined4
+setPrototypeOf obj => pv:77:4:78
+create global !! TypeError: expected |this| value to be an instance of WebAssembly.Global
+create global valueOf !! TypeError: expected |this| value to be an instance of WebAssembly.Global
+create from global !! TypeError: expected |this| value to be an instance of WebAssembly.Global
+getter define !! TypeError: expected |this| value to be an instance of WebAssembly.Global
+getter define ok => 4
+setter define ok => 88
+new getter !! TypeError: function is not a constructor (evaluating 'new gget()')
+new valueOf !! TypeError: function is not a constructor (evaluating 'new gvo()')
+new setter !! TypeError: function is not a constructor (evaluating 'new gset()')
+getPrototypeOf => true:true
+identity => true:true:false
+keys => 0:0
+in => true:true
+for in => value,valueOf
+json => {}
+foreign get => 9:9:21:21
+foreign set => 31
+foreign identity => true:false:true
+foreign type error => true:false
+foreign valueOf type error => true:false
+foreign set type error => true:false
+foreign set immutable => true:false:WebAssembly.Global.prototype.value attempts to modify immutable global value
+foreign set range => true:false:Invalid argument type in ToBigInt operation
+foreign class => true:6:6
+foreign reflect construct => true:5
+foreign proto fn => true:true
+foreign implicit getter error => true:false
+foreign valueOf toprim => 4
+borrowed valueOf toprim !! TypeError: expected |this| value to be an instance of WebAssembly.Global
+borrowed valueOf on global !! TypeError: expected |this| value to be an instance of WebAssembly.Global
+math => 31:31:31:NaN:false
+math own valueOf => 9:9
+math proto valueOf => 17:17
+arrays => -1:false:31
+typed set => 31
+string ops => :ghijklmnop
+eq => false:false:true
+key => [object WebAssembly.Global]
+template => a[object WebAssembly.Global]b
+date => 6
+i64 toprim => 6:bigint
+call valueOf count => 2:2
+ov typed set => 3
+ov date => 3
+ov fromCharCode => 
+ov indexOf => -1
+ov key => [object WebAssembly.Global]
+ov array => 1
+ov wasm arg => 3
+ov parseInt => NaN:3:3
+ov isNaN => false
+ov array index => undefined
+ov set arg => 0
+own toString + string => TS:3:TS:TS
+proto valueOf obj => 6:5
+proto toPrimitive => Pdefault1:Pstring:NaN
+Object proto toPrimitive => Odefault1:Ostring
+isPrototypeOf => true
+freeze => 5:true
+freeze strict => 6
+sealed proto !! TypeError: Attempting to define property on object that is not extensible.
+defineProperty value => 9:1
+delete value => true
+optional => 0:0
+destructure => 0:function
+compound => 16
+compound i64 => 7
+compound i64 bad => undefined
+logical => 7
+increment strict immutable !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+Reflect.set proto receiver global => true:5
+Reflect.defineProperty => true
+Object.getOwnPropertyDescriptor set fn => false
+accessor bind => 0
+accessor bind set => 1
+accessor in call => 55
+accessor spread => undefined:1
+apply spread => 8
+toString of fn => function get value() {
+    [native code]
+}|function valueOf() {
+    [native code]
+}
+Function.prototype.call.call => 8
+array forEach valueOf => 0
+map valueOf => 8,6
+sort => 2
+instanceof => true:true:true
+Symbol.hasInstance => [object WebAssembly.Global]
+class extends fn call => 1

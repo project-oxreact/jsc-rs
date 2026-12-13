@@ -502,6 +502,34 @@ impl Compiler<'_> {
                     vec![first, name],
                 )
             }
+            WasmGlobalSet => {
+                // The receiver is branded and the global checked for being
+                // mutable before the value's hooks can run. A value for a
+                // reference type is not converted.
+                let kind = self.emit_call(
+                    Callee::Host(Host::WasmReceiver(
+                        interpreter::WasmFunction::GlobalSetCheck,
+                    )),
+                    &[first - 1, first],
+                    call,
+                    false,
+                )?;
+                let value = self.snapshot(first)?;
+                let write = self.out.new_label();
+                let zero = self.constant(Word::from_i32(0))?;
+                self.out.branch(
+                    opcode("op_jstricteq"),
+                    &[Register(kind), Register(zero)],
+                    write,
+                )?;
+                let primitive = self.primitive(first, call, Hint::Number)?;
+                self.mov(value, primitive)?;
+                self.out.bind(write)?;
+                (
+                    Host::WasmReceiver(interpreter::WasmFunction::GlobalSetValue),
+                    vec![first - 1, value],
+                )
+            }
             BufferLength => {
                 let length = self.numeric_input(first)?;
                 (Host::ArrayBuffer, vec![length, first + 1])

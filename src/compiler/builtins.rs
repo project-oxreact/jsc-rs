@@ -231,6 +231,9 @@ pub(super) enum Host {
     CheckRegExpPattern,
     RegExpExecReceiver,
     NumberReceiver,
+    /// A member of a WebAssembly prototype run with its first input as the
+    /// receiver, for the steps of a frame.
+    WasmReceiver(crate::interpreter::WasmFunction),
     RegExpTestReceiver,
     /// Whether a RegExp method argument's ToString must run script code.
     RegExpStringNeedsConversion,
@@ -2271,6 +2274,9 @@ impl Builtin {
             Host::NumberReceiver => {
                 return runtime.primitive_method(PrimitiveMethod::NumberValueOf, first, &[], site);
             }
+            Host::WasmReceiver(function) => {
+                return runtime.wasm_function(function, first, &args[1..], false, None, site);
+            }
             Host::CheckRegExpPattern => {
                 if let RuntimeValue::Object(o) = first
                     && o.has_well_known(WellKnown::Match)?
@@ -3105,6 +3111,15 @@ fn unwrap_globals(host: Host, args: &[RuntimeValue]) -> Result<Option<Vec<Runtim
         let RuntimeValue::Object(object) = value else {
             continue;
         };
+        // A call that converts nothing leaves a global whose methods the
+        // script replaced alone: only a conversion would have to call them.
+        if !numeric
+            && !text_receiver
+            && object.is_wasm_global()
+            && !object.wasm_global_intact(true)?
+        {
+            continue;
+        }
         let (primitive, boxed) = match object.wasm_primitive()? {
             Some(primitive) => (primitive, false),
             None => match object.boxed_primitive()? {

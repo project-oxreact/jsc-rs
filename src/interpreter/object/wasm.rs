@@ -103,11 +103,15 @@
 //!   `TypeError`, in the realm the function belongs to.
 //! * A **global** cell holds a [`wasm_exec::Global`] handle, the same shared cell an
 //!   instance that imports or exports the global runs over, so a mutable global is
-//!   one variable for scripts and instances alike. `value` is an accessor of the
-//!   prototype in the engine, answered here unless the script gave the object a
-//!   property of that name: for a number type it reads a Number (a BigInt for `i64`)
-//!   and writes by `ToInt32`, `ToBigInt64`, `ToFloat32` or `ToNumber`, throwing the
-//!   engine's `TypeError` for an immutable global before it converts anything.
+//!   one variable for scripts and instances alike. `value` is an accessor of
+//!   `WebAssembly.Global.prototype`, and `valueOf` a method of it (see the
+//!   `namespace` module): the getter reads a Number (a BigInt for `i64`) for a
+//!   number type, and the setter writes by `ToInt32`, `ToBigInt64`, `ToFloat32` or
+//!   `ToNumber`, throwing the engine's `TypeError` for a receiver that is no global
+//!   and for an immutable global before it converts anything. The setter runs a
+//!   value that is an object in a frame of its own (`BuiltinFrame::WasmGlobalSet`),
+//!   so the value's conversion hooks run after those checks and in the script's
+//!   frames.
 //!   An `externref` global holds any script value (`undefined` is the default and
 //!   `null` the null reference): the realm's pool keeps the value behind a handle
 //!   (see the `table` module), so reading gives the stored value itself and wasm
@@ -124,8 +128,12 @@
 //!   object, is still the one exported again), and a mutable one is refused. A
 //!   global converts to a primitive as its `valueOf` says, so `g + 1`, `g < 2`,
 //!   `-g`, `Number(g)` and the like read the value, while `String(g)` and
-//!   template literals give `[object WebAssembly.Global]`; the hooks for that are
-//!   in the value conversions of the interpreter. An exported global is the
+//!   template literals give `[object WebAssembly.Global]`. While the global's
+//!   `valueOf`, `toString` and `@@toPrimitive` are the engine's (found nowhere
+//!   but where the engine put them, on the object or along its prototype chain)
+//!   the conversion reads the value directly; once the script replaced one, the
+//!   conversions the compiler lowers into frames call what they find, as for any
+//!   object. An exported global is the
 //!   script's own object when the script imported it (a mutable one, or an
 //!   immutable one given as an object), one object for a mutable global however many
 //!   names export it, and one object per name for an immutable global that was
@@ -205,11 +213,13 @@
 //!   is an index of one instance's functions, which another cannot share),
 //!   importing an immutable one that holds a function that takes or returns
 //!   references, more than a fixed number of distinct values held by globals
-//!   and tables at once, a script getter on a descriptor or on an import
-//!   object, `for-in` over a global, and the members of the prototype
-//!   (`Global.prototype.value`, `valueOf` read as a value). A global the script gave a `valueOf`, `toString` or symbol-keyed member of its own is
-//!   refused where the conversion would run it, and an `i64` global is refused
-//!   as an argument of builtins that read their numbers without BigInt forms.
+//!   and tables at once, and a script getter on a descriptor or on an import
+//!   object. A global whose `valueOf`, `toString`, `@@toPrimitive` or tag the
+//!   script replaced, on the object or on a prototype, is refused where a
+//!   conversion would have to run it without a frame (an operator other than
+//!   `+`, an argument of a string method, a constructor, or a method of the
+//!   memories and tables), and an `i64` global is refused as an argument of
+//!   builtins that read their numbers without BigInt forms.
 //! * Imports of script functions, since a script function cannot be called
 //!   from inside a running wasm call. A function that another instance
 //!   exports (or a table holds) links, when its parameters and results are
@@ -257,9 +267,8 @@
 //!   `compileStreaming` and `instantiateStreaming`, and enumeration of the
 //!   namespace or of a prototype (`Object.keys(WebAssembly)`), which would list
 //!   what is missing. Reading one of those names, or a member of a prototype
-//!   that this engine has no value for (`Memory.prototype.grow`,
-//!   `Table.prototype.length`, `Instance.prototype.exports`,
-//!   `Global.prototype.value`), is refused, not answered as missing. `compile`
+//!   that this engine has no value for, is refused, not answered as
+//!   missing. `compile`
 //!   and `instantiate` refuse a buffer that is detached or out of bounds, which
 //!   the engine rejects with a `TypeError`, more than [`MAX_MODULE_BYTES`] of
 //!   bytes, and more requests waiting at once than the realm bounds. A realm
@@ -555,20 +564,6 @@ impl Realm {
         self.root(id)
     }
 
-    /// An error from a conversion done inside a property write, as the
-    /// exception the script catches: a write can only report the refusal the
-    /// realm records.
-    fn thrown(&self, error: Error) -> Error {
-        let (name, message) = match error {
-            Error::BigIntType(message) | Error::SymbolType(message) => ("TypeError", message),
-            Error::BigIntRange(message) => ("RangeError", message),
-            Error::BigIntSyntax(message) => ("SyntaxError", message),
-            other => return other,
-        };
-        self.refuse(name, message);
-        Error::Property
-    }
-
     /// Makes `from` keep `to` alive, in the edge at `index`. Holding again
     /// replaces what was held.
     fn hold_at(&self, from: &ObjectRef, to: &ObjectRef, index: usize) -> Result<(), Error> {
@@ -707,6 +702,10 @@ impl Realm {
 const NOT_A_MEMORY: &str =
     "WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value";
 
+/// What the members of `WebAssembly.Global.prototype` throw for a receiver
+/// that is no global, in the engine's words.
+const NOT_A_GLOBAL: &str = "expected |this| value to be an instance of WebAssembly.Global";
+
 /// The members of `Object.prototype` that converting an object to a primitive
 /// looks for.
 fn is_conversion_name(name: &str) -> bool {
@@ -756,9 +755,10 @@ impl ObjectRef {
     }
 
     /// Whether this is a WebAssembly object whose prototype in the engine
-    /// has members this one lacks: everything but an `exports` object.
+    /// has members this one lacks: an instance, whose `exports` the prototype
+    /// defines.
     pub(crate) fn has_wasm_prototype(&self) -> bool {
-        matches!(self.wasm_slot(), Some(Slot::Instance(_) | Slot::Global(_)))
+        matches!(self.wasm_slot(), Some(Slot::Instance(_)))
     }
 
     /// Whether this is a `WebAssembly.Memory`.
@@ -790,12 +790,10 @@ impl ObjectRef {
             .map_err(|_| Error::Heap)
     }
 
-    /// A read the object answers itself: `exports` of an instance, `name`
-    /// and `length` of an exported function, and `value` of a global. A
-    /// memory, a table or a global refuses the members of `Object.prototype`
-    /// that have no function value here, unless the script defined a property
-    /// of that name. The members of the prototypes of memories and tables
-    /// are properties of those prototypes.
+    /// A read the object answers itself. A memory, a table or a global
+    /// refuses the members of `Object.prototype` that have no function value
+    /// here, unless the script defined a property of that name. The members
+    /// of the prototypes of the cells are properties of those prototypes.
     pub(super) fn wasm_get(&self, key: &[u16]) -> Result<Option<R>, Error> {
         let Some(slot) = self.wasm_slot() else {
             return Ok(None);
@@ -811,7 +809,7 @@ impl ObjectRef {
                 Ok(None)
             };
         }
-        if let Slot::Memory(_) = &slot {
+        if let Slot::Memory(_) | Slot::Table(_) | Slot::Global(_) = &slot {
             // The members of the prototype are properties of it. What
             // remains is the members of `Object.prototype` without a
             // function value here.
@@ -823,34 +821,6 @@ impl ObjectRef {
                 || self.wasm_is_own(&PropertyKey::string(key))?
             {
                 return Ok(None);
-            }
-            return Err(unsupported_read());
-        }
-        if let Slot::Table(_) = &slot {
-            // As for a memory: what remains is the members of
-            // `Object.prototype` without a function value here.
-            let Some(name) = name.as_deref() else {
-                return Ok(None);
-            };
-            if !self.wasm_shared_name(name)
-                || is_conversion_name(name)
-                || self.wasm_is_own(&PropertyKey::string(key))?
-            {
-                return Ok(None);
-            }
-            return Err(unsupported_read());
-        }
-        if let Slot::Global(global) = &slot {
-            let Some(name) = name.as_deref() else {
-                return Ok(None);
-            };
-            if !(name == "value" || self.wasm_shared_name(name))
-                || self.wasm_is_own(&PropertyKey::string(key))?
-            {
-                return Ok(None);
-            }
-            if name == "value" {
-                return self.0.realm.global_js(self, global).map(Some);
             }
             return Err(unsupported_read());
         }
@@ -881,68 +851,20 @@ impl ObjectRef {
         Ok(R::Object(buffer))
     }
 
-    /// A write the object answers itself. `value` of a global is an
-    /// accessor: the write converts the value for the global's type or throws
-    /// for an immutable global, in any mode. True when handled.
-    pub(super) fn wasm_put(&self, key: &PropertyKey, value: &R) -> Result<bool, Error> {
-        let Some(slot) = self.wasm_slot() else {
-            return Ok(false);
-        };
-        let name = key.as_string().and_then(|u| String::from_utf16(u).ok());
-        match (&slot, name.as_deref()) {
-            (Slot::Global(data), Some("value")) => {
-                if self.wasm_is_own(key)? {
-                    return Ok(false);
-                }
-                if !data.global.is_mutable() {
-                    self.0.realm.refuse("TypeError", IMMUTABLE_GLOBAL);
-                    return Err(Error::Property);
-                }
-                let realm = &self.0.realm;
-                let outcome = match data.global.ty() {
-                    ValueType::Ref(element) => realm.global_reference(
-                        data.owner.as_ref().map(|owner| (owner, self)),
-                        element,
-                        value,
-                    ),
-                    ty => global_argument(value, ty)
-                        .map_err(|error| realm.thrown(error))
-                        .map(Some),
-                };
-                // The handle a write made is in the global now, which keeps
-                // it, or the write failed.
-                let result = outcome.and_then(|converted| match converted {
-                    Some(converted) => data.global.set(converted).map_err(|_| Error::Heap),
-                    None => {
-                        realm.refuse("TypeError", MISMATCH);
-                        Err(Error::Property)
-                    }
-                });
-                realm.extern_settle();
-                result?;
-                Ok(true)
-            }
-            _ => Ok(false),
-        }
-    }
-
-    /// `[[HasProperty]]` for the names a memory answers itself.
+    /// `[[HasProperty]]` for the names a cell answers itself.
     pub(super) fn wasm_has(&self, key: &PropertyKey) -> Option<bool> {
         let slot = self.wasm_slot()?;
         let name = String::from_utf16(key.as_string()?).ok()?;
         let name = name.as_str();
         match slot {
             // A conversion of the object finds `toString` and `valueOf` where
-            // every object does, in `Object.prototype`, and not on the object.
-            Slot::Memory(_) => {
+            // every object does, in `Object.prototype` or the prototype of the
+            // cells, and not on the object.
+            Slot::Memory(_) | Slot::Table(_) | Slot::Global(_) => {
                 (self.wasm_shared_name(name) && !is_conversion_name(name)).then_some(true)
             }
-            Slot::Global(_) => (name == "value" || self.wasm_shared_name(name)).then_some(true),
             Slot::Namespace | Slot::Prototype(_) => {
                 Self::wasm_modelled_has(&slot, name).then_some(true)
-            }
-            Slot::Table(_) => {
-                (self.wasm_shared_name(name) && !is_conversion_name(name)).then_some(true)
             }
             _ => None,
         }
@@ -989,15 +911,16 @@ impl ObjectRef {
     pub(crate) fn wasm_enumerates_prototype(&self) -> bool {
         matches!(
             self.wasm_slot(),
-            Some(Slot::Global(_) | Slot::Instance(_) | Slot::Prototype(_))
+            Some(Slot::Instance(_) | Slot::Prototype(_))
         )
     }
 
     /// `ToPrimitive` of a `WebAssembly.Global`: the value its `valueOf`
     /// returns, which the default and the number hint both reach before
-    /// `toString`. `None` for any other object. A global the script gave a
-    /// member that would run instead (`valueOf`, `toString`, a symbol key) is
-    /// refused, since the call cannot be made here.
+    /// `toString`. `None` for any other object. A global whose `valueOf`,
+    /// `toString` or `@@toPrimitive` the script replaced, on the object or
+    /// along its prototype chain, is refused, since the call cannot be made
+    /// here.
     pub(crate) fn wasm_primitive(&self) -> Result<Option<R>, Error> {
         let Some(value) = self.wasm_value_of()? else {
             return Ok(None);
@@ -1016,7 +939,7 @@ impl ObjectRef {
         let Some(global) = self.wasm_global_data() else {
             return Ok(None);
         };
-        self.wasm_global_untouched()?;
+        self.wasm_global_untouched(true)?;
         self.0.realm.global_js(self, &global).map(Some)
     }
 
@@ -1025,25 +948,88 @@ impl ObjectRef {
         if !self.is_wasm_global() {
             return Ok(None);
         }
-        self.wasm_global_untouched()?;
+        self.wasm_global_untouched(false)?;
         Ok(Some(R::text("[object WebAssembly.Global]")))
     }
 
-    fn wasm_global_untouched(&self) -> Result<(), Error> {
-        let keys = self.own_keys()?;
-        let touched = keys.iter().any(|key| match key.as_string() {
-            Some(name) => {
-                name == units("valueOf").as_slice() || name == units("toString").as_slice()
-            }
-            None => true,
-        });
-        if touched {
-            return Err(Error::Unsupported {
-                offset: 0,
-                opcode: "to_primitive",
-            });
+    /// Refuses a conversion that would run a method the script put in the
+    /// place of the engine's, or give the text another tag. See
+    /// [`ObjectRef::wasm_global_intact`].
+    fn wasm_global_untouched(&self, value_of: bool) -> Result<(), Error> {
+        if self.wasm_global_intact(value_of)? {
+            return Ok(());
         }
-        Ok(())
+        Err(Error::Unsupported {
+            offset: 0,
+            opcode: "to_primitive",
+        })
+    }
+
+    /// Whether the conversion methods of this global are the engine's, so
+    /// that a conversion needs no call of script code: `valueOf` (when the
+    /// conversion reads it) must still be the engine's function wherever the
+    /// chain finds it, `toString` and `@@toPrimitive` must be found nowhere,
+    /// since `Object.prototype` has no function values here to run in their
+    /// place, and the tag the text carries must still be the engine's.
+    pub(crate) fn wasm_global_intact(&self, value_of: bool) -> Result<bool, Error> {
+        /// What the chain must find for a key.
+        #[derive(Clone, Copy)]
+        enum Want {
+            Nothing,
+            ValueOf,
+            Tag,
+        }
+        let realm = &self.0.realm;
+        let space = &realm.space;
+        let key_of = |kind: WellKnown| realm.well_known_key(kind).map_err(|_| Error::Heap);
+        let own = self.own_keys()?;
+        if own.iter().any(|key| key.as_string().is_none()) {
+            return Ok(false);
+        }
+        let mut keys = vec![
+            (PropertyKey::from("toString"), Want::Nothing),
+            (key_of(WellKnown::ToPrimitive)?, Want::Nothing),
+            (key_of(WellKnown::ToStringTag)?, Want::Tag),
+        ];
+        if value_of {
+            keys.push((PropertyKey::from("valueOf"), Want::ValueOf));
+        }
+        for (key, want) in keys {
+            let mut cursor = Some(self.0.id);
+            let mut found = None;
+            while let Some(step) = cursor {
+                match space
+                    .get_own_property(step, &key)
+                    .map_err(|_| Error::Heap)?
+                {
+                    Some(property) => {
+                        found = Some(property);
+                        break;
+                    }
+                    None => cursor = space.get_prototype_of(step).map_err(|_| Error::Heap)?,
+                }
+            }
+            let intact = match (found, want) {
+                (None, Want::Nothing) => true,
+                (Some(Property::Data { value, .. }), Want::ValueOf) => {
+                    realm.is_wasm_host(value, WasmFunction::GlobalValueOf)
+                }
+                (Some(Property::Data { value, .. }), Want::Tag) => {
+                    let tag = realm.load(value)?;
+                    tag.is_string_like()
+                        && tag
+                            .try_string_units(64)?
+                            .iter()
+                            .copied()
+                            .eq("WebAssembly.Global".encode_utf16())
+                }
+                _ => false,
+            };
+            if !intact {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn wasm_memory_data(&self) -> Option<Rc<MemoryData>> {
@@ -1784,6 +1770,78 @@ impl Runtime<'_> {
                 Err(self.wasm_refuse(site))
             }
             _ => Err(self.wasm_refuse(site)),
+        }
+    }
+
+    /// The members of `WebAssembly.Global.prototype`, called with `this` as
+    /// the receiver. Each brands the receiver first, in the engine's words.
+    /// The setter checks that the global is mutable before it converts the
+    /// value, and the conversion of an object is the frame's (see
+    /// `BuiltinFrame::WasmGlobalSet`), so a value that is still an object
+    /// here has no hook to run.
+    pub(crate) fn wasm_global_function(
+        &self,
+        function: WasmFunction,
+        this: &R,
+        args: &[R],
+        construct: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.wasm_not_constructor(construct, site)?;
+        let Some(receiver) = this.object().ok().filter(|object| object.is_wasm_global()) else {
+            return Err(self.throw_type_error(NOT_A_GLOBAL, site));
+        };
+        let data = receiver.wasm_global_data().ok_or(Error::Heap)?;
+        let realm = self.realm();
+        if matches!(
+            function,
+            WasmFunction::GlobalSetValue | WasmFunction::GlobalSetCheck
+        ) && !data.global.is_mutable()
+        {
+            return Err(self.throw_type_error(IMMUTABLE_GLOBAL, site));
+        }
+        let ty = data.global.ty();
+        match function {
+            WasmFunction::GlobalSetCheck => Ok(Word::from_u32(match ty {
+                ValueType::Ref(_) => 0,
+                ValueType::I64 => 2,
+                _ => 1,
+            })
+            .into()),
+            WasmFunction::GlobalSetValue => {
+                let value = args.first().unwrap_or(&UNDEFINED);
+                let outcome = match ty {
+                    ValueType::Ref(element) => realm.global_reference(
+                        data.owner.as_ref().map(|owner| (owner, receiver)),
+                        element,
+                        value,
+                    ),
+                    ty => global_argument(value, ty)
+                        .map_err(|error| self.wasm_thrown(error, site))
+                        .map(Some),
+                };
+                // The handle a write made is in the global now, which keeps
+                // it, or the write failed.
+                let result = outcome.and_then(|converted| match converted {
+                    Some(converted) => data.global.set(converted).map_err(|_| Error::Heap),
+                    None => Err(self.throw_type_error(MISMATCH, site)),
+                });
+                realm.extern_settle();
+                result?;
+                Ok(UNDEFINED)
+            }
+            _ => realm.global_js(receiver, &data),
+        }
+    }
+
+    /// A failure of a conversion as the exception the engine throws.
+    fn wasm_thrown(&self, error: Error, site: Site<'_>) -> Error {
+        match error {
+            Error::BigIntType(message) | Error::SymbolType(message) => {
+                self.throw_type_error(message, site)
+            }
+            Error::BigIntRange(message) => self.throw_range_error(message, site),
+            other => other,
         }
     }
 

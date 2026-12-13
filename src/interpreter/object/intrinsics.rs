@@ -136,6 +136,9 @@ pub(crate) enum BuiltinFrame {
     /// `WebAssembly.Module.customSections` with a name that is an object,
     /// whose conversion runs after the module is checked.
     WasmCustomSections,
+    /// The setter of `WebAssembly.Global.prototype.value` with a value that
+    /// is an object, whose conversion runs after the receiver is checked.
+    WasmGlobalSet,
 }
 
 impl BuiltinFrame {
@@ -231,6 +234,11 @@ impl BuiltinFrame {
                 if !construct && matches!(args.get(1), Some(R::Object(_))) =>
             {
                 return Some(Self::WasmCustomSections);
+            }
+            Some(HostConstructor::Wasm(WasmFunction::GlobalSetValue))
+                if !construct && input_object =>
+            {
+                return Some(Self::WasmGlobalSet);
             }
             _ if construct => return None,
             // A missing receiver defaults to the target. An explicit
@@ -534,7 +542,7 @@ impl HostConstructor {
                         | ReflectApply
                         | ReflectConstruct { .. }
                 )
-        ) || matches!(self, Self::Wasm(function) if function.is_getter())
+        ) || matches!(self, Self::Wasm(function) if function.is_accessor())
     }
 
     // Both bytecode calls and job callbacks arrive here after entering the

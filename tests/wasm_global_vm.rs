@@ -213,6 +213,12 @@ var mem = new WebAssembly.Memory({ initial: 1, maximum: 2 }), z = inst(GEXP).exp
 mem.grow(1); z.mi.value = 3; print(new Uint8Array(mem.buffer).length, z.get_mi());"#,
         &["4", "6 true", "1999000", "9 9", "131072 3"],
     ),
+    // The prototype's members are function objects: `valueOf` is read as a value and called, and
+    // a `for in` over a global lists the enumerable members of its prototype.
+    (
+        "var g = new WebAssembly.Global({ value: 'i32' }, 4); var f = g.valueOf;\nprint(typeof f, f.call(g), f === WebAssembly.Global.prototype.valueOf);\nvar n = 0; for (var k in g) n++; print(n);",
+        &["function 4 true", "2"],
+    ),
 ];
 
 fn check(index: usize) {
@@ -252,11 +258,6 @@ fn globals_and_instances_keep_each_other_alive_and_are_collected() {
 
 /// Programs that run natively and require an unsupported interface here.
 const REFUSED: &[&str] = &[
-    // The prototype members are not function values here.
-    "var g = new WebAssembly.Global({ value: 'i32' }); print(typeof g.valueOf)",
-    "var g = new WebAssembly.Global({ value: 'i32' }, 4); var f = g.valueOf; print(f.call(g))",
-    // for-in lists the prototype's enumerable members, `value` and `valueOf`.
-    "var n = 0; for (var k in new WebAssembly.Global({ value: 'i32' })) n++; print(n)",
     // A BigInt where a builtin wants a number, which it cannot read as one.
     "print(String.fromCharCode(new WebAssembly.Global({ value: 'i64' }, 65n)))",
     "print('abc'.charAt(new WebAssembly.Global({ value: 'i64' }, 1n)))",

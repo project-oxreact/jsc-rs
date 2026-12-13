@@ -204,6 +204,7 @@ fn an_embedder_reads_an_exported_function_like_any_function() {
 fn native_agrees_with_the_spelled_out_programs() {
     compare_with_native(&program(CYCLES));
     for body in [
+        "print(E().seven.toString())",
         "var f = E().inc; print(f instanceof Object, f instanceof Function, typeof f, f.__proto__ === Function.prototype, f.constructor === Function);
 print(f.name, f.length, f.hasOwnProperty('name'), f.hasOwnProperty('length'), f.hasOwnProperty('prototype'), 'prototype' in f);
 print(JSON.stringify(Object.getOwnPropertyNames(f)), JSON.stringify(Object.getOwnPropertyDescriptor(f, 'name')), JSON.stringify(Object.getOwnPropertyDescriptor(f, 'length')));",
@@ -224,6 +225,15 @@ const REFUSED: &[&str] = &[
     "var f=E().seven; print(f.arguments)",
     "var e=E(); print(e.seven.valueOf()===e.seven)",
 ];
+
+/// The text of an exported function, which the engine gives its index.
+#[test]
+fn an_exported_function_converts_to_the_text_the_engine_gives_it() {
+    assert_eq!(
+        lines(&program("print(E().seven.toString())")),
+        ["function 0() {\n    [native code]\n}"]
+    );
+}
 
 #[test]
 fn what_the_prototype_does_not_model_is_refused() {
