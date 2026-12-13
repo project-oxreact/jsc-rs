@@ -302,14 +302,53 @@ fn spread_preserves_symbol_identity_and_computed_keys() {
     assert_eq!(eval(source).unwrap().to_string(), "7");
 }
 
+const SOURCE_SCRIPT: &str = r#"
+function show(name, f) { try { print(name + ':' + JSON.stringify(f())); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+show('symbol-name', function () { return Symbol.name + '|' + Symbol.length; });
+show('for-info', function () { return Symbol.for.name + '|' + Symbol.for.length; });
+show('key-for-info', function () { return Symbol.keyFor.name + '|' + Symbol.keyFor.length; });
+show('symbol', function () { return String(Symbol); });
+show('for', function () { return String(Symbol.for); });
+show('key-for', function () { return String(Symbol.keyFor); });
+show('symbol-description', function () { return Symbol(Symbol.for).description; });
+show('registered-symbol', function () { return Symbol.for(Symbol).description; });
+show('script-function', function () { return String(function named(a, b) {}); });
+show('function-key', function () { var key = function () {}; return Symbol.for(key).description + '|' + (Symbol.for(key).description === String(key)); });
+"#;
+
+const SOURCE_EXPECTED: &str = "\
+symbol-name:\"Symbol|0\"
+for-info:\"for|1\"
+key-for-info:\"keyFor|1\"
+symbol:\"function Symbol() {\\n    [native code]\\n}\"
+for:\"function for() {\\n    [native code]\\n}\"
+key-for:\"function keyFor() {\\n    [native code]\\n}\"
+symbol-description:\"function for() {\\n    [native code]\\n}\"
+registered-symbol:\"function Symbol() {\\n    [native code]\\n}\"
+script-function:\"function named(a, b) {}\"
+function-key:\"function () {}|true\"
+";
+
 #[test]
-fn unsupported_forms_are_rejected_not_faked() {
-    for source in [
-        // The functions of `Symbol` have no name or length here.
-        "typeof Symbol.keyFor.name",
-        // User conversions of a description.
-        "Symbol({toString: 1})",
-    ] {
-        assert!(eval(source).is_err(), "{source}");
-    }
+fn symbol_functions_give_native_source_strings() {
+    assert_eq!(run_ours(SOURCE_SCRIPT), SOURCE_EXPECTED);
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn symbol_sources_match_native_jsc() {
+    let native = run_native(SOURCE_SCRIPT);
+    assert_eq!(native, SOURCE_EXPECTED);
+    assert_eq!(run_ours(SOURCE_SCRIPT), native);
+}
+
+#[test]
+fn symbol_function_info_is_available_and_shadowed_conversion_is_rejected() {
+    let source = "[typeof Symbol.keyFor.name, Symbol.keyFor.name, Symbol.for.name, \
+                  Symbol.name, Symbol.length, Symbol.for.length, Symbol.keyFor.length].join('|')";
+    assert_eq!(
+        eval(source).unwrap().to_string(),
+        "string|keyFor|for|Symbol|0|1|1"
+    );
+    assert!(eval("Symbol({toString: 1})").is_err());
 }

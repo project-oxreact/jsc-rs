@@ -2138,7 +2138,7 @@ impl Builtin {
                 if let RuntimeValue::Object(object) = first
                     && object.is_callback()
                 {
-                    if let Some(text) = object.script_function_text() {
+                    if let Some(text) = object.function_text() {
                         return Ok(text);
                     }
                     return Err(Error::Unsupported {

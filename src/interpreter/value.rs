@@ -289,6 +289,9 @@ impl RuntimeValue {
                 if object.has_conversion_hook()? {
                     return Ok(None);
                 }
+                if let Some(text) = object.function_text() {
+                    return Ok(Some(text));
+                }
                 if self.is_array() && !object.has("join".into())? {
                     return self.array_join(&[]).map(Some);
                 }

@@ -109,6 +109,27 @@ impl ObjectRef {
         (units.len() <= crate::interpreter::HOST_STRING_LIMIT).then(|| R::String(units.into()))
     }
 
+    /// The native source form of `Symbol`, `Symbol.for` and `Symbol.keyFor`.
+    fn symbol_function_text(&self) -> Option<R> {
+        let (_, CollectionFunction::Symbol(method)) = self.collection_function()? else {
+            return None;
+        };
+        let name = match method {
+            SymbolMethod::Create => "Symbol",
+            SymbolMethod::For => "for",
+            SymbolMethod::KeyFor => "keyFor",
+        };
+        Some(R::text(&format!(
+            "function {name}() {{\n    [native code]\n}}"
+        )))
+    }
+
+    /// The text `Function.prototype.toString` and `ToString` give a function.
+    pub(crate) fn function_text(&self) -> Option<R> {
+        self.script_function_text()
+            .or_else(|| self.symbol_function_text())
+    }
+
     pub(crate) fn is_callback(&self) -> bool {
         self.is_bound()
             || self.0.realm.callbacks.borrow().contains_key(&self.0.id)
