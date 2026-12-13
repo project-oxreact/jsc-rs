@@ -16,8 +16,8 @@
 //! The optimized multiplication and division strategies in the original file
 //! (Karatsuba, Toom-3, FFT, Burnikel-Ziegler, cached modulo) are not reproduced;
 //! this port uses the schoolbook paths and Knuth's Algorithm D, which produce
-//! the same results. The power-of-two formatting fast path is likewise replaced
-//! by the generic chunked radix path.
+//! the same results. Power-of-two formatting and parsing use O(limbs) bit
+//! extraction and packing matching `toStringBasePowerOfTwo` and `parseInt`.
 //!
 //! Source correspondence in `runtime/JSBigInt.cpp`:
 //! - limb helpers and `multiplyAdd`: `digitAdd`, `digitAdd3`, `digitSub`,
@@ -31,8 +31,9 @@
 //!   `absoluteXor`, `absoluteAddOne`, `absoluteSubOne`, `leftShiftByAbsolute`,
 //!   `rightShiftByAbsolute`, `bitwiseAndImpl`, `bitwiseOrImpl`,
 //!   `bitwiseXorImpl`, `bitwiseNotImpl`
-//! - formatting: `toStringGeneric`, `calculateMaximumCharactersRequired`
-//! - parsing: `parseInt` and `multiplyAdd`
+//! - formatting: `toStringBasePowerOfTwo`, `toStringGeneric`,
+//!   `calculateMaximumCharactersRequired`
+//! - parsing: `parseInt`, `maxBitsPerCharTable`, and `multiplyAdd`
 //!
 //! Adapted from:
 //! - `Source/JavaScriptCore/runtime/JSBigInt.cpp`
@@ -108,6 +109,19 @@ const MAX_DIGITS: usize = MAX_BIT_LENGTH / DIGIT_BITS;
 /// Characters used by `JSBigInt` for every radix. Output is lowercase, as in
 /// `toString(radix)`.
 const RADIX_DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
+/// `maxBitsPerCharTable` from `runtime/JSBigInt.cpp`: `ceil(log2(radix) * 32)`
+/// for radices `0..=36`.
+const MAX_BITS_PER_CHAR_TABLE: [u8; 37] = [
+    0, 0, 32, 51, 64, 75, 83, 90, 96, // 0..=8
+    102, 107, 111, 115, 119, 122, 126, 128, // 9..=16
+    131, 134, 136, 139, 141, 143, 145, 147, // 17..=24
+    149, 151, 153, 154, 156, 158, 159, 160, // 25..=32
+    162, 163, 165, 166, // 33..=36
+];
+
+const BITS_PER_CHAR_TABLE_SHIFT: usize = 5;
+const BITS_PER_CHAR_TABLE_ROUNDUP: usize = (1 << BITS_PER_CHAR_TABLE_SHIFT) - 1;
 
 /// Errors reported by this module.
 ///
@@ -712,6 +726,66 @@ impl BigInt {
         if self.is_zero() {
             return "0".to_owned();
         }
+        if radix.is_power_of_two() {
+            return self.format_power_of_two(radix);
+        }
+        self.format_radix_generic(radix)
+    }
+
+    /// O(limbs) formatting for power-of-two radices (2, 4, 8, 16, 32), adapted
+    /// from `JSBigInt::toStringBasePowerOfTwo`.
+    fn format_power_of_two(&self, radix: u32) -> String {
+        debug_assert!(radix.is_power_of_two() && (2..=32).contains(&radix));
+        debug_assert!(!self.is_zero());
+
+        let bits_per_char = radix.trailing_zeros();
+        let char_mask = u64::from(radix - 1);
+        let msd = *self.digits.last().expect("a non-zero value has a top limb");
+        let bit_length = self.digits.len() * DIGIT_BITS - msd.leading_zeros() as usize;
+        let chars_required =
+            bit_length.div_ceil(bits_per_char as usize) + usize::from(self.negative);
+        let mut output = vec![0_u8; chars_required];
+        let mut pos = chars_required;
+        let mut carry = 0_u64;
+        let mut available_bits = 0_u32;
+
+        for &limb in &self.digits[..self.digits.len() - 1] {
+            let current = (carry | (limb << available_bits)) & char_mask;
+            pos -= 1;
+            output[pos] = RADIX_DIGITS[current as usize];
+            let consumed_bits = bits_per_char - available_bits;
+            carry = limb >> consumed_bits;
+            available_bits = DIGIT_BITS as u32 - consumed_bits;
+            while available_bits >= bits_per_char {
+                pos -= 1;
+                output[pos] = RADIX_DIGITS[(carry & char_mask) as usize];
+                carry >>= bits_per_char;
+                available_bits -= bits_per_char;
+            }
+        }
+
+        let current = (carry | (msd << available_bits)) & char_mask;
+        pos -= 1;
+        output[pos] = RADIX_DIGITS[current as usize];
+        carry = msd >> (bits_per_char - available_bits);
+        while carry != 0 {
+            pos -= 1;
+            output[pos] = RADIX_DIGITS[(carry & char_mask) as usize];
+            carry >>= bits_per_char;
+        }
+
+        if self.negative {
+            pos -= 1;
+            output[pos] = b'-';
+        }
+        debug_assert_eq!(pos, 0);
+        String::from_utf8(output).expect("radix digits and '-' are ASCII")
+    }
+
+    fn format_radix_generic(&self, radix: u32) -> String {
+        if self.is_zero() {
+            return "0".to_owned();
+        }
 
         let radix_u64 = u64::from(radix);
         let (chunk_base, chunk_chars) = largest_power(radix);
@@ -1228,6 +1302,64 @@ fn parse_digits(text: &str, radix: u32, negative: bool) -> Result<BigInt, BigInt
     parse_digit_units(text.as_bytes(), radix, negative)
 }
 
+fn compute_parsed_length(radix: u32, char_count: usize) -> Option<usize> {
+    let bits_per_char = usize::from(MAX_BITS_PER_CHAR_TABLE[radix as usize]);
+    let bits_min = char_count
+        .checked_mul(bits_per_char)?
+        .checked_add(BITS_PER_CHAR_TABLE_ROUNDUP)?
+        >> BITS_PER_CHAR_TABLE_SHIFT;
+    let limbs = bits_min.div_ceil(DIGIT_BITS);
+    (limbs <= MAX_DIGITS).then_some(limbs)
+}
+
+fn initial_chunk_limit(radix: u32) -> usize {
+    match radix {
+        2 => 30,
+        8 => 10,
+        10 => 9,
+        16 => 7,
+        _ => 1,
+    }
+}
+
+fn decode_digit_unit<T: Copy + Into<u16>>(unit: T, radix: u32) -> Result<u32, BigIntError> {
+    let byte = u8::try_from(unit.into()).map_err(|_| BigIntError::Syntax)?;
+    let digit = digit_value(byte).ok_or(BigIntError::Syntax)?;
+    if digit >= radix {
+        return Err(BigIntError::Syntax);
+    }
+    Ok(digit)
+}
+
+fn parse_power_of_two_units<T: Copy + Into<u16>>(
+    units: &[T],
+    radix: u32,
+    negative: bool,
+) -> Result<BigInt, BigIntError> {
+    let bits_per_char = radix.trailing_zeros() as usize;
+    let mut digits = Vec::with_capacity((units.len() * bits_per_char).div_ceil(DIGIT_BITS));
+    let mut current = 0_u64;
+    let mut bit_offset = 0_usize;
+    for &unit in units.iter().rev() {
+        let d = u64::from(decode_digit_unit(unit, radix)?);
+        current |= d << bit_offset;
+        bit_offset += bits_per_char;
+        if bit_offset >= DIGIT_BITS {
+            digits.push(current);
+            bit_offset -= DIGIT_BITS;
+            current = if bit_offset == 0 {
+                0
+            } else {
+                d >> (bits_per_char - bit_offset)
+            };
+        }
+    }
+    if current != 0 {
+        digits.push(current);
+    }
+    BigInt::from_magnitude(digits, negative)
+}
+
 fn parse_digit_units<T: Copy + Into<u16>>(
     units: &[T],
     radix: u32,
@@ -1237,31 +1369,48 @@ fn parse_digit_units<T: Copy + Into<u16>>(
         return Err(BigIntError::Syntax);
     }
 
-    let radix_u64 = u64::from(radix);
-    let (chunk_base, chunk_chars) = largest_power(radix);
-    let chunk_chars = chunk_chars as usize;
-    let mut digits = Vec::new();
     let mut start = 0;
     while start < units.len() && units[start].into() == u16::from(b'0') {
         start += 1;
     }
+    let trimmed = &units[start..];
+    if trimmed.is_empty() {
+        return Ok(BigInt::zero());
+    }
 
-    while start < units.len() {
-        let end = (start + chunk_chars).min(units.len());
+    // Match `JSBigInt::parseInt`: validate the leading small chunk before
+    // enforcing the O(1) parsed-length bound so syntax errors at the start
+    // take precedence over `TooLarge`, while oversized inputs fail in O(1).
+    let head = initial_chunk_limit(radix).min(trimmed.len());
+    for &unit in &trimmed[..head] {
+        decode_digit_unit(unit, radix)?;
+    }
+    let Some(estimated_limbs) = compute_parsed_length(radix, trimmed.len()) else {
+        return Err(BigIntError::TooLarge);
+    };
+
+    if radix.is_power_of_two() {
+        return parse_power_of_two_units(trimmed, radix, negative);
+    }
+
+    let radix_u64 = u64::from(radix);
+    let (chunk_base, chunk_chars) = largest_power(radix);
+    let chunk_chars = chunk_chars as usize;
+    let mut digits = Vec::with_capacity(estimated_limbs);
+    let mut cursor = 0;
+
+    while cursor < trimmed.len() {
+        let end = (cursor + chunk_chars).min(trimmed.len());
         let mut value = 0_u64;
         let mut base = 1_u64;
-        for &unit in &units[start..end] {
-            let byte = u8::try_from(unit.into()).map_err(|_| BigIntError::Syntax)?;
-            let digit = digit_value(byte).ok_or(BigIntError::Syntax)?;
-            if digit >= radix {
-                return Err(BigIntError::Syntax);
-            }
+        for &unit in &trimmed[cursor..end] {
+            let digit = decode_digit_unit(unit, radix)?;
             value = value * radix_u64 + u64::from(digit);
             base *= radix_u64;
             debug_assert!(base <= chunk_base);
         }
         mul_add_small(&mut digits, base, value)?;
-        start = end;
+        cursor = end;
     }
 
     BigInt::from_magnitude(digits, negative)
@@ -2042,5 +2191,108 @@ mod tests {
         let mut zeros = vec![b'0'; 40_000];
         zeros.extend_from_slice(b"123");
         assert_eq!(BigInt::parse_latin1(&zeros), Ok(BigInt::from_u64(123)));
+    }
+
+    #[test]
+    fn power_of_two_formatting_matches_generic_and_handles_max_bits() {
+        let samples = [
+            BigInt::zero(),
+            BigInt::from_i64(1),
+            BigInt::from_i64(-1),
+            BigInt::from_u64(u64::MAX),
+            BigInt::from_u64(u64::MAX).neg(),
+            limbs(&[0, 1], false),
+            limbs(&[0, 1], true),
+            limbs(&[u64::MAX, u64::MAX], false),
+            limbs(&[0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210, 0x15], false),
+            limbs(
+                &[0xdead_beef_cafe_babe, 0x0000_0000_0000_0001, u64::MAX, 7],
+                true,
+            ),
+        ];
+        for sample in &samples {
+            for radix in [2_u32, 4, 8, 16, 32] {
+                let fast = sample.to_string_radix(radix).unwrap();
+                let generic = sample.format_radix_generic(radix);
+                assert_eq!(fast, generic, "radix {radix} for {sample}");
+                assert_eq!(
+                    BigInt::from_str_radix(&fast, radix).unwrap(),
+                    *sample,
+                    "round-trip radix {radix}"
+                );
+            }
+        }
+
+        // Exact MAX_BIT_LENGTH value formats in O(limbs) time.
+        let max = BigInt::low_mask(MAX_BIT_LENGTH).unwrap();
+        let hex = max.to_string_radix(16).unwrap();
+        assert_eq!(hex.len(), MAX_BIT_LENGTH / 4);
+        assert!(hex.bytes().all(|b| b == b'f'));
+        assert_eq!(max.to_string_radix(2).unwrap().len(), MAX_BIT_LENGTH);
+        assert_eq!(
+            max.neg().to_string_radix(16).unwrap().len(),
+            MAX_BIT_LENGTH / 4 + 1
+        );
+    }
+
+    #[test]
+    fn parse_power_of_two_and_length_bounds_match_jsc() {
+        // Exact max-length power-of-two inputs parse in O(N) for Latin-1 and UTF-16.
+        let max_hex = format!("0x{}", "f".repeat(262_144));
+        let parsed = BigInt::parse_latin1(max_hex.as_bytes()).unwrap();
+        assert_eq!(parsed, BigInt::low_mask(MAX_BIT_LENGTH).unwrap());
+        let max_hex_utf16: Vec<u16> = max_hex.encode_utf16().collect();
+        assert_eq!(BigInt::parse_utf16(&max_hex_utf16).unwrap(), parsed);
+
+        let max_bin = format!("0b1{}", "0".repeat(MAX_BIT_LENGTH - 1));
+        assert_eq!(
+            BigInt::parse_latin1(max_bin.as_bytes()).unwrap(),
+            BigInt::from_u64(1)
+                .shl((MAX_BIT_LENGTH - 1) as u64)
+                .unwrap()
+        );
+
+        let max_oct = format!("0o{}", "7".repeat(349_525));
+        assert_eq!(
+            BigInt::parse_latin1(max_oct.as_bytes()).unwrap(),
+            BigInt::low_mask(349_525 * 3).unwrap()
+        );
+
+        // One digit past each radix threshold fails in O(1) with TooLarge.
+        assert_eq!(
+            BigInt::parse(&format!("0x1{}", "0".repeat(262_144))),
+            Err(BigIntError::TooLarge)
+        );
+        assert_eq!(
+            BigInt::parse(&format!("0b1{}", "0".repeat(MAX_BIT_LENGTH))),
+            Err(BigIntError::TooLarge)
+        );
+        assert_eq!(
+            BigInt::parse(&format!("0o1{}", "7".repeat(349_525))),
+            Err(BigIntError::TooLarge)
+        );
+        assert_eq!(
+            BigInt::parse(&format!("1{}", "0".repeat(313_592))),
+            Err(BigIntError::TooLarge)
+        );
+
+        // Leading syntax error precedes TooLarge; trailing syntax error past the
+        // bound reports TooLarge, while one within the bound reports Syntax.
+        assert_eq!(
+            BigInt::parse(&format!("0xz{}", "0".repeat(262_145))),
+            Err(BigIntError::Syntax)
+        );
+        assert_eq!(
+            BigInt::parse(&format!("0x1{}z", "0".repeat(262_144))),
+            Err(BigIntError::TooLarge)
+        );
+        assert_eq!(
+            BigInt::parse(&format!("0x1{}z", "0".repeat(262_142))),
+            Err(BigIntError::Syntax)
+        );
+        assert_eq!(
+            BigInt::parse(&format!("z{}", "0".repeat(400_000))),
+            Err(BigIntError::Syntax)
+        );
     }
 }
