@@ -42,7 +42,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    fn statement(&mut self, list_item: bool) -> Parsed<StmtId> {
+    pub(super) fn statement(&mut self, list_item: bool) -> Parsed<StmtId> {
         self.enter()?;
         if self.at("{") {
             let block = self.required_block(None)?;
@@ -198,7 +198,7 @@ impl Parser<'_> {
         self.push_statement(start, kind)
     }
 
-    fn push_statement(&mut self, start: Position, kind: StmtKind) -> StmtId {
+    pub(super) fn push_statement(&mut self, start: Position, kind: StmtKind) -> StmtId {
         let id = StmtId(self.program.statements.len());
         self.program.statements.push(Stmt {
             kind,
@@ -419,7 +419,7 @@ impl Parser<'_> {
         })
     }
 
-    fn declaration_kind(&self) -> Option<DeclKind> {
+    pub(super) fn declaration_kind(&self) -> Option<DeclKind> {
         if self.word("var") {
             Some(DeclKind::Var)
         } else if self.word("const") {
@@ -498,7 +498,16 @@ impl Parser<'_> {
                     self.declare(DeclKind::Let, &name, name_span)?;
                 }
             } else if declaration {
-                self.declare(DeclKind::Var, &name, name_span)?;
+                let lexical = self.lexer.mode == Mode::Module && self.function_scope == 0;
+                self.declare(
+                    if lexical {
+                        DeclKind::Let
+                    } else {
+                        DeclKind::Var
+                    },
+                    &name,
+                    name_span,
+                )?;
             }
             Some(name)
         } else {
@@ -634,7 +643,9 @@ impl Parser<'_> {
         }
         let strict = self.strict() || directive;
         if strict {
-            self.lexer.mode = Mode::StrictScript;
+            if outer_mode != Mode::Module {
+                self.lexer.mode = Mode::StrictScript;
+            }
             if let Some((name, span)) = &name {
                 check_strict_binding(name, *span)?;
             }

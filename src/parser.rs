@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.0-or-later
 // Adapted from WebKit Source/JavaScriptCore/parser/Parser.cpp and Parser.h.
 // Full upstream notices and license in parser/NOTICE and parser/COPYING.LIB.
-//! Parser for a subset of ECMAScript scripts. The flat arenas contain syntax,
+//! Parser for a subset of ECMAScript scripts and static modules. The flat arenas contain syntax,
 //! including unresolved names, in source order within each statement list.
 //! A parse error discards the entire program.
 //!
@@ -19,7 +19,7 @@
 //! but do not implement the full Yarr grammar.
 //!
 //! Block functions are lexical, with Annex B aliases in sloppy code.
-//! Excludes modules, decorators, async generators,
+//! Excludes dynamic import, import attributes, top-level await, decorators, async generators,
 //! destructuring assignments and catch patterns, labels and for-await-of.
 //! Assignment and update targets must be identifiers or members, even in
 //! sloppy scripts where JSC defers certain call-target errors to runtime.
@@ -33,6 +33,8 @@ pub mod ast;
 mod binding;
 mod class;
 mod expression;
+mod module;
+pub use module::{Export, ExportSource, Import, ImportName, Module, parse_module};
 mod pattern;
 mod statement;
 #[cfg(test)]
@@ -88,6 +90,11 @@ fn script_parser(source: &[u16], inherited_strict: bool, new_target: bool) -> Pa
     if strict {
         lexer.mode = Mode::StrictScript;
     }
+    new_parser(lexer, new_target)
+}
+
+fn new_parser(mut lexer: Lexer<'_>, new_target: bool) -> Parser<'_> {
+    let strict = lexer.mode != Mode::Script;
     let end = lexer.position();
     let before_token = lexer.clone();
     let token = lexer.next_token();
@@ -242,7 +249,7 @@ struct Parser<'a> {
 
 impl Parser<'_> {
     fn strict(&self) -> bool {
-        self.lexer.mode == Mode::StrictScript
+        self.lexer.mode != Mode::Script
     }
 
     fn error(&self, message: &str) -> ParseError {
@@ -322,6 +329,9 @@ impl Parser<'_> {
         match self.token.kind {
             TokenKind::Keyword("yield") if self.yield_mode != KeywordMode::Identifier => {
                 Err(self.error("cannot use yield as an identifier in a generator"))
+            }
+            TokenKind::Keyword("await") if self.lexer.mode == Mode::Module => {
+                Err(self.error("await is reserved in modules outside async bodies"))
             }
             TokenKind::Keyword("await") if self.await_mode != KeywordMode::Identifier => {
                 Err(self.error("cannot use await as an identifier in an async function"))

@@ -104,7 +104,9 @@ impl Parser<'_> {
         // Heritage may directly contain another class expression.
         self.enter()?;
         let outer_mode = self.lexer.mode;
-        self.lexer.mode = Mode::StrictScript;
+        if outer_mode != Mode::Module {
+            self.lexer.mode = Mode::StrictScript;
+        }
         self.bump();
         let name = if declaration || !(self.at("{") || self.word("extends")) {
             let span = self.token.span;

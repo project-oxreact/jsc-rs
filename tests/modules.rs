@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: BSD-3-Clause
+use jsc_rs::parser::{self, ExportSource, ImportName, Module, StmtKind};
+
+fn parse(source: &str) -> Module {
+    parser::parse_module(&source.encode_utf16().collect::<Vec<_>>())
+        .unwrap_or_else(|e| panic!("{source}\n{e}"))
+}
+
+#[test]
+fn static_requests_and_bindings() {
+    let m=parse("import 'side'; import d,* as all from './a'; import {default as e, x, 'x-y' as y,} from './b';
+                 export {x as value,y as 'x-y',d,all}; export {default as other} from 'lib';
+                 export * from './c'; export * as ns from './a'; export {} from 'side';");
+    assert_eq!(
+        m.requests,
+        ["side", "./a", "./b", "lib", "./c", "./a", "side"]
+    );
+    assert_eq!(m.imports.len(), 5);
+    assert_eq!(m.imports[0].imported, ImportName::Name("default".into()));
+    assert_eq!(m.imports[1].imported, ImportName::Namespace);
+    assert_eq!(m.imports[4].request, 2);
+    assert_eq!(m.exports[0].source, ExportSource::Local("x".into()));
+    assert_eq!(
+        m.exports[5].source,
+        ExportSource::ReExport {
+            request: 5,
+            imported: ImportName::Namespace
+        }
+    );
+    assert_eq!(m.star_exports, [4]);
+    assert!(m.program.body.is_empty());
+}
+
+#[test]
+fn declarations_remain_executable() {
+    let m=parse("export {later}; export const {a:b,c}=obj, [x,y]=pair; export var i,j;
+                 export function f(){} export class C{} let later; export default async function g(){return await f()}");
+    let names: Vec<_> = m.exports.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["later", "b", "c", "x", "y", "i", "j", "f", "C", "default"]
+    );
+    assert_eq!(
+        m.exports.last().unwrap().source,
+        ExportSource::Local("g".into())
+    );
+    assert!(m.program.strict && m.program.functions.iter().all(|f| f.strict));
+    assert_eq!(m.program.body.len(), 6);
+    for (source, kind) in [
+        ("export default class {}", 0),
+        ("export default function(){}", 1),
+        ("export default 2+3", 2),
+    ] {
+        let m = parse(source);
+        assert!(matches!(
+            (&m.program.stmt(m.program.body[0]).kind, kind),
+            (StmtKind::Class(_), 0) | (StmtKind::Function(_), 1) | (StmtKind::Declaration(_), 2)
+        ));
+        assert!(parser::parse(&source.encode_utf16().collect::<Vec<_>>()).is_err());
+    }
+}
+
+#[test]
+fn module_early_errors() {
+    for source in [
+        "import {x} from 'a'; let x",
+        "import {x} from 'a'; import x from 'b'",
+        "function f(){} var f",
+        "function f(){} function f(){}",
+        "export {x}",
+        "export {x as a,x as a} from 'a'",
+        "export default 1; export default 2",
+        "export * as a from 'x'; export const a=2",
+        "export {default}",
+        "export {'name'}",
+        "export default function f(){} let f",
+        "export default 3,4",
+        "import {default} from 'a'",
+        "import {a as eval} from 'a'",
+        "import * as arguments from 'a'",
+        "import {x} from a",
+        "import x, from 'b'",
+        "import * from 'a'",
+        "import('x')",
+        "import.meta",
+        "export * from 'x' with {type:'json'}",
+        "if(1) import 'x'",
+        "{ export let x }",
+        "function f(){export {f}}",
+        "let await",
+        "function f(await){}",
+        "function f(){var await}",
+        "var eval",
+        "function f(a,a){}",
+        "delete x",
+        "return 4",
+        "010",
+        "<!-- comment\n1",
+    ] {
+        assert!(
+            parser::parse_module(&source.encode_utf16().collect::<Vec<_>>()).is_err(),
+            "{source}"
+        );
+    }
+    assert!(parser::parse(&"function f(await){};010".encode_utf16().collect::<Vec<_>>()).is_ok());
+}
