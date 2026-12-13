@@ -14,6 +14,7 @@
 //   Source/JavaScriptCore/b3/B3ConstDoubleValue.h (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3ConstFloatValue.cpp/.h (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3ArgumentRegValue.h (Copyright (C) 2015-2016 Apple Inc.)
+//   Source/WTF/wtf/GraphOrdering.h                 (Copyright (C) 2026 Apple Inc.)
 // See src/b3/WEBKIT-LICENSES for the complete original notices.
 
 //! A minimal straight-line B3 procedure: the value arena that owns every
@@ -36,17 +37,21 @@ use super::common::{
     count_trailing_zeros_i64, popcount_i32, popcount_i64,
 };
 use super::value::{
-    BlockId, HandleId, Kind, Opcode, Origin, Payload, Reg, Type, Value, ValueError, ValueId,
-    num_children_for_kind, type_for,
+    BlockId, GraphOrder, HandleId, Kind, Opcode, Origin, Payload, Reg, Type, Value, ValueError,
+    ValueId, num_children_for_kind, type_for,
 };
 use super::{Const32, Const64, ConstDouble, ConstFloat};
 
-/// The value arena. Mirrors `B3::Procedure` restricted to straight-line
-/// scalar values.
+/// The value arena and control-flow graph. Mirrors `B3::Procedure` for
+/// scalar values and Jump/Branch/Return/Oops basic blocks.
 #[derive(Debug, Default)]
 pub struct Procedure {
     values: Vec<Value>,
     blocks: Vec<Vec<ValueId>>,
+    /// Whether each block slot is still live in the procedure (`false`
+    /// once `reset_reachability` removes a dead block, mirroring
+    /// `m_blocks[i] = nullptr` while keeping live [`BlockId`]s stable).
+    alive: Vec<bool>,
     /// Owning block of each value (`BasicBlock::append` sets
     /// `value->owner`); `None` while the value is only in the arena.
     owner: Vec<Option<BlockId>>,
@@ -59,6 +64,9 @@ pub struct Procedure {
     /// derives the same lists from the successors, like the pinned
     /// `recomputePredecessors`.
     predecessors: Vec<Vec<BlockId>>,
+    /// Monotonic CFG version counter bumped on every block, terminal, or
+    /// edge mutation and on explicit [`Procedure::invalidate_cfg`].
+    cfg_epoch: u64,
 }
 
 impl Procedure {
@@ -66,10 +74,24 @@ impl Procedure {
         Procedure {
             values: Vec::new(),
             blocks: Vec::new(),
+            alive: Vec::new(),
             owner: Vec::new(),
             successors: Vec::new(),
             predecessors: Vec::new(),
+            cfg_epoch: 0,
         }
+    }
+
+    /// Monotonic CFG epoch used to detect stale external analyses after
+    /// block, terminal, or edge mutations.
+    pub fn cfg_epoch(&self) -> u64 {
+        self.cfg_epoch
+    }
+
+    /// `Procedure::invalidateCFG()`: drop cached CFG analyses and advance
+    /// the CFG epoch so any prior analysis snapshot is marked stale.
+    pub fn invalidate_cfg(&mut self) {
+        self.cfg_epoch = self.cfg_epoch.wrapping_add(1);
     }
 
     /// Number of values in the arena.
@@ -141,26 +163,52 @@ impl Procedure {
     pub fn append_block(&mut self) -> BlockId {
         let id = BlockId::new(self.blocks.len() as u32);
         self.blocks.push(Vec::new());
+        self.alive.push(true);
         self.successors.push(Vec::new());
         self.predecessors.push(Vec::new());
+        self.invalidate_cfg();
         id
     }
 
-    /// Number of blocks, like `Procedure::size()`.
+    /// Number of block slots (including any dead blocks cleared by
+    /// [`Procedure::reset_reachability`]), like `Procedure::size()`.
     pub fn block_len(&self) -> usize {
         self.blocks.len()
     }
 
-    /// All block ids in stable insertion order, like iterating `Procedure`.
+    /// Number of currently live blocks in the procedure.
+    pub fn live_block_count(&self) -> usize {
+        self.alive.iter().filter(|&&a| a).count()
+    }
+
+    /// Whether `block` is an in-bounds, live block in this procedure
+    /// (`false` for out-of-range ids and blocks removed by
+    /// [`Procedure::reset_reachability`]).
+    pub fn is_block_live(&self, block: BlockId) -> bool {
+        self.alive
+            .get(block.index() as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// All live block ids in stable insertion order, like iterating
+    /// `Procedure` (skips dead blocks cleared by `reset_reachability`).
     pub fn blocks(&self) -> impl Iterator<Item = BlockId> + '_ {
-        (0..self.blocks.len() as u32).map(BlockId::new)
+        self.alive
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &alive)| alive.then_some(BlockId::new(i as u32)))
     }
 
     /// The values of a block in append order, like `BasicBlock::values()`.
-    /// Returns `None` when the block id is out of bounds for this
-    /// procedure (bounds-only check; see [`Procedure::get_value`]).
+    /// Returns `None` when the block id is out of bounds or removed for
+    /// this procedure (bounds-only check; see [`Procedure::get_value`]).
     pub fn get_block_values(&self, block: BlockId) -> Option<&[ValueId]> {
-        self.blocks.get(block.index() as usize).map(Vec::as_slice)
+        let idx = block.index() as usize;
+        if !self.alive.get(idx).copied().unwrap_or(false) {
+            return None;
+        }
+        self.blocks.get(idx).map(Vec::as_slice)
     }
 
     /// The values of a block in append order, like `BasicBlock::values()`.
@@ -181,18 +229,15 @@ impl Procedure {
 
     /// Explicit membership check: is `value` appended to `block`?
     pub fn contains(&self, block: BlockId, value: ValueId) -> bool {
-        self.owner_of(value) == Some(block)
+        self.is_block_live(block) && self.owner_of(value) == Some(block)
     }
 
     /// `BasicBlock::append`: append a value to a block and take ownership
     /// (`value->owner = this`). Rejects duplicate ownership and any handle
-    /// that does not belong to this procedure, without mutating state.
+    /// that does not belong to a live block in this procedure, without
+    /// mutating state.
     pub fn append_to_block(&mut self, block: BlockId, value: ValueId) -> Result<(), ValueError> {
-        let Some(slot) = self.blocks.get_mut(block.index() as usize) else {
-            return Err(ValueError::OutOfRange {
-                id: HandleId::Block(block),
-            });
-        };
+        self.check_block(block)?;
         let Some(owner_slot) = self.owner.get_mut(value.index() as usize) else {
             return Err(ValueError::OutOfRange {
                 id: HandleId::Value(value),
@@ -205,32 +250,80 @@ impl Procedure {
             Some(_) => return Ok(()), // already in this block: idempotent
             None => {}
         }
-        slot.push(value);
+        self.blocks[block.index() as usize].push(value);
         *owner_slot = Some(block);
+        self.invalidate_cfg();
         Ok(())
+    }
+
+    /// `BasicBlock::replaceLast`: replace the last value of `block` (for
+    /// example rewriting a `Branch` terminal to a `Jump` or `Return`),
+    /// returning the replaced value id. Rejects out-of-range handles,
+    /// empty blocks, and values already owned by another block without
+    /// mutating state.
+    pub fn replace_last_in_block(
+        &mut self,
+        block: BlockId,
+        replacement: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.check_block(block)?;
+        let idx = block.index() as usize;
+        let Some(&old_last) = self.blocks[idx].last() else {
+            return Err(ValueError::BadTerminalPlacement {
+                block,
+                detail: "cannot replace last value of an empty block",
+            });
+        };
+        let Some(&owner) = self.owner.get(replacement.index() as usize) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(replacement),
+            });
+        };
+        if let Some(existing_owner) = owner {
+            if existing_owner != block {
+                return Err(ValueError::DuplicateOwner { value: replacement });
+            }
+            if replacement != old_last {
+                return Err(ValueError::DuplicateOwner { value: replacement });
+            }
+            // Replacing the last value with itself is a no-op.
+            return Ok(old_last);
+        }
+        if let Some(slot) = self.blocks[idx].last_mut() {
+            *slot = replacement;
+        }
+        self.owner[old_last.index() as usize] = None;
+        self.owner[replacement.index() as usize] = Some(block);
+        self.invalidate_cfg();
+        Ok(old_last)
     }
 
     /// The outgoing edges of a block in explicit successor order, like
     /// `BasicBlock::successors()`: one entry for a `Jump`, taken then
-    /// not-taken for a `Branch`. Returns `None` for an out-of-bounds id.
+    /// not-taken for a `Branch`. Returns `None` for an out-of-bounds or
+    /// removed id.
     pub fn successors_of(&self, block: BlockId) -> Option<&[BlockId]> {
-        self.successors
-            .get(block.index() as usize)
-            .map(Vec::as_slice)
+        let idx = block.index() as usize;
+        if !self.alive.get(idx).copied().unwrap_or(false) {
+            return None;
+        }
+        self.successors.get(idx).map(Vec::as_slice)
     }
 
     /// The incoming edges of a block, like `BasicBlock::predecessors()`.
-    /// Returns `None` for an out-of-bounds id.
+    /// Returns `None` for an out-of-bounds or removed id.
     pub fn predecessors_of(&self, block: BlockId) -> Option<&[BlockId]> {
-        self.predecessors
-            .get(block.index() as usize)
-            .map(Vec::as_slice)
+        let idx = block.index() as usize;
+        if !self.alive.get(idx).copied().unwrap_or(false) {
+            return None;
+        }
+        self.predecessors.get(idx).map(Vec::as_slice)
     }
 
-    /// Check a block id is in range (bounds-only, like the other handle
-    /// checks). Shared prelude of the edge setters.
+    /// Check a block id is in range and live (bounds-only, like the other
+    /// handle checks). Shared prelude of the edge setters.
     fn check_block(&self, block: BlockId) -> Result<(), ValueError> {
-        if self.successors.get(block.index() as usize).is_some() {
+        if self.is_block_live(block) {
             Ok(())
         } else {
             Err(ValueError::OutOfRange {
@@ -241,8 +334,8 @@ impl Procedure {
 
     /// `BasicBlock::setSuccessors(FrequentedBlock)`: the block's terminal
     /// is a `Jump` to `target`. Replaces any existing edges, updates the
-    /// predecessor lists, and rejects an out-of-range target without
-    /// mutating state.
+    /// predecessor lists, and rejects an out-of-range or removed target
+    /// without mutating state.
     pub fn set_jump(&mut self, block: BlockId, target: BlockId) -> Result<(), ValueError> {
         self.set_successors(block, &[target])
     }
@@ -259,10 +352,58 @@ impl Procedure {
         self.set_successors(block, &[taken, not_taken])
     }
 
-    /// Shared edge setter: validates both ids first so a bad target never
-    /// mutates state, then swaps the successor list and maintains the
-    /// predecessor lists (`addPredecessor`/`removePredecessor` are folded
-    /// into a recompute, keeping the derived lists exact).
+    /// `BasicBlock::clearSuccessors()`: disconnect all outgoing edges of
+    /// `block`, update targets' predecessor lists, and invalidate CFG
+    /// analyses. Rejects an out-of-range or removed block without mutating.
+    pub fn clear_successors(&mut self, block: BlockId) -> Result<(), ValueError> {
+        self.set_successors(block, &[])
+    }
+
+    /// `BasicBlock::replaceSuccessor(from, to)`: replace every occurrence
+    /// of `from` in `block`'s successor list with `to` (preserving
+    /// duplicate-edge slots like `Branch(cond, x, x)`), update
+    /// predecessors, and invalidate CFG analyses when an edge changes.
+    /// Rejects out-of-range or removed handles without mutating state.
+    pub fn replace_successor(
+        &mut self,
+        block: BlockId,
+        from: BlockId,
+        to: BlockId,
+    ) -> Result<bool, ValueError> {
+        self.check_block(block)?;
+        if !self.is_block_live(from) {
+            return Err(ValueError::BadEdge {
+                block,
+                detail: "replaced successor is not a live block in this procedure",
+            });
+        }
+        if !self.is_block_live(to) {
+            return Err(ValueError::BadEdge {
+                block,
+                detail: "replacement successor target is not a live block in this procedure",
+            });
+        }
+        let idx = block.index() as usize;
+        let mut changed = false;
+        for succ in &mut self.successors[idx] {
+            if *succ == from {
+                *succ = to;
+                changed = true;
+            }
+        }
+        if changed {
+            if from != to {
+                self.remove_predecessor(from, block);
+                self.add_predecessor(to, block);
+            }
+            self.invalidate_cfg();
+        }
+        Ok(changed)
+    }
+
+    /// Shared edge setter: validates all ids first so a bad target never
+    /// mutates state, then swaps the successor list, maintains the
+    /// predecessor lists, and invalidates CFG analyses.
     pub fn set_successors(
         &mut self,
         block: BlockId,
@@ -270,7 +411,7 @@ impl Procedure {
     ) -> Result<(), ValueError> {
         self.check_block(block)?;
         for &target in targets {
-            if self.successors.get(target.index() as usize).is_none() {
+            if !self.is_block_live(target) {
                 return Err(ValueError::BadEdge {
                     block,
                     detail: "successor target is not a block in this procedure",
@@ -287,6 +428,7 @@ impl Procedure {
         for &target in targets {
             self.add_predecessor(target, block);
         }
+        self.invalidate_cfg();
         Ok(())
     }
 
@@ -308,29 +450,258 @@ impl Procedure {
         }
     }
 
+    /// Iterative traversal from the given `roots`, matching the pinned
+    /// `WTF::appendNodeOrderFromRoots` in `Source/WTF/wtf/GraphOrdering.h`:
+    /// an explicit worklist stack with pre/post frames and zero recursion.
+    /// Validates that every root is a live block in this procedure before
+    /// mutating `visited`.
+    ///
+    /// Successors are pushed in forward order so the LIFO stack pops the
+    /// last successor first, matching pinned `GraphOrdering.h` (which makes
+    /// reverse postorder visit `taken` before `not_taken`).
+    pub fn blocks_in_order_from_roots(
+        &self,
+        roots: &[BlockId],
+        order: GraphOrder,
+        visited: &mut Vec<bool>,
+    ) -> Result<Vec<BlockId>, ValueError> {
+        for &root in roots {
+            self.check_block(root)?;
+        }
+        Ok(self.blocks_in_order_from_roots_unchecked(roots, order, visited))
+    }
+
+    fn blocks_in_order_from_roots_unchecked(
+        &self,
+        roots: &[BlockId],
+        order: GraphOrder,
+        visited: &mut Vec<bool>,
+    ) -> Vec<BlockId> {
+        #[derive(Clone, Copy)]
+        enum WalkFrame {
+            Pre(usize),
+            Post(usize),
+        }
+
+        let n = self.blocks.len();
+        if visited.len() < n {
+            visited.resize(n, false);
+        }
+        let mut out = Vec::new();
+        let mut stack: Vec<WalkFrame> = Vec::with_capacity(roots.len());
+        for &root in roots {
+            let idx = root.index() as usize;
+            if idx < n && self.alive[idx] {
+                stack.push(WalkFrame::Pre(idx));
+            }
+        }
+        while let Some(frame) = stack.pop() {
+            match frame {
+                WalkFrame::Post(idx) => {
+                    out.push(BlockId::new(idx as u32));
+                }
+                WalkFrame::Pre(idx) => {
+                    if idx >= n || !self.alive[idx] || visited[idx] {
+                        continue;
+                    }
+                    visited[idx] = true;
+                    match order {
+                        GraphOrder::PreOrder => out.push(BlockId::new(idx as u32)),
+                        GraphOrder::PostOrder => stack.push(WalkFrame::Post(idx)),
+                    }
+                    // Pinned GraphOrdering.h pushes successors in forward
+                    // list order and pops from the end, so PostOrder emits
+                    // the last successor first and ReversePostOrder visits
+                    // successor 0 (Branch taken) before successor 1.
+                    for &succ in &self.successors[idx] {
+                        let sidx = succ.index() as usize;
+                        if sidx < n && self.alive[sidx] && !visited[sidx] {
+                            stack.push(WalkFrame::Pre(sidx));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Iterative traversal from the root block (block 0, the pinned
+    /// `CFG::root()` = `m_proc[0]`), like the pinned
+    /// `WTF::appendNodeOrderFromRoots` in `wtf/GraphOrdering.h`: an
+    /// explicit stack with pre/post frames, never a recursive walk.
+    /// Out-of-range or removed successor ids are skipped (bounded), so a
+    /// broken edge cannot derail or overflow the traversal.
+    ///
+    /// `order` selects pre-order (`PreOrder`) or post-order (`PostOrder`);
+    /// the caller-owned `visited` is set for every appended block and may
+    /// be reused across calls. Returns the blocks in traversal order.
+    pub fn blocks_in_order(&self, order: GraphOrder, visited: &mut Vec<bool>) -> Vec<BlockId> {
+        let root = BlockId::new(0);
+        if self.is_block_live(root) {
+            self.blocks_in_order_from_roots_unchecked(&[root], order, visited)
+        } else {
+            let n = self.blocks.len();
+            if visited.len() < n {
+                visited.resize(n, false);
+            }
+            Vec::new()
+        }
+    }
+
+    /// `Procedure::blocksInPreOrder()`: pre-order block list from the
+    /// root, iterative (see [`Procedure::blocks_in_order`]).
+    pub fn blocks_in_pre_order(&self) -> Vec<BlockId> {
+        let mut visited = vec![false; self.blocks.len()];
+        self.blocks_in_order(GraphOrder::PreOrder, &mut visited)
+    }
+
+    /// `Procedure::blocksInPostOrder()`: post-order block list from the
+    /// root, iterative.
+    pub fn blocks_in_post_order(&self) -> Vec<BlockId> {
+        let mut visited = vec![false; self.blocks.len()];
+        self.blocks_in_order(GraphOrder::PostOrder, &mut visited)
+    }
+
+    /// Reverse postorder: the post-order list reversed, the order the
+    /// pinned CFG analyses iterate (`blocksInPostOrder() | views::reverse`).
+    /// Iterative by construction.
+    pub fn blocks_in_reverse_post_order(&self) -> Vec<BlockId> {
+        let mut rpo = self.blocks_in_post_order();
+        rpo.reverse();
+        rpo
+    }
+
+    /// Validate every live block in the procedure (terminal placement,
+    /// Jump/Branch/Return/Oops successor arity, live successor targets,
+    /// and predecessor consistency) in O(V + E) time.
+    pub fn validate_cfg(&self) -> Result<(), ValueError> {
+        let mut derived_preds: Vec<Vec<BlockId>> = vec![Vec::new(); self.blocks.len()];
+        for block in self.blocks() {
+            self.validate_block_local(block)?;
+            for &succ in &self.successors[block.index() as usize] {
+                let preds = &mut derived_preds[succ.index() as usize];
+                if preds.last() != Some(&block) {
+                    preds.push(block);
+                }
+            }
+        }
+        for block in self.blocks() {
+            let idx = block.index() as usize;
+            let mut stored = self.predecessors[idx].clone();
+            stored.sort();
+            let derived = &mut derived_preds[idx];
+            derived.sort();
+            derived.dedup();
+            if stored != *derived {
+                return Err(ValueError::BadEdge {
+                    block,
+                    detail: "predecessors do not match the blocks linking here",
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Pre-order block list from the root after validating all Jump/Branch
+    /// terminals and edges with [`Procedure::validate_cfg`].
+    pub fn validated_blocks_in_pre_order(&self) -> Result<Vec<BlockId>, ValueError> {
+        self.validate_cfg()?;
+        Ok(self.blocks_in_pre_order())
+    }
+
+    /// Post-order block list from the root after validating all Jump/Branch
+    /// terminals and edges with [`Procedure::validate_cfg`].
+    pub fn validated_blocks_in_post_order(&self) -> Result<Vec<BlockId>, ValueError> {
+        self.validate_cfg()?;
+        Ok(self.blocks_in_post_order())
+    }
+
+    /// Reverse postorder from the root after validating all Jump/Branch
+    /// terminals and edges with [`Procedure::validate_cfg`].
+    pub fn validated_blocks_in_reverse_post_order(&self) -> Result<Vec<BlockId>, ValueError> {
+        self.validate_cfg()?;
+        Ok(self.blocks_in_reverse_post_order())
+    }
+
+    /// Reachable blocks in stable id order after validating all Jump/Branch
+    /// terminals and edges with [`Procedure::validate_cfg`].
+    pub fn validated_reachable_blocks(&self) -> Result<Vec<BlockId>, ValueError> {
+        self.validate_cfg()?;
+        Ok(self.reachable_blocks())
+    }
+
+    /// `B3::isBlockDead`: block 0 (the root, when live) is never dead; any
+    /// other live block with no predecessors is dead, and out-of-range or
+    /// removed ids are dead. Like pinned `B3::isBlockDead`, this reflects
+    /// the stored predecessor list (exact for dead cycles after
+    /// [`Procedure::recompute_predecessors`] or [`Procedure::reset_reachability`]);
+    /// use [`Procedure::is_block_reachable`] for an exact graph reachability
+    /// check without mutating predecessors.
+    pub fn is_block_dead(&self, block: BlockId) -> bool {
+        let idx = block.index() as usize;
+        if !self.is_block_live(block) {
+            return true;
+        }
+        if idx == 0 {
+            return false;
+        }
+        self.predecessors[idx].is_empty()
+    }
+
+    /// Exact iterative reachability check from the root (block 0) to
+    /// `block`, accurately returning `Ok(false)` for unreachable cycles even
+    /// before `recompute_predecessors`. Rejects out-of-range or removed
+    /// handles with `ValueError::OutOfRange`.
+    pub fn is_block_reachable(&self, block: BlockId) -> Result<bool, ValueError> {
+        self.check_block(block)?;
+        let mut visited = vec![false; self.blocks.len()];
+        let _ = self.blocks_in_order(GraphOrder::PreOrder, &mut visited);
+        Ok(visited[block.index() as usize])
+    }
+
+    /// Blocks reachable from the root (block 0) over the current successor
+    /// edges, in stable id order. Out-of-range or removed successors are
+    /// skipped.
+    pub fn reachable_blocks(&self) -> Vec<BlockId> {
+        let mut visited = vec![false; self.blocks.len()];
+        let mut reached = self.blocks_in_order(GraphOrder::PreOrder, &mut visited);
+        reached.sort();
+        reached
+    }
+
+    /// Live blocks not reachable from the root (block 0), in stable id order.
+    pub fn unreachable_blocks(&self) -> Vec<BlockId> {
+        let mut visited = vec![false; self.blocks.len()];
+        let _ = self.blocks_in_order(GraphOrder::PreOrder, &mut visited);
+        self.blocks()
+            .filter(|&b| !visited[b.index() as usize])
+            .collect()
+    }
+
     /// `recomputePredecessors(m_blocks)`: derive every predecessor list
     /// from the successor lists, starting at block 0 (the pinned roots
     /// default). Returns the derived lists; also stored back so
-    /// `predecessors_of` matches.
+    /// `predecessors_of` matches, and invalidates CFG analyses.
     pub fn recompute_predecessors(&mut self) -> Vec<Vec<BlockId>> {
         let mut derived: Vec<Vec<BlockId>> = self.blocks.iter().map(|_| Vec::new()).collect();
-        // Worklist over blocks in stable id order; visiting each reachable
-        // block once and comparing with the last entry dedups repeated
-        // edges, like the pinned GraphNodeWorklist + last() trick.
+        // Worklist over reachable blocks; visiting each reachable block once
+        // and comparing with the last entry dedups repeated edges, like the
+        // pinned GraphNodeWorklist + last() trick.
         let mut visited = vec![false; self.blocks.len()];
         let mut stack: Vec<BlockId> = Vec::new();
-        if !self.blocks.is_empty() {
-            stack.push(BlockId::new(0));
+        let root = BlockId::new(0);
+        if self.is_block_live(root) {
+            stack.push(root);
         }
         while let Some(block) = stack.pop() {
             let idx = block.index() as usize;
-            if idx >= self.blocks.len() || visited[idx] {
+            if idx >= self.blocks.len() || !self.alive[idx] || visited[idx] {
                 continue;
             }
             visited[idx] = true;
             for &succ in &self.successors[idx] {
                 let sidx = succ.index() as usize;
-                if sidx < derived.len() {
+                if sidx < derived.len() && self.alive[sidx] {
                     let preds = &mut derived[sidx];
                     if preds.last() != Some(&block) {
                         preds.push(block);
@@ -342,18 +713,41 @@ impl Procedure {
             }
         }
         self.predecessors.clone_from(&derived);
+        self.invalidate_cfg();
         derived
     }
 
-    /// B3Validate block rules for straight-line blocks: a block must be
-    /// non-empty, only its last value may have the terminal effect
-    /// (`Jump`/`Branch`/`Return`/`Oops` in this port), and no earlier value
-    /// may. Edges are checked too: every successor must be a block of this
-    /// procedure and the successor count must match the terminal (one for
-    /// `Jump`/`Return`/`Oops`, two for `Branch`). Returns the first
-    /// violation found, or `ValueError::OutOfRange` for a block id that is
-    /// not in this procedure.
-    pub fn validate_block(&self, block: BlockId) -> Result<(), ValueError> {
+    /// `Procedure::resetReachability()`: recompute predecessors from the
+    /// root block (block 0), remove every unreachable block (detaching its
+    /// values and clearing its edges while keeping live [`BlockId`] indices
+    /// stable, like pinned `m_blocks[i] = nullptr`), and invalidate cached
+    /// CFG analyses. Returns the removed block ids in stable id order.
+    pub fn reset_reachability(&mut self) -> Vec<BlockId> {
+        let _ = self.recompute_predecessors();
+        let mut removed = Vec::new();
+        for idx in 1..self.blocks.len() {
+            if self.alive[idx] && self.predecessors[idx].is_empty() {
+                let block = BlockId::new(idx as u32);
+                for v in self.blocks[idx].drain(..) {
+                    if let Some(slot) = self.owner.get_mut(v.index() as usize) {
+                        *slot = None;
+                    }
+                }
+                self.successors[idx].clear();
+                self.predecessors[idx].clear();
+                self.alive[idx] = false;
+                removed.push(block);
+            }
+        }
+        if !removed.is_empty() {
+            self.invalidate_cfg();
+        }
+        removed
+    }
+
+    /// Per-block terminal placement and outgoing edge checks shared by
+    /// [`Procedure::validate_block`] and [`Procedure::validate_cfg`].
+    fn validate_block_local(&self, block: BlockId) -> Result<(), ValueError> {
         let Some(values) = self.get_block_values(block) else {
             return Err(ValueError::OutOfRange {
                 id: HandleId::Block(block),
@@ -391,8 +785,8 @@ impl Procedure {
             }
         }
         // Edge checks (B3Validate: `blocks.contains(successor)` and
-        // predecessor consistency): every successor must be a block of this
-        // procedure, and the successor count must match the terminal's
+        // predecessor consistency): every successor must be a live block of
+        // this procedure, and the successor count must match the terminal's
         // arity (one edge for Jump, two for Branch, none for Return/Oops).
         let Some(succs) = self.successors_of(block) else {
             return Err(ValueError::OutOfRange {
@@ -400,7 +794,7 @@ impl Procedure {
             });
         };
         for &succ in succs {
-            if self.successors.get(succ.index() as usize).is_none() {
+            if !self.is_block_live(succ) {
                 return Err(ValueError::BadEdge {
                     block,
                     detail: "successor target is not a block in this procedure",
@@ -419,13 +813,27 @@ impl Procedure {
                 detail: "successor count does not match the terminal (Jump=1, Branch=2)",
             });
         }
+        Ok(())
+    }
+
+    /// B3Validate block rules: a live block must be non-empty, only its
+    /// last value may have the terminal effect (`Jump`/`Branch`/`Return`/
+    /// `Oops` in this port), and no earlier value may. Edges are checked
+    /// too: every successor must be a live block of this procedure, the
+    /// successor count must match the terminal (one for `Jump`, two for
+    /// `Branch`, zero for `Return`/`Oops`), and stored predecessors must
+    /// match the live blocks linking here. Returns the first violation
+    /// found, or `ValueError::OutOfRange` for an out-of-bounds or removed
+    /// block id.
+    pub fn validate_block(&self, block: BlockId) -> Result<(), ValueError> {
+        self.validate_block_local(block)?;
         // Predecessor derivation check (B3Validate: predecessors == the set
-        // of blocks whose successors point here), bounded to this block.
+        // of live blocks whose successors point here), bounded to this block.
         let derived: Vec<BlockId> = self
             .blocks()
             .filter(|&b| {
                 self.successors_of(b)
-                    .is_some_and(|s| s.contains(&block) && b.index() < self.blocks.len() as u32)
+                    .is_some_and(|s| s.contains(&block) && self.is_block_live(b))
             })
             .collect();
         let mut stored = self.predecessors_of(block).unwrap_or(&[]).to_vec();

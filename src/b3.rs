@@ -20,6 +20,7 @@
 //   Source/JavaScriptCore/jit/Reg.h              (Copyright (C) 2014-2019 Apple Inc.)
 //   Source/JavaScriptCore/runtime/PureNaN.h         (Copyright (C) 2014 Apple Inc.)
 //   Source/JavaScriptCore/runtime/MathCommon.{h,cpp} (Copyright (C) 2015-2023 / 2015-2016 Apple Inc.)
+//   Source/WTF/wtf/GraphOrdering.h             (Copyright (C) 2026 Apple Inc.)
 // The pinned revision renamed B3Int32Value/B3Int64Value to B3Const32Value/B3Const64Value;
 // the same constant-folding operations are ported below. See src/b3/WEBKIT-LICENSES
 // for the complete original notices and terms.
@@ -65,8 +66,8 @@ pub use const64::Const64;
 pub use float_common::{P_NAN, P_NAN_BITS, f_max, f_min, purify_nan, purify_nan_f32};
 pub use procedure::{CheckFold, CheckedFold, Folded, Procedure};
 pub use value::{
-    BlockId, COMPARE_OPCODES, GPR_COUNT, HandleId, Kind, Opcode, Origin, Reg, Type, Value,
-    ValueError, ValueId,
+    BlockId, COMPARE_OPCODES, GPR_COUNT, GraphOrder, HandleId, Kind, Opcode, Origin, Reg, Type,
+    Value, ValueError, ValueId,
 };
 
 #[cfg(test)]

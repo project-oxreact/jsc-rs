@@ -9,6 +9,7 @@
 //   Source/JavaScriptCore/b3/B3ArgumentRegValue.h (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3BasicBlock.h   (Copyright (C) 2015-2023 Apple Inc.)
 //   Source/JavaScriptCore/jit/Reg.h            (Copyright (C) 2014-2019 Apple Inc.)
+//   Source/WTF/wtf/GraphOrdering.h             (Copyright (C) 2026 Apple Inc.)
 // See src/b3/WEBKIT-LICENSES for the complete original notices.
 
 //! Core B3 scalar SSA value representation: types, kinds, origins, registers
@@ -492,6 +493,14 @@ impl ValueId {
     }
 }
 
+/// `WTF::GraphOrder` from `Source/WTF/wtf/GraphOrdering.h`: traversal
+/// order for the iterative graph walks over procedure blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphOrder {
+    PreOrder,
+    PostOrder,
+}
+
 /// A stable handle to a basic block in a [`Procedure`](super::procedure::Procedure),
 /// the pinned `BasicBlock::m_index` surfaced as a pointer in C++.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -554,6 +563,12 @@ pub enum ValueError {
         block: BlockId,
         detail: &'static str,
     },
+    /// A cached or snapshotted CFG analysis was computed against an earlier
+    /// CFG epoch and is stale after a block, terminal, or edge mutation.
+    StaleAnalysis {
+        expected_epoch: u64,
+        actual_epoch: u64,
+    },
 }
 
 /// Which handle was out of bounds for a [`Procedure`](super::procedure::Procedure),
@@ -594,6 +609,15 @@ impl core::fmt::Display for ValueError {
             }
             ValueError::BadEdge { block, detail } => {
                 write!(f, "bad control-flow edge in block {block:?}: {detail}")
+            }
+            ValueError::StaleAnalysis {
+                expected_epoch,
+                actual_epoch,
+            } => {
+                write!(
+                    f,
+                    "stale CFG analysis: computed at epoch {expected_epoch}, procedure is at epoch {actual_epoch}"
+                )
             }
         }
     }
