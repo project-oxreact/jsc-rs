@@ -182,6 +182,7 @@ pub(super) fn references(p: &Program) -> References {
     // An initializer can start at the exact offset of a reference or function.
     events.sort_unstable_by_key(|(pos, event)| (*pos, !matches!(event, Event::Initializer(..))));
     let mut enclosing = Vec::new();
+    let mut global_receiver = false;
     for (pos, event) in events {
         while enclosing.last().is_some_and(|&(end, _)| end <= pos) {
             enclosing.pop();
@@ -199,6 +200,7 @@ pub(super) fn references(p: &Program) -> References {
                 needed[id.0].uses_super = true;
                 needed[id.0].receiver = true;
             }
+            (Event::Receiver, None) => global_receiver = true,
             (Event::Receiver, Some(Owner::Function(id))) => needed[id.0].receiver = true,
             (Event::Arguments, Some(Owner::Function(id))) => needed[id.0].arguments = true,
             (Event::NewTarget, Some(Owner::Function(id))) => needed[id.0].new_target = true,
@@ -212,10 +214,10 @@ pub(super) fn references(p: &Program) -> References {
         templates: super::templates::sites(p),
         functions: needed,
         direct_eval,
-        dynamic: p
-            .statements
-            .iter()
-            .any(|s| matches!(s.kind, StmtKind::With { .. }))
+        dynamic: global_receiver
+            || p.statements
+                .iter()
+                .any(|s| matches!(s.kind, StmtKind::With { .. }))
             || p.expressions
                 .iter()
                 .any(|expr| dynamic_reference(p, &expr.kind)),
@@ -247,17 +249,24 @@ pub(super) fn may_use_dynamic_constructor(p: &Program) -> bool {
 
 fn dynamic_reference(p: &Program, expr: &ExprKind) -> bool {
     match expr {
-        ExprKind::Identifier(name)
-        | ExprKind::Member {
+        ExprKind::Identifier(name) => {
+            matches!(name.as_str(), "eval" | "Function" | "createGlobalObject")
+        }
+        // Reading a constructor can expose Function through an alias
+        // even when the script never names Function or eval.
+        ExprKind::Member {
             property: parser::Property::Named(name),
             ..
-        } => matches!(name.as_str(), "eval" | "Function" | "createGlobalObject"),
+        } => matches!(
+            name.as_str(),
+            "eval" | "Function" | "createGlobalObject" | "constructor"
+        ),
         ExprKind::Member {
             object,
             property: parser::Property::Computed(key),
             ..
         } => match &p.expr(*key).kind {
-            ExprKind::String(name) => ["eval", "Function", "createGlobalObject"]
+            ExprKind::String(name) => ["eval", "Function", "createGlobalObject", "constructor"]
                 .iter()
                 .any(|key| name.iter().copied().eq(key.encode_utf16())),
             _ => {

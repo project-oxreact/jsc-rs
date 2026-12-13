@@ -8,6 +8,12 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let a=[1,2],values='blocked';with(a)print(values,__proto__===Array.prototype,constructor===Array);
+        let proto={x:true};let o={x:1,[Symbol.unscopables]:Object.create(proto)},x=2;
+        with(o)print(x);proto.x=false;with(o)print(x);with({})print(constructor===Object)",
+        "blocked true true\n2\n1\ntrue",
+    ),
+    (
         "let t={x:5,get [Symbol.unscopables](){delete this.x;return {}}};with(t){try{print(x)}catch(e){print(e.name)}}",
         "ReferenceError",
     ),
@@ -131,6 +137,15 @@ fn execution_limits_and_static_path() {
             == "op_in_by_val")
     );
     assert_eq!(ordinary.execute_value(50).unwrap().to_number(), 3.);
+    let local = script("function read(){return this.x} var n=1; Number.isInteger(n)");
+    assert!(
+        !jsc_rs::bytecode::instructions(&local.bytecode().bytes).any(|op| op
+            .unwrap()
+            .opcode()
+            .name
+            == "op_in_by_val")
+    );
+    assert_eq!(local.execute(50).unwrap().as_bool(), Some(true));
     for source in [
         "with({get x(){let i=400;while(i-->0){}return 1}})x",
         "async function f(){with({x:1}){await x;for(let i=0;i<40;i++)x++}}f()",

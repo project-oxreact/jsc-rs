@@ -2264,6 +2264,7 @@ impl Compiler<'_> {
             // static properties, so a call such as `RegExp.escape(...)` can
             // resolve and run through that property instead of a compiler
             // intrinsic.
+            _ if Self::spelled_key(p, property).as_deref() == Some("constructor") => false,
             ExprKind::Identifier(name) if self.dynamic_name(name) => false,
             // The namespace is a real object of the shell's globals, so a
             // call of a member that no direct path names reads and calls it.

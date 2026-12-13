@@ -25,6 +25,14 @@ const CASES: &[(&str, &str)] = &[
        "[object Function] true\ntrue b,c 1-2 i"),
     ("let count=0; Object.defineProperty(globalThis,'Object',{get(){count++;return {prototype:{toString(){return this.x}}}}});
        print(Object.prototype.toString.call({x:3}),count)", "3 1"),
+    ("var y=4;let F=(function(){}).constructor; print(F('return this.y')())","4"),
+    ("function f(x=1){let fn=()=>x;eval('var x=2');print(x,fn(),eval('x'));x=4;
+       print(x,eval('x'));with({}) print(x);print(delete x,eval('x'))} f()", "1 2 2\n4 2\n2\nfalse 2"),
+    ("var x=4;let y=5;print((function(){}).constructor('return this.x+y')())", "9"),
+    ("let k='ev'+'al';let x=42;print(this[k]('x'));function replace(){this.Number=3}replace();print(Number)", "42\n3"),
+    ("let read=()=>Number; function replace(){this.Number=23} replace();print(read(),Number)", "23 23"),
+    ("let j=JSON; print(typeof j,typeof j.stringify,j.parse('2'))", "object function 2"),
+    ("function f(){eval('var isInt32=42');print(isInt32)}f();print(isInt32(1,2),isInt32(1,2.5))","42\ntrue false"),
     ("eval('var JSON=1');print(JSON,globalThis.JSON)", "1 1"),
     ("function f(){let before=()=>Number; eval('var Number={MAX_VALUE:8,isNaN(x){return x+3}}');
        return [before()===Number,Number.isNaN(1),Number.MAX_VALUE].join()}

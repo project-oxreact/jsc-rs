@@ -711,6 +711,11 @@ impl Compiler<'_> {
                     offset: 0,
                     feature: "global intrinsic",
                 })?;
+                if matches!(host, Host::Shell(_)) {
+                    let args = self.local()?;
+                    self.emit("op_create_rest", &[Register(args), Unsigned(0)])?;
+                    return Ok((self.call_host_list(host, args)?, 0));
+                }
                 (host, vec![first])
             }
             IsNaN | IsFinite => (
@@ -804,6 +809,10 @@ impl Compiler<'_> {
         self.emit("op_inc", &[Register(index), Unsigned(0)])?;
         self.out.branch(opcode("op_jmp"), &[], step)?;
         self.out.bind(done)?;
+        self.call_host_list(host, args)
+    }
+
+    fn call_host_list(&mut self, host: Host, args: i32) -> Result<i32> {
         let receiver = self.constant(Word::UNDEFINED)?;
         let builtin = Builtin {
             host,

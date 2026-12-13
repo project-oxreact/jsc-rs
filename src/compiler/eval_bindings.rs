@@ -316,7 +316,17 @@ impl Compiler<'_> {
                 ExprKind::Assignment { target, .. } => *target,
                 _ => return false,
             };
-            matches!(&p.expr(target).kind,ExprKind::Identifier(name) if self.host_global(name))
+            match &p.expr(target).kind {
+                ExprKind::Identifier(name) => self.host_global(name),
+                ExprKind::Member {
+                    object, property, ..
+                } if matches!(p.expr(*object).kind, ExprKind::This) => {
+                    Self::spelled_key(p, property).is_none_or(|key| self.host_global(&key))
+                }
+                ExprKind::Member { object, .. } => matches!(&p.expr(*object).kind,
+                    ExprKind::Identifier(name) if self.host_global(name)),
+                _ => false,
+            }
         }) || declarations(p, body)
             .into_iter()
             .any(|name| self.host_global(name))
@@ -349,6 +359,13 @@ impl Compiler<'_> {
         if self.mutable_intrinsic(name) && self.binding(name).is_none() {
             return true;
         }
+        // JSC binds references in the function itself directly to its
+        // parameter slots. With non-simple parameters a later eval can
+        // introduce a distinct body var visible to nested code, including
+        // closures and lookups through a with environment.
+        if !self.is_script() && self.scopes[self.base].contains_key(name) && !self.has_with(name) {
+            return false;
+        }
         (self.functions.base.is_some()
             || self.functions.dynamic_globals
             || self.argument_references.dynamic
@@ -356,18 +373,7 @@ impl Compiler<'_> {
             && name != "this"
             && !name.contains('.')
             && self.environments_for(name).next().is_some()
-            && !matches!(self.builtin(name), Some(Host::Shell(_)))
-            && (self.shell
-                || !matches!(
-                    name,
-                    "Math"
-                        | "Symbol"
-                        | "WebAssembly"
-                        | "parseInt"
-                        | "parseFloat"
-                        | "isNaN"
-                        | "isFinite"
-                ) && !builtins::is_buffer_constructor(name))
+            && (self.shell || name != "WebAssembly" && !builtins::is_buffer_constructor(name))
     }
 
     // Resolve before the RHS. A call on the RHS may itself add a closer
@@ -531,5 +537,18 @@ impl Compiler<'_> {
         }
         self.out.bind(done)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dynamic_embedding_has_standard_globals_only() {
+        let source = "eval('var Math={n:3};var Symbol=4');with({Symbol:2}){Math.n+Symbol}
+          Function('return Math.n + Symbol + parseInt(1)')()===8 &&
+          eval('typeof gc+typeof print+typeof createGlobalObject')==='undefinedundefinedundefined'";
+        let script = compile_with_shell(&source.encode_utf16().collect::<Vec<_>>(), false).unwrap();
+        assert_eq!(script.execute(20_000).unwrap().as_bool(), Some(true));
     }
 }

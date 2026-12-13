@@ -777,8 +777,6 @@ impl<'a> Compiler<'a> {
         let mut aliases = self.reserve_hoists(p, owner)?;
         self.mutable_functions(p, body, &mut aliases)?;
         self.compile_declarations(p, body, &aliases, depth)?;
-        // A function can expose a dynamic constructor via its prototype,
-        // even when the script never mentions Function or eval by name.
         if self.base == 0
             && (self.functions.dynamic_globals || arguments::may_use_dynamic_constructor(p))
         {
@@ -1097,7 +1095,7 @@ impl<'a> Compiler<'a> {
             "testLoopCount" if self.shell => self.constant(Word::from_i32(10_000)),
             "NaN" => self.constant(Word::nan()),
             "Infinity" => self.constant(Word::from_number_purified(f64::INFINITY)),
-            _ if name == "Proxy"
+            _ if matches!(name, "Proxy" | "JSON")
                 || self.shell
                     && (matches!(
                         name,
@@ -1365,7 +1363,7 @@ impl<'a> Compiler<'a> {
                         Some(_) => None,
                         None if self.builtin(name).is_some() => Some("function"),
                         None => match name.as_str() {
-                            "Math" | "globalThis" | "WebAssembly" => Some("object"),
+                            "Math" | "globalThis" | "WebAssembly" | "JSON" => Some("object"),
                             "Date" | "Promise" => Some("function"),
                             "drainMicrotasks" | "createGlobalObject" if self.shell => {
                                 Some("function")

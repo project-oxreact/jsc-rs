@@ -52,6 +52,14 @@ impl Realm {
             )?;
             define(json, name, method)?;
         }
+        let install = |name| {
+            let method = self.dynamic_intrinsic(
+                roots.function_prototype,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::Global(name)),
+            )?;
+            define(roots.global, name, method)
+        };
         for name in [
             "encodeURI",
             "encodeURIComponent",
@@ -59,28 +67,33 @@ impl Realm {
             "decodeURIComponent",
             "escape",
             "unescape",
-            "gc",
-            "fullGC",
-            "edenGC",
-            "noInline",
-            "neverInlineFunction",
-            "noDFG",
-            "noFTL",
         ] {
-            if !self.globals.shell.get() && !name.contains("URI") && !name.ends_with("escape") {
-                continue;
-            }
-            let method = self.dynamic_intrinsic(
-                roots.function_prototype,
-                name,
-                HostConstructor::Builtin(BuiltinFrame::Global(name)),
-            )?;
-            define(roots.global, name, method)?;
+            install(name)?;
         }
+        // Dynamic code in an embedding still has ECMAScript globals.
+        // Only the shell gets test controls and host services.
+        self.install_constructors(roots)?;
+        self.install_builtin_methods(roots)?;
         if self.globals.shell.get() {
             define(roots.global, "testLoopCount", Value::int32(10_000))?;
-            self.install_constructors(roots)?;
-            self.install_builtin_methods(roots)?;
+            for name in [
+                "gc",
+                "fullGC",
+                "edenGC",
+                "noInline",
+                "neverInlineFunction",
+                "noDFG",
+                "noFTL",
+                "OSRExit",
+                "predictInt32",
+                "numberOfDFGCompiles",
+                "isFinalTier",
+                "isInt32",
+                "isPureNaN",
+                "fiatInt52",
+            ] {
+                install(name)?;
+            }
             roots.buffers = Some(self.install_buffers(roots)?);
             roots.wasm = Some(self.install_wasm_namespace(roots)?);
             let name = "createGlobalObject";
