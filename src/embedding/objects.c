@@ -210,6 +210,127 @@ static bool erase(JSContextRef ctx, JSObjectRef obj, const char *key)
     return removed;
 }
 
+static JSObjectRef make_error(JSContextRef ctx, size_t count, const JSValueRef args[])
+{
+    JSValueRef sentinel = JSValueMakeNull(ctx);
+    JSValueRef ex = sentinel;
+    JSObjectRef error = JSObjectMakeError(ctx, count, args, &ex);
+    assert(error && ex == sentinel && !JSValueIsArray(ctx, error) && !JSValueIsDate(ctx, error));
+    return error;
+}
+
+static void check_text(JSContextRef ctx, JSObjectRef obj, const char *key, const char *expected)
+{
+    JSValueRef value = get(ctx, obj, key, true);
+    assert(JSValueIsString(ctx, value));
+    JSStringRef text = JSValueToStringCopy(ctx, value, NULL);
+    assert(text && JSStringIsEqualToUTF8CString(text, expected));
+    JSStringRelease(text);
+}
+
+static void error_constructor(JSGlobalContextRef ctx)
+{
+    JSObjectRef proto = object(ctx, evaluate(ctx, "Error.prototype", false));
+    JSObjectRef missing = make_error(ctx, 0, NULL);
+    JSValueRef undef = JSValueMakeUndefined(ctx);
+    JSObjectRef omitted = make_error(ctx, 1, &undef);
+    assert(missing != omitted && JSObjectGetPrototype(ctx, missing) == proto);
+    assert(JSObjectGetPrototype(ctx, omitted) == proto);
+    assert(JSObjectGetPrototype(ctx, object(ctx, evaluate(ctx, "new Error()", false))) == proto);
+    check_text(ctx, missing, "name", "Error");
+    check_text(ctx, missing, "message", "");
+    get(ctx, missing, "cause", false);
+
+    JSValueRef number = JSValueMakeNumber(ctx, -4.25);
+    JSValueRef symbol = JSValueMakeSymbol(ctx, NULL);
+    JSValueRef invalid = JSValueMakeNumber(ctx, NAN);
+    JSValueRef inputs[] = {
+        NULL, JSValueMakeNull(ctx), JSValueMakeBoolean(ctx, true), number,
+        JSValueToObject(ctx, number, NULL), JSBigIntCreateWithInt64(ctx, -42, NULL),
+        JSObjectMakeDate(ctx, 1, &invalid, NULL), evaluate(ctx, "/abc/gi", false),
+        JSObjectMakeTypedArray(ctx, kJSTypedArrayTypeUint8Array, 2, NULL)
+    };
+    const char *expected[] = { "null", "null", "true", "-4.25", "-4.25", "-42", "Invalid Date", "/abc/gi", "0,0" };
+    for (size_t i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+        JSValueRef args[] = { inputs[i], symbol, symbol };
+        check_text(ctx, make_error(ctx, 3, args), "message", expected[i]);
+    }
+
+    JSChar units[] = { 'a', 0, 0xd800 };
+    JSStringRef text = JSStringCreateWithCharacters(units, 3);
+    JSValueRef message = JSValueMakeString(ctx, text);
+    JSStringRelease(text);
+    JSObjectRef parent = JSObjectMake(ctx, NULL, NULL);
+    JSObjectRef options = JSObjectMake(ctx, NULL, NULL);
+    JSObjectSetPrototype(ctx, options, parent);
+    set(ctx, parent, "cause", options, 0);
+    JSValueRef args[] = { message, options };
+    JSObjectRef error = make_error(ctx, 2, args);
+    assert(JSValueIsStrictEqual(ctx, get(ctx, error, "message", true), message));
+    assert(get(ctx, error, "cause", true) == options);
+    set(ctx, options, "cause", undef, 0);
+    JSValueRef noMessage[] = { undef, options };
+    JSObjectRef explicitUndefined = make_error(ctx, 2, noMessage);
+    assert(JSValueIsUndefined(ctx, get(ctx, explicitUndefined, "cause", true)));
+    assert(get(ctx, error, "cause", true) == options);
+
+    // Only the absent message should follow a change to the prototype.
+    JSValueRef old = get(ctx, proto, "message", true);
+    JSObjectRef empty = make_error(ctx, 1, &old);
+    set(ctx, proto, "message", number, 0);
+    assert(get(ctx, missing, "message", true) == number && get(ctx, omitted, "message", true) == number);
+    assert(get(ctx, explicitUndefined, "message", true) == number);
+    check_text(ctx, empty, "message", "");
+    set(ctx, error, "message", number, 0);
+    set(ctx, error, "cause", symbol, 0);
+    assert(get(ctx, error, "message", true) == number && get(ctx, error, "cause", true) == symbol);
+    JSPropertyNameArrayRef names = JSObjectCopyPropertyNames(ctx, error);
+    assert(names && !JSPropertyNameArrayGetCount(names));
+    JSPropertyNameArrayRelease(names);
+    set(ctx, proto, "message", old, 0);
+    assert(erase(ctx, error, "message") && erase(ctx, error, "cause"));
+    check_text(ctx, error, "message", "");
+    get(ctx, error, "cause", false);
+
+    JSValueRef symbols[] = { symbol, JSValueToObject(ctx, symbol, NULL) };
+    for (size_t i = 0; i < 2; ++i) {
+        JSValueRef ex = NULL;
+        JSValueRef bad[] = { symbols[i], options };
+        assert(!JSObjectMakeError(ctx, 2, bad, &ex) && ex);
+        JSObjectRef thrown = object(ctx, ex);
+        check_text(ctx, thrown, "name", "TypeError");
+        check_text(ctx, thrown, "message", "Cannot convert a symbol to a string");
+        assert(JSObjectGetPrototype(ctx, thrown) == evaluate(ctx, "TypeError.prototype", false));
+        get(ctx, thrown, "cause", false);
+        assert(!JSObjectMakeError(ctx, 2, bad, NULL));
+    }
+    JSGlobalContextRef peer = JSGlobalContextCreateInGroup(JSContextGetGroup(ctx), NULL);
+    set(ctx, options, "cause", error, 0);
+    JSObjectRef shared = make_error(peer, 2, args);
+    JSValueProtect(peer, shared);
+    JSValueRef peerProto = JSObjectGetPrototype(peer, shared);
+    assert(peerProto != proto && peerProto == evaluate(peer, "Error.prototype", false));
+    JSGlobalContextRelease(peer);
+    assert(JSObjectGetPrototype(ctx, shared) == peerProto);
+    assert(get(ctx, shared, "cause", true) == error);
+    assert(JSValueIsStrictEqual(ctx, get(ctx, shared, "message", true), message));
+    JSValueUnprotect(ctx, shared);
+
+    JSObjectRef numeric = make_error(ctx, 1, &number);
+    printf("objects makeError %.2f %d %d\n", JSValueToNumber(ctx, get(ctx, numeric, "message", true), NULL),
+        JSObjectGetPrototype(ctx, error) == proto, JSObjectGetPrototype(ctx, empty) == proto);
+#ifdef RUST_SUBSET
+    JSValueRef ex = NULL;
+    assert(!JSObjectMakeError(ctx, 1, NULL, &ex) && ex);
+    assert(!JSObjectMakeError(ctx, SIZE_MAX, NULL, NULL));
+    assert(!JSObjectMakeError(NULL, 0, NULL, NULL));
+    JSGlobalContextRef foreign = JSGlobalContextCreate(NULL);
+    ex = NULL;
+    assert(!JSObjectMakeError(foreign, 2, args, &ex) && ex);
+    JSGlobalContextRelease(foreign);
+#endif
+}
+
 static void dump_graph(JSContextRef ctx, JSObjectRef obj)
 {
     JSValueRef ex = obj;
@@ -339,6 +460,7 @@ void compare_mutation(void)
     attributes(ctx);
     mutate_graph(ctx);
     array_length(ctx);
+    error_constructor(ctx);
 #ifdef RUST_SUBSET
     JSGlobalContextRef other = JSGlobalContextCreate(NULL);
     JSObjectRef obj = JSObjectMake(ctx, NULL, NULL);

@@ -650,7 +650,7 @@ fn live_clients(name: &str, sources: &[&str], compare: impl Fn(&str, &str, &str)
 
 fn compare_client(reference: &str, actual: &str, tz: &str) {
     const SCRIPTS: usize = 332 + 2 * 2048; // Return and throw every surrogate.
-    const OBJECT_CASES: usize = 6;
+    const OBJECT_CASES: usize = 7;
     const GROUP_CASES: usize = 1;
     const CONTEXT_CASES: usize = 10;
     const KEY_CASES: usize = 23 + 3; // String aliases, conversion failure, indices and symbols.

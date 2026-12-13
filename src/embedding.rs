@@ -72,6 +72,13 @@
 //! and JSON recognize built-in behavior without exporting callable methods.
 //! A Date with the standard toJSON method produces an ISO string or null.
 //!
+//! JSObjectMakeError converts a supplied, non-undefined message using the
+//! supported string conversions. Symbol messages throw a TypeError. Options
+//! can supply an own or inherited cause, including undefined. Both fields
+//! are writable, configurable and non-enumerable. As for other constructors,
+//! all supplied handles must belong to the group and the count must be
+//! below 16,384. Stack and source metadata are outside this subset.
+//!
 //! JSObjectMakeRegExp accepts up to 16,383 group values and validates the
 //! pattern and flags with the integrated matcher, limiting group nesting to
 //! 128. RegExp snapshots retain the UTF-16 pattern for cloning, escaped source,
@@ -190,6 +197,19 @@ enum Failure {
     Unsupported,
     Binding,
     Execution,
+}
+
+/// Defer allocating a thrown object until the client requests it.
+#[derive(Debug, PartialEq)]
+enum Construction {
+    Object(usize),
+    ThrowTypeError(&'static str),
+}
+
+impl From<usize> for Construction {
+    fn from(id: usize) -> Self {
+        Self::Object(id)
+    }
 }
 
 /// JSValueRef.h type discriminants.

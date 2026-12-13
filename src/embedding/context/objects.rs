@@ -14,6 +14,7 @@ use std::{
 
 mod compare;
 mod date;
+mod error;
 mod json;
 mod mutation;
 mod prototypes;

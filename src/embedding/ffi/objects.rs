@@ -6,7 +6,7 @@ use super::{
     Failure, JSContextRef, JSObjectRef, JSStringRef, JSValueRef, OpaqueJSContext, Value, decode,
     finish, value_ref,
 };
-use crate::embedding::Object;
+use crate::embedding::{Construction, Object};
 use std::{ffi::c_uint, ptr};
 
 /// Only array snapshots are arrays. A length property alone is insufficient.
@@ -190,6 +190,30 @@ pub unsafe extern "C" fn JSObjectMakeDate(
     unsafe { construct(ctx, count, arguments, exception, OpaqueJSContext::make_date) }
 }
 
+/// Construct an Error with an optional message and options.cause.
+///
+/// # Safety
+/// Same argument array and exception slot requirements as JSObjectMakeArray.
+// SAFETY: This is the unique JSObjectRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSObjectMakeError(
+    ctx: JSContextRef,
+    count: usize,
+    arguments: *const JSValueRef,
+    exception: *mut JSValueRef,
+) -> JSObjectRef {
+    // SAFETY: The caller supplies the argument array and slot described above.
+    unsafe {
+        construct(
+            ctx,
+            count,
+            arguments,
+            exception,
+            OpaqueJSContext::make_error,
+        )
+    }
+}
+
 /// Construct a RegExp from a pattern and optional flags. Copies of RegExp
 /// objects start at lastIndex zero. Unsupported or invalid patterns fail.
 ///
@@ -220,12 +244,12 @@ pub unsafe extern "C" fn JSObjectMakeRegExp(
 
 /// # Safety
 /// Same argument array and exception slot requirements as JSObjectMakeArray.
-unsafe fn construct(
+unsafe fn construct<T: Into<Construction>>(
     ctx: JSContextRef,
     count: usize,
     arguments: *const JSValueRef,
     exception: *mut JSValueRef,
-    build: impl FnOnce(&OpaqueJSContext, &[usize]) -> Result<usize, Failure>,
+    build: impl FnOnce(&OpaqueJSContext, &[usize]) -> Result<T, Failure>,
 ) -> JSObjectRef {
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return ptr::null_mut();
@@ -245,7 +269,20 @@ unsafe fn construct(
         build(&ctx, &ids)
     };
     // SAFETY: The caller guarantees exclusive slot access or null.
-    value_ref(unsafe { finish(&ctx, exception, result) }).cast_mut()
+    match unsafe { finish(&ctx, exception, result) }.map(Into::into) {
+        Some(Construction::Object(id)) => value_ref(Some(id)).cast_mut(),
+        Some(Construction::ThrowTypeError(message)) => {
+            if !exception.is_null() {
+                let id = ctx
+                    .make_type_error(message)
+                    .unwrap_or_else(|failure| ctx.exception(failure));
+                // SAFETY: The caller grants exclusive access to one aligned slot.
+                unsafe { exception.write(value_ref(Some(id))) };
+            }
+            ptr::null_mut()
+        }
+        None => ptr::null_mut(),
+    }
 }
 
 /// Define a new own data property or assign to an existing writable one.

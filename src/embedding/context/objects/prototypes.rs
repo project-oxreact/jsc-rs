@@ -81,6 +81,13 @@ impl Prototypes {
         Some(roots)
     }
 
+    pub(super) fn error(&self, name: &str) -> Result<usize, Failure> {
+        let kind = error_kinds()
+            .position(|n| n == name)
+            .ok_or(Failure::Execution)?;
+        Ok(self.errors[kind])
+    }
+
     fn error_parent(&self, kind: usize) -> usize {
         if kind == 0 {
             self.object
