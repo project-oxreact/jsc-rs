@@ -140,8 +140,7 @@
 //!   success: GC types (`rec`, `sub`, `struct`, `array`), typed and other
 //!   non-MVP reference types, `v128`, 64-bit memories and tables,
 //!   more than one memory, explicitly initialised tables, extended constant
-//!   expressions, `v128`/GC constants, and the exception handling section and
-//!   tag imports and exports. JavaScriptCore accepts these, so an
+//!   expressions and `v128`/GC constants. JavaScriptCore accepts these, so an
 //!   `Unsupported` result carries no claim about validity.
 //!
 //! Allocation is proportional to the input: declared counts are never trusted

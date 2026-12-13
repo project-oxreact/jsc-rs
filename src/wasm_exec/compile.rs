@@ -54,6 +54,11 @@ pub(super) enum Op {
     Call(u32),
     /// An imported function, by import index.
     CallHost(u32),
+    Throw {
+        tag: u32,
+        count: u32,
+    },
+    Rethrow(usize),
     /// `ty` is the canonical id of the expected type.
     CallIndirect {
         ty: u32,
@@ -102,6 +107,16 @@ pub(super) enum Op {
     TruncSat(u8),
 }
 
+/// A protected range excludes every catch arm, including its siblings.
+/// Nested handlers are emitted before enclosing ones, in declaration order.
+#[derive(Debug)]
+pub(super) struct Handler {
+    pub range: std::ops::Range<usize>,
+    pub tag: Option<u32>,
+    pub height: u32,
+    pub target: usize,
+}
+
 /// A translated function.
 #[derive(Debug)]
 pub(super) struct Func {
@@ -114,6 +129,7 @@ pub(super) struct Func {
     /// The most operand slots its code ever holds.
     pub max_height: u32,
     pub code: Vec<Op>,
+    pub handlers: Vec<Handler>,
     pub targets: Vec<Branch>,
 }
 
@@ -149,6 +165,8 @@ struct Control {
     fixups: Vec<Fixup>,
     /// The `IfFalse` of an `if` whose `else` has not been seen.
     if_false: Option<usize>,
+    try_end: Option<usize>,
+    catch_entry: Option<usize>,
 }
 
 fn inconsistent(what: &str) -> InstantiateError {
@@ -165,6 +183,7 @@ struct Compiler<'a> {
     env: &'a Env<'a>,
     reader: Reader<'a>,
     code: Vec<Op>,
+    handlers: Vec<Handler>,
     targets: Vec<Branch>,
     controls: Vec<Control>,
     height: u32,
@@ -206,6 +225,7 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
         env,
         reader,
         code: Vec::new(),
+        handlers: Vec::new(),
         targets: Vec::new(),
         controls: vec![Control {
             kind: Kind::Function,
@@ -215,6 +235,8 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
             start: 0,
             fixups: Vec::new(),
             if_false: None,
+            try_end: None,
+            catch_entry: None,
         }],
         height: 0,
         max_height: 0,
@@ -229,6 +251,7 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
         locals,
         max_height: compiler.max_height,
         code: compiler.code,
+        handlers: compiler.handlers,
         targets: compiler.targets,
     })
 }
@@ -392,6 +415,8 @@ impl Compiler<'_> {
             start,
             fixups: Vec::new(),
             if_false: None,
+            try_end: None,
+            catch_entry: None,
         });
         Ok(())
     }
@@ -420,14 +445,14 @@ impl Compiler<'_> {
                 self.become_dead();
             }
             0x01 => {}
-            0x02..=0x04 => {
+            0x02..=0x04 | 0x06 => {
                 let (params, results) = self.block_type()?;
                 if !self.live {
                     self.nested_dead += 1;
                     return Ok(());
                 }
                 let kind = match op {
-                    0x02 => Kind::Block,
+                    0x02 | 0x06 => Kind::Block,
                     0x03 => Kind::Loop,
                     _ => Kind::If,
                 };
@@ -443,6 +468,34 @@ impl Compiler<'_> {
                 }
             }
             0x05 => self.else_arm()?,
+            0x07 | 0x19 => {
+                let tag = (op == 7).then(|| self.var_u32()).transpose()?;
+                if self.nested_dead == 0 {
+                    self.catch_arm(tag)?;
+                }
+            }
+            0x08 => {
+                let tag = self.var_u32()?;
+                if self.live {
+                    let count = self.tag_arity(tag)?;
+                    self.emit(Op::Throw { tag, count }, count, 0)?;
+                    self.become_dead();
+                }
+            }
+            0x09 => {
+                let depth = self.var_u32()? as usize;
+                if self.live {
+                    let target = self
+                        .controls
+                        .iter()
+                        .rev()
+                        .nth(depth)
+                        .and_then(|control| control.catch_entry)
+                        .ok_or_else(|| inconsistent("rethrow depth"))?;
+                    self.emit(Op::Rethrow(target), 0, 0)?;
+                    self.become_dead();
+                }
+            }
             0x0b => self.end()?,
             0x0c => {
                 let depth = self.var_u32()?;
@@ -738,6 +791,50 @@ impl Compiler<'_> {
             self.emit(Op::BrTable { start, count }, 1, 0)?;
             self.become_dead();
         }
+        Ok(())
+    }
+
+    fn tag_arity(&self, tag: u32) -> Res<u32> {
+        let module = self.env.module;
+        let index = module
+            .tag_types
+            .get(tag as usize)
+            .ok_or_else(|| inconsistent("tag index"))?;
+        let ty = module
+            .types
+            .get(*index as usize)
+            .ok_or_else(|| inconsistent("tag signature"))?;
+        u32::try_from(ty.params.len()).map_err(|_| inconsistent("tag arity"))
+    }
+
+    fn catch_arm(&mut self, tag: Option<u32>) -> Res<()> {
+        let arity = tag
+            .map(|index| self.tag_arity(index))
+            .transpose()?
+            .unwrap_or(0);
+        let control = self
+            .controls
+            .last_mut()
+            .ok_or_else(|| inconsistent("catch without try"))?;
+        let end = *control.try_end.get_or_insert(self.code.len());
+        if self.live {
+            control.fixups.push(Fixup::Op(self.code.len()));
+            self.code.push(Op::Jump(0));
+        }
+        let target = self.code.len();
+        control.catch_entry = Some(target);
+        self.handlers.push(Handler {
+            range: control.start..end,
+            tag,
+            height: control.height,
+            target,
+        });
+        self.height = control
+            .height
+            .checked_add(arity)
+            .ok_or_else(|| inconsistent("catch height"))?;
+        self.max_height = self.max_height.max(self.height);
+        self.live = true;
         Ok(())
     }
 

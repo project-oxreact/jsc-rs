@@ -195,7 +195,7 @@
 //!
 //! What cannot run is refused with `Error::Unsupported`, not run differently:
 //! * Modules over the size bound, and modules the executor does not model
-//!   (SIMD, atomics, exceptions, tail calls, a second memory, and the like).
+//!   (SIMD, atomics, exception references, tail calls, a second memory, and the like).
 //! * Exports that are not functions, memories, tables or globals.
 //! * Tables: a function of one instance set into or grown into the table of
 //!   another instance (the table of an instance holds indices of its own
@@ -379,6 +379,7 @@ pub(super) struct ModuleData {
 }
 
 pub(super) struct InstanceData {
+    tags: Vec<Rc<TagData>>,
     global: usize,
     instance: RefCell<wasm_exec::Instance>,
     reserved: usize,
@@ -2472,9 +2473,26 @@ impl Runtime<'_> {
         }
         let realm = self.realm();
         let roots = realm.prototypes()?;
+        let mut tags = offered.tags.clone();
+        for &index in plan.tags.iter().skip(tags.len()) {
+            tags.push(
+                self.tag_cell(
+                    plan.types
+                        .get(index as usize)
+                        .ok_or(Error::Heap)?
+                        .params
+                        .clone(),
+                )?,
+            );
+        }
+        let tag_data = tags
+            .iter()
+            .map(|cell| cell.tag().ok_or(Error::Heap))
+            .collect::<Result<Vec<_>, _>>()?;
         #[cfg(test)]
         tests::LIVE_INSTANCES.with(|live| live.set(live.get() + 1));
         let data = Rc::new(InstanceData {
+            tags: tag_data,
             global: realm.current_global(),
             instance: RefCell::new(instance),
             reserved,
@@ -2492,18 +2510,6 @@ impl Runtime<'_> {
             )
             .map_err(|_| Error::Heap)?;
         let exports_cell = realm.new_wasm_cell(Some(Slot::Exports), None)?;
-        let mut tags = offered.tags.clone();
-        for &index in plan.tags.iter().skip(tags.len()) {
-            tags.push(
-                self.tag_cell(
-                    plan.types
-                        .get(index as usize)
-                        .ok_or(Error::Heap)?
-                        .params
-                        .clone(),
-                )?,
-            );
-        }
         if !tags.is_empty() {
             let array = self.array(tags.iter().cloned().map(R::Object).collect())?;
             realm.hold_at(&instance_cell, array.object()?, EDGE_TAGS)?;

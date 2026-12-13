@@ -119,6 +119,9 @@ enum Sig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     TopLevel,
+    Try,
+    Catch,
+    CatchAll,
     Block,
     Loop,
     If,
@@ -812,6 +815,39 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             0x03 => self.loop_()?,
             0x04 => self.if_()?,
             0x05 => self.else_()?,
+            0x06 => {
+                let sig = self.block_type("can't get try's signature")?;
+                self.check_arguments_and_widen(sig)?;
+                self.enter(Kind::Try, sig);
+            }
+            0x07 | 0x19 => self.catch(op == 7, false)?,
+            0x08 => {
+                let sig = self.tag_signature()?;
+                let count = self.param_count(sig);
+                let available = self.stack.len() - self.begin;
+                if count > available {
+                    return Err(self.invalid(format!("Too few arguments on stack for the exception being thrown. The exception expects {count}, but only {available} were present. Exception has signature: {}",self.describe_sig(sig))));
+                }
+                for i in 0..count {
+                    let expected = self.param(sig, count - 1 - i);
+                    let actual = self.stack[self.stack.len() - 1 - i];
+                    if !actual.is_subtype_of(expected) {
+                        return Err(self.invalid(format!("The exception being thrown expects the argument at index {i} to be {} but argument has type {}",expected.describe(),actual.describe())));
+                    }
+                }
+                self.stack.truncate(self.stack.len() - count);
+                return Ok(Flow::Unreachable);
+            }
+            0x09 => {
+                let depth = self.branch_target(0)? as usize;
+                if !matches!(
+                    self.controls[self.controls.len() - 1 - depth].kind,
+                    Kind::Catch | Kind::CatchAll
+                ) {
+                    return Err(self.invalid("rethrow doesn't refer to a catch block"));
+                }
+                return Ok(Flow::Unreachable);
+            }
             0x0b => return self.end(),
             0x0c | 0x0d => return self.branch(op == 0x0d),
             0x0e => {
@@ -918,6 +954,44 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             }
         }
         self.push(Ty::from_num(op.result));
+        Ok(())
+    }
+
+    fn tag_signature(&mut self) -> Res<Sig> {
+        let index = self.var_u32("can't parse exception index")? as usize;
+        let tags = &self.module.tag_types;
+        let Some(&ty) = tags.get(index) else {
+            return Err(self.invalid(format!(
+                "exception index {index} is invalid, limit is {}",
+                tags.len()
+            )));
+        };
+        Ok(Sig::Type(ty as usize))
+    }
+
+    fn catch(&mut self, typed: bool, dead: bool) -> Res<()> {
+        if self.controls.len() == 1 && self.unreachable_blocks <= 1 {
+            return Err(self.malformed("can't use catch block at the top-level of a function"));
+        }
+        let tag = typed.then(|| self.tag_signature()).transpose()?;
+        if self.unreachable_blocks > 1 {
+            return Ok(());
+        }
+        let top = self.controls.len() - 1;
+        if !matches!(self.controls[top].kind, Kind::Try | Kind::Catch) {
+            return Err(self.invalid("catch block isn't associated to a try"));
+        }
+        if !dead {
+            self.check_results_and_widen(self.controls[top].sig)?;
+        }
+        self.unreachable_blocks = 0;
+        self.stack.truncate(self.begin);
+        self.controls[top].kind = if let Some(sig) = tag {
+            self.push_parameters(sig);
+            Kind::Catch
+        } else {
+            Kind::CatchAll
+        };
         Ok(())
     }
 
@@ -1658,10 +1732,21 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         match op {
             0x00 | 0x01 | 0x0f | 0x1a | 0x1b | 0xd1 => {}
             0x05 => self.else_unreachable()?,
+            0x07 | 0x19 => self.catch(op == 7, true)?,
+            0x08 => {
+                self.tag_signature()?;
+            }
+            0x09 => {
+                self.branch_target(self.unreachable_blocks)?;
+            }
             0x0b => self.end_unreachable()?,
-            0x02..=0x04 => {
+            0x02..=0x04 | 0x06 => {
                 self.unreachable_blocks += 1;
-                let name = ["Block", "Loop", "If"][usize::from(op - 2)];
+                let name = if op == 6 {
+                    "Try"
+                } else {
+                    ["Block", "Loop", "If"][usize::from(op - 2)]
+                };
                 if let Err(failure) = self.block_signature() {
                     return Err(match failure {
                         TypeFailure::Malformed => self.malformed(format!(
@@ -1873,13 +1958,13 @@ fn is_other_valid_kind(kind: i8) -> bool {
 fn is_unsupported_opcode(op: u8) -> bool {
     matches!(
         op,
-        0x06..=0x0a | 0x13..=0x15 | 0x18 | 0x19 | 0x1f | 0xd3..=0xd6 | 0xfb | 0xfd | 0xfe
+        0x0a | 0x13..=0x15 | 0x18 | 0x1f | 0xd3..=0xd6 | 0xfb | 0xfd | 0xfe
     )
 }
 
 fn unsupported_message(op: u8) -> &'static str {
     match op {
-        0x06..=0x0a | 0x18 | 0x19 | 0x1f => "exception handling is not supported",
+        0x0a | 0x18 | 0x1f => "exception handling is not supported",
         0x13..=0x15 | 0xd3..=0xd6 => "tail calls and typed function references are not supported",
         0xfb => "garbage collection instructions are not supported",
         0xfd => "SIMD instructions are not supported",

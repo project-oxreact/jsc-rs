@@ -40,7 +40,7 @@ pub(in crate::interpreter::object) struct TagData {
 }
 
 impl TagData {
-    fn same(a: &Rc<Self>, b: &Rc<Self>) -> bool {
+    pub(super) fn same(a: &Rc<Self>, b: &Rc<Self>) -> bool {
         Rc::ptr_eq(a, b) || (a.js && b.js)
     }
 }

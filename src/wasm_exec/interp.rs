@@ -16,8 +16,25 @@ use super::host::{Caller, HostError, HostFunction, Linked};
 use super::shared::{Memory, Table};
 use super::{Trap, Value, numeric};
 
+pub(crate) enum Raise {
+    Tag(u32, Vec<u64>),
+    Rethrow(usize),
+}
+
+impl Request {
+    fn raise(event: Raise) -> Self {
+        Self {
+            raise: Some(event),
+            args: vec![],
+            slot: 0,
+            results: vec![],
+        }
+    }
+}
+
 /// The call arguments have already been removed and charged against fuel.
 pub(crate) struct Request {
+    pub raise: Option<Raise>,
     pub slot: u32,
     pub args: Vec<Value>,
     pub results: Vec<crate::wasm_module::ValueType>,
@@ -156,6 +173,39 @@ impl State {
         self.stack.push(value);
     }
 
+    pub(super) fn depth(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Find the innermost protected call/throw instruction. Stack heights in
+    /// the validated metadata are relative to the function's operand base.
+    pub(super) fn catch(
+        &mut self,
+        funcs: &[Func],
+        matches: impl Fn(u32) -> bool,
+    ) -> Result<Option<(usize, Option<u32>)>, Trap> {
+        for depth in (0..self.frames.len()).rev() {
+            let frame = &mut self.frames[depth];
+            let func = funcs.get(frame.func).ok_or(Trap::Inconsistent)?;
+            let pc = frame.pc.checked_sub(1).ok_or(Trap::Inconsistent)?;
+            if let Some(handler) = func
+                .handlers
+                .iter()
+                .find(|h| h.range.contains(&pc) && h.tag.is_none_or(&matches))
+            {
+                let top = frame.sp0.saturating_add(handler.height as usize);
+                if top > self.stack.len() {
+                    return Err(Trap::Inconsistent);
+                }
+                self.stack.truncate(top);
+                frame.pc = handler.target;
+                self.frames.truncate(depth + 1);
+                return Ok(Some((handler.target, handler.tag)));
+            }
+        }
+        Ok(None)
+    }
+
     fn tick(&mut self) -> Result<(), Trap> {
         match self.fuel.checked_sub(1) {
             Some(fuel) => {
@@ -242,6 +292,7 @@ impl State {
         self.stack.truncate(base);
         if let Some(slot) = host.vm_slot() {
             return Ok(Some(Request {
+                raise: None,
                 slot,
                 args,
                 results: host.results.clone(),
@@ -633,6 +684,20 @@ pub(super) fn drive(
         pc += 1;
         match op {
             Op::Unreachable => return Err(Trap::Unreachable.into()),
+            Op::Throw { tag, count } => {
+                state.tick()?;
+                let base = state
+                    .stack
+                    .len()
+                    .checked_sub(count as usize)
+                    .ok_or(Trap::Inconsistent)?;
+                let bits = state.stack.split_off(base);
+                host!(Ok::<_, Stop>(Some(Request::raise(Raise::Tag(tag, bits)))));
+            }
+            Op::Rethrow(target) => {
+                state.tick()?;
+                host!(Ok::<_, Stop>(Some(Request::raise(Raise::Rethrow(target)))));
+            }
             Op::Jump(target) => pc = target as usize,
             Op::IfFalse(target) => {
                 if state.pop()? as u32 == 0 {

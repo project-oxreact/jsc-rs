@@ -186,6 +186,22 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "function b(ins){return mod(typesec([[[I32],[]],[[],[I32]]]),funcs([1]),sec(13,[1,0,0]),exports([exp('x',0,0),exp('tag',4,0)]),code([body(ins)]))}print(inst(b([6,I32,65,11,8,0,7,0,11])).exports.x(),inst(b([6,I32,65,11,8,0,25,65,3,11])).exports.x(),WebAssembly.validate(b([65,3,8,1])));var q=inst(b([6,I32,65,11,8,0,7,0,9,0,11])).exports;try{q.x()}catch(e){print(e.is(q.tag),e.getArg(q.tag,0))}",
+        &["11 3 false", "true 11"],
+    ),
+    (
+        "var ty=typesec([[[I32],[]],[[],[I32]]]);var b=mod(ty,sec(2,vec([imp('env','f',[0,1]),imp('env','tag',[4,0,0])])),funcs([1]),exports([exp('x',0,1)]),code([body([6,I32,16,0,7,0,65,1,106,11])]));var tag=new WebAssembly.Tag({parameters:['i32']});var err=new WebAssembly.Exception(tag,[41]);function make(k,f){return inst(b,{env:{tag:k,f:f}}).exports}function fail(){throw err}print(make(tag,fail).x(),make(tag,c(CSEVEN,fail).call).x());try{make(new WebAssembly.Tag({parameters:['i32']}),fail).x()}catch(e){print(e===err)}",
+        &["42 42", "true"],
+    ),
+    (
+        "function b(ins){return mod(typesec([[[],[I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0]),exports([exp('x',0,1)]),code([body([6,I32].concat(ins,[25,65,3,11]))]))}function fail(){throw 9}var q=b([16,0]);print(c(q,fail).x(),c(q,function(){return {valueOf:fail}}).x(),c(q,function(){return 8}).x());try{c(b([0]),fail).x()}catch(e){print(e.name)}",
+        &["3 3 8", "RuntimeError"],
+    ),
+    (
+        "var b=mod(typesec([[[111],[]],[[],[111]]]),sec(2,vec([imp('env','f',[0,1]),imp('env','tag',[4,0,0])])),funcs([1]),exports([exp('x',0,1)]),code([body([6,111,16,0,7,0,11])]));var o={};print(inst(b,{env:{tag:WebAssembly.JSTag,f:function(){throw o}}}).exports.x()===o)",
+        &["true"],
+    ),
+    (
         "var ty=typesec([[[I32],[]]]);var m=new WebAssembly.Module(mod(ty,sec(13,[1,0,0]),exports([exp('a',4,0),exp('b',4,0)])));var q=new WebAssembly.Instance(m).exports;print(q.a===q.b,q.a instanceof WebAssembly.Tag,WebAssembly.Module.exports(m)[0].kind);var h=new WebAssembly.Module(mod(ty,sec(2,vec([imp('env','f',[4,0,0])])),exports([exp('a',4,0)])));print(WebAssembly.Module.imports(h)[0].kind);print(new WebAssembly.Instance(h,{env:{f:q.a}}).exports.a===q.a,new WebAssembly.Instance(m).exports.a!==q.a);try{new WebAssembly.Instance(h,{env:{f:3}})}catch(err){print(err.name)}try{new WebAssembly.Instance(h,{env:{f:new WebAssembly.Tag({parameters:[]})}})}catch(err){print(err.name)}",
         &[
             "true true tag",

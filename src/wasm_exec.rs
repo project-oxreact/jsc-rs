@@ -395,6 +395,7 @@ pub use host::{
     Caller, HostError, HostErrorKind, HostFunction, Imports, LinkError, LinkErrorKind, Origin,
 };
 pub use interp::MAX_HOST_DEPTH;
+pub(crate) use interp::Raise;
 pub use shared::{Global, GlobalError, Memory, MemoryError, Table, TableError};
 
 use host::{Linked, Linker};
@@ -1234,6 +1235,20 @@ pub(crate) struct Suspension {
 }
 
 impl Suspension {
+    pub(crate) fn depth(&self) -> usize {
+        self.state.depth()
+    }
+
+    pub(crate) fn catch(
+        &mut self,
+        instance: &Instance,
+        matches: impl Fn(u32) -> bool,
+    ) -> Result<Option<(usize, Option<u32>)>, Trap> {
+        if !Rc::ptr_eq(&self.state.data, &instance.state.data) {
+            return Err(Trap::Inconsistent);
+        }
+        self.state.catch(&instance.funcs, matches)
+    }
     /// Untagged operands may include handles read from a table or global
     /// that JavaScript can overwrite before returning. Conservatively visit
     /// every slot that could encode a non-null handle.
@@ -1383,6 +1398,9 @@ impl Instance {
     ) -> (Result<Vec<Value>, CallError>, u64) {
         let outcome = self.begin(index, args, fuel).and_then(|turn| match turn {
             Turn::Returned(values) => Ok(values),
+            Turn::Import(call) if call.request.raise.is_some() => Err(CallError::Host(
+                HostError::new("exception delivery requires a VM activation".to_owned()),
+            )),
             Turn::Import(call) => Err(CallError::Host(HostError::new(format!(
                 "import {} requires a VM activation",
                 call.request.slot

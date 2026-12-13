@@ -11,6 +11,7 @@ pub(in crate::interpreter) enum WasmStep {
 }
 
 enum Phase {
+    Caught,
     Enter,
     Forward,
     Forwarded,
@@ -34,6 +35,8 @@ pub(in crate::interpreter) struct Invocation {
     phase: Phase,
     inputs: Vec<R>,
     converted: Vec<W>,
+    // A rethrow must use the original JS value, including its identity.
+    caught: HashMap<(usize, usize, usize), R>,
     call: Option<Box<Suspension>>,
     pins: Vec<(u32, Value)>,
     roots: Vec<R>,
@@ -108,6 +111,7 @@ impl Invocation {
             phase,
             inputs: args,
             converted: vec![],
+            caught: HashMap::new(),
             call: None,
             pins: vec![],
             roots: vec![],
@@ -120,6 +124,9 @@ impl Invocation {
 
     pub(in crate::interpreter) fn trace(&self, trace: &mut ClosureTrace<'_>) {
         trace.register(&R::Object(self.instance.clone()));
+        for value in self.caught.values() {
+            trace.register(value);
+        }
         for caller in &self.callers {
             trace.register(&R::Object(caller.instance.clone()));
         }
@@ -152,6 +159,7 @@ impl Invocation {
         let realm = &self.realm;
         let runtime = Runtime::new(realm);
         match self.phase {
+            Phase::Caught => {}
             Phase::Forward => {
                 self.phase = Phase::Forwarded;
                 let args = std::mem::take(&mut self.inputs);
@@ -280,6 +288,43 @@ impl Invocation {
                     }));
                 }
                 Turn::Import(mut call) => {
+                    if let Some(raise) = call.request.raise.take() {
+                        let value = match raise {
+                            wasm_exec::Raise::Tag(index, bits) => {
+                                let tag = self
+                                    .function
+                                    .instance
+                                    .tags
+                                    .get(index as usize)
+                                    .ok_or(Error::Heap)?;
+                                if bits.len() != tag.params.len() {
+                                    return Err(Error::Heap);
+                                }
+                                let payload = bits
+                                    .into_iter()
+                                    .zip(&tag.params)
+                                    .map(|(bits, &ty)| {
+                                        decode(W::from_bits(ty, bits).ok_or(Error::Heap)?)
+                                    })
+                                    .collect::<Result<Vec<_>, _>>()?;
+                                if tag.js {
+                                    payload.into_iter().next().ok_or(Error::Heap)?
+                                } else {
+                                    R::Object(runtime.exception_cell(Rc::clone(tag), payload)?)
+                                }
+                            }
+                            wasm_exec::Raise::Rethrow(target) => self
+                                .caught
+                                .get(&(self.callers.len(), call.depth(), target))
+                                .cloned()
+                                .ok_or(Error::Heap)?,
+                        };
+                        self.call = Some(call);
+                        return Err(Error::Thrown {
+                            offset: site.offset,
+                            value,
+                        });
+                    }
                     let index = call.request.slot;
                     let cell =
                         realm.wasm_function_cell(&self.function.instance, &self.instance, index)?;
@@ -321,6 +366,69 @@ impl Invocation {
                 }
             }
         }
+    }
+
+    /// Search suspended Wasm callers, without entering script or restarting
+    /// the import. Engine traps have no suspended import to unwind from.
+    pub(in crate::interpreter) fn catch(&mut self, value: &R) -> Result<bool, Error> {
+        let tag = match value.object().ok().and_then(ObjectRef::wasm_slot) {
+            Some(Slot::Exception(tag)) => Some(tag),
+            _ => None,
+        };
+        while let Some(mut call) = self.call.take() {
+            let data = &self.function.instance;
+            let handler = {
+                let instance = data.instance.try_borrow().map_err(|_| Error::Heap)?;
+                call.catch(&instance, |i| {
+                    data.tags
+                        .get(i as usize)
+                        .is_some_and(|expected| match &tag {
+                            Some(actual) => TagData::same(expected, actual),
+                            None => expected.js,
+                        })
+                })
+                .map_err(|_| Error::Heap)?
+            };
+            if let Some((target, index)) = handler {
+                self.inputs.clear();
+                self.converted.clear();
+                call.request.results.clear();
+                if let Some(index) = index {
+                    let matched = data.tags.get(index as usize).ok_or(Error::Heap)?;
+                    call.request.results.clone_from(&matched.params);
+                    if matched.js {
+                        self.inputs.push(value.clone());
+                    } else {
+                        let array = self.realm.held(value.object()?.identity())?;
+                        self.inputs = (0..matched.params.len())
+                            .map(|i| array.object()?.array_get(i as u32))
+                            .collect::<Result<_, _>>()?;
+                    }
+                }
+                let key = (self.callers.len(), call.depth(), target);
+                self.caught.retain(|&(instance, depth, _), _| {
+                    instance < key.0 || (instance == key.0 && depth <= key.1)
+                });
+                if self.caught.len() >= wasm_exec::Limits::default().max_call_depth {
+                    return Err(Error::Unsupported {
+                        offset: 0,
+                        opcode: "wasm catch slots",
+                    });
+                }
+                self.caught.insert(key, value.clone());
+                self.call = Some(call);
+                self.phase = Phase::Caught;
+                return Ok(true);
+            }
+            let Some(parent) = self.callers.pop() else {
+                return Ok(false);
+            };
+            self.function = parent.function;
+            self.instance = parent.instance;
+            self.call = Some(parent.call);
+            self.realm.wasm.active.set(self.realm.wasm.active.get() - 1);
+        }
+        Ok(false)
     }
 
     fn invoke(&self, index: u32, mut args: Vec<R>) -> Result<WasmStep, Error> {

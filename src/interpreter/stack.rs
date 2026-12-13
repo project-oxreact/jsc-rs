@@ -3338,6 +3338,13 @@ fn unwind<B: Copy>(
 ) -> Result<Option<RuntimeValue>, Error> {
     stack.capture_pending(Some(site))?;
     while let Some(frame) = stack.last_mut() {
+        if let Some(WasmWork::Call(call)) = &mut frame.wasm
+            && call.catch(&value)?
+        {
+            frame.pc = 0;
+            frame.global = call.global();
+            return Ok(None);
+        }
         if let Some((realm, promise)) = frame.wasm.as_ref().and_then(WasmWork::rejection) {
             realm.settle(&promise, true, value)?;
             stack.pop(available);

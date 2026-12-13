@@ -1800,8 +1800,12 @@ fn bulk_cases() -> Vec<Case> {
 
 fn unsupported_cases() -> Vec<Case> {
     let mut cases = vec![
-        void("try", &[0x06, 0x40, 0x0b], Expect::Unsupported),
-        void("throw", &[0x08, 0], Expect::Unsupported),
+        void("try", &[0x06, 0x40, 0x0b], Expect::Ok),
+        void(
+            "throw",
+            &[0x08, 0],
+            invalid("exception index 0 is invalid, limit is 0"),
+        ),
         void(
             "return_call_indirect",
             &[0x13, T_VOID, 0],
@@ -1830,7 +1834,7 @@ fn unsupported_cases() -> Vec<Case> {
             Expect::Unsupported,
         ),
         void("v128 block type", &[0x02, 0x7b, 0x0b], Expect::Unsupported),
-        void("unreachable try", &[0x00, 0x06], Expect::Unsupported),
+        void("unreachable try", &[0x00, 0x06, 0x40, 0x0b], Expect::Ok),
         void("unreachable gc prefix", &[0x00, 0xfb], Expect::Unsupported),
     ];
     // Unsupported does not hide an earlier failure.
@@ -2034,9 +2038,9 @@ fn the_first_failing_function_is_reported() {
     let mut bytes = void("x", &[0x6a], Expect::Ok).module();
     let module = parse(&bytes).unwrap();
     let helper = module.function_bodies[1].clone();
-    // The helper is `0, end` (two bytes); make it `0, try`.
+    // The helper is `0, end` (two bytes); make it `0, throw_ref`.
     assert_eq!(helper.len(), 2);
-    bytes[helper.start + 1] = 0x06;
+    bytes[helper.start + 1] = 0x0a;
     let module = parse(&bytes).unwrap();
     let error = validate_bodies(&module, &bytes).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Unsupported);
