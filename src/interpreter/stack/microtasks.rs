@@ -74,6 +74,9 @@ struct Timer {
     late: bool,
     due: f64,
     sequence: u64,
+    // Only used when racing a real-time atomic wait. Ordinary timers
+    // retain their virtual clock and never need to sleep.
+    wall_due: Option<std::time::Instant>,
     callback: R,
 }
 
@@ -834,6 +837,9 @@ impl Tasks {
                 late,
                 due: if late { 0.0 } else { due },
                 sequence: self.timer_count,
+                wall_due: (!late)
+                    .then(|| crate::interpreter::object::wait_deadline(milliseconds.max(0.0)))
+                    .flatten(),
                 callback,
             }));
         }

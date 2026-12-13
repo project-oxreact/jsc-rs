@@ -28,14 +28,7 @@ impl Tasks {
     // Return false when the next event is an ordinary shell timer.
     pub(super) fn wait_turn(&mut self, realm: &Rc<Realm>) -> Result<bool, Error> {
         let start = Instant::now();
-        let timer_delay = self.timers.peek().map(|Reverse(t)| {
-            if t.late {
-                Duration::MAX
-            } else {
-                Duration::try_from_secs_f64((t.due - self.clock).max(0.0) / 1000.0)
-                    .unwrap_or(Duration::MAX)
-            }
-        });
+        let timer = self.timers.peek().and_then(|Reverse(t)| t.wall_due);
         let (index, value) = loop {
             // Finite waits still time out if the last buffer is collected.
             // An infinite wait on a dead allocation has no possible notifier.
@@ -43,6 +36,27 @@ impl Tasks {
                 .retain(|w| w.deadline.is_some() || !w.ticket.abandoned());
             if self.waits.is_empty() {
                 return Ok(true);
+            }
+            // Run the whole batch of due timeouts before entering JS.
+            // Otherwise the first reaction could notify an already expired
+            // waiter. Timeouts on different addresses run by deadline.
+            let now = Instant::now();
+            let mut due = Vec::new();
+            let mut next = timer;
+            for (i, wait) in self.waits.iter().enumerate() {
+                if let Some(deadline) = wait.deadline
+                    && wait.ticket.order().is_none()
+                {
+                    if deadline <= now {
+                        due.push((deadline, i));
+                    } else {
+                        next = Some(next.map_or(deadline, |t| t.min(deadline)));
+                    }
+                }
+            }
+            due.sort_unstable();
+            for (_, i) in due {
+                self.waits[i].ticket.expire();
             }
             let serial = realm.wait_signal.snapshot();
             if let Some((i, _)) = self
@@ -52,30 +66,20 @@ impl Tasks {
                 .filter_map(|(i, w)| Some((i, w.ticket.order().filter(|n| *n <= serial)?)))
                 .min_by_key(|&(_, order)| order)
             {
-                break (i, "ok");
-            }
-            let next = self
-                .waits
-                .iter()
-                .enumerate()
-                .filter_map(|(i, w)| Some((i, w.deadline?)))
-                .min_by_key(|&(_, deadline)| deadline);
-            let now = Instant::now();
-            if let Some((i, deadline)) = next
-                && deadline <= now
-            {
-                if self.waits[i].ticket.cancel() {
-                    break (i, "timed-out");
+                let wait = &self.waits[i];
+                if !wait.ticket.timed_out() {
+                    break (i, "ok");
                 }
-                // Notification won the race. Recheck notification order.
-                continue;
+                if timer.is_some() && timer < wait.deadline {
+                    return Ok(false);
+                }
+                break (i, "timed-out");
             }
-            let elapsed = now.duration_since(start);
-            if timer_delay.is_some_and(|delay| delay <= elapsed) {
+            if timer.is_some_and(|t| t <= now) {
                 return Ok(false);
             }
             realm.agent.check_wait(0)?;
-            if elapsed >= Duration::from_secs(1) {
+            if now.duration_since(start) >= Duration::from_secs(1) {
                 return Err(Error::Unsupported {
                     offset: 0,
                     opcode: "Atomics async wait limit",
@@ -84,11 +88,8 @@ impl Tasks {
             // A virtual timer competes with real notifications only while
             // an async wait is pending. Bound sleep even on cancellation.
             let mut delay = Duration::from_millis(5);
-            if let Some((_, deadline)) = next {
+            if let Some(deadline) = next {
                 delay = delay.min(deadline.saturating_duration_since(now));
-            }
-            if let Some(timer) = timer_delay {
-                delay = delay.min(timer.saturating_sub(elapsed));
             }
             realm.wait_signal.park(serial, delay);
         };

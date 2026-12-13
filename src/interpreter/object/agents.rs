@@ -497,6 +497,7 @@ mod tests {
         for result in [
             agent.group().sleep(0.0, 7),
             agent.group().receive(0, 7).map(|_| ()),
+            agent.check_wait(7),
             agent.poll(7),
         ] {
             assert!(matches!(

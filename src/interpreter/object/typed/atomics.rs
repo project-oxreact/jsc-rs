@@ -313,9 +313,7 @@ impl Runtime<'_> {
                     });
                 }
                 buffers::Registration::Queued(ticket) if method == WaitAsync => {
-                    let deadline = std::time::Duration::try_from_secs_f64(ms / 1000.0)
-                        .ok()
-                        .and_then(|d| std::time::Instant::now().checked_add(d));
+                    let deadline = super::super::wait_deadline(ms);
                     let promise = self.realm.new_promise()?;
                     let pair = self.async_wait_result(true, promise.clone())?;
                     *self.realm.pending_wait.borrow_mut() = Some(super::super::AsyncWait {

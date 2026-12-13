@@ -101,6 +101,41 @@ print(waiterListSize(v,0),Atomics.waitAsync.length);let q=Atomics.waitAsync(v,0,
 print(q.async,Atomics.notify(v,0,Infinity));q.value.then(x=>print(x))"##,
         "TypeError x\n7\n0 4\ntrue 1\nok",
     ),
+    (
+        r##"let a=new Int32Array(new SharedArrayBuffer(4));
+Atomics.waitAsync(a,0,0,2).value.then(r=>print(1,r,waiterListSize(a,0),Atomics.notify(a,0)));
+Atomics.waitAsync(a,0,0,2).value.then(r=>print(2,r));$.agent.sleep(10)"##,
+        "1 timed-out 0 0\n2 timed-out",
+    ),
+    (
+        r##"let a=new Int32Array(new SharedArrayBuffer(4));
+let p=Atomics.waitAsync(a,0,0,600);setTimeout(()=>print("wake",Atomics.notify(a,0)),3);
+p.value.then(x=>print(x));Promise.resolve().then(()=>print("micro"))"##,
+        "micro\nwake 1\nok",
+    ),
+    (
+        r##"let b=new SharedArrayBuffer(4),v=new Int32Array(b),a=$.agent;
+let p=Atomics.waitAsync(v,0,0,800).value;
+a.start("let a=$.agent;a.receiveBroadcast(b=>a.report('sync '+Atomics.wait(new Int32Array(b),0,0,800)))");a.broadcast(b);
+for(let i=0;i<250&&waiterListSize(v,0)!==2;i++)a.sleep(1);
+let q=Atomics.waitAsync(v,0,0,800).value;
+print(waiterListSize(v,0),Atomics.notify(v,0,2),waiterListSize(v,0));
+let r=null;for(let i=0;i<250&&r===null;i++){r=a.getReport();if(r===null)a.sleep(1)}print(r);
+p.then(r=>print("first",r,Atomics.notify(v,0)));q.then(r=>print("last",r))"##,
+        "3 2 1\nsync ok\nfirst ok 1\nlast ok",
+    ),
+    (
+        r##"let m=new WebAssembly.Memory({initial:1,maximum:2,shared:true}),v=new BigInt64Array(m.buffer,8,1);
+let p=Atomics.waitAsync(v,0,0n,500).value;m.grow(1);
+let a=new Int32Array(m.buffer);print(waiterListSize(a,2),Atomics.notify(a,2,1));p.then(r=>print(r))"##,
+        "1 1\nok",
+    ),
+    (
+        r##"let a=new Int32Array(new SharedArrayBuffer(4)),b=new Int32Array(new SharedArrayBuffer(4));
+for(let [k,v] of [['a',a],['b',b]])Atomics.waitAsync(v,0,0,500).value.then(r=>print(k,r));
+print(Atomics.notify(b,0),Atomics.notify(a,0));print(Atomics.notify(b,0))"##,
+        "1 1\n0\nb ok\na ok",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {
@@ -184,4 +219,96 @@ fn blocking_limits_and_worker_failure() {
             ..
         })
     ));
+}
+
+#[test]
+fn pending_wait_limits_and_abrupt_completion() {
+    use jsc_rs::interpreter::Error;
+    let source = "let a=new Int32Array(new SharedArrayBuffer(4));for(let i=0;i<257;i++)Atomics.waitAsync(a,0,0,500)";
+    assert!(matches!(
+        script(source).execute_value(200_000),
+        Err(Error::Unsupported {
+            opcode: "Atomics async waiter limit",
+            ..
+        })
+    ));
+    let source =
+        "let a=new Int32Array(new SharedArrayBuffer(4));Atomics.waitAsync(a,0,0,Infinity);throw 42";
+    assert!(matches!(
+        script(source).execute_value(100_000),
+        Err(Error::Thrown { .. })
+    ));
+    let source = "let a=new Int32Array(new SharedArrayBuffer(4));Atomics.waitAsync(a,0,0,1e300)";
+    assert!(matches!(
+        script(source).execute_value(100_000),
+        Err(Error::Unsupported {
+            opcode: "Atomics async wait limit",
+            ..
+        })
+    ));
+    let source = "let a=new Int32Array(new SharedArrayBuffer(4));Atomics.waitAsync(a,0,0,500).value.then(()=>{for(let i=0;i<5000;i++){}});Atomics.notify(a,0)";
+    assert!(matches!(
+        script(source).execute_value(10_000),
+        Err(Error::BudgetExceeded(_))
+    ));
+}
+
+#[test]
+fn agent_failure_cancels_async_parking() {
+    use jsc_rs::interpreter::Error;
+    let source = r#"let b=new SharedArrayBuffer(4),a=new Int32Array(b);
+        $.agent.start("$.agent.receiveBroadcast(b=>{let a=new Int32Array(b);for(let i=0;i<200&&!waiterListSize(a,0);i++)$.agent.sleep(1);throw 42})");
+        $.agent.broadcast(b);Atomics.waitAsync(a,0,0,Infinity)"#;
+    assert!(matches!(
+        script(source).execute_value(100_000),
+        Err(Error::Unsupported {
+            opcode: "uncaught agent exception",
+            ..
+        })
+    ));
+}
+
+// Keep the pinned chain of blocking handoffs and FIFO async registrations.
+// Bound every wait, report poll and worker count in both shells.
+#[test]
+#[ignore = "requires pinned WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn pinned_waitasync_waiter_list_order() {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"));
+    let mut source =
+        std::fs::read_to_string(root.join("JSTests/stress/waitasync-waiter-list-order.js"))
+            .unwrap();
+    for (from, to) in [
+        ("TOTAL_WAITER_COUNT = 10;", "TOTAL_WAITER_COUNT = 3;"),
+        (
+            "Atomics.wait(i32a, ${i}, 0);",
+            "Atomics.wait(i32a, ${i}, 0, 800);",
+        ),
+        (
+            "Atomics.waitAsync(i32a, ${WAIT_INDEX}, 0).value",
+            "Atomics.waitAsync(i32a, ${WAIT_INDEX}, 0, 800).value",
+        ),
+        (
+            "while (waiterListSize(i32a, WAIT_INDEX) != TOTAL_WAITER_COUNT);",
+            r#"for (let i = 0; i < 300 && waiterListSize(i32a, WAIT_INDEX) != TOTAL_WAITER_COUNT; i++) $.agent.sleep(1);
+         if (waiterListSize(i32a, WAIT_INDEX) !== TOTAL_WAITER_COUNT) throw Error("registration timeout");
+         function waitForReport() {
+             for (let i = 0; i < 250; i++) {
+                 let result = $.agent.getReport();
+                 if (result !== null) return result;
+                 $.agent.sleep(1);
+             }
+             throw Error("report timeout");
+         }"#,
+        ),
+    ] {
+        assert_eq!(source.matches(from).count(), 1, "{from}");
+        source = source.replace(from, to);
+    }
+    assert!(!source.contains("while"));
+    source.push_str("\nprint(reports.join(','))");
+    compare(
+        &source,
+        "AsyncWaiter 0 done,AsyncWaiter 1 done,AsyncWaiter 2 done",
+    );
 }

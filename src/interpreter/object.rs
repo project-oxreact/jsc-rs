@@ -153,6 +153,13 @@ pub(crate) use typed::{
     TypedOp, TypedStep,
 };
 
+// NaN, infinity and delays beyond the clock range have no finite deadline.
+pub(super) fn wait_deadline(ms: f64) -> Option<std::time::Instant> {
+    std::time::Duration::try_from_secs_f64(ms / 1000.0)
+        .ok()
+        .and_then(|d| std::time::Instant::now().checked_add(d))
+}
+
 // The typed builtin hands this directly to the VM task queue. Only the
 // ticket's wakeup state is shared; the promise stays on its creating VM.
 pub(super) struct AsyncWait {
