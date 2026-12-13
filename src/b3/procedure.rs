@@ -3007,6 +3007,8 @@ impl Procedure {
                 let left_ty = match lv.payload() {
                     Payload::Const32(_) => Type::Int32,
                     Payload::Const64(_) => Type::Int64,
+                    Payload::ConstFloat(_) => Type::Float,
+                    Payload::ConstDouble(_) => Type::Double,
                     _ => value.ty(),
                 };
                 match (lv.payload(), rv.payload(), left_ty) {
@@ -3084,6 +3086,34 @@ impl Procedure {
                             }
                             _ => None,
                         }
+                    }
+                    (Payload::ConstDouble(a), Payload::ConstDouble(b), Type::Double) => {
+                        let x = ConstDouble::new(a);
+                        let y = ConstDouble::new(b);
+                        let r = match value.opcode() {
+                            Opcode::Equal => x.equal(Some(y)),
+                            Opcode::NotEqual => x.not_equal(Some(y)),
+                            Opcode::LessThan => x.less_than(Some(y)),
+                            Opcode::GreaterThan => x.greater_than(Some(y)),
+                            Opcode::LessEqual => x.less_equal(Some(y)),
+                            Opcode::GreaterEqual => x.greater_equal(Some(y)),
+                            _ => None,
+                        };
+                        r.map(|b| Folded::I32(b as i32))
+                    }
+                    (Payload::ConstFloat(a), Payload::ConstFloat(b), Type::Float) => {
+                        let x = ConstFloat::new(a);
+                        let y = ConstFloat::new(b);
+                        let r = match value.opcode() {
+                            Opcode::Equal => x.equal(Some(y)),
+                            Opcode::NotEqual => x.not_equal(Some(y)),
+                            Opcode::LessThan => x.less_than(Some(y)),
+                            Opcode::GreaterThan => x.greater_than(Some(y)),
+                            Opcode::LessEqual => x.less_equal(Some(y)),
+                            Opcode::GreaterEqual => x.greater_equal(Some(y)),
+                            _ => None,
+                        };
+                        r.map(|b| Folded::I32(b as i32))
                     }
                     _ => None,
                 }

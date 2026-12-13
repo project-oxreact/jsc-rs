@@ -585,6 +585,67 @@ impl From<FrameError> for AirCompileError {
     }
 }
 
+/// Per-instruction colored physical register liveness across both GP and FP
+/// banks (`0..16` bitmasks), preserving exact pre-instruction (`live_in`) and
+/// post-instruction (`live_out`) masks for target-backend scratch discipline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CompiledInstLiveness {
+    pub gp_live_in: u16,
+    pub gp_live_out: u16,
+    pub gp_def_colored: u16,
+    pub fp_live_in: u16,
+    pub fp_live_out: u16,
+    pub fp_def_colored: u16,
+}
+
+/// One fixed-offset heap access slot recorded by [`CompiledAir::analyze_heap_accesses`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompiledHeapSlot {
+    pub offset: i32,
+    pub width_bytes: u32,
+    pub ty: AirScalarType,
+    pub is_store: bool,
+    pub range: HeapRange,
+}
+
+/// Effect and addressing summary over all heap `Load`/`Store`/`Fence` ops in a
+/// [`CompiledAir`] artifact, used by target backends to validate bounded
+/// fixed-offset memory lowering.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompiledHeapSummary {
+    pub loads: usize,
+    pub stores: usize,
+    pub fences: usize,
+    pub has_indexed: bool,
+    pub has_trapping: bool,
+    pub has_fenced_access: bool,
+    pub has_unaligned_or_negative_offset: bool,
+    pub has_mixed_width_overlap: bool,
+    pub has_unsupported_type: bool,
+    pub min_offset: Option<i32>,
+    pub max_end_offset: Option<u32>,
+    pub slots: Vec<CompiledHeapSlot>,
+}
+
+impl CompiledHeapSummary {
+    /// Whether every heap access is a fixed-offset, naturally aligned,
+    /// non-fenced, non-trapping scalar access (`Int32`/`Int64`/`Double`) with
+    /// no mixed-width overlap and within `bound_bytes`.
+    pub fn is_valid_bounded_fixed_offset(&self, bound_bytes: u32) -> bool {
+        if self.fences > 0
+            || self.has_indexed
+            || self.has_trapping
+            || self.has_fenced_access
+            || self.has_unaligned_or_negative_offset
+            || self.has_mixed_width_overlap
+            || self.has_unsupported_type
+        {
+            return false;
+        }
+        self.max_end_offset.is_none_or(|end| end <= bound_bytes)
+    }
+}
+
 /// Complete allocated, spill-rewritten, frame-laid-out, and move-compacted
 /// Air compilation artifact ready for inspection or target lowering.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -725,6 +786,285 @@ impl CompiledAir {
             result.push(masks);
         }
         result
+    }
+
+    /// Compute, for every `(air_block, selected_inst_index)`, the 16-bit mask of
+    /// physical FP registers (0..16) that are live-out across or referenced by
+    /// that instruction.
+    pub fn live_fp_reg_masks(&self) -> Vec<Vec<u16>> {
+        let code = self.selection.code();
+        let liveness = self.selection.liveness();
+        let bases = self.block_flat_bases();
+        let mut result = Vec::with_capacity(code.blocks.len());
+
+        for (bi, block) in code.blocks.iter().enumerate() {
+            let mut masks = vec![0u16; block.insts.len()];
+            let mut live: HashSet<Tmp> = liveness
+                .blocks
+                .get(bi)
+                .map(|lb| {
+                    lb.live_out
+                        .iter()
+                        .copied()
+                        .filter(|t| t.bank == Bank::Fp)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            for ii in (0..block.insts.len()).rev() {
+                let mut mask = 0u16;
+                for &tmp in &live {
+                    if let Some(reg) = self.allocation.fp.coloring.register(tmp)
+                        && reg < 16
+                    {
+                        mask |= 1u16 << reg;
+                    }
+                }
+                if let Some(inst_spill) = self.rewrite.insts.get(bases[bi] + ii) {
+                    for op in &inst_spill.operands {
+                        if op.tmp.bank == Bank::Fp && op.register < 16 {
+                            mask |= 1u16 << op.register;
+                        }
+                    }
+                }
+                masks[ii] = mask;
+
+                let inst = &block.insts[ii];
+                for m in &inst.mentions {
+                    if m.tmp.bank == Bank::Fp && m.role.is_any_def() && !m.role.is_any_use() {
+                        live.remove(&m.tmp);
+                    }
+                }
+                for m in &inst.mentions {
+                    if m.tmp.bank == Bank::Fp && m.role.is_any_use() {
+                        live.insert(m.tmp);
+                    }
+                }
+            }
+            result.push(masks);
+        }
+        result
+    }
+
+    /// Compute exact per-instruction colored GP and FP register liveness
+    /// (`live_in`, `live_out`, and colored `def` bitmasks) for every selected
+    /// instruction across all blocks.
+    pub fn per_inst_colored_liveness(&self) -> Vec<Vec<CompiledInstLiveness>> {
+        let code = self.selection.code();
+        let liveness = self.selection.liveness();
+        let mut result = Vec::with_capacity(code.blocks.len());
+
+        for (bi, block) in code.blocks.iter().enumerate() {
+            let mut info = vec![CompiledInstLiveness::default(); block.insts.len()];
+            let mut live_gp: HashSet<Tmp> = liveness
+                .blocks
+                .get(bi)
+                .map(|lb| {
+                    lb.live_out
+                        .iter()
+                        .copied()
+                        .filter(|t| t.bank == Bank::Gp)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut live_fp: HashSet<Tmp> = liveness
+                .blocks
+                .get(bi)
+                .map(|lb| {
+                    lb.live_out
+                        .iter()
+                        .copied()
+                        .filter(|t| t.bank == Bank::Fp)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            for ii in (0..block.insts.len()).rev() {
+                let mut gp_live_out = 0u16;
+                for &tmp in &live_gp {
+                    if let Some(reg) = self.allocation.gp.coloring.register(tmp)
+                        && reg < 16
+                    {
+                        gp_live_out |= 1u16 << reg;
+                    }
+                }
+                let mut fp_live_out = 0u16;
+                for &tmp in &live_fp {
+                    if let Some(reg) = self.allocation.fp.coloring.register(tmp)
+                        && reg < 16
+                    {
+                        fp_live_out |= 1u16 << reg;
+                    }
+                }
+
+                let inst = &block.insts[ii];
+                let mut gp_def_colored = 0u16;
+                let mut fp_def_colored = 0u16;
+                for m in &inst.mentions {
+                    if m.role.is_any_def() {
+                        match m.tmp.bank {
+                            Bank::Gp => {
+                                if let Some(reg) = self.allocation.gp.coloring.register(m.tmp)
+                                    && reg < 16
+                                {
+                                    gp_def_colored |= 1u16 << reg;
+                                }
+                                if !m.role.is_any_use() {
+                                    live_gp.remove(&m.tmp);
+                                }
+                            }
+                            Bank::Fp => {
+                                if let Some(reg) = self.allocation.fp.coloring.register(m.tmp)
+                                    && reg < 16
+                                {
+                                    fp_def_colored |= 1u16 << reg;
+                                }
+                                if !m.role.is_any_use() {
+                                    live_fp.remove(&m.tmp);
+                                }
+                            }
+                        }
+                    }
+                }
+                for m in &inst.mentions {
+                    if m.role.is_any_use() {
+                        match m.tmp.bank {
+                            Bank::Gp => {
+                                live_gp.insert(m.tmp);
+                            }
+                            Bank::Fp => {
+                                live_fp.insert(m.tmp);
+                            }
+                        }
+                    }
+                }
+
+                let mut gp_live_in = 0u16;
+                for &tmp in &live_gp {
+                    if let Some(reg) = self.allocation.gp.coloring.register(tmp)
+                        && reg < 16
+                    {
+                        gp_live_in |= 1u16 << reg;
+                    }
+                }
+                let mut fp_live_in = 0u16;
+                for &tmp in &live_fp {
+                    if let Some(reg) = self.allocation.fp.coloring.register(tmp)
+                        && reg < 16
+                    {
+                        fp_live_in |= 1u16 << reg;
+                    }
+                }
+
+                info[ii] = CompiledInstLiveness {
+                    gp_live_in,
+                    gp_live_out,
+                    gp_def_colored,
+                    fp_live_in,
+                    fp_live_out,
+                    fp_def_colored,
+                };
+            }
+            result.push(info);
+        }
+        result
+    }
+
+    /// Look up the compiled stackmap attached to `(air_block, compacted_inst_index)`.
+    pub fn stackmap_for_op(
+        &self,
+        air_block: u32,
+        compacted_inst_index: u32,
+    ) -> Option<&CompiledStackmap> {
+        self.stackmaps
+            .iter()
+            .find(|sm| sm.air_block == air_block && sm.compacted_inst_index == compacted_inst_index)
+    }
+
+    /// Look up the B3 [`ValueId`] corresponding to `(air_block, compacted_inst_index)`.
+    pub fn b3_value_of(&self, air_block: u32, compacted_inst_index: u32) -> Option<ValueId> {
+        let block = self.blocks.get(air_block as usize)?;
+        block.b3_values.get(compacted_inst_index as usize).copied()
+    }
+
+    /// Summarize all heap `Load`, `Store`, and `Fence` operations across the
+    /// compiled procedure for bounded fixed-offset memory validation.
+    pub fn analyze_heap_accesses(&self) -> CompiledHeapSummary {
+        let mut summary = CompiledHeapSummary::default();
+        for block in &self.blocks {
+            for &op in &block.ops {
+                match op {
+                    AirOp::Fence { .. } => {
+                        summary.fences += 1;
+                    }
+                    AirOp::Load { addr, meta, .. } | AirOp::Store { addr, meta, .. } => {
+                        let is_store = matches!(op, AirOp::Store { .. });
+                        if is_store {
+                            summary.stores += 1;
+                        } else {
+                            summary.loads += 1;
+                        }
+                        if meta.traps {
+                            summary.has_trapping = true;
+                        }
+                        if meta.has_fence() {
+                            summary.has_fenced_access = true;
+                        }
+                        let ty = match meta.access_type {
+                            Type::Int32 => AirScalarType::Int32,
+                            Type::Int64 => AirScalarType::Int64,
+                            Type::Double => AirScalarType::Double,
+                            _ => {
+                                summary.has_unsupported_type = true;
+                                continue;
+                            }
+                        };
+                        let width_bytes = ty.bytes();
+                        match addr {
+                            AirAddress::Index { .. } => {
+                                summary.has_indexed = true;
+                            }
+                            AirAddress::Base { offset, .. } => {
+                                if offset < 0 || !(offset as u32).is_multiple_of(width_bytes) {
+                                    summary.has_unaligned_or_negative_offset = true;
+                                } else if let Some(end) = (offset as u32).checked_add(width_bytes) {
+                                    summary.min_offset = Some(
+                                        summary.min_offset.map_or(offset, |prev| prev.min(offset)),
+                                    );
+                                    summary.max_end_offset = Some(
+                                        summary.max_end_offset.map_or(end, |prev| prev.max(end)),
+                                    );
+                                    let start_i64 = i64::from(offset);
+                                    let end_i64 = start_i64 + i64::from(width_bytes);
+                                    for prev in &summary.slots {
+                                        let p_start = i64::from(prev.offset);
+                                        let p_end = p_start + i64::from(prev.width_bytes);
+                                        let overlaps = start_i64 < p_end && p_start < end_i64;
+                                        if overlaps
+                                            && (prev.offset != offset
+                                                || prev.width_bytes != width_bytes)
+                                        {
+                                            summary.has_mixed_width_overlap = true;
+                                        }
+                                    }
+                                    summary.slots.push(CompiledHeapSlot {
+                                        offset,
+                                        width_bytes,
+                                        ty,
+                                        is_store,
+                                        range: meta.range,
+                                    });
+                                } else {
+                                    summary.has_unaligned_or_negative_offset = true;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        summary
     }
 
     /// Inspect all `Return` operations across blocks and return the uniform
@@ -3869,6 +4209,12 @@ fn eval_compare_bits(op: Opcode, operand_ty: AirScalarType, lv: u64, rv: u64) ->
             let a = f32::from_bits(lv as u32);
             let b = f32::from_bits(rv as u32);
             match op {
+                Opcode::Equal => a == b,
+                Opcode::NotEqual => a != b,
+                Opcode::LessThan => a < b,
+                Opcode::GreaterThan => a > b,
+                Opcode::LessEqual => a <= b,
+                Opcode::GreaterEqual => a >= b,
                 Opcode::EqualOrUnordered => a == b || a.is_nan() || b.is_nan(),
                 _ => false,
             }
@@ -3877,6 +4223,12 @@ fn eval_compare_bits(op: Opcode, operand_ty: AirScalarType, lv: u64, rv: u64) ->
             let a = f64::from_bits(lv);
             let b = f64::from_bits(rv);
             match op {
+                Opcode::Equal => a == b,
+                Opcode::NotEqual => a != b,
+                Opcode::LessThan => a < b,
+                Opcode::GreaterThan => a > b,
+                Opcode::LessEqual => a <= b,
+                Opcode::GreaterEqual => a >= b,
                 Opcode::EqualOrUnordered => a == b || a.is_nan() || b.is_nan(),
                 _ => false,
             }

@@ -1278,24 +1278,63 @@ fn compare_opcodes_validate_and_return_bool() {
             ..
         })
     ));
-    // Float operands rejected (this port's comparisons are integer-only).
+    // Unsigned comparisons reject Float/Double operands (pinned B3Validate).
     let f = proc.add_const_float(Origin::NONE, 1.0);
-    assert!(matches!(
-        proc.add_compare(Opcode::Above, Origin::NONE, f, f),
-        Err(ValueError::BadType {
-            opcode: Opcode::Above,
-            ..
-        })
-    ));
-    // But two Int32 floats-typed doubles are also rejected.
+    for op in [
+        Opcode::Above,
+        Opcode::Below,
+        Opcode::AboveEqual,
+        Opcode::BelowEqual,
+    ] {
+        assert!(matches!(
+            proc.add_compare(op, Origin::NONE, f, f),
+            Err(ValueError::BadType { opcode, .. }) if opcode == op
+        ));
+    }
+    // Ordered comparisons accept same-typed Float/Double and return Int32,
+    // while rejecting mixed Float/Double or Int/Double operands.
     let d = proc.add_const_double(Origin::NONE, 1.0);
-    assert!(matches!(
-        proc.add_compare(Opcode::LessThan, Origin::NONE, d, d),
-        Err(ValueError::BadType {
-            opcode: Opcode::LessThan,
-            ..
-        })
-    ));
+    let d_nan = proc.add_const_double(Origin::NONE, f64::NAN);
+    let d_neg0 = proc.add_const_double(Origin::NONE, -0.0);
+    let d_pos0 = proc.add_const_double(Origin::NONE, 0.0);
+    for op in [
+        Opcode::Equal,
+        Opcode::NotEqual,
+        Opcode::LessThan,
+        Opcode::GreaterThan,
+        Opcode::LessEqual,
+        Opcode::GreaterEqual,
+    ] {
+        let cmp_d = proc.add_compare(op, Origin::NONE, d, d).unwrap();
+        assert_eq!(proc.value(cmp_d).ty(), Type::Int32);
+        let cmp_f = proc.add_compare(op, Origin::NONE, f, f).unwrap();
+        assert_eq!(proc.value(cmp_f).ty(), Type::Int32);
+        assert!(matches!(
+            proc.add_compare(op, Origin::NONE, f, d),
+            Err(ValueError::BadType { opcode, .. }) if opcode == op
+        ));
+        assert!(matches!(
+            proc.add_compare(op, Origin::NONE, a, d),
+            Err(ValueError::BadType { opcode, .. }) if opcode == op
+        ));
+    }
+    // IEEE-754 fold checks: NaN != NaN is true; NaN == NaN / < / <= / > / >= are false; +0.0 == -0.0 is true.
+    let eq_nan = proc
+        .add_compare(Opcode::Equal, Origin::NONE, d_nan, d_nan)
+        .unwrap();
+    assert_eq!(proc.fold_binary(eq_nan), Some(Folded::I32(0)));
+    let ne_nan = proc
+        .add_compare(Opcode::NotEqual, Origin::NONE, d_nan, d_nan)
+        .unwrap();
+    assert_eq!(proc.fold_binary(ne_nan), Some(Folded::I32(1)));
+    let lt_nan = proc
+        .add_compare(Opcode::LessThan, Origin::NONE, d_nan, d)
+        .unwrap();
+    assert_eq!(proc.fold_binary(lt_nan), Some(Folded::I32(0)));
+    let eq_zero = proc
+        .add_compare(Opcode::Equal, Origin::NONE, d_neg0, d_pos0)
+        .unwrap();
+    assert_eq!(proc.fold_binary(eq_zero), Some(Folded::I32(1)));
 }
 
 #[test]

@@ -1,53 +1,103 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Original Rust adapter connecting allocated B3 Air instruction selection
-// (`CompiledAir`) to the checked x86-64 Air lowering (`crate::air::x86_64`),
-// without modifying the common Air allocator, x86 encoder, or VM.
+// (`CompiledAir`) to the expanded checked x86-64 Air lowering, independent
+// decoder, and bounded architectural model (`crate::air::x86_64`), without
+// modifying the common Air allocator, x86 encoder, or VM.
 
-//! Clean B3-to-x86-64 Air lowering adapter, bounded model parity checker, and
-//! compact differential diagnostics.
+//! B3-to-x86-64 Air lowering bridge, independent decode/model parity verifier,
+//! slow-exit/origin map tracker, and compact differential diagnostics.
 //!
-//! Bridges whole integer [`Procedure`] graphs compiled through B3 optimization,
-//! [`super::select_b3_to_air`], and [`super::AirSelection::compile_allocated`]
-//! into [`crate::air::AllocatedInst`], [`crate::air::lower_procedure`],
-//! [`crate::air::encode_gpr`], and [`crate::air::Machine`].
+//! Bridges whole mixed-bank (`Int32`/`Int64`/`Double`) B3 [`Procedure`] graphs
+//! compiled through B3 optimization, [`super::select_b3_to_air`], and
+//! [`super::AirSelection::compile_allocated`] into [`crate::air::AllocatedInst`],
+//! [`crate::air::lower_procedure`], [`crate::air::GprInst`],
+//! [`crate::air::encode_gpr`], [`crate::air::decode_program`], and
+//! [`crate::air::Machine`].
 //!
-//! Supported whole-integer subset:
+//! Supported subset:
 //! - Scalar `Int32` and `Int64` constants, `ArgumentReg`, `FramePointer`,
-//!   moves, `Trunc`, `ZExt32`, `Neg`, `Add`, `Sub`, integer `Compare`
-//!   (`Equal`, `NotEqual`, signed/unsigned `<, <=, >, >=`), `Select`,
-//!   `Jump`, fused/unfused `Branch` (`NonZero`, integer `Compare`, register or
-//!   scratch-backed `BitTest`), `Phi`/`Upsilon` moves (colored or spilled),
-//!   `Return`, stack spills/reloads, and Linux x86-64 System V callee-save
-//!   prologue/epilogue preservation.
+//!   moves, `Trunc`, `ZExt32`, `Neg`, `Add`, `Sub`, `Mul`, `BitAnd`, `BitOr`,
+//!   `BitXor`, immediate and variable `Shl`/`SShr`/`ZShr`, trapping and chilled
+//!   `Div`/`Mod`/`UDiv`/`UMod`, integer `Compare`, `Select`, `Jump`, fused and
+//!   unfused `Branch` (`NonZero`, integer/double `Compare`, `BitTest`), colored
+//!   and spilled `Phi`/`Upsilon` moves, checked exits (`Check`,
+//!   `CheckAlwaysExit`, `CheckAdd`/`CheckSub`/`CheckMul`) with preserved
+//!   [`X86SlowExitRecord`] + [`Origin`] + stackmap mappings.
+//! - Scalar `Double` constants, `BitwiseCast` (`Int64 <-> Double`), `Add`,
+//!   `Sub`, `Mul`, `Div`, all 7 IEEE-754 comparisons (`Equal`, `NotEqual`,
+//!   `LessThan`, `GreaterThan`, `LessEqual`, `GreaterEqual`,
+//!   `EqualOrUnordered`) with exact NaN/signed-zero `ucomisd` flag handling,
+//!   `Select`, `Phi`/`Upsilon`, `Return` in `xmm0`, and mixed-bank GP+FP stack
+//!   spills and reloads.
+//! - Opt-in checked bounded fixed-offset heap `Load`/`Store` (`Int32`, `Int64`,
+//!   `Double`) validated against [`CompiledHeapSummary`] and guarded at runtime
+//!   with unsigned bounds checks into `SlowExit::Host("b3_heap_oob")`.
 //!
-//! Anything outside the public `air::x86_64` GPR lowering surface
-//! (floating-point ops or bank, `Mul`/`Div`/bitwise/shifts, heap
-//! `Load`/`Store`/`Fence`, checked slow exits since `SlowExit` is not publicly
-//! re-exported from `crate::air`, tuples, patchpoints/calls, `Oops`, reserved
-//! `rsp`/`rbp` registers, or missing 2-address scratch registers) is refused
-//! explicitly via [`X86LowerError`]. No executable memory is mapped or executed.
-
-use std::collections::HashSet;
+//! Anything outside the checked x86-64 scalar subset (`Float` f32, sub-word or
+//! indexed/fenced/unbounded heap ops, tuples, patchpoints/calls, `Oops`,
+//! reserved `rsp`/`rbp` registers, or unresolvable scratch conflicts) is
+//! declined explicitly via [`X86LowerError`]. No executable memory is mapped or
+//! executed.
 
 use crate::air::{
-    AllocatedInst, Allocation, Bank, Condition, EncodedGpr, FramePlan, Gpr, GprError, GprInst,
-    GprWidth, InstSpill, LINUX_X64_CALLEE_SAVES, Label, Machine, ModelError, Place, ProcedureError,
-    ShuffleLoc, SpillMoves, Tmp, encode_gpr, gpr_from_index, lower_procedure, resolve_tmp,
+    AllocatedInst, Allocation, Bank, Condition, DecodeError, DivideKind, EncodedGpr, FpOperand,
+    FramePlan, Gpr, GprError, GprInst, GprOperand, GprWidth, InstSpill, LINUX_X64_CALLEE_SAVES,
+    Label, MODEL_MEMORY_WINDOW, Machine, ModelError, Place, ProcedureError, ShiftCount, ShiftKind,
+    ShuffleLoc, SlowExit, SpillMoves, Tmp, Xmm, decode_program, encode_gpr, frame_enter,
+    frame_leave, gpr_from_index, lower_procedure, resolve_tmp, xmm_from_index,
 };
 
 use super::air_select::{
-    AirCompileError, AirCondition, AirIntWidth, AirOp, AirOperand, AirScalarType, CompiledAir,
-    eval_air_selection, select_b3_to_air,
+    AirAddress, AirCompileError, AirCondition, AirIntWidth, AirOp, AirOperand, AirScalarType,
+    CompiledAir, CompiledHeapSummary, CompiledInstLiveness, eval_air_selection,
+    eval_air_selection_with_memory, select_b3_to_air,
 };
-use super::eval::{EvalOutcome, EvalTermination, EvalValue, eval_procedure};
+use super::eval::{
+    EvalOutcome, EvalTermination, EvalValue, eval_procedure, eval_procedure_with_memory,
+};
 use super::optimize::{PipelineConfig, optimize_procedure};
 use super::procedure::Procedure;
-use super::value::{BudgetTracker, Opcode, ValueError, WorkBudget};
+use super::value::{BudgetTracker, Opcode, Origin, Type, ValueError, ValueId, WorkBudget};
 
 /// Reserved x86-64 stack pointer (`rsp`) register index.
 const RSP_INDEX: u32 = 4;
 /// Reserved x86-64 frame pointer (`rbp`) register index.
 const RBP_INDEX: u32 = 5;
+
+/// Bounded fixed-offset heap memory configuration for checked `Load`/`Store`
+/// lowering. Heap addresses occupy `[0, bound_bytes)` (disjoint from the
+/// negative stack frame window `[-MODEL_MEMORY_WINDOW, 0)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct X86HeapConfig {
+    pub bound_bytes: u32,
+}
+
+impl X86HeapConfig {
+    pub const fn new(bound_bytes: u32) -> Self {
+        Self { bound_bytes }
+    }
+}
+
+/// Configuration for the B3-to-x86-64 adapter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct X86AdapterOptions {
+    /// Optional checked bounded fixed-offset heap configuration. When `None`,
+    /// heap `Load`/`Store` instructions are explicitly declined.
+    pub heap: Option<X86HeapConfig>,
+    /// Whether to independently decode the emitted x86-64 byte stream via
+    /// [`crate::air::decode_program`] during lowering to verify byte-contract
+    /// round-trip validity.
+    pub verify_decode: bool,
+}
+
+impl Default for X86AdapterOptions {
+    fn default() -> Self {
+        Self {
+            heap: None,
+            verify_decode: true,
+        }
+    }
+}
 
 /// Bounded work and emission counters collected during B3-to-x86-64 lowering.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,27 +108,70 @@ pub struct X86AdapterCounters {
     pub air_ops_lowered: usize,
     pub allocated_insts: usize,
     pub gpr_insts: usize,
+    pub decoded_insts: usize,
     pub spill_fills_emitted: usize,
     pub spill_stores_emitted: usize,
+    pub fp_spill_fills_emitted: usize,
+    pub fp_spill_stores_emitted: usize,
     pub callee_save_moves: usize,
     pub phi_moves: usize,
     pub branches: usize,
     pub slow_exits: usize,
+    pub heap_loads_lowered: usize,
+    pub heap_stores_lowered: usize,
     pub encoded_bytes: usize,
 }
 
-/// Complete lowered and encoded x86-64 artifact for a whole integer B3
-/// procedure, without executable memory mapping.
+/// Preserved slow-exit metadata mapping one encoded [`crate::air::SlowBranch`]
+/// back to its originating B3 [`ValueId`], [`Origin`], and optional
+/// [`super::CompiledStackmap`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct X86SlowExitRecord {
+    pub slow_index: usize,
+    pub reason: SlowExit,
+    pub air_block: u32,
+    pub b3_value: ValueId,
+    pub origin: Origin,
+    pub stackmap_index: Option<u32>,
+    pub branch_offset: usize,
+    pub disp32_offset: usize,
+    pub next_ip_offset: usize,
+}
+
+/// Complete lowered and encoded x86-64 artifact for a whole B3 procedure,
+/// without executable memory mapping.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct X86LoweredProcedure {
     pub compiled: CompiledAir,
     pub return_type: Option<AirScalarType>,
     pub framed: bool,
     pub frame: FramePlan,
+    pub heap_config: Option<X86HeapConfig>,
+    pub heap_summary: CompiledHeapSummary,
     pub allocated_insts: Vec<AllocatedInst>,
     pub gpr_insts: Vec<GprInst>,
     pub encoded: EncodedGpr,
+    pub slow_exit_map: Vec<X86SlowExitRecord>,
     pub counters: X86AdapterCounters,
+}
+
+impl X86LoweredProcedure {
+    /// Independently decode the emitted machine bytes back into a [`GprInst`]
+    /// list using [`crate::air::decode_program`]. When unlinked slow exits are
+    /// present, links a temporary copy to a trailing `ret` sentinel so every
+    /// byte and branch target is decoded without mutating `self.encoded`.
+    pub fn decode_emitted_bytes(&self) -> Result<Vec<GprInst>, DecodeError> {
+        if self.encoded.slow_exits.is_empty() {
+            return decode_program(&self.encoded.bytes);
+        }
+        let mut linked = self.encoded.clone();
+        let sentinel_offset = linked.bytes.len();
+        linked.bytes.push(0xc3); // ret sentinel for unlinked slow exits
+        linked
+            .link_slow_exits(sentinel_offset)
+            .map_err(|_| DecodeError::BranchTarget(sentinel_offset))?;
+        decode_program(&linked.bytes)
+    }
 }
 
 /// Explicit decline or lowering failure from the B3-to-x86-64 adapter.
@@ -97,6 +190,7 @@ pub enum X86LowerError {
         inst: u32,
         detail: &'static str,
     },
+    UnsupportedHeapAccess(&'static str),
     UnsupportedSpillWidth(u32),
     ReservedRegister(u32),
     MissingOperandReg {
@@ -112,6 +206,7 @@ pub enum X86LowerError {
     SpillScratchClobbersLiveReg {
         block: u32,
         inst: u32,
+        bank: Bank,
         register: u32,
     },
     UnexpectedTerminalSpill {
@@ -122,6 +217,7 @@ pub enum X86LowerError {
     FrameOffsetOutOfRange(i64),
     Procedure(ProcedureError),
     Gpr(GprError),
+    Decode(DecodeError),
     Compile(AirCompileError),
     B3(ValueError),
 }
@@ -131,13 +227,10 @@ impl std::fmt::Display for X86LowerError {
         match self {
             Self::EmptyProcedure => write!(f, "cannot lower an empty compiled Air procedure"),
             Self::UnsupportedBank(bank) => {
-                write!(f, "{bank:?} bank is outside the x86-64 integer adapter")
+                write!(f, "{bank:?} bank is not configured for x86-64 lowering")
             }
             Self::UnsupportedType(ty) => {
-                write!(
-                    f,
-                    "scalar type {ty:?} is outside the x86-64 integer adapter"
-                )
+                write!(f, "scalar type {ty:?} is outside the x86-64 scalar adapter")
             }
             Self::UnsupportedOp {
                 block,
@@ -149,6 +242,9 @@ impl std::fmt::Display for X86LowerError {
                 inst,
                 detail,
             } => write!(f, "block {block} inst {inst}: {detail}"),
+            Self::UnsupportedHeapAccess(detail) => {
+                write!(f, "heap memory access declined: {detail}")
+            }
             Self::UnsupportedSpillWidth(width) => {
                 write!(f, "spill transfer width {width} is not 4 or 8 bytes")
             }
@@ -169,10 +265,11 @@ impl std::fmt::Display for X86LowerError {
             Self::SpillScratchClobbersLiveReg {
                 block,
                 inst,
+                bank,
                 register,
             } => write!(
                 f,
-                "block {block} inst {inst}: spill scratch r{register} clobbers a live colored register"
+                "block {block} inst {inst}: {bank:?} spill scratch r{register} clobbers a live colored register"
             ),
             Self::UnexpectedTerminalSpill { block, inst } => {
                 write!(
@@ -188,6 +285,7 @@ impl std::fmt::Display for X86LowerError {
             }
             Self::Procedure(err) => write!(f, "x86-64 procedure lowering error: {err}"),
             Self::Gpr(err) => write!(f, "x86-64 GPR encoding error: {err}"),
+            Self::Decode(err) => write!(f, "x86-64 byte decode verification error: {err}"),
             Self::Compile(err) => write!(f, "Air compilation error: {err}"),
             Self::B3(err) => write!(f, "B3 error: {err}"),
         }
@@ -208,6 +306,12 @@ impl From<GprError> for X86LowerError {
     }
 }
 
+impl From<DecodeError> for X86LowerError {
+    fn from(error: DecodeError) -> Self {
+        Self::Decode(error)
+    }
+}
+
 impl From<AirCompileError> for X86LowerError {
     fn from(error: AirCompileError) -> Self {
         Self::Compile(error)
@@ -220,11 +324,13 @@ impl From<ValueError> for X86LowerError {
     }
 }
 
-/// Typed integer value returned in `rax` by the bounded x86-64 [`Machine`] model.
+/// Typed scalar value returned in `rax` (integer) or `xmm0` (`Double` bit
+/// pattern) by the bounded x86-64 [`Machine`] model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum X86IntValue {
     I32(i32),
     I64(i64),
+    F64(u64),
 }
 
 impl X86IntValue {
@@ -232,6 +338,9 @@ impl X86IntValue {
         match (self, eval) {
             (Self::I32(a), EvalValue::I32(b)) => a == *b,
             (Self::I64(a), EvalValue::I64(b)) => a == *b,
+            (Self::F64(a), EvalValue::F64(b)) => {
+                a == b.to_bits() || (f64::from_bits(a).is_nan() && b.is_nan())
+            }
             _ => false,
         }
     }
@@ -239,13 +348,15 @@ impl X86IntValue {
 
 /// Result of executing a lowered x86-64 procedure on the bounded architectural
 /// [`Machine`] model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum X86ModelOutcome {
     Returned {
         value: Option<X86IntValue>,
         rax_raw: u64,
+        xmm0_raw: u64,
         rsp: u64,
         rbp: u64,
+        final_memory: Vec<u8>,
     },
     SlowExit,
 }
@@ -254,6 +365,7 @@ pub enum X86ModelOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum X86ModelError {
     Model(ModelError),
+    Decode(DecodeError),
     DidNotReturn,
     StackPointerNotRestored {
         expected: u64,
@@ -278,6 +390,7 @@ impl std::fmt::Display for X86ModelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Model(err) => write!(f, "x86-64 model execution error: {err}"),
+            Self::Decode(err) => write!(f, "x86-64 byte decode error: {err}"),
             Self::DidNotReturn => write!(f, "x86-64 model fell off the end without returning"),
             Self::StackPointerNotRestored { expected, actual } => {
                 write!(
@@ -306,7 +419,7 @@ impl std::fmt::Display for X86ModelError {
                 )
             }
             Self::UnsupportedReturnType(ty) => {
-                write!(f, "cannot decode non-integer return type {ty:?} from rax")
+                write!(f, "cannot decode return type {ty:?} from x86-64 model")
             }
         }
     }
@@ -314,19 +427,22 @@ impl std::fmt::Display for X86ModelError {
 
 impl std::error::Error for X86ModelError {}
 
-/// Compact summary returned when every probe passes B3 == Air == x86-64 model parity.
+/// Compact summary returned when every probe passes B3 == Air == x86-64 lowered
+/// == independently decoded x86-64 machine parity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct X86ParityReport {
     pub probes_checked: usize,
     pub normal_returns: usize,
     pub slow_exits: usize,
+    pub decoded_checks: usize,
     pub counters: X86AdapterCounters,
     pub frame_size: u32,
     pub encoded_bytes: usize,
 }
 
 /// Compact differential diagnostic emitted on any divergence between B3
-/// reference evaluation, selected Air evaluation, and x86-64 model execution.
+/// reference evaluation, selected Air evaluation, lowered x86-64 execution,
+/// and decoded x86-64 byte execution.
 #[derive(Clone, Debug)]
 pub struct X86ParityMismatch {
     pub probe_index: usize,
@@ -359,6 +475,21 @@ impl std::fmt::Display for X86ParityMismatch {
 }
 
 impl std::error::Error for X86ParityMismatch {}
+
+#[derive(Clone, Copy, Debug)]
+enum LowerStep {
+    Alloc(AllocatedInst),
+    Raw(GprInst),
+}
+
+struct PendingSlowStub {
+    label: Label,
+    reason: SlowExit,
+    air_block: u32,
+    b3_value: ValueId,
+    origin: Origin,
+    stackmap_index: Option<u32>,
+}
 
 const fn gpr_width_of_int(width: AirIntWidth) -> GprWidth {
     match width {
@@ -427,6 +558,10 @@ fn gpr_checked(index: u32) -> Result<Gpr, X86LowerError> {
     Ok(gpr_from_index(index)?)
 }
 
+fn xmm_checked(index: u32) -> Result<Xmm, X86LowerError> {
+    Ok(xmm_from_index(index)?)
+}
+
 fn use_gpr(inst_spill: &InstSpill, tmp: Tmp, block: u32, inst: u32) -> Result<Gpr, X86LowerError> {
     if tmp.bank != Bank::Gp {
         return Err(X86LowerError::UnsupportedBank(tmp.bank));
@@ -445,6 +580,24 @@ fn def_gpr(inst_spill: &InstSpill, tmp: Tmp, block: u32, inst: u32) -> Result<Gp
     gpr_checked(reg)
 }
 
+fn use_xmm(inst_spill: &InstSpill, tmp: Tmp, block: u32, inst: u32) -> Result<Xmm, X86LowerError> {
+    if tmp.bank != Bank::Fp {
+        return Err(X86LowerError::UnsupportedBank(tmp.bank));
+    }
+    let reg = CompiledAir::operand_use_reg(inst_spill, tmp)
+        .ok_or(X86LowerError::MissingOperandReg { block, inst, tmp })?;
+    xmm_checked(reg)
+}
+
+fn def_xmm(inst_spill: &InstSpill, tmp: Tmp, block: u32, inst: u32) -> Result<Xmm, X86LowerError> {
+    if tmp.bank != Bank::Fp {
+        return Err(X86LowerError::UnsupportedBank(tmp.bank));
+    }
+    let reg = CompiledAir::operand_def_reg(inst_spill, tmp)
+        .ok_or(X86LowerError::MissingOperandReg { block, inst, tmp })?;
+    xmm_checked(reg)
+}
+
 fn operand_place(
     inst_spill: &InstSpill,
     operand: AirOperand,
@@ -458,142 +611,151 @@ fn operand_place(
     }
 }
 
-fn pick_scratch(allowed_scratch_mask: u16, live_mask: u16, extra_busy: &[Gpr]) -> Option<Gpr> {
+fn pick_gp_scratch(allowed_mask: u16, live_mask: u16, extra_busy: &[Gpr]) -> Option<Gpr> {
     let mut busy = live_mask;
     for &g in extra_busy {
         busy |= 1u16 << g.code();
     }
-    let free = allowed_scratch_mask & !busy;
+    let free = allowed_mask & !busy;
     if free == 0 {
         return None;
     }
-    let reg_idx = free.trailing_zeros();
-    gpr_from_index(reg_idx).ok()
+    gpr_from_index(free.trailing_zeros()).ok()
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct InstColoredLiveness {
-    live_in: u16,
-    live_out: u16,
-    def_colored: u16,
-}
-
-/// Compute exact colored GP register liveness before and after every selected
-/// instruction, without dropping defs from the preceding instruction boundary.
-fn compute_colored_live_masks(compiled: &CompiledAir) -> Vec<Vec<InstColoredLiveness>> {
-    let code = compiled.selection.code();
-    let liveness = compiled.selection.liveness();
-    let mut result = Vec::with_capacity(code.blocks.len());
-
-    for (bi, block) in code.blocks.iter().enumerate() {
-        let mut info = vec![InstColoredLiveness::default(); block.insts.len()];
-        let mut live: HashSet<Tmp> = liveness
-            .blocks
-            .get(bi)
-            .map(|lb| {
-                lb.live_out
-                    .iter()
-                    .copied()
-                    .filter(|t| t.bank == Bank::Gp)
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        for ii in (0..block.insts.len()).rev() {
-            let mut live_out = 0u16;
-            for &tmp in &live {
-                if let Some(reg) = compiled.allocation.gp.coloring.register(tmp)
-                    && reg < 16
-                {
-                    live_out |= 1u16 << reg;
-                }
-            }
-
-            let inst = &block.insts[ii];
-            let mut def_colored = 0u16;
-            for m in &inst.mentions {
-                if m.tmp.bank == Bank::Gp && m.role.is_any_def() {
-                    if let Some(reg) = compiled.allocation.gp.coloring.register(m.tmp)
-                        && reg < 16
-                    {
-                        def_colored |= 1u16 << reg;
-                    }
-                    if !m.role.is_any_use() {
-                        live.remove(&m.tmp);
-                    }
-                }
-            }
-            for m in &inst.mentions {
-                if m.tmp.bank == Bank::Gp && m.role.is_any_use() {
-                    live.insert(m.tmp);
-                }
-            }
-
-            let mut live_in = 0u16;
-            for &tmp in &live {
-                if let Some(reg) = compiled.allocation.gp.coloring.register(tmp)
-                    && reg < 16
-                {
-                    live_in |= 1u16 << reg;
-                }
-            }
-
-            info[ii] = InstColoredLiveness {
-                live_in,
-                live_out,
-                def_colored,
-            };
-        }
-        result.push(info);
+fn pick_fp_scratch(allowed_mask: u16, live_mask: u16, extra_busy: &[Xmm]) -> Option<Xmm> {
+    let mut busy = live_mask;
+    for &x in extra_busy {
+        busy |= 1u16 << x.code();
     }
-    result
+    let free = allowed_mask & !busy;
+    if free == 0 {
+        return None;
+    }
+    xmm_from_index(free.trailing_zeros()).ok()
+}
+
+/// Pick any GP register (never `rsp`/`rbp` or `exclude`). Prefers a dead
+/// register from `allowed_gp_scratch_mask` (returned with `needs_save = false`);
+/// otherwise borrows a register from `allowed_gp_scratch_mask` (or `R11`/`Rax`)
+/// with `needs_save = true` so callers preserve it via `Push`/`Pop`.
+fn pick_or_borrow_gp(
+    allowed_gp_scratch_mask: u16,
+    live_mask: u16,
+    exclude: &[Gpr],
+) -> Option<(Gpr, bool)> {
+    if let Some(dead) = pick_gp_scratch(allowed_gp_scratch_mask, live_mask, exclude) {
+        return Some((dead, false));
+    }
+    let mut ex_mask = (1u16 << RSP_INDEX) | (1u16 << RBP_INDEX);
+    for &g in exclude {
+        ex_mask |= 1u16 << g.code();
+    }
+    // Prefer borrowing from allowed palette first, then caller-saved GPRs.
+    let cand = allowed_gp_scratch_mask & !ex_mask;
+    if cand != 0 {
+        return gpr_from_index(cand.trailing_zeros())
+            .ok()
+            .map(|g| (g, true));
+    }
+    const CALLER_SAVED_MASK: u16 = (1 << 0)
+        | (1 << 1)
+        | (1 << 2)
+        | (1 << 6)
+        | (1 << 7)
+        | (1 << 8)
+        | (1 << 9)
+        | (1 << 10)
+        | (1 << 11);
+    let fallback = CALLER_SAVED_MASK & !ex_mask;
+    if fallback != 0 {
+        return gpr_from_index(fallback.trailing_zeros())
+            .ok()
+            .map(|g| (g, true));
+    }
+    None
 }
 
 /// Verify that no `Fill` scratch clobbers a colored register live-in to this
 /// instruction and no `Spill` scratch clobbers a colored register live-out
-/// (excluding this instruction's own colored defs). If a scratch collides with
-/// a live register (e.g., an adjacent def boundary), redirect it to a provably
-/// dead palette register when one is available, or decline explicitly.
+/// (excluding this instruction's own colored defs) across BOTH GP and FP banks.
+/// Redirects colliding scratches to a provably dead palette register when
+/// available, or declines explicitly.
 fn sanitize_inst_spill(
     inst_spill: &InstSpill,
-    colored_live: InstColoredLiveness,
-    allowed_scratch_mask: u16,
+    colored_live: CompiledInstLiveness,
+    allowed_gp_mask: u16,
+    allowed_fp_mask: u16,
     block: u32,
     inst: u32,
 ) -> Result<Option<InstSpill>, X86LowerError> {
-    let fill_forbidden = colored_live.live_in;
-    let spill_forbidden = colored_live.live_out & !colored_live.def_colored;
+    let gp_fill_forb = colored_live.gp_live_in;
+    let gp_spill_forb = colored_live.gp_live_out & !colored_live.gp_def_colored;
+    let fp_fill_forb = colored_live.fp_live_in;
+    let fp_spill_forb = colored_live.fp_live_out & !colored_live.fp_def_colored;
 
-    let has_fill_hazard = inst_spill.fills.transfers.iter().any(|tr| {
-        tr.tmp.bank == Bank::Gp && tr.scratch < 16 && (fill_forbidden & (1u16 << tr.scratch)) != 0
-    });
-    let has_spill_hazard = inst_spill.spills.transfers.iter().any(|tr| {
-        tr.tmp.bank == Bank::Gp && tr.scratch < 16 && (spill_forbidden & (1u16 << tr.scratch)) != 0
-    });
+    let fill_forb = |bank: Bank| match bank {
+        Bank::Gp => gp_fill_forb,
+        Bank::Fp => fp_fill_forb,
+    };
+    let spill_forb = |bank: Bank| match bank {
+        Bank::Gp => gp_spill_forb,
+        Bank::Fp => fp_spill_forb,
+    };
+    let allowed = |bank: Bank| match bank {
+        Bank::Gp => allowed_gp_mask,
+        Bank::Fp => allowed_fp_mask,
+    };
+
+    let has_fill_hazard = inst_spill
+        .fills
+        .transfers
+        .iter()
+        .any(|tr| tr.scratch < 16 && (fill_forb(tr.tmp.bank) & (1u16 << tr.scratch)) != 0);
+    let has_spill_hazard = inst_spill
+        .spills
+        .transfers
+        .iter()
+        .any(|tr| tr.scratch < 16 && (spill_forb(tr.tmp.bank) & (1u16 << tr.scratch)) != 0);
 
     if !has_fill_hazard && !has_spill_hazard {
         return Ok(None);
     }
 
     let mut sanitized = inst_spill.clone();
-    let mut fill_busy = colored_live.live_in;
+    let mut gp_fill_busy = gp_fill_forb;
+    let mut fp_fill_busy = fp_fill_forb;
+    let mut gp_spill_busy = gp_spill_forb;
+    let mut fp_spill_busy = fp_spill_forb;
+
     for op in &sanitized.operands {
-        if op.tmp.bank == Bank::Gp && op.role.is_any_use() && op.register < 16 {
-            fill_busy |= 1u16 << op.register;
+        if op.register >= 16 {
+            continue;
         }
-    }
-    let mut spill_busy = spill_forbidden;
-    for op in &sanitized.operands {
-        if op.tmp.bank == Bank::Gp && op.role.is_any_def() && op.register < 16 {
-            spill_busy |= 1u16 << op.register;
+        let bit = 1u16 << op.register;
+        match op.tmp.bank {
+            Bank::Gp => {
+                if op.role.is_any_use() {
+                    gp_fill_busy |= bit;
+                }
+                if op.role.is_any_def() {
+                    gp_spill_busy |= bit;
+                }
+            }
+            Bank::Fp => {
+                if op.role.is_any_use() {
+                    fp_fill_busy |= bit;
+                }
+                if op.role.is_any_def() {
+                    fp_spill_busy |= bit;
+                }
+            }
         }
     }
 
     for tr in &mut sanitized.fills.transfers {
-        if tr.tmp.bank != Bank::Gp || tr.scratch >= 16 {
-            continue;
-        }
-        if (fill_forbidden & (1u16 << tr.scratch)) == 0 {
+        let bank = tr.tmp.bank;
+        if tr.scratch >= 16 || (fill_forb(bank) & (1u16 << tr.scratch)) == 0 {
             continue;
         }
         let is_tied = sanitized
@@ -601,36 +763,61 @@ fn sanitize_inst_spill(
             .transfers
             .iter()
             .any(|s| s.tmp == tr.tmp && s.scratch == tr.scratch);
-        let busy = if is_tied {
-            fill_busy | spill_busy
-        } else {
-            fill_busy
+        let busy = match bank {
+            Bank::Gp => {
+                if is_tied {
+                    gp_fill_busy | gp_spill_busy
+                } else {
+                    gp_fill_busy
+                }
+            }
+            Bank::Fp => {
+                if is_tied {
+                    fp_fill_busy | fp_spill_busy
+                } else {
+                    fp_fill_busy
+                }
+            }
         };
-        let free = allowed_scratch_mask & !busy;
+        let free = allowed(bank) & !busy;
         if free == 0 {
             return Err(X86LowerError::SpillScratchClobbersLiveReg {
                 block,
                 inst,
+                bank,
                 register: tr.scratch,
             });
         }
         let alt = free.trailing_zeros();
         let old = tr.scratch;
         tr.scratch = alt;
-        fill_busy |= 1u16 << alt;
-        if is_tied {
-            spill_busy |= 1u16 << alt;
+        let bit = 1u16 << alt;
+        match bank {
+            Bank::Gp => {
+                gp_fill_busy |= bit;
+                if is_tied {
+                    gp_spill_busy |= bit;
+                }
+            }
+            Bank::Fp => {
+                fp_fill_busy |= bit;
+                if is_tied {
+                    fp_spill_busy |= bit;
+                }
+            }
         }
 
+        let old_reg_tmp = Tmp { bank, index: old };
+        let alt_reg_tmp = Tmp { bank, index: alt };
         for step in &mut sanitized.fills.shuffle.steps {
             if step.src
                 == (ShuffleLoc::Slot {
-                    bank: Bank::Gp,
+                    bank,
                     index: tr.slot_index,
                 })
-                && step.dst == ShuffleLoc::Reg(Tmp::gp(old))
+                && step.dst == ShuffleLoc::Reg(old_reg_tmp)
             {
-                step.dst = ShuffleLoc::Reg(Tmp::gp(alt));
+                step.dst = ShuffleLoc::Reg(alt_reg_tmp);
             }
         }
         if is_tied {
@@ -642,12 +829,12 @@ fn sanitize_inst_spill(
             for step in &mut sanitized.spills.shuffle.steps {
                 if step.dst
                     == (ShuffleLoc::Slot {
-                        bank: Bank::Gp,
+                        bank,
                         index: tr.slot_index,
                     })
-                    && step.src == ShuffleLoc::Reg(Tmp::gp(old))
+                    && step.src == ShuffleLoc::Reg(old_reg_tmp)
                 {
-                    step.src = ShuffleLoc::Reg(Tmp::gp(alt));
+                    step.src = ShuffleLoc::Reg(alt_reg_tmp);
                 }
             }
         }
@@ -659,34 +846,42 @@ fn sanitize_inst_spill(
     }
 
     for tr in &mut sanitized.spills.transfers {
-        if tr.tmp.bank != Bank::Gp || tr.scratch >= 16 {
+        let bank = tr.tmp.bank;
+        if tr.scratch >= 16 || (spill_forb(bank) & (1u16 << tr.scratch)) == 0 {
             continue;
         }
-        if (spill_forbidden & (1u16 << tr.scratch)) == 0 {
-            continue;
-        }
-        let free = allowed_scratch_mask & !spill_busy;
+        let busy = match bank {
+            Bank::Gp => gp_spill_busy,
+            Bank::Fp => fp_spill_busy,
+        };
+        let free = allowed(bank) & !busy;
         if free == 0 {
             return Err(X86LowerError::SpillScratchClobbersLiveReg {
                 block,
                 inst,
+                bank,
                 register: tr.scratch,
             });
         }
         let alt = free.trailing_zeros();
         let old = tr.scratch;
         tr.scratch = alt;
-        spill_busy |= 1u16 << alt;
+        match bank {
+            Bank::Gp => gp_spill_busy |= 1u16 << alt,
+            Bank::Fp => fp_spill_busy |= 1u16 << alt,
+        }
 
+        let old_reg_tmp = Tmp { bank, index: old };
+        let alt_reg_tmp = Tmp { bank, index: alt };
         for step in &mut sanitized.spills.shuffle.steps {
             if step.dst
                 == (ShuffleLoc::Slot {
-                    bank: Bank::Gp,
+                    bank,
                     index: tr.slot_index,
                 })
-                && step.src == ShuffleLoc::Reg(Tmp::gp(old))
+                && step.src == ShuffleLoc::Reg(old_reg_tmp)
             {
-                step.src = ShuffleLoc::Reg(Tmp::gp(alt));
+                step.src = ShuffleLoc::Reg(alt_reg_tmp);
             }
         }
         for op in &mut sanitized.operands {
@@ -702,56 +897,88 @@ fn sanitize_inst_spill(
 fn emit_spill_moves(
     moves: &SpillMoves,
     allocation: &Allocation,
-    out: &mut Vec<AllocatedInst>,
+    out: &mut Vec<LowerStep>,
     tracker: &mut BudgetTracker,
     counters: &mut X86AdapterCounters,
     is_fill: bool,
 ) -> Result<(), X86LowerError> {
     for step in &moves.shuffle.steps {
         tick(tracker, counters)?;
-        if step.src.bank() != Bank::Gp {
-            return Err(X86LowerError::UnsupportedBank(step.src.bank()));
-        }
-        if step.dst.bank() != Bank::Gp {
+        let bank = step.src.bank();
+        if step.dst.bank() != bank {
             return Err(X86LowerError::UnsupportedBank(step.dst.bank()));
         }
-        let width = match step.width {
-            4 => GprWidth::W32,
-            8 => GprWidth::W64,
-            other => return Err(X86LowerError::UnsupportedSpillWidth(other)),
-        };
-        let resolve_loc = |loc: ShuffleLoc| -> Result<Place, X86LowerError> {
-            match loc {
-                ShuffleLoc::Reg(tmp) => Ok(Place::Reg(gpr_checked(tmp.index)?)),
-                ShuffleLoc::Slot {
-                    bank: Bank::Gp,
-                    index,
-                } => {
-                    let tmp = Tmp::gp(index);
-                    let place = resolve_tmp(tmp, allocation)?;
-                    match place {
-                        Place::Stack { .. } => Ok(place),
-                        _ => Err(X86LowerError::UnresolvedSpillSlot(tmp)),
+        match bank {
+            Bank::Gp => {
+                let width = match step.width {
+                    4 => GprWidth::W32,
+                    8 => GprWidth::W64,
+                    other => return Err(X86LowerError::UnsupportedSpillWidth(other)),
+                };
+                let resolve_gp = |loc: ShuffleLoc| -> Result<Place, X86LowerError> {
+                    match loc {
+                        ShuffleLoc::Reg(tmp) => Ok(Place::Reg(gpr_checked(tmp.index)?)),
+                        ShuffleLoc::Slot {
+                            bank: Bank::Gp,
+                            index,
+                        } => {
+                            let tmp = Tmp::gp(index);
+                            let place = resolve_tmp(tmp, allocation)?;
+                            match place {
+                                Place::Stack { .. } => Ok(place),
+                                _ => Err(X86LowerError::UnresolvedSpillSlot(tmp)),
+                            }
+                        }
+                        ShuffleLoc::Slot { bank, .. } => Err(X86LowerError::UnsupportedBank(bank)),
                     }
+                };
+                let src = resolve_gp(step.src)?;
+                let dst = resolve_gp(step.dst)?;
+                out.push(LowerStep::Alloc(AllocatedInst::Move { width, dst, src }));
+                if is_fill {
+                    counters.spill_fills_emitted += 1;
+                } else {
+                    counters.spill_stores_emitted += 1;
                 }
-                ShuffleLoc::Slot { bank, .. } => Err(X86LowerError::UnsupportedBank(bank)),
             }
-        };
-        let src = resolve_loc(step.src)?;
-        let dst = resolve_loc(step.dst)?;
-        out.push(AllocatedInst::Move { width, dst, src });
-        if is_fill {
-            counters.spill_fills_emitted += 1;
-        } else {
-            counters.spill_stores_emitted += 1;
+            Bank::Fp => {
+                if step.width != 8 {
+                    return Err(X86LowerError::UnsupportedSpillWidth(step.width));
+                }
+                let resolve_fp = |loc: ShuffleLoc| -> Result<Place, X86LowerError> {
+                    match loc {
+                        ShuffleLoc::Reg(tmp) => Ok(Place::Xmm(xmm_checked(tmp.index)?)),
+                        ShuffleLoc::Slot {
+                            bank: Bank::Fp,
+                            index,
+                        } => {
+                            let tmp = Tmp::fp(index);
+                            let place = resolve_tmp(tmp, allocation)?;
+                            match place {
+                                Place::Stack { .. } => Ok(place),
+                                _ => Err(X86LowerError::UnresolvedSpillSlot(tmp)),
+                            }
+                        }
+                        ShuffleLoc::Slot { bank, .. } => Err(X86LowerError::UnsupportedBank(bank)),
+                    }
+                };
+                let src = resolve_fp(step.src)?;
+                let dst = resolve_fp(step.dst)?;
+                out.push(LowerStep::Alloc(AllocatedInst::FpMove { dst, src }));
+                if is_fill {
+                    counters.fp_spill_fills_emitted += 1;
+                } else {
+                    counters.fp_spill_stores_emitted += 1;
+                }
+            }
         }
     }
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_two_address_add_sub(
-    is_add: bool,
+fn emit_two_address_int_binop(
+    op: Opcode,
     width: GprWidth,
     r_dst: Gpr,
     r_lhs: Gpr,
@@ -760,83 +987,580 @@ fn emit_two_address_add_sub(
     live_mask: u16,
     block: u32,
     inst: u32,
-    out: &mut Vec<AllocatedInst>,
+    out: &mut Vec<LowerStep>,
 ) -> Result<(), X86LowerError> {
-    let make_op = |dst: Gpr, src: Place| {
-        if is_add {
-            AllocatedInst::Add {
+    let commutative = matches!(
+        op,
+        Opcode::Add
+            | Opcode::CheckAdd
+            | Opcode::Mul
+            | Opcode::CheckMul
+            | Opcode::BitAnd
+            | Opcode::BitOr
+            | Opcode::BitXor
+    );
+    let make_op = |dst: Gpr, src: Place| -> AllocatedInst {
+        match op {
+            Opcode::Add | Opcode::CheckAdd => AllocatedInst::Add {
                 width,
                 dst: Place::Reg(dst),
                 src,
-            }
-        } else {
-            AllocatedInst::Sub {
+            },
+            Opcode::Sub | Opcode::CheckSub => AllocatedInst::Sub {
                 width,
                 dst: Place::Reg(dst),
                 src,
-            }
+            },
+            Opcode::Mul | Opcode::CheckMul => AllocatedInst::Mul {
+                width,
+                dst: Place::Reg(dst),
+                src,
+            },
+            Opcode::BitAnd => AllocatedInst::And {
+                width,
+                dst: Place::Reg(dst),
+                src,
+            },
+            Opcode::BitOr => AllocatedInst::Or {
+                width,
+                dst: Place::Reg(dst),
+                src,
+            },
+            Opcode::BitXor => AllocatedInst::Xor {
+                width,
+                dst: Place::Reg(dst),
+                src,
+            },
+            _ => unreachable!("validated binary int op"),
         }
     };
 
     if r_dst == r_lhs {
-        out.push(make_op(r_dst, rhs));
+        out.push(LowerStep::Alloc(make_op(r_dst, rhs)));
         return Ok(());
     }
     if rhs != Place::Reg(r_dst) {
-        out.push(AllocatedInst::Move {
+        out.push(LowerStep::Alloc(AllocatedInst::Move {
             width,
             dst: Place::Reg(r_dst),
             src: Place::Reg(r_lhs),
-        });
-        out.push(make_op(r_dst, rhs));
+        }));
+        out.push(LowerStep::Alloc(make_op(r_dst, rhs)));
         return Ok(());
     }
     // r_dst != r_lhs AND rhs == Place::Reg(r_dst).
-    if is_add {
-        // Add is commutative: r_dst = r_dst + r_lhs.
-        out.push(AllocatedInst::Add {
-            width,
-            dst: Place::Reg(r_dst),
-            src: Place::Reg(r_lhs),
-        });
+    if commutative {
+        out.push(LowerStep::Alloc(make_op(r_dst, Place::Reg(r_lhs))));
         return Ok(());
     }
     // Non-commutative Sub where dst aliases rhs: compute r_scratch = r_lhs - r_dst; r_dst = r_scratch.
-    let scratch = pick_scratch(allowed_scratch_mask, live_mask, &[r_dst, r_lhs]).ok_or(
+    let scratch = pick_gp_scratch(allowed_scratch_mask, live_mask, &[r_dst, r_lhs]).ok_or(
         X86LowerError::NoScratchForTwoAddress {
             block,
             inst,
             detail: "no free scratch register to lower non-commutative 2-address Sub",
         },
     )?;
-    out.push(AllocatedInst::Move {
+    out.push(LowerStep::Alloc(AllocatedInst::Move {
         width,
         dst: Place::Reg(scratch),
         src: Place::Reg(r_lhs),
-    });
-    out.push(AllocatedInst::Sub {
-        width,
-        dst: Place::Reg(scratch),
-        src: Place::Reg(r_dst),
-    });
-    out.push(AllocatedInst::Move {
+    }));
+    out.push(LowerStep::Alloc(make_op(scratch, Place::Reg(r_dst))));
+    out.push(LowerStep::Alloc(AllocatedInst::Move {
         width,
         dst: Place::Reg(r_dst),
         src: Place::Reg(scratch),
-    });
+    }));
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_two_address_fp_binop(
+    op: Opcode,
+    x_dst: Xmm,
+    x_lhs: Xmm,
+    x_rhs: Xmm,
+    allowed_fp_mask: u16,
+    fp_live_mask: u16,
+    block: u32,
+    inst: u32,
+    out: &mut Vec<LowerStep>,
+) -> Result<(), X86LowerError> {
+    let commutative = matches!(op, Opcode::Add | Opcode::Mul);
+    let make_op = |dst: Xmm, src: Xmm| -> AllocatedInst {
+        match op {
+            Opcode::Add => AllocatedInst::FpAdd {
+                dst: Place::Xmm(dst),
+                src: Place::Xmm(src),
+            },
+            Opcode::Sub => AllocatedInst::FpSub {
+                dst: Place::Xmm(dst),
+                src: Place::Xmm(src),
+            },
+            Opcode::Mul => AllocatedInst::FpMul {
+                dst: Place::Xmm(dst),
+                src: Place::Xmm(src),
+            },
+            Opcode::Div => AllocatedInst::FpDiv {
+                dst: Place::Xmm(dst),
+                src: Place::Xmm(src),
+            },
+            _ => unreachable!("validated FP binary op"),
+        }
+    };
+
+    if x_dst == x_lhs {
+        out.push(LowerStep::Alloc(make_op(x_dst, x_rhs)));
+        return Ok(());
+    }
+    if x_dst != x_rhs {
+        out.push(LowerStep::Alloc(AllocatedInst::FpMove {
+            dst: Place::Xmm(x_dst),
+            src: Place::Xmm(x_lhs),
+        }));
+        out.push(LowerStep::Alloc(make_op(x_dst, x_rhs)));
+        return Ok(());
+    }
+    if commutative {
+        out.push(LowerStep::Alloc(make_op(x_dst, x_lhs)));
+        return Ok(());
+    }
+    if let Some(scratch) = pick_fp_scratch(allowed_fp_mask, fp_live_mask, &[x_dst, x_lhs]) {
+        out.push(LowerStep::Alloc(AllocatedInst::FpMove {
+            dst: Place::Xmm(scratch),
+            src: Place::Xmm(x_lhs),
+        }));
+        out.push(LowerStep::Alloc(make_op(scratch, x_dst)));
+        out.push(LowerStep::Alloc(AllocatedInst::FpMove {
+            dst: Place::Xmm(x_dst),
+            src: Place::Xmm(scratch),
+        }));
+        return Ok(());
+    }
+    // Under full XMM saturation, temporarily save a third XMM register on the
+    // stack (`sub $8, %rsp; movsd %borrow, (%rsp); ...; movsd (%rsp), %borrow; add $8, %rsp`).
+    let borrow = pick_fp_scratch(allowed_fp_mask, 0, &[x_dst, x_lhs]).ok_or(
+        X86LowerError::NoScratchForTwoAddress {
+            block,
+            inst,
+            detail: "no free XMM scratch register to lower non-commutative 2-address FP op",
+        },
+    )?;
+    out.push(LowerStep::Raw(GprInst::Sub {
+        width: GprWidth::W64,
+        dst: Gpr::Rsp,
+        src: GprOperand::Imm(8),
+    }));
+    out.push(LowerStep::Raw(GprInst::FpStore {
+        src: borrow,
+        base: Gpr::Rsp,
+        disp: 0,
+    }));
+    out.push(LowerStep::Alloc(AllocatedInst::FpMove {
+        dst: Place::Xmm(borrow),
+        src: Place::Xmm(x_lhs),
+    }));
+    out.push(LowerStep::Alloc(make_op(borrow, x_dst)));
+    out.push(LowerStep::Alloc(AllocatedInst::FpMove {
+        dst: Place::Xmm(x_dst),
+        src: Place::Xmm(borrow),
+    }));
+    out.push(LowerStep::Raw(GprInst::FpMove {
+        dst: borrow,
+        src: FpOperand::Memory {
+            base: Gpr::Rsp,
+            disp: 0,
+        },
+    }));
+    out.push(LowerStep::Raw(GprInst::Add {
+        width: GprWidth::W64,
+        dst: Gpr::Rsp,
+        src: GprOperand::Imm(8),
+    }));
+    Ok(())
+}
+
+/// Emit a shift (`Shl`/`SShr`/`ZShr`) with either an immediate count or a
+/// dynamic count via `cl` (`Gpr::Rcx`), safely preserving `rcx` if live-out
+/// and handling arbitrary register aliasing.
+#[allow(clippy::too_many_arguments)]
+fn emit_shift(
+    op: Opcode,
+    width: GprWidth,
+    r_lhs: Gpr,
+    rhs: AirOperand,
+    r_dst: Gpr,
+    inst_spill: &InstSpill,
+    allowed_gp_mask: u16,
+    live_mask: u16,
+    gp_live_out: u16,
+    block: u32,
+    inst: u32,
+    out: &mut Vec<LowerStep>,
+) -> Result<(), X86LowerError> {
+    let kind = match op {
+        Opcode::Shl => ShiftKind::Left,
+        Opcode::ZShr => ShiftKind::RightLogical,
+        Opcode::SShr => ShiftKind::RightArithmetic,
+        _ => unreachable!("validated shift op"),
+    };
+    let count_mask: u8 = match width {
+        GprWidth::W32 => 31,
+        GprWidth::W64 => 63,
+        _ => unreachable!(),
+    };
+    match rhs {
+        AirOperand::Imm32(v) => {
+            if r_dst != r_lhs {
+                out.push(LowerStep::Alloc(AllocatedInst::Move {
+                    width,
+                    dst: Place::Reg(r_dst),
+                    src: Place::Reg(r_lhs),
+                }));
+            }
+            out.push(LowerStep::Alloc(AllocatedInst::Shift {
+                width,
+                kind,
+                count: ShiftCount::Imm((v as u8) & count_mask),
+                dst: Place::Reg(r_dst),
+            }));
+            Ok(())
+        }
+        AirOperand::Imm64(v) => {
+            if r_dst != r_lhs {
+                out.push(LowerStep::Alloc(AllocatedInst::Move {
+                    width,
+                    dst: Place::Reg(r_dst),
+                    src: Place::Reg(r_lhs),
+                }));
+            }
+            out.push(LowerStep::Alloc(AllocatedInst::Shift {
+                width,
+                kind,
+                count: ShiftCount::Imm((v as u8) & count_mask),
+                dst: Place::Reg(r_dst),
+            }));
+            Ok(())
+        }
+        AirOperand::Tmp(cnt_tmp) => {
+            let r_cnt = use_gpr(inst_spill, cnt_tmp, block, inst)?;
+            let rcx_live_out = (gp_live_out & (1u16 << Gpr::Rcx.code())) != 0 && r_dst != Gpr::Rcx;
+
+            // Choose the register to shift (must not be Rcx when count moves into Rcx).
+            let (val_reg, save_val_reg) = if r_dst != Gpr::Rcx {
+                (r_dst, false)
+            } else {
+                pick_or_borrow_gp(allowed_gp_mask, live_mask, &[Gpr::Rcx]).ok_or(
+                    X86LowerError::NoScratchForTwoAddress {
+                        block,
+                        inst,
+                        detail: "no free scratch register for variable shift with dst == rcx",
+                    },
+                )?
+            };
+
+            let mut pushed: Vec<Gpr> = Vec::new();
+            if rcx_live_out {
+                out.push(LowerStep::Raw(GprInst::Push(Gpr::Rcx)));
+                pushed.push(Gpr::Rcx);
+            }
+            if save_val_reg {
+                out.push(LowerStep::Raw(GprInst::Push(val_reg)));
+                pushed.push(val_reg);
+            }
+
+            // Parallel 2-register copy: (val_reg <- r_lhs, Rcx <- r_cnt).
+            if r_cnt == val_reg && r_lhs == Gpr::Rcx {
+                out.push(LowerStep::Raw(GprInst::Push(Gpr::Rcx)));
+                out.push(LowerStep::Alloc(AllocatedInst::Move {
+                    width: GprWidth::W64,
+                    dst: Place::Reg(Gpr::Rcx),
+                    src: Place::Reg(val_reg),
+                }));
+                out.push(LowerStep::Raw(GprInst::Pop(val_reg)));
+            } else if r_cnt == val_reg {
+                out.push(LowerStep::Alloc(AllocatedInst::Move {
+                    width: GprWidth::W64,
+                    dst: Place::Reg(Gpr::Rcx),
+                    src: Place::Reg(r_cnt),
+                }));
+                if val_reg != r_lhs {
+                    out.push(LowerStep::Alloc(AllocatedInst::Move {
+                        width,
+                        dst: Place::Reg(val_reg),
+                        src: Place::Reg(r_lhs),
+                    }));
+                }
+            } else {
+                if val_reg != r_lhs {
+                    out.push(LowerStep::Alloc(AllocatedInst::Move {
+                        width,
+                        dst: Place::Reg(val_reg),
+                        src: Place::Reg(r_lhs),
+                    }));
+                }
+                if r_cnt != Gpr::Rcx {
+                    out.push(LowerStep::Alloc(AllocatedInst::Move {
+                        width: GprWidth::W64,
+                        dst: Place::Reg(Gpr::Rcx),
+                        src: Place::Reg(r_cnt),
+                    }));
+                }
+            }
+
+            out.push(LowerStep::Alloc(AllocatedInst::Shift {
+                width,
+                kind,
+                count: ShiftCount::Cl,
+                dst: Place::Reg(val_reg),
+            }));
+
+            if val_reg != r_dst {
+                out.push(LowerStep::Alloc(AllocatedInst::Move {
+                    width,
+                    dst: Place::Reg(r_dst),
+                    src: Place::Reg(val_reg),
+                }));
+            }
+            for &reg in pushed.iter().rev() {
+                out.push(LowerStep::Raw(GprInst::Pop(reg)));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Emit checked or chilled signed/unsigned integer division or remainder using
+/// [`AllocatedInst::Divide`], preserving any live `rax`/`rdx` or borrowed
+/// divisor/scratch registers around the instruction.
+#[allow(clippy::too_many_arguments)]
+fn emit_divide_or_mod(
+    op: Opcode,
+    chill: bool,
+    width: GprWidth,
+    r_lhs: Gpr,
+    rhs: AirOperand,
+    r_dst: Gpr,
+    inst_spill: &InstSpill,
+    allowed_gp_mask: u16,
+    live_mask: u16,
+    gp_live_out: u16,
+    block: u32,
+    inst: u32,
+    b3_value: ValueId,
+    origin: Origin,
+    next_internal_label: &mut u32,
+    slow_stubs: &mut Vec<PendingSlowStub>,
+    counters: &mut X86AdapterCounters,
+    out: &mut Vec<LowerStep>,
+) -> Result<(), X86LowerError> {
+    let kind = match op {
+        Opcode::Div | Opcode::Mod => DivideKind::Signed,
+        Opcode::UDiv | Opcode::UMod => DivideKind::Unsigned,
+        _ => unreachable!("validated divide/mod op"),
+    };
+    let is_mod = matches!(op, Opcode::Mod | Opcode::UMod);
+    let rhs_place = operand_place(inst_spill, rhs, block, inst)?;
+
+    // Divisor register must not be Rax or Rdx.
+    let (div_reg, borrow_div) = match rhs_place {
+        Place::Reg(r) if r != Gpr::Rax && r != Gpr::Rdx => (r, false),
+        _ => pick_or_borrow_gp(allowed_gp_mask, live_mask, &[Gpr::Rax, Gpr::Rdx, r_lhs]).ok_or(
+            X86LowerError::NoScratchForTwoAddress {
+                block,
+                inst,
+                detail: "no register available for Divide divisor",
+            },
+        )?,
+    };
+
+    // Signed 64-bit Divide requires a scratch distinct from Rax, Rdx, and divisor.
+    let (scratch_reg, borrow_scratch) = if kind == DivideKind::Signed && width == GprWidth::W64 {
+        let (sc, borrowed) =
+            pick_or_borrow_gp(allowed_gp_mask, live_mask, &[Gpr::Rax, Gpr::Rdx, div_reg]).ok_or(
+                X86LowerError::NoScratchForTwoAddress {
+                    block,
+                    inst,
+                    detail: "no scratch register available for 64-bit signed Divide",
+                },
+            )?;
+        (Some(sc), borrowed)
+    } else {
+        (None, false)
+    };
+
+    // Save any live-out registers that Divide (or borrowed temps) will clobber,
+    // except `r_dst` itself.
+    let mut pushed: Vec<Gpr> = Vec::new();
+    let mut maybe_push = |reg: Gpr, force_if_live: bool, out: &mut Vec<LowerStep>| {
+        if reg == r_dst || pushed.contains(&reg) {
+            return;
+        }
+        let is_live_out = (gp_live_out & (1u16 << reg.code())) != 0;
+        if is_live_out || force_if_live {
+            out.push(LowerStep::Raw(GprInst::Push(reg)));
+            pushed.push(reg);
+        }
+    };
+    maybe_push(Gpr::Rax, false, out);
+    maybe_push(Gpr::Rdx, false, out);
+    if borrow_div {
+        maybe_push(div_reg, false, out);
+    }
+    if let Some(sc) = scratch_reg
+        && borrow_scratch
+    {
+        maybe_push(sc, false, out);
+    }
+
+    // Populate (Rax <- r_lhs, div_reg <- rhs_place) without clobbering.
+    match rhs_place {
+        Place::Reg(r_rhs) if r_rhs == Gpr::Rax && r_lhs == div_reg => {
+            out.push(LowerStep::Raw(GprInst::Push(Gpr::Rax)));
+            out.push(LowerStep::Alloc(AllocatedInst::Move {
+                width,
+                dst: Place::Reg(Gpr::Rax),
+                src: Place::Reg(div_reg),
+            }));
+            out.push(LowerStep::Raw(GprInst::Pop(div_reg)));
+        }
+        Place::Reg(Gpr::Rax) => {
+            out.push(LowerStep::Alloc(AllocatedInst::Move {
+                width,
+                dst: Place::Reg(div_reg),
+                src: Place::Reg(Gpr::Rax),
+            }));
+            if r_lhs != Gpr::Rax {
+                out.push(LowerStep::Alloc(AllocatedInst::Move {
+                    width,
+                    dst: Place::Reg(Gpr::Rax),
+                    src: Place::Reg(r_lhs),
+                }));
+            }
+        }
+        Place::Reg(r_rhs) => {
+            if r_lhs != Gpr::Rax {
+                out.push(LowerStep::Alloc(AllocatedInst::Move {
+                    width,
+                    dst: Place::Reg(Gpr::Rax),
+                    src: Place::Reg(r_lhs),
+                }));
+            }
+            if div_reg != r_rhs {
+                out.push(LowerStep::Alloc(AllocatedInst::Move {
+                    width,
+                    dst: Place::Reg(div_reg),
+                    src: Place::Reg(r_rhs),
+                }));
+            }
+        }
+        Place::Imm(imm) => {
+            if r_lhs != Gpr::Rax {
+                out.push(LowerStep::Alloc(AllocatedInst::Move {
+                    width,
+                    dst: Place::Reg(Gpr::Rax),
+                    src: Place::Reg(r_lhs),
+                }));
+            }
+            out.push(LowerStep::Alloc(AllocatedInst::Move {
+                width,
+                dst: Place::Reg(div_reg),
+                src: Place::Imm(imm),
+            }));
+        }
+        Place::Stack { .. } | Place::Xmm(_) => unreachable!("operand_place only returns Reg/Imm"),
+    }
+
+    let result_reg = if is_mod { Gpr::Rdx } else { Gpr::Rax };
+    let slow_lbl = Label(*next_internal_label);
+    *next_internal_label += 1;
+
+    out.push(LowerStep::Alloc(AllocatedInst::Divide {
+        width,
+        kind,
+        divisor: Place::Reg(div_reg),
+        scratch: scratch_reg.map(Place::Reg),
+        slow: slow_lbl,
+    }));
+
+    if chill {
+        let done_lbl = Label(*next_internal_label);
+        *next_internal_label += 1;
+        out.push(LowerStep::Alloc(AllocatedInst::Jump { target: done_lbl }));
+        out.push(LowerStep::Alloc(AllocatedInst::Label(slow_lbl)));
+        if is_mod {
+            // chill_mod(x, 0) == 0 and chill_mod(INT_MIN, -1) == 0.
+            out.push(LowerStep::Alloc(AllocatedInst::Move {
+                width,
+                dst: Place::Reg(result_reg),
+                src: Place::Imm(0),
+            }));
+        } else {
+            // chill_div(x, 0) == 0; chill_div(INT_MIN, -1) == INT_MIN (still in Rax!).
+            out.push(LowerStep::Alloc(AllocatedInst::Test {
+                width,
+                left: Place::Reg(div_reg),
+                right: Place::Reg(div_reg),
+            }));
+            out.push(LowerStep::Alloc(AllocatedInst::Branch {
+                condition: Condition::NotEqual,
+                target: done_lbl,
+            }));
+            out.push(LowerStep::Alloc(AllocatedInst::Move {
+                width,
+                dst: Place::Reg(Gpr::Rax),
+                src: Place::Imm(0),
+            }));
+            counters.branches += 1;
+        }
+        out.push(LowerStep::Alloc(AllocatedInst::Label(done_lbl)));
+        counters.branches += 1;
+    } else {
+        slow_stubs.push(PendingSlowStub {
+            label: slow_lbl,
+            reason: SlowExit::Host("b3_int_div_trap"),
+            air_block: block,
+            b3_value,
+            origin,
+            stackmap_index: None,
+        });
+    }
+
+    if r_dst != result_reg || width == GprWidth::W32 {
+        out.push(LowerStep::Alloc(AllocatedInst::Move {
+            width,
+            dst: Place::Reg(r_dst),
+            src: Place::Reg(result_reg),
+        }));
+    }
+    for &reg in pushed.iter().rev() {
+        out.push(LowerStep::Raw(GprInst::Pop(reg)));
+    }
+    Ok(())
+}
+
+/// Branching shape produced by emitting a condition (`Test`, `Cmp`, or `ucomisd`).
+#[derive(Clone, Copy, Debug)]
+enum CondBranchShape {
+    /// Jump to `taken` iff `condition` holds.
+    Single(Condition),
+    /// Double `Equal` (`ZF=1 && PF=0`): if `Parity` jump `not_taken`; if `Equal` jump `taken`.
+    DoubleOrderedEqual,
+    /// Double `NotEqual` (`ZF=0 || PF=1`): if `Parity` jump `taken`; if `NotEqual` jump `taken`.
+    DoubleUnorderedNotEqual,
 }
 
 #[allow(clippy::too_many_arguments)]
 fn emit_condition(
     condition: AirCondition,
     inst_spill: &InstSpill,
-    allowed_scratch_mask: u16,
+    allowed_gp_mask: u16,
     live_mask: u16,
     block: u32,
     inst: u32,
-    out: &mut Vec<AllocatedInst>,
-) -> Result<Condition, X86LowerError> {
+    out: &mut Vec<LowerStep>,
+) -> Result<CondBranchShape, X86LowerError> {
     match condition {
         AirCondition::NonZero {
             value,
@@ -844,16 +1568,89 @@ fn emit_condition(
             invert,
         } => {
             let r = use_gpr(inst_spill, value, block, inst)?;
-            out.push(AllocatedInst::Test {
+            out.push(LowerStep::Alloc(AllocatedInst::Test {
                 width: gpr_width_of_int(width),
                 left: Place::Reg(r),
                 right: Place::Reg(r),
-            });
-            Ok(if invert {
+            }));
+            Ok(CondBranchShape::Single(if invert {
                 Condition::Equal
             } else {
                 Condition::NotEqual
-            })
+            }))
+        }
+        AirCondition::Compare {
+            op,
+            operand_ty: AirScalarType::Double,
+            lhs,
+            rhs,
+        } => {
+            let x_lhs = use_xmm(inst_spill, lhs, block, inst)?;
+            let rhs_tmp = rhs.as_tmp().ok_or(X86LowerError::UnsupportedCondition {
+                block,
+                inst,
+                detail: "double compare requires XMM register rhs",
+            })?;
+            let x_rhs = use_xmm(inst_spill, rhs_tmp, block, inst)?;
+            match op {
+                Opcode::GreaterThan => {
+                    out.push(LowerStep::Alloc(AllocatedInst::FpCompare {
+                        left: Place::Xmm(x_lhs),
+                        right: Place::Xmm(x_rhs),
+                    }));
+                    Ok(CondBranchShape::Single(Condition::Above))
+                }
+                Opcode::GreaterEqual => {
+                    out.push(LowerStep::Alloc(AllocatedInst::FpCompare {
+                        left: Place::Xmm(x_lhs),
+                        right: Place::Xmm(x_rhs),
+                    }));
+                    Ok(CondBranchShape::Single(Condition::AboveOrEqual))
+                }
+                Opcode::LessThan => {
+                    // Swap operands: left < right (false on NaN) <=> right > left (Above).
+                    out.push(LowerStep::Alloc(AllocatedInst::FpCompare {
+                        left: Place::Xmm(x_rhs),
+                        right: Place::Xmm(x_lhs),
+                    }));
+                    Ok(CondBranchShape::Single(Condition::Above))
+                }
+                Opcode::LessEqual => {
+                    // Swap operands: left <= right (false on NaN) <=> right >= left (AboveOrEqual).
+                    out.push(LowerStep::Alloc(AllocatedInst::FpCompare {
+                        left: Place::Xmm(x_rhs),
+                        right: Place::Xmm(x_lhs),
+                    }));
+                    Ok(CondBranchShape::Single(Condition::AboveOrEqual))
+                }
+                Opcode::EqualOrUnordered => {
+                    // ucomisd sets ZF=1 for both equal and unordered (NaN).
+                    out.push(LowerStep::Alloc(AllocatedInst::FpCompare {
+                        left: Place::Xmm(x_lhs),
+                        right: Place::Xmm(x_rhs),
+                    }));
+                    Ok(CondBranchShape::Single(Condition::Equal))
+                }
+                Opcode::Equal => {
+                    out.push(LowerStep::Alloc(AllocatedInst::FpCompare {
+                        left: Place::Xmm(x_lhs),
+                        right: Place::Xmm(x_rhs),
+                    }));
+                    Ok(CondBranchShape::DoubleOrderedEqual)
+                }
+                Opcode::NotEqual => {
+                    out.push(LowerStep::Alloc(AllocatedInst::FpCompare {
+                        left: Place::Xmm(x_lhs),
+                        right: Place::Xmm(x_rhs),
+                    }));
+                    Ok(CondBranchShape::DoubleUnorderedNotEqual)
+                }
+                _ => Err(X86LowerError::UnsupportedCondition {
+                    block,
+                    inst,
+                    detail: "double comparison opcode is outside x86-64 scalar adapter",
+                }),
+            }
         }
         AirCondition::Compare {
             op,
@@ -865,23 +1662,23 @@ fn emit_condition(
                 return Err(X86LowerError::UnsupportedCondition {
                     block,
                     inst,
-                    detail: "floating-point compare condition is outside x86-64 integer adapter",
+                    detail: "Float (f32) compare condition is outside x86-64 scalar adapter",
                 });
             }
             let cond = int_cmp_condition(op).ok_or(X86LowerError::UnsupportedCondition {
                 block,
                 inst,
-                detail: "comparison opcode is outside x86-64 integer adapter",
+                detail: "comparison opcode is outside x86-64 scalar adapter",
             })?;
             let width = gpr_width_of_scalar(operand_ty)?;
             let r_lhs = use_gpr(inst_spill, lhs, block, inst)?;
             let rhs_place = operand_place(inst_spill, rhs, block, inst)?;
-            out.push(AllocatedInst::Cmp {
+            out.push(LowerStep::Alloc(AllocatedInst::Cmp {
                 width,
                 left: Place::Reg(r_lhs),
                 right: rhs_place,
-            });
-            Ok(cond)
+            }));
+            Ok(CondBranchShape::Single(cond))
         }
         AirCondition::BitTest {
             width,
@@ -894,55 +1691,228 @@ fn emit_condition(
             let r_rhs = match rhs {
                 AirOperand::Tmp(tmp) => use_gpr(inst_spill, tmp, block, inst)?,
                 AirOperand::Imm32(v) => {
-                    let scratch = pick_scratch(allowed_scratch_mask, live_mask, &[r_lhs]).ok_or(
+                    let scratch = pick_gp_scratch(allowed_gp_mask, live_mask, &[r_lhs]).ok_or(
                         X86LowerError::UnsupportedCondition {
                             block,
                             inst,
                             detail: "no free scratch register to materialize immediate BitTest mask",
                         },
                     )?;
-                    out.push(AllocatedInst::Move {
+                    out.push(LowerStep::Alloc(AllocatedInst::Move {
                         width: gpr_w,
                         dst: Place::Reg(scratch),
                         src: Place::Imm(i64::from(v)),
-                    });
+                    }));
                     scratch
                 }
                 AirOperand::Imm64(v) => {
-                    let scratch = pick_scratch(allowed_scratch_mask, live_mask, &[r_lhs]).ok_or(
+                    let scratch = pick_gp_scratch(allowed_gp_mask, live_mask, &[r_lhs]).ok_or(
                         X86LowerError::UnsupportedCondition {
                             block,
                             inst,
                             detail: "no free scratch register to materialize immediate BitTest mask",
                         },
                     )?;
-                    out.push(AllocatedInst::Move {
+                    out.push(LowerStep::Alloc(AllocatedInst::Move {
                         width: gpr_w,
                         dst: Place::Reg(scratch),
                         src: Place::Imm(v),
-                    });
+                    }));
                     scratch
                 }
             };
-            out.push(AllocatedInst::Test {
+            out.push(LowerStep::Alloc(AllocatedInst::Test {
                 width: gpr_w,
                 left: Place::Reg(r_lhs),
                 right: Place::Reg(r_rhs),
-            });
-            Ok(if invert {
+            }));
+            Ok(CondBranchShape::Single(if invert {
                 Condition::Equal
             } else {
                 Condition::NotEqual
-            })
+            }))
         }
     }
 }
 
-/// Lower an already-allocated [`CompiledAir`] whole integer procedure to
-/// checked x86-64 [`AllocatedInst`], [`GprInst`], frame layout, and verified
-/// [`EncodedGpr`] machine bytes with an explicit [`WorkBudget`].
-pub fn lower_compiled_air_to_x86_64_with_budget(
+fn emit_cond_branch_to_labels(
+    shape: CondBranchShape,
+    taken: Label,
+    not_taken: Label,
+    next_block_label: Option<Label>,
+    counters: &mut X86AdapterCounters,
+    out: &mut Vec<LowerStep>,
+) {
+    match shape {
+        CondBranchShape::Single(cond) => {
+            if next_block_label == Some(not_taken) {
+                out.push(LowerStep::Alloc(AllocatedInst::Branch {
+                    condition: cond,
+                    target: taken,
+                }));
+                counters.branches += 1;
+            } else if next_block_label == Some(taken)
+                && let Some(inv) = invert_condition(cond)
+            {
+                out.push(LowerStep::Alloc(AllocatedInst::Branch {
+                    condition: inv,
+                    target: not_taken,
+                }));
+                counters.branches += 1;
+            } else {
+                out.push(LowerStep::Alloc(AllocatedInst::Branch {
+                    condition: cond,
+                    target: taken,
+                }));
+                out.push(LowerStep::Alloc(AllocatedInst::Jump { target: not_taken }));
+                counters.branches += 2;
+            }
+        }
+        CondBranchShape::DoubleOrderedEqual => {
+            out.push(LowerStep::Alloc(AllocatedInst::Branch {
+                condition: Condition::Parity,
+                target: not_taken,
+            }));
+            out.push(LowerStep::Alloc(AllocatedInst::Branch {
+                condition: Condition::Equal,
+                target: taken,
+            }));
+            counters.branches += 2;
+            if next_block_label != Some(not_taken) {
+                out.push(LowerStep::Alloc(AllocatedInst::Jump { target: not_taken }));
+                counters.branches += 1;
+            }
+        }
+        CondBranchShape::DoubleUnorderedNotEqual => {
+            out.push(LowerStep::Alloc(AllocatedInst::Branch {
+                condition: Condition::Parity,
+                target: taken,
+            }));
+            out.push(LowerStep::Alloc(AllocatedInst::Branch {
+                condition: Condition::NotEqual,
+                target: taken,
+            }));
+            counters.branches += 2;
+            if next_block_label != Some(not_taken) {
+                out.push(LowerStep::Alloc(AllocatedInst::Jump { target: not_taken }));
+                counters.branches += 1;
+            }
+        }
+    }
+}
+
+fn emit_cond_branch_taken_only(
+    shape: CondBranchShape,
+    taken: Label,
+    next_internal_label: &mut u32,
+    counters: &mut X86AdapterCounters,
+    out: &mut Vec<LowerStep>,
+) {
+    match shape {
+        CondBranchShape::Single(cond) => {
+            out.push(LowerStep::Alloc(AllocatedInst::Branch {
+                condition: cond,
+                target: taken,
+            }));
+            counters.branches += 1;
+        }
+        CondBranchShape::DoubleOrderedEqual => {
+            let skip = Label(*next_internal_label);
+            *next_internal_label += 1;
+            out.push(LowerStep::Alloc(AllocatedInst::Branch {
+                condition: Condition::Parity,
+                target: skip,
+            }));
+            out.push(LowerStep::Alloc(AllocatedInst::Branch {
+                condition: Condition::Equal,
+                target: taken,
+            }));
+            out.push(LowerStep::Alloc(AllocatedInst::Label(skip)));
+            counters.branches += 2;
+        }
+        CondBranchShape::DoubleUnorderedNotEqual => {
+            out.push(LowerStep::Alloc(AllocatedInst::Branch {
+                condition: Condition::Parity,
+                target: taken,
+            }));
+            out.push(LowerStep::Alloc(AllocatedInst::Branch {
+                condition: Condition::NotEqual,
+                target: taken,
+            }));
+            counters.branches += 2;
+        }
+    }
+}
+
+fn lower_steps_to_gpr(
+    steps: &[LowerStep],
+    frame: Option<&FramePlan>,
+) -> Result<(Vec<AllocatedInst>, Vec<GprInst>), X86LowerError> {
+    let mut allocated_insts = Vec::with_capacity(steps.len());
+    let mut gpr_insts = Vec::with_capacity(steps.len() + 4);
+    let framed = frame.is_some();
+
+    let all_alloc = steps.iter().all(|s| matches!(s, LowerStep::Alloc(_)));
+    if all_alloc {
+        for step in steps {
+            let LowerStep::Alloc(inst) = *step else {
+                unreachable!()
+            };
+            allocated_insts.push(inst);
+        }
+        gpr_insts = lower_procedure(&allocated_insts, frame)?;
+        return Ok((allocated_insts, gpr_insts));
+    }
+
+    if let Some(plan) = frame {
+        gpr_insts.push(frame_enter(plan.frame_size)?);
+    }
+    let mut batch: Vec<AllocatedInst> = Vec::new();
+    let flush_batch = |batch: &mut Vec<AllocatedInst>,
+                       gpr_insts: &mut Vec<GprInst>|
+     -> Result<(), X86LowerError> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        // Lower each AllocatedInst through public `lower_procedure` without
+        // emitting extra prologues; handle `Return` frame-leave explicitly.
+        for inst in batch.drain(..) {
+            if matches!(inst, AllocatedInst::Return) {
+                if framed {
+                    gpr_insts.push(frame_leave());
+                }
+                gpr_insts.push(GprInst::Ret);
+            } else {
+                let lowered = lower_procedure(&[inst], None)?;
+                gpr_insts.extend(lowered);
+            }
+        }
+        Ok(())
+    };
+
+    for &step in steps {
+        match step {
+            LowerStep::Alloc(inst) => {
+                allocated_insts.push(inst);
+                batch.push(inst);
+            }
+            LowerStep::Raw(gpr) => {
+                flush_batch(&mut batch, &mut gpr_insts)?;
+                gpr_insts.push(gpr);
+            }
+        }
+    }
+    flush_batch(&mut batch, &mut gpr_insts)?;
+    Ok((allocated_insts, gpr_insts))
+}
+
+/// Lower an already-allocated [`CompiledAir`] whole scalar procedure to
+/// checked x86-64 instructions, frame layout, slow-exit/origin maps, and
+/// verified [`EncodedGpr`] bytes with explicit options and [`WorkBudget`].
+pub fn lower_compiled_air_to_x86_64_with_options(
     compiled: &CompiledAir,
+    proc_for_origins: Option<&Procedure>,
+    options: X86AdapterOptions,
     budget: WorkBudget,
 ) -> Result<X86LoweredProcedure, X86LowerError> {
     let mut tracker = budget.tracker("b3_x86_64_adapter");
@@ -954,21 +1924,47 @@ pub fn lower_compiled_air_to_x86_64_with_budget(
     if compiled.blocks.is_empty() {
         return Err(X86LowerError::EmptyProcedure);
     }
-    if compiled.uses_fp_bank() {
-        return Err(X86LowerError::UnsupportedBank(Bank::Fp));
-    }
     for &reg in &compiled.gp_palette {
         let _ = gpr_checked(reg)?;
     }
     for &reg in compiled.selection.precolored_gprs().values() {
         let _ = gpr_checked(reg)?;
     }
+    for &reg in &compiled.fp_palette {
+        let _ = xmm_checked(reg)?;
+    }
+    for &reg in compiled.selection.precolored_fprs().values() {
+        let _ = xmm_checked(reg)?;
+    }
+    if compiled.uses_fp_bank() && compiled.fp_palette.is_empty() {
+        return Err(X86LowerError::UnsupportedBank(Bank::Fp));
+    }
 
     let return_type = compiled.return_scalar_type()?;
-    if let Some(ty) = return_type
-        && !ty.is_int()
-    {
-        return Err(X86LowerError::UnsupportedType(ty));
+    if matches!(return_type, Some(AirScalarType::Float)) {
+        return Err(X86LowerError::UnsupportedType(AirScalarType::Float));
+    }
+
+    // Validate heap accesses upfront against effect summary and bounded config.
+    let heap_summary = compiled.analyze_heap_accesses();
+    if heap_summary.loads > 0 || heap_summary.stores > 0 || heap_summary.fences > 0 {
+        let Some(heap_cfg) = options.heap else {
+            return Err(X86LowerError::UnsupportedOp {
+                block: 0,
+                inst: 0,
+                detail: "heap Load/Store/Fence requires explicit X86HeapConfig",
+            });
+        };
+        if i64::from(heap_cfg.bound_bytes) > MODEL_MEMORY_WINDOW {
+            return Err(X86LowerError::UnsupportedHeapAccess(
+                "bound_bytes exceeds MODEL_MEMORY_WINDOW",
+            ));
+        }
+        if !heap_summary.is_valid_bounded_fixed_offset(heap_cfg.bound_bytes) {
+            return Err(X86LowerError::UnsupportedHeapAccess(
+                "heap accesses must be non-fenced, non-trapping, aligned fixed-offset Int32/Int64/Double without mixed-width overlap within bound_bytes",
+            ));
+        }
     }
 
     let uses_frame_pointer = compiled.blocks.iter().any(|b| {
@@ -980,29 +1976,33 @@ pub fn lower_compiled_air_to_x86_64_with_budget(
         || !compiled.callee_saves.saves.is_empty()
         || uses_frame_pointer;
 
-    // Physical registers legal as transient internal scratches: must be in the
-    // allocated GP palette, never rsp/rbp, and either caller-saved or already
-    // preserved by `callee_saves`.
     let mut saved_mask = 0u16;
     for save in &compiled.callee_saves.saves {
         let g = gpr_checked(save.register)?;
         saved_mask |= 1u16 << g.code();
     }
-    let mut allowed_scratch_mask = 0u16;
+    let mut allowed_gp_mask = 0u16;
     for &reg in &compiled.gp_palette {
         if reg < 16 && reg != RSP_INDEX && reg != RBP_INDEX {
             let is_callee_saved = LINUX_X64_CALLEE_SAVES.contains(&reg);
             if !is_callee_saved || (saved_mask & (1u16 << reg)) != 0 {
-                allowed_scratch_mask |= 1u16 << reg;
+                allowed_gp_mask |= 1u16 << reg;
             }
         }
     }
+    let mut allowed_fp_mask = 0u16;
+    for &reg in &compiled.fp_palette {
+        if reg < 16 {
+            allowed_fp_mask |= 1u16 << reg;
+        }
+    }
 
-    let live_masks = compiled.live_gp_reg_masks();
-    let colored_live_masks = compute_colored_live_masks(compiled);
+    let live_gp_masks = compiled.live_gp_reg_masks();
+    let live_fp_masks = compiled.live_fp_reg_masks();
+    let colored_liveness = compiled.per_inst_colored_liveness();
     let flat_bases = compiled.block_flat_bases();
 
-    let mut allocated_insts: Vec<AllocatedInst> =
+    let mut steps: Vec<LowerStep> =
         Vec::with_capacity(compiled.metrics.compacted_insts.saturating_mul(2) + 8);
     let mut next_internal_label: u32 = compiled
         .blocks
@@ -1010,64 +2010,92 @@ pub fn lower_compiled_air_to_x86_64_with_budget(
         .map(|b| b.air_index.saturating_add(1))
         .max()
         .unwrap_or(0);
+    let mut slow_stubs: Vec<PendingSlowStub> = Vec::new();
+    let mut inline_slow_records: Vec<(u32, ValueId, Origin, Option<u32>, SlowExit)> = Vec::new();
 
-    // Emit callee-save stores once in the entry prologue BEFORE block 0's label
-    // so a block-0 loop header can never overwrite saved caller values.
+    // Emit callee-save stores once in the entry prologue BEFORE block 0's label.
     for save in &compiled.callee_saves.saves {
         tick(&mut tracker, &mut counters)?;
         let reg = gpr_checked(save.register)?;
         let disp = i32::try_from(save.offset_from_fp)
             .map_err(|_| X86LowerError::FrameOffsetOutOfRange(save.offset_from_fp))?;
-        allocated_insts.push(AllocatedInst::Move {
+        steps.push(LowerStep::Alloc(AllocatedInst::Move {
             width: GprWidth::W64,
             dst: Place::Stack {
                 disp,
                 byte_size: save.byte_size,
             },
             src: Place::Reg(reg),
-        });
+        }));
         counters.callee_save_moves += 1;
     }
+
+    let origin_for = |air_block: u32, op_idx: u32, b3_val: ValueId, stackmap_idx: Option<u32>| {
+        if let Some(sm_i) = stackmap_idx
+            && let Some(sm) = compiled.stackmaps.get(sm_i as usize)
+        {
+            return sm.origin;
+        }
+        if let Some(sm) = compiled.stackmap_for_op(air_block, op_idx) {
+            return sm.origin;
+        }
+        proc_for_origins
+            .and_then(|p| p.get_value(b3_val))
+            .map_or(Origin::NONE, |v| v.origin())
+    };
 
     for (bi, block) in compiled.blocks.iter().enumerate() {
         tick(&mut tracker, &mut counters)?;
         counters.blocks_lowered += 1;
-        allocated_insts.push(AllocatedInst::Label(Label(block.air_index)));
+        steps.push(LowerStep::Alloc(AllocatedInst::Label(Label(
+            block.air_index,
+        ))));
         let next_block_index = compiled.blocks.get(bi + 1).map(|b| b.air_index);
 
-        for (op_pos, (&op, &sel_idx)) in block.ops.iter().zip(&block.selected_indices).enumerate() {
+        for (op_pos, ((&op, &sel_idx), &b3_val)) in block
+            .ops
+            .iter()
+            .zip(&block.selected_indices)
+            .zip(&block.b3_values)
+            .enumerate()
+        {
             tick(&mut tracker, &mut counters)?;
             counters.air_ops_lowered += 1;
             let op_idx = op_pos as u32;
             let flat_idx = flat_bases[block.air_index as usize] + sel_idx as usize;
             let raw_spill = &compiled.rewrite.insts[flat_idx];
-            let colored_live = colored_live_masks[block.air_index as usize][sel_idx as usize];
+            let colored_live = colored_liveness[block.air_index as usize][sel_idx as usize];
             let sanitized_spill = sanitize_inst_spill(
                 raw_spill,
                 colored_live,
-                allowed_scratch_mask,
+                allowed_gp_mask,
+                allowed_fp_mask,
                 block.air_index,
                 op_idx,
             )?;
             let inst_spill = sanitized_spill.as_ref().unwrap_or(raw_spill);
 
-            let mut live_mask = live_masks[block.air_index as usize][sel_idx as usize];
+            let mut gp_live_mask = live_gp_masks[block.air_index as usize][sel_idx as usize];
+            let mut fp_live_mask = live_fp_masks[block.air_index as usize][sel_idx as usize];
             for tr in inst_spill
                 .fills
                 .transfers
                 .iter()
                 .chain(&inst_spill.spills.transfers)
             {
-                if tr.tmp.bank == Bank::Gp && tr.scratch < 16 {
-                    live_mask |= 1u16 << tr.scratch;
+                if tr.scratch < 16 {
+                    match tr.tmp.bank {
+                        Bank::Gp => gp_live_mask |= 1u16 << tr.scratch,
+                        Bank::Fp => fp_live_mask |= 1u16 << tr.scratch,
+                    }
                 }
             }
 
-            // Emit spill fills before the instruction.
+            // Emit GP and FP spill fills before the instruction.
             emit_spill_moves(
                 &inst_spill.fills,
                 &compiled.allocation,
-                &mut allocated_insts,
+                &mut steps,
                 &mut tracker,
                 &mut counters,
                 true,
@@ -1078,49 +2106,107 @@ pub fn lower_compiled_air_to_x86_64_with_budget(
                 AirOp::Nop => {}
                 AirOp::MoveImm32 { dst, value } => {
                     let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
-                    allocated_insts.push(AllocatedInst::Move {
+                    steps.push(LowerStep::Alloc(AllocatedInst::Move {
                         width: GprWidth::W32,
                         dst: Place::Reg(r_dst),
                         src: Place::Imm(i64::from(value)),
-                    });
+                    }));
                 }
                 AirOp::MoveImm64 { dst, value } => {
                     let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
-                    allocated_insts.push(AllocatedInst::Move {
+                    steps.push(LowerStep::Alloc(AllocatedInst::Move {
                         width: GprWidth::W64,
                         dst: Place::Reg(r_dst),
                         src: Place::Imm(value),
-                    });
+                    }));
+                }
+                AirOp::MoveImmF64 { dst, bits } => {
+                    let x_dst = def_xmm(inst_spill, dst, block.air_index, op_idx)?;
+                    let (gp_tmp, borrowed) = pick_or_borrow_gp(allowed_gp_mask, gp_live_mask, &[])
+                        .ok_or(X86LowerError::NoScratchForTwoAddress {
+                            block: block.air_index,
+                            inst: op_idx,
+                            detail: "no GP scratch available to materialize Double constant",
+                        })?;
+                    if borrowed {
+                        steps.push(LowerStep::Raw(GprInst::Push(gp_tmp)));
+                    }
+                    steps.push(LowerStep::Alloc(AllocatedInst::Move {
+                        width: GprWidth::W64,
+                        dst: Place::Reg(gp_tmp),
+                        src: Place::Imm(bits as i64),
+                    }));
+                    steps.push(LowerStep::Raw(GprInst::Push(gp_tmp)));
+                    steps.push(LowerStep::Raw(GprInst::FpMove {
+                        dst: x_dst,
+                        src: FpOperand::Memory {
+                            base: Gpr::Rsp,
+                            disp: 0,
+                        },
+                    }));
+                    steps.push(LowerStep::Raw(GprInst::Pop(gp_tmp)));
+                    if borrowed {
+                        steps.push(LowerStep::Raw(GprInst::Pop(gp_tmp)));
+                    }
                 }
                 AirOp::CopyReg { src, dst } => {
                     let r_src = use_gpr(inst_spill, src, block.air_index, op_idx)?;
                     let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
                     if r_dst != r_src {
-                        allocated_insts.push(AllocatedInst::Move {
+                        steps.push(LowerStep::Alloc(AllocatedInst::Move {
                             width: GprWidth::W64,
                             dst: Place::Reg(r_dst),
                             src: Place::Reg(r_src),
-                        });
+                        }));
                     }
                 }
                 AirOp::LoadFramePointer { dst } => {
                     let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
-                    allocated_insts.push(AllocatedInst::Move {
+                    steps.push(LowerStep::Alloc(AllocatedInst::Move {
                         width: GprWidth::W64,
                         dst: Place::Reg(r_dst),
                         src: Place::Reg(Gpr::Rbp),
-                    });
+                    }));
+                }
+                AirOp::Move {
+                    ty: AirScalarType::Double,
+                    src,
+                    dst,
+                } => {
+                    let x_src = use_xmm(inst_spill, src, block.air_index, op_idx)?;
+                    let x_dst = def_xmm(inst_spill, dst, block.air_index, op_idx)?;
+                    if x_dst != x_src {
+                        steps.push(LowerStep::Alloc(AllocatedInst::FpMove {
+                            dst: Place::Xmm(x_dst),
+                            src: Place::Xmm(x_src),
+                        }));
+                    }
                 }
                 AirOp::Move { ty, src, dst } => {
                     let width = gpr_width_of_scalar(ty)?;
                     let r_src = use_gpr(inst_spill, src, block.air_index, op_idx)?;
                     let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
                     if r_dst != r_src || width == GprWidth::W32 {
-                        allocated_insts.push(AllocatedInst::Move {
+                        steps.push(LowerStep::Alloc(AllocatedInst::Move {
                             width,
                             dst: Place::Reg(r_dst),
                             src: Place::Reg(r_src),
-                        });
+                        }));
+                    }
+                }
+                AirOp::PhiRead {
+                    ty: AirScalarType::Double,
+                    shadow,
+                    dst,
+                } => {
+                    let x_src = use_xmm(inst_spill, shadow, block.air_index, op_idx)?;
+                    let x_dst = def_xmm(inst_spill, dst, block.air_index, op_idx)?;
+                    if x_dst != x_src {
+                        steps.push(LowerStep::Alloc(AllocatedInst::FpMove {
+                            dst: Place::Xmm(x_dst),
+                            src: Place::Xmm(x_src),
+                        }));
+                        counters.phi_moves += 1;
                     }
                 }
                 AirOp::PhiRead { ty, shadow, dst } => {
@@ -1128,11 +2214,31 @@ pub fn lower_compiled_air_to_x86_64_with_budget(
                     let r_src = use_gpr(inst_spill, shadow, block.air_index, op_idx)?;
                     let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
                     if r_dst != r_src || width == GprWidth::W32 {
-                        allocated_insts.push(AllocatedInst::Move {
+                        steps.push(LowerStep::Alloc(AllocatedInst::Move {
                             width,
                             dst: Place::Reg(r_dst),
                             src: Place::Reg(r_src),
-                        });
+                        }));
+                        counters.phi_moves += 1;
+                    }
+                }
+                AirOp::UpsilonMove {
+                    ty: AirScalarType::Double,
+                    src,
+                    shadow,
+                } => {
+                    let src_tmp = src.as_tmp().ok_or(X86LowerError::UnsupportedOp {
+                        block: block.air_index,
+                        inst: op_idx,
+                        detail: "Double UpsilonMove requires XMM temporary source",
+                    })?;
+                    let x_src = use_xmm(inst_spill, src_tmp, block.air_index, op_idx)?;
+                    let x_dst = def_xmm(inst_spill, shadow, block.air_index, op_idx)?;
+                    if x_dst != x_src {
+                        steps.push(LowerStep::Alloc(AllocatedInst::FpMove {
+                            dst: Place::Xmm(x_dst),
+                            src: Place::Xmm(x_src),
+                        }));
                         counters.phi_moves += 1;
                     }
                 }
@@ -1141,11 +2247,11 @@ pub fn lower_compiled_air_to_x86_64_with_budget(
                     let src_place = operand_place(inst_spill, src, block.air_index, op_idx)?;
                     let r_dst = def_gpr(inst_spill, shadow, block.air_index, op_idx)?;
                     if src_place != Place::Reg(r_dst) || width == GprWidth::W32 {
-                        allocated_insts.push(AllocatedInst::Move {
+                        steps.push(LowerStep::Alloc(AllocatedInst::Move {
                             width,
                             dst: Place::Reg(r_dst),
                             src: src_place,
-                        });
+                        }));
                         counters.phi_moves += 1;
                     }
                 }
@@ -1160,82 +2266,176 @@ pub fn lower_compiled_air_to_x86_64_with_budget(
                     | (Opcode::ZExt32, AirScalarType::Int32, AirScalarType::Int64) => {
                         let r_src = use_gpr(inst_spill, src, block.air_index, op_idx)?;
                         let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
-                        allocated_insts.push(AllocatedInst::Move {
+                        steps.push(LowerStep::Alloc(AllocatedInst::Move {
                             width: GprWidth::W32,
                             dst: Place::Reg(r_dst),
                             src: Place::Reg(r_src),
-                        });
+                        }));
                     }
                     (Opcode::Neg, t1, t2) if t1.is_int() && t1 == t2 => {
                         let width = gpr_width_of_scalar(t1)?;
                         let r_src = use_gpr(inst_spill, src, block.air_index, op_idx)?;
                         let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
                         if r_dst != r_src {
-                            allocated_insts.push(AllocatedInst::Move {
-                                width,
-                                dst: Place::Reg(r_dst),
-                                src: Place::Imm(0),
-                            });
-                            allocated_insts.push(AllocatedInst::Sub {
+                            steps.push(LowerStep::Alloc(AllocatedInst::Move {
                                 width,
                                 dst: Place::Reg(r_dst),
                                 src: Place::Reg(r_src),
-                            });
-                        } else {
-                            let scratch = pick_scratch(allowed_scratch_mask, live_mask, &[r_dst])
-                                .ok_or(X86LowerError::NoScratchForTwoAddress {
-                                block: block.air_index,
-                                inst: op_idx,
-                                detail: "no free scratch register to lower in-place Neg",
-                            })?;
-                            allocated_insts.push(AllocatedInst::Move {
-                                width,
-                                dst: Place::Reg(scratch),
-                                src: Place::Imm(0),
-                            });
-                            allocated_insts.push(AllocatedInst::Sub {
-                                width,
-                                dst: Place::Reg(scratch),
-                                src: Place::Reg(r_src),
-                            });
-                            allocated_insts.push(AllocatedInst::Move {
-                                width,
-                                dst: Place::Reg(r_dst),
-                                src: Place::Reg(scratch),
-                            });
+                            }));
                         }
+                        steps.push(LowerStep::Alloc(AllocatedInst::Neg {
+                            width,
+                            dst: Place::Reg(r_dst),
+                        }));
+                    }
+                    (Opcode::BitwiseCast, AirScalarType::Int64, AirScalarType::Double) => {
+                        let r_src = use_gpr(inst_spill, src, block.air_index, op_idx)?;
+                        let x_dst = def_xmm(inst_spill, dst, block.air_index, op_idx)?;
+                        steps.push(LowerStep::Raw(GprInst::Push(r_src)));
+                        steps.push(LowerStep::Raw(GprInst::FpMove {
+                            dst: x_dst,
+                            src: FpOperand::Memory {
+                                base: Gpr::Rsp,
+                                disp: 0,
+                            },
+                        }));
+                        steps.push(LowerStep::Raw(GprInst::Pop(r_src)));
+                    }
+                    (Opcode::BitwiseCast, AirScalarType::Double, AirScalarType::Int64) => {
+                        let x_src = use_xmm(inst_spill, src, block.air_index, op_idx)?;
+                        let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
+                        steps.push(LowerStep::Raw(GprInst::Push(r_dst)));
+                        steps.push(LowerStep::Raw(GprInst::FpStore {
+                            src: x_src,
+                            base: Gpr::Rsp,
+                            disp: 0,
+                        }));
+                        steps.push(LowerStep::Raw(GprInst::Pop(r_dst)));
                     }
                     _ => {
                         return Err(X86LowerError::UnsupportedOp {
                             block: block.air_index,
                             inst: op_idx,
-                            detail: "unary opcode/type is outside x86-64 integer adapter",
+                            detail: "unary opcode/type is outside x86-64 scalar adapter",
                         });
                     }
                 },
                 AirOp::Binary {
-                    op: bin_op @ (Opcode::Add | Opcode::Sub),
+                    op:
+                        bin_op @ (Opcode::Add
+                        | Opcode::Sub
+                        | Opcode::Mul
+                        | Opcode::BitAnd
+                        | Opcode::BitOr
+                        | Opcode::BitXor),
                     ty,
                     lhs,
                     rhs,
                     dst,
                     ..
-                } => {
+                } if ty.is_int() => {
                     let width = gpr_width_of_scalar(ty)?;
                     let r_lhs = use_gpr(inst_spill, lhs, block.air_index, op_idx)?;
                     let rhs_place = operand_place(inst_spill, rhs, block.air_index, op_idx)?;
                     let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
-                    emit_two_address_add_sub(
-                        bin_op == Opcode::Add,
+                    emit_two_address_int_binop(
+                        bin_op,
                         width,
                         r_dst,
                         r_lhs,
                         rhs_place,
-                        allowed_scratch_mask,
-                        live_mask,
+                        allowed_gp_mask,
+                        gp_live_mask,
                         block.air_index,
                         op_idx,
-                        &mut allocated_insts,
+                        &mut steps,
+                    )?;
+                }
+                AirOp::Binary {
+                    op: sh_op @ (Opcode::Shl | Opcode::SShr | Opcode::ZShr),
+                    ty,
+                    lhs,
+                    rhs,
+                    dst,
+                    ..
+                } if ty.is_int() => {
+                    let width = gpr_width_of_scalar(ty)?;
+                    let r_lhs = use_gpr(inst_spill, lhs, block.air_index, op_idx)?;
+                    let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
+                    emit_shift(
+                        sh_op,
+                        width,
+                        r_lhs,
+                        rhs,
+                        r_dst,
+                        inst_spill,
+                        allowed_gp_mask,
+                        gp_live_mask,
+                        colored_live.gp_live_out,
+                        block.air_index,
+                        op_idx,
+                        &mut steps,
+                    )?;
+                }
+                AirOp::Binary {
+                    op: div_op @ (Opcode::Div | Opcode::Mod | Opcode::UDiv | Opcode::UMod),
+                    chill,
+                    ty,
+                    lhs,
+                    rhs,
+                    dst,
+                } if ty.is_int() => {
+                    let width = gpr_width_of_scalar(ty)?;
+                    let r_lhs = use_gpr(inst_spill, lhs, block.air_index, op_idx)?;
+                    let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
+                    let origin = origin_for(block.air_index, op_idx, b3_val, None);
+                    emit_divide_or_mod(
+                        div_op,
+                        chill,
+                        width,
+                        r_lhs,
+                        rhs,
+                        r_dst,
+                        inst_spill,
+                        allowed_gp_mask,
+                        gp_live_mask,
+                        colored_live.gp_live_out,
+                        block.air_index,
+                        op_idx,
+                        b3_val,
+                        origin,
+                        &mut next_internal_label,
+                        &mut slow_stubs,
+                        &mut counters,
+                        &mut steps,
+                    )?;
+                }
+                AirOp::Binary {
+                    op: fp_op @ (Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div),
+                    ty: AirScalarType::Double,
+                    lhs,
+                    rhs,
+                    dst,
+                    ..
+                } => {
+                    let x_lhs = use_xmm(inst_spill, lhs, block.air_index, op_idx)?;
+                    let rhs_tmp = rhs.as_tmp().ok_or(X86LowerError::UnsupportedOp {
+                        block: block.air_index,
+                        inst: op_idx,
+                        detail: "Double binary op requires XMM temporary rhs",
+                    })?;
+                    let x_rhs = use_xmm(inst_spill, rhs_tmp, block.air_index, op_idx)?;
+                    let x_dst = def_xmm(inst_spill, dst, block.air_index, op_idx)?;
+                    emit_two_address_fp_binop(
+                        fp_op,
+                        x_dst,
+                        x_lhs,
+                        x_rhs,
+                        allowed_fp_mask,
+                        fp_live_mask,
+                        block.air_index,
+                        op_idx,
+                        &mut steps,
                     )?;
                 }
                 AirOp::Compare {
@@ -1245,39 +2445,150 @@ pub fn lower_compiled_air_to_x86_64_with_budget(
                     rhs,
                     dst,
                 } => {
-                    let width = gpr_width_of_scalar(operand_ty)?;
-                    let cond =
-                        int_cmp_condition(cmp_op).ok_or(X86LowerError::UnsupportedCondition {
-                            block: block.air_index,
-                            inst: op_idx,
-                            detail: "comparison opcode is outside x86-64 integer adapter",
-                        })?;
-                    let r_lhs = use_gpr(inst_spill, lhs, block.air_index, op_idx)?;
-                    let rhs_place = operand_place(inst_spill, rhs, block.air_index, op_idx)?;
+                    let shape = emit_condition(
+                        AirCondition::Compare {
+                            op: cmp_op,
+                            operand_ty,
+                            lhs,
+                            rhs,
+                        },
+                        inst_spill,
+                        allowed_gp_mask,
+                        gp_live_mask,
+                        block.air_index,
+                        op_idx,
+                        &mut steps,
+                    )?;
                     let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
                     let done = Label(next_internal_label);
                     next_internal_label += 1;
-                    // Cmp reads inputs before Move overwrites dst; Move leaves flags intact.
-                    allocated_insts.push(AllocatedInst::Cmp {
-                        width,
-                        left: Place::Reg(r_lhs),
-                        right: rhs_place,
-                    });
-                    allocated_insts.push(AllocatedInst::Move {
-                        width: GprWidth::W32,
-                        dst: Place::Reg(r_dst),
-                        src: Place::Imm(1),
-                    });
-                    allocated_insts.push(AllocatedInst::Branch {
-                        condition: cond,
-                        target: done,
-                    });
-                    allocated_insts.push(AllocatedInst::Move {
-                        width: GprWidth::W32,
-                        dst: Place::Reg(r_dst),
-                        src: Place::Imm(0),
-                    });
-                    allocated_insts.push(AllocatedInst::Label(done));
+                    match shape {
+                        CondBranchShape::Single(cond) => {
+                            steps.push(LowerStep::Alloc(AllocatedInst::Move {
+                                width: GprWidth::W32,
+                                dst: Place::Reg(r_dst),
+                                src: Place::Imm(1),
+                            }));
+                            steps.push(LowerStep::Alloc(AllocatedInst::Branch {
+                                condition: cond,
+                                target: done,
+                            }));
+                            steps.push(LowerStep::Alloc(AllocatedInst::Move {
+                                width: GprWidth::W32,
+                                dst: Place::Reg(r_dst),
+                                src: Place::Imm(0),
+                            }));
+                            steps.push(LowerStep::Alloc(AllocatedInst::Label(done)));
+                            counters.branches += 1;
+                        }
+                        CondBranchShape::DoubleOrderedEqual => {
+                            steps.push(LowerStep::Alloc(AllocatedInst::Move {
+                                width: GprWidth::W32,
+                                dst: Place::Reg(r_dst),
+                                src: Place::Imm(0),
+                            }));
+                            steps.push(LowerStep::Alloc(AllocatedInst::Branch {
+                                condition: Condition::Parity,
+                                target: done,
+                            }));
+                            steps.push(LowerStep::Alloc(AllocatedInst::Branch {
+                                condition: Condition::NotEqual,
+                                target: done,
+                            }));
+                            steps.push(LowerStep::Alloc(AllocatedInst::Move {
+                                width: GprWidth::W32,
+                                dst: Place::Reg(r_dst),
+                                src: Place::Imm(1),
+                            }));
+                            steps.push(LowerStep::Alloc(AllocatedInst::Label(done)));
+                            counters.branches += 2;
+                        }
+                        CondBranchShape::DoubleUnorderedNotEqual => {
+                            steps.push(LowerStep::Alloc(AllocatedInst::Move {
+                                width: GprWidth::W32,
+                                dst: Place::Reg(r_dst),
+                                src: Place::Imm(1),
+                            }));
+                            steps.push(LowerStep::Alloc(AllocatedInst::Branch {
+                                condition: Condition::Parity,
+                                target: done,
+                            }));
+                            steps.push(LowerStep::Alloc(AllocatedInst::Branch {
+                                condition: Condition::NotEqual,
+                                target: done,
+                            }));
+                            steps.push(LowerStep::Alloc(AllocatedInst::Move {
+                                width: GprWidth::W32,
+                                dst: Place::Reg(r_dst),
+                                src: Place::Imm(0),
+                            }));
+                            steps.push(LowerStep::Alloc(AllocatedInst::Label(done)));
+                            counters.branches += 2;
+                        }
+                    }
+                }
+                AirOp::Select {
+                    ty: AirScalarType::Double,
+                    condition,
+                    if_true,
+                    if_false,
+                    dst,
+                } => {
+                    let shape = emit_condition(
+                        condition,
+                        inst_spill,
+                        allowed_gp_mask,
+                        gp_live_mask,
+                        block.air_index,
+                        op_idx,
+                        &mut steps,
+                    )?;
+                    let x_true = use_xmm(
+                        inst_spill,
+                        if_true.as_tmp().ok_or(X86LowerError::UnsupportedOp {
+                            block: block.air_index,
+                            inst: op_idx,
+                            detail: "Double Select requires XMM if_true",
+                        })?,
+                        block.air_index,
+                        op_idx,
+                    )?;
+                    let x_false = use_xmm(
+                        inst_spill,
+                        if_false.as_tmp().ok_or(X86LowerError::UnsupportedOp {
+                            block: block.air_index,
+                            inst: op_idx,
+                            detail: "Double Select requires XMM if_false",
+                        })?,
+                        block.air_index,
+                        op_idx,
+                    )?;
+                    let x_dst = def_xmm(inst_spill, dst, block.air_index, op_idx)?;
+                    let true_lbl = Label(next_internal_label);
+                    let done_lbl = Label(next_internal_label + 1);
+                    next_internal_label += 2;
+                    emit_cond_branch_taken_only(
+                        shape,
+                        true_lbl,
+                        &mut next_internal_label,
+                        &mut counters,
+                        &mut steps,
+                    );
+                    if x_false != x_dst {
+                        steps.push(LowerStep::Alloc(AllocatedInst::FpMove {
+                            dst: Place::Xmm(x_dst),
+                            src: Place::Xmm(x_false),
+                        }));
+                    }
+                    steps.push(LowerStep::Alloc(AllocatedInst::Jump { target: done_lbl }));
+                    steps.push(LowerStep::Alloc(AllocatedInst::Label(true_lbl)));
+                    if x_true != x_dst {
+                        steps.push(LowerStep::Alloc(AllocatedInst::FpMove {
+                            dst: Place::Xmm(x_dst),
+                            src: Place::Xmm(x_true),
+                        }));
+                    }
+                    steps.push(LowerStep::Alloc(AllocatedInst::Label(done_lbl)));
                     counters.branches += 1;
                 }
                 AirOp::Select {
@@ -1288,14 +2599,14 @@ pub fn lower_compiled_air_to_x86_64_with_budget(
                     dst,
                 } => {
                     let width = gpr_width_of_scalar(ty)?;
-                    let taken_cond = emit_condition(
+                    let shape = emit_condition(
                         condition,
                         inst_spill,
-                        allowed_scratch_mask,
-                        live_mask,
+                        allowed_gp_mask,
+                        gp_live_mask,
                         block.air_index,
                         op_idx,
-                        &mut allocated_insts,
+                        &mut steps,
                     )?;
                     let true_place = operand_place(inst_spill, if_true, block.air_index, op_idx)?;
                     let false_place = operand_place(inst_spill, if_false, block.air_index, op_idx)?;
@@ -1303,37 +2614,332 @@ pub fn lower_compiled_air_to_x86_64_with_budget(
                     let true_lbl = Label(next_internal_label);
                     let done_lbl = Label(next_internal_label + 1);
                     next_internal_label += 2;
-                    allocated_insts.push(AllocatedInst::Branch {
-                        condition: taken_cond,
-                        target: true_lbl,
-                    });
+                    emit_cond_branch_taken_only(
+                        shape,
+                        true_lbl,
+                        &mut next_internal_label,
+                        &mut counters,
+                        &mut steps,
+                    );
                     if false_place != Place::Reg(r_dst) || width == GprWidth::W32 {
-                        allocated_insts.push(AllocatedInst::Move {
+                        steps.push(LowerStep::Alloc(AllocatedInst::Move {
                             width,
                             dst: Place::Reg(r_dst),
                             src: false_place,
-                        });
+                        }));
                     }
-                    allocated_insts.push(AllocatedInst::Jump { target: done_lbl });
-                    allocated_insts.push(AllocatedInst::Label(true_lbl));
+                    steps.push(LowerStep::Alloc(AllocatedInst::Jump { target: done_lbl }));
+                    steps.push(LowerStep::Alloc(AllocatedInst::Label(true_lbl)));
                     if true_place != Place::Reg(r_dst) || width == GprWidth::W32 {
-                        allocated_insts.push(AllocatedInst::Move {
+                        steps.push(LowerStep::Alloc(AllocatedInst::Move {
                             width,
                             dst: Place::Reg(r_dst),
                             src: true_place,
-                        });
+                        }));
                     }
-                    allocated_insts.push(AllocatedInst::Label(done_lbl));
-                    counters.branches += 2;
+                    steps.push(LowerStep::Alloc(AllocatedInst::Label(done_lbl)));
+                    counters.branches += 1;
                 }
-                AirOp::Check { .. }
-                | AirOp::CheckAlwaysExit { .. }
-                | AirOp::CheckedBinary { .. } => {
-                    return Err(X86LowerError::UnsupportedOp {
-                        block: block.air_index,
-                        inst: op_idx,
-                        detail: "checked exits require SlowExit which is not exported by public crate::air",
+                AirOp::Check {
+                    condition,
+                    stackmap,
+                } => {
+                    let shape = emit_condition(
+                        condition,
+                        inst_spill,
+                        allowed_gp_mask,
+                        gp_live_mask,
+                        block.air_index,
+                        op_idx,
+                        &mut steps,
+                    )?;
+                    let slow_lbl = Label(next_internal_label);
+                    next_internal_label += 1;
+                    emit_cond_branch_taken_only(
+                        shape,
+                        slow_lbl,
+                        &mut next_internal_label,
+                        &mut counters,
+                        &mut steps,
+                    );
+                    let origin = origin_for(block.air_index, op_idx, b3_val, Some(stackmap));
+                    slow_stubs.push(PendingSlowStub {
+                        label: slow_lbl,
+                        reason: SlowExit::Host("b3_check"),
+                        air_block: block.air_index,
+                        b3_value: b3_val,
+                        origin,
+                        stackmap_index: Some(stackmap),
                     });
+                }
+                AirOp::CheckAlwaysExit { stackmap } => {
+                    let reason = SlowExit::Host("b3_check_always_exit");
+                    let origin = origin_for(block.air_index, op_idx, b3_val, Some(stackmap));
+                    steps.push(LowerStep::Alloc(AllocatedInst::SlowExit(reason)));
+                    inline_slow_records.push((
+                        block.air_index,
+                        b3_val,
+                        origin,
+                        Some(stackmap),
+                        reason,
+                    ));
+                    counters.slow_exits += 1;
+                }
+                AirOp::CheckedBinary {
+                    op: chk_op @ (Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul),
+                    ty,
+                    lhs,
+                    rhs,
+                    dst,
+                    stackmap,
+                } => {
+                    let width = gpr_width_of_scalar(ty)?;
+                    let r_lhs = use_gpr(inst_spill, lhs, block.air_index, op_idx)?;
+                    let rhs_place = operand_place(inst_spill, rhs, block.air_index, op_idx)?;
+                    let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
+                    emit_two_address_int_binop(
+                        chk_op,
+                        width,
+                        r_dst,
+                        r_lhs,
+                        rhs_place,
+                        allowed_gp_mask,
+                        gp_live_mask,
+                        block.air_index,
+                        op_idx,
+                        &mut steps,
+                    )?;
+                    let slow_lbl = Label(next_internal_label);
+                    next_internal_label += 1;
+                    let reason = match width {
+                        GprWidth::W32 => SlowExit::Int32Overflow,
+                        GprWidth::W64 => SlowExit::Host("int64_overflow"),
+                        _ => unreachable!(),
+                    };
+                    steps.push(LowerStep::Alloc(AllocatedInst::Branch {
+                        condition: Condition::Overflow,
+                        target: slow_lbl,
+                    }));
+                    let origin = origin_for(block.air_index, op_idx, b3_val, Some(stackmap));
+                    slow_stubs.push(PendingSlowStub {
+                        label: slow_lbl,
+                        reason,
+                        air_block: block.air_index,
+                        b3_value: b3_val,
+                        origin,
+                        stackmap_index: Some(stackmap),
+                    });
+                    counters.branches += 1;
+                }
+                AirOp::Load { addr, meta, dst } => {
+                    let heap_cfg = options.heap.expect("validated upfront");
+                    let AirAddress::Base { base, offset } = addr else {
+                        return Err(X86LowerError::UnsupportedHeapAccess(
+                            "indexed heap Load declined",
+                        ));
+                    };
+                    let r_base = use_gpr(inst_spill, base, block.air_index, op_idx)?;
+                    let width_bytes = match meta.access_type {
+                        Type::Int32 => 4u32,
+                        Type::Int64 | Type::Double => 8u32,
+                        _ => {
+                            return Err(X86LowerError::UnsupportedHeapAccess(
+                                "unsupported heap Load type",
+                            ));
+                        }
+                    };
+                    let max_base = heap_cfg
+                        .bound_bytes
+                        .checked_sub((offset as u32).saturating_add(width_bytes))
+                        .ok_or(X86LowerError::UnsupportedHeapAccess(
+                            "heap Load offset exceeds bound_bytes",
+                        ))?;
+                    let oob_lbl = Label(next_internal_label);
+                    next_internal_label += 1;
+                    steps.push(LowerStep::Alloc(AllocatedInst::Cmp {
+                        width: GprWidth::W64,
+                        left: Place::Reg(r_base),
+                        right: Place::Imm(i64::from(max_base)),
+                    }));
+                    steps.push(LowerStep::Alloc(AllocatedInst::Branch {
+                        condition: Condition::Above,
+                        target: oob_lbl,
+                    }));
+                    let origin = origin_for(block.air_index, op_idx, b3_val, None);
+                    slow_stubs.push(PendingSlowStub {
+                        label: oob_lbl,
+                        reason: SlowExit::Host("b3_heap_oob"),
+                        air_block: block.air_index,
+                        b3_value: b3_val,
+                        origin,
+                        stackmap_index: None,
+                    });
+                    counters.branches += 1;
+                    match meta.access_type {
+                        Type::Int32 => {
+                            let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
+                            steps.push(LowerStep::Raw(GprInst::Load {
+                                width: GprWidth::W32,
+                                dst: r_dst,
+                                base: r_base,
+                                disp: offset,
+                            }));
+                        }
+                        Type::Int64 => {
+                            let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
+                            steps.push(LowerStep::Raw(GprInst::Load {
+                                width: GprWidth::W64,
+                                dst: r_dst,
+                                base: r_base,
+                                disp: offset,
+                            }));
+                        }
+                        Type::Double => {
+                            let x_dst = def_xmm(inst_spill, dst, block.air_index, op_idx)?;
+                            steps.push(LowerStep::Raw(GprInst::FpMove {
+                                dst: x_dst,
+                                src: FpOperand::Memory {
+                                    base: r_base,
+                                    disp: offset,
+                                },
+                            }));
+                        }
+                        _ => unreachable!(),
+                    }
+                    counters.heap_loads_lowered += 1;
+                }
+                AirOp::Store { value, addr, meta } => {
+                    let heap_cfg = options.heap.expect("validated upfront");
+                    let AirAddress::Base { base, offset } = addr else {
+                        return Err(X86LowerError::UnsupportedHeapAccess(
+                            "indexed heap Store declined",
+                        ));
+                    };
+                    let r_base = use_gpr(inst_spill, base, block.air_index, op_idx)?;
+                    let width_bytes = match meta.access_type {
+                        Type::Int32 => 4u32,
+                        Type::Int64 | Type::Double => 8u32,
+                        _ => {
+                            return Err(X86LowerError::UnsupportedHeapAccess(
+                                "unsupported heap Store type",
+                            ));
+                        }
+                    };
+                    let max_base = heap_cfg
+                        .bound_bytes
+                        .checked_sub((offset as u32).saturating_add(width_bytes))
+                        .ok_or(X86LowerError::UnsupportedHeapAccess(
+                            "heap Store offset exceeds bound_bytes",
+                        ))?;
+                    let oob_lbl = Label(next_internal_label);
+                    next_internal_label += 1;
+                    steps.push(LowerStep::Alloc(AllocatedInst::Cmp {
+                        width: GprWidth::W64,
+                        left: Place::Reg(r_base),
+                        right: Place::Imm(i64::from(max_base)),
+                    }));
+                    steps.push(LowerStep::Alloc(AllocatedInst::Branch {
+                        condition: Condition::Above,
+                        target: oob_lbl,
+                    }));
+                    let origin = origin_for(block.air_index, op_idx, b3_val, None);
+                    slow_stubs.push(PendingSlowStub {
+                        label: oob_lbl,
+                        reason: SlowExit::Host("b3_heap_oob"),
+                        air_block: block.air_index,
+                        b3_value: b3_val,
+                        origin,
+                        stackmap_index: None,
+                    });
+                    counters.branches += 1;
+                    match meta.access_type {
+                        Type::Int32 | Type::Int64 => {
+                            let width = if meta.access_type == Type::Int32 {
+                                GprWidth::W32
+                            } else {
+                                GprWidth::W64
+                            };
+                            match value {
+                                AirOperand::Tmp(src_tmp) => {
+                                    let r_src =
+                                        use_gpr(inst_spill, src_tmp, block.air_index, op_idx)?;
+                                    steps.push(LowerStep::Raw(GprInst::Store {
+                                        width,
+                                        src: r_src,
+                                        base: r_base,
+                                        disp: offset,
+                                    }));
+                                }
+                                AirOperand::Imm32(v) => {
+                                    let (sc, borrowed) =
+                                        pick_or_borrow_gp(allowed_gp_mask, gp_live_mask, &[r_base])
+                                            .ok_or(X86LowerError::NoScratchForTwoAddress {
+                                                block: block.air_index,
+                                                inst: op_idx,
+                                                detail: "no scratch for immediate heap Store",
+                                            })?;
+                                    if borrowed {
+                                        steps.push(LowerStep::Raw(GprInst::Push(sc)));
+                                    }
+                                    steps.push(LowerStep::Alloc(AllocatedInst::Move {
+                                        width,
+                                        dst: Place::Reg(sc),
+                                        src: Place::Imm(i64::from(v)),
+                                    }));
+                                    steps.push(LowerStep::Raw(GprInst::Store {
+                                        width,
+                                        src: sc,
+                                        base: r_base,
+                                        disp: offset,
+                                    }));
+                                    if borrowed {
+                                        steps.push(LowerStep::Raw(GprInst::Pop(sc)));
+                                    }
+                                }
+                                AirOperand::Imm64(v) => {
+                                    let (sc, borrowed) =
+                                        pick_or_borrow_gp(allowed_gp_mask, gp_live_mask, &[r_base])
+                                            .ok_or(X86LowerError::NoScratchForTwoAddress {
+                                                block: block.air_index,
+                                                inst: op_idx,
+                                                detail: "no scratch for immediate heap Store",
+                                            })?;
+                                    if borrowed {
+                                        steps.push(LowerStep::Raw(GprInst::Push(sc)));
+                                    }
+                                    steps.push(LowerStep::Alloc(AllocatedInst::Move {
+                                        width,
+                                        dst: Place::Reg(sc),
+                                        src: Place::Imm(v),
+                                    }));
+                                    steps.push(LowerStep::Raw(GprInst::Store {
+                                        width,
+                                        src: sc,
+                                        base: r_base,
+                                        disp: offset,
+                                    }));
+                                    if borrowed {
+                                        steps.push(LowerStep::Raw(GprInst::Pop(sc)));
+                                    }
+                                }
+                            }
+                        }
+                        Type::Double => {
+                            let src_tmp = value.as_tmp().ok_or(X86LowerError::UnsupportedOp {
+                                block: block.air_index,
+                                inst: op_idx,
+                                detail: "Double heap Store requires XMM temporary source",
+                            })?;
+                            let x_src = use_xmm(inst_spill, src_tmp, block.air_index, op_idx)?;
+                            steps.push(LowerStep::Raw(GprInst::FpStore {
+                                src: x_src,
+                                base: r_base,
+                                disp: offset,
+                            }));
+                        }
+                        _ => unreachable!(),
+                    }
+                    counters.heap_stores_lowered += 1;
                 }
                 AirOp::Jump { target } => {
                     is_terminal = true;
@@ -1344,9 +2950,9 @@ pub fn lower_compiled_air_to_x86_64_with_budget(
                         });
                     }
                     if next_block_index != Some(target) {
-                        allocated_insts.push(AllocatedInst::Jump {
+                        steps.push(LowerStep::Alloc(AllocatedInst::Jump {
                             target: Label(target),
-                        });
+                        }));
                         counters.branches += 1;
                     }
                 }
@@ -1364,45 +2970,29 @@ pub fn lower_compiled_air_to_x86_64_with_budget(
                     }
                     if taken == not_taken {
                         if next_block_index != Some(taken) {
-                            allocated_insts.push(AllocatedInst::Jump {
+                            steps.push(LowerStep::Alloc(AllocatedInst::Jump {
                                 target: Label(taken),
-                            });
+                            }));
                             counters.branches += 1;
                         }
                     } else {
-                        let taken_cond = emit_condition(
+                        let shape = emit_condition(
                             condition,
                             inst_spill,
-                            allowed_scratch_mask,
-                            live_mask,
+                            allowed_gp_mask,
+                            gp_live_mask,
                             block.air_index,
                             op_idx,
-                            &mut allocated_insts,
+                            &mut steps,
                         )?;
-                        if next_block_index == Some(not_taken) {
-                            allocated_insts.push(AllocatedInst::Branch {
-                                condition: taken_cond,
-                                target: Label(taken),
-                            });
-                            counters.branches += 1;
-                        } else if next_block_index == Some(taken)
-                            && let Some(inv) = invert_condition(taken_cond)
-                        {
-                            allocated_insts.push(AllocatedInst::Branch {
-                                condition: inv,
-                                target: Label(not_taken),
-                            });
-                            counters.branches += 1;
-                        } else {
-                            allocated_insts.push(AllocatedInst::Branch {
-                                condition: taken_cond,
-                                target: Label(taken),
-                            });
-                            allocated_insts.push(AllocatedInst::Jump {
-                                target: Label(not_taken),
-                            });
-                            counters.branches += 2;
-                        }
+                        emit_cond_branch_to_labels(
+                            shape,
+                            Label(taken),
+                            Label(not_taken),
+                            next_block_index.map(Label),
+                            &mut counters,
+                            &mut steps,
+                        );
                     }
                 }
                 AirOp::Return { value } => {
@@ -1414,41 +3004,55 @@ pub fn lower_compiled_air_to_x86_64_with_budget(
                         });
                     }
                     if let Some((tmp, ty)) = value {
-                        let width = gpr_width_of_scalar(ty)?;
-                        let r_val = use_gpr(inst_spill, tmp, block.air_index, op_idx)?;
-                        if r_val != Gpr::Rax || width == GprWidth::W32 {
-                            allocated_insts.push(AllocatedInst::Move {
-                                width,
-                                dst: Place::Reg(Gpr::Rax),
-                                src: Place::Reg(r_val),
-                            });
+                        match ty {
+                            AirScalarType::Double => {
+                                let x_val = use_xmm(inst_spill, tmp, block.air_index, op_idx)?;
+                                if x_val != Xmm::Xmm0 {
+                                    steps.push(LowerStep::Alloc(AllocatedInst::FpMove {
+                                        dst: Place::Xmm(Xmm::Xmm0),
+                                        src: Place::Xmm(x_val),
+                                    }));
+                                }
+                            }
+                            AirScalarType::Int32 | AirScalarType::Int64 => {
+                                let width = gpr_width_of_scalar(ty)?;
+                                let r_val = use_gpr(inst_spill, tmp, block.air_index, op_idx)?;
+                                if r_val != Gpr::Rax || width == GprWidth::W32 {
+                                    steps.push(LowerStep::Alloc(AllocatedInst::Move {
+                                        width,
+                                        dst: Place::Reg(Gpr::Rax),
+                                        src: Place::Reg(r_val),
+                                    }));
+                                }
+                            }
+                            AirScalarType::Float => {
+                                return Err(X86LowerError::UnsupportedType(ty));
+                            }
                         }
                     }
-                    // Restore callee-saved registers AFTER moving return value
-                    // into caller-saved Rax, then emit Return (FrameLeave + Ret).
                     for save in &compiled.callee_saves.saves {
                         tick(&mut tracker, &mut counters)?;
                         let reg = gpr_checked(save.register)?;
                         let disp = i32::try_from(save.offset_from_fp).map_err(|_| {
                             X86LowerError::FrameOffsetOutOfRange(save.offset_from_fp)
                         })?;
-                        allocated_insts.push(AllocatedInst::Move {
+                        steps.push(LowerStep::Alloc(AllocatedInst::Move {
                             width: GprWidth::W64,
                             dst: Place::Reg(reg),
                             src: Place::Stack {
                                 disp,
                                 byte_size: save.byte_size,
                             },
-                        });
+                        }));
                         counters.callee_save_moves += 1;
                     }
-                    allocated_insts.push(AllocatedInst::Return);
+                    steps.push(LowerStep::Alloc(AllocatedInst::Return));
                 }
                 _ => {
                     return Err(X86LowerError::UnsupportedOp {
                         block: block.air_index,
                         inst: op_idx,
-                        detail: "Air operation is outside the x86-64 integer GPR subset",
+                        detail: "Air operation is outside the x86-64 scalar adapter subset",
                     });
                 }
             }
@@ -1457,7 +3061,7 @@ pub fn lower_compiled_air_to_x86_64_with_budget(
                 emit_spill_moves(
                     &inst_spill.spills,
                     &compiled.allocation,
-                    &mut allocated_insts,
+                    &mut steps,
                     &mut tracker,
                     &mut counters,
                     false,
@@ -1466,24 +3070,77 @@ pub fn lower_compiled_air_to_x86_64_with_budget(
         }
     }
 
+    // Emit out-of-line slow-exit stubs in exact order so `encoded.slow_exits`
+    // pairs 1-to-1 with `slow_exit_map`.
+    let mut slow_meta: Vec<(u32, ValueId, Origin, Option<u32>, SlowExit)> = inline_slow_records;
+    for stub in slow_stubs {
+        tick(&mut tracker, &mut counters)?;
+        steps.push(LowerStep::Alloc(AllocatedInst::Label(stub.label)));
+        steps.push(LowerStep::Alloc(AllocatedInst::SlowExit(stub.reason)));
+        slow_meta.push((
+            stub.air_block,
+            stub.b3_value,
+            stub.origin,
+            stub.stackmap_index,
+            stub.reason,
+        ));
+        counters.slow_exits += 1;
+    }
+
     let frame_arg = framed.then_some(&compiled.frame);
-    let gpr_insts = lower_procedure(&allocated_insts, frame_arg)?;
+    let (allocated_insts, gpr_insts) = lower_steps_to_gpr(&steps, frame_arg)?;
     let encoded = encode_gpr(&gpr_insts)?;
+
+    let mut slow_exit_map = Vec::with_capacity(encoded.slow_exits.len());
+    for (idx, (branch, (air_block, b3_value, origin, stackmap_index, _))) in
+        encoded.slow_exits.iter().zip(slow_meta).enumerate()
+    {
+        slow_exit_map.push(X86SlowExitRecord {
+            slow_index: idx,
+            reason: branch.reason,
+            air_block,
+            b3_value,
+            origin,
+            stackmap_index,
+            branch_offset: branch.branch_offset,
+            disp32_offset: branch.disp32_offset,
+            next_ip_offset: branch.next_ip_offset,
+        });
+    }
 
     counters.allocated_insts = allocated_insts.len();
     counters.gpr_insts = gpr_insts.len();
     counters.encoded_bytes = encoded.bytes.len();
 
-    Ok(X86LoweredProcedure {
+    let mut lowered = X86LoweredProcedure {
         compiled: compiled.clone(),
         return_type,
         framed,
         frame: compiled.frame.clone(),
+        heap_config: options.heap,
+        heap_summary,
         allocated_insts,
         gpr_insts,
         encoded,
+        slow_exit_map,
         counters,
-    })
+    };
+
+    if options.verify_decode {
+        let decoded = lowered.decode_emitted_bytes()?;
+        lowered.counters.decoded_insts = decoded.len();
+    }
+
+    Ok(lowered)
+}
+
+/// Lower an already-allocated [`CompiledAir`] procedure with default options
+/// and an explicit [`WorkBudget`].
+pub fn lower_compiled_air_to_x86_64_with_budget(
+    compiled: &CompiledAir,
+    budget: WorkBudget,
+) -> Result<X86LoweredProcedure, X86LowerError> {
+    lower_compiled_air_to_x86_64_with_options(compiled, None, X86AdapterOptions::default(), budget)
 }
 
 /// Lower an already-allocated [`CompiledAir`] procedure with [`WorkBudget::DEFAULT`].
@@ -1493,37 +3150,148 @@ pub fn lower_compiled_air_to_x86_64(
     lower_compiled_air_to_x86_64_with_budget(compiled, WorkBudget::DEFAULT)
 }
 
-/// Convenience end-to-end whole-procedure pipeline: optional B3 optimization ->
-/// B3-to-Air selection -> allocation/spill-rewrite/callee-save/frame-layout ->
-/// checked x86-64 lowering and byte encoding.
+/// Convenience end-to-end whole-procedure integer pipeline (empty FP palette).
 pub fn compile_b3_to_x86_64(
     proc: &mut Procedure,
     gp_palette: &[u32],
     opt_config: Option<PipelineConfig>,
     budget: WorkBudget,
 ) -> Result<X86LoweredProcedure, X86LowerError> {
+    compile_b3_to_x86_64_mixed(
+        proc,
+        gp_palette,
+        &[],
+        opt_config,
+        X86AdapterOptions::default(),
+        budget,
+    )
+}
+
+/// Full end-to-end mixed-bank (GP + FP) and optional checked-heap B3-to-x86-64
+/// pipeline: optional B3 optimization -> B3-to-Air selection -> mixed-bank
+/// allocation/spill-rewrite/callee-save/frame-layout -> checked x86-64
+/// lowering, encoding, and independent decode verification.
+pub fn compile_b3_to_x86_64_mixed(
+    proc: &mut Procedure,
+    gp_palette: &[u32],
+    fp_palette: &[u32],
+    opt_config: Option<PipelineConfig>,
+    options: X86AdapterOptions,
+    budget: WorkBudget,
+) -> Result<X86LoweredProcedure, X86LowerError> {
     if let Some(cfg) = opt_config {
         let _ = optimize_procedure(proc, cfg)?;
     }
     let selection = select_b3_to_air(proc, budget)?;
-    let compiled = selection.compile_allocated(gp_palette, &[])?;
-    lower_compiled_air_to_x86_64_with_budget(&compiled, budget)
+    let compiled = selection.compile_allocated(gp_palette, fp_palette)?;
+    lower_compiled_air_to_x86_64_with_options(&compiled, Some(proc), options, budget)
 }
 
-/// Execute a lowered x86-64 procedure on the bounded architectural [`Machine`]
-/// model with `args` mapped to GPR indices `0..args.len()` (skipping reserved
-/// `rsp=4` and `rbp=5`), verifying `rsp`, `rbp`, and all Linux x86-64
-/// callee-saved register preservation on return.
-pub fn run_x86_64_model(
+fn seed_machine_heap(
+    machine: &mut Machine,
+    lowered: &X86LoweredProcedure,
+    init_memory: &[u8],
+) -> std::collections::BTreeMap<i64, u64> {
+    let mut seeded = std::collections::BTreeMap::new();
+    if init_memory.is_empty() || lowered.heap_summary.slots.is_empty() {
+        return seeded;
+    }
+    let limit = init_memory.len().min(MODEL_MEMORY_WINDOW as usize);
+    for addr in 0..limit {
+        let mut buf = [0u8; 8];
+        let avail = (init_memory.len() - addr).min(8);
+        buf[..avail].copy_from_slice(&init_memory[addr..addr + avail]);
+        let word = u64::from_le_bytes(buf);
+        machine.memory.insert(addr as i64, word);
+        seeded.insert(addr as i64, word);
+    }
+    seeded
+}
+
+fn infer_store_width(
+    addr: i64,
     lowered: &X86LoweredProcedure,
     args: &[i64],
-) -> Result<X86ModelOutcome, X86ModelError> {
+    mem_len: usize,
+) -> Option<usize> {
+    let store_slots: Vec<_> = lowered
+        .heap_summary
+        .slots
+        .iter()
+        .filter(|s| s.is_store)
+        .collect();
+    if store_slots.is_empty() {
+        return None;
+    }
+    let first_w = store_slots[0].width_bytes;
+    if store_slots.iter().all(|s| s.width_bytes == first_w) {
+        return Some(first_w as usize);
+    }
+    let mut bases: Vec<i64> = Vec::new();
+    for &arg in args {
+        if arg >= 0 && (arg as usize) < mem_len && !bases.contains(&arg) {
+            bases.push(arg);
+        }
+    }
+    if !bases.contains(&0) {
+        bases.push(0);
+    }
+    for &base in &bases {
+        for slot in &store_slots {
+            if base.saturating_add(i64::from(slot.offset)) == addr {
+                return Some(slot.width_bytes as usize);
+            }
+        }
+    }
+    // Fallback for computed bases: prefer 8-byte width when 8-byte aligned.
+    if addr % 8 == 0 && store_slots.iter().any(|s| s.width_bytes == 8) {
+        Some(8)
+    } else {
+        Some(first_w as usize)
+    }
+}
+
+fn reconstruct_final_memory(
+    machine: &Machine,
+    seeded: &std::collections::BTreeMap<i64, u64>,
+    lowered: &X86LoweredProcedure,
+    args: &[i64],
+    init_memory: &[u8],
+) -> Vec<u8> {
+    let mut out = init_memory.to_vec();
+    if out.is_empty() || lowered.heap_summary.slots.is_empty() {
+        return out;
+    }
+    for (&addr, &word) in &machine.memory {
+        if addr < 0 || seeded.get(&addr).copied() == Some(word) {
+            continue;
+        }
+        let Some(width) = infer_store_width(addr, lowered, args, out.len()) else {
+            continue;
+        };
+        let start = addr as usize;
+        if start.saturating_add(width) > out.len() {
+            continue;
+        }
+        match width {
+            4 => out[start..start + 4].copy_from_slice(&(word as u32).to_le_bytes()),
+            8 => out[start..start + 8].copy_from_slice(&word.to_le_bytes()),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn execute_program_on_model(
+    program: &[GprInst],
+    lowered: &X86LoweredProcedure,
+    args: &[i64],
+    init_memory: &[u8],
+) -> Result<(X86ModelOutcome, Machine), X86ModelError> {
     let mut machine = Machine::default();
     let initial_rsp = machine.register(Gpr::Rsp);
     let initial_rbp = machine.register(Gpr::Rbp);
 
-    // Seed deterministic canary patterns into callee-saved registers not supplied
-    // as arguments so accidental clobbers are caught immediately.
     let mut expected_callee_saves: Vec<(Gpr, u64)> = Vec::new();
     for (idx, &val) in args.iter().enumerate() {
         if idx < 16 && idx != RSP_INDEX as usize && idx != RBP_INDEX as usize {
@@ -1538,10 +3306,13 @@ pub fn run_x86_64_model(
         let gpr = Gpr::ALL[idx];
         expected_callee_saves.push((gpr, machine.register(gpr)));
     }
+    let seeded = seed_machine_heap(&mut machine, lowered, init_memory);
 
-    match machine.execute(&lowered.gpr_insts) {
+    match machine.execute(program) {
         Ok(()) => {}
-        Err(ModelError::Unsupported("a slow exit")) => return Ok(X86ModelOutcome::SlowExit),
+        Err(ModelError::Unsupported("a slow exit")) => {
+            return Ok((X86ModelOutcome::SlowExit, machine));
+        }
         Err(err) => return Err(X86ModelError::Model(err)),
     }
 
@@ -1574,6 +3345,7 @@ pub fn run_x86_64_model(
     }
 
     let rax_raw = machine.register(Gpr::Rax);
+    let xmm0_raw = machine.xmm(Xmm::Xmm0);
     let value = match lowered.return_type {
         None => None,
         Some(AirScalarType::Int32) => {
@@ -1583,64 +3355,130 @@ pub fn run_x86_64_model(
             Some(X86IntValue::I32(rax_raw as u32 as i32))
         }
         Some(AirScalarType::Int64) => Some(X86IntValue::I64(rax_raw as i64)),
+        Some(AirScalarType::Double) => Some(X86IntValue::F64(xmm0_raw)),
         Some(other) => return Err(X86ModelError::UnsupportedReturnType(other)),
     };
+    let final_memory = reconstruct_final_memory(&machine, &seeded, lowered, args, init_memory);
 
-    Ok(X86ModelOutcome::Returned {
-        value,
-        rax_raw,
-        rsp: final_rsp,
-        rbp: final_rbp,
-    })
+    Ok((
+        X86ModelOutcome::Returned {
+            value,
+            rax_raw,
+            xmm0_raw,
+            rsp: final_rsp,
+            rbp: final_rbp,
+            final_memory,
+        },
+        machine,
+    ))
+}
+
+/// Execute a lowered x86-64 procedure on the bounded architectural [`Machine`]
+/// model with empty heap memory.
+pub fn run_x86_64_model(
+    lowered: &X86LoweredProcedure,
+    args: &[i64],
+) -> Result<X86ModelOutcome, X86ModelError> {
+    let (outcome, _) = execute_program_on_model(&lowered.gpr_insts, lowered, args, &[])?;
+    Ok(outcome)
+}
+
+/// Execute a lowered x86-64 procedure on the bounded architectural [`Machine`]
+/// model with seeded heap memory.
+pub fn run_x86_64_model_with_memory(
+    lowered: &X86LoweredProcedure,
+    args: &[i64],
+    init_memory: &[u8],
+) -> Result<X86ModelOutcome, X86ModelError> {
+    let (outcome, _) = execute_program_on_model(&lowered.gpr_insts, lowered, args, init_memory)?;
+    Ok(outcome)
 }
 
 /// Differential parity verifier comparing B3 reference evaluation
-/// (`eval_procedure`), selected Air evaluation (`eval_air_selection`), and the
-/// lowered x86-64 [`Machine`] model across bounded `probes`, returning compact
-/// diagnostics on any mismatch.
+/// (`eval_procedure`), selected Air evaluation (`eval_air_selection`), lowered
+/// x86-64 [`Machine`] execution, and independently decoded byte execution
+/// (`decode_program`) across bounded `probes`.
 pub fn verify_x86_64_parity(
     proc: &Procedure,
     lowered: &X86LoweredProcedure,
     probes: &[&[i64]],
     max_b3_steps: usize,
 ) -> Result<X86ParityReport, Box<X86ParityMismatch>> {
+    verify_x86_64_parity_with_memory(proc, lowered, probes, &[], max_b3_steps)
+}
+
+/// Differential parity verifier with seeded heap memory comparing B3 reference
+/// (`eval_procedure_with_memory`), selected Air (`eval_air_selection_with_memory`),
+/// lowered x86-64 `Machine`, and independently decoded x86-64 bytes across
+/// bounded `probes`.
+pub fn verify_x86_64_parity_with_memory(
+    proc: &Procedure,
+    lowered: &X86LoweredProcedure,
+    probes: &[&[i64]],
+    init_memory: &[u8],
+    max_b3_steps: usize,
+) -> Result<X86ParityReport, Box<X86ParityMismatch>> {
+    let decoded_program = lowered.decode_emitted_bytes().map_err(|err| {
+        Box::new(X86ParityMismatch {
+            probe_index: 0,
+            args: Vec::new(),
+            stage: "decode_bytes",
+            detail: format!("independent decode failed: {err}"),
+            b3_outcome: None,
+            air_outcome: None,
+            x86_outcome: None,
+            encoded_bytes: lowered.encoded.bytes.len(),
+            gpr_insts: lowered.gpr_insts.len(),
+        })
+    })?;
+
     let mut normal_returns = 0usize;
     let mut slow_exits = 0usize;
+    let mut decoded_checks = 0usize;
 
     for (probe_index, &args) in probes.iter().enumerate() {
-        let b3_out = match eval_procedure(proc, args, max_b3_steps) {
-            Ok(out) => out,
-            Err(err) => {
-                return Err(Box::new(X86ParityMismatch {
-                    probe_index,
-                    args: args.to_vec(),
-                    stage: "b3_eval",
-                    detail: format!("B3 reference evaluation failed: {err}"),
-                    b3_outcome: None,
-                    air_outcome: None,
-                    x86_outcome: None,
-                    encoded_bytes: lowered.encoded.bytes.len(),
-                    gpr_insts: lowered.gpr_insts.len(),
-                }));
-            }
-        };
+        let b3_out = if init_memory.is_empty() && lowered.heap_config.is_none() {
+            eval_procedure(proc, args, max_b3_steps)
+        } else {
+            eval_procedure_with_memory(proc, args, init_memory, max_b3_steps)
+        }
+        .map_err(|err| {
+            Box::new(X86ParityMismatch {
+                probe_index,
+                args: args.to_vec(),
+                stage: "b3_eval",
+                detail: format!("B3 reference evaluation failed: {err}"),
+                b3_outcome: None,
+                air_outcome: None,
+                x86_outcome: None,
+                encoded_bytes: lowered.encoded.bytes.len(),
+                gpr_insts: lowered.gpr_insts.len(),
+            })
+        })?;
 
-        let air_out = match eval_air_selection(&lowered.compiled.selection, args, max_b3_steps) {
-            Ok(out) => out,
-            Err(err) => {
-                return Err(Box::new(X86ParityMismatch {
-                    probe_index,
-                    args: args.to_vec(),
-                    stage: "air_eval",
-                    detail: format!("Air selection evaluation failed: {err}"),
-                    b3_outcome: Some(Box::new(b3_out)),
-                    air_outcome: None,
-                    x86_outcome: None,
-                    encoded_bytes: lowered.encoded.bytes.len(),
-                    gpr_insts: lowered.gpr_insts.len(),
-                }));
-            }
-        };
+        let air_out = if init_memory.is_empty() && lowered.heap_config.is_none() {
+            eval_air_selection(&lowered.compiled.selection, args, max_b3_steps)
+        } else {
+            eval_air_selection_with_memory(
+                &lowered.compiled.selection,
+                args,
+                init_memory,
+                max_b3_steps,
+            )
+        }
+        .map_err(|err| {
+            Box::new(X86ParityMismatch {
+                probe_index,
+                args: args.to_vec(),
+                stage: "air_eval",
+                detail: format!("Air selection evaluation failed: {err}"),
+                b3_outcome: Some(Box::new(b3_out.clone())),
+                air_outcome: None,
+                x86_outcome: None,
+                encoded_bytes: lowered.encoded.bytes.len(),
+                gpr_insts: lowered.gpr_insts.len(),
+            })
+        })?;
 
         if !b3_out.semantically_eq(&air_out) {
             return Err(Box::new(X86ParityMismatch {
@@ -1656,9 +3494,19 @@ pub fn verify_x86_64_parity(
             }));
         }
 
-        let x86_res = run_x86_64_model(lowered, args);
-        match (&b3_out.termination, &x86_res) {
-            (EvalTermination::Returned(expected), Ok(X86ModelOutcome::Returned { value, .. })) => {
+        let x86_exec = execute_program_on_model(&lowered.gpr_insts, lowered, args, init_memory);
+        match (&b3_out.termination, &x86_exec) {
+            (
+                EvalTermination::Returned(expected),
+                Ok((
+                    X86ModelOutcome::Returned {
+                        value,
+                        final_memory,
+                        ..
+                    },
+                    lowered_machine,
+                )),
+            ) => {
                 let matched = match (expected, value) {
                     (None, None) => true,
                     (Some(e), Some(v)) => v.matches_eval(e),
@@ -1674,14 +3522,86 @@ pub fn verify_x86_64_parity(
                         ),
                         b3_outcome: Some(Box::new(b3_out)),
                         air_outcome: Some(Box::new(air_out)),
-                        x86_outcome: Some(x86_res),
+                        x86_outcome: Some(x86_exec.map(|(o, _)| o)),
                         encoded_bytes: lowered.encoded.bytes.len(),
                         gpr_insts: lowered.gpr_insts.len(),
                     }));
                 }
+                if !init_memory.is_empty() && final_memory != &b3_out.final_memory {
+                    return Err(Box::new(X86ParityMismatch {
+                        probe_index,
+                        args: args.to_vec(),
+                        stage: "b3_vs_x86_memory",
+                        detail: "final heap memory diverged between B3 and x86-64 model"
+                            .to_string(),
+                        b3_outcome: Some(Box::new(b3_out)),
+                        air_outcome: Some(Box::new(air_out)),
+                        x86_outcome: Some(x86_exec.map(|(o, _)| o)),
+                        encoded_bytes: lowered.encoded.bytes.len(),
+                        gpr_insts: lowered.gpr_insts.len(),
+                    }));
+                }
+
+                // Independently verify decoded machine bytes match lowered execution!
+                let decoded_exec =
+                    execute_program_on_model(&decoded_program, lowered, args, init_memory);
+                match decoded_exec {
+                    Ok((
+                        X86ModelOutcome::Returned {
+                            value: dec_val,
+                            final_memory: dec_mem,
+                            ..
+                        },
+                        dec_machine,
+                    )) => {
+                        let callee_saves_match = LINUX_X64_CALLEE_SAVES.iter().all(|&cs| {
+                            let gpr = Gpr::ALL[cs as usize];
+                            dec_machine.register(gpr) == lowered_machine.register(gpr)
+                        });
+                        if &dec_val != value
+                            || &dec_mem != final_memory
+                            || dec_machine.register(Gpr::Rax) != lowered_machine.register(Gpr::Rax)
+                            || dec_machine.register(Gpr::Rsp) != lowered_machine.register(Gpr::Rsp)
+                            || dec_machine.register(Gpr::Rbp) != lowered_machine.register(Gpr::Rbp)
+                            || dec_machine.xmm(Xmm::Xmm0) != lowered_machine.xmm(Xmm::Xmm0)
+                            || !callee_saves_match
+                        {
+                            return Err(Box::new(X86ParityMismatch {
+                                probe_index,
+                                args: args.to_vec(),
+                                stage: "lowered_vs_decoded",
+                                detail: format!(
+                                    "decoded bytes diverged from lowered program: lowered={value:?} decoded={dec_val:?}"
+                                ),
+                                b3_outcome: Some(Box::new(b3_out)),
+                                air_outcome: Some(Box::new(air_out)),
+                                x86_outcome: Some(x86_exec.map(|(o, _)| o)),
+                                encoded_bytes: lowered.encoded.bytes.len(),
+                                gpr_insts: lowered.gpr_insts.len(),
+                            }));
+                        }
+                        decoded_checks += 1;
+                    }
+                    other => {
+                        return Err(Box::new(X86ParityMismatch {
+                            probe_index,
+                            args: args.to_vec(),
+                            stage: "decoded_exec_error",
+                            detail: format!("decoded byte execution failed: {other:?}"),
+                            b3_outcome: Some(Box::new(b3_out)),
+                            air_outcome: Some(Box::new(air_out)),
+                            x86_outcome: Some(x86_exec.map(|(o, _)| o)),
+                            encoded_bytes: lowered.encoded.bytes.len(),
+                            gpr_insts: lowered.gpr_insts.len(),
+                        }));
+                    }
+                }
                 normal_returns += 1;
             }
-            (EvalTermination::SideExit { .. }, Ok(X86ModelOutcome::SlowExit)) => {
+            (
+                EvalTermination::SideExit { .. } | EvalTermination::Trapped { .. },
+                Ok((X86ModelOutcome::SlowExit, _)),
+            ) => {
                 slow_exits += 1;
             }
             _ => {
@@ -1692,7 +3612,7 @@ pub fn verify_x86_64_parity(
                     detail: "termination kind mismatch between B3 and x86-64 model".to_string(),
                     b3_outcome: Some(Box::new(b3_out)),
                     air_outcome: Some(Box::new(air_out)),
-                    x86_outcome: Some(x86_res),
+                    x86_outcome: Some(x86_exec.map(|(o, _)| o)),
                     encoded_bytes: lowered.encoded.bytes.len(),
                     gpr_insts: lowered.gpr_insts.len(),
                 }));
@@ -1704,6 +3624,7 @@ pub fn verify_x86_64_parity(
         probes_checked: probes.len(),
         normal_returns,
         slow_exits,
+        decoded_checks,
         counters: lowered.counters,
         frame_size: lowered.frame.frame_size,
         encoded_bytes: lowered.encoded.bytes.len(),

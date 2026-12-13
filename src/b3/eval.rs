@@ -972,6 +972,18 @@ pub fn eval_procedure_at_entrypoint(
                         (Opcode::BelowEqual, EvalValue::I64(a), EvalValue::I64(b)) => {
                             (a as u64) <= (b as u64)
                         }
+                        (Opcode::Equal, EvalValue::F32(a), EvalValue::F32(b)) => a == b,
+                        (Opcode::NotEqual, EvalValue::F32(a), EvalValue::F32(b)) => a != b,
+                        (Opcode::LessThan, EvalValue::F32(a), EvalValue::F32(b)) => a < b,
+                        (Opcode::GreaterThan, EvalValue::F32(a), EvalValue::F32(b)) => a > b,
+                        (Opcode::LessEqual, EvalValue::F32(a), EvalValue::F32(b)) => a <= b,
+                        (Opcode::GreaterEqual, EvalValue::F32(a), EvalValue::F32(b)) => a >= b,
+                        (Opcode::Equal, EvalValue::F64(a), EvalValue::F64(b)) => a == b,
+                        (Opcode::NotEqual, EvalValue::F64(a), EvalValue::F64(b)) => a != b,
+                        (Opcode::LessThan, EvalValue::F64(a), EvalValue::F64(b)) => a < b,
+                        (Opcode::GreaterThan, EvalValue::F64(a), EvalValue::F64(b)) => a > b,
+                        (Opcode::LessEqual, EvalValue::F64(a), EvalValue::F64(b)) => a <= b,
+                        (Opcode::GreaterEqual, EvalValue::F64(a), EvalValue::F64(b)) => a >= b,
                         _ => false,
                     };
                     Some(EvalValue::I32(i32::from(b)))

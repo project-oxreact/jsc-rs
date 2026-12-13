@@ -652,3 +652,125 @@ fn compiled_air_exposes_spill_lookup_live_gp_masks_and_return_type_for_backends(
         }
     }
 }
+
+#[test]
+fn compiled_air_summarizes_mixed_bank_liveness_stackmaps_and_bounded_heap_accesses() {
+    // Mixed GP + FP procedure with fixed-offset Int64/Double loads & stores and a CheckAdd.
+    let mut proc = Procedure::new();
+    let entry = proc.append_block();
+
+    let base = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let delta = proc.add_argument_reg(Origin::NONE, Reg::gpr(1).unwrap());
+    let ld_i = proc
+        .add_load(
+            Origin::bytecode(11),
+            base,
+            MemoryMeta::load(Type::Int64, 0, HeapRange::new(0, 8)),
+        )
+        .unwrap();
+    let ld_d = proc
+        .add_load(
+            Origin::bytecode(12),
+            base,
+            MemoryMeta::load(Type::Double, 8, HeapRange::new(8, 16)),
+        )
+        .unwrap();
+    let d_const = proc.add_const_double(Origin::NONE, 1.5);
+    let d_sum = proc.add_add(Origin::NONE, ld_d, d_const).unwrap();
+    let st_d = proc
+        .add_store(
+            Origin::bytecode(13),
+            d_sum,
+            base,
+            MemoryMeta::store(Type::Double, 8, HeapRange::new(8, 16)),
+        )
+        .unwrap();
+    let chk = proc
+        .add_checked(Opcode::CheckAdd, Origin::bytecode(14), ld_i, delta)
+        .unwrap();
+    let st_i = proc
+        .add_store(
+            Origin::bytecode(15),
+            chk,
+            base,
+            MemoryMeta::store(Type::Int64, 0, HeapRange::new(0, 8)),
+        )
+        .unwrap();
+    let ret = proc.add_return(Origin::NONE, Some(chk)).unwrap();
+
+    for v in [
+        base, delta, ld_i, ld_d, d_const, d_sum, st_d, chk, st_i, ret,
+    ] {
+        proc.append_to_block(entry, v).unwrap();
+    }
+
+    let sel = select_b3_to_air(&mut proc, WorkBudget::DEFAULT).unwrap();
+    let compiled = sel
+        .compile_allocated(&X64_GP_PALETTE, &X64_FP_PALETTE)
+        .unwrap();
+
+    assert!(compiled.uses_fp_bank());
+    let fp_masks = compiled.live_fp_reg_masks();
+    let colored = compiled.per_inst_colored_liveness();
+    assert_eq!(fp_masks.len(), 1);
+    assert_eq!(colored.len(), 1);
+    assert!(
+        fp_masks[0].iter().any(|&m| m != 0),
+        "mixed-bank procedure must report non-zero FP register liveness"
+    );
+    assert!(
+        colored[0].iter().any(|c| c.fp_def_colored != 0),
+        "colored liveness must track FP defs"
+    );
+
+    // Verify stackmap_for_op and b3_value_of resolve the CheckAdd safepoint.
+    let sm = &compiled.stackmaps[0];
+    assert_eq!(
+        compiled.stackmap_for_op(sm.air_block, sm.compacted_inst_index),
+        Some(sm)
+    );
+    assert_eq!(
+        compiled.b3_value_of(sm.air_block, sm.compacted_inst_index),
+        Some(chk)
+    );
+
+    // Heap summary confirms fixed-offset alignment and bounds [0, 16).
+    let summary = compiled.analyze_heap_accesses();
+    assert_eq!(summary.loads, 2);
+    assert_eq!(summary.stores, 2);
+    assert_eq!(summary.fences, 0);
+    assert_eq!(summary.min_offset, Some(0));
+    assert_eq!(summary.max_end_offset, Some(16));
+    assert!(summary.is_valid_bounded_fixed_offset(16));
+    assert!(!summary.is_valid_bounded_fixed_offset(12));
+
+    // Mixed-width overlapping access at offset 0 (Int64) + offset 4 (Int32) flagged!
+    let mut mixed = Procedure::new();
+    let mb = mixed.append_block();
+    let mbase = mixed.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let m64 = mixed
+        .add_load(
+            Origin::NONE,
+            mbase,
+            MemoryMeta::load(Type::Int64, 0, HeapRange::new(0, 8)),
+        )
+        .unwrap();
+    let m32 = mixed
+        .add_load(
+            Origin::NONE,
+            mbase,
+            MemoryMeta::load(Type::Int32, 4, HeapRange::new(4, 8)),
+        )
+        .unwrap();
+    let m32_z = mixed.add_zext32(Origin::NONE, m32).unwrap();
+    let msum = mixed.add_add(Origin::NONE, m64, m32_z).unwrap();
+    let mret = mixed.add_return(Origin::NONE, Some(msum)).unwrap();
+    for v in [mbase, m64, m32, m32_z, msum, mret] {
+        mixed.append_to_block(mb, v).unwrap();
+    }
+    let msel = select_b3_to_air(&mut mixed, WorkBudget::DEFAULT).unwrap();
+    let mcomp = msel.compile_allocated(&X64_GP_PALETTE, &[]).unwrap();
+    let msum_heap = mcomp.analyze_heap_accesses();
+    assert!(msum_heap.has_mixed_width_overlap);
+    assert!(!msum_heap.is_valid_bounded_fixed_offset(64));
+}

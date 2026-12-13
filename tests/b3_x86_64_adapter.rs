@@ -405,39 +405,38 @@ fn b3_x86_64_fused_bittest_branch_and_spilled_loop_phi_moves_parity() {
 
 #[test]
 fn b3_x86_64_explicit_declines_work_budgets_and_differential_diagnostics() {
-    // 1. Floating-point procedure explicitly declined with UnsupportedBank(Fp).
+    // 1. Float (f32) procedure explicitly declined as outside scalar Double subset.
     let mut fp_proc = Procedure::new();
     let fb = fp_proc.append_block();
-    let d1 = fp_proc.add_const_double(Origin::NONE, 1.5);
-    let d2 = fp_proc.add_const_double(Origin::NONE, 2.5);
-    let dsum = fp_proc.add_add(Origin::NONE, d1, d2).unwrap();
-    let fret = fp_proc.add_return(Origin::NONE, Some(dsum)).unwrap();
-    for v in [d1, d2, dsum, fret] {
+    let f1 = fp_proc.add_const_float(Origin::NONE, 1.5);
+    let f2 = fp_proc.add_const_float(Origin::NONE, 2.5);
+    let fsum = fp_proc.add_add(Origin::NONE, f1, f2).unwrap();
+    let fret = fp_proc.add_return(Origin::NONE, Some(fsum)).unwrap();
+    for v in [f1, f2, fsum, fret] {
         fp_proc.append_to_block(fb, v).unwrap();
     }
     let fp_sel = select_b3_to_air(&mut fp_proc, WorkBudget::DEFAULT).unwrap();
     let fp_compiled = fp_sel.compile_allocated(&X64_GP, &[0, 1, 2, 3]).unwrap();
     assert!(matches!(
         lower_compiled_air_to_x86_64_with_budget(&fp_compiled, WorkBudget::DEFAULT),
-        Err(X86LowerError::UnsupportedBank(Bank::Fp))
+        Err(X86LowerError::UnsupportedType(_))
     ));
 
-    // 2. Integer Mul explicitly declined as outside x86-64 GPR subset.
-    let mut mul_proc = Procedure::new();
-    let mb = mul_proc.append_block();
-    let ma = mul_proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
-    let mb_arg = mul_proc.add_argument_reg(Origin::NONE, Reg::gpr(1).unwrap());
-    let prod = mul_proc.add_mul(Origin::NONE, ma, mb_arg).unwrap();
-    let mret = mul_proc.add_return(Origin::NONE, Some(prod)).unwrap();
-    for v in [ma, mb_arg, prod, mret] {
-        mul_proc.append_to_block(mb, v).unwrap();
+    // 2. Integer Clz explicitly declined as outside x86-64 GPR subset.
+    let mut clz_proc = Procedure::new();
+    let mb = clz_proc.append_block();
+    let ma = clz_proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let lz = clz_proc.add_clz(Origin::NONE, ma).unwrap();
+    let mret = clz_proc.add_return(Origin::NONE, Some(lz)).unwrap();
+    for v in [ma, lz, mret] {
+        clz_proc.append_to_block(mb, v).unwrap();
     }
     assert!(matches!(
-        compile_b3_to_x86_64(&mut mul_proc, &X64_GP, None, WorkBudget::DEFAULT),
+        compile_b3_to_x86_64(&mut clz_proc, &X64_GP, None, WorkBudget::DEFAULT),
         Err(X86LowerError::UnsupportedOp { .. })
     ));
 
-    // 3. Heap Load explicitly declined as outside x86-64 AllocatedInst subset.
+    // 3. Heap Load without X86HeapConfig explicitly declined.
     let mut mem_proc = Procedure::new();
     let lb = mem_proc.append_block();
     let ptr = mem_proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
@@ -457,21 +456,22 @@ fn b3_x86_64_explicit_declines_work_budgets_and_differential_diagnostics() {
         Err(X86LowerError::UnsupportedOp { .. })
     ));
 
-    // 3b. Checked exit explicitly declined because SlowExit is not publicly exported by crate::air.
-    let mut chk_proc = Procedure::new();
-    let cb = chk_proc.append_block();
-    let ca = chk_proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
-    let cb_arg = chk_proc.add_argument_reg(Origin::NONE, Reg::gpr(1).unwrap());
-    let csum = chk_proc
-        .add_checked(Opcode::CheckAdd, Origin::bytecode(1), ca, cb_arg)
-        .unwrap();
-    let cret = chk_proc.add_return(Origin::NONE, Some(csum)).unwrap();
-    for v in [ca, cb_arg, csum, cret] {
-        chk_proc.append_to_block(cb, v).unwrap();
+    // 3b. Double procedure without an FP palette explicitly declined with UnsupportedBank(Fp).
+    let mut no_fp = Procedure::new();
+    let nb = no_fp.append_block();
+    let d1 = no_fp.add_const_double(Origin::NONE, 1.5);
+    let d2 = no_fp.add_const_double(Origin::NONE, 2.5);
+    let dsum = no_fp.add_add(Origin::NONE, d1, d2).unwrap();
+    let dret = no_fp.add_return(Origin::NONE, Some(dsum)).unwrap();
+    for v in [d1, d2, dsum, dret] {
+        no_fp.append_to_block(nb, v).unwrap();
     }
+    let d_sel = select_b3_to_air(&mut no_fp, WorkBudget::DEFAULT).unwrap();
+    let mut d_compiled = d_sel.compile_allocated(&X64_GP, &[0, 1]).unwrap();
+    d_compiled.fp_palette.clear();
     assert!(matches!(
-        compile_b3_to_x86_64(&mut chk_proc, &X64_GP, None, WorkBudget::DEFAULT),
-        Err(X86LowerError::UnsupportedOp { .. })
+        lower_compiled_air_to_x86_64_with_budget(&d_compiled, WorkBudget::DEFAULT),
+        Err(X86LowerError::UnsupportedBank(Bank::Fp))
     ));
 
     // 3c. Exhausted 2-address Sub scratch on a tight 3-reg palette (no spills,

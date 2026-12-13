@@ -91,11 +91,12 @@ pub use air_select::{
     AirOperand, AirPatchpointValue, AirScalarType, AirSelectOptions, AirSelection,
     AirSelectionStats, AirStackmap, AirStackmapEntry, AirStackmapLocation, AirTupleValue,
     AllocatedStackmap, AllocatedStackmapEntry, CompiledAbiCall, CompiledAir, CompiledAirBlock,
-    CompiledAirMetrics, CompiledStackmap, CompiledStackmapEntry, CompiledStackmapLocation,
-    SelectedAirBlock, compile_optimized_b3_to_air, eval_air_selection,
-    eval_air_selection_with_memory, select_b3_to_air, select_b3_to_air_with_abi_calls,
-    select_b3_to_air_with_options, select_lowering_plan_to_air,
-    select_lowering_plan_to_air_with_abi_calls, select_lowering_plan_to_air_with_options,
+    CompiledAirMetrics, CompiledHeapSlot, CompiledHeapSummary, CompiledInstLiveness,
+    CompiledStackmap, CompiledStackmapEntry, CompiledStackmapLocation, SelectedAirBlock,
+    compile_optimized_b3_to_air, eval_air_selection, eval_air_selection_with_memory,
+    select_b3_to_air, select_b3_to_air_with_abi_calls, select_b3_to_air_with_options,
+    select_lowering_plan_to_air, select_lowering_plan_to_air_with_abi_calls,
+    select_lowering_plan_to_air_with_options,
 };
 pub use common::{
     chill_div, chill_mod, chill_udiv, chill_umod, count_leading_zeros_i32, count_leading_zeros_i64,
@@ -142,10 +143,12 @@ pub use value::{
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use x86_64_adapter::{
-    X86AdapterCounters, X86IntValue, X86LowerError, X86LoweredProcedure, X86ModelError,
-    X86ModelOutcome, X86ParityMismatch, X86ParityReport, compile_b3_to_x86_64,
-    lower_compiled_air_to_x86_64, lower_compiled_air_to_x86_64_with_budget, run_x86_64_model,
-    verify_x86_64_parity,
+    X86AdapterCounters, X86AdapterOptions, X86HeapConfig, X86IntValue, X86LowerError,
+    X86LoweredProcedure, X86ModelError, X86ModelOutcome, X86ParityMismatch, X86ParityReport,
+    X86SlowExitRecord, compile_b3_to_x86_64, compile_b3_to_x86_64_mixed,
+    lower_compiled_air_to_x86_64, lower_compiled_air_to_x86_64_with_budget,
+    lower_compiled_air_to_x86_64_with_options, run_x86_64_model, run_x86_64_model_with_memory,
+    verify_x86_64_parity, verify_x86_64_parity_with_memory,
 };
 
 #[cfg(test)]
