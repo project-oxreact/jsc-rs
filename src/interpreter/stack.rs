@@ -148,6 +148,7 @@ pub(crate) struct Block<B> {
     pub constants: Vec<RuntimeValue>,
     pub locals: usize,
     pub parameters: usize,
+    pub bind_defaults: Option<(Option<String>, u32)>,
     pub kind: FunctionKind,
     pub function_info: Option<FunctionInfo>,
     /// Local shared by the derived constructor and arrows that can call super.
@@ -757,6 +758,9 @@ impl<'a, B: Copy> Stack<'a, B> {
                         Code::Eval(unit) => unit.1.clone(),
                     },
                 )?;
+                if let Some((name, length)) = &code.bind_defaults {
+                    realm.remember_bind_defaults(&value, name.as_deref(), *length)?;
+                }
                 self.capture(parent);
                 if declaration {
                     self.frame(parent.frame)
@@ -1356,8 +1360,19 @@ fn execute_script_inner<B: ScriptHost>(
                     stack.frame(id).frame().0.write(dst, promise)?;
                     continue;
                 }
-                if let Callee::Register(reg) = target {
-                    let function = active.frame().0.read(reg)?;
+                let mut receiver = receiver;
+                let mut args = args;
+                let function = if let Callee::Register(reg) = target {
+                    let mut function = active.frame().0.read(reg)?;
+                    if !construct {
+                        realm.expand_bound(
+                            &mut function,
+                            &mut receiver,
+                            &mut args,
+                            &mut budget,
+                            offset,
+                        )?;
+                    }
                     if let Ok(object) = function.object()
                         && let Some(owner) = realm.intrinsic_global(object)
                     {
@@ -1372,10 +1387,9 @@ fn execute_script_inner<B: ScriptHost>(
                         stack.tasks.start(function, receiver, args, construct);
                         continue;
                     }
-                }
-                let function = match target {
-                    Callee::Register(reg) => Some(active.frame().0.read(reg)?),
-                    _ => None,
+                    Some(function)
+                } else {
+                    None
                 };
                 let object = function.as_ref().and_then(|value| value.object().ok());
                 let host_constructor = object.and_then(|o| o.host_constructor());
@@ -1474,11 +1488,7 @@ fn execute_script_inner<B: ScriptHost>(
                     };
                     active.call_site = offset;
                     active.dst = Destination::Register(dst);
-                    let callee_value = if conversion {
-                        Some(active.frame().0.read(callee)?)
-                    } else {
-                        None
-                    };
+                    let callee_value = if conversion { function.clone() } else { None };
                     let hops = if direct.is_some() { 0 } else { block.level };
                     let parent = stack.ancestor(hops).ok_or(Error::Heap)?;
                     let actuals = if conversion { args.as_slice() } else { &[] };
@@ -1494,8 +1504,8 @@ fn execute_script_inner<B: ScriptHost>(
                 }
                 // Exported WebAssembly functions run here like builtins.
                 let wasm = match target {
-                    Callee::Register(reg) if !construct => {
-                        let value = active.frame().0.read(reg)?;
+                    Callee::Register(_) if !construct => {
+                        let value = function.as_ref().ok_or(Error::Heap)?;
                         value
                             .object()
                             .ok()
@@ -1630,8 +1640,8 @@ fn execute_script_inner<B: ScriptHost>(
                                     };
                                 (index, parent, identity)
                             }
-                            Callee::Register(reg) => {
-                                let mut value = active.frame().0.read(reg)?;
+                            Callee::Register(_) => {
+                                let mut value = function.ok_or(Error::Heap)?;
                                 if let RuntimeValue::Object(obj) = &value
                                     && obj.proxy_callable(construct)
                                 {

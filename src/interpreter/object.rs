@@ -8,6 +8,7 @@ mod arguments;
 pub(super) use arguments::CallArguments;
 mod array;
 mod array_constructor;
+mod bound;
 mod callback;
 mod constructors;
 pub(super) use callback::ClosureTrace;
@@ -138,6 +139,8 @@ pub(super) struct Realm {
     // A string stored on an object gets a traced cell. Its immutable data
     // can also be shared directly by registers without a heap lookup.
     strings: RefCell<HashMap<Value, StoredString>>,
+    bound_functions: RefCell<HashMap<Value, bound::Bound>>,
+    bind_defaults: RefCell<HashMap<Value, bound::Defaults>>,
     iterator_slots: RefCell<HashMap<Value, Rc<RefCell<iterator_helpers::Slot>>>>,
     string_cursors: RefCell<HashMap<Value, string_iterator::StringCursor>>,
     // BigInts are primitives but still need a traced cell when stored on an
@@ -284,6 +287,12 @@ impl Realm {
         self.errors
             .borrow_mut()
             .retain(|id| vm.is_live(*id).unwrap_or(true));
+        self.bound_functions
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        self.bind_defaults
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.iterator_slots
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
@@ -529,6 +538,18 @@ impl ObjectRef {
 
     /// Read a string-keyed property of a result, preserving object identity.
     pub fn get(&self, key: &[u16]) -> Result<R, Error> {
+        if self.is_bound()
+            && ["arguments", "caller"]
+                .iter()
+                .any(|name| key.iter().copied().eq(name.encode_utf16()))
+            && !self.has(PropertyKey::string(key))?
+        {
+            self.0.realm.refuse(
+                "TypeError",
+                "'arguments', 'callee', and 'caller' cannot be accessed in this context.",
+            );
+            return Err(Error::Property);
+        }
         if self.is_callback()
             && (["arguments", "caller"]
                 .iter()

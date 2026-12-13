@@ -97,6 +97,8 @@ pub(super) enum Host {
     ArrayFromRest,
     IntrinsicDelegate,
     NeedsIteratorCursor,
+    BindFunction,
+    BindDefault(bool),
     IteratorOp(crate::interpreter::IteratorOp),
     IteratorCursorMode,
     ArrayCursorIndex,
@@ -1693,6 +1695,8 @@ impl Builtin {
             Host::AdvanceBorrowedArray => {
                 return runtime.advance_borrowed_array(first, argument(args, 1), argument(args, 2));
             }
+            Host::BindFunction => return runtime.bind_function(args),
+            Host::BindDefault(name) => return runtime.bind_default(first, name),
             Host::IteratorOp(op) => return runtime.iterator_op(op, args, site),
             Host::IteratorCursorMode => {
                 return runtime.iterator_cursor_mode(first, argument(args, 1));

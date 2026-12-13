@@ -10,6 +10,7 @@ use prototypes::Prototypes;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BuiltinFrame {
     ObjectValue,
+    Bind,
     DerivedObject,
     Object(ObjectMethod),
     ObjectGroupBy,

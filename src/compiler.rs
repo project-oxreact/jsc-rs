@@ -104,6 +104,7 @@ mod array_splice;
 mod array_static;
 mod bigint_as_n;
 mod bigint_to_string;
+mod bind;
 mod bindings;
 mod block_functions;
 mod builtins;
@@ -681,6 +682,7 @@ impl<'a> Compiler<'a> {
         let code = self.out.finish()?;
         Ok(Block {
             level: self.level,
+            bind_defaults: None,
             module_plan: None,
             warm_up: crate::tiering::WarmUp::for_bytecode(&code.bytes),
             code,

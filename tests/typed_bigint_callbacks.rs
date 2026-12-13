@@ -16,7 +16,7 @@
 //! ```
 //!
 //! Not covered: a callback result that is an object, which converts through its own methods
-//! (user code), a species constructor, a callback that is a bound function, and `BigInt64Array`
+//! (user code), a species constructor, and `BigInt64Array`
 //! used as a value. They are refused. A BigInt mixed with a Number in `*` reports the
 //! conversion message of the engine instead of the multiplication one of the native shell.
 
@@ -385,7 +385,7 @@ fn sloppy_callbacks_receive_a_string_object() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 11] = [
+const REFUSED: [&str; 10] = [
     // A result that is an object converts through its own methods, which are user code.
     "print(new BigInt64Array(2).map(function () { return { valueOf: function () { return 3n } } }) + '')",
     "print(new BigInt64Array(2).map(function () { return [5n] }) + '')",
@@ -398,8 +398,7 @@ const REFUSED: [&str; 11] = [
     "print(typeof new BigUint64Array(2).forEach)",
     "print(typeof new BigUint64Array(2).filter)",
     "Object.prototype.map = function () { return 'polluted' }; print(new BigInt64Array(3).map(function () { return 7n }) + '')",
-    // A callback that is a bound function, or a constructor used as a value.
-    "var f = function (x) { return x }.bind(null); print(new BigInt64Array([1n]).map(f) + '')",
+    // A constructor used as a value.
     "print(BigInt64Array.prototype.forEach.call(new BigInt64Array(1), function () {}))",
 ];
 

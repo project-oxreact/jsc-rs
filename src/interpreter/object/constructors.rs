@@ -393,6 +393,7 @@ impl Realm {
         };
         if function.host_constructor() == Some(HostConstructor::Function)
             && object.is_callback()
+            && !object.is_bound()
             && object.callback_info().is_none()
             && !object.is_wasm_function()
             && object.generator_method().is_none()

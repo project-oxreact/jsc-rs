@@ -120,6 +120,7 @@ impl Compiler<'_> {
             && !optional
             && !grouped
             && !matches!(property, Property::Private(_))
+            && !matches!(property,Property::Named(key) if key=="bind")
             && self.unsupported_member_call(p, *object, property)
         {
             return Err(Error::Unsupported {

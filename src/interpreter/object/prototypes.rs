@@ -764,10 +764,7 @@ impl Realm {
             &self.well_known_key(WellKnown::Iterator)?,
             &Descriptor::data(array_values, Some(true), Some(false), Some(true)),
         )?;
-        // `Symbol` as a value: a function with the well-known symbols as
-        // read-only, non-configurable properties, `for` and `keyFor`.
-        let function_prototype =
-            self.dynamic_intrinsic(object, "", HostConstructor::FunctionPrototype)?;
+        self.install_bind(function_prototype)?;
         // `String.prototype.at` is a host function in StringPrototype.cpp, so
         // expose the same first-class value for its length and borrowed calls.
         let string_at = self.dynamic_intrinsic(

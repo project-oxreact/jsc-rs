@@ -495,12 +495,10 @@ fn a_sort_of_more_elements_than_it_holds_is_refused() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 7] = [
+const REFUSED: [&str; 6] = [
     // A result that is an object converts through its own methods.
     "print([3, 1, 2].sort(function (x, y) { return { valueOf() { return x - y } } }) + '')",
     "print([3, 1, 2].sort(function (x, y) { return new Number(x - y) }) + '')",
-    // A bound function is not something the loop can call.
-    "print([3, 1, 2].sort(function (x, y) { return x - y }.bind(null)) + '')",
     // A method that the script put on a prototype further up the chain is not looked for.
     "Object.prototype.sort = function () { return 'polluted' }; var a = [3, 1, 2]; print(a.sort(function (x, y) { return x - y }).join())",
     // Elements that are accessors run script when they are read or written.

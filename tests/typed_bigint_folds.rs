@@ -16,7 +16,7 @@
 //!     cargo test --release --test typed_bigint_folds -- --include-ignored
 //! ```
 //!
-//! Not covered: the methods read as values, a callback that is a bound function or a
+//! Not covered: the methods read as values, a callback that is a
 //! constructor, and a sloppy callback that boxes a string `thisArg`. They are refused. A
 //! BigInt mixed with a Number in `*` reports the conversion message of the engine instead of
 //! the multiplication one of the native shell.
@@ -368,15 +368,14 @@ fn sloppy_callbacks_receive_a_string_object() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 7] = [
+const REFUSED: [&str; 6] = [
     // The methods are no values, and a method of Object.prototype is not on the chain natively.
     "print(typeof new BigInt64Array(2).every)",
     "print(typeof new BigUint64Array(2).reduceRight)",
     "print(typeof new BigUint64Array(2).findLast)",
     "Object.prototype.find = function () { return 'polluted' }; print(new BigInt64Array(3).find(function () { return true }))",
     "Object.prototype.reduce = function () { return 'polluted' }; print(new BigInt64Array(3).reduce(function (s) { return s }, 1n))",
-    // A callback that is a bound function, or a constructor used as a value.
-    "var f = function (x) { return x > 1n }.bind(null); print(new BigInt64Array([1n, 2n]).findIndex(f))",
+    // A constructor used as a value.
     "print(BigUint64Array.prototype.some.call(new BigUint64Array(2), function () { return true }))",
 ];
 
